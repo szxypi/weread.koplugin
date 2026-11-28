@@ -17,6 +17,8 @@ end
 -- explain why they are unavailable when invoked from another document.
 function M:onShowWeReadQuickMenu()
     cancel_pending_note(self)
+    local cached=package.loaded['weread.ui.cached_chapter_open']
+    if cached then cached.cancel(self) end
     local file=self.ui and self.ui.document and self.ui.document.file
     if require('weread.lib.native_direct_path').contains(self.settings,file) then
         return require('weread.ui.native_direct_navigation').start(self)
@@ -63,6 +65,7 @@ function M:openReaderChapter(book, chapter)
     end
     return self:openChapter(book, chapter, nil, {
         cached_only = true,
+        background = true,
         on_cache_miss = function()
             return self:showEndOfBookDialog(book.book_id or book.bookId, nil, {
                 subtitle = _('Chapter unavailable offline'),

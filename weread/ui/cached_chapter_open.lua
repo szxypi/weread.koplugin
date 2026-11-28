@@ -1,0 +1,59 @@
+-- Keep EPUB verification off the reader's event loop.
+local UI=require('ui/uimanager')
+local _=require('weread.lib.plugin_util').tr
+local M={}
+
+function M.stamp(path)
+    local info=require('libs/libkoreader-lfs').attributes(path)
+    if info and info.mode=='file' then
+        -- Keep inode and file size exact across the worker's JSON boundary.
+        return ('%.0f:%.0f:%.0f:%.0f:%.0f'):format(info.dev,info.ino,info.size,info.modification,info.change)
+    end
+end
+
+function M.cancel(host,owner)
+    local job=host._cached_chapter_open
+    if not job or owner and job.owner~=owner then return end
+    host._cached_chapter_open=nil
+    UI:unschedule(job.notice)
+    job.worker:cancel()
+    if job.busy and host.busy_message==job.busy then host:closeBusy() end
+end
+
+function M.view_changed(host)
+    local job=host._cached_chapter_open
+    if job and not job.current() then M.cancel(host) end
+end
+
+function M.start(host,owner,current,task,done)
+    M.cancel(host)
+    if not current() then return false end
+    local ok,worker=pcall(function()
+        return require('weread.lib.memory_worker'):new{
+            scheduler=UI,codec=host.client,max_bytes=8*1024*1024,fast_start=true,
+        }
+    end)
+    if not ok or not worker then return done(nil) end
+    local job={worker=worker,owner=owner,current=current}
+    host._cached_chapter_open=job
+    job.notice=function()
+        if host._cached_chapter_open~=job then return end
+        if not current() then M.cancel(host);return end
+        if host.busy_message then return end
+        host:showBusy(_('Checking downloaded chapter…\nTap or press a key to cancel.'),function()
+            if host._cached_chapter_open==job then M.cancel(host) end
+        end)
+        job.busy=host.busy_message
+    end
+    UI:scheduleIn(.35,job.notice)
+    local function complete(result)
+        if host._cached_chapter_open~=job then return end
+        M.cancel(host)
+        if current() then return done(result) end
+    end
+    local called,started=pcall(worker.start,worker,task,complete)
+    if not called or not started then return complete(nil) end
+    return true
+end
+
+return M

@@ -275,6 +275,8 @@ function M:closeWeReadUI()
     self:checkpointShelfBrowse()
     cancel_shelf_open(self)
     self:cancelSavedChapterLoad()
+    local chapter_open=package.loaded['weread.ui.cached_chapter_open']
+    if chapter_open then chapter_open.cancel(self) end
     local mark_navigation=package.loaded['weread.ui.my_mark_navigation']
     if mark_navigation and mark_navigation.cancel_incoming then mark_navigation.cancel_incoming(self) end
     local thought_replies = package.loaded['weread.ui.thought_replies']
@@ -2645,8 +2647,14 @@ local function show_saved_chapter_list(self, source, rows)
             local fresh = source.load_book()
             if not current() then return end
             if not fresh then source.missing();return end
-            local opened = self:openChapter(fresh, chapter, nil, {
+            local page=menu.page
+            self:openChapter(fresh, chapter, nil, {
                 cached_only = true,
+                background = true,
+                owner = menu,
+                is_current = function()
+                    return current() and menu.page==page and visible[entry]==chapter and not menu._shelf_popup
+                end,
                 on_cache_miss = function()
                     if not current() or visible[entry] ~= chapter then return false end
                     chapter.unavailable = true
@@ -2655,9 +2663,6 @@ local function show_saved_chapter_list(self, source, rows)
                     return false
                 end,
             })
-            if opened and self._saved_chapter_menu == menu then
-                UIManager:close(menu)
-            end
         end,
     })
     if not menu then return end
@@ -2690,6 +2695,8 @@ local function show_saved_chapter_list(self, source, rows)
     end
     local on_close = menu.onCloseWidget
     menu.onCloseWidget = function(widget,...)
+        local chapter_open=package.loaded['weread.ui.cached_chapter_open']
+        if chapter_open then chapter_open.cancel(self,widget) end
         if self._saved_chapter_menu == widget then self._saved_chapter_menu = nil end
         local cleanup = self.book_cache_cleanup_job
         if cleanup and cleanup.owner.saved_chapters == widget then Cleanup.cancel(self) end
@@ -2888,11 +2895,12 @@ function M:showChapterList(book, on_close)
             end),
             on_select = function(chapter)
                 if self._chapter_list_view ~= view or view._catalog_closed then return end
+                local offline=self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
                 self:openChapter(book, chapter, function(_, refresh_catalog)
                     UIManager:scheduleIn(0.1, function()
                         refresh_catalog(function() return mark_downloaded({ chapter }) end)
                     end)
-                end)
+                end,offline and {background=true,owner=view})
             end,
             on_close = function()
                 require('weread.ui.catalog_request').cancel(self,view)
@@ -2906,6 +2914,8 @@ function M:showChapterList(book, on_close)
         view.onCloseWidget=function(widget,...)
             widget._catalog_closed=true
             widget._shelf_closed=true
+            local chapter_open=package.loaded['weread.ui.cached_chapter_open']
+            if chapter_open then chapter_open.cancel(self,widget) end
             Popup.close(widget)
             require('weread.ui.catalog_request').cancel(self,widget)
             require('weread.ui.download_recovery').cancel(self,false,widget)
@@ -3126,7 +3136,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
     end
 end
 
-function M:openFile(path, after_open_callback, resume_book)
+function M:openFile(path, after_open_callback, resume_book, resume_current)
     if not path or path == "" then
         self:showInfo(_("No cached file."))
         return
@@ -3137,7 +3147,9 @@ function M:openFile(path, after_open_callback, resume_book)
         if self.ui.document then self.ui:switchDocument(path,nil,callback)
         else self.ui:openFile(path,nil,nil,nil,callback) end
     end
-    if resume_book and not after_open_callback then return require('weread.ui.read_resume').open(self,path,resume_book,dispatch) end
+    if resume_book and not after_open_callback then
+        return require('weread.ui.read_resume').open(self,path,resume_book,dispatch,resume_current)
+    end
     return dispatch(after_open_callback)
 end
 
@@ -3469,6 +3481,70 @@ function M:cancelBookReading()
     return require("weread.ui.book_reading").cancel(self)
 end
 
+local function resolve_chapter_file(host,book,chapter_uid,reader_file,cached_only,stamp)
+    local preferred,alternate=ReadAccess.cached_chapter_candidates(book.cached_chapters,chapter_uid)
+    local stamps
+    if stamp then
+        stamps={}
+        for _,path in pairs({preferred,alternate,book.cached_full_book,book.cached_file}) do
+            if type(path)=='string' and path~='' and stamps[path]==nil then stamps[path]=stamp(path) or false end
+        end
+    end
+    local claims=require('weread.lib.chapter_cache_claim')
+    local claim_cache={}
+    local full=host:getFullBookCachePath(book,nil,claim_cache)
+    local combined,proof,cached,ambiguous
+    local chapter_id=tostring(chapter_uid or '')
+    if full and reader_file==full and file_exists(full) then
+        local info=claims.combined(book,full,claim_cache)
+        if info and info.items['chapter_'..chapter_id] and cached_chapter_readable(book,full,chapter_id,claim_cache,info) then
+            combined,proof=full,info
+        end
+    end
+    if not combined then
+        local verify_source=alternate~=nil or cached_only
+        for _,path in ipairs({preferred,alternate}) do
+            if file_exists(path) then
+                local info=claims.inspect(book,path,claim_cache,verify_source)
+                local is_combined=info.kind=='combined' and info.items['chapter_'..chapter_id]
+                if (is_combined or claims.usable(book,path,chapter_uid,claim_cache,verify_source))
+                    and cached_epub_readable(path) and cached_chapter_readable(book,path,chapter_id,claim_cache,info) then
+                    if is_combined then combined,proof=path,info else cached=path end
+                    break
+                else
+                    ambiguous=true
+                end
+            end
+        end
+    end
+    if not combined and not cached and full and file_exists(full) and cached_epub_readable(full) then
+        local info=claims.combined(book,full,claim_cache)
+        if info and info.items['chapter_'..chapter_id] and cached_chapter_readable(book,full,chapter_id,claim_cache,info) then
+            combined,proof=full,info
+        end
+    end
+    local result={path=combined or cached,proof=proof,ambiguous=ambiguous}
+    if combined then
+        local book_id=book.book_id or book.bookId
+        local catalog=book.chapters
+        if (type(catalog)~='table' or #catalog==0) and host.library_db then catalog=host.library_db:getChapters(book_id) end
+        if type(catalog)~='table' or #catalog==0 then catalog=Content.load_catalog_cache(host.client,host.settings,book) end
+        result.partial=not claims.complete(proof,catalog) or not proof.file_id
+        if stamp then
+            -- The rendered path map was only needed while inspecting the ZIP.
+            -- Only a complete combined book can use the spine to recheck sync.
+            local summary={opf_hash=proof.opf_hash,file_id=proof.file_id}
+            if not result.partial then summary.kind,summary.items,summary.order=proof.kind,proof.items,proof.order end
+            result.proof=summary
+        end
+    end
+    if stamp and result.path then
+        result.stamp=stamps[result.path]
+        if not result.stamp or stamp(result.path)~=result.stamp then return {changed=true} end
+    end
+    return result
+end
+
 -- Open a chapter, preferring its cached file and falling back to a download.
 function M:openChapter(book, chapter, on_downloaded, options)
     require('weread.ui.prefetch_auth_recovery').cancel(self)
@@ -3486,14 +3562,25 @@ function M:openChapter(book, chapter, on_downloaded, options)
     local book_id=tostring(book.book_id or book.bookId or '')
     local chapter_uid = chapter.chapterUid or chapter.chapterId
     local chapter_id=tostring(chapter_uid or '')
+    local background=options and options.background and self.client and (not document or location)
+    local loader=background and require('weread.ui.cached_chapter_open') or package.loaded['weread.ui.cached_chapter_open']
+    if loader then loader.cancel(self) end
+    local epoch=background and self.settings:get('auth_epoch',0)
+    local account=background and self.library_db and self.library_db:accountKey()
+    local function origin_current()
+        return not self._weread_suspended and self._chapter_open_intent==intent
+            and (not view or self._chapter_list_view==view and not view._catalog_closed)
+            and (not options or not options.is_current or options.is_current())
+    end
     local function current()
-        if self._chapter_open_intent~=intent or (self.ui and self.ui.document)~=document
+        if not origin_current() or (self.ui and self.ui.document)~=document
             or self._reader_session_gen~=session or self.progress_sync~=sync
             or sync and sync.navigation_generation~=navigation
-            or view and (self._chapter_list_view~=view or view._catalog_closed)
             or tostring(book.book_id or book.bookId or '')~=book_id
             or tostring(chapter.chapterUid or chapter.chapterId or '')~=chapter_id then return false end
         if scope and not self.settings:auth_scope_matches(scope) then return false end
+        if background and (self.settings:get('auth_epoch',0)~=epoch
+            or self.library_db and self.library_db:accountKey()~=account) then return false end
         if document and (document.file~=file
             or not Context.same_location(location,Context.location(document,self.ui.view and self.ui.view.view_mode))) then return false end
         return true
@@ -3511,67 +3598,41 @@ function M:openChapter(book, chapter, on_downloaded, options)
         end
         self:downloadChapterAndRead(book,chapter,complete,current,confirmation_text)
     end
-    local preferred,alternate = ReadAccess.cached_chapter_candidates(book.cached_chapters,chapter_uid)
-    local claims=require('weread.lib.chapter_cache_claim')
-    local claim_cache={}
-    local full=self:getFullBookCachePath(book,nil,claim_cache)
-    local combined,proof,cached,ambiguous
     local cached_only=options and options.cached_only
-    if full and file_exists(full) and document and document.file==full then
-        local info=claims.combined(book,full,claim_cache)
-        if info and info.items['chapter_'..chapter_id] and cached_chapter_readable(book,full,chapter_id,claim_cache,info) then
-            combined,proof=full,info
-        end
-    end
-    if not combined then
-        local verify_source=alternate~=nil or cached_only
-        for _,path in ipairs({preferred,alternate}) do
-            if file_exists(path) then
-                local info=claims.inspect(book,path,claim_cache,verify_source)
-                local is_combined=info.kind=='combined' and info.items['chapter_'..chapter_id]
-                if (is_combined or claims.usable(book,path,chapter_uid,claim_cache,verify_source))
-                    and cached_epub_readable(path) and cached_chapter_readable(book,path,chapter_id,claim_cache,info) then
-                    if is_combined then combined,proof=path,info
-                    else cached=path end
-                    break
-                else
-                    ambiguous=true
-                end
-            end
-        end
-    end
-    if not combined and not cached and full and file_exists(full) and cached_epub_readable(full) then
-        local info=claims.combined(book,full,claim_cache)
-        if info and info.items['chapter_'..chapter_id] and cached_chapter_readable(book,full,chapter_id,claim_cache,info) then
-            combined,proof=full,info
-        end
-    end
-    if combined then
-        local catalog=book.chapters
-        if (type(catalog)~='table' or #catalog==0) and self.library_db then catalog=self.library_db:getChapters(book_id) end
-        if type(catalog)~='table' or #catalog==0 then catalog=Content.load_catalog_cache(self.client,self.settings,book) end
-        return require('weread.ui.combined_chapter_navigation').open(self,book,chapter,combined,current,proof,
-            not claims.complete(proof,catalog) or not proof.file_id)
-    end
-    if cached then
-        self:openFile(cached,nil,book)
-        return true
-    elseif cached_only then
-        if options.on_cache_miss then
-            if current() then return options.on_cache_miss() end
+    local function finish(result)
+        if type(result)~='table' or result.error or result.changed
+            or background and result.path and (not result.stamp or loader.stamp(result.path)~=result.stamp) then
+            self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
             return false
         end
-        self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
-        return false
-    elseif ambiguous then
-        download(_('This cached file cannot be confirmed as the selected chapter. Download it again? The old file and notes are kept.'))
-    elseif self.downloader:promotePrefetch(book, chapter, current) then
-        -- The downloader promotes the background task to a visible progress
-        -- dialog and opens the chapter as soon as the same task completes.
-        return
-    else
-        download()
+        if result.proof then
+            return require('weread.ui.combined_chapter_navigation').open(self,book,chapter,result.path,current,result.proof,result.partial)
+        elseif result.path then
+            local resume_current=background and function()
+                if not origin_current() then return false end
+                if loader.stamp(result.path)==result.stamp then return true end
+                self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
+                return false
+            end
+            self:openFile(result.path,nil,book,resume_current)
+            return true
+        elseif cached_only then
+            if options.on_cache_miss then return current() and options.on_cache_miss() end
+            self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
+            return false
+        elseif result.ambiguous then
+            download(_('This cached file cannot be confirmed as the selected chapter. Download it again? The old file and notes are kept.'))
+        elseif not self.downloader:promotePrefetch(book, chapter, current) then
+            download()
+        end
     end
+    if background then
+        if self._read_resume_token then require('weread.ui.read_resume').cancel(self) end
+        return loader.start(self,options.owner,current,function()
+            return resolve_chapter_file(self,book,chapter_uid,file,cached_only,loader.stamp)
+        end,finish)
+    end
+    return finish(resolve_chapter_file(self,book,chapter_uid,file,cached_only))
 end
 
 -- Open a chapter selected by cloud-progress resolution. Unlike ordinary

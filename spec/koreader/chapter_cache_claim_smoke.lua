@@ -17,7 +17,10 @@ return function(reader,host,book,id,path,dir,pump)
     shadow.cached_full_book=nil
     local old_open,old_confirm,old_intent=host.openFile,host.confirmAndDownloadChapters,host._chapter_open_intent
     local opened,confirmation
-    host.openFile=function(_,target) opened=target end
+    host.openFile=function(_,target)
+        opened=target
+        if host._saved_chapter_menu then require('ui/uimanager'):close(host._saved_chapter_menu) end
+    end
     host.confirmAndDownloadChapters=function(_,_,selected,_,options) confirmation={selected=selected,options=options} end
     host:openChapter(shadow,chapters[4])
     assert(not opened and confirmation and tostring(confirmation.selected[1].chapterUid)=='4'
@@ -204,6 +207,7 @@ return function(reader,host,book,id,path,dir,pump)
     end
     local subtitle=picker.subtitle
     picker:onMenuSelect(second)
+    pump(function() return not host._cached_chapter_open end)
     local unavailable=picker.item_table[2]
     assert(host._saved_chapter_menu==picker and not opened and not confirmation
         and unavailable.chapter_id=='4' and unavailable.select_enabled==false
@@ -219,8 +223,72 @@ return function(reader,host,book,id,path,dir,pump)
     picker:onLeftButtonTap()
     assert(picker._shelf_popup).buttons[1][1].callback()
     assert(picker.item_table[2].select_enabled==false,'clearing the filter revived the damaged chapter')
+
+    local socket=require('socket')
+    function archive.read(candidate,wanted,...)
+        if candidate==path and wanted['OEBPS/content.opf'] then
+            assert(tonumber(ffi.C.getpid())~=parent,'selected chapter verification ran on the interface')
+            socket.sleep(.85)
+        end
+        return read_archive(candidate,wanted,...)
+    end
+    local first_item=picker.item_table[1]
+    picker:onMenuSelect(first_item)
+    local pending=assert(host._cached_chapter_open)
+    assert(pending.worker.job.pid~=parent and not opened and not host.busy_message)
+    local heartbeat=false
+    UI:nextTick(function() heartbeat=true end)
+    pump(function() return heartbeat and host.busy_message~=nil end)
+    assert(host._cached_chapter_open==pending and host._saved_chapter_menu==picker and not opened)
+    host.busy_message:onTapClose()
+    assert(not host._cached_chapter_open and not pending.worker.job and host._saved_chapter_menu==picker)
+
+    picker:onMenuSelect(first_item)
+    pending=assert(host._cached_chapter_open)
+    local page=reader:getCurrentPage()
+    reader.rolling:onGotoPage(page==1 and 2 or 1)
+    pump(function() return not host._cached_chapter_open end)
+    assert(not pending.worker.job and not opened and reader.document.file==path
+        and reader:getCurrentPage()~=page,'a superseded selection interrupted local page navigation')
+    reader.rolling:onGotoPage(page)
+
+    picker:onMenuSelect(first_item)
+    pending=assert(host._cached_chapter_open)
+    host:onSuspend()
+    assert(not host._cached_chapter_open and not pending.worker.job and not opened,
+        'suspend left a chapter verification active')
+    host:onResume()
+    archive.read=read_archive
+
+    -- Replace a spare copy only after the worker has checked its EPUB.
+    local replaceable=dir..'/synthetic-verified-then-replaced.epub'
+    local source_file=assert(io.open(path,'rb'))
+    local copy=assert(io.open(replaceable,'wb'))
+    assert(copy:write(source_file:read('*a')));assert(copy:close());assert(source_file:close())
+    shadow.cached_chapters['2']=replaceable
+    local Open=require('weread.ui.cached_chapter_open')
+    local stat=Open.stamp
+    local replaced=false
+    function Open.stamp(candidate)
+        if candidate==replaceable and tonumber(ffi.C.getpid())==parent and not replaced then
+            local substitute=replaceable..'.new'
+            local output=assert(io.open(substitute,'wb'));assert(output:write('invalid EPUB'));assert(output:close())
+            assert(os.rename(substitute,replaceable));replaced=true
+        end
+        return stat(candidate)
+    end
+    picker:onMenuSelect(first_item)
+    pump(function() return not host._cached_chapter_open end)
+    Open.stamp=stat
+    assert(replaced and not opened and host._saved_chapter_menu==picker and first_item.select_enabled~=false,
+        'a result for a replaced file opened it or disabled the retry option')
+    UI:close(assert(UI:getTopmostVisibleWidget()~=picker and UI:getTopmostVisibleWidget()))
+    assert(os.remove(replaceable))
+    shadow.cached_chapters['2']=path
     picker:onMenuSelect(picker.item_table[1])
+    pump(function() return not host._cached_chapter_open end)
     assert(opened==path and not host._saved_chapter_menu,'another saved chapter could not be selected')
+    print('PASS: downloaded chapter verification is cancellable, scoped to the reader page and rejects replacement files')
     opened=nil
     shadow.cached_full_book=combined
     host:showSavedChapters(id,nil,picker_scope)

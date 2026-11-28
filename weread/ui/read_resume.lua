@@ -83,8 +83,9 @@ local function finish(host,frame,applied)
     end
     return ok and saved
 end
-function M.open(host,path,book,dispatch)
+function M.open(host,path,book,dispatch,is_target_current)
     M.cancel(host)
+    if is_target_current and not is_target_current() then return false end
     -- CB_ uses the same archive-bound local receipts; this does not authorize
     -- cloud positions or change the separate upload identity checks.
     local id=type(book)=='table' and Access.display_book_id(book.book_id or book.bookId)
@@ -152,6 +153,7 @@ function M.open(host,path,book,dispatch)
         end
         local function prepared(position)
             if not valid_parent(false) then return end
+            if is_target_current and not is_target_current() then M.cancel(host);return end
             local saved=pcall(host.progress_sync.checkpoint_local,host.progress_sync,'file_resume_prepare',position)
             if not saved then launch(nil);return end
             if M.position(position,id) then

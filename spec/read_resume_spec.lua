@@ -153,6 +153,14 @@ Resume.on_close(parent);parent._reader_session_gen=2
 expect(state.callback(reader),'expected old-reader close invalidated its own file handoff')
 Resume.navigation_cancelled(child,child.source_navigation.job)
 expect(state.finished==1 and state.applied==false and not child._read_resume_active,'cancelled source navigation left transition pending')
+local guarded_parent, _, guarded_state, guarded_dispatch=hosts(true)
+local target_current=true
+Resume.open(guarded_parent,'/new.epub',book,guarded_dispatch,function() return target_current end)
+target_current=false
+guarded_state.prepared(copy(original))
+expect(guarded_state.opens==0 and guarded_state.checkpoints==0 and guarded_state.departures==0
+    and not guarded_parent._read_resume_token,
+    'an unavailable target changed local progress during the deferred open')
 local storage_data={hosts(true)};parent,state,dispatch=storage_data[1],storage_data[3],storage_data[4]
 Resume.open(parent,'/new.epub',book,dispatch)
 parent.progress_sync.checkpoint_local=function() error('synthetic storage failure') end

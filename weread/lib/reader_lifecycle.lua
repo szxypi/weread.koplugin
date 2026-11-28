@@ -308,6 +308,8 @@ function M:onReaderReady()
 end
 
 function M:onPageUpdate()
+    local cached_chapter=package.loaded['weread.ui.cached_chapter_open']
+    if cached_chapter then cached_chapter.view_changed(self) end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.view_changed(self) end
     local direct_online_search=package.loaded['weread.ui.native_direct_online_navigation'];if direct_online_search then direct_online_search.on_view_changed(self) end
     local direct_search=package.loaded['weread.ui.native_direct_search'];if direct_search then direct_search.on_view_changed(self) end
@@ -333,6 +335,8 @@ function M:onPageUpdate()
 end
 
 function M:onPosUpdate()
+    local cached_chapter=package.loaded['weread.ui.cached_chapter_open']
+    if cached_chapter then cached_chapter.view_changed(self) end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.view_changed(self) end
     local direct_online_search=package.loaded['weread.ui.native_direct_online_navigation'];if direct_online_search then direct_online_search.on_view_changed(self) end
     local direct_search=package.loaded['weread.ui.native_direct_search'];if direct_search then direct_search.on_view_changed(self) end
@@ -359,6 +363,8 @@ end
 
 function M:onCloseDocument()
     if self.cancelSavedChapterLoad then self:cancelSavedChapterLoad() end
+    local cached_chapter=package.loaded['weread.ui.cached_chapter_open']
+    if cached_chapter then cached_chapter.cancel(self) end
     local home_resume=package.loaded['weread.ui.native_home_resume']
     if home_resume then
         pcall(home_resume.record_closed,self)
@@ -704,6 +710,8 @@ function M:onSuspend()
     local shelf_open=package.loaded['weread.ui.saved_shelf_open'];if shelf_open then shelf_open.cancel(self) end
     local changes=package.loaded['weread.ui.offline_changes'];if changes then changes.cancel(self) end
     if self.cancelSavedChapterLoad then self:cancelSavedChapterLoad() end
+    local cached_chapter=package.loaded['weread.ui.cached_chapter_open']
+    if cached_chapter then cached_chapter.cancel(self) end
     local downloads=package.loaded['weread.ui.download_library'];if downloads then downloads.cancel(self) end
     local native_direct=package.loaded['weread.ui.native_direct_reading'];if native_direct then native_direct.cancel(self) end
     local direct_navigation=package.loaded['weread.ui.native_direct_navigation'];if direct_navigation then direct_navigation.cancel(self) end

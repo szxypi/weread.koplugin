@@ -136,7 +136,7 @@ return function(reader,host,book,id,pump,clean,set_offline)
         UI:forceRePaint();button:onTapSelectButton()
     end
     local function missing_successor()
-        pump(function() return not host._saved_chapter_load end)
+        pump(function() return not host._cached_chapter_open and not host._saved_chapter_load end)
         local picker=assert(host._saved_chapter_menu,'missing successor did not open downloaded chapters')
         assert(Reader.instance==reader and UI:getTopmostVisibleWidget()==picker and not host.downloader._active_job,
             'missing successor replaced the current reader or started a download')
