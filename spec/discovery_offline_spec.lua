@@ -3,14 +3,18 @@ local checks=0
 local function expect(v,m) checks=checks+1;assert(v,m) end
 local captures,writes,account,offline,read_query,read_cursor,available=0,0,'a',true,nil,nil,true
 local closed,reads=0,0
-package.preload['ui/uimanager']=function() return {close=function() closed=closed+1 end} end
+local notice
+package.preload['ui/uimanager']=function() return {close=function() closed=closed+1 end,
+    scheduleIn=function(_self,_delay,callback) notice=callback end,
+    unschedule=function(_self,callback) if notice==callback then notice=nil end end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(s) return s end} end
 package.preload['weread.lib.discovery_cache']=function() return {new=function() return {
     read=function(_self,query,cursor)
         reads=reads+1
         read_query,read_cursor=query,cursor
         if available then
-            return {kind=query and query.kind or 'recommend',cursor=cursor or 0,cached=true,books={},source_kind='native',
+            return {kind=query and query.kind or 'recommend',keyword=query and query.keyword,
+                cursor=cursor or 0,cached=true,books={},history={},source_kind='native',
                 _cache_view={key=query and query.keyword or 'recommend',generation='saved-generation'}}
         end
     end,
@@ -25,21 +29,35 @@ package.preload['weread.lib.discovery_source']=function() return {
 } end
 local Request=require('weread.ui.discovery_request')
 local task,callback,message,rendered,started=nil,nil,nil,0,0
+local cache_task,cache_done
 local host={library_db={accountKey=function() return account end},settings={},client={},
     isNetworkConnected=function() return not offline end,
     isNetworkOnline=function() error('bookstore requested DNS on the UI thread') end,
     showBookstore=function() rendered=rendered+1 end,showInfo=function(_self,text) message=text end,
+    showBusy=function(self,_label,stop) self.busy_message={stop=stop} end,
+    closeBusy=function(self) self.busy_message=nil end,
     runOnlineTask=function(_self,_label,fn,_delay,options)
         assert(options.link_only and options.silent_offline)
         started=started+1;fn();return true
     end,
-    discovery_worker={start=function(_self,fn,done) task=fn;callback=done;return true end,cancel=function() end}}
+    discovery_worker={start=function(_self,fn,done) task=fn;callback=done;return true end,cancel=function() end},
+    discovery_cached_worker={start=function(_self,fn,done) cache_task=fn;cache_done=done;return true end,cancel=function() end}}
+local function finish_cache()
+    local load,done=assert(cache_task),assert(cache_done)
+    cache_task,cache_done=nil,nil
+    done(load())
+end
 host._book_detail_view={}
 Request.load(host,'search','三体',0)
+expect(host.discovery_loading and reads==0 and rendered==0 and not host.busy_message,
+    'offline search read SQLite or repainted immediately')
+finish_cache()
 expect(closed==1 and not host._book_detail_view,'offline batch retained detail overlay')
 expect(captures==0 and started==0 and rendered==1 and read_query.keyword=='三体','offline search required auth/network')
 local saved=host.discovery_state
-Request.load(host,'search','三体',20,false,false,saved)
+Request.load(host,'search',saved.keyword,20,false,false,saved)
+expect(host.discovery_state==saved and read_cursor==0,'offline batch replaced the page before the worker')
+finish_cache()
 expect(read_cursor==20 and rendered==2 and captures==0,'offline next batch')
 saved=host.discovery_state
 local before_refresh=reads
@@ -48,9 +66,11 @@ expect(host.discovery_state==saved and reads==before_refresh and captures==0 and
     and message:find('Connect to Wi-Fi to refresh',1,true),'offline refresh reset the visible batch')
 available=false;saved=host.discovery_state
 Request.load(host,'search','三体',40,false,false,saved)
+finish_cache()
 expect(host.discovery_state==saved and message:find('No saved books',1,true) and captures==0,'missing cache replaced current batch')
 offline=false;available=true
 Request.load(host,'search','三体',0,false,false,saved)
+finish_cache()
 expect(captures==0 and rendered==3,'online navigation reused remote session of saved batch')
 saved=host.discovery_state
 Request.load(host,'search','三体',20,false,true,saved)
@@ -67,9 +87,13 @@ Request.load(host,'search','三体',0);callback({ok=false})
 expect(host.discovery_state==live and captures==4,'failed refresh discarded current batch')
 host.discovery_state=nil
 Request.load(host,'search','三体',0);callback({ok=false})
+finish_cache()
 expect(host.discovery_state.cached and captures==5 and message:find('Cached books',1,true),'initial failure did not open matching saved batch')
 local earlier_query=host.discovery_state
 Request.load(host,'search','新词',0);callback({ok=false})
+expect(host.discovery_loading and host.discovery_state==earlier_query and not host.busy_message,
+    'network failure did not hand off to the local worker')
+finish_cache()
 expect(host.discovery_state~=earlier_query and host.discovery_state.cached and read_query.keyword=='新词' and read_cursor==0,
     'failed new search did not restore its own saved results')
 local cached=host.discovery_state
@@ -78,6 +102,7 @@ expect(host.discovery_state==cached and message:find('requests are limited',1,tr
     'rate limiting switched the current list or omitted the notice')
 available=false
 Request.load(host,'search','无缓存',0);callback({ok=false})
+finish_cache()
 expect(host.discovery_state==cached,'missing cache replaced the visible query on network failure')
 available=true
 local later={kind='search',keyword='现有列表',account='a',source_kind='native',cursor=20,history={0},books={}}
@@ -91,9 +116,45 @@ Request.load(host,'search',later.keyword,20,false,true,later)
 expect(host.discovery_state==later and reads==before_refresh and not host.discovery_loading
     and message:find('Connect to Wi-Fi to refresh',1,true),'link loss while starting refresh replaced the active batch')
 Request.load(host,'search','断网',0)
+finish_cache()
 expect(not host.discovery_loading and host.discovery_state.cached and read_query.keyword=='断网',
     'link loss before background scheduling did not reopen the saved search')
 local old={account='other'};local before=captures
 Request.load(host,'recommend',nil,0,false,false,old)
 expect(captures==before,'stale cached widget started request')
+
+offline=true
+saved=host.discovery_state
+local owner={_discovery_tab='store',_bookstore_state=saved};host.shelf_view=owner
+Request.load(host,'search','取消',0)
+local cancelled_callback,late=cache_done,cache_task()
+assert(notice)()
+assert(host.busy_message.stop)()
+cancelled_callback(late)
+expect(not host.discovery_loading and not notice and host.discovery_state==saved,'cancelled cache replaced visible results')
+Request.load(host,'search','账号切换',0)
+local old_callback,old_value=cache_done,cache_task()
+account='b';old_callback(old_value);account='a'
+expect(not host.discovery_loading and host.discovery_state==saved,'offline result crossed accounts')
+Request.load(host,'search','新弹窗',0)
+owner._shelf_popup={}
+finish_cache()
+expect(not host.discovery_loading and host.discovery_state==saved,'offline result closed a newer popup')
+owner._shelf_popup=nil
+Request.load(host,'search','换页',0)
+host.shelf_view={_discovery_tab='home'};owner._shelf_closed=true
+finish_cache()
+expect(not host.discovery_loading and host.discovery_state==saved,'offline result reopened the store after leaving')
+host.shelf_view=owner;owner._shelf_closed=nil
+Request.load(host,'search',saved.keyword,20,false,false,saved)
+local original_generation=saved._cache_view.generation
+saved._cache_view.generation='unavailable-generation'
+finish_cache()
+expect(host.discovery_state==saved and message:find('No saved books',1,true),'paging mixed different cache generations')
+saved._cache_view.generation=original_generation
+Request.load(host,'search','同一页重绘',0)
+host.shelf_view={_discovery_tab='store',_bookstore_state=saved}
+owner._shelf_closed=true;owner._discovery_redrawing=true
+finish_cache()
+expect(host.discovery_state~=saved and not host.discovery_loading,'cover redraw discarded the cache read')
 print('discovery_offline_spec: '..checks..' checks')

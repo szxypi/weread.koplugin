@@ -2,6 +2,7 @@
 local Source=require("weread.lib.discovery_source")
 local Recovery=require("weread.lib.native_read_recovery")
 local Cache=require("weread.ui.discovery_cache")
+local CacheStore=require("weread.lib.discovery_cache")
 local Navigation=require("weread.ui.bookstore_navigation")
 local NetworkLink=require("weread.lib.network_link")
 local UIManager=require("ui/uimanager")
@@ -22,13 +23,63 @@ function M.cancel(host)
     host.discovery_request_context=nil
     if not context then return end
     host.discovery_loading=nil
-    if host.discovery_worker then host.discovery_worker:cancel() end
+    if context.notice then UIManager:unschedule(context.notice) end
+    if context.worker then context.worker:cancel() end
     Recovery.cancel(host,context)
     if context.busy and host.busy_message==context.busy then host:closeBusy() end
 end
 
+local function auth_current(settings,scope,epoch)
+    if not settings.get_auth_scope then return true end
+    local now=settings:get_auth_scope()
+    if scope then
+        return now and now.vid==scope.vid and now.epoch==scope.epoch and settings:auth_scope_matches(scope)
+    end
+    return not now and (not settings.get or settings:get('auth_epoch',0)==epoch)
+end
+
+local function load_saved(host,current,read,done)
+    if not current() then return false end
+    local ready,worker=pcall(function()
+        return host.discovery_cached_worker or require("weread.lib.memory_worker"):new{
+            scheduler=UIManager,codec=host.client,max_bytes=CacheStore.MAX_PAYLOAD+65536,fast_start=true}
+    end)
+    if not ready or not worker then done(nil);return false end
+    host.discovery_cached_worker=worker
+    local operation={worker=worker}
+    host.discovery_request_context=operation;host.discovery_loading=true
+    if host.showBusy then
+        operation.notice=function()
+            if host.discovery_request_context~=operation then return end
+            if not current() then M.cancel(host);return end
+            if host.busy_message then return end
+            host:showBusy(_("Loading saved books…\nTap or press a key to cancel."),function()
+                if host.discovery_request_context==operation then M.cancel(host) end
+            end)
+            operation.busy=host.busy_message
+        end
+        UIManager:scheduleIn(.35,operation.notice)
+    end
+    local function complete(result)
+        if host.discovery_request_context~=operation then return end
+        M.cancel(host)
+        if current() then done(type(result)=='table' and result.value or nil) end
+    end
+    local started,running=pcall(worker.start,worker,function() return {value=read()} end,complete)
+    if not started or not running then complete();return false end
+    return true
+end
+
+local function show_access(host,reason,current)
+    if reason=="login_required" and host.qr_login then
+        host:showTransientInfo(_("Please scan the QR code to log in first."),2)
+        UIManager:scheduleIn(0.2,function() if current() and host.qr_login then host.qr_login:start() end end)
+    elseif host.native_authorization then host.native_authorization:showMenu()
+    else host:showInfo(_("The bookstore needs E-Ink authorization or an official API key.")) end
+end
+
 function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_direction)
-    if host.discovery_loading then return end
+    if host.discovery_loading or host._weread_suspended then return end
     context=context or {}
     if context.account and context~=host.discovery_state then return end
     cursor=refresh and 0 or cursor or 0
@@ -41,30 +92,56 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
     local query={kind=kind,keyword=keyword,book_id=context.book_id,book_title=context.book_title,
         category_id=context.category_id,category_title=context.category_title,rank=context.rank,public_only=public_search,
         source_kind=kind=='search' and binding and binding.source_kind or nil}
+    local account=host.library_db:accountKey()
+    local epoch=host.discovery_epoch or 0
+    local auth_scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
+    local auth_epoch=host.settings.get and host.settings:get('auth_epoch',0)
+    local owner=host.shelf_view
+    local popup=owner and owner._shelf_popup
+    local document=host.ui and host.ui.document
+    local session=host._reader_session_gen
+    local function cached_current()
+        if host._weread_suspended or account~=host.library_db:accountKey() or epoch~=(host.discovery_epoch or 0)
+            or host.discovery_state~=source_state or host._book_detail_view~=detail
+            or session~=host._reader_session_gen or document~=(host.ui and host.ui.document)
+            or not auth_current(host.settings,auth_scope,auth_epoch) then return false end
+        local view=host.shelf_view
+        if view and view._shelf_popup~=popup then return false end
+        if view==owner then return not view or not view._shelf_closed end
+        -- Cover and page redraws can rebuild the widget for the same list.
+        return not origin and owner and owner._discovery_redrawing and owner._discovery_tab
+            and view and not view._shelf_closed and view._discovery_tab==owner._discovery_tab
+            and view._bookstore_state==owner._bookstore_state
+    end
+    local function use_saved(done)
+        return load_saved(host,cached_current,function() return Cache.read(host,query,cursor,continuation) end,
+            function(value)
+                local opened=type(value)=='table' and value.account==account and value.cached==true
+                    and value.kind==kind and value.cursor==cursor and type(value.books)=='table' and type(value.history)=='table'
+                if opened then Navigation.show(host,value,origin,continuation,batch_direction) end
+                done(opened)
+            end)
+    end
     local function offline()
         if refreshing_visible then
             host:showInfo(_("Connect to Wi-Fi to refresh. The current list is still available."));return false
         end
-        if Cache.open(host,query,cursor,origin,continuation,batch_direction) then return true end
-        host:showInfo(_("No saved books for this batch. Connect to Wi-Fi and refresh the list."));return false
+        return use_saved(function(opened)
+            if not opened then host:showInfo(_("No saved books for this batch. Connect to Wi-Fi and refresh the list.")) end
+        end)
     end
     if context.cached and not refresh or not NetworkLink.available(host) then return offline() end
     local selected,reason
     if kind~="category" and not public_search then
         selected,reason=Source.capture(host.settings)
         if not selected then
-            if not refresh and kind~='search' and Cache.open(host,query,cursor,origin,continuation,batch_direction) then
-                return true
+            if not refresh and kind~='search' then
+                return use_saved(function(opened) if not opened then show_access(host,reason,cached_current) end end)
             end
             if kind=='search' and cursor==0 and not context.source_kind
                 and (reason=='native_required' or reason=='login_required' and not host.library_db:accountKey()) then
                 public_search=true
-            elseif reason=="login_required" and host.qr_login then
-                host:showTransientInfo(_("Please scan the QR code to log in first."),2)
-                UIManager:scheduleIn(0.2,function() host.qr_login:start() end)
-            elseif host.native_authorization then host.native_authorization:showMenu()
-            else host:showInfo(_("The bookstore needs E-Ink authorization or an official API key.")) end
-            if not public_search then return end
+            else show_access(host,reason,cached_current);return end
         end
     end
     local book_id,book_title=context.book_id,context.book_title
@@ -73,8 +150,6 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
     if kind=="similar" and cursor>0 and (not session_id or session_id=="") then
         host:showInfo(_("Similar recommendations changed. Open similar books again."));return
     end
-    local account=host.library_db:accountKey()
-    local epoch=host.discovery_epoch or 0
     local request={kind=kind,keyword=keyword,cursor=cursor,book_id=book_id,session_id=session_id,
         category_id=context.category_id,rank=context.rank,
         source_kind=public_search and 'public' or binding and binding.source_kind,
@@ -83,8 +158,6 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
         host:showInfo(_("Bookstore access changed. Refresh or reopen the list."));return
     end
     local operation={account=account,epoch=epoch}
-    local auth_scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
-    local auth_epoch=host.settings.get and host.settings:get('auth_epoch',0)
     host.discovery_request_context=operation
     host.discovery_loading=true
     local function current_view()
@@ -92,13 +165,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
             or epoch~=(host.discovery_epoch or 0) then return false end
         if origin and (host.shelf_view~=origin or host._book_detail_view~=detail
             or host.discovery_state~=source_state or origin._shelf_closed) then return false end
-        if public_search and host.settings.get_auth_scope then
-            local now=host.settings:get_auth_scope()
-            if auth_scope then return now and now.vid==auth_scope.vid and now.epoch==auth_scope.epoch
-                and host.settings:auth_scope_matches(auth_scope) end
-            return not now and (not host.settings.get or host.settings:get('auth_epoch',0)==auth_epoch)
-        end
-        return true
+        return not public_search or auth_current(host.settings,auth_scope,auth_epoch)
     end
     local function current()
         return current_view() and (kind=="category" or public_search or (operation.renewing and Recovery.current(host.settings,selected,Source.capture)
@@ -138,8 +205,11 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
                 or _("Bookstore request failed. Cached books are still available.")
             local use_cached=not refreshing_visible
                 and (not source_state or not limited and not is_visible_batch(source_state,query,cursor))
-            if use_cached and Cache.open(host,query,cursor,origin,continuation,batch_direction) and host.showTransientInfo then
-                host:showTransientInfo(message,3)
+            if use_cached then
+                use_saved(function(opened)
+                    if opened and host.showTransientInfo then host:showTransientInfo(message,3)
+                    else host:showInfo(message) end
+                end)
             else
                 host:showInfo(message)
             end
@@ -180,6 +250,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
         end)
         if not ready then complete(nil);return end
         host.discovery_worker=worker
+        operation.worker=worker
         launch=function(skip_native)
             local ok,running=pcall(worker.start,worker,function()
                 if not current() then return {ok=false} end

@@ -252,10 +252,19 @@ local ok,reason=pcall(function()
         paint(plugin.shelf_view)
     end
     local search=assert(input.samples[1]);assert(search.kind=='search' and search.cursor==0)
+    local CacheUI=require('weread.ui.discovery_cache')
+    local read_cache,slow_cursor=CacheUI.read,nil
     if mode=='reopen' then
         -- The live stage ends on the first batch selected from saved searches.
         assert(plugin.discovery_state.cached and plugin.discovery_state.kind==search.kind)
         verify(search)
+        CacheUI.read=function(host,query,cursor,...)
+            if query then
+                assert(tonumber(ffi.C.getpid())~=parent,'offline bookstore queried the cache on the interface')
+                if query.kind=='search' and cursor==slow_cursor then socket.sleep(.9) end
+            end
+            return read_cache(host,query,cursor,...)
+        end
     end
     for index,sample in ipairs(input.samples) do
         report.phase=sample.kind
@@ -266,6 +275,29 @@ local ok,reason=pcall(function()
             elseif sample.kind=='similar' then plugin:showSimilarBooks{bookId=input.book_id,title=input.book_title}
             else press('For you') end
         else
+            if mode=='reopen' and sample.kind=='search' then
+                local visible,view=plugin.discovery_state,plugin.shelf_view
+                local current_page=view.page
+                slow_cursor=sample.cursor
+                press('Next batch')
+                local deadline=socket.gettime()+5
+                while not plugin.discovery_loading do
+                    assert(plugin.discovery_state==visible and plugin.shelf_view==view and socket.gettime()<deadline)
+                    UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+                end
+                assert(plugin.discovery_state==visible and plugin.shelf_view==view and not plugin.busy_message)
+                local responsive=false
+                UI:scheduleIn(.1,function() responsive=true end)
+                while not responsive or not plugin.busy_message do
+                    assert(plugin.discovery_loading and socket.gettime()<deadline,'offline page read stopped or blocked the interface')
+                    UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+                end
+                assert(plugin.discovery_state==visible and plugin.shelf_view==view)
+                plugin.busy_message:onTapClose()
+                assert(not plugin.discovery_loading and not plugin.discovery_request_context
+                    and plugin.discovery_state==visible and plugin.shelf_view==view and view.page==current_page)
+                slow_cursor=nil
+            end
             if mode=='live' and sample.kind=='similar' then
                 local session=assert(plugin.discovery_state.session_id);assert(#session>0 and #session<=512)
                 allowed[url(sample.kind,sample.cursor,session)]={slot=index-1,limit=1}
@@ -294,6 +326,7 @@ local ok,reason=pcall(function()
     assert(#plugin.discovery_state.books==#search.expected.books)
     for index,book in ipairs(search.expected.books) do fields(plugin.discovery_state.books[index],book) end
     UI:forceRePaint();report.saved_searches_verified=true
+    CacheUI.read=read_cache
     local db=assert(plugin.library_db:open());local stmt=db:prepare('SELECT payload FROM discovery_cache');local row=stmt:step()
     local records=0
     while row do
