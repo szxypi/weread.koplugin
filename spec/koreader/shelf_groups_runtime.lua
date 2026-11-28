@@ -45,6 +45,35 @@ if mode=='reopen' then
     assert(plugin.shelf_view and plugin.shelf_view._discovery_tab=='home' and #plugin.shelf_regular==48,
         'fresh saved home did not open through the public launcher')
     plugin:closeWeReadUI()
+    local original_account,original_home=plugin.settings:get('account'),plugin.settings:get('home')
+    plugin.settings:set('account',{user_vid='900098'});plugin.settings:flush();plugin:onWeReadAccountChanged()
+    plugin.settings:set('home',{recent_limit=24,view_mode='cover'})
+    local read_snapshot=plugin.library_db.getShelfSnapshot
+    local ffi=require('ffi')
+    local parent=tonumber(ffi.C.getpid())
+    function plugin.library_db:getShelfSnapshot(...)
+        assert(tonumber(ffi.C.getpid())~=parent,'fresh large shelf read SQLite again in the interface')
+        return read_snapshot(self,...)
+    end
+    local function await_snapshot()
+        local expires=socket.gettime()+22
+        while plugin._saved_shelf_open do
+            assert(socket.gettime()<expires,'fresh large local shelf deadline')
+            UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+        end
+    end
+    assert(plugin:openBookshelf() and plugin._saved_shelf_open)
+    await_snapshot()
+    assert(plugin.shelf_view and #plugin.shelf_regular==1499 and #plugin.shelf_mp==1
+        and #plugin.shelf_regular[1499].intro>6000,'fresh process lost the large shelf snapshot')
+    assert(plugin:openCachedHome() and plugin._saved_shelf_open)
+    await_snapshot()
+    assert(plugin.shelf_view._discovery_tab=='home' and #plugin.shelf_view.books==24
+        and plugin.shelf_view.books[1].bookId=='719999','fresh cached home lost its locally read book')
+    plugin.library_db.getShelfSnapshot=read_snapshot
+    plugin.settings:set('account',original_account)
+    plugin.settings:set('home',original_home)
+    plugin.settings:flush();plugin:onWeReadAccountChanged()
 end
 if mode=='live' then
     dofile(assert(debug.getinfo(1,'S').source:match('^@(.*/)'))..'saved_shelf_open_smoke.lua')(plugin)
@@ -335,8 +364,10 @@ local active_account=account_a
 plugin.settings.account_state_scope=function() return active_account end
 plugin.library_db.accountKey=function() return active_account end
 if mode=='live' then
-    plugin.settings:set('books',{['901001']={book_id='901001',title='合成本机阅读'},
-        ['901002']={book_id='901002',title='合成第二本'}})
+    local indexes=plugin.settings:get('books',{})
+    indexes['901001']={book_id='901001',title='合成本机阅读'}
+    indexes['901002']={book_id='901002',title='合成第二本'}
+    plugin.settings:set('books',indexes)
     plugin.settings:flush()
     assert(plugin:recordRecentReading('901001'))
     assert(plugin.settings:patch_reading_state('901001',{home_recent_at=os.time()-100}))

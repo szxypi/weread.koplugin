@@ -333,6 +333,7 @@ function M:openCachedHome()
     local limit=self:homePreferences().recent_limit
     return require('weread.ui.saved_shelf_open').start(self,account,open,{
         message=_('Loading saved home…\nTap or press a key to cancel.'),
+        failed_message=_('Could not load the saved home page. Try again.'),
         prepare=function(snapshot)
             local regular={}
             for _,book in ipairs(snapshot.books or {}) do

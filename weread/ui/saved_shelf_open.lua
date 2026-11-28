@@ -1,6 +1,7 @@
 -- Read a complete local shelf snapshot while the current screen stays usable.
 local UI=require('ui/uimanager')
 local Scope=require('weread.ui.page_scope')
+local Transfer=require('weread.lib.shelf_snapshot_transfer')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
@@ -33,7 +34,7 @@ function M.start(host,account,open,options)
     if not current() then return false end
     local ok,worker=pcall(function()
         return require('weread.lib.memory_worker'):new{
-            scheduler=UI,codec=host.client,max_bytes=8*1024*1024,fast_start=true,
+            scheduler=UI,fast_start=true,
         }
     end)
     if not ok or not worker then return open() end
@@ -49,20 +50,25 @@ function M.start(host,account,open,options)
         job.busy=host.busy_message
     end
     UI:scheduleIn(.35,job.notice)
-    local function complete(result)
+    local receive,finish=Transfer.reader(host.client,account)
+    local function complete(success)
         if host._saved_shelf_open~=job then return end
         M.cancel(host)
         if not current() then return end
-        if type(result)=='table' and result.account==account then open(result)
-        else open() end
+        local result=finish(success)
+        if result then open(result)
+        else host:showInfo(options and options.failed_message or _('Could not load the saved bookshelf. Try again.')) end
     end
-    local ran,started=pcall(worker.start,worker,function()
+    local ran,started=pcall(worker.start_stream,worker,function(send)
         local books,archives,preferences=host.library_db:getShelfSnapshot(true)
         local snapshot={account=account,books=books,archives=archives,preferences=preferences}
         if options and options.prepare then options.prepare(snapshot) end
-        return snapshot
-    end,complete)
-    if not ran or not started then complete() end
+        Transfer.write(host.client,snapshot,send)
+    end,receive,complete)
+    if (not ran or not started) and host._saved_shelf_open==job then
+        M.cancel(host)
+        if current() then open() end
+    end
     return true
 end
 

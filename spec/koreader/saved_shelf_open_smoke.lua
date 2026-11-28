@@ -21,12 +21,14 @@ return function(host)
     account('900098')
     settings:set('home',{recent_limit=24,view_mode='cover'})
     local books,members={},{}
+    local intro=('Offline cache metadata for this synthetic volume.\n'):rep(125)..'离线书籍资料'
     for index=1,1500 do
         local id=tostring(710000+index)
-        books[index]={bookId=id,title=('合成离线书架 %04d'):format(index),readUpdateTime=2000000000-index}
+        books[index]={bookId=id,title=('合成离线书架 %04d'):format(index),readUpdateTime=2000000000-index,intro=intro..id}
         if index<=40 then members[index]=id end
     end
     books[1500]={bookId='MP_WXS_OFFLINE',title='合成公众号',readUpdateTime=2000000002}
+    assert((#books-1)*#intro>8*1024*1024)
     assert(db:cacheShelf(books,{{archiveId=30,name='合成缓存分组',bookIds=members}}))
     assert(db:putProfileState('shelf_multi_groups_v1',{keys={'archive:30'}}))
     assert(db:putProfileState('shelf_browse_v1',{version=1,mode='books',page=2,keyword='合成离线书架',
@@ -76,12 +78,53 @@ return function(host)
     assert(not host._saved_shelf_open and not waking.worker.job,'suspend left a snapshot read active')
     host:onResume()
     slow=false
+    local Transfer=require('weread.lib.shelf_snapshot_transfer')
+    local write=Transfer.write
+    Transfer.write=function(codec,snapshot,send)
+        local first_block=true
+        return write(codec,snapshot,function(bytes)
+            local sent=send(bytes)
+            if first_block and sent then first_block=false;socket.sleep(.65) end
+            return sent
+        end)
+    end
+    open_from(second,'Bookshelf')
+    local transfer=assert(host._saved_shelf_open)
+    local worker=transfer.worker
+    local transfer_pid=assert(worker.job).pid
+    local read_pipe,bytes_read=worker.runner.read,0
+    worker.runner.read=function(fd)
+        local bytes=read_pipe(fd)
+        if bytes then bytes_read=bytes_read+#bytes end
+        return bytes
+    end
+    pump(function() return bytes_read>0 and host.busy_message~=nil end)
+    assert(host.shelf_view==second and host._saved_shelf_open==transfer)
+    host.busy_message:onTapClose()
+    pump(function() return worker.runner.done(transfer_pid) end)
+    assert(not host._saved_shelf_open and host.shelf_view==second and not host.busy_message,
+        'cancelling a partial shelf left the old page or kept a partial list')
+    Transfer.write=write
     open_from(second,'Bookshelf')
     pump(function() return not host._saved_shelf_open end)
     local shelf=assert(host.shelf_view)
     assert(shelf~=second and #shelf.books==40 and shelf.keyword=='合成离线书架'
         and shelf.group_keys[1]=='archive:30' and shelf:getFocusedBookId()=='710016',
         'opening the saved shelf lost group, filter, or focused book')
+    assert(#host.shelf_regular==1499 and host.shelf_regular[1499].intro==intro..'711499'
+        and #host.shelf_mp==1,'large shelf transfer lost books or metadata')
+
+    local show_info,message=host.showInfo,nil
+    host.showInfo=function(_,value) message=value end
+    Transfer.write=function(codec,snapshot,send)
+        return send('h'..codec:json_encode({account=snapshot.account,counts={b=1}})..'\nend\n')
+    end
+    open_from(shelf,'Home')
+    pump(function() return not host._saved_shelf_open end)
+    assert(host.shelf_view==shelf and message==tr('Could not load the saved home page. Try again.'),
+        'incomplete home transfer replaced the shelf or retried SQLite on the interface')
+    Transfer.write=write
+    host.showInfo=show_info
 
     local local_book='719999'
     assert(settings:remember_catalog_book(local_book,{bookId=local_book,title='合成书架外阅读'}))
@@ -117,7 +160,8 @@ return function(host)
 
     db.getShelfSnapshot=read
     account('900097')
-    local message,show_info,refresh= nil,host.showInfo,host.refreshBookshelf
+    local refresh=host.refreshBookshelf
+    message=nil
     host.refreshBookshelf=function() error('offline cache miss started a refresh') end
     host.showInfo=function(_,value) message=value end
     assert(host:openBookshelf())
