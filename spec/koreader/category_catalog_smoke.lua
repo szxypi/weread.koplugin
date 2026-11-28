@@ -47,7 +47,10 @@ return function(plugin,evidence)
     control{match='/web/categories',times=0,delay=0.45}
     local before=count()
     assert(plugin:showDiscoveryCategories(true))
-    pump(function() return plugin.category_catalog_worker and plugin.category_catalog_worker.job~=nil end)
+    pump(function()
+        local operation=plugin.category_catalog_request
+        return operation and not operation.notice and plugin.category_catalog_worker and plugin.category_catalog_worker.job~=nil
+    end)
     assert(plugin.category_catalog_worker.job.pid~=pid,'category worker is not independent')
     local heartbeat=false;UIManager:scheduleIn(0.1,function() heartbeat=true end)
     pump(function() return heartbeat end)
@@ -63,7 +66,46 @@ return function(plugin,evidence)
     local account=settings:get('account');settings:set('account',{});settings:flush()
     plugin.isNetworkConnected=function() return false end
     plugin.category_catalog_store=Catalog:new(Settings:new(),client)
-    assert(plugin:showDiscoveryCategories() and plugin._discovery_menu and count()==before+1,'guest offline reopen fetched HTTP or lost cache')
+    local large=Catalog.validate(saved)
+    local parent={id='200000',title='合成大目录',rank=false,children={}}
+    large.categories[#large.categories+1]=parent
+    for index=1,24 do
+        local child={id=tostring(200000+index),title='合成分支 '..index,rank=false,children={}}
+        parent.children[index]=child
+        for leaf=1,200 do
+            child.children[leaf]={id=tostring(300000+index*1000+leaf),title='合成叶节点 '..leaf,rank=false,children={}}
+        end
+    end
+    assert(plugin.category_catalog_store:write(large))
+    local read=plugin.category_catalog_store.read
+    plugin.category_catalog_store.read=function(self)
+        assert(tonumber(ffi.C.getpid())~=pid,'category SQLite read ran on the interface')
+        socket.sleep(.7)
+        return read(self)
+    end
+    plugin:showBookstore()
+    local owner=assert(plugin.shelf_view)
+    assert(plugin:showDiscoveryCategories() and not plugin._discovery_menu and not plugin.busy_message)
+    heartbeat=false
+    UIManager:scheduleIn(.1,function() heartbeat=true end)
+    pump(function() return heartbeat end)
+    assert(plugin.category_catalog_request and plugin.shelf_view==owner,'category SQLite read blocked the interface')
+    pump(function() return plugin.busy_message~=nil end)
+    plugin.busy_message:onTapClose()
+    assert(not plugin.category_catalog_request and not plugin._discovery_menu and plugin.shelf_view==owner)
+    assert(plugin:showDiscoveryCategories())
+    pump(function() return not plugin.category_catalog_request end)
+    plugin.category_catalog_store.read=read
+    local directory=assert(plugin._discovery_menu)
+    assert(count()==before+1 and not directory.item_table[2].sub_item_table,'opening the cold category menu fetched HTTP or expanded all categories')
+    directory:onMenuSelect(directory.item_table[2])
+    local branch=assert(directory.item_table[#directory.item_table])
+    assert(branch.text=='合成大目录' and not branch.sub_item_table)
+    directory:onMenuSelect(branch)
+    assert(#directory.item_table==25 and not directory.item_table[25].sub_item_table)
+    directory:onMenuSelect(directory.item_table[25])
+    assert(#directory.item_table==201 and directory.item_table[201].text=='合成叶节点 200')
+    assert(plugin:showDiscoveryCategories() and plugin._discovery_menu~=directory and not plugin.category_catalog_request)
     local stale=plugin._discovery_menu
     settings:set('account',account);settings:flush()
     stale.item_table[3].callback()
@@ -71,6 +113,7 @@ return function(plugin,evidence)
     plugin:closeWeReadUI();plugin.discovery_categories=nil
     saved.loaded_at=os.time()-3600;assert(plugin.category_catalog_store:write(saved))
     assert(plugin:showDiscoveryCategories())
+    pump(function() return not plugin.category_catalog_request end)
     assert(plugin._discovery_menu.title:find(require('weread.lib.plugin_util').tr('Cached'),1,true),'stale saved hierarchy not marked cached')
     local old_picker=plugin._discovery_menu
     assert(plugin:showDiscoveryCategories())
@@ -128,6 +171,7 @@ return function(plugin,evidence)
     close_notice();plugin.category_catalog_store.write=write
     client.request=native_request;plugin:closeWeReadUI()
     local report={result='PASS',synthetic_only=true,public_get_in_child=true,ui_heartbeat=true,sqlite_reopened=true,
+        offline_catalog_read_in_child=true,offline_catalog_heartbeat=true,lazy_subcategories=true,
         guest_offline_reopen=true,rank_and_subcategory_preserved=true,stale_menu_rejected=true,cached_age_label=true,
         replacement_menu_callbacks_current=true,
         clock_rollback_kept_cached_labels=true,

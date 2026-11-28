@@ -4,6 +4,7 @@ local Recovery=require("weread.lib.native_read_recovery")
 local Cache=require("weread.ui.discovery_cache")
 local CacheStore=require("weread.lib.discovery_cache")
 local Navigation=require("weread.ui.bookstore_navigation")
+local Scope=require("weread.ui.page_scope")
 local NetworkLink=require("weread.lib.network_link")
 local UIManager=require("ui/uimanager")
 local _=require("weread.lib.plugin_util").tr
@@ -128,11 +129,8 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
             or not auth_current(host.settings,auth_scope,auth_epoch) then return false end
         local view=host.shelf_view
         if view and view._shelf_popup~=popup then return false end
-        if view==owner then return not view or not view._shelf_closed end
         -- Cover and page redraws can rebuild the widget for the same list.
-        return not origin and owner and owner._discovery_redrawing and owner._discovery_tab
-            and view and not view._shelf_closed and view._discovery_tab==owner._discovery_tab
-            and view._bookstore_state==owner._bookstore_state and view._bookstore_restore==owner._bookstore_restore
+        return Scope.same_shelf_view(view,owner,not origin)
     end
     local function use_saved(done)
         return load_saved(host,cached_current,function() return Cache.read(host,query,cursor,continuation) end,

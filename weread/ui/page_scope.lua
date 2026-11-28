@@ -1,5 +1,12 @@
 -- Deferred page actions retain the originating view and account context.
 local M={}
+function M.same_shelf_view(view,owner,allow_redraw)
+    if view==owner then return not view or not view._shelf_closed end
+    return allow_redraw and owner and owner._discovery_redrawing and owner._discovery_tab
+        and view and not view._shelf_closed and view._discovery_tab==owner._discovery_tab
+        and view._bookstore_state==owner._bookstore_state and view._bookstore_restore==owner._bookstore_restore
+end
+
 function M.capture(host,owner,field,options)
     field=field or 'shelf_view'
     options=options or {}
@@ -11,7 +18,9 @@ function M.capture(host,owner,field,options)
         document=document(),books=host.shelf_regular,groups=host.shelf_groups,state=host.discovery_state,
         detail=host._book_detail_view,source=source(),auth=host.settings.get_auth_scope and host.settings:get_auth_scope()}
     return function()
-        if host[field]~=owner or owner and owner._shelf_closed
+        local view=host[field]
+        local owned=M.same_shelf_view(view,owner,field=='shelf_view' and options.allow_shelf_redraw)
+        if not owned
             or saved.account~=account() or saved.epoch~=(host.discovery_epoch or 0)
             or saved.session~=host._reader_session_gen or saved.document~=document()
             or not allow_shelf_snapshot_change and (saved.books~=host.shelf_regular or saved.groups~=host.shelf_groups)

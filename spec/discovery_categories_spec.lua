@@ -31,7 +31,8 @@ expect(#Data.categories({ data = cycle_group }).categories == 0, "cyclic categor
 
 local closed = {}
 package.preload["ui/uimanager"] = function()
-    return { close = function(_self, view) closed[#closed + 1] = view end }
+    return { close = function(_self, view) closed[#closed + 1] = view end,
+        scheduleIn=function() end,unschedule=function() end }
 end
 package.preload["weread.lib.plugin_util"] = function()
     return { tr = function(s) return s end, T = function(s, v) return (s:gsub("%%1", v)) end,
@@ -58,6 +59,10 @@ local plugin = setmetatable({
     showInfo = function(_self, text) info = text end,
     showList = function(_self, title, items)
         shown = { title = title, items = items }
+        function shown:onMenuSelect(item)
+            if item.sub_item_table then self.items=item.sub_item_table
+            elseif item.callback then item.callback() end
+        end
         return shown
     end,
     showBookstore = function() end,
@@ -68,7 +73,8 @@ expect(plugin.discovery_loading and fetched == 0, "category request bypassed sch
 pending()
 expect(fetched == 1 and shown.items[1].text == "Book rankings", "category picker missing")
 local menu = plugin._discovery_menu
-menu.items[1].sub_item_table[1].callback()
+expect(not menu.items[1].sub_item_table and not menu.items[2].sub_item_table,'picker eagerly opened categories')
+menu:onMenuSelect(menu.items[1]);menu:onMenuSelect(menu.items[1])
 expect(plugin._discovery_menu == nil and closed[#closed] == menu, "selecting rank retained picker")
 pending()
 expect(request.cid == "rising" and request.rank and request.cursor == 0, "rank selection request incorrect")
@@ -88,15 +94,17 @@ failure = false
 plugin:showDiscoveryCategories()
 expect(fetched == 1, "cached category picker fetched network again")
 menu = plugin._discovery_menu
-local literature = menu.items[2].sub_item_table[1]
-expect(literature.sub_item_table[1].text == "All in Literature", "parent category browse action missing")
-literature.sub_item_table[1].callback()
+menu:onMenuSelect(menu.items[2])
+local literature = menu.items[1]
+expect(not literature.sub_item_table,"a child branch was built before entering it")
+menu:onMenuSelect(literature)
+expect(menu.items[1].text == "All in Literature", "parent category browse action missing")
+menu:onMenuSelect(menu.items[1])
 pending()
 expect(request.cid == "100000" and not request.rank, "All in parent used a subcategory or ranking")
 plugin:showDiscoveryCategories()
 menu = plugin._discovery_menu
-literature = menu.items[2].sub_item_table[1]
-literature.sub_item_table[2].callback()
+menu:onMenuSelect(menu.items[2]);menu:onMenuSelect(menu.items[1]);menu:onMenuSelect(menu.items[2])
 pending()
 expect(request.cid == "100001" and not request.rank and #plugin.discovery_state.history == 0,
     "subcategory reused ranking flags or history")

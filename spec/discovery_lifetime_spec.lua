@@ -170,17 +170,25 @@ state.covers.on_redraw(2);plugin.loadDiscoveryBatch=function(self) state.calls=s
 dialog.input='next';dialog.buttons[1][2].callback();drain()
 expect(not plugin.shelf_view and state.calls==1,'old cover redraw overrode new search')
 plugin,state=host();view=state.open()
-plugin.showList=function(_self,_title,items) return {item_table=items} end
+plugin.showList=function(_self,_title,items)
+    local menu={item_table=items}
+    function menu:onMenuSelect(item)
+        if item.sub_item_table then self.item_table=item.sub_item_table
+        elseif item.callback then item.callback() end
+    end
+    return menu
+end
 local categories={loaded_at=os.time(),ranks={{id='rising',title='Rank',rank=true,children={}}},categories={}}
 plugin:showDiscoveryCategoryPicker(categories)
-local picker=assert(plugin._discovery_menu);local choose=picker.item_table[1].sub_item_table[1].callback
+local picker=assert(plugin._discovery_menu);picker:onMenuSelect(picker.item_table[1])
+local choose=picker.item_table[1].callback
 state.covers.on_redraw(2)
 expect(view._shelf_popup==picker and plugin.shelf_view==view,'cover redraw dismissed category menu')
 state.open();local replacement=plugin.shelf_view;choose()
 expect(not plugin._discovery_menu and not view._shelf_popup and state.calls==0 and plugin.shelf_view==replacement,
     'old category menu operated after page replacement')
 plugin:showDiscoveryCategoryPicker(categories);picker=assert(plugin._discovery_menu)
-picker.item_table[1].sub_item_table[1].callback();drain()
+picker:onMenuSelect(picker.item_table[1]);picker:onMenuSelect(picker.item_table[1]);drain()
 expect(state.calls==1 and not plugin._discovery_menu,'current category selection ignored')
 
 -- The first store entry is deferred so that the visible page owns the public

@@ -77,7 +77,7 @@ return function(plugin,evidence)
         local view=open(tab)
         local data={loaded_at=os.time(),ranks={{id='rising',title='合成榜单',rank=true,children={}}},categories={}}
         plugin:showDiscoveryCategoryPicker(data);local menu=assert(plugin._discovery_menu)
-        local choose=menu.item_table[1].sub_item_table[1].callback
+        menu:onMenuSelect(menu.item_table[1]);local choose=menu.item_table[1].callback
         view.on_page_changed(view.page);assert(view._shelf_popup==menu and view._shelf_redraw)
         paint();plugin:showBookstore();local replacement=plugin.shelf_view
         choose();drain()

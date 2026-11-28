@@ -466,10 +466,13 @@ function M:showDiscoveryCategoryPicker(data)
         for _i, entry in ipairs(entries) do
             local item = { text = entry.title, callback = function() browse(entry) end }
             if #entry.children > 0 then
-                item.sub_item_table = rows(entry.children)
-                table.insert(item.sub_item_table, 1, {
-                    text = PluginUtil.T(_("All in %1"), entry.title), callback = item.callback,
-                })
+                item.sub_item_table_func = function()
+                    local children=rows(entry.children)
+                    table.insert(children,1,{
+                        text=PluginUtil.T(_("All in %1"),entry.title),callback=item.callback,
+                    })
+                    return children
+                end
             end
             items[#items + 1] = item
         end
@@ -543,8 +546,8 @@ function M:showDiscoveryCategoryPicker(data)
     local age=os.time()-data.loaded_at
     if age<0 or age>Data.CACHE_TTL then title = _("Cached") .. " · " .. title end
     menu = self:showList(title, {
-        { text = _("Book rankings"), sub_item_table = rows(data.ranks) },
-        { text = _("Browse categories"), sub_item_table = rows(data.categories) },
+        { text = _("Book rankings"), sub_item_table_func = function() return rows(data.ranks) end },
+        { text = _("Browse categories"), sub_item_table_func = function() return rows(data.categories) end },
         { text = _("Refresh rankings and categories"), callback = function()
             if not current() then return end
             dismiss()
@@ -552,6 +555,15 @@ function M:showDiscoveryCategoryPicker(data)
         end },
     },nil,{left_icon='appbar.search'})
     if not menu then return end
+    local select=menu.onMenuSelect
+    menu.onMenuSelect=function(widget,item,...)
+        if not current() then return true end
+        if item and item.sub_item_table_func then
+            item.sub_item_table=item.sub_item_table_func()
+            item.sub_item_table_func=nil
+        end
+        return select(widget,item,...)
+    end
     menu.onLeftButtonTap=function() return prompt(menu,'') end
     self._discovery_menu = menu
     local function forget()
