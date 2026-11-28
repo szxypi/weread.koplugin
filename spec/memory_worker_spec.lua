@@ -7,7 +7,7 @@ local function fixture(max_bytes, timeout, read_size, fast_start)
     local delays={}
     local scheduler = {
         scheduleIn = function(_self, delay, fn)
-            expect(delay >= 0.02, "cooperative scheduling")
+            expect(delay > 0, "cooperative scheduling")
             delays[#delays+1]=delay;queue[#queue + 1] = fn
         end,
         unschedule = function(_self, fn) for i = #queue, 1, -1 do if queue[i] == fn then table.remove(queue, i) end end end,
@@ -134,6 +134,7 @@ f.worker:start_stream(function(send)
 end,function(bytes) stream_bytes=stream_bytes+#bytes;return true end,function(ok) got=ok end)
 f.run();f.tick()
 expect(not got and stream_bytes==65536,'stream consumed more than four reads before yielding')
+expect(f.delays[#f.delays]==0.004,'active stream did not schedule a short yield')
 f.idle();_,closed=f.state()
 expect(got and closed and stream_bytes==327680,'stream incorrectly stopped at the JSON result limit')
 f=fixture();got=nil

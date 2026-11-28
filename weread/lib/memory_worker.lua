@@ -4,6 +4,7 @@ local Worker = {}
 Worker.__index = Worker
 local LIMIT = 65536
 local ACTIVE_POLL, IDLE_POLL, READS_PER_TICK = 0.02, 0.2, 4
+local STREAM_ACTIVE_POLL = 0.004
 
 local function runner()
     local util = require("ffi/util")
@@ -74,8 +75,9 @@ function Worker:cancel()
     self:_collect(job)
 end
 
-function Worker:_start(produce, receive, complete)
+function Worker:_start(produce, receive, complete, active_poll)
     self:cancel()
+    active_poll = active_poll or ACTIVE_POLL
     local ok, pid, fd = pcall(self.runner.run, produce)
     if not ok or type(pid) ~= "number" or type(fd) ~= "number" then return false end
     local job = { pid = pid, fd = fd, started = self.now() }
@@ -109,7 +111,7 @@ function Worker:_start(produce, receive, complete)
             end
         end
         -- Drain active pipes promptly, but allow input and paint between bursts.
-        self.scheduler:scheduleIn(received and ACTIVE_POLL or IDLE_POLL, job.poll)
+        self.scheduler:scheduleIn(received and active_poll or IDLE_POLL, job.poll)
     end
     self.scheduler:scheduleIn(self.first_poll, job.poll)
     return true
@@ -121,7 +123,7 @@ function Worker:start_stream(produce, receive, complete)
     return self:_start(function(output)
         pcall(produce, function(bytes) return self.runner.write(output, bytes, true) end)
         self.runner.close(output)
-    end, receive, complete)
+    end, receive, complete, STREAM_ACTIVE_POLL)
 end
 
 -- Optional progress is a bounded stream of integer percentages on the same
