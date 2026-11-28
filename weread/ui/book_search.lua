@@ -7,6 +7,7 @@ local Protocol=require('weread.lib.protocol')
 local Reading=require('weread.ui.book_reading')
 local Navigation=require('weread.ui.my_mark_navigation')
 local Popup=require('weread.ui.shelf_popup')
+local NetworkLink=require('weread.lib.network_link')
 local UI=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
 local M={}
@@ -68,6 +69,13 @@ function M.cancel(host)
     local input,menu=owner.input,owner.menu;owner.input=nil;owner.menu=nil
     if input then UI:close(input) end
     if menu then menu._shelf_closed=true;Popup.close(menu);UI:close(menu) end
+end
+
+local function try_downloaded(host,owner)
+    if not current(host,owner) or owner.state and owner.state.pages>0 then return false end
+    if not open_downloaded(host,owner.id,owner.chapters,owner.keyword,owner.native_entry) then return false end
+    if current(host,owner) then M.cancel(host) end
+    return true
 end
 
 local render,fetch_page,switch_search,choose_chapter,restore_search
@@ -270,11 +278,13 @@ end
 
 fetch_page=function(host,owner,recovered)
     if not current(host,owner) or not owner.state or owner.job or owner.recovery or owner.navigation then return false end
-    if not host:isNetworkOnline() then
+    if not NetworkLink.available(host) then
+        if try_downloaded(host,owner) then return true end
         owner.local_available=true;render(host,owner);host:showOffline(_('Search entire book'));return false
     end
     local access=Access.capture(host.settings)
     if not access or not access.web then
+        if try_downloaded(host,owner) then return true end
         owner.local_available=true;render(host,owner)
         host:showInfo(_('A verified WeRead web login is required for online book search.'));return false
     end
@@ -302,7 +312,7 @@ fetch_page=function(host,owner,recovered)
             end)
             recovery.busy=host.busy_message
             local called,started,request=pcall(renewal.run,host,{is_current=function()
-                return owner.recovery==recovery and current(host,owner) and owner.state==previous and host:isNetworkOnline()
+                return owner.recovery==recovery and current(host,owner) and owner.state==previous and NetworkLink.available(host)
             end},function(ok,reason)
                 if owner.recovery~=recovery then return end
                 stop_recovery(host,owner)
@@ -326,6 +336,7 @@ fetch_page=function(host,owner,recovered)
             or type(value.state)~='table' or value.state.book~=owner.id or value.state.keyword~=owner.keyword
             or value.state.pages~=previous.pages+1 or #value.page.hits>1000 then
             local reason=type(value)=='table' and value.reason
+            if reason=='network_unavailable' and try_downloaded(host,owner) then return end
             local message=reason=='rate_limited' and 'Search requests are temporarily limited. Wait and try again. Existing results are kept.'
                 or (reason=='web_http_401' or reason=='web_expired')
                     and 'The search login is unavailable. Check your login and try again. Existing results are kept.'
@@ -377,6 +388,12 @@ local function prepare_catalog(host,owner,chapters)
     owner.retry=function() prepare_catalog(host,owner,chapters) end
     local prepared=Reading.catalog(chapters)
     if prepared then begin_search(host,owner,prepared);return end
+    if not NetworkLink.available(host) then
+        if not try_downloaded(host,owner) then
+            owner.local_available=true;render(host,owner);host:showOffline(_('Search entire book'))
+        end
+        return
+    end
     local WorkerSettings=require('weread.lib.worker_settings')
     local fingerprint=WorkerSettings.fingerprint(host.settings)
     local started=begin_work(host,owner,function()
@@ -387,11 +404,12 @@ local function prepare_catalog(host,owner,chapters)
         Content.ensure_reader_state(host.client,book_copy)
         return {chapters=Reading.catalog(Content.fetch_catalog(host.client,book_copy)),auth=auth()}
     end,function(value)
-        if WorkerSettings.fingerprint(host.settings)~=fingerprint or type(value)~='table'
-            or value.auth and not WorkerSettings.merge(host.settings,fingerprint,value.auth) then
+        if WorkerSettings.fingerprint(host.settings)~=fingerprint
+            or type(value)=='table' and value.auth and not WorkerSettings.merge(host.settings,fingerprint,value.auth) then
             owner.local_available=true;render(host,owner);host:showInfo(_('Could not load this book\'s chapter list.'));return
         end
-        local prepared_chapters=Reading.catalog(value.chapters)
+        local prepared_chapters=type(value)=='table' and Reading.catalog(value.chapters)
+        if not prepared_chapters and try_downloaded(host,owner) then return end
         local saved=prepared_chapters and pcall(function()
             local Content=require('weread.lib.content')
             local book=host.settings:get_book(owner.id) or {book_id=owner.id}
@@ -413,7 +431,7 @@ function M.open(host,book_id,chapters,current_uid,native_entry)
     if not document or not document.file then return false end
     if native_entry and (not scope or not require('weread.lib.native_direct_cache').valid_entry(native_entry,book_id,scope.vid)
         or native_entry.chapter_uid~=current_uid) then return false end
-    if not host:isNetworkOnline() then
+    if not NetworkLink.available(host) then
         if open_downloaded(host,book_id,chapters,nil,native_entry) then return true end
         host:showOffline(_('Search entire book'));return false
     end
@@ -432,7 +450,7 @@ function M.open(host,book_id,chapters,current_uid,native_entry)
     if host.cancelBookSearch then host:cancelBookSearch() else M.cancel(host) end
     local owner={id=book_id,scope=scope,account=account,document=document,file=document.file,
         session=host._reader_session_gen or 0,value={},titles={},search_results=true,cb_book=book_id:sub(1,3)=='CB_',
-        current_uid=current_uid,native_entry=native_entry}
+        current_uid=current_uid,native_entry=native_entry,chapters=chapters}
     host._book_search_owner=owner
     local InputDialog=require('ui/widget/inputdialog')
     local input

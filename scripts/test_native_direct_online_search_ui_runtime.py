@@ -14,7 +14,8 @@ from run_persistent_ui_probe import extract_candidate
 import test_native_direct_position_runtime as fixture
 
 REPO=Path(__file__).resolve().parent.parent
-CASES=('same','cached','download','cancel','denied','mismatch','offline','fallback','offline_scan')
+CASES=('same','cached','download','cancel','denied','mismatch','offline','fallback',
+       'service_down','disconnect_input','offline_scan')
 
 
 class Handler(fixture.Handler):
@@ -23,6 +24,9 @@ class Handler(fixture.Handler):
         if target.hostname=='weread.qq.com' and target.path=='/web/book/search_v2':
             query=parse_qs(target.query);self.server.calls.append((self.command,target.hostname,target.path))
             self.server.valid &= self.command=='GET' and query.get('bookId')==['42'] and query.get('keyword')==[self.server.keyword]
+            if self.server.case=='service_down':
+                self.send_error(503)
+                return
             uid=self.server.uid
             if self.server.plain_text:
                 raw=fixture.TXT if uid=='37' else fixture.TXT2
@@ -72,12 +76,13 @@ def main():
                             deviceId='eink334691225'+'0'*19)
                         payload=dict(credentials=credentials,mock_endpoint='http://127.0.0.1:'+str(server.server_port),case=case,
                             mode='cross_cached' if case=='cached' else 'cross_denied' if case=='denied' else 'cross_download')
+                        server.case=case
                         server.mode='cross_denied' if case=='denied' else 'match';server.calls=[];server.valid=True;server.leaked=False
                         if case!='offline_scan':
                             prepare=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_position_prepare.lua'),str(REPO)],
                                 input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
                             ready=frame(prepare,'WEREAD_POSITION_PREPARED=');payload.update(path=ready['path'],second=ready.get('second'))
-                        uid='37' if case in ('same','mismatch','offline') else '38'
+                        uid='37' if case in ('same','mismatch','offline','disconnect_input','service_down') else '38'
                         keyword='Unique paragraph 0100' if uid=='37' else 'Target paragraph 0100'
                         payload.update(uid=uid,keyword=keyword);server.uid,server.keyword=uid,keyword
                         server.mode='cross_denied' if case=='denied' else 'mismatch' if case=='mismatch' else 'match';server.calls=[]
@@ -89,9 +94,11 @@ def main():
                             print(json.dumps(dict(width=width,height=height,**result),sort_keys=True),flush=True)
                             assert 1<result['workers']<41 and result['redraws']==1 and result['busy_redraws']==0
                             assert result['scan_archive_reads']==result['locate_archive_reads']==1
-                        elif case in ('offline','fallback'):
+                        elif case in ('offline','fallback','disconnect_input','service_down'):
                             assert result['offline_fallback']
-                            if case=='offline':assert not server.calls
+                            if case in ('offline','disconnect_input'):assert not server.calls
+                            if case=='service_down':
+                                assert [path for _,_,path in server.calls].count('/web/book/search_v2')==1
                         elif case=='cancel':assert result['cancelled']
                         elif case=='denied':assert result['denied']
                         elif case=='mismatch':assert result['blocked']

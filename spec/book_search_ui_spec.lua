@@ -60,6 +60,7 @@ package.preload['weread.lib.book_search']=function() return {
     fetch=function(_client,state)
         fetches=fetches+1
         if fetch_mode=='fail' then return nil,'unavailable' end
+        if fetch_mode=='network' then return nil,'network_unavailable' end
         if fetch_mode=='expired' then return nil,'web_http_401' end
         if fetch_mode=='business_expired' then return nil,'web_expired' end
         if fetch_mode=='limited' then return nil,'rate_limited' end
@@ -164,7 +165,8 @@ local host={ui={document={file='/synthetic.epub'}},_reader_session_gen=1,
     library_db={accountKey=function() return account end,putChapters=function(_self,_id,_chapters,encoded)
         assert(encoded==encoded_catalog);saved_catalogs=saved_catalogs+1;return allow_db_save
     end},client={}}
-function host:isNetworkOnline() return online end
+function host:isNetworkLinkAvailable() return online end
+function host:isNetworkOnline() error('book search probed reachability in the interface') end
 function host:showOffline() self.info='offline' end
 function host:showInfo(value) self.info=value end
 function host:showBusy(_value,cancel) self.busy_message={cancel=cancel} end
@@ -208,6 +210,24 @@ cached_available=true;cached_calls=0;account='123';has_scope=true
 local web_access=access.web;access.web=nil
 expect(Search.open(host,'100',chapters) and cached_calls==1,'missing Web credentials did not open downloaded chapters')
 cached_calls=0;access.web=web_access
+fetch_mode='network';local unavailable_owner=open_and_submit();active_worker:complete()
+expect(not host._book_search_owner and unavailable_owner.state.pages==0 and cached_calls==1
+    and cached_request.keyword=='term' and cached_request.rows==chapters,
+    'first-page transport failure did not move the query to the local search')
+cached_calls=0;cached_available=false
+unavailable_owner=open_and_submit();active_worker:complete()
+expect(host._book_search_owner==unavailable_owner and downloaded_action(unavailable_owner)
+    and unavailable_owner.state.pages==0,'missing local copy discarded the current search and retry')
+Search.cancel(host);cached_available=true;cached_calls=0;fetch_mode='ok'
+for _,catalog in ipairs({chapters,false}) do
+    expect(Search.open(host,'100',catalog or nil),'linked search did not open before disconnect')
+    local input=assert(displayed);input.input='typed while linked'
+    online=false;local before_worker=active_worker;input.buttons[1][2].callback()
+    expect(not host._book_search_owner and active_worker==before_worker and cached_request.keyword=='typed while linked',
+        'disconnect after typing started remote work or lost the query')
+    online=true
+end
+cached_calls=0
 local cancelled_owner=open_and_submit();local cancelled_worker=active_worker
 host.busy_message.cancel()
 local cancelled_local=downloaded_action(cancelled_owner)
@@ -254,9 +274,10 @@ cached_calls=0;Search.cancel(host);fetch_mode='ok'
 owner=open_and_submit();local old=active_worker;host.ui.document={file='/other.epub'};old:complete()
 expect(not host._book_search_owner and #owner.value==0,'late response opened after switching documents')
 host.ui.document={file='/synthetic.epub'}
-owner=open_and_submit();active_worker:complete();fetch_mode='fail';owner.menu.items[1].callback();active_worker:complete()
+owner=open_and_submit();active_worker:complete();fetch_mode='network';owner.menu.items[1].callback();active_worker:complete()
 expect(owner.state.pages==1 and #owner.value==1 and host.info=='Could not search this book. Check the network and try again.',
     'failed later page replaced already displayed results')
+expect(cached_calls==0,'later page replaced already displayed results with local search')
 local offline_action
 for _i,item in ipairs(owner.menu.items) do if item.text=='Search downloaded chapters' then offline_action=item end end
 expect(offline_action~=nil,'failed online search did not offer downloaded chapters')
@@ -707,6 +728,13 @@ before_saved=catalog_saves;active_worker:complete()
 expect(not cb_owner.state and not cb_owner.job and catalog_saves==before_saved,
     'database failure continued to file saving or search')
 allow_db_save=true;Search.cancel(host)
+local stored_catalog=fetched_catalog
+fetched_catalog=nil
+expect(Search.open(host,'CB_Synthetic',nil,'2'),'unavailable catalog search did not open')
+cb_input=assert(displayed);cb_input.input='term';cb_input.buttons[1][2].callback();active_worker:complete()
+expect(not host._book_search_owner and cached_request.id=='CB_Synthetic' and cached_request.keyword=='term',
+    'missing online catalog did not fall back to the local query')
+fetched_catalog=stored_catalog
 expect(Search.open(host,'CB_Synthetic',nil,'2'),'stale-catalog search did not open')
 cb_input=assert(displayed);cb_input.input='term';cb_input.buttons[1][2].callback();assert(host._book_search_owner)
 before_stored,before_saved=saved_catalogs,catalog_saves;account='456';active_worker:complete();account='123'

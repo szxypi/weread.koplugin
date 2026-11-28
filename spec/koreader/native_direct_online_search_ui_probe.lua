@@ -170,9 +170,15 @@ if input.case=='offline_scan' then
         scan_archive_reads=scan_reads,locate_archive_reads=locate_reads});return
 end
 local requests=0
+local link=input.case~='offline'
 local function configure(active)
     active.settings.mock_endpoint=input.mock_endpoint
-    active.isNetworkOnline=function() return input.case~='offline' end;active.isNetworkConnected=active.isNetworkOnline
+    active.isNetworkConnected=function() return link end;active.isNetworkLinkAvailable=active.isNetworkConnected
+    active.isNetworkOnline=function()
+        local info=debug.getinfo(2,'S')
+        assert(not info or not info.source:match('/weread/ui/book_search%.lua$'),'book search probed Internet reachability')
+        return link
+    end
     active.showInfo=function(self,message) self.checked_message=message end
     local request=active.client.request
     active.client.request=function(self,options) requests=requests+1;return request(self,options) end
@@ -192,7 +198,24 @@ if input.case=='offline' then
     print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,offline_fallback=true});return
 end
 wait(function() return host._book_search_owner and host._book_search_owner.input end)
-local owner=host._book_search_owner;owner.input:setInputText(input.keyword);owner.input.buttons[1][2].callback()
+local owner=host._book_search_owner;owner.input:setInputText(input.keyword)
+local anchor=reader.document:getXPointer()
+if input.case=='disconnect_input' then link=false end
+owner.input.buttons[1][2].callback()
+if input.case=='service_down' or input.case=='disconnect_input' then
+    wait(function() return host.checked_message or host._native_direct_search and host._native_direct_search.input end)
+    assert(not host.checked_message and not host._book_search_owner)
+    local local_owner=assert(host._native_direct_search)
+    assert(local_owner.input:getInputText()==input.keyword,'automatic fallback lost the query')
+    local_owner.input.buttons[1][2].callback()
+    wait(function() return local_owner.finished and not local_owner.job or host.checked_message end)
+    assert(not host.checked_message and #local_owner.value==1 and local_owner.value[1].entry.chapter_uid=='37',
+        'automatic fallback could not search the downloaded content')
+    local_owner.menu:onClose()
+    assert(not host._native_direct_search and Reader.instance==reader and reader.document:getXPointer()==anchor,
+        'automatic fallback moved the original reading page')
+    print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,offline_fallback=true});return
+end
 wait(function() return host.checked_message or owner.state and owner.state.finished and not owner.job end)
 assert(not host.checked_message and #owner.value==1,'online result unavailable: '..tostring(host.checked_message)..' / '..#owner.value)
 if input.case=='fallback' then
