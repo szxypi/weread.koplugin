@@ -4,6 +4,7 @@ if not ok_json then
 end
 
 local BookStore = {}
+local ENOENT = 2 -- POSIX: no such file or directory.
 
 local reading_fields = {
     app_id = true,
@@ -112,12 +113,15 @@ local function decode(value)
 end
 
 local function read_json(path)
-    local file = io.open(path, "rb")
-    if not file then return nil end
+    local file, _, errno = io.open(path, "rb")
+    -- Only a missing file allows callers to fall back to an older checkpoint.
+    if not file then return nil, errno ~= ENOENT end
     local content = file:read("*a")
     file:close()
+    if not content then return nil, true end
     local ok, value = pcall(decode, content)
-    return ok and type(value) == "table" and value or nil
+    if ok and type(value) == "table" then return value end
+    return nil, true
 end
 
 local function write_json(path, value, durable_root)
@@ -205,19 +209,17 @@ local function scoped_path(settings,dir,known_scope)
 end
 
 local function legacy_state(dir,metadata,scope)
-    local legacy_path=dir..'/reading_state.json'
-    local legacy=read_json(legacy_path)
-    if not legacy and exists(legacy_path) then return nil,'invalid legacy reading state' end
-    local snapshot_path=dir..'/.weread-accounts/legacy_metadata.json'
-    local snapshot=read_json(snapshot_path)
-    if not snapshot and exists(snapshot_path) then return nil,'invalid legacy metadata snapshot' end
+    local legacy, bad_state=read_json(dir..'/reading_state.json')
+    if bad_state then return nil,'invalid legacy reading state' end
+    local snapshot, bad_snapshot=read_json(dir..'/.weread-accounts/legacy_metadata.json')
+    if bad_snapshot then return nil,'invalid legacy metadata snapshot' end
     metadata=snapshot or metadata
     return require('weread.lib.account_book_state').legacy(metadata,legacy,reading_fields,scope)
 end
 
 local function read_scoped_state(path)
-    local state=read_json(path)
-    if not state and exists(path) then return nil,'invalid account reading state' end
+    local state, unreadable=read_json(path)
+    if unreadable then return nil,'invalid account reading state' end
     return state
 end
 
@@ -237,11 +239,11 @@ local function make_parent(path) return make_dir(assert(dirname(path))) end
 
 local function preserve_legacy_metadata(dir,metadata)
     local path=dir..'/.weread-accounts/legacy_metadata.json'
-    if exists(path) then
-        return read_json(path)~=nil,'invalid legacy metadata snapshot'
-    end
+    local snapshot, unreadable=read_json(path)
+    if unreadable then return false,'invalid legacy metadata snapshot' end
+    if snapshot then return true end
     local legacy=exists(dir..'/reading_state.json')
-    local snapshot={}
+    snapshot={}
     for key,value in pairs(metadata or {}) do
         if reading_fields[key] or key=='recent_read_account' or key=='recent_read_at' or key=='_library_account_key' then
             snapshot[key]=value
@@ -316,22 +318,22 @@ function BookStore.home_books(settings,indexes,account,minimum_time)
         local dir=resolved_dir(settings,key,index)
         local path=scoped_path(settings,dir,account)
         if not path then return {} end
-        local state=read_json(path)
+        local state, state_error=read_scoped_state(path)
         local time=state and valid_time(state.home_recent_at)
         -- Keep ties and legacy records so identity and fallback times can
         -- still affect which books make the list.
-        if not state or state.home_recent_account==nil
-            or state.home_recent_account==account and time and (not minimum_time or time>=minimum_time) then
+        if not state_error and (not state or state.home_recent_account==nil
+            or state.home_recent_account==account and time and (not minimum_time or time>=minimum_time)) then
             local metadata=read_json(dir..'/metadata.json')
-            if not state and not exists(path) then state=legacy_state(dir,metadata,account) end
+            if not state then state,state_error=legacy_state(dir,metadata,account) end
             local book={}
             merge_fields(book,index,home_fields)
             merge_fields(book,metadata,home_fields)
             book.home_recent_account,book.home_recent_at=nil,nil
             merge_fields(book,state,home_fields)
             book.book_id=book.book_id or book.bookId or tostring(key)
-            if book.home_recent_account==account and valid_time(book.home_recent_at)
-                or book.home_recent_account==nil and book.recent_read_account==account and valid_time(book.recent_read_at) then
+            if not state_error and (book.home_recent_account==account and valid_time(book.home_recent_at)
+                or book.home_recent_account==nil and book.recent_read_account==account and valid_time(book.recent_read_at)) then
                 result[key]=book
             end
         end
@@ -432,12 +434,13 @@ function BookStore.patch_reading(settings, book_id, index, patch)
     if path==false then return false,'invalid reading account scope' end
     local state,err
     if path then
-        state,err=scoped_state(dir,read_json(dir..'/metadata.json'),path,scope)
+        state,err=read_scoped_state(path)
+        if not state and not err then state,err=legacy_state(dir,read_json(dir..'/metadata.json'),scope) end
         if not state then return false,err end
         if not make_parent(path) then return false,'could not create reading state directory' end
     else
-        path=dir..'/reading_state.json';state=read_json(path)
-        if not state and exists(path) then return false,'invalid reading state' end
+        path=dir..'/reading_state.json';state,err=read_json(path)
+        if err then return false,'invalid reading state' end
         state=state or {}
     end
     for key,value in pairs(patch) do state[key] = value ~= false and value or nil end
@@ -456,8 +459,9 @@ function BookStore.save(settings, book_id, book)
     if path==false then return false,'invalid reading account scope' end
     if path then
         local metadata_path=dir..'/metadata.json'
-        previous_metadata=read_json(metadata_path)
-        if not previous_metadata and exists(metadata_path) then return false,'invalid book metadata' end
+        local unreadable
+        previous_metadata,unreadable=read_json(metadata_path)
+        if unreadable then return false,'invalid book metadata' end
         local _,state_err=scoped_state(dir,previous_metadata,path,scope)
         if state_err then return false,state_err end
         if not make_parent(path) then return false,'could not create reading state directory' end
@@ -547,8 +551,8 @@ function BookStore.record_download(settings, book_id, index, book, change)
 
     local dir = resolved_dir(settings, book_id, index)
     local path = dir.."/metadata.json"
-    local metadata = read_json(path)
-    if not metadata and exists(path) then return false, "invalid book metadata" end
+    local metadata, unreadable = read_json(path)
+    if unreadable then return false, "invalid book metadata" end
     metadata = metadata or { book_id = book_id }
     if not require("weread.lib.read_access").cached_book({ [book_id] = metadata }, book_id) then
         return false, "book_identity_conflict"
@@ -619,11 +623,9 @@ end
 -- Remove a superseded inline catalog without saving a reading-state snapshot.
 function BookStore.clear_legacy_catalog(settings, book_id, index)
     local path = resolved_dir(settings, book_id, index) .. "/metadata.json"
-    local metadata = read_json(path)
-    if not metadata then
-        if exists(path) then return false, "invalid book metadata" end
-        return true
-    end
+    local metadata, unreadable = read_json(path)
+    if unreadable then return false, "invalid book metadata" end
+    if not metadata then return true end
     if metadata.chapters == nil then return true end
     if not require("weread.lib.read_access").cached_book({ [book_id] = metadata }, book_id) then
         return false, "book identity conflict"

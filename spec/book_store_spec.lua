@@ -463,6 +463,54 @@ do
     expect(filtered['52']==false and filtered['51'].home_recent_at==50 and filtered['53']==false,
         'cutoff lost legacy fallback or allowed an older alias to replace a preferred record')
 end
+do
+    local old_dir=legacy_home.cache_dir
+    local old_scoped=old_dir..'/.weread-accounts/'..owner_a..'/reading_state.json'
+    local old_state_path=old_dir..'/reading_state.json'
+    local old_snapshot=old_dir..'/.weread-accounts/legacy_metadata.json'
+    local opens={}
+    rawset(io,'open',function(path,mode)
+        opens[path]=(opens[path] or 0)+1
+        return original_open(path,mode)
+    end)
+    local recent=BookStore.home_books(scoped,{['51']=legacy_home},owner_a)
+    rawset(io,'open',original_open)
+    expect(recent['51'].home_recent_at==50 and opens[old_scoped]==1
+        and opens[old_state_path]==1 and opens[old_snapshot]==1,
+        'legacy home recovery opened the same missing checkpoint or snapshot more than once')
+
+    rawset(io,'open',function(path,...)
+        if path==old_scoped then return nil,'synthetic permission error',13 end
+        assert(path~=old_state_path and path~=old_snapshot,'unreadable account checkpoint fell back to legacy')
+        return original_open(path,...)
+    end)
+    recent=BookStore.home_books(scoped,{['51']=legacy_home},owner_a)
+    local unreadable=BookStore.load(scoped,'51',legacy_home)
+    local wrote=BookStore.patch_reading(scoped,'51',legacy_home,{progress=99})
+    rawset(io,'open',original_open)
+    expect(recent['51']==false and not unreadable.home_recent_at and not wrote and not exists(old_scoped),
+        'unreadable account checkpoint was mistaken for a missing file')
+
+    expect(BookStore.patch_reading(scoped,'51',legacy_home,{home_recent_at=70}),
+        'missing state could not be initialized from the matching legacy account')
+    rawset(io,'open',function(path,...)
+        assert(path~=old_dir..'/metadata.json','existing checkpoint reopened metadata to save a page')
+        return original_open(path,...)
+    end)
+    local saved_page=BookStore.patch_reading(scoped,'51',legacy_home,{chapter_uid='8'})
+    rawset(io,'open',original_open)
+    expect(saved_page and BookStore.load(scoped,'51',legacy_home).chapter_uid=='8',
+        'existing checkpoint could not save a page without metadata')
+    local damaged=assert(io.open(old_scoped,'wb'));damaged:write('broken account state');damaged:close()
+    recent=BookStore.home_books(scoped,{['51']=legacy_home},owner_a)
+    expect(recent['51']==false and BookStore.load(scoped,'51',legacy_home).chapter_uid==nil,
+        'damaged account checkpoint revived an older home event or chapter')
+    os.remove(old_scoped)
+    local broken_snapshot=assert(io.open(old_snapshot,'wb'));broken_snapshot:write('broken legacy snapshot');broken_snapshot:close()
+    recent=BookStore.home_books(scoped,{['51']=legacy_home},owner_a)
+    expect(recent['51']==false,'damaged legacy snapshot revived an older home event')
+    os.remove(old_snapshot)
+end
 active=owner_b
 expect(not next(BookStore.home_books(scoped,indexes,owner_a)) and not next(BookStore.home_books(scoped,indexes,nil)),
     'home projection exposed another account or signed-out events')
