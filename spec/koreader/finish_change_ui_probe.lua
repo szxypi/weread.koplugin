@@ -436,10 +436,12 @@ local ok,reason=pcall(function()
             report.metadata_refresh_verified=true
         end
         report.phase='offline-unmark-after-noop';queue_offline()
+        local prepare_progress,fetch_covers=plugin.prepareShelfProgress,plugin.fetchVisibleShelfCovers
         plugin.prepareShelfProgress=function() return nil end;plugin.fetchVisibleShelfCovers=function() end
         plugin:showHome()
         expect(plugin.shelf_view._discovery_tab=='home' and #plugin.shelf_view.books>0)
         reconnect(11,false,nil,'pause_preflight')
+        plugin.prepareShelfProgress,plugin.fetchVisibleShelfCovers=prepare_progress,fetch_covers
         report.phase='offline-interrupted';queue_offline();fault('delayed')
         plugin.isNetworkConnected=function() return true end;plugin:onNetworkConnected()
         wait(function() return state().posts==12 end)
