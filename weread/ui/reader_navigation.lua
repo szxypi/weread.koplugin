@@ -59,20 +59,30 @@ function M:onShowWeReadSearch()
     return true
 end
 
-function M:openReaderChapter(book, chapter, offline_current)
+function M:openReaderChapter(book, chapter, offline_current, fallback)
     if not offline_current and (not self.isNetworkLinkAvailable or self:isNetworkLinkAvailable()) then
         return self:openChapter(book, chapter)
+    end
+    local function show_available()
+        return self:showEndOfBookDialog(book.book_id or book.bookId, nil, {
+            subtitle = _('Chapter unavailable offline'),
+            unavailable_chapter = tostring(chapter.chapterUid or chapter.chapterId),
+            current_chapter = fallback and fallback.get_current_chapter(),
+            is_current = fallback and fallback.is_current,
+        })
     end
     return self:openChapter(book, chapter, nil, {
         cached_only = true,
         background = true,
         is_current = offline_current,
-        on_cache_miss = function()
-            return self:showEndOfBookDialog(book.book_id or book.bookId, nil, {
-                subtitle = _('Chapter unavailable offline'),
-                unavailable_chapter = tostring(chapter.chapterUid or chapter.chapterId),
-            })
-        end,
+        on_cache_miss = show_available,
+        on_cache_invalid = show_available,
+    })
+end
+
+function M:showOfflineChapterOrder(book_id,is_current)
+    return self:showEndOfBookDialog(book_id,nil,{
+        subtitle=_('Chapter order is unavailable offline'),is_current=is_current,
     })
 end
 
@@ -133,8 +143,11 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         return fresh
     end
     local function show_downloaded_chapters()
+        local function picker_current()
+            return valid_reader() and (not downloads or not downloads.is_current or downloads.is_current())
+        end
         self:showSavedChapters(book_id, nil, {
-            is_current = valid_reader, load_book = read_current_book,
+            is_current = picker_current, load_book = read_current_book,
             on_book_changed = show_book_changed,
             is_load_current = function()
                 return self.progress_sync==progress_sync and (not progress_sync
@@ -143,6 +156,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             end,
             subtitle = downloads and downloads.subtitle,
             unavailable_chapter = downloads and downloads.unavailable_chapter,
+            current_chapter = downloads and downloads.current_chapter,
         })
     end
     if downloads and (has_saved_chapters or downloads.subtitle and is_regular_weread_book) then
@@ -254,7 +268,10 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     end
     local function move_adjacent(expected,direction,current,changed)
         if not current() then return end
-        if self:startOfflineAdjacent(book_id,expected,direction,current,changed) then return end
+        if self:startOfflineAdjacent(book_id,expected,direction,current,function(status,picker_current)
+            if status=='order_unavailable' then return self:showOfflineChapterOrder(book_id,picker_current) end
+            return changed()
+        end) then return end
         local ok,fresh,target=pcall(Chapters.resolve,self,expected,direction)
         if current() then
             if ok and fresh and target then return self:openReaderChapter(fresh,target) end

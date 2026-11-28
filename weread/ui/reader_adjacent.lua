@@ -30,24 +30,31 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
         return Chapters.prepare_offline(host,request,expected,Open.stamp)
     end,function(result)
         if type(result)~='table' or not result.status then return on_unavailable('changed') end
-        if result.status=='no_catalog' or result.status=='unverified_combined' then
-            return on_unavailable(result.status)
-        end
         local book=ReadAccess.load_cached_book(host.settings,request.book_id)
         if not Chapters.same_book_identity(book,result.identity) then return on_unavailable('changed') end
+        if result.status=='order_unavailable' then return on_unavailable(result.status,current) end
         local function catalog_current()
             return Catalog.current(host,book,result.catalog,Open.stamp)
         end
         if not catalog_current() then return on_unavailable('changed') end
         if result.proof and (not Claims.document_matches(result.proof,viewport.document,request.book_id)
-            or result.status=='target' and not Chapters.combined_main_flow(viewport.document))
+            or not Chapters.combined_main_flow(viewport.document))
             or result.retained and not Claims.document_single(viewport.document,request.book_id,result.retained) then
             return on_unavailable('changed')
         end
-        if result.status~='target' then return on_unavailable(result.status) end
+        local function verified_origin()
+            local uid=result.origin_uid
+            if uid and (result.proof or result.retained==uid or Claims.document_single(viewport.document,request.book_id,uid)) then
+                return uid
+            end
+        end
+        if result.status~='target' then
+            if not result.proof and not verified_origin() then return on_unavailable('order_unavailable',current) end
+            return on_unavailable(result.status)
+        end
         return host:openReaderChapter(book,{chapterUid=result.chapter_uid},function()
             return current() and catalog_current()
-        end)
+        end,{get_current_chapter=verified_origin,is_current=current})
     end,{max_bytes=65536,message=_('Checking chapter order…\nTap or press a key to cancel.')})
     return true
 end

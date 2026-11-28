@@ -69,6 +69,24 @@ c=menu();c.on_next()
 assert(opened.options.cached_only and opened.options.on_cache_miss())
 assert(saved_picker and saved_picker.load_book()==fresh and saved_picker.unavailable_chapter=='3'
     and saved_picker.subtitle=='Chapter unavailable offline','offline cache miss did not offer the saved picker')
+do
+    local live=true
+    function host:startOfflineAdjacent(id,expected,direction,current,unavailable)
+        assert(id=='123' and expected.current=='2' and direction==1 and current())
+        unavailable('order_unavailable',function() return live end)
+        return true
+    end
+    saved_picker=nil;menu().on_next()
+    assert(saved_picker and saved_picker.subtitle=='Chapter order is unavailable offline' and saved_picker.is_current(),
+        'a missing offline order did not open the saved picker')
+    live=false;assert(not saved_picker.is_current(),'fallback accepted a stale viewport')
+    host.startOfflineAdjacent=Navigation.startOfflineAdjacent
+    live=true
+    host:openReaderChapter(fresh,catalog[3],function() return live end,
+        {get_current_chapter=function() return '2' end,is_current=function() return live end})
+    assert(opened.options.on_cache_invalid() and saved_picker.current_chapter=='2' and saved_picker.unavailable_chapter=='3')
+    live=false;assert(not saved_picker.is_current(),'cache-miss picker accepted an old reading position')
+end
 network=true
 do
     fresh.chapters=catalog

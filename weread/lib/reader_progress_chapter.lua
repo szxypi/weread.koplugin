@@ -131,6 +131,18 @@ local function target_at(catalog,index,direction,expected,combined)
     if current_count==1 and target_count==1 then return target end
 end
 
+local function terminal_status(catalog,index,direction)
+    if not index then return nil end
+    local boundary=direction==1 and index==#catalog and 'last' or direction==-1 and index==1 and 'first'
+    if not boundary then return nil end
+    local uid=id(catalog[index])
+    if not uid then return nil end
+    for i,row in ipairs(catalog) do
+        if i~=index and id(row)==uid then return nil end
+    end
+    return boundary
+end
+
 -- The worker reads the current catalog and archive. The caller authenticates
 -- the open KOReader document and the saved catalog revision before navigation.
 function M.prepare_offline(host,request,expected,stamp)
@@ -140,8 +152,7 @@ function M.prepare_offline(host,request,expected,stamp)
     if source==false then return nil end
     local result={identity=M.book_identity(book),catalog=source}
     if type(catalog)~='table' or #catalog==0 then
-        if not expected then result.status='no_catalog';return result end
-        return nil
+        result.status='order_unavailable';return result
     end
     if not source then return nil end
     book.chapters=catalog
@@ -160,15 +171,22 @@ function M.prepare_offline(host,request,expected,stamp)
             local current,ending=M.combined_catalog_positions(book,proof,proof.viewport_member)
             if expected and expected.from_viewport then index=current else index=ending end
         end
-        if not index and not expected then result.status='unverified_combined';return result end
     else
         if expected and expected.combined_file then return nil end
         index=M.index_of(catalog,evidence.uid)
         if evidence.retained then result.retained=evidence.uid end
     end
     local target=target_at(catalog,index,request.direction,expected,evidence.combined)
-    if target then result.status,result.chapter_uid='target',id(target);return result end
-    if not expected and (not index or index==#catalog) then result.status='last';return result end
+    if target then
+        result.status,result.chapter_uid,result.origin_uid='target',id(target),id(catalog[index])
+        return result
+    end
+    if not expected then
+        local boundary=terminal_status(catalog,index,request.direction)
+        result.status=boundary or 'order_unavailable'
+        if boundary then result.origin_uid=id(catalog[index]) end
+        return result
+    end
 end
 
 function M.resolve(host,expected,direction)

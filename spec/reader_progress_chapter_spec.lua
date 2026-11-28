@@ -77,4 +77,30 @@ page_flow=0
 opf=opf..' changed'
 assert(not Resolve.resolve(host,at_end,1),'the open document did not match the verified file')
 assert(not Resolve.resolve(host,from_viewport,-1),'viewport check accepted a replaced EPUB manifest')
+do
+    reset()
+    local source={kind='sqlite',revision='synthetic'}
+    require('weread.lib.cached_catalog_snapshot').read=function() return catalog,source end
+    local uid='2'
+    host.getChapterFileEvidence=function() return {uid=uid} end
+    local request={book_id='1',file='/2.epub',direction=1}
+    local function offline(selection)
+        return Resolve.prepare_offline(host,request,selection,function() return 'stamp' end)
+    end
+    local target_result=assert(offline(expected))
+    assert(target_result.status=='target' and target_result.chapter_uid=='3' and target_result.origin_uid=='2',
+        'the worker lost the origin of a verified neighbor')
+    catalog={{chapterUid='1'},{chapterUid='3'}}
+    assert(offline().status=='order_unavailable' and not offline(expected),'missing position was treated as the last chapter')
+    catalog={{chapterUid='2'},{chapterUid='3'},{chapterUid='3'}}
+    assert(offline().status=='order_unavailable','an ambiguous successor was treated as a terminal boundary')
+    catalog={{chapterUid='1'},{chapterUid='2'}}
+    local ending=assert(offline());assert(ending.status=='last' and ending.origin_uid=='2')
+    request.direction=-1;uid='1'
+    assert(offline().status=='first')
+    catalog[3]={chapterUid='1'}
+    assert(offline().status=='order_unavailable','duplicate origin was accepted as the first chapter')
+    catalog={}
+    assert(offline(expected).status=='order_unavailable','a missing catalog suppressed the safe picker')
+end
 print('reader_progress_chapter_spec: independent catalog and mapping checks passed')

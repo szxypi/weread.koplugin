@@ -211,7 +211,8 @@ local function check_saved_chapter_picker(reader, with_standalone)
         pump(function() return current._saved_chapter_menu~=nil end)
         menu=assert(current._saved_chapter_menu)
         assert(Reader.instance==reader and menu.subtitle==tr('Chapter unavailable offline')
-            and #menu.item_table==1 and menu.item_table[1].chapter_id=='2',
+            and #menu.item_table==1 and menu.item_table[1].chapter_id=='2'
+            and menu.item_table[1].text:find(tr('Current chapter'),1,true)==1,
             'progress panel offered or opened a stale chapter copy')
         clean(reader)
         patch(current,{cached_chapters={['2']=single,['4']=single..'.missing'}})
@@ -220,6 +221,24 @@ local function check_saved_chapter_picker(reader, with_standalone)
     local catalog_path=assert(require('weread.lib.content').catalog_cache_path(current.settings,book(current)))
     assert(os.remove(catalog_path))
     if with_standalone then
+        local without_open_chapter={}
+        for i=1,original_count do
+            local chapter=long_catalog[i]
+            if tostring(chapter.chapterUid)~='2' then without_open_chapter[#without_open_chapter+1]=chapter end
+        end
+        local open_path=reader.document.file
+        patch(current,{chapters=false,cached_chapters={['2']=open_path,['4']=standalone_next}})
+        assert(current.library_db:putChapters(id,without_open_chapter))
+        turn_past_end('next_file')
+        local end_page=reader:getCurrentPage()
+        pump(function() return not current._cached_chapter_open and not current._saved_chapter_load end)
+        menu=assert(current._saved_chapter_menu,'a catalog missing the open chapter suppressed the saved picker')
+        assert(Reader.instance==reader and reader.document.file==open_path and reader:getCurrentPage()==end_page
+            and menu.subtitle==tr('Chapter order is unavailable offline') and #menu.item_table==2,
+            'unverified chapter order changed the open file, page, or list')
+        clean(reader)
+        assert(current.library_db:putChapters(id,{}))
+        patch(current,{cached_chapters={['2']=open_path,['4']=open_path..'.missing'}})
         menu=picker()
         pump(function() return menu.item_table[1].text=='合成重复章节' end)
         assert(#menu.item_table==1 and menu.item_table[1].chapter_id=='2',
@@ -241,6 +260,17 @@ local function check_saved_chapter_picker(reader, with_standalone)
     local previous_size=G_reader_settings:readSetting('items_per_page')
     G_reader_settings:saveSetting('items_per_page',3)
     if with_standalone then
+        clean(reader)
+        local Context=require('weread.lib.reader_progress_context')
+        local viewport=assert(Context.capture(current))
+        current:showSavedChapters(id,nil,{is_current=function() return Context.current(current,viewport) end,
+            load_book=function() return book(current) end,current_chapter='4'})
+        pump(function() return not current._saved_chapter_load end)
+        local anchored=assert(current._saved_chapter_menu)
+        assert(anchored.page==anchored:getPageNumber(4) and anchored.page>1
+            and anchored:getFocusItem().entry.chapter_id=='4'
+            and anchored.item_table[4].text:find(tr('Current chapter'),1,true)==1,
+            'saved picker did not restore the opening chapter on its own page')
         menu=picker()
     else
         turn_past_end('pop-up')

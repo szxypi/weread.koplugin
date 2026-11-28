@@ -2598,7 +2598,7 @@ local function show_saved_chapter_list(self, source, rows)
         return menu and self._saved_chapter_menu == menu and not menu._shelf_closed and source.current()
     end
     local function items()
-        local entries = {}
+        local entries, anchor = {}, nil
         visible = {}
         if not counts and not full_counts then
             full_counts={}
@@ -2611,13 +2611,17 @@ local function show_saved_chapter_list(self, source, rows)
             if not row.position and title_counts[row.title]>1 then
                 text=text..' · '..T(_('Chapter ID %1'),row.chapterUid)
             end
+            if reader and row.chapterUid==reader.current_chapter then
+                text=_('Current chapter')..' · '..text
+                anchor=index
+            end
             local entry = { text = text, chapter_id = row.chapterUid, select_enabled = not row.unavailable,
                 mandatory = row.unavailable and unavailable_label or nil }
             visible[entry] = row
             entries[index] = entry
         end
         if matches and #matches==0 then entries[1]={text=_('No matching chapters.'),select_enabled=false} end
-        return entries
+        return entries,anchor
     end
     local function browse_position()
         local first=menu:getFirstVisibleItemIndex()
@@ -2640,7 +2644,8 @@ local function show_saved_chapter_list(self, source, rows)
         menu:switchItemTable(nil,entries,focus or anchor or position and position.first,nil,menu.subtitle)
         menu.itemnumber=nil
     end
-    menu = self:showList(_('Downloaded chapters'), items(), _('No downloaded chapters found.'), {
+    local initial_items,initial_index=items()
+    menu = self:showList(_('Downloaded chapters'), initial_items, _('No downloaded chapters found.'), {
         left_icon='appbar.search', subtitle=subtitle, on_choice=function(entry)
             local chapter = visible[entry]
             if not current() or not chapter or chapter.unavailable then return end
@@ -2668,6 +2673,11 @@ local function show_saved_chapter_list(self, source, rows)
     })
     if not menu then return end
     self._saved_chapter_menu = menu
+    if initial_index then
+        menu.itemnumber=initial_index
+        menu:onGotoPage(menu:getPageNumber(initial_index))
+        menu.itemnumber=nil
+    end
     menu.onMenuHold = function(_menu, entry)
         if reader then return true end
         local chapter = visible[entry]
@@ -3620,11 +3630,15 @@ function M:openChapter(book, chapter, on_downloaded, options)
         self:downloadChapterAndRead(book,chapter,complete,current,confirmation_text)
     end
     local cached_only=options and options.cached_only
+    local function unavailable(callback)
+        if cached_only and callback then return current() and callback() end
+        self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
+        return false
+    end
     local function finish(result)
         if type(result)~='table' or result.error or result.changed
             or background and result.path and (not result.stamp or loader.stamp(result.path)~=result.stamp) then
-            self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
-            return false
+            return unavailable(options and options.on_cache_invalid)
         end
         if result.proof then
             return require('weread.ui.combined_chapter_navigation').open(self,book,chapter,result.path,current,result.proof,result.partial)
@@ -3638,9 +3652,7 @@ function M:openChapter(book, chapter, on_downloaded, options)
             self:openFile(result.path,nil,book,resume_current)
             return true
         elseif cached_only then
-            if options.on_cache_miss then return current() and options.on_cache_miss() end
-            self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
-            return false
+            return unavailable(options.on_cache_miss)
         elseif result.ambiguous then
             download(_('This cached file cannot be confirmed as the selected chapter. Download it again? The old file and notes are kept.'))
         elseif not self.downloader:promotePrefetch(book, chapter, current) then
