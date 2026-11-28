@@ -294,7 +294,13 @@ local function check_saved_chapter_picker(reader, with_standalone)
             and anchored:getFocusItem().entry.chapter_id=='4'
             and anchored.item_table[4].text:find(tr('Current chapter'),1,true)==1,
             'saved picker did not restore the opening chapter on its own page')
+        local ChapterSearch=require('weread.ui.chapter_search')
+        local label,labels=ChapterSearch.label,0
+        ChapterSearch.label=function(...) labels=labels+1;return label(...) end
         menu=picker()
+        ChapterSearch.label=label
+        assert(labels==menu.perpage and labels<#menu.item_table,
+            'opening downloaded chapters formatted labels outside its visible page')
     else
         turn_past_end('pop-up')
         pump(function() return not current._cached_chapter_open end)
@@ -326,8 +332,11 @@ local function check_saved_chapter_picker(reader, with_standalone)
         local search=assert(menu._shelf_popup)
         search:setInputText(value);search.buttons[1][2].callback()
     end
+    local stale=menu.item_table[5]
     query('合成重复章节')
     assert(#menu.item_table==2 and menu.item_table[1].chapter_id=='2' and menu.item_table[2].chapter_id=='4')
+    menu:onMenuSelect(stale)
+    assert(not current._cached_chapter_open,'a chapter from the previous result list could still be opened')
     UI:forceRePaint()
     assert(menu.title_bar.left_button).callback()
     assert(menu._shelf_popup).buttons[1][1].callback()

@@ -2590,64 +2590,65 @@ local function show_saved_chapter_list(self, source, rows)
     local filter_titles = ChapterSearch.title_filter(rows,nil,true)
     local Popup = require('weread.ui.shelf_popup')
     local Cleanup = require('weread.ui.book_cache_cleanup')
-    local query, menu, visible = '', nil, nil
+    local query, menu, entry_type = '', nil, nil
     local unfiltered_position, matches, counts, full_counts
     local subtitle = reader and (reader.subtitle or '') or _('Hold a separately downloaded chapter to remove its copy')
+    local current_chapter = reader and reader.current_chapter
     local unavailable_label = _('Unavailable offline')
     local function current()
         return menu and self._saved_chapter_menu == menu and not menu._shelf_closed and source.current()
     end
     local function items()
         local entries, anchor = {}, nil
-        visible = {}
-        if not counts and not full_counts then
-            full_counts={}
-            for _,row in ipairs(rows) do full_counts[row.title]=(full_counts[row.title] or 0)+1 end
-        end
+        local count_titles = not counts and not full_counts
+        if count_titles then full_counts = {} end
         local title_counts = counts or full_counts
-        for index=1,(matches and #matches or #rows) do
+        -- KOReader's fixed-height Menu reads labels only for the current page.
+        entry_type = {__index=function(entry, key)
+            local row = entry.chapter
+            if key == 'text' then
+                local text = ChapterSearch.label(row.title, row.position, title_counts)
+                if not row.position and title_counts[row.title] > 1 then
+                    text = text .. ' · ' .. T(_('Chapter ID %1'), row.chapterUid)
+                end
+                if row.chapterUid == current_chapter then text = _('Current chapter') .. ' · ' .. text end
+                return text
+            elseif key == 'select_enabled' then
+                return not row.unavailable
+            elseif key == 'mandatory' and row.unavailable then
+                return unavailable_label
+            end
+        end}
+        for index = 1, (matches and #matches or #rows) do
             local row = rows[matches and matches[index] or index]
-            local text = ChapterSearch.label(row.title, row.position, title_counts)
-            if not row.position and title_counts[row.title]>1 then
-                text=text..' · '..T(_('Chapter ID %1'),row.chapterUid)
+            if count_titles then
+                full_counts[row.title] = (full_counts[row.title] or 0) + 1
             end
-            if reader and row.chapterUid==reader.current_chapter then
-                text=_('Current chapter')..' · '..text
-                anchor=index
-            end
-            local entry = { text = text, chapter_id = row.chapterUid, select_enabled = not row.unavailable,
-                mandatory = row.unavailable and unavailable_label or nil }
-            visible[entry] = row
-            entries[index] = entry
+            if not matches and row.chapterUid == current_chapter then anchor = index end
+            entries[index] = setmetatable({chapter=row, chapter_id=row.chapterUid}, entry_type)
         end
         if matches and #matches==0 then entries[1]={text=_('No matching chapters.'),select_enabled=false} end
         return entries,anchor
     end
+    local function active_chapter(entry)
+        if getmetatable(entry) == entry_type then return entry.chapter end
+    end
     local function browse_position()
-        local first=menu:getFirstVisibleItemIndex()
-        local item=menu.item_table[first]
-        local focus=menu:getFocusItem()
-        return {first=first,chapter_id=item and item.chapter_id,
-            focus_id=focus and focus.entry and focus.entry.chapter_id}
+        local focus = menu:getFocusItem()
+        return {first=menu:getFirstVisibleItemIndex(), focus=focus and focus.entry and focus.idx}
     end
     local function rebuild(position)
-        local entries=items()
-        local anchor,focus
-        if position then
-            for index,item in ipairs(entries) do
-                if item.chapter_id and item.chapter_id==position.chapter_id then anchor=index end
-                if item.chapter_id and item.chapter_id==position.focus_id then focus=index end
-            end
-        end
+        local entries = items()
+        local focus = position and position.focus
         menu.subtitle=query~='' and T(_('Chapter filter: %1'),query) or subtitle
         menu.itemnumber=focus
-        menu:switchItemTable(nil,entries,focus or anchor or position and position.first,nil,menu.subtitle)
+        menu:switchItemTable(nil,entries,focus or position and position.first,nil,menu.subtitle)
         menu.itemnumber=nil
     end
     local initial_items,initial_index=items()
     menu = self:showList(_('Downloaded chapters'), initial_items, _('No downloaded chapters found.'), {
         left_icon='appbar.search', subtitle=subtitle, on_choice=function(entry)
-            local chapter = visible[entry]
+            local chapter = active_chapter(entry)
             if not current() or not chapter or chapter.unavailable then return end
             ChapterSearch.cancel(self, menu)
             local fresh = source.load_book()
@@ -2659,10 +2660,10 @@ local function show_saved_chapter_list(self, source, rows)
                 background = true,
                 owner = menu,
                 is_current = function()
-                    return current() and menu.page==page and visible[entry]==chapter and not menu._shelf_popup
+                    return current() and menu.page==page and active_chapter(entry)==chapter and not menu._shelf_popup
                 end,
                 on_cache_miss = function()
-                    if not current() or visible[entry] ~= chapter then return false end
+                    if not current() or active_chapter(entry) ~= chapter then return false end
                     chapter.unavailable = true
                     ChapterSearch.mark_unavailable(menu, entry)
                     self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
@@ -2680,7 +2681,7 @@ local function show_saved_chapter_list(self, source, rows)
     end
     menu.onMenuHold = function(_menu, entry)
         if reader then return true end
-        local chapter = visible[entry]
+        local chapter = active_chapter(entry)
         if not current() or not chapter then return true end
         ChapterSearch.cancel(self, menu)
         local path = chapter.cached_path
