@@ -24,6 +24,7 @@ return function(host,mode,catalog,counters,wait,tick)
     end
     assert(Catalog.show(host))
     local owner=assert(host._notebook_owner)
+    wait(function() return not owner.context end)
     assert((owner.value~=nil)==(mode=='live'))
     local function find(menu,key,value)
         for index,item in ipairs(menu.item_table) do

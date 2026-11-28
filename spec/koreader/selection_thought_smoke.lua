@@ -76,6 +76,7 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
         assert(journal:read().phase=='pending' and #journal:drafts()==1,'fresh process lost selection draft or pending operation')
         assert(require('weread.ui.notebook_catalog').show(plugin))
         local notebook=assert(plugin._notebook_owner)
+        pump(function() return not notebook.context end)
         for _i,item in ipairs(notebook.menu.item_table) do if item.text==tr('Local thought drafts') then item.callback();break end end
         pump(function() return not (notebook.editor and notebook.editor.draft_job) end)
         notebook.editor.dialog.item_table[1].callback();UI:forceRePaint()

@@ -176,6 +176,7 @@ local ok,reason=pcall(function()
         local function choose_draft(screenshot)
             expect(Catalog.show(plugin))
             local notebook=assert(plugin._notebook_owner)
+            wait(function() return not notebook.context end)
             list=draft_list(notebook)
             expect(list.item_table[1].mandatory=='合成测试书籍')
             if screenshot then TextSmoke.menu_emoji(list,'😀');shot('notebook-drafts') end
@@ -196,6 +197,7 @@ local ok,reason=pcall(function()
             return previews(...)
         end
         expect(Catalog.show(plugin));local stopped=assert(plugin._notebook_owner)
+        wait(function() return not stopped.context end)
         select(stopped,'Local thought drafts')
         local preview_worker=assert(stopped.editor.draft_job).worker
         local preview_pid=preview_worker.job.pid

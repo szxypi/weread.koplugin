@@ -174,15 +174,32 @@ local ok,reason=pcall(function()
     end
     report.phase='open'
     local tr=require('weread.lib.plugin_util').tr;local entry
+    local Store=require('weread.lib.notebook_catalog_store')
+    local read_saved=Store.read
+    local release_cache_read=5
+    Store.read=function(self)
+        assert(tonumber(ffi.C.getpid())~=parent,'opening the notebook read SQLite on the interface thread')
+        if mode=='reopen' then
+            local deadline=socket.gettime()+20
+            while counters[release_cache_read]==0 do
+                assert(socket.gettime()<deadline,'the interface did not release the local read')
+                socket.sleep(.01)
+            end
+        end
+        return read_saved(self)
+    end
     for _,item in ipairs(plugin:getMainMenuItems()) do if item.text==tr('My notebooks') then entry=item end end
     assert(entry and entry.callback);entry.callback()
-    plugin.isNetworkOnline=online
     local owner=assert(plugin._notebook_owner);local menu=assert(plugin._notebook_menu)
-    if mode=='live' then
-        assert(owner.context and owner.worker.job)
-        local heartbeat=false;UI:scheduleIn(.1,function() heartbeat=true end);wait(function() return heartbeat end)
-        report.worker_heartbeat=true;wait(function() return not owner.context end)
-    else assert(not owner.context and not owner.worker);report.worker_heartbeat=true end
+    assert(owner.context and owner.context.worker.job and menu.item_table[1].text==tr('Loading saved notebooks…'))
+    local heartbeat=false;UI:scheduleIn(.1,function() heartbeat=true end);wait(function() return heartbeat end)
+    if mode=='reopen' then
+        assert(owner.context and not owner.value and counters[0]==0)
+        counters[release_cache_read]=1
+    end
+    report.worker_heartbeat=true;wait(function() return not owner.context end)
+    Store.read=read_saved
+    plugin.isNetworkOnline=online
     assert(same(owner.value,expected))
     if synthetic then
         dofile('/source/spec/koreader/notebook_bulk_case.lua')(plugin,owner,mode,counters,wait,tick)
@@ -427,7 +444,6 @@ local ok,reason=pcall(function()
     end
     assert(not menu._shelf_popup and counters[0]==before_search)
     report.saved_note_search=true
-    local Store=require('weread.lib.notebook_catalog_store')
     assert(same(Store:new(plugin.library_db,plugin.client,plugin.library_db:accountKey()):read(),expected))
     local db=assert(plugin.library_db:open());local _,name,path=db:rowexec('PRAGMA database_list')
     assert(name=='main' and path==plugin.library_db:databasePath())

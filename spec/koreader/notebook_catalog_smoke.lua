@@ -34,6 +34,12 @@ host.showMyCloudThoughts=function(self,id,options)
     self._my_marks_owner={};options.on_open(self._my_marks_owner)
 end
 assert(Catalog.show(host));local menu=assert(host._notebook_menu)
+local UI,socket=require('ui/uimanager'),require('socket')
+local deadline=socket.gettime()+15
+while host._notebook_owner.context do
+    assert(socket.gettime()<deadline,'local notebook read timed out')
+    UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+end
 local book;for _i,item in ipairs(menu.item_table) do if item.text=='合成书籍' then book=item end end
 assert(book);menu:onMenuSelect(book)
 local dialog=assert(menu._shelf_popup);assert(#dialog.buttons==3);dialog.buttons[2][1].callback()

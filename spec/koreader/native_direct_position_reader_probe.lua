@@ -103,6 +103,7 @@ if input.mode:find('^selection_direct_notebook_draft') then
     local original=drafts[1]
     local catalog=require('weread.ui.notebook_catalog')
     assert(catalog.show(host));local notebook=assert(host._notebook_owner)
+    wait(function() return not notebook.context end)
     local tr=require('weread.lib.plugin_util').tr
     local open
     for _,item in ipairs(notebook.menu.item_table) do if item.text==tr('Local thought drafts') then open=item.callback end end

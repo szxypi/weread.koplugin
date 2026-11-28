@@ -290,6 +290,7 @@ local zh = {
     ["Could not open saved notes."] = "无法打开已保存的笔记。",
     ["Opening saved notes…\nTap or press a key to cancel."] = "正在打开已保存的笔记…\n点击屏幕或按键可取消。",
     ["Could not list books with saved notes."] = "无法读取已保存笔记的书籍列表。",
+    ["Loading saved notebooks…"] = "正在读取本机笔记列表…",
     ["Loading saved notebooks…\nTap or press a key to cancel."] = "正在读取本机笔记列表…\n点击屏幕或按键可取消。",
     ["Saved note search results"] = "已保存笔记搜索结果",
     ["Searching saved notes…\nTap or press a key to cancel."] = "正在搜索已保存笔记…\n点击或按任意键取消。",

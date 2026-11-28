@@ -354,6 +354,43 @@ refresh=function(host,owner,automatic)
     end
     return launch()
 end
+
+local function load_saved_catalog(host,owner,search)
+    local context={};owner.context=context
+    local function complete(result)
+        if owner.context~=context then return end
+        owner.context=nil
+        if not current(host,owner) then
+            if host._notebook_owner==owner then M.cancel(host) end
+            return
+        end
+        local read=type(result)=='table' and result.read==true
+            and (result.snapshot==nil or type(result.snapshot)=='table')
+        if read then owner.value=result.snapshot end
+        render(host,owner)
+        if search then
+            require('weread.ui.notebook_search').prompt(host,owner,current)
+        elseif read and not owner.value then
+            refresh(host,owner,true)
+        elseif not read then
+            host:showInfo(_('Could not list books with saved notes.'))
+        end
+    end
+    local ok,worker=pcall(function()
+        return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,
+            max_bytes=Store.MAX_PAYLOAD+65536,fast_start=true}
+    end)
+    if not ok or not worker then complete();return end
+    context.worker=worker
+    local called,started=pcall(worker.start,worker,function()
+        return {read=true,snapshot=owner.store:read()}
+    end,complete)
+    if not called or not started then
+        worker:cancel()
+        complete()
+    end
+end
+
 function M.show(host,options)
     if not host.library_db then return false end
     local scope=host.settings:get_auth_scope()
@@ -366,9 +403,7 @@ function M.show(host,options)
     if not account then return false end
     local owner={scope=scope,account=account,epoch=host.discovery_epoch or 0,session=host._reader_session_gen,sort='original',
         document=host.ui and host.ui.document,store=Store:new(host.library_db,host.client,account)}
-    local ok,value=pcall(owner.store.read,owner.store);owner.value=ok and value or nil
-    if owner.account~=host.library_db:accountKey() or not host.settings:auth_scope_matches(scope) then return false end
-    local menu=host:showList(_('My notebooks'),{{text=_('No saved notebooks. Refresh while online.'),select_enabled=false}},nil,{
+    local menu=host:showList(_('My notebooks'),{{text=_('Loading saved notebooks…'),select_enabled=false}},nil,{
         thought_text=true,on_choice=function(item)
             local index=item.notebook_index
             if index then
@@ -389,10 +424,7 @@ function M.show(host,options)
         if host._notebook_owner==owner then host._notebook_owner=nil;host._notebook_menu=nil end
         if on_close then return on_close(instance,...) end
     end
-    render(host,owner)
-    if options and options.search then
-        require('weread.ui.notebook_search').prompt(host,owner,current)
-    elseif not owner.value then refresh(host,owner,true) end
+    load_saved_catalog(host,owner,options and options.search)
     return true
 end
 return M
