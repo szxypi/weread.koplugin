@@ -660,10 +660,11 @@ function LibraryDB:getBook(book_id)
     return ok and result or nil
 end
 
--- The time ledger requests at most one page of book identities at a time.
-function LibraryDB:getBookTitles(ids)
+local function book_titles(self, ids, shelf_only)
     local titles={}
-    if type(ids)~='table' or #ids>20 then return titles end
+    -- The offline changes view can contain 1,000 intents of each kind.
+    local limit=shelf_only and 2000 or 20
+    if type(ids)~='table' or #ids>limit then return titles end
     local keys,seen={},{}
     for _,value in ipairs(ids) do
         local id=ShelfSnapshot.identity(value)
@@ -675,17 +676,39 @@ function LibraryDB:getBookTitles(ids)
     if not db then return titles end
     local stmt
     local ok=pcall(function()
-        local parameters=string.rep('?,',#keys-1)..'?'
-        stmt=prepare_book_payload(db,'book_id, ','book_id IN ('..parameters..')')
-        local row=stmt:bind(unpack(keys)):step()
-        while row do
-            local book=shelf_book(decode(row[2]),row[1])
-            if book and type(book.title)=='string' and book.title~='' then titles[row[1]]=book.title end
-            row=stmt:step()
+        local batch=256
+        local multiple=#keys>batch
+        if multiple then db:exec('BEGIN') end
+        for first=1,#keys,batch do
+            local last=math.min(first+batch-1,#keys)
+            local parameters=string.rep('?,',last-first)..'?'
+            local where='book_id IN ('..parameters..')'
+            if shelf_only then
+                -- The offline menu falls back to the saved shelf snapshot.
+                stmt=db:prepare([[SELECT book_id, CASE WHEN length(CAST(payload AS BLOB))<=262144 THEN payload END
+                    FROM books WHERE on_shelf=1 AND ]]..where)
+            else stmt=prepare_book_payload(db,'book_id, ',where) end
+            local row=stmt:bind(unpack(keys,first,last)):step()
+            while row do
+                local book=shelf_book(decode(row[2]),row[1])
+                if book and type(book.title)=='string' and book.title~='' then titles[row[1]]=book.title end
+                row=stmt:step()
+            end
+            close_statement(stmt);stmt=nil
         end
+        if multiple then db:exec('COMMIT') end
     end)
     close_statement(stmt);pcall(function() db:close() end)
     return ok and self:accountKey()==account and titles or {}
+end
+
+-- The time ledger reads one page of titles, with detail metadata preferred.
+function LibraryDB:getBookTitles(ids)
+    return book_titles(self,ids,false)
+end
+
+function LibraryDB:getShelfTitles(ids)
+    return book_titles(self,ids,true)
 end
 
 -- A shelf state must come from the last account shelf snapshot, never an old

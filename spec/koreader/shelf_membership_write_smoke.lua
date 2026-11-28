@@ -62,6 +62,54 @@ return function(reader,plugin,pump,shot,clean_popups)
     -- dispatch. The real SQLite queue and production worker must agree.
     local connected=plugin.isNetworkConnected
     local paused_preflights=0
+    local function check_large_queue()
+        local Changes=require('weread.ui.offline_changes')
+        local Finish=require('weread.ui.finish_offline')
+        local Member=require('weread.ui.membership_offline')
+        local ShelfState=require('weread.ui.shelf_state')
+        local Library=require('weread.lib.library_db')
+        local directory=plugin.settings.data_dir..'/offline-title-fixture'
+        assert(require('libs/libkoreader-lfs').mkdir(directory))
+        local book_db=Library:new({data_dir=directory,get=function(_,key,default)
+            return key=='account' and {user_vid='990341'} or default
+        end})
+        local books,entries={},{}
+        for index=1,600 do
+            local book_id=tostring(950000+index)
+            books[index]={bookId=book_id,title='Synthetic cached book '..index}
+            entries[index]={book_id=book_id,id=string.format('%032x',index),before=false,desired=true,
+                phase=index==600 and 'dispatching' or 'queued',created_at=index}
+        end
+        assert(book_db:cacheShelf(books))
+        local finish_list,member_list,finish_get=Finish.list,Member.list,Finish.get
+        local lookup,shelf=plugin.settings.book_title_lookup,plugin.shelf_regular
+        local get_titles,show_status=plugin.library_db.getShelfTitles,ShelfState.show
+        local selected,called
+        Finish.list=function() return entries end
+        Member.list=function() return {} end
+        Finish.get=function(_,book_id) if book_id=='950600' then return entries[600] end end
+        plugin.shelf_regular=nil
+        plugin.settings.book_title_lookup=function() return function() end end
+        plugin.library_db.getShelfTitles=function(_,ids)
+            assert(tonumber(require('ffi').C.getpid())~=parent and not called and #ids==600)
+            called=true
+            return book_db:getShelfTitles(ids)
+        end
+        ShelfState.show=function(_,book_id) selected=book_id end
+        assert(Changes.show(plugin))
+        local menu=assert(plugin._offline_changes_menu)
+        pump(function() return not menu._offline_worker end)
+        assert(#menu.item_table==600)
+        local item=menu.item_table[600]
+        assert(not rawget(item,'text') and not rawget(item,'mandatory') and not rawget(item,'callback'))
+        menu:onGotoPage(menu:getPageNumber(600));UI:forceRePaint()
+        assert(item.text=='Synthetic cached book 600' and item.mandatory:find(tr('Needs review'),1,true))
+        menu:onMenuSelect(item)
+        assert(selected=='950600' and not rawget(item,'callback') and not plugin._offline_changes_menu)
+        Finish.list,Member.list,Finish.get=finish_list,member_list,finish_get
+        plugin.settings.book_title_lookup,plugin.shelf_regular=lookup,shelf
+        plugin.library_db.getShelfTitles,ShelfState.show=get_titles,show_status
+    end
     local function offline_change(expected_before)
         clean_popups(reader);plugin.isNetworkConnected=function() return false end
         assert(plugin:showShelfState(id));row('Change cloud membership').callback()
@@ -79,6 +127,7 @@ return function(reader,plugin,pump,shot,clean_popups)
             extra_finish=assert(finish_queue:put('987654322',false,true))
         end
         clean_popups(reader)
+        if expected_before then check_large_queue() end
         local Changes=require('weread.ui.offline_changes')
         local Finish=require('weread.ui.finish_offline')
         local list,lookup=Finish.list,plugin.settings.book_title_lookup

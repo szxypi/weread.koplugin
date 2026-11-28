@@ -24,9 +24,13 @@ package.preload['weread.ui.shelf_popup']=function() return {
     close=function(owner) local view=owner._shelf_popup;owner._shelf_popup=nil;if view then UI:close(view) end end,
     show=function(owner,view) owner._shelf_popup=view end,
 } end
-package.preload['weread.lib.plugin_util']=function() return {tr=function(v) return v end,
-    T=function(text,...) for i=1,select('#',...) do text=text:gsub('%%'..i,tostring(select(i,...))) end;return text end} end
 local state
+package.preload['weread.lib.plugin_util']=function() return {tr=function(v) return v end,
+    T=function(text,...)
+        state.formats=state.formats+1
+        for i=1,select('#',...) do text=text:gsub('%%'..i,tostring(select(i,...))) end
+        return text
+    end} end
 local function module(kind)
     return {list=function() state.reads=state.reads+1;if state.error==kind then return nil,'storage' end;return state[kind] end,
         get=function(_host,id) if state.get_error==kind then return nil,'storage' end
@@ -41,15 +45,16 @@ local function entry(id,kind,phase,time,title)
     return {book_id=id,id=kind..id,phase=phase,created_at=time,before=false,desired=true,title=title}
 end
 local function fixture()
-    state={account='first',reads=0,finished={entry('41','f','queued',2)},members={entry('42','m','queued',1,'Saved title')}}
+    state={account='first',reads=0,formats=0,finished={entry('41','f','queued',2)},members={entry('42','m','queued',1,'Saved title')}}
     local host={client={},library_db={},ui={document={}},shelf_regular={{bookId='41',title='Shelf title'}},settings={}}
     function host.library_db:accountKey() return state.account end
     function host.library_db:open() end
     function host.settings:get() error('the list loaded every book') end
     function host:showInfo(message) state.info=message end
-    function host:showList(title,items)
+    function host:showList(title,items,_,options)
         state.items=items
-        return {title=title,item_table=items,switchItemTable=function(menu,_,rows) menu.item_table=rows;state.items=rows end}
+        return {title=title,item_table=items,onMenuChoice=function(_,item) options.on_choice(item) end,
+            switchItemTable=function(menu,_,rows) menu.item_table=rows;state.items=rows end}
     end
     function host:isNetworkConnected() error('local list must not use network') end
     return host
@@ -63,15 +68,28 @@ expect(Changes.show(host),'list did not open')
 expect(state.reads==0 and state.items[1].text=='Loading offline changes…' and not state.items[1].select_enabled,
     'opening waited for the local queue or allowed selecting an unloaded row')
 drain()
+expect(state.formats==0 and not rawget(state.items[1],'callback') and getmetatable(state.items[1])==getmetatable(state.items[2]),
+    'opening the menu formatted rows or allocated callbacks before display')
 expect(#state.items==2 and state.items[1].text=='Saved title' and state.items[2].text=='Shelf title','sort or identity failed')
 expect(state.items[1].mandatory=='Add to shelf · Pending sync' and state.items[2].mandatory=='Mark finished · Pending sync','action labels lost')
 expect(host.shelf_view._shelf_popup==host._offline_changes_menu,'shelf did not own list')
-state.items[1].callback();expect(state.selected=='42' and not host._offline_changes_menu,'selection did not open current shelf status')
+host._offline_changes_menu:onMenuChoice(state.items[1])
+expect(state.selected=='42' and not host._offline_changes_menu and not rawget(state.items[1],'callback'),
+    'native selection did not open current shelf status or allocated a row callback')
 host=fixture();state.members[1].title='';expect(show(host),'missing-title list failed')
 expect(state.items[1].text=='Book ID: 42','missing title was guessed')
-host=fixture();host.shelf_regular=nil
-function host.library_db:getShelfEntry(id) assert(id=='41');return {book={bookId=id,title='Cached shelf title'}} end
-expect(show(host) and state.items[2].text=='Cached shelf title','cached shelf title was not loaded in the main menu')
+host=fixture();host.shelf_regular=nil;state.members[1].title=''
+state.finished[2]=entry('43','f','queued',3)
+host.discovery_state={account='first',books={{bookId='43',title='Current discovery title'}}}
+local batches=0
+function host.library_db:getShelfTitles(ids)
+    batches=batches+1;table.sort(ids)
+    assert(table.concat(ids,',')=='41,43','already resolved book was sent to SQLite')
+    return {['41']='Cached shelf title'}
+end
+function host.settings:book_title_lookup() return function(id) if id=='42' then return 'Local priority' end end end
+expect(show(host) and batches==1 and state.items[1].text=='Local priority' and state.items[2].text=='Cached shelf title'
+    and state.items[3].text=='Current discovery title','batch lookup lost title priority or an available fallback')
 host=fixture()
 function host.settings:book_title_lookup()
     return function(id) assert(id=='41');return 'Local title' end

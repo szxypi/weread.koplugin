@@ -176,6 +176,58 @@ do
         'read-only batch failed the old book schema or account isolation')
     account=primary
 end
+do
+    local ids, shelf={}, {}
+    for i=1,520 do
+        local id=tostring(300000+i)
+        ids[i],shelf[i]=id,{bookId=id,title='Shelf title '..i}
+    end
+    ids[521],ids[522]='local-only','300001'
+    assert(db:cacheShelf(shelf) and db:putBook({bookId='300001',title='Detail title'})
+        and db:putBook({bookId='local-only',title='Outside shelf'}))
+    local writer=LibraryDB:new(settings)
+    local writable=assert(writer:open())
+    local update=writable:prepare('UPDATE books SET payload=? WHERE book_id=?')
+    update:bind('broken','300518'):step()
+    update:reset():bind(require('json').encode({bookId='300519',title=string.rep('x',262144)}),'300519'):step()
+    update:close();writable:close()
+    local old_open,opens,queries,committed=db.openRead,0,0,false
+    function db:openRead()
+        opens=opens+1
+        local reader=assert(old_open(self))
+        local prepare=reader.prepare
+        reader.prepare=function(read_connection,query)
+            local stmt=prepare(read_connection,query)
+            if query:find('FROM books WHERE on_shelf=1',1,true) then
+                queries=queries+1
+                if queries==2 then
+                    local another=assert(writer:open())
+                    local change=another:prepare('UPDATE books SET payload=? WHERE book_id=?')
+                    change:bind(require('json').encode({bookId='300520',title='New shelf title'}),'300520'):step()
+                    change:close();another:close();committed=true
+                end
+            end
+            return stmt
+        end
+        return reader
+    end
+    local titles=db:getShelfTitles(ids)
+    db.openRead=old_open
+    assert(committed and opens==1 and queries==3 and titles['300520']=='Shelf title 520'
+        and db:getShelfTitles({'300520'})['300520']=='New shelf title',
+        'title groups did not use one bounded, consistent SQLite snapshot')
+    assert(titles['300001']=='Shelf title 1' and db:getBookTitles({'300001'})['300001']=='Detail title'
+        and not titles['300518'] and not titles['300519'] and not titles['local-only'],
+        'shelf titles accepted details, damaged rows, or oversize payloads')
+    local primary=account
+    function db:openRead()
+        local reader=old_open(self)
+        account={user_vid=user..'-other'}
+        return reader
+    end
+    assert(not next(db:getShelfTitles({'300001'})),'cached shelf titles escaped their account')
+    db.openRead,account=old_open,primary
+end
 assert(db:cacheShelf({}, {}))
 assert(#db:getShelf() == 0 and #db:getShelfArchives() == 0, "empty snapshot retained stale data")
 assert(not db:getShelfEntry('1'),'removed shelf entry retained a status snapshot')

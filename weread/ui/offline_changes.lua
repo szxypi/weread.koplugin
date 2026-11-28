@@ -48,17 +48,21 @@ local function title_map(host,records,account)
         local ok,result=pcall(host.settings.book_title_lookup,host.settings)
         if ok and type(result)=='function' then lookup=result end
     end
+    local missing={}
     for id in pairs(wanted) do
         local title
         if lookup then
             local ok,value=pcall(lookup,id)
             if ok then title=usable_title(value) end
         end
-        if not title and not host.shelf_regular and host.library_db.getShelfEntry then
-            local found,entry=pcall(host.library_db.getShelfEntry,host.library_db,id)
-            title=found and entry and ShelfSnapshot.persisted_id(entry.book)==id and usable_title(entry.book.title)
+        if title then titles[id]=title
+        elseif not host.shelf_regular then missing[#missing+1]=id end
+    end
+    if #missing>0 then
+        local ok,cached=pcall(host.library_db.getShelfTitles,host.library_db,missing)
+        if ok and type(cached)=='table' then
+            for _,id in ipairs(missing) do titles[id]=usable_title(cached[id]) or titles[id] end
         end
-        if title then titles[id]=title end
     end
     return titles
 end
@@ -95,16 +99,52 @@ function M.show(host)
     end
     local owner=context(host)
     if not current(host,owner) then host:showInfo(_('Sign in to view offline changes.'));return false end
-    local menu=host:showList(_('Offline changes'),status_row('Loading offline changes…'))
-    if not menu then return false end
-    host._offline_changes_menu=menu;menu._offline_owner=owner.owner
     local modules={
         finish=require('weread.ui.finish_offline'),membership=require('weread.ui.membership_offline'),
     }
+    local menu,load
     local function active()
-        return host._offline_changes_menu==menu and current(host,owner)
+        return menu and host._offline_changes_menu==menu and current(host,owner)
             and (not owner.owner or Popup.current(owner.owner,menu))
     end
+    local function valid_item(item)
+        return active() and not menu._offline_worker and type(item)=='table' and item.offline_index
+            and menu.item_table[item.offline_index]==item
+    end
+    local function select_item(item)
+        if not valid_item(item) then return end
+        local record=item.offline_record
+        local entry=record.value
+        local ok,fresh,reason=pcall(modules[record.kind].get,host,entry.book_id)
+        if not valid_item(item) then return end
+        if not ok or reason then host:showInfo(_('Could not read offline changes.'));return end
+        if not fresh or fresh.id~=entry.id or fresh.phase~=entry.phase
+            or fresh.before~=entry.before or fresh.desired~=entry.desired then
+            load(true)
+            return
+        end
+        M.cancel(host)
+        require('weread.ui.shelf_state').show(host,entry.book_id)
+    end
+    local row_layout={__index=function(item,key)
+        local record=item.offline_record
+        local entry=record.value
+        if key=='text' then return record.title or T(_('Book ID: %1'),entry.book_id) end
+        if key=='mandatory' then
+            local action=record.kind=='finish' and (entry.desired and _('Mark finished') or _('Mark unfinished'))
+                or (entry.desired and _('Add to shelf') or _('Remove from shelf'))
+            local status=_(entry.phase=='queued' and 'Pending sync' or 'Needs review')
+            return T(_('%1 · %2'),action,status)
+        end
+        if key=='callback' then
+            local callback=function() select_item(item) end
+            item.callback=callback
+            return callback
+        end
+    end}
+    menu=host:showList(_('Offline changes'),status_row('Loading offline changes…'),nil,{on_choice=select_item})
+    if not menu then return false end
+    host._offline_changes_menu=menu;menu._offline_owner=owner.owner
     local close=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
         if host._offline_changes_menu==widget then host._offline_changes_menu=nil end
@@ -113,35 +153,14 @@ function M.show(host)
         if close then return close(widget,...) end
     end
     if owner.owner then Popup.show(owner.owner,menu,function() end) end
-    local load
-    local generation=0
     local function rows(records)
         local items={}
-        local version=generation
-        for _record_index,record in ipairs(records) do
-            local entry=record.value
-            local title=record.title or T(_('Book ID: %1'),entry.book_id)
-            local action=record.kind=='finish' and (entry.desired and _('Mark finished') or _('Mark unfinished'))
-                or (entry.desired and _('Add to shelf') or _('Remove from shelf'))
-            local status=_(entry.phase=='queued' and 'Pending sync' or 'Needs review')
-            items[#items+1]={text=title,mandatory=T(_('%1 · %2'),action,status),callback=function()
-                if not active() or version~=generation or menu._offline_worker then return end
-                local ok,fresh,reason=pcall(modules[record.kind].get,host,entry.book_id)
-                if not active() or version~=generation then return end
-                if not ok or reason then host:showInfo(_('Could not read offline changes.'));return end
-                if not fresh or fresh.id~=entry.id or fresh.phase~=entry.phase
-                    or fresh.before~=entry.before or fresh.desired~=entry.desired then
-                    load(true)
-                    return
-                end
-                M.cancel(host)
-                require('weread.ui.shelf_state').show(host,entry.book_id)
-            end}
+        for index,record in ipairs(records) do
+            items[index]=setmetatable({offline_record=record,offline_index=index},row_layout)
         end
         return items
     end
     load=function(refresh)
-        generation=generation+1
         local ok,worker=pcall(function()
             return require('weread.lib.memory_worker'):new{
                 scheduler=UI,codec=host.client,max_bytes=4*1024*1024,fast_start=true,
