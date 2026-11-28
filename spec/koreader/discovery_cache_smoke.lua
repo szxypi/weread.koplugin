@@ -2,7 +2,8 @@
 require('setupkoenv')
 package.path=assert(arg[1])..'/?.lua;'..package.path
 local root=assert(arg[2]);assert(root:match('^/dev/shm/'))
-assert(require('libs/libkoreader-lfs').mkdir(root))
+local lfs=require('libs/libkoreader-lfs')
+assert(lfs.mkdir(root))
 local json=require('json');local codec={json_encode=function(_self,v) return json.encode(v) end,json_decode=function(_self,v) return json.decode(v) end}
 local account='900000'
 local library=require('weread.lib.library_db'):new{data_dir=root,get=function(_self,key,default)
@@ -16,6 +17,8 @@ local function state(kind,cursor)
         books={{bookId='900001',title='Synthetic',author='',category='',cover='',searchIdx=20}},loaded_at=100,
         source_kind='native',source_revision='private-revision',session_id='private-session',cookies='private-cookie'}
 end
+expect(store:read()==nil and #assert(store:search_entries())==0 and not lfs.attributes(library:databasePath()),
+    'empty cache reads created an account database')
 local first=state();first._cache_generation=assert(store:write(first));expect(#first._cache_generation==32)
 first.books[1]._public_info={intro='Public excerpt',publisher='Public publisher',newRating=860,newRatingCount=12,token='secret'}
 first._cache_generation=assert(store:write(first))
@@ -62,13 +65,29 @@ expect(projected==1 and reopened.books[1]._public_info.intro=='Public excerpt',
     'restoring the last view projected public details for an unseen batch')
 expect(reopened.cursor==0 and reopened._browse_saved and reopened._browse_position.anchor==2
     and reopened._browse_position.focus=='900001' and not reopened.source_revision and not reopened.session_id)
+do
+    local writer=assert(library:open())
+    writer:exec('BEGIN IMMEDIATE; DELETE FROM discovery_position; DELETE FROM discovery_cache')
+    local open=library.open
+    function library:open() error('cache readers requested a writable connection') end
+    local while_writing=assert(store:read())
+    expect(while_writing._browse_saved and while_writing._browse_position.focus=='900001'
+        and while_writing.cursor==0 and store:read_reference(reference.key,reference.generation,20).cursor==20
+        and store:search_entries()[1].keyword=='Synthetic',
+        'bookstore reads did not use the last committed snapshot while the database was being written')
+    library.open=open
+    writer:exec('ROLLBACK')
+    writer:close()
+end
 rawdb=library:open();expect(rawdb:rowexec('SELECT payload FROM discovery_cache')==raw);rawdb:close()
 expect(not store:remember(browse,{anchor=0}) and not store:remember(browse,{anchor=2,focus='bad\ntext'}))
 expect(store:remember(browse,{anchor=1}) and store:read()._browse_position.focus==nil)
 rawdb=library:open();rawdb:exec("UPDATE discovery_position SET generation='stale'");rawdb:close()
 expect(store:read().cursor==20 and not store:read()._browse_position)
 expect(store:remember(browse,{anchor=1}))
-account='900099';expect(store:read()==nil);account='900000';expect(store:read().cursor==0)
+account='900099';local empty=assert(library:open());empty:close()
+expect(store:read()==nil and #assert(store:search_entries())==0)
+account='900000';expect(store:read().cursor==0)
 local replacement=state();replacement._cache_generation=assert(store:write(replacement));expect(not store:read(first,0).has_more)
 expect(not store:remember(browse,{anchor=2}) and not store:read()._browse_position)
 expect(not store:write(next_page,first,true) and store:read().cursor==0)

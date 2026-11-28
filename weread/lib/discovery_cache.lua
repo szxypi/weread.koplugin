@@ -145,6 +145,20 @@ local function run(self,task)
     pcall(db.close,db)
     if ok then return result,reference end
 end
+local function run_read(self,task)
+    local db=self.library:openRead()
+    if not db then return nil end
+    local ok,result=pcall(function()
+        db:set_busy_timeout(50)
+        -- Position and catalog queries must see the same committed snapshot.
+        db:exec('BEGIN')
+        local value=task(db)
+        db:exec('COMMIT')
+        return value
+    end)
+    pcall(db.close,db)
+    if ok then return result end
+end
 function M:new(library,codec) return setmetatable({library=library,codec=codec},self) end
 local function read(self,db,key,selection)
     local sql='SELECT CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload ELSE NULL END, cache_key, serial FROM discovery_cache'
@@ -212,7 +226,7 @@ local function resume(self,db,resolve_public)
     return state
 end
 function M:read(query,cursor,resolve_public)
-    return run(self,function(db)
+    return run_read(self,function(db)
         if not query and cursor==nil then
             local ok,state=pcall(resume,self,db,resolve_public)
             if ok and state then return state end
@@ -226,7 +240,7 @@ function M:read(query,cursor,resolve_public)
 end
 function M:read_reference(key,generation,cursor)
     if not valid_reference(key,generation) or not integer(cursor) then return nil end
-    return run(self,function(db)
+    return run_read(self,function(db)
         local value,reference=read(self,db,key,{cursor=cursor})
         if reference and reference.generation==generation then return cached_state(value,reference,cursor) end
     end)
@@ -269,7 +283,8 @@ end
 -- List only validated search queries already stored in this account's cache.
 -- Results remain display-only and are reopened with the ordinary cache path.
 function M:search_entries()
-    return run(self,function(db)
+    local entries=run_read(self,function(db)
+        if not statement(db,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='discovery_cache'") then return {} end
         local stmt=db:prepare([[SELECT CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload ELSE NULL END,
             cache_key FROM discovery_cache ORDER BY serial DESC LIMIT ?]])
         local out,seen={},{}
@@ -292,6 +307,12 @@ function M:search_entries()
         stmt:close();if not ok then error(reason,0) end
         return out
     end)
+    if entries then return entries end
+    local path=self.library:databasePath()
+    if path then
+        local _,_,code=require('libs/libkoreader-lfs').attributes(path)
+        if code==2 then return {} end -- ENOENT: no cache has been written yet.
+    end
 end
 function M:searches()
     local entries=self:search_entries()
