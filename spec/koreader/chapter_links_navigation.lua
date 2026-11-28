@@ -103,7 +103,7 @@ assert(Library:new(settings):putChapters(book.bookId,long))
 assert(os.rename(cache_file,cache_file..'.short'))
 local heartbeat,replaced,missing,forbid_catalog,replaced_file
 local cold_open=true
-local progress_reads,shared_index=0
+local progress_reads,shared_index,packed_index=0
 function Catalog.read(...)
     assert(not forbid_catalog,'offline history reread an unchanged catalog')
     local source=debug.getinfo(2,'S').source
@@ -145,6 +145,17 @@ end
 local steps={function()
     reader=ReaderUI:new{dimen=Screen:getSize(),document=Registry:openDocument(path)}
     UIManager:show(reader);reader.rolling:onGotoPage(1)
+    local client,decode=reader.weread.client,reader.weread.client.json_decode
+    function client:json_decode(payload)
+        local value=decode(self,payload)
+        if type(value)=='table' and value.index and value.snapshot then
+            assert(type(value.index.records)=='string' and not value.index.by_uid and #payload<320*1024,
+                'cold open returned a whole table of chapter records')
+            receipts.offline_cold_index_has_compact_receipt=true
+            self.json_decode=decode
+        end
+        return value
+    end
 end,function()
     assert(current(),'chapter hooks not attached')
     local progress=reader.weread.progress_sync
@@ -163,9 +174,29 @@ end,function()
         and saved.pending_upload_position.chapter_offset==position.chapter_offset
         and reader:getCurrentPage()==2,'first offline checkpoint omitted the page turned during preparation')
     receipts.offline_cold_lookup_allows_page_turn=true
+    assert(receipts.offline_cold_index_has_compact_receipt)
+    packed_index=assert(reader.weread._offline_position_catalog.index)
     cold_open=false
     reader.rolling:onGotoPage(1)
     origin=reader.rolling.xpointer
+    tap(1)
+end,function()
+    if not arrived(target_path) then return false end
+    local map,position=check_position()
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ 中' and position.chapter_uid==2
+        and progress_reads==0 and reader.weread._offline_position_catalog.index==packed_index
+        and map.by_uid['2'] and not map.by_uid['1'],'packed index did not select only the target chapter')
+    forbid_catalog=true
+    backward()
+end,function()
+    if not arrived(path) then return false end
+    local map,position=check_position()
+    assert(reader.rolling.xpointer==origin and position.chapter_uid==1
+        and progress_reads==0 and reader.weread._offline_position_catalog.index==packed_index
+        and map.by_uid['1'] and not map.by_uid['2'],'packed index was not reused by the returning reader')
+    receipts.offline_packed_index_reused_across_readers=true
+    packed_index=nil
+    forbid_catalog=false
     local host=reader.weread
     assert(not host.settings:get_book(book.bookId).chapters)
     local client,decode=host.client,host.client.json_decode

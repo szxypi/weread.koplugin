@@ -3,6 +3,7 @@ local Catalog=require('weread.lib.cached_catalog_snapshot')
 local Claims=require('weread.lib.chapter_cache_claim')
 local Identity=require('weread.lib.book_file_identity')
 local Mapper=require('weread.lib.position_mapper')
+local PositionIndex=require('weread.lib.offline_position_index')
 local Open=require('weread.ui.cached_chapter_open')
 local UI=require('ui/uimanager')
 local M={}
@@ -65,13 +66,15 @@ function M.prepare(host,book_id,document,done)
     if not ok then return end
     local started,active=pcall(worker.start,worker,function()
         local index,snapshot=read_index(host,book,scope.book_id)
-        if index and index.by_uid[scope.key] then return {index=index,snapshot=snapshot} end
+        if index and index.by_uid[scope.key] then
+            return {index=PositionIndex.pack(index) or index,snapshot=snapshot}
+        end
     end,function(result)
         if host._reader_session_gen==session and not host._weread_suspended
             and host.ui and host.ui.document==document and document.file==path and Open.matches_opened_file(path,stamp)
             and host.library_db:accountKey()==scope.owner and host.settings:auth_scope_matches(scope.auth) then
             local fresh=host.settings:get_book(book_id)
-            local selected=result and result.index and result.index.by_uid[scope.key]
+            local selected=result and PositionIndex.find(result.index,scope.key)
             if fresh and fresh.cache_dir==scope.cache_dir and selected and selected.words>0
                 and Catalog.current(host,fresh,result.snapshot,Open.stamp) then
                 clear(recent)
@@ -100,10 +103,12 @@ function M.get(host,book,document,path)
         scope.index,scope.snapshot=index,snapshot
         entry=scope
     end
-    local chapter=entry.index.by_uid[key]
+    local chapter=PositionIndex.find(entry.index,key)
     if not chapter or chapter.words<=0 then return nil end
     use(host,entry)
-    return entry.index,{chapterUid=chapter.uid}
+    local position_index=entry.index.by_uid and entry.index
+        or {total_words=tonumber(entry.index.total_words),by_uid={[key]=chapter}}
+    return position_index,{chapterUid=chapter.uid}
 end
 
 function M.release(host)

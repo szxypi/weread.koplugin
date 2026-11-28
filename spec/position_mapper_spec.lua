@@ -116,6 +116,30 @@ test("compact index preserves standalone chapter coordinates", function()
         'duplicate ID uses legacy fallback')
 end)
 
+test("packed index preserves chapter types and prefix sums", function()
+    local Packed=require('weread.lib.offline_position_index')
+    local rows={{chapterUid=10,chapterIdx=101,wordCount=20},
+        {chapterUid='1',chapterIdx=0,wordCount=5}, {chapterUid='001',chapterIdx=-0.0,wordCount=0},
+        {chapterUid='a-2.1',chapterIdx=1,wordCount=5},
+        {chapterUid='9007199254740993',chapterIdx=3,wordCount=9007199254740961}}
+    local original=assert(Mapper.single_chapter_index(rows))
+    local packed=assert(Packed.pack(original))
+    eq(packed.total_words,'9007199254740991','total remains exact as a wire string')
+    eq(packed.by_uid,nil,'the packed receipt has no per-chapter tables')
+    for key,expected in pairs(original.by_uid) do
+        local selected=assert(Packed.find(packed,key))
+        for field,value in pairs(expected) do eq(selected[field],value,'exact '..field..' for '..key) end
+        eq(Packed.find(original,key),expected,'legacy lookup works')
+    end
+    eq(Packed.find(packed,'2'),nil,'unknown chapter rejected')
+    packed.records=packed.records:sub(2)
+    eq(Packed.find(packed,'1'),nil,'truncated index rejected')
+    for _,row in ipairs({{chapterUid='有空格 甲',wordCount=1}, {chapterUid=11,wordCount=0.5},
+        {chapterUid=15,chapterIdx=-1,wordCount=1}}) do
+        eq(Packed.pack(assert(Mapper.single_chapter_index({row}))),nil,'legacy values use exact table fallback')
+    end
+end)
+
 test("single chapter requires a known chapter", function()
     local position, reason = Mapper.local_to_remote(chapters, 0.5, {
         current_chapter_uid = 99,
