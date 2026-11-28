@@ -579,7 +579,7 @@ function ProgressSync:capture_local()
     else
         book = self.get_book(book_id)
         if type(book) ~= "table" then return nil, "book_not_found" end
-        chapters = self.get_chapters(book)
+        chapters = self.get_chapters(book,true)
         if type(chapters) ~= "table" or #chapters == 0 then
             return nil, "catalog_unavailable"
         end

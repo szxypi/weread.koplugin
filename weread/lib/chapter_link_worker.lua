@@ -5,6 +5,7 @@ local Identity=require('weread.lib.book_file_identity')
 local Footnotes=require('weread.lib.footnotes')
 local Links=require('weread.lib.book_link_paths')
 local Crypto=require('weread.lib.crypto')
+local Access=require('weread.lib.read_access')
 local M={RENDER_PATH='OEBPS/text/chapter.xhtml',MAX_CATALOG=10000}
 local function text(value,maximum)
     return type(value)=='string' and #value>0 and #value<=maximum and not value:find('[%z%c]')
@@ -48,7 +49,7 @@ function M.prepare(input,reader)
         seen[key]=true
         if key==input.chapter_uid then current=chapter end
     end
-    if not current or input.cached_chapters[input.chapter_uid]~=input.file then return failure('source_unavailable') end
+    if not current or Access.cached_chapter(input.cached_chapters,input.chapter_uid)~=input.file then return failure('source_unavailable') end
     local source,reason=read(input.file,input.book_id,input.chapter_uid,input.file_id,reader)
     if not source then return failure(reason) end
     local native=Links.native_uri_key(M.RENDER_PATH,input.native_uri)
@@ -68,7 +69,7 @@ function M.prepare(input,reader)
     local result={kind='needs_download',book_id=input.book_id,source_uid=input.chapter_uid,
         source_file_id=source.identity.file_id,source_sha256=source.sha256,
         target_uid=planned.uid,anchor=planned.anchor,anchor_verified=false}
-    local path=input.cached_chapters[planned.uid]
+    local path=Access.cached_chapter(input.cached_chapters,planned.uid)
     if not text(path,4096) then return result end
     local target,target_reason=read(path,input.book_id,planned.uid,nil,reader)
     if not target then result.reason=target_reason;return result end

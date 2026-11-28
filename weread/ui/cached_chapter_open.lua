@@ -12,6 +12,14 @@ function M.stamp(path)
     end
 end
 
+-- KOReader touches the EPUB access time after opening it. That changes ctime
+-- while preserving the device, inode, size and content modification time.
+function M.matches_opened_file(path,stamp)
+    local identity=type(stamp)=='string' and stamp:match('^(.+):')
+    local current=M.stamp(path)
+    return identity and current and current:match('^(.+):')==identity
+end
+
 function M.cancel(host,owner)
     local job=host._cached_chapter_open
     if not job or owner and job.owner~=owner then return end

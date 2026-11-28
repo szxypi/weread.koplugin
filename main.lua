@@ -254,8 +254,8 @@ function WeReadPlugin:init()
         get_book = function(book_id)
             return self.settings:get_book(book_id)
         end,
-        get_chapters = function(book)
-            return self:ensureChaptersLoaded(book)
+        get_chapters = function(book, read_only)
+            return self:ensureChaptersLoaded(book, read_only)
         end,
         refresh_catalog = function(book_id)
             local book = self.settings:get_book(book_id)

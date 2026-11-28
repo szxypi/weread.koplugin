@@ -1,5 +1,6 @@
 -- Offline cross-file navigation shares the cancellable chapter worker.
 local ReadAccess=require('weread.lib.read_access')
+local Catalog=require('weread.lib.cached_catalog_snapshot')
 local Scope=require('weread.lib.reader_progress_context')
 local Chapters=require('weread.lib.reader_progress_chapter')
 local Claims=require('weread.lib.chapter_cache_claim')
@@ -35,7 +36,7 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
         local book=ReadAccess.load_cached_book(host.settings,request.book_id)
         if not Chapters.same_book_identity(book,result.identity) then return on_unavailable('changed') end
         local function catalog_current()
-            return Chapters.catalog_current(host,book,result.catalog,Open.stamp)
+            return Catalog.current(host,book,result.catalog,Open.stamp)
         end
         if not catalog_current() then return on_unavailable('changed') end
         if result.proof and (not Claims.document_matches(result.proof,viewport.document,request.book_id)

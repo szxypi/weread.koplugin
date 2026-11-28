@@ -7,7 +7,9 @@ local Identity=require('weread.lib.book_file_identity')
 local Context=require('weread.lib.source_context')
 local BookLinks=require('weread.lib.book_link_paths')
 local ReadAccess=require('weread.lib.read_access')
+local Catalog=require('weread.lib.cached_catalog_snapshot')
 local Crypto=require('weread.lib.crypto')
+local Open=require('weread.ui.cached_chapter_open')
 local UI=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
 local M={}
@@ -83,14 +85,19 @@ local function standalone_reader(host)
     if identity.chapter_count~=1 then return end
     return ui,id,identity
 end
-local function describe(host,expected)
+local function describe_reader(host,expected)
     local ui,id,identity=standalone_reader(host)
     if not ui then return end
     local owner=account(host)
     if not owner or expected and (owner~=expected.owner or id~=expected.book_id) then return end
     local auth=expected and expected.auth or host.settings:get_auth_scope()
     if not auth or not host.settings:auth_scope_matches(auth) then return end
-    local book=ReadAccess.load_cached_book(host.settings,id)
+    return {book_id=id,path=ui.document.file,file_id=identity.file_id,owner=owner,auth=auth}
+end
+local function describe(host,expected)
+    local current=describe_reader(host,expected)
+    if not current then return end
+    local book=ReadAccess.load_cached_book(host.settings,current.book_id)
     if book and host.ensureChaptersLoaded then book.chapters=host:ensureChaptersLoaded(book,true) end
     if type(book)~='table' or not dense(book.chapters,Task.MAX_CATALOG) or #book.chapters==0 then return end
     local chapters,digest
@@ -100,12 +107,30 @@ local function describe(host,expected)
         chapters,digest=capture_catalog(host,book.chapters)
         if not chapters then return end
     end
-    local chapter,full=select(2,host:getChapterInfoFromFile(book,ui.document.file))
+    local chapter,full=select(2,host:getChapterInfoFromFile(book,current.path))
     if not chapter or full then return end
     local uid=tostring(chapter.chapterUid or chapter.uid or '')
-    if uid=='' or ReadAccess.cached_chapter(book.cached_chapters,uid)~=ui.document.file then return end
-    return {book_id=id,uid=uid,path=ui.document.file,file_id=identity.file_id,chapters=chapters,
-        catalog=digest,owner=owner,auth=auth},book
+    if uid=='' or ReadAccess.cached_chapter(book.cached_chapters,uid)~=current.path then return end
+    current.uid,current.chapters,current.catalog=uid,chapters,digest
+    return current,book
+end
+local function offline_book(host,job,path,uid,file_id,file_stamp,opened)
+    local current=describe_reader(host,job)
+    if not current or current.path~=path or current.file_id~=file_id or not file_stamp then return end
+    if opened then
+        if not Open.matches_opened_file(path,file_stamp) then return end
+    elseif Open.stamp(path)~=file_stamp then return end
+    local book=ReadAccess.load_cached_book(host.settings,job.book_id)
+    if not book or ReadAccess.cached_chapter(book.cached_chapters,uid)~=path then return end
+    if Catalog.current(host,book,job.snapshot,Open.stamp) then return book end
+    -- Plugin initialization can migrate the inline catalog during handoff.
+    if opened and job.snapshot.kind=='inline' then
+        local chapters=Catalog.read(host,book)
+        if dense(chapters,Task.MAX_CATALOG) then
+            local _,digest=capture_catalog(host,chapters)
+            if digest==job.catalog then return book end
+        end
+    end
 end
 local function live(job)
     local elapsed=os.time()-job.started
@@ -120,6 +145,7 @@ local function same_view(host,job)
         and Context.same_location(job.location,location(host))
 end
 local function dismiss(host,job)
+    if job.notice then UI:unschedule(job.notice);job.notice=nil end
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
     job.busy=nil
 end
@@ -136,21 +162,26 @@ local function cancel_if_current(host,job)
 end
 local function current_book(host,job)
     if live(job) and same_view(host,job) then
-        local current,book=describe(host,job)
-        if current and current.uid==job.uid and current.path==job.path and current.file_id==job.file_id then return book end
+        if job.offline then
+            local book=offline_book(host,job,job.path,job.uid,job.file_id,job.source_stamp)
+            if book then return book end
+        else
+            local current,book=describe(host,job)
+            if current and current.uid==job.uid and current.path==job.path and current.file_id==job.file_id then return book end
+        end
     end
     cancel_if_current(host,job)
 end
 function M.view_changed(host)
     local job=host._chapter_link_job
     -- Repeated viewport notifications only check the active reader. Results
-    -- still reload the catalog and recheck authorization before they are used.
+    -- still recheck the catalog and authorization before they are used.
     if job and not job.dispatched and not (live(job) and same_view(host,job)) then M.cancel(host) end
 end
-local function fail(host,job)
+local function fail(host,job,message)
     if host._chapter_link_job~=job then return end
     M.cancel(host)
-    host:showTransientInfo(_('Could not open this chapter link. The current reading position is kept.'),4)
+    host:showTransientInfo(message or _('Could not open this chapter link. The current reading position is kept.'),4)
 end
 local function busy(host,job)
     host:showBusy(_('Checking chapter link…'),function() if host._chapter_link_job==job then M.cancel(host) end end)
@@ -159,12 +190,15 @@ end
 local function frame(host,job,direction,index)
     local back,forward=History.stacks(host.ui.link,direction,index)
     return {book_id=job.book_id,uid=job.uid,path=job.path,file_id=job.file_id,sha256=job.source_sha256,
-        owner=job.owner,auth=job.auth,catalog=job.catalog,
+        owner=job.owner,auth=job.auth,catalog=job.catalog,snapshot=job.snapshot,
         location=NativePosition.capture(host.ui,job.from_xpointer),back=back,forward=forward}
 end
 local function open(host,job,result,book)
     if type(result.target_path)~='string' or result.target_path==''
-        or ReadAccess.cached_chapter(book.cached_chapters,result.target_uid)~=result.target_path then fail(host,job);return end
+        or ReadAccess.cached_chapter(book.cached_chapters,result.target_uid)~=result.target_path
+        or job.offline and (not result.target_stamp or Open.stamp(result.target_path)~=result.target_stamp) then
+        fail(host,job);return
+    end
     job.source_sha256=result.source_sha256
     local departing=frame(host,job,job.direction,job.index)
     local sync=host.progress_sync
@@ -182,9 +216,15 @@ local function open(host,job,result,book)
         if host._chapter_link_job==job then host._chapter_link_job=nil end
         local next_host=reader and reader.weread
         if not valid or not next_host or next_host==host then return false end
-        local current=describe(next_host,job)
-        if not current or current.uid~=result.target_uid or current.path~=result.target_path
-            or current.file_id~=result.target_file_id then return false end
+        if job.offline then
+            if not offline_book(next_host,job,result.target_path,result.target_uid,result.target_file_id,result.target_stamp,true) then
+                return false
+            end
+        else
+            local current=describe(next_host,job)
+            if not current or current.uid~=result.target_uid or current.path~=result.target_path
+                or current.file_id~=result.target_file_id then return false end
+        end
         local next_sync=next_host.progress_sync
         if not next_sync or next_sync.navigation_generation~=0 or next_sync.pending_jump or next_sync.verified
             or next_host.cloud_source_request then return false end
@@ -212,11 +252,24 @@ end
 local function work(host,job,task,callback)
     if not (live(job) and same_view(host,job)) then cancel_if_current(host,job);return false end
     if not job.worker then
-        local ok,value=pcall(function() return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=128*1024} end)
+        local ok,value=pcall(function()
+            return require('weread.lib.memory_worker'):new{
+                scheduler=UI,codec=host.client,max_bytes=128*1024,fast_start=job.offline,
+            }
+        end)
         if not ok then fail(host,job);return false end
         job.worker=value
     end
     local ok,started=pcall(job.worker.start,job.worker,task,function(result)
+        if job.offline then
+            if not (live(job) and same_view(host,job)) then cancel_if_current(host,job);return end
+            if type(result)~='table' or not result.snapshot then
+                if type(result)=='table' and result.changed_history then cancel_if_current(host,job)
+                else fail(host,job) end
+                return
+            end
+            job.uid,job.catalog,job.snapshot=result.uid,result.catalog,result.snapshot
+        end
         local book=current_book(host,job)
         if not book then return end
         if type(result)~='table' or result.kind~='ready' and result.kind~='needs_download' then fail(host,job);return end
@@ -250,39 +303,101 @@ local function download(host,job,result,book)
         single_chapter=true,silent_completion=true,offer_read=false,on_complete=callback})
     if not ok or not started then fail(host,job) end
 end
+local function link_input(job,book,chapters,uid)
+    return {book_id=job.book_id,chapter_uid=uid,file=job.path,file_id=job.file_id,
+        native_uri=job.native_uri,chapters=chapters,cached_chapters=book.cached_chapters or {}}
+end
 prepare=function(host,job,book)
-    local cached={}
-    for uid in pairs(book.cached_chapters or {}) do
-        local key=tostring(uid)
-        cached[key]=ReadAccess.cached_chapter(book.cached_chapters,key)
-    end
-    local input={book_id=job.book_id,chapter_uid=job.uid,file=job.path,file_id=job.file_id,
-        native_uri=job.native_uri,chapters=job.chapters,cached_chapters=cached}
+    local input=link_input(job,book,job.chapters,job.uid)
     return work(host,job,function() return Task.prepare(input) end,function(result,checked)
         if result.kind=='ready' then open(host,job,result,checked) else download(host,job,result,checked) end
     end)
+end
+local function prepare_history(job,uid,archive)
+    local target=job.destination
+    local source=Task.read(job.path,job.book_id,uid,job.file_id,archive)
+    local destination=Task.read(target.path,target.book_id,target.uid,target.file_id,archive)
+    if not source or not destination or destination.sha256~=target.sha256 then return {kind='unavailable'} end
+    return {kind='ready',source_sha256=source.sha256,target_uid=target.uid,target_path=target.path,
+        target_file_id=target.file_id,target_sha256=destination.sha256}
+end
+local function prepare_offline(host,job)
+    local book=ReadAccess.load_cached_book(host.settings,job.book_id)
+    if not book then return end
+    local destination=job.destination
+    local chapters,digest,snapshot
+    if destination and Catalog.current(host,book,destination.snapshot,Open.stamp) then
+        digest,snapshot=destination.catalog,destination.snapshot
+    else
+        local catalog
+        catalog,snapshot=Catalog.read(host,book,Open.stamp)
+        if not snapshot or not dense(catalog,Task.MAX_CATALOG) or #catalog==0 then return end
+        chapters,digest=capture_catalog(host,catalog)
+        if not chapters then return end
+        if destination and digest~=destination.catalog then return {changed_history=true} end
+    end
+    local evidence=host:getChapterFileEvidence(book,job.path)
+    local uid=evidence.uid and tostring(evidence.uid)
+    if not uid or evidence.combined or ReadAccess.cached_chapter(book.cached_chapters,uid)~=job.path then return end
+    local stamps={}
+    local function archive(path,members)
+        local before=Open.stamp(path)
+        if not before or path==job.path and before~=job.source_stamp then return end
+        local value=require('weread.lib.source_archive').read(path,members)
+        if value and Open.stamp(path)==before then stamps[path]=before;return value end
+    end
+    local result
+    if destination then
+        result=prepare_history(job,uid,archive)
+    else
+        result=Task.prepare(link_input(job,book,chapters,uid),archive)
+    end
+    result.uid,result.catalog,result.snapshot=uid,digest,snapshot
+    result.target_stamp=stamps[result.target_path]
+    return result
+end
+local function use_offline(host)
+    return host.getChapterFileEvidence and host.isNetworkLinkAvailable and not host:isNetworkLinkAvailable()
 end
 local function start(host,current)
     current.document=host.ui.document;current.link=host.ui.link;current.session=host._reader_session_gen or 0
     current.marker=marker(host);current.location=location(host);current.started=os.time()
     M.cancel(host)
-    host._chapter_link_job=current;busy(host,current)
+    host._chapter_link_job=current
+    if current.offline then
+        current.notice=function()
+            current.notice=nil
+            if same_view(host,current) and not host.busy_message then busy(host,current) end
+        end
+        UI:scheduleIn(.35,current.notice)
+    else
+        busy(host,current)
+    end
     return current
+end
+local function start_offline(host,current)
+    current.offline=true
+    current.source_stamp=Open.stamp(current.path)
+    local job=start(host,current)
+    if not job.source_stamp then fail(host,job);return true end
+    work(host,job,function() return prepare_offline(host,job) end,function(result,book)
+        if result.kind=='ready' then open(host,job,result,book)
+        else fail(host,job,_('The linked chapter is unavailable offline. Connect to download it.')) end
+    end)
+    return true
 end
 local function go_history(host,direction)
     local target,index=History.candidate(host.ui.link,direction)
     if not target then return false end
-    local current=describe(host)
+    local offline=use_offline(host)
+    local current
+    if offline then current=describe_reader(host) else current=describe(host) end
     if not current or target.owner~=current.owner or target.book_id~=current.book_id
-        or target.catalog~=current.catalog or not host.settings:auth_scope_matches(target.auth) then return true end
-    local job=start(host,current);job.direction=direction;job.index=index;job.destination=target
-    work(host,job,function()
-        local source=Task.read(job.path,job.book_id,job.uid,job.file_id)
-        local destination=Task.read(target.path,target.book_id,target.uid,target.file_id)
-        if not source or not destination or destination.sha256~=target.sha256 then return {kind='unavailable'} end
-        return {kind='ready',source_sha256=source.sha256,target_uid=target.uid,target_path=target.path,
-            target_file_id=target.file_id,target_sha256=destination.sha256}
-    end,function(result,book) open(host,job,result,book) end)
+        or not offline and target.catalog~=current.catalog or not host.settings:auth_scope_matches(target.auth) then return true end
+    current.direction,current.index,current.destination=direction,index,target
+    if offline then return start_offline(host,current) end
+    local job=start(host,current)
+    work(host,job,function() return prepare_history(job,job.uid) end,function(result,book) open(host,job,result,book) end)
     return true
 end
 function M.detach(host)
@@ -319,6 +434,12 @@ function M.attach(host)
         local pointer=BookLinks.native_xpointer(state.document,target.xpointer)
         if state.document:isXPointerInDocument(pointer) then return false end
         if not BookLinks.native_uri_key(Task.RENDER_PATH,target.xpointer) then return false end
+        if use_offline(host) then
+            local current=describe_reader(host)
+            if not current then return false end
+            current.native_uri,current.from_xpointer,current.direction=target.xpointer,target.from_xpointer,'new'
+            return start_offline(host,current)
+        end
         local current,book=describe(host)
         if not current then return false end
         local job=start(host,current);job.native_uri=target.xpointer;job.from_xpointer=target.from_xpointer;job.direction='new'

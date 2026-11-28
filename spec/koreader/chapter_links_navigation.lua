@@ -64,8 +64,10 @@ local saved_source,saved_target=bytes(path),bytes(target_path)
 local reader,origin,first_target,downloaded_path
 local history_count
 local receipts={}
+local offline=true
 local function current()
     reader=ReaderUI.instance
+    if reader and reader.weread then reader.weread.isNetworkLinkAvailable=function() return not offline end end
     return reader and reader.document and reader.weread and reader.weread._chapter_links
 end
 local function arrived(file)
@@ -83,18 +85,94 @@ local function tap(index)
     assert(reader.link:getLinkFromGes(gesture));reader.link:onTap(nil,gesture)
 end
 local function backward() assert(reader.link:onGoBackLink(true)) end
+local Library=require('weread.lib.library_db')
+local ffi,socket=require('ffi'),require('socket')
+local pid=tonumber(ffi.C.getpid())
+local tr=require('weread.lib.plugin_util').tr
+local read_chapters=Library.getChapters
+local Catalog=require('weread.lib.cached_catalog_snapshot')
+local read_catalog=Catalog.read
+local long,cache_file,heartbeat,replaced,missing,forbid_catalog,replaced_file
+function Catalog.read(...)
+    assert(not forbid_catalog,'offline history reread an unchanged catalog')
+    return read_catalog(...)
+end
+function Library:getChapters(id,with_revision)
+    local source=debug.getinfo(2,'S').source
+    if source:find('weread/lib/cached_catalog_snapshot.lua',1,true) then
+        assert(long and with_revision and tonumber(ffi.C.getpid())~=pid,'offline link read the full catalog on the interface')
+        local rows,revision=read_chapters(self,id,with_revision)
+        assert(#rows==10000)
+        if not replaced then socket.sleep(.72) end
+        return rows,revision
+    elseif offline and source:find('weread/lib/reader_lifecycle.lua',1,true) then
+        local caller=debug.getinfo(3,'S').source
+        assert(not caller:find('weread/ui/chapter_links.lua',1,true),'link launched a synchronous catalog read')
+    end
+    return read_chapters(self,id,with_revision)
+end
 local steps={function()
     reader=ReaderUI:new{dimen=Screen:getSize(),document=Registry:openDocument(path)}
     UIManager:show(reader);reader.rolling:onGotoPage(1)
 end,function()
     assert(current(),'chapter hooks not attached')
     origin=reader.rolling.xpointer
+    local host=reader.weread
+    long={}
+    for i=1,10000 do
+        long[i]=chapters[i] or {chapterUid=10000+i,chapterIdx=i,files={('Text/chapter%05d.xhtml'):format(i)},wordCount=2000}
+    end
+    assert(not host.settings:get_book(book.bookId).chapters)
+    assert(host.library_db:putChapters(book.bookId,long))
+    cache_file=assert(Content.catalog_cache_path(host.settings,book))
+    assert(os.rename(cache_file,cache_file..'.short'))
+    local client,decode=host.client,host.client.json_decode
+    function client:json_decode(payload)
+        local value=decode(self,payload)
+        if type(value)=='table' and value.kind=='ready' and value.snapshot then
+            assert(heartbeat and #payload<4096 and not value.chapters and value.snapshot.kind=='sqlite')
+            long[2]={chapterUid=2,chapterIdx=2,files={'Text/new-notes.xhtml'},wordCount=2000}
+            assert(host.library_db:putChapters(book.bookId,long))
+            replaced=true
+            self.json_decode=decode
+        end
+        return value
+    end
+    tap(1)
+    assert(host._chapter_link_job and host._chapter_link_job.worker.job,'offline link did not start in the background')
+    UIManager:nextTick(function() heartbeat=true end)
+end,function()
+    if reader.weread._chapter_link_job then return false end
+    assert(replaced and reader.document.file==path and reader.rolling.xpointer==origin,
+        'offline link used a stale SQLite catalog')
+    receipts.offline_catalog_replacement_cancelled=true
+    long[2]=chapters[2];assert(reader.weread.library_db:putChapters(book.bookId,long))
+    local client,decode=reader.weread.client,reader.weread.client.json_decode
+    function client:json_decode(payload)
+        local value=decode(self,payload)
+        if type(value)=='table' and value.kind=='ready' and value.snapshot then
+            assert(os.rename(target_path,target_path..'.verified'))
+            restore(target_path,saved_target)
+            replaced_file=true
+            self.json_decode=decode
+        end
+        return value
+    end
+    tap(1)
+end,function()
+    if reader.weread._chapter_link_job then return false end
+    assert(replaced_file and reader.document.file==path and reader.rolling.xpointer==origin,
+        'offline handoff opened a target after the file was replaced')
+    assert(os.rename(target_path..'.verified',target_path))
+    while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
+    receipts.offline_archive_replacement_cancelled=true
     tap(1)
 end,function()
     if not arrived(target_path) then return false end
     assert(reader.rolling.xpointer=='#_doc_fragment_0_ 中','cached target anchor mismatch')
     first_target=reader.rolling.xpointer;receipts.cached_native_tap=true
     UIManager:forceRePaint();Screen:shot(evidence .. '/chapter-link-target.png')
+    forbid_catalog=true
     backward()
 end,function()
     if not arrived(path) then return false end
@@ -105,6 +183,11 @@ end,function()
     if not arrived(target_path) then return false end
     assert(reader.rolling.xpointer==first_target,'Forward did not restore target')
     receipts.cross_file_forward_exact=true
+    receipts.offline_unchanged_history_without_full_catalog=true
+    forbid_catalog=false
+    -- A refreshed version with the same routing must still keep history.
+    long[10000].title='更新展示标题'
+    assert(reader.weread.library_db:putChapters(book.bookId,long))
     tap(2)
 end,function()
     assert(reader.document.file==target_path and reader.rolling.xpointer=='#_doc_fragment_0_ local','local link interrupted')
@@ -115,6 +198,7 @@ end,function()
 end,function()
     if not arrived(path) then return false end
     assert(reader.rolling.xpointer==origin);receipts.local_history_above_boundary=true
+    receipts.offline_history_allows_equivalent_catalog_refresh=true
     tap(2)
 end,function()
     if not arrived(target_path) then return false end
@@ -129,7 +213,31 @@ end,function()
     receipts.unicode_filename_and_anchor=true;backward()
 end,function()
     if not arrived(path) then return false end
-    assert(reader.rolling.xpointer==origin);tap(4)
+    assert(reader.rolling.xpointer==origin)
+    local host=reader.weread
+    local notify,start=host.showTransientInfo,host.downloader.start
+    function host:showTransientInfo(message,...)
+        if message==tr('The linked chapter is unavailable offline. Connect to download it.') then missing=true end
+        return notify(self,message,...)
+    end
+    function host.downloader:start(...)
+        assert(not offline,'an uncached offline link started a download')
+        return start(self,...)
+    end
+    tap(4)
+end,function()
+    if reader.weread._chapter_link_job then return false end
+    assert(missing and reader.document.file==path and reader.rolling.xpointer==origin,
+        'an uncached link left the offline reading page')
+    receipts.missing_offline_keeps_page=true
+    Library.getChapters=read_chapters
+    Catalog.read=read_catalog
+    assert(not require('libs/libkoreader-lfs').attributes(cache_file),'offline position capture rewrote the catalog')
+    receipts.offline_checkpoint_did_not_rewrite_catalog=true
+    assert(reader.weread.library_db:putChapters(book.bookId,chapters))
+    assert(os.rename(cache_file..'.short',cache_file))
+    while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
+    offline=false;tap(4)
 end,function()
     if not current() then return false end
     local saved=reader.weread.settings:get_book(book.bookId)
@@ -142,7 +250,7 @@ end,function()
     if not arrived(path) then return false end
     assert(reader.rolling.xpointer==origin);receipts.download_back_exact=true
     -- Native source href in the notes returns through the same verified path.
-    tap(1)
+    offline=true;tap(1)
 end,function()
     if not arrived(target_path) then return false end
     tap(1)

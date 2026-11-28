@@ -62,6 +62,7 @@ local function write(name,value)
 end
 local function arrived(file)
     reader=ReaderUI.instance
+    if reader and reader.weread then reader.weread.isNetworkLinkAvailable=function() return false end end
     return reader and reader.document and reader.document.file==file and reader.weread
         and reader.weread._chapter_links and not reader.weread._chapter_link_job
 end
@@ -136,10 +137,30 @@ end,function()
     UIManager:show(reader)
 end,function()
     assert(arrived(path),'fresh reader hooks missing')
+    -- An inline legacy catalog can survive opening a new ReaderUI, which
+    -- rewrites the settings file even when its chapter routing is unchanged.
+    local host=reader.weread
+    local indexes=host.settings:get_book_indexes()
+    indexes[book.bookId].chapters=chapters
+    host.settings.store:saveSetting('books',indexes)
+    host.settings:flush()
+    assert(#host.settings:get_book(book.bookId).chapters==2)
+    local client,decode=host.client,host.client.json_decode
+    function client:json_decode(payload)
+        local value=decode(self,payload)
+        if type(value)=='table' and value.kind=='ready' and value.snapshot then
+            assert(value.snapshot.kind=='inline')
+            receipts.legacy_inline_catalog_checked=true
+            self.json_decode=decode
+        end
+        return value
+    end
     scroll(source_point.pos);source_point=snapshot();tap()
 end,function()
     if not arrived(target_path) then return false end
     receipts.fresh_reader_navigation=true
+    assert(receipts.legacy_inline_catalog_checked and reader.rolling.xpointer=='#_doc_fragment_0_ note')
+    assert(not reader.weread.settings:get_book(book.bookId).chapters,'handoff did not exercise the legacy catalog migration')
     -- Persist a real per-book font change while the other chapter is open.
     local doc_settings=require('docsettings'):open(path)
     doc_settings:saveSetting('copt_font_size',40);doc_settings:flush()
