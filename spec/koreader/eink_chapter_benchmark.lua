@@ -12,7 +12,7 @@ local function check_filter_yield(chapter_count)
     local socket=require('socket')
     local chapters={}
     for index=1,chapter_count do
-        chapters[index]={chapterUid=tostring(index),title=string.rep('离线目录验证 ÉLAN ',8)..index}
+        chapters[index]={chapterUid=tostring(index),title=string.rep('离线目录验证 ÉLAN ',8)..index,wordCount=index*17}
     end
     chapters[chapter_count-1].title='Exact duplicate chapter'
     chapters[chapter_count].title='Exact duplicate chapter'
@@ -51,11 +51,14 @@ local function check_filter_yield(chapter_count)
         assert(host._chapter_title_search and host._chapter_list_view==original)
         heartbeat=true
     end)
-    local deadline=socket.gettime()+10
-    while host._chapter_title_search do
-        assert(socket.gettime()<deadline,'catalog title search did not finish')
-        UI:setInputTimeout(0); UI:handleInput(); socket.sleep(.001)
+    local function wait_filter()
+        local deadline=socket.gettime()+10
+        while host._chapter_title_search do
+            assert(socket.gettime()<deadline,'catalog title search did not finish')
+            UI:setInputTimeout(0); UI:handleInput(); socket.sleep(.001)
+        end
     end
+    wait_filter()
     assert(heartbeat and not host.busy_message)
     local filtered=assert(host._chapter_list_view)
     assert(filtered~=original and #filtered.chapters==2 and filtered.chapters[1].source==chapters[chapter_count-1]
@@ -68,9 +71,53 @@ local function check_filter_yield(chapter_count)
     UI:forceRePaint()
     assert(#restored.chapters==chapter_count and restored:browsingPosition().offset.y==position.offset.y
         and restored:getFocusItem()==restored._chapter_rows[middle] and reads==1)
-    UI:close(restored)
+    local Factory=require('weread.ui.chapter_list_view')
+    local TextWidget=require('ui/widget/textwidget')
+    local set_text,show=TextWidget.setText,Factory.show
+    local measurements,layout_measurements,layout_cpu=0,0,0
+    TextWidget.setText=function(self,...)
+        measurements=measurements+1
+        return set_text(self,...)
+    end
+    Factory.show=function(...)
+        local before=measurements
+        local started=os.clock()
+        local view=show(...)
+        layout_cpu=(os.clock()-started)*1000
+        layout_measurements=measurements-before
+        return view
+    end
+    submit(restored,'ÉLAN');wait_filter()
+    local broad=assert(host._chapter_list_view)
+    assert(#broad.chapters==chapter_count-2 and broad.chapters[#broad.chapters].source==chapters[chapter_count-2])
+    UI:forceRePaint()
+    local screenshots=os.getenv('WEREAD_CHAPTER_SHOTS')
+    local screen=require('device').screen
+    if screenshots then screen:shot(screenshots..'/filter-results.png') end
+    local broad_measurements,broad_cpu=layout_measurements,layout_cpu
+    submit(broad,'')
+    restored=assert(host._chapter_list_view)
+    UI:forceRePaint()
+    assert(restored:browsingPosition().offset.y==position.offset.y and restored:getFocusItem()==restored._chapter_rows[middle])
+    if screenshots then screen:shot(screenshots..'/filter-cleared.png') end
+    local clear_measurements,clear_cpu=layout_measurements,layout_cpu
+    TextWidget.setText,Factory.show=set_text,show
+    if restored.chapter_layout then
+        local layout=restored.chapter_layout
+        assert(layout.widths[middle] and layout.widths[1] and layout.numbered_widths[chapter_count],
+            'catalog did not retain both numbered and unnumbered widths')
+        assert(restored:markChaptersCached({[chapters[chapter_count]]=true}))
+        assert(layout.widths[middle] and not layout.widths[chapter_count] and not layout.numbered_widths[chapter_count],
+            'status change did not invalidate both forms of the affected chapter')
+        submit(restored,'EXACT duplicate');wait_filter()
+        filtered=assert(host._chapter_list_view)
+        assert(filtered.chapters[2].status==require('weread.lib.i18n').tr('Cached') and layout.numbered_widths[chapter_count],
+            'filter reused the geometry of a stale status')
+        UI:close(filtered)
+    else UI:close(restored) end
     return {heartbeat=true,cancelled=true,duplicate_order=true,focus_restored=true,catalog_reads=reads,
-        first_submit_cpu_ms=first_cpu,next_submit_cpu_ms=query_cpu}
+        first_submit_cpu_ms=first_cpu,next_submit_cpu_ms=query_cpu,broad_layout_cpu_ms=broad_cpu,clear_layout_cpu_ms=clear_cpu,
+        broad_measurements=broad_measurements,clear_measurements=clear_measurements}
 end
 
 local function measure_download_selection(chapter_count)

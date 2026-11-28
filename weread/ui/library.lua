@@ -2820,16 +2820,17 @@ function M:showChapterList(book, on_close)
         reloadBookCache()
         local rows = {}
         local is_cached = chapter_cache_lookup(self, book)
-        for _index, chapter in ipairs(chapters) do
+        for index, chapter in ipairs(chapters) do
             local chapter_uid = chapter.chapterUid or chapter.chapterId
             rows[#rows + 1] = {
                 title = chapter.title or T(_("Chapter %1"), tostring(chapter_uid)),
                 status = is_cached(chapter_uid) and _("Cached")
                     or T(_("%1 words"), tostring(chapter.wordCount or 0)),
                 source = chapter,
+                catalog_index = index,
             }
         end
-        return {rows = rows, filter = ChapterSearch.title_filter(rows)}
+        return {rows = rows, filter = ChapterSearch.title_filter(rows), layout = {}}
     end
     local function showCatalog(chapters, old_view, catalog, position)
         if old_view and (self._chapter_list_view ~= old_view or old_view._catalog_closed) then return end
@@ -2841,7 +2842,9 @@ function M:showChapterList(book, on_close)
             for _, index in ipairs(matches) do
                 local row = rows[index]
                 local title = ChapterSearch.label(row.title, index, counts)
-                visible[#visible + 1] = title == row.title and row or { title = title, status = row.status, source = row.source }
+                visible[#visible + 1] = title == row.title and row or {
+                    title = title, status = row.status, source = row.source, catalog_index = index, numbered = true,
+                }
             end
         end
         if old_view then
@@ -2862,7 +2865,10 @@ function M:showChapterList(book, on_close)
             -- from the full catalog. Keep their source rows up to date too.
             if not updated or visible ~= rows then
                 for _i, row in ipairs(rows) do
-                    if changed[row.source] then row.status = _("Cached") end
+                    if changed[row.source] and row.status ~= _("Cached") then
+                        ChapterListView.invalidate_width(catalog.layout, row.catalog_index)
+                        row.status = _("Cached")
+                    end
                 end
             end
             if not updated then return showCatalog(chapters, view, catalog, view:browsingPosition()) end
@@ -2870,6 +2876,7 @@ function M:showChapterList(book, on_close)
         view = ChapterListView.show({
             title = book.title or _("Chapter list"),
             chapters = visible,
+            chapter_layout = catalog.layout,
             subtitle = counts and T(_("Chapter filter: %1"), search) or nil,
             empty_text = #visible == 0 and _(counts and "No matching chapters." or "No chapters.") or nil,
             browsing_position = position,

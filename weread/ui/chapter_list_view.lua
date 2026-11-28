@@ -138,6 +138,7 @@ end
 local ChapterListView = FocusManager:extend{
     title = nil,
     chapters = nil,
+    chapter_layout = nil,
     subtitle = nil,
     empty_text = nil,
     on_refresh = nil,
@@ -175,6 +176,28 @@ local function row_width(title_meter, title, list_width, padding, status_width)
     return math.max(list_width, title_meter:getWidth() + status_width + 3 * padding)
 end
 
+local function prepare_layout(view, face, padding)
+    -- A catalog supplies stable row indices and owns these measurements.
+    local layout = view.chapter_layout
+    if not layout then return end
+    local language, mirrored = I18n.language(), BD.mirroredUILayout()
+    if layout.width ~= view.list_width or layout.screen_width ~= view.screen_w or layout.face ~= face
+        or layout.padding ~= padding or layout.text_padding ~= TextWidget.padding
+        or layout.language ~= language or layout.mirrored ~= mirrored or layout.use_xtext ~= TextWidget.use_xtext then
+        layout.width, layout.screen_width, layout.face = view.list_width, view.screen_w, face
+        layout.padding, layout.text_padding = padding, TextWidget.padding
+        layout.language, layout.mirrored, layout.use_xtext = language, mirrored, TextWidget.use_xtext
+        layout.widths, layout.numbered_widths, layout.height = {}, {}, nil
+    end
+    return layout
+end
+
+local function invalidate_width(layout, index)
+    if layout and layout.widths and index then
+        layout.widths[index], layout.numbered_widths[index] = nil, nil
+    end
+end
+
 function ChapterListView:content()
     local group = ChapterGroup:new{
         align = "left",
@@ -191,13 +214,17 @@ function ChapterListView:content()
         }
         return group
     end
-    local probe = ChapterRow:new{ text = "", status = "", width = self.list_width }
-    local height = probe:getSize().h
-    probe:free()
     local padding = Size.padding.large
     local face = Font:getFace("cfont", 20)
-    local title_meter = TextWidget:new{ text = "", face = face }
-    local status_meter = TextWidget:new{ text = "", face = face }
+    local layout = prepare_layout(self, face, padding)
+    local height = layout and layout.height
+    if not height then
+        local probe = ChapterRow:new{ text = "", status = "", width = self.list_width }
+        height = probe:getSize().h
+        probe:free()
+        if layout then layout.height = height end
+    end
+    local title_meter, status_meter
     local status_widths = {}
     -- The divider has no per-row state. The group's offsets position each copy.
     local divider = HorizontalGroup:new{
@@ -210,16 +237,23 @@ function ChapterListView:content()
     local row_top = 0
     local row_stride = height + divider:getSize().h
     for _i, chapter in ipairs(self.chapters or {}) do
-        local status = chapter.status or ""
-        local status_width = status_widths[status]
-        if status_width == nil then
-            status_meter:setText(status)
-            status_width = status_meter:getWidth()
-            status_widths[status] = status_width
+        local index = chapter.catalog_index
+        local widths = layout and index and (chapter.numbered and layout.numbered_widths or layout.widths)
+        local width = widths and widths[index]
+        if not width then
+            title_meter = title_meter or TextWidget:new{ text = "", face = face }
+            status_meter = status_meter or TextWidget:new{ text = "", face = face }
+            local status = chapter.status or ""
+            local status_width = status_widths[status]
+            if status_width == nil then
+                status_meter:setText(status)
+                status_width = status_meter:getWidth()
+                status_widths[status] = status_width
+            end
+            -- Preserve exact dimensions when a very wide status limits the title.
+            width = row_width(title_meter, chapter.title, self.list_width, padding, status_width)
+            if widths then widths[index] = width end
         end
-        -- Keep exact row widths, including when a long status leaves little room
-        -- for the title. Only painted rows need to retain their own text widgets.
-        local width = row_width(title_meter, chapter.title, self.list_width, padding, status_width)
         local row = ChapterRow:new{
             text = chapter.title,
             status = chapter.status,
@@ -237,8 +271,8 @@ function ChapterListView:content()
         group[#group + 1] = divider
         row_top = row_top + row_stride
     end
-    title_meter:free()
-    status_meter:free()
+    if title_meter then title_meter:free() end
+    if status_meter then status_meter:free() end
     return group
 end
 
@@ -272,7 +306,9 @@ function ChapterListView:markChaptersCached(changed)
     local dirty
     for _, index in ipairs(indices) do
         local row = self._chapter_rows[index]
-        self.chapters[index].status = cached
+        local chapter = self.chapters[index]
+        invalidate_width(self.chapter_layout, chapter.catalog_index)
+        chapter.status = cached
         row.status = cached
         row:dropFrame()
         local y = area.y + row._focus_content_top - offset
@@ -354,12 +390,13 @@ function ChapterListView:onClose()
     return true
 end
 
-local M = {}
+local M = { invalidate_width = invalidate_width }
 function M.show(data, callbacks)
     callbacks = callbacks or {}
     local view = ChapterListView:new{
         title = data.title,
         chapters = data.chapters,
+        chapter_layout = data.chapter_layout,
         subtitle = data.subtitle,
         empty_text = data.empty_text,
         on_refresh = callbacks.on_refresh,

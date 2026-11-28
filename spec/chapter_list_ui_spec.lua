@@ -5,8 +5,10 @@ package.path = "./?.lua;" .. package.path
 local function empty_module() return {} end
 local catalog_view_data
 local catalog_view_callbacks
+local invalidated_widths={}
 package.preload["weread.ui.chapter_list_view"] = function()
     return {
+        invalidate_width = function(layout,index) invalidated_widths[layout]=index end,
         show = function(data, callbacks)
             catalog_view_data = data
             catalog_view_callbacks = callbacks
@@ -298,6 +300,7 @@ chapters[1].title = "Chapter Alpha"
 chapters[4].title = "Chapter Alpha"
 host:showChapterList(book)
 local before_search={offset={x=0,y=480},x=1,y=5,focused=true}
+local original_layout=catalog_view_data.chapter_layout
 host._chapter_list_view.position=before_search
 catalog_view_callbacks.on_search()
 input.input = "　ALPHA  chapter　"
@@ -309,6 +312,8 @@ expect(results[1].source == chapters[1] and results[2].source == chapters[4],
     "duplicate title results keep catalog order and chapter identity")
 expect(results[1].title == "1. Chapter Alpha" and results[2].title == "4. Chapter Alpha",
     "duplicate title results are labeled by their original catalog index")
+expect(catalog_view_data.chapter_layout==original_layout and results[2].catalog_index==4 and results[2].numbered,
+    'filtered rows lost the identity of their measurements')
 local filtered_view=host._chapter_list_view
 catalog_view_callbacks.on_select(results[2].source)
 expect(opened_chapter == chapters[4], "filtered selection opens the matching chapter")
@@ -317,15 +322,18 @@ persisted_books['book-1'].cached_chapters['4']='/cache/four.epub'
 single_chapter_refresh('/cache/four.epub',function(rebuild) rebuild() end)
 expect(host._chapter_list_view==filtered_view and results[2].status=='Cached' and results[1].source==chapters[1],
     'a filtered download kept the view and updated the matching result')
+expect(invalidated_widths[original_layout]==4,'filtered download left the original width cached')
 catalog_view_callbacks.on_search()
 input.buttons[1][1].callback()
 expect(catalog_view_data.browsing_position==before_search and not catalog_view_data.subtitle,
     'clearing restored the browsing position of the full catalog')
+expect(catalog_view_data.chapter_layout==original_layout,'clearing discarded the original catalog measurements')
 catalog_view_callbacks.on_search()
 input.input='Alpha'
 input.buttons[1][2].callback()
 catalog_view_callbacks.on_refresh()
 expect(chapter_loads == 2 and #catalog_view_data.chapters == 2, "refresh preserves the active filter")
+expect(catalog_view_data.chapter_layout~=original_layout,'refreshed data reused measurements from the previous catalog')
 catalog_view_callbacks.on_search()
 input.input = "missing chapter"
 input.buttons[1][2].callback()
