@@ -13,8 +13,12 @@ function M.cancel(host)
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
 end
 
-function M.start(host,account,open)
+function M.start(host,account,open,options)
     M.cancel(host)
+    if host.book_metadata_context then host:cancelBookMetadata() end
+    if host.book_reading_context then host:cancelBookReading() end
+    if host.shelf_refreshing then host:cancelShelfRefresh() end
+    if host.discovery_loading or host.category_catalog_request then host:cancelDiscoveryRequest() end
     local owner=host.shelf_view
     local in_scope=Scope.capture(host,owner,nil,{allow_shelf_redraw=true})
     local page,visible_books=owner and owner.page,owner and owner.books
@@ -39,7 +43,7 @@ function M.start(host,account,open)
         if host._saved_shelf_open~=job then return end
         if not current() then M.cancel(host);return end
         if host.busy_message then return end
-        host:showBusy(_('Loading saved bookshelf…\nTap or press a key to cancel.'),function()
+        host:showBusy(options and options.message or _('Loading saved bookshelf…\nTap or press a key to cancel.'),function()
             if host._saved_shelf_open==job then M.cancel(host) end
         end)
         job.busy=host.busy_message
@@ -54,7 +58,9 @@ function M.start(host,account,open)
     end
     local ran,started=pcall(worker.start,worker,function()
         local books,archives,preferences=host.library_db:getShelfSnapshot(true)
-        return {account=account,books=books,archives=archives,preferences=preferences}
+        local snapshot={account=account,books=books,archives=archives,preferences=preferences}
+        if options and options.prepare then options.prepare(snapshot) end
+        return snapshot
     end,complete)
     if not ran or not started then complete() end
     return true

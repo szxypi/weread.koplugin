@@ -18,7 +18,7 @@ function M.close(host,reader,scope)
     if not FileManager.instance then FileManager:showFiles() end
     local next_host=FileManager.instance and FileManager.instance.weread
     if next_host and next_host.library_db and next_host.library_db:accountKey()==account
-        and next_host.settings:auth_scope_matches(scope) then next_host:showHome() end
+        and next_host.settings:auth_scope_matches(scope) then next_host:launch() end
     return true
 end
 

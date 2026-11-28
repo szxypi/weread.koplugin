@@ -42,7 +42,7 @@ end
 
 -- Both SimpleUI and ZenUI discover conventional plugin launch methods.
 function WeReadPlugin:launch()
-    return self:showHome()
+    return self:openCachedHome()
 end
 
 function WeReadPlugin:onZenUIReady()

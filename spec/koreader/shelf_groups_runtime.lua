@@ -36,6 +36,15 @@ if mode=='reopen' then
     end
     assert(plugin.shelf_view and #plugin.shelf_regular==48,'fresh saved shelf did not restore the complete snapshot')
     plugin:closeWeReadUI()
+    assert(plugin:launch() and plugin._saved_shelf_open and not plugin.shelf_view)
+    deadline=socket.gettime()+12
+    while plugin._saved_shelf_open do
+        assert(socket.gettime()<deadline,'fresh saved home did not open')
+        UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+    end
+    assert(plugin.shelf_view and plugin.shelf_view._discovery_tab=='home' and #plugin.shelf_regular==48,
+        'fresh saved home did not open through the public launcher')
+    plugin:closeWeReadUI()
 end
 if mode=='live' then
     dofile(assert(debug.getinfo(1,'S').source:match('^@(.*/)'))..'saved_shelf_open_smoke.lua')(plugin)

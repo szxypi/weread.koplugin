@@ -38,7 +38,7 @@ local function host()
         closeHomeControls=function() end,
     },{__index=Discovery})
     local function action() state.calls=state.calls+1 end
-    for _name_index,name in ipairs({'showBookRecord','showHomeQuickSettings','showProfile','showBookshelf','showHome','loadDiscoveryBatch'}) do plugin[name]=action end
+    for _name_index,name in ipairs({'showBookRecord','showHomeQuickSettings','showProfile','showBookshelf','openCachedHome','loadDiscoveryBatch'}) do plugin[name]=action end
     plugin.closeWeReadUI=function(self)
         if self.shelf_view then UI:close(self.shelf_view) end
         self.shelf_view=nil;self.discovery_epoch=(self.discovery_epoch or 0)+1

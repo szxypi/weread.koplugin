@@ -167,7 +167,7 @@ end
 local home_opens,browser_opens,reader_closes,after_scope=0,0,0,'one'
 local fm={showFiles=function(self)
     self.instance={weread={settings={auth_scope_matches=function(_,scope) return scope.account==after_scope end},
-        library_db={accountKey=function() return after_scope end},showHome=function() home_opens=home_opens+1 end}}
+        library_db={accountKey=function() return after_scope end},launch=function() home_opens=home_opens+1 end}}
 end}
 package.loaded['apps/filemanager/filemanager']=fm
 host.library_db={accountKey=function() return account end}

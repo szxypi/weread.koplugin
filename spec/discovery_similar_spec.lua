@@ -168,7 +168,7 @@ expect(not Navigation.back(plugin,separate),'a different search retained the rel
 
 do
     local shown_home, shown_shelf
-    plugin.showHome=function(self) shown_home=self._home_browse_position end
+    plugin.openCachedHome=function(self) shown_home=self._home_browse_position end
     plugin.showBookshelf=function(_,_,position) shown_shelf=position end
     plugin.discovery_state=nil
     plugin.shelf_view={_discovery_tab='home',_browse_account='a',page=2,page_size=6,

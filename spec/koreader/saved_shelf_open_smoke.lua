@@ -7,7 +7,7 @@ return function(host)
     local function pump(predicate)
         local deadline=socket.gettime()+15
         while not predicate() do
-            assert(socket.gettime()<deadline,'saved shelf worker deadline')
+            assert(socket.gettime()<deadline,'saved shelf or home worker deadline')
             UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
         end
     end
@@ -26,6 +26,7 @@ return function(host)
         books[index]={bookId=id,title=('合成离线书架 %04d'):format(index),readUpdateTime=2000000000-index}
         if index<=40 then members[index]=id end
     end
+    books[1500]={bookId='MP_WXS_OFFLINE',title='合成公众号',readUpdateTime=2000000002}
     assert(db:cacheShelf(books,{{archiveId=30,name='合成缓存分组',bookIds=members}}))
     assert(db:putProfileState('shelf_multi_groups_v1',{keys={'archive:30'}}))
     assert(db:putProfileState('shelf_browse_v1',{version=1,mode='books',page=2,keyword='合成离线书架',
@@ -43,18 +44,18 @@ return function(host)
         db.getShelfSnapshot=check_read
         return assert(host.shelf_view)
     end
-    local function open_from(view)
+    local function open_from(view,label)
         for _,button in ipairs(view._navigation_buttons) do
-            if button.text==tr('Bookshelf') then
+            if button.text==tr(label) then
                 button.callback()
                 pump(function() return host._saved_shelf_open~=nil end)
                 return
             end
         end
-        error('bookshelf launcher missing from native home')
+        error('navigation button missing: '..label)
     end
     local view=home()
-    open_from(view)
+    open_from(view,'Bookshelf')
     local first=assert(host._saved_shelf_open)
     assert(first.worker.job.pid~=parent and host.shelf_view==view and not host.busy_message)
     local heartbeat=false;UI:nextTick(function() heartbeat=true end)
@@ -63,24 +64,56 @@ return function(host)
     host.busy_message:onTapClose()
     assert(not host._saved_shelf_open and not first.worker.job and host.shelf_view==view)
     assert(view.page_count>1)
-    open_from(view)
+    open_from(view,'Bookshelf')
     view.on_page_changed(2)
     pump(function() return host.shelf_view~=view and host.shelf_view.page==2 end)
     local second=host.shelf_view
     pump(function() return not host._saved_shelf_open end)
     assert(host.shelf_view==second and second.home_layout,'late snapshot replaced a new home page')
-    open_from(second)
+    open_from(second,'Bookshelf')
     local waking=assert(host._saved_shelf_open)
     host:onSuspend()
     assert(not host._saved_shelf_open and not waking.worker.job,'suspend left a snapshot read active')
     host:onResume()
     slow=false
-    open_from(second)
+    open_from(second,'Bookshelf')
     pump(function() return not host._saved_shelf_open end)
     local shelf=assert(host.shelf_view)
     assert(shelf~=second and #shelf.books==40 and shelf.keyword=='合成离线书架'
         and shelf.group_keys[1]=='archive:30' and shelf:getFocusedBookId()=='710016',
         'opening the saved shelf lost group, filter, or focused book')
+
+    local local_book='719999'
+    assert(settings:remember_catalog_book(local_book,{bookId=local_book,title='合成书架外阅读'}))
+    assert(settings:patch_reading_state(local_book,{home_recent_at=2000000001,home_recent_account=db:accountKey()}))
+    assert(db:putProfileState('home_browse_v1',{anchor=16,book_id='710015',focus='710016'}))
+    host._home_browse_position,host._home_saved_browse=nil,nil
+    local read_recent=settings.home_recent_books
+    function settings:home_recent_books(...)
+        assert(tonumber(ffi.C.getpid())~=parent,'home read book records in the interface')
+        if slow then socket.sleep(.8) end
+        return read_recent(self,...)
+    end
+    slow=true
+    open_from(shelf,'Home')
+    local pending=assert(host._saved_shelf_open)
+    heartbeat=false;UI:nextTick(function() heartbeat=true end)
+    pump(function() return heartbeat and host.busy_message~=nil end)
+    assert(host._saved_shelf_open==pending and host.shelf_view==shelf)
+    host.busy_message:onTapClose()
+    assert(not pending.worker.job and host.shelf_view==shelf)
+    open_from(shelf,'Home')
+    host:onSuspend()
+    assert(not host._saved_shelf_open and host.shelf_view==shelf)
+    host:onResume()
+    slow=false
+    open_from(shelf,'Home')
+    pump(function() return not host._saved_shelf_open end)
+    local restored=assert(host.shelf_view)
+    assert(restored~=shelf and restored._discovery_tab=='home' and #restored.books==24
+        and restored.books[1].bookId==local_book and restored.books[2].bookId=='710001'
+        and restored:getFocusedBookId()=='710016' and #host.shelf_mp==1,
+        'background home lost the local book, regular shelf ordering, or saved focus')
 
     db.getShelfSnapshot=read
     account('900097')
@@ -90,11 +123,18 @@ return function(host)
     assert(host:openBookshelf())
     pump(function() return not host._saved_shelf_open end)
     assert(not host.shelf_view and message==tr('No saved bookshelf. Connect to Wi-Fi and refresh the bookshelf.'))
+    assert(host:launch())
+    pump(function() return not host._saved_shelf_open end)
+    assert(host.shelf_view._discovery_tab=='home' and #host.shelf_view.books==0
+        and not host.shelf_view:getFocusedBookId(),'a different account inherited offline home data')
+    settings.home_recent_books=read_recent
     message=nil
     settings:set('account',{});settings:flush();host:onWeReadAccountChanged()
     assert(not host:openBookshelf() and not host._saved_shelf_open
         and message==tr('No saved bookshelf. Connect to Wi-Fi and refresh the bookshelf.'),
         'signed-out offline launcher did not keep the current screen')
+    host:launch()
+    assert(host.shelf_view._discovery_tab=='home' and #host.shelf_view.books==0 and not host._saved_shelf_open)
     host.showInfo,host.refreshBookshelf=show_info,refresh
     settings:set('home',prior_home)
     account()

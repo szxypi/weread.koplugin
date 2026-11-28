@@ -94,8 +94,8 @@ local function flush_tasks()
     end
     local socket=require("socket")
     local deadline=socket.gettime()+15
-    while plugin.discovery_loading or plugin.statistics_request do
-        assert(socket.gettime()<deadline,"bookstore worker deadline")
+    while plugin.discovery_loading or plugin.statistics_request or plugin._saved_shelf_open do
+        assert(socket.gettime()<deadline,"discovery worker deadline")
         UIManager:shiftScheduledTasksBy(-1e9)
         UIManager:setInputTimeout(0)
         UIManager:handleInput()

@@ -184,10 +184,6 @@ function M:openCachedBookshelf(restore_browse_position)
     if not account or not self.client or not self.library_db.getShelfSnapshot or VolatileShelf.get(self) then
         return open()
     end
-    if self.book_metadata_context then self:cancelBookMetadata() end
-    if self.book_reading_context then self:cancelBookReading() end
-    if self.shelf_refreshing then self:cancelShelfRefresh() end
-    if self.discovery_loading or self.category_catalog_request then self:cancelDiscoveryRequest() end
     if restore_browse_position~=false then self:checkpointShelfBrowse() end
     return require('weread.ui.saved_shelf_open').start(self,account,open)
 end

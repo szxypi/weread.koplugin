@@ -131,7 +131,7 @@ function M:getMainMenuItems()
         },
         {
             text = _("WeRead home"),
-            callback = self:safeCallback(_("WeRead home"), function() self:showHome() end),
+            callback = self:safeCallback(_("WeRead home"), function() self:launch() end),
         },
         {
             text = _("Bookstore"),

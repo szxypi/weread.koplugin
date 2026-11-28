@@ -71,7 +71,7 @@ function M.back(host, state)
     host.discovery_state = prior
     if target.home then
         host._home_browse_position = target.home
-        host:showHome()
+        host:openCachedHome()
     elseif target.shelf then
         host:showBookshelf(false, target.shelf)
     elseif target.downloads then

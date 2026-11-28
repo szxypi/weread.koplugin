@@ -5,6 +5,7 @@ local UIManager = require("ui/uimanager")
 local Scope = require("weread.ui.page_scope")
 local Popup = require("weread.ui.shelf_popup")
 local ReadAccess = require("weread.lib.read_access")
+local Protocol = require("weread.lib.protocol")
 local ShelfSnapshot = require("weread.lib.shelf_snapshot")
 local VolatileShelf = require("weread.lib.volatile_shelf")
 local BookstoreNavigation = require("weread.ui.bookstore_navigation")
@@ -50,9 +51,7 @@ local function restore_home(host, account, preferences)
     return position
 end
 
-local function home_recent(host,account,limit)
-    local settings=host.settings
-    local shelf=host.shelf_regular
+local function home_recent(settings,shelf,account,limit)
     local books=settings.home_recent_books and settings:home_recent_books(account,Data.recent_floor(shelf,limit))
         or settings:get('books',{})
     return Data.recent(shelf,books,account,limit)
@@ -69,7 +68,7 @@ function M:discoveryNavigation(active, current, on_leave)
     end
     return {
         { text = _("Home"), active = active == "home",
-            callback = switch(function() self:showHome() end) },
+            callback = switch(function() self:openCachedHome() end,true) },
         { text = _("Bookshelf"), active = active == "shelf",
             callback = switch(function() self:openBookshelf(true) end,true) },
         { text = _("Bookstore"), active = active == "store",
@@ -266,7 +265,7 @@ function M:showDiscoveryPage(tab, books, options)
         local updated=books
         if home then
             local prefs=self:homePreferences()
-            updated=home_recent(self,self.library_db and self.library_db:accountKey(),prefs.recent_limit)
+            updated=home_recent(self.settings,self.shelf_regular,self.library_db and self.library_db:accountKey(),prefs.recent_limit)
         end
         return_to_page(updated)
     end
@@ -320,7 +319,34 @@ function M:recordRecentReading(book_id)
     })
 end
 
-function M:showHome(refresh_progress, refreshed_shelf)
+function M:openCachedHome()
+    if self._weread_suspended then return false end
+    local db=self.library_db
+    local account=db and db:accountKey()
+    local function open(snapshot)
+        self:closeWeReadUI()
+        return self:showHome(nil,nil,snapshot)
+    end
+    if not account or not self.client or not db.getShelfSnapshot or VolatileShelf.get(self) then
+        return open()
+    end
+    local limit=self:homePreferences().recent_limit
+    return require('weread.ui.saved_shelf_open').start(self,account,open,{
+        message=_('Loading saved home…\nTap or press a key to cancel.'),
+        prepare=function(snapshot)
+            local regular={}
+            for _,book in ipairs(snapshot.books or {}) do
+                if not Protocol.is_mp_book(book.book_id or book.bookId) then regular[#regular+1]=book end
+            end
+            snapshot.recent=home_recent(self.settings,regular,account,limit)
+            snapshot.recent_limit=limit
+        end,
+    })
+end
+
+function M:showHome(refresh_progress, refreshed_shelf, saved_snapshot)
+    local loader=package.loaded['weread.ui.saved_shelf_open']
+    if loader then loader.cancel(self) end
     if self._profile_view then self:closeWeReadUI() end
     local account=self.library_db and self.library_db:accountKey()
     local position=self._home_browse_position
@@ -336,6 +362,8 @@ function M:showHome(refresh_progress, refreshed_shelf)
         cached, archives = refreshed_shelf.books, refreshed_shelf.archives
     elseif volatile then
         cached, archives = volatile.books, volatile.archives
+    elseif saved_snapshot and saved_snapshot.account==account then
+        cached, archives, shelf_preferences = saved_snapshot.books, saved_snapshot.archives, saved_snapshot.preferences
     elseif self.library_db then
         cached, archives, shelf_preferences = self.library_db:getShelfSnapshot(true)
     end
@@ -343,7 +371,10 @@ function M:showHome(refresh_progress, refreshed_shelf)
     self:applyShelfSnapshot(cached or {}, archives,
         volatile ~= nil and volatile.books == cached and volatile.archives == archives, shelf_preferences)
     local preferences = self:homePreferences()
-    local recent = home_recent(self,account,preferences.recent_limit)
+    local recent
+    if not refreshed_shelf and not volatile and saved_snapshot and saved_snapshot.account==account
+        and saved_snapshot.recent_limit==preferences.recent_limit then recent=saved_snapshot.recent end
+    recent=recent or home_recent(self.settings,self.shelf_regular,account,preferences.recent_limit)
     local anchor = position and position.anchor
     if position and position.book_id then
         anchor = require('weread.ui.library_view').bookIndex(recent, position.book_id) or anchor
