@@ -257,8 +257,6 @@ function M:closeWeReadUI()
     if notebooks then notebooks.cancel(self) end
     local offline_changes=package.loaded['weread.ui.offline_changes']
     if offline_changes then offline_changes.cancel(self) end
-    local saved_searches=package.loaded['weread.ui.saved_searches']
-    if saved_searches then saved_searches.cancel(self) end
     local downloads=package.loaded['weread.ui.download_library']
     if downloads then downloads.cancel(self) end
     if self.closeOfflineTimeUI then self:closeOfflineTimeUI() end

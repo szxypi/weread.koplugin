@@ -2,6 +2,7 @@
 return function(host,mode,pump,evidence)
     local Cache=require('weread.lib.discovery_cache')
     local cache=Cache:new(host.library_db,host.client)
+    local UI=require('ui/uimanager')
     local Util=require('weread.lib.plugin_util')
     local public_label=Util.T(Util.tr('Public search: %1'),'合成搜索乙')
     local function state(keyword,id)
@@ -9,7 +10,20 @@ return function(host,mode,pump,evidence)
             source_kind='native',books={{bookId=id,title='合成书籍',author='',category='',cover=''}}}
     end
     if mode=='live' then
-        for index=1,10 do assert(cache:write(state('合成查询 '..index,'SYN-'..index))) end
+        local previous
+        for cursor=0,11 do
+            local batch=state('合成查询 1','SYN-1')
+            batch.cursor,batch.next_cursor,batch.has_more=cursor,cursor+1,cursor<11
+            if cursor>0 then
+                for index=1,100 do
+                    batch.books[index]={bookId='SYN-BATCH-'..cursor..'-'..index,
+                        title=string.rep('合成书目 ',50)..index,author='',category='',cover=''}
+                end
+            end
+            batch._cache_generation=assert(cache:write(batch,previous,previous~=nil))
+            previous=batch
+        end
+        for index=2,10 do assert(cache:write(state('合成查询 '..index,'SYN-'..index))) end
         assert(cache:write(state('合成搜索甲','SYN-ALPHA')))
         assert(cache:write(state('合成搜索乙','SYN-BETA')))
     end
@@ -28,13 +42,34 @@ return function(host,mode,pump,evidence)
         and menu.item_table[2].text==(mode=='live' and '合成搜索甲' or '合成搜索乙'),
         'saved searches are not in most recently saved order')
     assert(menu.page_num>1,'saved search pagination fixture did not paginate')
-    require('ui/uimanager'):forceRePaint()
+    UI:forceRePaint()
     require('device').screen:shot(evidence..'/saved-searches.png')
     menu:onGotoPage(menu.page_num);assert(menu.page==menu.page_num)
+    local CacheUI=require('weread.ui.discovery_cache')
+    local read=CacheUI.read
+    local ffi=require('ffi')
+    local parent=tonumber(ffi.C.getpid())
+    CacheUI.read=function(plugin,query,cursor,...)
+        if query and query.keyword=='合成查询 1' then
+            assert(tonumber(ffi.C.getpid())~=parent,'saved result read on the interface')
+            require('socket').sleep(.9)
+        end
+        return read(plugin,query,cursor,...)
+    end
     menu:onMenuSelect(menu.item_table[#menu.item_table])
-    pump(function() return host.discovery_state and host.discovery_state.kind=='search' end)
+    assert(host.saved_searches_job and host._discovery_menu==menu and not host.busy_message)
+    local heartbeat=false
+    UI:scheduleIn(.1,function() heartbeat=true end)
+    pump(function() return heartbeat end)
+    assert(host.saved_searches_job and host._discovery_menu==menu and menu.page==menu.page_num)
+    pump(function() return host.busy_message~=nil or not host.saved_searches_job end)
+    assert(host.busy_message):onTapClose()
+    assert(host._discovery_menu==menu and not host.saved_searches_job and view._shelf_popup==menu)
+    CacheUI.read=read
+    menu:onMenuSelect(menu.item_table[#menu.item_table])
+    pump(function() return not host.saved_searches_job end)
     assert(host.discovery_state.cached and host.discovery_state.keyword=='合成查询 1'
-        and host.shelf_view.books[1].bookId=='SYN-1','older saved search did not reopen')
+        and host.discovery_state.has_more and host.shelf_view.books[1].bookId=='SYN-1','older saved search did not reopen')
     view=assert(host.shelf_view);view.on_search();dialog=assert(view._shelf_popup);dialog.buttons[1][3].callback()
     pump(function() return host._discovery_menu~=nil or host.saved_searches_job==nil end)
     menu=assert(host._discovery_menu)
@@ -71,8 +106,11 @@ return function(host,mode,pump,evidence)
         pump(function() return host._discovery_menu~=nil or host.saved_searches_job==nil end)
         menu=assert(host._discovery_menu)
         assert(menu.item_table[1].text==public_label)
+        local live_view=host.shelf_view
         menu:onMenuSelect(menu.item_table[1])
-        assert(host.discovery_state.source_kind=='public' and host.shelf_view.books[1].bookId=='SYN-PUBLIC-BETA',
+        pump(function() return not host.saved_searches_job end)
+        assert(host.shelf_view~=live_view and host.discovery_state.source_kind=='public'
+            and host.shelf_view.books[1].bookId=='SYN-PUBLIC-BETA',
             'saved public row opened the ordinary snapshot')
         view=assert(host.shelf_view);view.on_search();dialog=assert(view._shelf_popup);dialog.buttons[1][3].callback()
         pump(function() return host._discovery_menu~=nil or host.saved_searches_job==nil end)

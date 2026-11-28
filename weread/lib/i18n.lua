@@ -875,6 +875,7 @@ local zh = {
     ["Could not remove this saved search."] = "无法移除这条已保存的搜索。",
     ["This saved search changed. The updated results were kept."] = "这条搜索已更新，已保留更新后的结果。",
     ["Loading saved searches…"] = "正在加载已保存的搜索…",
+    ["Opening saved search results…\nTap or press a key to cancel."] = "正在打开已保存的搜索结果…\n轻触屏幕或按键取消。",
     ["No saved searches yet. Search online to save results."] = "尚无已保存的搜索，请联网搜索以保存结果。",
     ["Could not load saved searches."] = "无法加载已保存的搜索。",
     ["This saved search is no longer available. Search again to refresh it."] = "这条已保存的搜索已不可用，请重新搜索。",

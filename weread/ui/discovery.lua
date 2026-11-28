@@ -415,6 +415,8 @@ function M:showDiscoverySearch(initial_keyword)
     local on_close=dialog.onCloseWidget
     dialog.onCloseWidget=function(widget,...)
         require("weread.ui.search_suggestions").cancel(self)
+        local saved=package.loaded['weread.ui.saved_searches']
+        if saved then saved.cancel_source(self,widget) end
         if on_close then return on_close(widget,...) end
     end
     Popup.show(owner, dialog, function(widget) self:showInputDialog(widget) end)
@@ -651,6 +653,8 @@ function M:cancelDiscoveryRequest()
     require("weread.ui.category_catalog").cancel(self)
     local suggestions=package.loaded['weread.ui.search_suggestions']
     if suggestions then suggestions.cancel(self) end
+    local saved=package.loaded['weread.ui.saved_searches']
+    if saved then saved.cancel(self) end
     return require("weread.ui.discovery_request").cancel(self)
 end
 

@@ -1,34 +1,49 @@
 package.path='./?.lua;./?/init.lua;'..package.path
 local checks=0
 local function expect(value,message) checks=checks+1;assert(value,message) end
-local confirmation
+local confirmation,scheduled
 package.preload['ui/uimanager']=function() return {
     close=function(_self,widget) if widget.onCloseWidget then widget:onCloseWidget() end end,
     show=function(_self,widget) confirmation=widget end,
     nextTick=function(_self,callback) callback() end,
+    scheduleIn=function(_self,_delay,callback) scheduled=callback end,
+    unschedule=function(_self,callback) if scheduled==callback then scheduled=nil end end,
 } end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_self,opts) return opts end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end,
     T=function(pattern,value) return (pattern:gsub('%%1',function() return value end)) end} end
-local opened={};local open_ok=true
-package.preload['weread.ui.discovery_cache']=function() return {open=function(_host,query,cursor)
-    opened[#opened+1]={query=query,cursor=cursor};return open_ok
+local opened,shown={},{};local open_ok=true
+local account='account-a'
+package.preload['weread.ui.discovery_cache']=function() return {read=function(_host,query,cursor)
+    opened[#opened+1]={query=query,cursor=cursor}
+    if open_ok then return {kind=query.kind,keyword=query.keyword,source_kind=query.source_kind,cursor=cursor,
+        account=account,cached=true,books={},history={}} end
+end} end
+package.preload['weread.ui.bookstore_navigation']=function() return {show=function(_host,value)
+    shown[#shown+1]=value
 end} end
 local Saved=require('weread.ui.saved_searches')
 local function entry(keyword,source) return {keyword=keyword,generation=string.rep('a',32),source_kind=source or 'native'} end
-local owner={};local account='account-a';local info,menu,cancelled=nil,nil,0
+local owner={};local info,menu,cancelled=nil,nil,0
 local worker={start=function(self,task,callback) self.task=task;self.callback=callback;return true end,
     cancel=function() cancelled=cancelled+1 end}
 local host={shelf_view=owner,discovery_epoch=0,library_db={accountKey=function() return account end},
     settings={get=function() return {source='auto'} end},client={},saved_searches_worker=worker,
-    showBusy=function(self) self.busy_message={} end,closeBusy=function(self) self.busy_message=nil end,
+    showBusy=function(self,_label,stop) self.busy_message={stop=stop} end,closeBusy=function(self) self.busy_message=nil end,
     showInfo=function(_self,text) info=text end,
     showList=function(_self,title,rows) menu={title=title,item_table=rows};return menu end}
-expect(Saved.open(host) and host.saved_searches_job,'loading did not start')
+expect(Saved.open(host) and host.saved_searches_job and not host.busy_message,'loading did not start without a busy repaint')
 worker.callback({ok=true,items={entry('First'),entry('Second')}})
-expect(menu and menu.title=='Saved searches' and owner._shelf_popup==menu and #menu.item_table==2,'saved menu missing')
+expect(menu and menu.title=='Saved searches' and owner._shelf_popup==menu and #menu.item_table==2 and not scheduled,
+    'saved menu missing or a fast read left a notice')
 menu.item_table[2].callback()
-expect(#opened==1 and opened[1].query.keyword=='Second' and opened[1].cursor==0 and not owner._shelf_popup,
+expect(#opened==0 and host.saved_searches_job and owner._shelf_popup==menu,'saved result opened on the interface')
+scheduled();local cancelled_result=worker.callback;assert(host.busy_message.stop)()
+cancelled_result({value={}})
+expect(#shown==0 and owner._shelf_popup==menu and not host.saved_searches_job and not scheduled,
+    'cancelled result did not retain the menu')
+menu.item_table[2].callback();worker.callback(worker.task())
+expect(#opened==1 and #shown==1 and opened[1].query.keyword=='Second' and opened[1].cursor==0 and not owner._shelf_popup,
     'selection did not open cached search')
 
 expect(Saved.open(host));local late=worker.callback;account='account-b';late({ok=true,items={entry('Private')}})
@@ -44,7 +59,9 @@ for _,bad in ipairs({{ok=true,items={entry('x'),entry('x')}},{ok=true,items={[1]
     expect(info=='Could not load saved searches.' and not host._discovery_menu,'invalid worker result was shown')
 end
 expect(Saved.open(host));worker.callback({ok=true,items={entry('Gone')}});open_ok=false;menu.item_table[1].callback()
-expect(info=='This saved search is no longer available. Search again to refresh it.','removed cache was not handled')
+worker.callback(worker.task())
+expect(info=='This saved search is no longer available. Search again to refresh it.' and owner._shelf_popup==menu,
+    'removed cache did not retain the menu')
 open_ok=true
 expect(Saved.open(host));worker.callback({ok=true,items={entry('First')}})
 local other_account=menu.item_table[1].callback;account='account-b';other_account()
@@ -57,6 +74,15 @@ expect(Saved.open(host));worker.callback({ok=true,items={entry('First')}})
 local stale=menu.item_table[1].callback;owner._shelf_closed=true;stale()
 expect(#opened==2,'closed owner selected cached search')
 owner._shelf_closed=nil;require('weread.ui.shelf_popup').close(owner)
+expect(Saved.open(host));worker.callback({ok=true,items={entry('Scoped')}})
+menu.item_table[1].callback();local old_batch=worker.task()
+account='account-b';worker.callback(old_batch)
+expect(#shown==1 and not host.saved_searches_job,'account change during the result fetch accepted the old batch')
+account='account-a';require('weread.ui.shelf_popup').close(owner)
+expect(Saved.open(host));worker.callback({ok=true,items={entry('Retired')}})
+menu.item_table[1].callback();old_batch=worker.task();late=worker.callback
+require('weread.ui.shelf_popup').close(owner);late(old_batch)
+expect(#shown==1 and not host.saved_searches_job and not host._discovery_menu,'closing the menu accepted a late result')
 expect(Saved.open(host));worker.callback({ok=true,items={entry('First')}})
 menu:onMenuHold(menu.item_table[1]);expect(confirmation and confirmation.ok_callback,'hold did not open confirmation')
 confirmation.cancel_callback();expect(not host.saved_searches_job,'cancel started deletion')
@@ -94,6 +120,7 @@ expect(Saved.open(host));worker.callback({ok=true,items={entry('Same'),entry('Sa
 expect(menu.item_table[1].text=='Same' and menu.item_table[2].text=='Public search: Same',
     'different saved sources with the same term were collapsed or mislabeled')
 menu.item_table[2].callback()
+worker.callback(worker.task())
 expect(opened[#opened].query.source_kind=='public' and opened[#opened].query.keyword=='Same',
     'public saved row opened the ordinary source')
 print('saved_searches_ui_spec: '..checks..' checks')

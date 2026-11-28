@@ -289,6 +289,7 @@ local ok,reason=pcall(function()
     local menu=assert(plugin._discovery_menu);local chosen
     for _,item in ipairs(menu.item_table) do if item.text==input.keyword then chosen=item;break end end
     assert(chosen,'saved search was not listed');menu:onMenuSelect(chosen)
+    wait(function() return not plugin.saved_searches_job end)
     assert(plugin.discovery_state.cached and plugin.discovery_state.kind=='search' and plugin.discovery_state.cursor==0)
     assert(#plugin.discovery_state.books==#search.expected.books)
     for index,book in ipairs(search.expected.books) do fields(plugin.discovery_state.books[index],book) end
