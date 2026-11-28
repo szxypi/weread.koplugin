@@ -1,5 +1,6 @@
 -- Account-local display snapshots. Payload quotas exclude SQLite/WAL overhead.
 local Data=require('weread.lib.my_cloud_marks')
+local Crypto=require('weread.lib.crypto')
 -- Match the notebook catalog's bounded 5,000 entries. The independent byte
 -- limit still bounds disk usage even when many books contain very few notes.
 local M={MAX_BOOKS=5000,MAX_PAYLOAD=4*1024*1024,MAX_TOTAL=32*1024*1024};M.__index=M
@@ -90,21 +91,28 @@ function M:list_ids()
 end
 
 local empty_reader={list_ids=function() return {} end,read=function() return nil end}
+local function payload_fingerprint(row)
+    if row and type(row[1])=='string' then return Crypto.sha256_accelerated_hex(row[1]) end
+end
+
 local function snapshot_reader(db,store,statements)
     if not db or not has_table(db,store.table_name) then return empty_reader end
     -- A damaged payload column must still count as failed reads when this
     -- table's identities are available.
     local ok,stmt=pcall(db.prepare,db,payload_query(store))
     if ok then statements[#statements+1]=stmt end
+    local function payload(id)
+        if not ok or not Data.display_id(id) then return nil end
+        local valid,row=pcall(function() return stmt:reset():bind(M.MAX_PAYLOAD,id):step() end)
+        if valid then return row end
+    end
     return {
         list_ids=function() return list_ids(db,store.table_name) end,
-        read=function(_,id)
-            if not ok or not Data.display_id(id) then return nil end
-            local valid,value=pcall(function()
-                local row=stmt:reset():bind(M.MAX_PAYLOAD,id):step()
-                return decode_snapshot(store,row,id)
-            end)
-            return valid and value or nil
+        fingerprint=function(_,id) return payload_fingerprint(payload(id)) end,
+        read=function(_,id,with_fingerprint)
+            local row=payload(id)
+            local valid,value=pcall(decode_snapshot,store,row,id)
+            return valid and value or nil,with_fingerprint and payload_fingerprint(row) or nil
         end,
     }
 end

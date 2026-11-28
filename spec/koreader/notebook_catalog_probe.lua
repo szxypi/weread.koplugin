@@ -394,6 +394,13 @@ local ok,reason=pcall(function()
         assert(not plugin._excerpt_card_editor and not plugin._excerpt_share and share.server.stopped,
             'closing notebook left its phone transfer open')
         transfer.start=transfer_start
+        local Search=require('weread.lib.shelf_search')
+        local find=Search.find
+        counters[84]=0
+        Search.find=function(value,...)
+            if value:sub(1,#'Pagination token ')=='Pagination token ' then counters[84]=counters[84]+1 end
+            return find(value,...)
+        end
         menu:onMenuSelect(item('Search all saved notes'));input_dialog=assert(menu._shelf_popup)
         input_dialog:setInputText('Pagination token');input_dialog.buttons[1][2].callback()
         wait(function() return not owner.note_search_job end);results=assert(menu._shelf_popup)
@@ -401,11 +408,14 @@ local ok,reason=pcall(function()
             for _,row in ipairs(results.item_table) do if row.text==tr(label) then return row end end
         end
         local more=assert(result_row('More results'));assert(not result_row('Previous results'))
+        assert(counters[84]==201);counters[84]=0
         results:onMenuSelect(more);wait(function() return not owner.note_search_job end);results=assert(menu._shelf_popup)
+        assert(counters[84]==5,'forward pagination rescanned rows before its cursor')
         assert(result_row('Previous results') and not result_row('More results'))
         local ids={};for _,row in ipairs(results.item_table) do if row.saved_note_id then ids[#ids+1]=row.saved_note_id end end
         assert(#ids==5 and ids[1]=='page-note-201' and ids[5]=='page-note-205')
         results:onMenuSelect(result_row('Previous results'));wait(function() return not owner.note_search_job end)
+        Search.find=find
         results=assert(menu._shelf_popup);assert(result_row('More results'))
         UI:close(results);tick();assert(not menu._shelf_popup and counters[0]==before_search)
     elseif real_samples then

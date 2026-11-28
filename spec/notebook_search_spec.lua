@@ -75,4 +75,61 @@ for i=400,100,-1 do exact[i]=nil end
 assert(Search.search({{bookId='1'}},exact_store,empty,'matching',full.next_cursor).changed)
 assert(not pcall(Search.search,{},empty,empty,'matching',{offset=1,digest=string.rep('0',64)}))
 assert(not pcall(Search.search,catalog,store(nil,{}),thoughts,'needle'))
+
+local function tracked(ids,snapshots)
+    local revisions,reads,hashes={},{},{}
+    for _,id in ipairs(ids) do revisions[id]=1 end
+    local function digest(id)
+        return require('weread.lib.crypto').sha256_hex(id..':'..revisions[id])
+    end
+    return {list_ids=function() return ids end,read=function(_,id,verified)
+        reads[id]=(reads[id] or 0)+1
+        return snapshots[id],verified and digest(id) or nil
+    end,fingerprint=function(_,id)
+        hashes[id]=(hashes[id] or 0)+1
+        return digest(id)
+    end},reads,hashes,revisions
+end
+local function hits(start_index,end_index,title)
+    local snapshot={updated={},chapters=title and {{chapterUid=7,title=title}} or {}}
+    for i=start_index,end_index do snapshot.updated[#snapshot.updated+1]={bookmarkId='r'..i,markText='matching note'} end
+    return snapshot
+end
+local first_book,second_book=hits(1,120),hits(121,405,'Chapter menu')
+local cached,reads,hashes,revisions=tracked({'1','2'},{['1']=first_book,['2']=second_book})
+local books={{bookId='1'},{bookId='2'}}
+first=Search.search(books,cached,empty,'matching')
+assert(first.next_cursor.resume.source==2 and first.next_cursor.resume.row==81)
+local Text=require('weread.lib.shelf_search')
+local find,scans=Text.find,0
+Text.find=function(...)
+    scans=scans+1
+    return find(...)
+end
+second=Search.search(books,cached,empty,'matching',first.next_cursor)
+assert(scans==201 and reads['1']==1 and hashes['1']==1 and reads['2']==2,
+    'unchanged continuation decoded or matched rows before its cursor')
+Text.find=find
+assert(second.checked==2 and second.items[1].item_id=='r201' and second.items[200].item_id=='r400')
+third=Search.search(books,cached,empty,'matching',second.next_cursor)
+assert(not third.truncated and third.items[5].item_id=='r405')
+first_book.updated[1].markText='matching with an edited preview'
+revisions['1']=2
+local refreshed=Search.search(books,cached,empty,'matching',first.next_cursor)
+assert(refreshed.items[1].item_id=='r201' and reads['1']>1,'valid old cursor did not survive a detail-only change')
+first_book.updated[1].markText='does not appear'
+revisions['1']=3
+assert(Search.search(books,cached,empty,'matching',first.next_cursor).changed)
+assert(Search.search(books,cached,empty,'chapter menu',first.next_cursor).changed)
+
+local chapter_marks=hits(1,200,'matching chapter')
+local chapter_thoughts={reviews={}}
+for i=1,15 do chapter_thoughts.reviews[i]={reviewId='thought-'..i,chapterUid=7} end
+local titled,mark_reads=tracked({'1','2'},{['2']=chapter_marks})
+local quoted=tracked({'2'},{['2']=chapter_thoughts})
+first=Search.search(books,titled,quoted,'matching')
+assert(first.failed==1 and first.next_cursor.resume.source==3 and first.next_cursor.resume.row==1)
+second=Search.search(books,titled,quoted,'matching',first.next_cursor)
+assert(second.failed==1 and second.checked==3 and #second.items==15 and second.items[15].preview=='matching chapter'
+    and mark_reads['1']==1 and mark_reads['2']==2,'resuming thoughts lost the chapter titles or failure count')
 print('PASS: cross-book saved notes search, coverage, invalid cache and bound')

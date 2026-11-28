@@ -71,11 +71,14 @@ do
     local notebook=require('weread.lib.notebook_search')
     local target={{bookId='940130'}}
     local actual=Cache.with_read_snapshot(library,codec,function(mark_reader,thought_reader)
+        local fingerprint=assert(mark_reader:fingerprint('940130'))
         local new=snapshot('940130');new.updated[1].markText='concurrent mark'
         expect(cache:write(new))
         expect(thoughts:write({schema=1,book_id='940130',fetched_at=2000,
             reviews={{reviewId='next-thought',content='concurrent thought'}}}))
-        expect(mark_reader:read('940130').updated[1].markText=='bulk-130-only')
+        local readback,digest=mark_reader:read('940130',true)
+        expect(readback.updated[1].markText=='bulk-130-only' and digest==fingerprint
+            and mark_reader:fingerprint('940130')==fingerprint)
         expect(thought_reader:read('940130').reviews[1].reviewId=='synthetic-thought')
         return notebook.search(target,mark_reader,thought_reader,'bulk-130-only')
     end)
@@ -125,6 +128,38 @@ do
     db:close()
     local partial=assert(page('not found'))
     expect(partial.checked==2 and partial.failed==1 and #partial.items==0)
+end
+account='900012'
+do
+    local search_model=require('weread.lib.notebook_search')
+    local first_book,last_book=snapshot('940001'),snapshot('940002')
+    for _,fixture in ipairs({{first_book,120},{last_book,205}}) do
+        local book,count=fixture[1],fixture[2]
+        book.updated={}
+        for i=1,count do book.updated[i]={bookmarkId='resume-note-'..i,type=1,markText='matching text'} end
+        expect(cache:write(book))
+    end
+    local function page(cursor)
+        return assert(Cache.with_read_snapshot(library,codec,function(mark_reader,thought_reader)
+            return search_model.search({{bookId='940001'},{bookId='940002'}},mark_reader,thought_reader,'matching',cursor)
+        end))
+    end
+    local first=page()
+    expect(first.next_cursor.resume.source==2 and first.next_cursor.resume.row==81)
+    local decode,decodes=codec.json_decode,0
+    codec.json_decode=function(self,raw)
+        if raw:sub(1,1)=='{' then decodes=decodes+1 end
+        return decode(self,raw)
+    end
+    local next_page=page(first.next_cursor)
+    codec.json_decode=decode
+    expect(decodes==1 and not next_page.truncated and #next_page.items==125
+        and next_page.items[1].item_id=='resume-note-81' and next_page.items[125].item_id=='resume-note-205')
+    local db=assert(library:open())
+    local raw=db:rowexec("SELECT payload FROM my_cloud_marks WHERE book_id='940001'")
+    local stmt=db:prepare('UPDATE my_cloud_marks SET payload=? WHERE book_id=?')
+    stmt:bind((raw:gsub('matching text','removed from results',1)),'940001'):step();stmt:close();db:close()
+    expect(page(first.next_cursor).changed)
 end
 account='900000';Cache.MAX_BOOKS=64 -- Exercise both quota boundaries with a small fixture.
 expect(cache:write(snapshot()));expect(cache:read('900001').updated[1].markText=='合成引用')

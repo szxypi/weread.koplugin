@@ -265,8 +265,7 @@ end
 -- A backend that fails at runtime is replaced by the next available one.
 local sha256_loaders = { load_native_sha256, load_bundled_sha256 }
 local fast_sha256
-function Crypto.sha256_hex(message)
-    message = tostring(message or "")
+local function accelerated(message)
     while fast_sha256 or #sha256_loaders > 0 do
         fast_sha256 = fast_sha256 or verify_sha256(table.remove(sha256_loaders, 1))
         if fast_sha256 then
@@ -275,7 +274,15 @@ function Crypto.sha256_hex(message)
             fast_sha256 = nil
         end
     end
-    return sha256_lua(message)
+end
+
+function Crypto.sha256_accelerated_hex(message)
+    return accelerated(tostring(message or ""))
+end
+
+function Crypto.sha256_hex(message)
+    message = tostring(message or "")
+    return accelerated(message) or sha256_lua(message)
 end
 
 return Crypto

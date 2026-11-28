@@ -92,6 +92,50 @@ local function preview(value,needle,hit,folded)
     return render_preview(value:sub(offsets[start] or 1,offsets[ending+1]-1),start>1,ending<count)
 end
 
+local function fingerprint_part(source,digest)
+    if type(digest)~='string' or #digest~=64 or not digest:match('^[0-9a-f]+$') then return nil end
+    return #source.id..':'..source.id..source.kind..digest
+end
+
+local function prefix_fingerprint(parts,needle,cursor,point)
+    return Crypto.sha256_hex(#needle..':'..needle..cursor.offset..':'..cursor.digest
+        ..point.source..':'..point.row..':'..point.failed..':'..table.concat(parts))
+end
+
+local function restore_prefix(sources,needle,cursor)
+    local point=cursor and cursor.resume
+    local function integer(value,min,max)
+        return type(value)=='number' and value>=min and value<=max and value%1==0
+    end
+    if type(point)~='table' or not integer(point.source,1,#sources)
+        or not integer(point.row,1,Marks.MAX_ROWS) or not integer(point.failed,0,point.source-1)
+        or type(point.fingerprint)~='string' or #point.fingerprint~=64 then return nil end
+    local parts={}
+    local snapshot
+    for index=1,point.source do
+        local source=sources[index]
+        if type(source.store.fingerprint)~='function' then return nil end
+        local digest
+        if index==point.source then
+            snapshot,digest=source.store:read(source.id,true)
+            local rows=snapshot and (source.kind=='marks' and snapshot.updated or snapshot.reviews)
+            if not rows or not rows[point.row] then return nil end
+        else
+            digest=source.store:fingerprint(source.id)
+        end
+        local part=fingerprint_part(source,digest)
+        if not part then return nil end
+        parts[index]=part
+    end
+    if prefix_fingerprint(parts,needle,cursor,point)==point.fingerprint then return parts,snapshot end
+end
+
+local function chapter_titles(snapshot)
+    local titles={}
+    for _,chapter in ipairs(snapshot and snapshot.chapters or {}) do titles[chapter.chapterUid]=chapter.title end
+    return titles
+end
+
 function M.search(catalog,marks,thoughts,query,cursor)
     assert(type(catalog)=='table' and type(marks)=='table' and type(thoughts)=='table', 'notebook_search/input')
     local needle=assert(Search.prepare(query),'notebook_search/query')
@@ -103,18 +147,6 @@ function M.search(catalog,marks,thoughts,query,cursor)
             and type(cursor.digest)=='string' and #cursor.digest==64 and cursor.digest:match('^[0-9a-f]+$'),
             'notebook_search/cursor')
         offset=cursor.offset
-    end
-    -- Bind each continuation to the ordered matches already seen. If a cache
-    -- changes in that prefix, stop instead of silently skipping or repeating.
-    local matched_count,digest,block=0,string.rep('0',64),{}
-    local function advance(id,kind,item_id)
-        matched_count=matched_count+1
-        block[#block+1]=#id..':'..id..#kind..':'..kind..#item_id..':'..item_id
-        if matched_count%M.MAX_RESULTS==0 then
-            digest=Crypto.sha256_hex(digest..table.concat(block));block={}
-            if matched_count==offset and digest~=cursor.digest then return false end
-        end
-        return true
     end
     local mark_ids=assert(marks:list_ids(),'notebook_search/store')
     local thought_ids=assert(thoughts:list_ids(),'notebook_search/store')
@@ -136,39 +168,81 @@ function M.search(catalog,marks,thoughts,query,cursor)
         for _,id in ipairs(ids) do if not seen[id] then seen[id]=true;extras[#extras+1]=id end end
     end
     table.sort(extras);for _,id in ipairs(extras) do books[#books+1]=id end
-    local out={items={},available=#mark_ids+#thought_ids,checked=0,failed=0,not_cached=not_cached,truncated=false}
+    local sources={}
     for _,id in ipairs(books) do
-        local chapters={}
-        for _,source in ipairs({{kind='marks',store=marks,exists=marked[id]},
-                                {kind='thoughts',store=thoughts,exists=reviewed[id]}}) do
-            if source.exists then
-                out.checked=out.checked+1
-                local snapshot=source.store:read(id)
-                if not snapshot then out.failed=out.failed+1 else
-                    if source.kind=='marks' then
-                        for _,chapter in ipairs(snapshot.chapters) do chapters[chapter.chapterUid]=chapter.title end
+        if marked[id] then sources[#sources+1]={id=id,kind='marks',store=marks} end
+        if reviewed[id] then sources[#sources+1]={id=id,kind='thoughts',store=thoughts} end
+    end
+    local out={items={},available=#mark_ids+#thought_ids,checked=0,failed=0,not_cached=not_cached,truncated=false}
+    local parts,resumed_snapshot=restore_prefix(sources,needle,cursor)
+    local point=parts and cursor.resume
+    parts=parts or {}
+    local first=point and point.source or 1
+    out.checked,out.failed=first-1,point and point.failed or 0
+    -- Continue the digest only after authenticating the exact input prefix.
+    -- A changed snapshot falls through to the original ordered-match check.
+    local matched_count,digest,block=point and offset or 0,point and cursor.digest or string.rep('0',64),{}
+    local previous_id,chapters
+    if point then
+        local active=sources[first]
+        if active.kind=='thoughts' and marked[active.id] then
+            previous_id,chapters=active.id,chapter_titles(marks:read(active.id))
+        end
+    end
+    for index=first,#sources do
+        local source=sources[index]
+        local id,kind=source.id,source.kind
+        if previous_id~=id then previous_id,chapters=id,{} end
+        out.checked=out.checked+1
+        local snapshot,fingerprint
+        if point and index==first then
+            snapshot=resumed_snapshot
+            resumed_snapshot=nil
+        else
+            snapshot,fingerprint=source.store:read(id,parts and type(source.store.fingerprint)=='function')
+            if parts then
+                parts[index]=fingerprint_part(source,fingerprint)
+                if not parts[index] then parts=nil end
+            end
+        end
+        if not snapshot then
+            out.failed=out.failed+1
+        else
+            if kind=='marks' then chapters=chapter_titles(snapshot) end
+            local rows=kind=='marks' and snapshot.updated or snapshot.reviews
+            local start=point and index==first and point.row or 1
+            for row_index=start,#rows do
+                local row=rows[row_index]
+                if not row then break end
+                local chapter=row.chapterName
+                if not chapter or chapter=='' then chapter=chapters[row.chapterUid] end
+                local matched,hit,folded
+                for _,value in ipairs({row.content or '',row.markText or '',row.abstract or '',chapter or ''}) do
+                    if value~='' then
+                        hit,folded=Search.find(value,needle,normalize)
+                        if hit then matched=value;break end
                     end
-                    for _,row in ipairs(source.kind=='marks' and snapshot.updated or snapshot.reviews) do
-                        local chapter=row.chapterName
-                        if not chapter or chapter=='' then chapter=chapters[row.chapterUid] end
-                        local matched,hit,folded
-                        for _,value in ipairs({row.content or '',row.markText or '',row.abstract or '',chapter or ''}) do
-                            if value~='' then
-                                hit,folded=Search.find(value,needle,normalize)
-                                if hit then matched=value;break end
-                            end
+                end
+                if matched then
+                    if #out.items>=M.MAX_RESULTS then
+                        local next_cursor={offset=matched_count,digest=digest}
+                        if parts then
+                            local resume={source=index,row=row_index,failed=out.failed}
+                            resume.fingerprint=prefix_fingerprint(parts,needle,next_cursor,resume)
+                            next_cursor.resume=resume
                         end
-                        if matched then
-                            local item_id=source.kind=='marks' and row.bookmarkId or row.reviewId
-                            if #out.items>=M.MAX_RESULTS then
-                                out.truncated=true;out.next_cursor={offset=matched_count,digest=digest};return out
-                            end
-                            if not advance(id,source.kind,item_id) then return {changed=true} end
-                            if matched_count>offset then
-                                out.items[#out.items+1]={book_id=id,kind=source.kind,
-                                    item_id=item_id,preview=preview(matched,needle,hit,folded)}
-                            end
-                        end
+                        out.truncated,out.next_cursor=true,next_cursor
+                        return out
+                    end
+                    local item_id=kind=='marks' and row.bookmarkId or row.reviewId
+                    matched_count=matched_count+1
+                    block[#block+1]=#id..':'..id..#kind..':'..kind..#item_id..':'..item_id
+                    if matched_count%M.MAX_RESULTS==0 then
+                        digest=Crypto.sha256_hex(digest..table.concat(block));block={}
+                        if matched_count==offset and digest~=cursor.digest then return {changed=true} end
+                    end
+                    if matched_count>offset then
+                        out.items[#out.items+1]={book_id=id,kind=kind,item_id=item_id,preview=preview(matched,needle,hit,folded)}
                     end
                 end
             end
