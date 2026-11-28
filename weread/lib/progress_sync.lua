@@ -77,6 +77,7 @@ function ProgressSync:new(options)
         detect_book = options.detect_book,
         get_book = options.get_book,
         get_chapters = options.get_chapters,
+        get_offline_position_context = options.get_offline_position_context,
         refresh_catalog = options.refresh_catalog,
         get_file_context = options.get_file_context,
         is_retained_chapter = options.is_retained_chapter,
@@ -165,7 +166,7 @@ end
 function ProgressSync:begin_file_resume(options)
     self:_begin_source_transition('file_resume')
     local id=tostring(self.detect_book() or '')
-    local baseline,reason=self:capture_local()
+    local baseline,reason=self:capture_local(true)
     options=type(options)=='table' and options or {}
     local preserve_only=options.partial_combined==true
         or options.allow_partial_combined==true and reason=='partial_combined_book'
@@ -185,7 +186,7 @@ end
 
 function ProgressSync:_file_resume_unchanged(frame)
     if not self:_session_current(frame.scope) then return false end
-    local position=self:capture_local()
+    local position=self:capture_local(true)
     return not position or (PositionMapper.same_position(position,frame.baseline)
         and self:_navigation_marker()==frame.marker)
 end
@@ -214,7 +215,7 @@ function ProgressSync:finish_file_resume(frame, applied, source_position)
         return true
     end
     self.file_resume=nil
-    self.local_position=self:capture_local() or frame.baseline
+    self.local_position=self:capture_local(true) or frame.baseline
     self.dirty=frame.had_pending
     self:checkpoint_local('file_resume')
     self.state='unverified'
@@ -556,7 +557,7 @@ function ProgressSync:current_source_target()
     return copy(self:_retained_target(self.get_document(), "source_anchor"))
 end
 
-function ProgressSync:capture_local()
+function ProgressSync:capture_local(use_offline_context)
     if self.is_retained_chapter and self.is_retained_chapter() then return nil,'retained_chapter' end
     local book_id = self.detect_book()
     if not book_id or is_mp_book(book_id) then
@@ -571,7 +572,8 @@ function ProgressSync:capture_local()
     local chapters
     local current_chapter
     local is_full_book
-    if cached and cached.book_id == book_id and cached.path == path then
+    if cached and cached.book_id == book_id and cached.path == path
+        and (not cached.compact or use_offline_context and cached.document==document) then
         book = cached.book
         chapters = cached.chapters
         current_chapter = cached.current_chapter
@@ -579,18 +581,25 @@ function ProgressSync:capture_local()
     else
         book = self.get_book(book_id)
         if type(book) ~= "table" then return nil, "book_not_found" end
-        chapters = self.get_chapters(book,true)
-        if type(chapters) ~= "table" or #chapters == 0 then
-            return nil, "catalog_unavailable"
+        local position_catalog,partial_combined
+        if use_offline_context and self.get_offline_position_context then
+            position_catalog,current_chapter,chapters=self.get_offline_position_context(book,document,path)
         end
-        local _index,partial_combined
-        _index, current_chapter, is_full_book,partial_combined =
-            self.get_file_context(book, path)
+        local compact=position_catalog~=nil
+        if not compact then
+            if chapters then book.chapters=chapters else chapters=self.get_chapters(book,true) end
+            if type(chapters) ~= "table" or #chapters == 0 then return nil, "catalog_unavailable" end
+            local _index
+            _index, current_chapter, is_full_book,partial_combined = self.get_file_context(book, path)
+            position_catalog = PositionMapper.catalog(chapters)
+        end
         self.document_context = {
             book_id = book_id,
-            book = book,
+            book = compact and {title=book.title,summary=book.summary} or book,
             chapters = chapters,
-            position_catalog = PositionMapper.catalog(chapters),
+            position_catalog = position_catalog,
+            compact = compact,
+            document = compact and document or nil,
             current_chapter = current_chapter,
             is_full_book = is_full_book == true,
             partial_combined = partial_combined == true,
@@ -1581,7 +1590,8 @@ function ProgressSync:_pull(options)
     elseif retry_token ~= self.pull_retry_token then
         return false
     end
-    local local_position, reason, context = self:capture_local()
+    local online=self.is_online()
+    local local_position, reason, context = self:capture_local(not online)
     if not local_position then
         if not (options.manual == true
             and reason == "catalog_unavailable"
@@ -1603,7 +1613,7 @@ function ProgressSync:_pull(options)
         if options.manual then self.notify("authentication_required", {}) end
         return false
     end
-    if not self.is_online() then
+    if not online then
         self.state = "offline"
         if options.manual then
             self.notify("offline", {})
@@ -1806,13 +1816,13 @@ function ProgressSync:on_reader_ready()
         self.current_book_id = book_id
         if self.file_resume then self.state='unverified';return end
         if navigation_generation ~= self.navigation_generation then
-            if not self.local_position then self.local_position = self:capture_local() end
+            if not self.local_position then self.local_position = self:capture_local(true) end
             if not self.verified then self.state = "unverified" end
             return
         end
         if self:_apply_pending_jump(book_id) then return end
 
-        local local_position, reason = self:capture_local()
+        local local_position, reason = self:capture_local(true)
         if not local_position then
             self.state = "unsafe"
             log("warn", "local position unavailable:", tostring(reason))
@@ -1848,7 +1858,7 @@ function ProgressSync:on_page_update()
         if not self.file_resume.failed or self:_file_resume_unchanged(self.file_resume) then return end
         self.file_resume=nil
     end
-    local position = self:capture_local()
+    local position = self:capture_local(true)
     if not position then return end
     if self.local_position
         and not PositionMapper.same_position(position, self.local_position) then
@@ -1865,7 +1875,7 @@ function ProgressSync:checkpoint_local(reason, source_position)
         if not self.file_resume.failed or self:_file_resume_unchanged(self.file_resume) then return end
         self.file_resume=nil
     end
-    local position = self:capture_local() or self.local_position
+    local position = self:capture_local(true) or self.local_position
     if not position or (self.current_book_id ~= position.book_id and not self.verified) then return end
     local account = self:_account_key()
     if not account or self.checkpoint_account and self.checkpoint_account ~= account then return end
@@ -1917,7 +1927,7 @@ end
 function ProgressSync:on_close_document(source_position, close_token, close_position)
     self.interval:halt()
     local position = close_position or self:checkpoint_local("document_close", source_position)
-        or self:capture_local() or self.local_position
+        or self:capture_local(true) or self.local_position
     if position and self.verified
         and self:_config().upload_on_close == true then
         if not self.local_position

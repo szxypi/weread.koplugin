@@ -159,6 +159,16 @@ local function fixture(remote, options)
     }
 end
 
+test('an unsupported compact catalog uses the same rows for fallback',function()
+    local f=fixture({})
+    f.sync.get_offline_position_context=function() return nil,nil,chapters end
+    f.sync.get_chapters=function() error('fallback read an already loaded catalog') end
+    local point,_,context=f.sync:capture_local(true)
+    eq(point and point.chapter_uid,22,'fallback retains full-book mapping')
+    eq(context and context.chapters,chapters,'fallback retains the existing full context')
+    eq(f.sync.document_context.compact,false,'fallback is available for remote comparisons')
+end)
+
 test('ordinary current source capture saves an unchanged local viewport proof',function()
     local source={book_id='book',chapter_uid='22',chapter_offset=150,basis='raw_txt_utf16',upload_verified=false,
         file_id=string.rep('a',64),raw_sha256=string.rep('b',64),book_version=0,render_path='chapter.xhtml'}

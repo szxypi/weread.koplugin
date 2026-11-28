@@ -257,6 +257,10 @@ function WeReadPlugin:init()
         get_chapters = function(book, read_only)
             return self:ensureChaptersLoaded(book, read_only)
         end,
+        get_offline_position_context = function(book, document, path)
+            if self:isNetworkLinkAvailable() then return nil end
+            return require('weread.lib.offline_position_catalog').get(self,book,document,path)
+        end,
         refresh_catalog = function(book_id)
             local book = self.settings:get_book(book_id)
             if type(book) ~= "table" then

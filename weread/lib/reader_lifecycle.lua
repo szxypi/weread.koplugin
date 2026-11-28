@@ -471,6 +471,8 @@ function M:onCloseDocument()
     -- The network upload is scheduled; stopping ReadReport below also frees any
     -- in-flight report slot before that scheduled upload begins.
     self.progress_sync:on_close_document(source_position,close_token,close_position)
+    local offline_catalog=package.loaded['weread.lib.offline_position_catalog']
+    if offline_catalog then offline_catalog.release(self) end
     self._reader_session_gen = (self._reader_session_gen or 0) + 1
     self.downloader:cancelPrefetch("document_closed")
     if self._cancelUnifiedAnnotationSync then self:_cancelUnifiedAnnotationSync() end

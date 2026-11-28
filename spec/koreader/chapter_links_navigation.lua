@@ -65,9 +65,11 @@ local reader,origin,first_target,downloaded_path
 local history_count
 local receipts={}
 local offline=true
+local network=require('ui/network/manager')
+local connected=network.isConnected
+function network:isConnected() return not offline end
 local function current()
     reader=ReaderUI.instance
-    if reader and reader.weread then reader.weread.isNetworkLinkAvailable=function() return not offline end end
     return reader and reader.document and reader.weread and reader.weread._chapter_links
 end
 local function arrived(file)
@@ -93,23 +95,41 @@ local read_chapters=Library.getChapters
 local Catalog=require('weread.lib.cached_catalog_snapshot')
 local read_catalog=Catalog.read
 local long,cache_file,heartbeat,replaced,missing,forbid_catalog,replaced_file
+local progress_reads,shared_index=0
 function Catalog.read(...)
     assert(not forbid_catalog,'offline history reread an unchanged catalog')
+    local source=debug.getinfo(2,'S').source
+    if source:find('weread/lib/offline_position_catalog.lua',1,true) then progress_reads=progress_reads+1 end
     return read_catalog(...)
 end
 function Library:getChapters(id,with_revision)
     local source=debug.getinfo(2,'S').source
     if source:find('weread/lib/cached_catalog_snapshot.lua',1,true) then
-        assert(long and with_revision and tonumber(ffi.C.getpid())~=pid,'offline link read the full catalog on the interface')
+        local caller=debug.getinfo(3,'S').source
+        local on_interface=tonumber(ffi.C.getpid())==pid
+        assert(long and with_revision and (not on_interface
+            or caller:find('weread/lib/offline_position_catalog.lua',1,true)),'offline link read the full catalog on the interface')
         local rows,revision=read_chapters(self,id,with_revision)
         assert(#rows==10000)
-        if not replaced then socket.sleep(.72) end
+        if not on_interface and not replaced then socket.sleep(.72) end
         return rows,revision
     elseif offline and source:find('weread/lib/reader_lifecycle.lua',1,true) then
         local caller=debug.getinfo(3,'S').source
         assert(not caller:find('weread/ui/chapter_links.lua',1,true),'link launched a synchronous catalog read')
     end
     return read_chapters(self,id,with_revision)
+end
+local function check_position()
+    local progress=reader.weread.progress_sync
+    local position,_,context=progress:capture_local(true)
+    assert(position and not context.chapters and progress.document_context.compact)
+    local expected=assert(require('weread.lib.position_mapper').local_to_remote(long,progress:_local_fraction(),{
+        current_chapter_uid=position.current_chapter_uid,
+    }))
+    for _,key in ipairs({'chapter_uid','chapter_idx','chapter_offset','percent','fraction'}) do
+        assert(position[key]==expected[key],'compact position disagreed with the full catalog for '..key)
+    end
+    return progress.document_context.position_catalog,position
 end
 local steps={function()
     reader=ReaderUI:new{dimen=Screen:getSize(),document=Registry:openDocument(path)}
@@ -170,6 +190,9 @@ end,function()
 end,function()
     if not arrived(target_path) then return false end
     assert(reader.rolling.xpointer=='#_doc_fragment_0_ 中','cached target anchor mismatch')
+    shared_index=check_position()
+    assert(shared_index.total_words==20000000 and progress_reads==2,
+        'the initial book and its catalog replacement should each build once')
     first_target=reader.rolling.xpointer;receipts.cached_native_tap=true
     UIManager:forceRePaint();Screen:shot(evidence .. '/chapter-link-target.png')
     forbid_catalog=true
@@ -177,16 +200,21 @@ end,function()
 end,function()
     if not arrived(path) then return false end
     assert(reader.rolling.xpointer==origin,'cross-file Back did not restore exact native point')
+    assert(check_position()==shared_index and progress_reads==2,'new source reader rebuilt the position index')
     receipts.cross_file_back_exact=true
     assert(reader.link:onGoForwardLink())
 end,function()
     if not arrived(target_path) then return false end
     assert(reader.rolling.xpointer==first_target,'Forward did not restore target')
+    assert(check_position()==shared_index and progress_reads==2,'new target reader rebuilt the position index')
+    receipts.offline_position_index_reused=true
     receipts.cross_file_forward_exact=true
     receipts.offline_unchanged_history_without_full_catalog=true
     forbid_catalog=false
-    -- A refreshed version with the same routing must still keep history.
+    -- A refreshed version with the same routing must still keep history and
+    -- calculate local positions using the new word counts.
     long[10000].title='更新展示标题'
+    long[10000].wordCount=4000
     assert(reader.weread.library_db:putChapters(book.bookId,long))
     tap(2)
 end,function()
@@ -198,6 +226,14 @@ end,function()
 end,function()
     if not arrived(path) then return false end
     assert(reader.rolling.xpointer==origin);receipts.local_history_above_boundary=true
+    local refreshed,position=check_position()
+    assert(refreshed~=shared_index and refreshed.total_words==20002000 and progress_reads==3)
+    local host=reader.weread
+    host:onFlushSettings()
+    local saved=assert(host.settings:get_book(book.bookId)).last_local_position
+    assert(saved and saved.chapter_uid==position.chapter_uid and saved.chapter_offset==position.chapter_offset
+        and saved.fraction==position.fraction,'compact position was not durably saved')
+    receipts.offline_position_refreshed_and_saved=true
     receipts.offline_history_allows_equivalent_catalog_refresh=true
     tap(2)
 end,function()
@@ -237,7 +273,12 @@ end,function()
     assert(reader.weread.library_db:putChapters(book.bookId,chapters))
     assert(os.rename(cache_file..'.short',cache_file))
     while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
-    offline=false;tap(4)
+    offline=false
+    local position,_,context=reader.weread.progress_sync:capture_local()
+    assert(position and #context.chapters==4 and not reader.weread.progress_sync.document_context.compact,
+        'online sync did not restore the full catalog context')
+    receipts.full_context_restored_online=true
+    tap(4)
 end,function()
     if not current() then return false end
     local saved=reader.weread.settings:get_book(book.bookId)
@@ -309,6 +350,7 @@ local function advance()
 end
 advance();UIManager:run();assert(not failure,failure)
 assert(index>#steps,'standalone navigation stopped early')
+network.isConnected=connected
 receipts.result='PASS';receipts.synthetic_only=true;receipts.account_data_posts=0
 local file=assert(io.open(evidence .. '/chapter-links-navigation-result.json','wb'))
 assert(file:write(json.encode(receipts)));file:close()

@@ -99,6 +99,23 @@ test("single chapter computes whole book percent", function()
     near(position.fraction, 0.25, 0.0001, "whole book fraction")
 end)
 
+test("compact index preserves standalone chapter coordinates", function()
+    local rows={{chapterUid='1',wordCount='200'},
+        {chapterId='9007199254740993',chapterIndex=7,word_count=300},
+        {chapterUid=9,chapter_idx=8,words=0}, {chapterUid=10,words=500}}
+    local index=assert(Mapper.single_chapter_index(rows))
+    eq(index.chapters,nil,'full chapter rows are not retained')
+    for _,uid in ipairs({'1','9007199254740993',10}) do
+        for _,fraction in ipairs({0,0.1,0.5,0.99,1}) do
+            local full=assert(Mapper.local_to_remote(rows,fraction,{current_chapter_uid=uid}))
+            local compact=assert(Mapper.local_to_remote(nil,fraction,{current_chapter_uid=uid,catalog=index}))
+            for key,value in pairs(full) do eq(compact[key],value,'equivalent '..key) end
+        end
+    end
+    eq(Mapper.single_chapter_index({{chapterUid='4',words=1},{chapterUid=4,words=2}}),nil,
+        'duplicate ID uses legacy fallback')
+end)
+
 test("single chapter requires a known chapter", function()
     local position, reason = Mapper.local_to_remote(chapters, 0.5, {
         current_chapter_uid = 99,

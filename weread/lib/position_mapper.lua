@@ -54,6 +54,25 @@ function PositionMapper.catalog(chapters)
     return catalog(chapters)
 end
 
+-- Single EPUBs only need each chapter's prefix sum and the total. Keep no
+-- references to the full catalog, which can include large path and title data.
+function PositionMapper.single_chapter_index(chapters)
+    local count=type(chapters)=='table' and #chapters
+    if not count or count<1 or count>require('weread.lib.chapter_catalog').MAX_CHAPTERS then return nil end
+    local by_uid,total={},0
+    for _,chapter in ipairs(chapters) do
+        if type(chapter)~='table' then return nil end
+        local uid=chapter_uid(chapter)
+        local key=(type(uid)=='string' or type(uid)=='number') and tostring(uid)
+        local words=chapter_words(chapter)
+        if not key or key=='' or by_uid[key] or words~=words or words==math.huge then return nil end
+        by_uid[key]={uid=uid,chapter_idx=chapter_idx(chapter),words=words,before=total}
+        total=total+words
+    end
+    if total<=0 or total==math.huge then return nil end
+    return {by_uid=by_uid,total_words=total}
+end
+
 function PositionMapper.normalize_remote(value, book_id, source, chapters)
     local remote, reason, provided = RemoteProgress.project(value, book_id, source)
     if not remote then return nil, reason end
