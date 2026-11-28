@@ -9,6 +9,14 @@ return function(plugin,evidence)
     local function drain()
         for _tick_index=1,5 do UI:setInputTimeout(0);UI:handleInput();require('socket').sleep(.005) end
     end
+    -- The assertions below concern deferred actions on already rendered views.
+    plugin:showBookstore()
+    local socket=require('socket')
+    local deadline=socket.gettime()+10
+    while plugin.discovery_loading do
+        assert(socket.gettime()<deadline,'store did not finish restoring before the portal checks')
+        drain()
+    end
     local function paint()
         UI:forceRePaint();painted=painted+1
     end

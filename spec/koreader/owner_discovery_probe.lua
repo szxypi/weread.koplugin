@@ -198,6 +198,7 @@ local ok,reason=pcall(function()
             assert(socket.gettime()<deadline);UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
         end
     end
+    wait()
     local function check_terminal_recommendations(state)
         assert(not state.has_more and #state.books>0 and (mode=='reopen' or state.source_kind=='gateway'))
         local next_batch=require('weread.lib.plugin_util').tr('Next batch')

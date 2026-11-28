@@ -155,20 +155,28 @@ local ok,reason=pcall(function()
         end
         for page=1,total do if page>1 then plugin.shelf_view:onShelfSwipe(nil,{direction='west'}) end;paint(page,false) end
         assert(checked==#state.books);report.forward_books=report.forward_books+checked
-        local boundary=plugin.shelf_view;boundary:onShelfSwipe(nil,{direction='west'});assert(plugin.shelf_view==boundary)
+        local boundary=plugin.shelf_view
+        if not boundary.on_next_batch then
+            boundary:onShelfSwipe(nil,{direction='west'});assert(plugin.shelf_view==boundary)
+        end
         if mode=='reopen' then
             for page=total-1,1,-1 do plugin.shelf_view:onShelfSwipe(nil,{direction='east'});paint(page,true) end
-            boundary=plugin.shelf_view;boundary:onShelfSwipe(nil,{direction='east'});assert(plugin.shelf_view==boundary)
+            boundary=plugin.shelf_view
+            if not boundary.on_previous_batch then
+                boundary:onShelfSwipe(nil,{direction='east'});assert(plugin.shelf_view==boundary)
+            end
         end
     end
-    plugin:showBookstore()
+    plugin:showBookstore();wait()
     if mode=='reopen' then assert(plugin.discovery_state and plugin.discovery_state.cached);verify(input.samples[#input.samples],true) end
     report.phase='catalog';plugin:showDiscoveryCategories(mode=='live');wait(function() return plugin._discovery_menu~=nil end)
     local tree=assert(Catalog:new(plugin.settings,plugin.client):read());assert(#tree.ranks==#input.catalog.ranks and #tree.categories==#input.catalog.categories)
     report.directory_persisted=true
     plugin._discovery_menu:onCloseAllMenus()
     local function select(sample)
-        plugin:showDiscoveryCategories();local menu=assert(plugin._discovery_menu)
+        assert(not plugin.discovery_loading,'the previous batch is still loading')
+        assert(plugin:showDiscoveryCategories(),'saved categories did not open')
+        local menu=assert(plugin._discovery_menu)
         menu:onMenuSelect(menu.item_table[sample.role=='rank' and 1 or 2])
         local entries=sample.role=='rank' and tree.ranks or tree.categories
         local index

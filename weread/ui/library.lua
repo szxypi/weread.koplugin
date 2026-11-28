@@ -3676,8 +3676,7 @@ function M:showSearch()
         or self._read_stats_view or self._mp_article_list_view or self._discovery_menu then
         self:closeWeReadUI()
     end
-    self:showBookstore()
-    self:showDiscoverySearch()
+    self:showBookstore(nil,'search')
 end
 
 function M:showImportedBooks()

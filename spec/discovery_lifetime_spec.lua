@@ -185,11 +185,16 @@ expect(state.calls==1 and not plugin._discovery_menu,'current category selection
 
 -- The first store entry is deferred so that the visible page owns the public
 -- request. A new action, account, or page must be able to supersede it.
-local saved_cache=package.loaded['weread.ui.discovery_cache']
-local cached
-package.loaded['weread.ui.discovery_cache']={read=function() return cached end}
+local Cache=require('weread.ui.discovery_cache')
+local read_cache=Cache.read
+local cached,reads=nil,0
+Cache.read=function() reads=reads+1;return cached end
 local function empty_store()
     local p,s=host();p.discovery_state=nil
+    p.discovery_cached_worker={
+        start=function(_,read,complete) UI:nextTick(function() complete(read()) end);return true end,
+        cancel=function() s.cancelled=true end,
+    }
     p.isNetworkConnected=function() return true end
     p.loadDiscoveryBatch=function(_self,kind,keyword,cursor,previous,refresh,context)
         s.calls=s.calls+1;s.request={kind=kind,keyword=keyword,cursor=cursor,
@@ -197,7 +202,9 @@ local function empty_store()
     end
     return p,s
 end
-plugin,state=empty_store();plugin:openBookstore();view=plugin.shelf_view;drain()
+plugin,state=empty_store();plugin:openBookstore();view=plugin.shelf_view
+expect(reads==0 and #view.books==0 and plugin.discovery_loading and state.calls==0,'first store waited for saved books')
+drain()
 expect(state.calls==1 and state.request.kind=='category' and state.request.cursor==0
     and state.request.context.category_id=='rising' and state.request.context.rank
     and state.request.context.category_title=='Rising · Published','first store entry did not load the public chart')
@@ -210,7 +217,7 @@ local changes={
     account=function(_p,s) s.account='other' end,
     auth=function(_p,s) s.auth={vid='XXX',epoch=2} end,
     selected=function(p) p.discovery_state={} end,
-    request=function(p) p.discovery_loading=true end,
+    request=function(p) p.discovery_request_context={};p.discovery_loading=true end,
     catalog=function(p) p.category_catalog_request={} end,
     popup=function(p) p.shelf_view._shelf_popup={} end,
     offline=function(p) p.isNetworkConnected=function() return false end end,
@@ -221,10 +228,27 @@ for name,change in pairs(changes) do
 end
 plugin,state=empty_store();plugin:openBookstore();plugin:openBookstore();drain()
 expect(state.calls==1,'reopening empty store dispatched more than one initial request')
-cached={account='account-a',kind='category',category_title='saved',books={},history={},loaded_at=os.time()}
+cached={account='account-a',kind='category',category_title='saved',books={},history={},loaded_at=os.time(),cached=true}
 plugin,state=empty_store();plugin:openBookstore();drain()
 expect(state.calls==0 and plugin.discovery_state==cached,'initial chart replaced cached store')
-package.loaded['weread.ui.discovery_cache']=saved_cache
+plugin,state=empty_store();plugin:openBookstore();view=plugin.shelf_view
+view._rotation_redraw()
+expect(plugin.shelf_view~=view and not plugin.discovery_state,'redraw did not retain the store shell')
+drain()
+expect(plugin.discovery_state==cached and state.calls==0,'redraw discarded the saved restore')
+plugin,state=empty_store();plugin:openBookstore();view=plugin.shelf_view
+view.callbacks.on_search();dialog=assert(view._shelf_popup);drain()
+expect(state.cancelled and not plugin.discovery_state and plugin.shelf_view==view and view._shelf_popup==dialog,
+    'the saved restore covered a new search')
+cached.kind,cached.keyword,cached.category_title='search','saved query',nil
+plugin,state=empty_store();plugin:showBookstore(nil,'search');view=plugin.shelf_view;drain()
+local current_view=plugin.shelf_view
+expect(current_view~=view and current_view._shelf_popup:getInputText()=='saved query' and state.calls==0,
+    'reader search did not restore the saved keyword')
+cached=nil
+plugin,state=empty_store();plugin:showBookstore();drain()
+expect(not plugin.discovery_state and state.calls==0,'redrawing an empty store fetched the opening chart')
+Cache.read=read_cache
 plugin,state=host();view=state.open()
 plugin.library_db.getShelfStatus=function() return {present=true,book={finishReading=1}} end
 local owner_popup={};require('weread.ui.shelf_popup').show(view,owner_popup,function() end)

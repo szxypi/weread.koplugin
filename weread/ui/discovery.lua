@@ -13,6 +13,11 @@ local _ = PluginUtil.tr
 local M = {}
 local view_position = BookstoreNavigation.position
 
+local function cancel_store_restore(host)
+    local controller=package.loaded['weread.ui.discovery_request']
+    if controller then controller.cancel_restore(host) end
+end
+
 local function remember_home(host, view, account)
     if #view.books == 0 then return end
     local position = view_position(view)
@@ -192,6 +197,7 @@ function M:showDiscoveryPage(tab, books, options)
     self.shelf_view = view
     view._finish_dirty=carry_dirty
     view._discovery_tab = tab
+    view._bookstore_restore=options.bookstore_restore
     view._capture_download_return = options.capture_download_return
     local state=options.bookstore_state
     if home or state or options.remember_position then
@@ -368,6 +374,7 @@ function M:showDiscoverySearch(initial_keyword)
     if not owner or owner._shelf_closed then return end
     local current = Scope.capture(self, owner)
     if not current() then return end
+    cancel_store_restore(self)
     local state=self.discovery_state
     local account=self.library_db and self.library_db:accountKey()
     if initial_keyword==nil and account and owner._discovery_tab=='store' and state and state.kind=='search'
@@ -564,6 +571,7 @@ function M:showDiscoveryCategoryPicker(data)
 end
 
 function M:showDiscoveryCategories(refresh)
+    cancel_store_restore(self)
     return require("weread.ui.category_catalog").open(self,refresh)
 end
 
@@ -571,33 +579,19 @@ local function initialChart()
     return { category_id = "rising", category_title = _("Rising · Published"), rank = true }
 end
 
--- Load the public chart only on an explicit entry into an otherwise empty
--- store. Redraws and requests that finish later must not restart this work.
 function M:openBookstore()
-    self:showBookstore()
-    local owner = self.shelf_view
-    if not owner or self.discovery_state or self.discovery_loading then return end
-    local current = owner._discovery_current
-    UIManager:nextTick(function()
-        if not current or not current() or self.shelf_view ~= owner or self.discovery_state
-            or self.discovery_loading or owner._shelf_popup or self.category_catalog_request
-            or not require('weread.lib.network_link').available(self) then return end
-        self:loadDiscoveryBatch("category", nil, 0, false, false, initialChart())
-    end)
+    self:showBookstore(nil,'entry')
 end
 
-function M:showBookstore(batch_direction)
+function M:showBookstore(batch_direction,entry)
     if self._profile_view then self:closeWeReadUI() end
+    cancel_store_restore(self)
     local state = self.discovery_state
     if state and state.account ~= self.library_db:accountKey() then
         self.discovery_state = nil
         state = nil
     end
-    if not state then
-        self._bookstore_history = nil
-        state=require('weread.ui.discovery_cache').read(self)
-        self.discovery_state=state
-    end
+    if not state then self._bookstore_history = nil end
     local actions = {
         { text = _("For you"), callback = function() self:loadDiscoveryBatch("recommend", nil, 0) end },
         { text = _("Search WeRead"), callback = function() self:showDiscoverySearch() end },
@@ -632,8 +626,10 @@ function M:showBookstore(batch_direction)
     if not batch_direction and state and view and view._bookstore_state==state and not view._shelf_closed then
         position=view_position(view)
     end
+    local restore=not state and {} or nil
     self:showDiscoveryPage("store", state and state.books or {}, {
         title = title, actions = actions,
+        bookstore_restore=restore,
         bookstore_state=state,rotation_anchor=position and position.anchor,focus_book_id=position and position.focus,
         last_page=batch_direction==-1,
         on_previous_batch=has_previous and function() turn_batch(true,-1) end or nil,
@@ -647,6 +643,25 @@ function M:showBookstore(batch_direction)
                 state and state.cursor or 0, false, true, state or initialChart())
         end,
     })
+    if state then
+        if entry=='search' then self:showDiscoverySearch() end
+        return
+    end
+    local function current()
+        local owner=self.shelf_view
+        return not self._weread_suspended and owner and owner._discovery_current and owner._discovery_current()
+            and owner._bookstore_restore==restore and not self.discovery_state
+            and not owner._shelf_popup and not self.category_catalog_request
+    end
+    if not current() then return end
+    require('weread.ui.discovery_request').restore(self,current,function(saved)
+        if saved then BookstoreNavigation.show(self,saved) end
+        if entry=='search' then
+            self:showDiscoverySearch()
+        elseif entry=='entry' and not saved and require('weread.lib.network_link').available(self) then
+            self:loadDiscoveryBatch("category", nil, 0, false, false, initialChart())
+        end
+    end)
 end
 
 function M:cancelDiscoveryRequest()

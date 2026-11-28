@@ -38,7 +38,7 @@ local function auth_current(settings,scope,epoch)
     return not now and (not settings.get or settings:get('auth_epoch',0)==epoch)
 end
 
-local function load_saved(host,current,read,done)
+local function load_saved(host,current,read,done,restore)
     if not current() then return false end
     local ready,worker=pcall(function()
         return host.discovery_cached_worker or require("weread.lib.memory_worker"):new{
@@ -46,9 +46,9 @@ local function load_saved(host,current,read,done)
     end)
     if not ready or not worker then done(nil);return false end
     host.discovery_cached_worker=worker
-    local operation={worker=worker}
+    local operation={worker=worker,restore=restore}
     host.discovery_request_context=operation;host.discovery_loading=true
-    if host.showBusy then
+    if not restore and host.showBusy then
         operation.notice=function()
             if host.discovery_request_context~=operation then return end
             if not current() then M.cancel(host);return end
@@ -70,6 +70,25 @@ local function load_saved(host,current,read,done)
     return true
 end
 
+local function saved_view(value,account)
+    return type(value)=='table' and value.account==account and value.cached==true
+        and type(value.books)=='table' and type(value.history)=='table'
+end
+
+function M.restore(host,current,done)
+    if host.discovery_loading then return false end
+    local account=host.library_db:accountKey()
+    local function live() return account==host.library_db:accountKey() and current() end
+    return load_saved(host,live,function() return Cache.read(host) end,function(value)
+        done(saved_view(value,account) and value or nil)
+    end,true)
+end
+
+function M.cancel_restore(host)
+    local operation=host.discovery_request_context
+    if operation and operation.restore then M.cancel(host) end
+end
+
 local function show_access(host,reason,current)
     if reason=="login_required" and host.qr_login then
         host:showTransientInfo(_("Please scan the QR code to log in first."),2)
@@ -79,9 +98,11 @@ local function show_access(host,reason,current)
 end
 
 function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_direction)
-    if host.discovery_loading or host._weread_suspended then return end
+    if host._weread_suspended then return end
     context=context or {}
     if context.account and context~=host.discovery_state then return end
+    M.cancel_restore(host)
+    if host.discovery_loading then return end
     cursor=refresh and 0 or cursor or 0
     local source_state=host.discovery_state
     local origin, detail=context.return_view, host._book_detail_view
@@ -116,8 +137,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
     local function use_saved(done)
         return load_saved(host,cached_current,function() return Cache.read(host,query,cursor,continuation) end,
             function(value)
-                local opened=type(value)=='table' and value.account==account and value.cached==true
-                    and value.kind==kind and value.cursor==cursor and type(value.books)=='table' and type(value.history)=='table'
+                local opened=saved_view(value,account) and value.kind==kind and value.cursor==cursor
                 if opened then Navigation.show(host,value,origin,continuation,batch_direction) end
                 done(opened)
             end)

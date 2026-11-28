@@ -197,7 +197,7 @@ return function(plugin,count,flush_tasks,home,pump_until)
         assert(io.open(offline_attempt,'wb')):close()
         error('offline discovery attempted HTTP',0)
     end
-    plugin.discovery_state=nil;plugin:showBookstore()
+    plugin.discovery_state=nil;plugin:showBookstore();wait()
     assert(plugin.discovery_state.cached and plugin.discovery_state.kind=='search' and plugin.discovery_state.source_kind=='public'
         and plugin.discovery_state.cursor==20)
     local offline_view,offline_state=plugin.shelf_view,plugin.discovery_state

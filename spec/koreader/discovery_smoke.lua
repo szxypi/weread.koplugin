@@ -228,7 +228,7 @@ local personal_cache=require('weread.lib.discovery_cache'):new(plugin.library_db
 assert(not personal_cache:read(rank_query,0),'fixture already has a signed-in rank snapshot')
 local normal_request=plugin.client.request
 plugin.client.request=function() error('signed-in offline rank sent HTTP',0) end
-plugin:showBookstore()
+plugin:showBookstore();flush_tasks()
 assert(not plugin.discovery_state or not plugin.discovery_state._shared_public_category,
     'opening the bookstore restored a guest category without choosing it')
 press(plugin.shelf_view,'Browse books');flush_tasks()
@@ -723,7 +723,9 @@ old_profile._profile_buttons[1].callback()
 plugin:showBookstore()
 local newer_store=assert(plugin.shelf_view)
 flush_tasks()
-assert(plugin.shelf_view==newer_store and newer_store._discovery_tab=='store' and not plugin._profile_goal_dialog,
+local current_store=assert(plugin.shelf_view)
+assert(current_store._discovery_tab=='store' and not plugin._profile_view and not plugin._profile_goal_dialog
+    and (current_store==newer_store or newer_store._shelf_closed and plugin.discovery_state.cached),
     'deferred profile actions interfered with the current bookstore')
 plugin:showProfile()
 plugin._profile_view._navigation_buttons[1].callback()

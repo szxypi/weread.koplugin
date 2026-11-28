@@ -22,8 +22,19 @@ host.client.request=function() error('bookstore made an offline request') end
 local redraw_covers
 host.fetchVisibleShelfCovers=function(_,_,_,options) redraw_covers=options.on_redraw end
 local UI=require('ui/uimanager')
+local socket=require('socket')
 local function flush_actions()
     UI:shiftScheduledTasksBy(-1e9);UI:setInputTimeout(0);UI:handleInput()
+end
+local function wait_until(predicate)
+    local deadline=socket.gettime()+10
+    while not predicate() do
+        assert(socket.gettime()<deadline,'offline bookstore page did not finish loading')
+        UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+    end
+end
+local function wait_for_store()
+    wait_until(function() return not host.discovery_loading end)
 end
 local Cache=require('weread.ui.discovery_cache')
 local HomeBrowse=require('weread.lib.home_browse')
@@ -79,12 +90,7 @@ local function press(label)
     for _,button in ipairs(host.shelf_view._action_buttons) do
         if button.text==translated then
             button.callback();flush_actions()
-            local socket=require('socket')
-            local deadline=socket.gettime()+10
-            while host.discovery_loading do
-                assert(socket.gettime()<deadline,'offline bookstore page did not finish loading')
-                UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
-            end
+            wait_for_store()
             return
         end
     end
@@ -194,7 +200,28 @@ if stage=='write' then
     end
     if personal then seed_home(3) end
 elseif stage=='reopen' then
+    local ffi=require('ffi')
+    local parent=tonumber(ffi.C.getpid())
+    local read=Cache.read
+    Cache.read=function(plugin,query_arg,...)
+        if not query_arg then
+            assert(tonumber(ffi.C.getpid())~=parent,'cold bookstore read cache on the interface')
+            socket.sleep(.9)
+        end
+        return read(plugin,query_arg,...)
+    end
     host:openBookstore()
+    local shell=assert(host.shelf_view)
+    assert(shell._discovery_tab=='store' and #shell.books==0 and host.discovery_loading
+        and not host.discovery_state and not host.busy_message,'store shell was not shown before waiting')
+    local responsive=false
+    UI:scheduleIn(.1,function() responsive=true end)
+    wait_until(function() return responsive end)
+    assert(host.discovery_loading and host.shelf_view==shell and not host.busy_message)
+    shell._rotation_redraw()
+    assert(host.shelf_view~=shell and not host.discovery_state,'store shell could not redraw during restore')
+    wait_for_store()
+    Cache.read=read
     assert_position(3)
     assert(host.discovery_state.kind==query.kind and host.discovery_state.keyword==query.keyword
         and host.discovery_state.category_id==query.category_id and not host.discovery_state.source_revision)
@@ -220,10 +247,10 @@ elseif stage=='reopen' then
         press('Next batch');assert(host.discovery_state._shared_public_category and host.discovery_state.cursor==20)
         host:closeWeReadUI();host.discovery_state=nil
         switch_account('900001')
-        host:openBookstore();assert(not host.discovery_state,'shared position crossed accounts')
+        host:openBookstore();wait_for_store();assert(not host.discovery_state,'shared position crossed accounts')
         host:closeWeReadUI()
         switch_account(nil)
-        host:openBookstore()
+        host:openBookstore();wait_for_store()
         assert(host.discovery_state.cursor==20 and host.shelf_view:getFocusedBookId()=='900021'
             and not host.discovery_state._shared_public_category,'account browsing changed the guest position')
     end
@@ -265,7 +292,7 @@ elseif stage=='stale-page' then
     assert(host.discovery_state.books[1].title=='Replacement second batch','new list could not paginate')
 else
     assert(shared and stage=='reopen-stale')
-    host:openBookstore()
+    host:openBookstore();wait_for_store()
     assert(host.discovery_state and host.discovery_state.kind=='search'
         and host.discovery_state.keyword==account_fallback.keyword and not host.discovery_state._shared_public_category,
         'obsolete public position opened a different generation')
