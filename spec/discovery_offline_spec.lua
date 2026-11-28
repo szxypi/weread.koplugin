@@ -157,4 +157,12 @@ host.shelf_view={_discovery_tab='store',_bookstore_state=saved}
 owner._shelf_closed=true;owner._discovery_redrawing=true
 finish_cache()
 expect(host.discovery_state~=saved and not host.discovery_loading,'cover redraw discarded the cache read')
+host.discovery_state=nil
+host.shelf_view={_discovery_tab='store',_bookstore_restore={}}
+local shell=host.shelf_view
+Request.load(host,'search','旧书城',0)
+host.shelf_view={_discovery_tab='store',_bookstore_restore={}}
+shell._shelf_closed=true;shell._discovery_redrawing=true
+finish_cache()
+expect(not host.discovery_state and not host.discovery_loading,'an old search replaced a newer blank bookstore')
 print('discovery_offline_spec: '..checks..' checks')

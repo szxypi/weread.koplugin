@@ -132,7 +132,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
         -- Cover and page redraws can rebuild the widget for the same list.
         return not origin and owner and owner._discovery_redrawing and owner._discovery_tab
             and view and not view._shelf_closed and view._discovery_tab==owner._discovery_tab
-            and view._bookstore_state==owner._bookstore_state
+            and view._bookstore_state==owner._bookstore_state and view._bookstore_restore==owner._bookstore_restore
     end
     local function use_saved(done)
         return load_saved(host,cached_current,function() return Cache.read(host,query,cursor,continuation) end,

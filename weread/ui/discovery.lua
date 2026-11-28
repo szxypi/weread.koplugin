@@ -122,7 +122,8 @@ function M:showDiscoveryPage(tab, books, options)
     if previous then
         if (home and previous._discovery_tab=='home')
             or (downloads and previous._discovery_tab=='downloads')
-            or options.bookstore_state and previous._bookstore_state==options.bookstore_state then
+            or options.bookstore_state and previous._bookstore_state==options.bookstore_state
+            or options.bookstore_restore and previous._bookstore_restore==options.bookstore_restore then
             previous._discovery_redrawing=true
         end
         if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end

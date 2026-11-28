@@ -32,6 +32,13 @@ local ok,reason=pcall(function()
     expect(plugin.library_db:cacheShelf(books,{}))
     local UI=require('ui/uimanager');local Screen=Device.screen;local tr=require('weread.lib.plugin_util').tr
     local socket=require('socket');local Event=require('ui/event');local Focus=require('ui/widget/focusmanager')
+    local function wait_for_search()
+        local deadline=socket.gettime()+5
+        while plugin.discovery_loading do
+            assert(socket.gettime()<deadline,'offline search did not finish')
+            UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+        end
+    end
     local function item(menu,label)
         for _,entry in ipairs(menu.item_table) do if entry.text==tr(label) then return entry end end
         error('home_rotation/missing_'..label)
@@ -211,10 +218,12 @@ local ok,reason=pcall(function()
     UI:broadcastEvent(Event:new('SetRotationMode',Screen.DEVICE_ROTATED_CLOCKWISE))
     for _index=1,5 do UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01) end
     search.buttons[1][2].callback()
+    wait_for_search()
     local notice=assert(UI:getTopmostVisibleWidget())
     expect(notice.text==tr('No saved books for this batch. Connect to Wi-Fi and refresh the list.'))
     for _index=1,5 do UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01) end
-    expect(plugin.shelf_view==view and UI:getTopmostVisibleWidget()==notice)
+    expect(plugin.shelf_view._discovery_tab==view._discovery_tab
+        and plugin.shelf_view:getFocusedBookId()==popup_focus and UI:getTopmostVisibleWidget()==notice)
     UI:close(notice)
     G_reader_settings:saveSetting('virtual_keyboard_enabled',keyboard_setting)
     deadline=socket.gettime()+5
@@ -225,17 +234,33 @@ local ok,reason=pcall(function()
     expect(plugin.shelf_view.screen_w==Screen:getWidth() and plugin.shelf_view.screen_h==Screen:getHeight()
         and plugin.shelf_view:getFocusedBookId()==popup_focus)
     report.phase='search_cached_after_rotation'
-    view=assert(plugin.shelf_view)
     local cached_query='已保存的合成检索词'
     local cache=require('weread.ui.discovery_cache')
     expect(cache.save(plugin,{account=plugin.library_db:accountKey(),kind='search',keyword=cached_query,
         source_kind='public',cursor=0,next_cursor=0,has_more=false,loaded_at=os.time(),
         books={{bookId='990994',title='合成缓存搜索结果',author='',cover='',category=''}}}))
+    plugin:closeWeReadUI();plugin.discovery_state=nil;plugin:openBookstore()
+    view=assert(plugin.shelf_view)
+    expect(plugin.discovery_loading and not plugin.discovery_state and #view.books==0)
     plugin:showDiscoverySearch(cached_query)
+    expect(not plugin.discovery_loading)
     search=assert(view._shelf_popup)
     UI:broadcastEvent(Event:new('SetRotationMode',Screen.DEVICE_ROTATED_UPRIGHT))
     for _index=1,5 do UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01) end
+    local read_cache=cache.read
+    cache.read=function(host,query,...)
+        if query and query.keyword==cached_query then socket.sleep(.6) end
+        return read_cache(host,query,...)
+    end
     search.buttons[2][2].callback()
+    deadline=socket.gettime()+5
+    while plugin.shelf_view==view and plugin.discovery_loading do
+        assert(socket.gettime()<deadline,'bookstore shell did not reflow after the keyboard closed')
+        UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+    end
+    expect(plugin.discovery_loading and plugin.shelf_view~=view and not plugin.discovery_state)
+    wait_for_search()
+    cache.read=read_cache
     local results=assert(plugin.shelf_view)
     expect(results~=view and view._shelf_closed and results._discovery_tab=='store')
     for _index=1,5 do UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01) end
