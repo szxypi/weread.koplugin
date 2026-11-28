@@ -77,7 +77,16 @@ end
 local function press(label)
     local translated=require('weread.lib.i18n').tr(label)
     for _,button in ipairs(host.shelf_view._action_buttons) do
-        if button.text==translated then button.callback();flush_actions();return end
+        if button.text==translated then
+            button.callback();flush_actions()
+            local socket=require('socket')
+            local deadline=socket.gettime()+10
+            while host.discovery_loading do
+                assert(socket.gettime()<deadline,'offline bookstore page did not finish loading')
+                UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+            end
+            return
+        end
     end
     error('offline batch unavailable: '..label)
 end

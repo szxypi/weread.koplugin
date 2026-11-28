@@ -1,5 +1,5 @@
 -- Real search input, account-local SQLite and offline reopen, synthetic data.
-return function(host,mode,_pump,evidence)
+return function(host,mode,pump,evidence)
     local UI=require('ui/uimanager')
     local H=require('weread.lib.recent_searches')
     local Popup=require('weread.ui.shelf_popup')
@@ -22,9 +22,11 @@ return function(host,mode,_pump,evidence)
         local _,input=home();input:setInputText('  合成搜索乙  ')
         UI:forceRePaint();require('device').screen:shot(evidence..'/recent-search-input.png')
         input.buttons[1][2].callback()
+        pump(function() return not host.discovery_loading end)
         assert(host.discovery_state and host.discovery_state.keyword=='合成搜索乙')
         _,input=home();input:setInputText('未缓存查询')
         input.buttons[2][2].callback()
+        pump(function() return not host.discovery_loading end)
         local items=assert(H.list(host)).entries
         assert(#items==2 and items[1].keyword=='未缓存查询' and items[1].public
             and items[2].keyword=='合成搜索乙' and not items[2].public,'search submission did not persist independent history')
@@ -37,6 +39,7 @@ return function(host,mode,_pump,evidence)
         assert(#menu.item_table==3 and menu.item_table[1].text=='未缓存查询'
             and menu.item_table[2].text=='合成搜索乙','history was not recovered in fresh process')
         menu:onMenuSelect(menu.item_table[2])
+        pump(function() return not host.discovery_loading end)
         assert(host.discovery_state and host.discovery_state.cached and host.discovery_state.keyword=='合成搜索乙',
             'recent search did not use cached result offline')
         _,menu=open_recent()
