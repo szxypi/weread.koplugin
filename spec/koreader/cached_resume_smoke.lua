@@ -137,12 +137,12 @@ local function check_saved_chapter_picker(reader, with_standalone)
     assert(current.library_db:putChapters(id,long_catalog))
     local ffi=require('ffi')
     local pid=tonumber(ffi.C.getpid())
-    local read_catalog=current.library_db.getChapters
+    local read_catalog=current.library_db.getChapterTitlePositions
     local blocked_detail=assert(current:showBookMenu(book(current)))
-    current.library_db.getChapters=function(self,book_id)
+    current.library_db.getChapterTitlePositions=function(self,book_id,ids)
         assert(tonumber(ffi.C.getpid())~=pid,'saved chapter catalog was read on the interface')
         socket.sleep(.9)
-        return read_catalog(self,book_id)
+        return read_catalog(self,book_id,ids)
     end
     press(blocked_detail,'Downloaded chapters')
     assert(current._saved_chapter_load and not current._saved_chapter_menu and not current.busy_message)
@@ -157,7 +157,7 @@ local function check_saved_chapter_picker(reader, with_standalone)
     press(blocked_detail,'Downloaded chapters')
     UI:close(blocked_detail)
     assert(not current._saved_chapter_load and not current._saved_chapter_menu)
-    current.library_db.getChapters=read_catalog
+    current.library_db.getChapterTitlePositions=read_catalog
     assert(reader:getCurrentPage()==before_page)
     local function picker()
         clean(reader)

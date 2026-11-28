@@ -83,17 +83,40 @@ return function(reader,host,book,id,path,dir,pump)
         end
         return read_archive(candidate,wanted,...)
     end
+    local library=host.library_db
+    local original_catalog=assert(library:getChapters(id))
+    local large={}
+    for i=1,20000 do large[i]={chapterUid=tostring(30000+i),title='合成目录书目 '..i,chapterIdx=i} end
+    large[873],large[19999]=chapters[4],chapters[2]
+    assert(library:putChapters(id,large))
+    local full_catalog=library.getChapters
+    function library:getChapters() error('sparse picker read the entire catalog') end
     host:showSavedChapters(id,nil,{is_current=function() return true end,load_book=function() return shadow end})
     pump(function() return not host._saved_chapter_load end)
     local downloaded=assert(host._saved_chapter_menu)
     assert(#downloaded.item_table==2 and worker_proofs[0]==1,
         'the downloaded chapter list reread the archive or showed an absent chapter')
+    local earlier,later=downloaded.item_table[1],downloaded.item_table[2]
+    assert(earlier.chapter_id=='4' and earlier.text:find('873',1,true)
+        and later.chapter_id=='2' and later.text:find('19999',1,true),
+        'the sparse picker lost the catalog order or original ordinals for duplicate titles')
+    library.getChapters=full_catalog
+    require('ui/uimanager'):close(downloaded)
+    assert(library:putChapters(id,{}))
+    host:showSavedChapters(id,nil,{is_current=function() return true end,load_book=function() return shadow end})
+    pump(function() return not host._saved_chapter_load end)
+    local legacy=assert(host._saved_chapter_menu)
+    earlier,later=legacy.item_table[1],legacy.item_table[2]
+    assert(#legacy.item_table==2 and earlier.chapter_id=='2' and earlier.text:find('2.',1,true)
+        and later.chapter_id=='4' and later.text:find('4.',1,true),
+        'older file-only catalogs lost the saved chapter titles or original ordinals')
+    require('ui/uimanager'):close(legacy)
+    assert(library:putChapters(id,original_catalog))
     assert(ffi.C.munmap(memory,4096)==0)
     function archive.read(candidate,wanted,...)
         if candidate==combined and wanted['OEBPS/content.opf'] then proof_reads=proof_reads+1 end
         return read_archive(candidate,wanted,...)
     end
-    require('ui/uimanager'):close(downloaded)
     shadow.chapter_uid=5;shadow.chapter_idx=5;opened=nil
     available,reason,uid=host:openBookForReading(shadow,true,{prefer_exact=true})
     assert(not available and reason=='resume_not_cached' and uid=='5' and not opened,

@@ -803,22 +803,32 @@ function LibraryDB:getChapters(book_id)
     return ok and #chapters > 0 and chapters or nil
 end
 
--- Resolve titles by primary key without decoding the rest of the catalog.
-function LibraryDB:getChapterTitles(book_id, ids)
+-- Resolve metadata by primary key without decoding the rest of the catalog.
+local function selected_chapters(self, book_id, ids, with_positions)
     if not book_id or type(ids)~='table' or #ids==0 then return {} end
     local db=self:openRead()
     if not db then return nil end
-    local titles,stmt,previous_size={}
+    local titles,positions={},with_positions and {}
+    local stmt,previous_size
     local batch_size=256
+    local transaction=with_positions or #ids>batch_size
     local ok=pcall(function()
-        if #ids>batch_size then db:exec('BEGIN') end
+        if transaction then db:exec('BEGIN') end
+        if with_positions then
+            -- An empty selection from an existing catalog is different from
+            -- a book whose older catalog still lives in a separate file.
+            stmt=db:prepare('SELECT 1 FROM chapters WHERE book_id=? LIMIT 1')
+            local present=stmt:bind(tostring(book_id)):step()
+            close_statement(stmt);stmt=nil
+            if not present then error('catalog absent') end
+        end
         for first=1,#ids,batch_size do
             local last=math.min(first+batch_size-1,#ids)
             local size=last-first+1
             if previous_size~=size then
                 close_statement(stmt);stmt=nil
                 local parameters=string.rep('?,',size-1)..'?'
-                stmt=db:prepare('SELECT chapter_uid, payload FROM chapters WHERE book_id=? AND chapter_uid IN ('..parameters..')')
+                stmt=db:prepare('SELECT chapter_uid, payload, position FROM chapters WHERE book_id=? AND chapter_uid IN ('..parameters..')')
                 previous_size=size
             end
             local args={tostring(book_id)}
@@ -827,17 +837,35 @@ function LibraryDB:getChapterTitles(book_id, ids)
             while row do
                 local uid=row[1]
                 local chapter=decode(row[2])
-                if chapter and tostring(chapter.chapterUid)==uid and type(chapter.title)=='string' then
+                if with_positions then
+                    local position=tonumber(row[3])
+                    local id=type(chapter)=='table' and (chapter.chapterUid or chapter.chapterId)
+                    if not id or tostring(id)~=uid or not position or position<1 or position%1~=0 then
+                        error('invalid chapter metadata')
+                    end
+                    positions[uid]=position
+                end
+                if type(chapter)=='table' and type(chapter.title)=='string'
+                    and (with_positions or tostring(chapter.chapterUid)==uid) then
                     titles[uid]=chapter.title
                 end
                 row=stmt:step()
             end
         end
-        if #ids>batch_size then db:exec('COMMIT') end
+        if transaction then db:exec('COMMIT') end
     end)
     close_statement(stmt)
     pcall(db.close,db)
-    return ok and titles or nil
+    if ok then return titles,positions end
+end
+
+function LibraryDB:getChapterTitles(book_id, ids)
+    local titles=selected_chapters(self,book_id,ids,false)
+    return titles
+end
+
+function LibraryDB:getChapterTitlePositions(book_id, ids)
+    return selected_chapters(self,book_id,ids,true)
 end
 
 return LibraryDB

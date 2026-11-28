@@ -139,11 +139,25 @@ assert(#assert(store:getChapters('400'))==20000 and count==20000)
 count=0
 local targeted=assert(store:getChapterTitles('400',{'19999','2','20001'}))
 assert(targeted['19999']=='章节 19999' and targeted['2']=='章节 2' and not targeted['20001'] and count==2)
+count=0
+local titles,positions=store:getChapterTitlePositions('400',{'19999','2','20001'})
+assert(titles['19999']=='章节 19999' and positions['19999']==19999 and positions['2']==2
+    and not positions['20001'] and count==2,'sparse catalog lookup decoded unrelated chapters or lost their ordinals')
+local missing_titles,missing_positions=store:getChapterTitlePositions('400',{'20001'})
+assert(not next(missing_titles) and not next(missing_positions) and count==2,
+    'missing selected chapters were mistaken for an absent catalog')
+assert(not store:getChapterTitlePositions('999',{'2'}),'an absent catalog prevented a fallback')
 json.decode=decode_catalog
 local many={}
 for i=1,513 do many[i]=tostring(i*2) end
 targeted=assert(store:getChapterTitles('400',many))
 for _,id in ipairs(many) do assert(targeted[id]=='章节 '..id) end
+titles,positions=store:getChapterTitlePositions('400',many)
+for _,id in ipairs(many) do assert(titles[id]=='章节 '..id and positions[id]==tonumber(id)) end
+local corrupt=assert(store:open())
+corrupt:exec([[UPDATE chapters SET payload='{}' WHERE book_id='400' AND chapter_uid='2']])
+corrupt:close()
+assert(not store:getChapterTitlePositions('400',{'2'}),'corrupt selected metadata was accepted')
 print('PASS: targeted chapter title lookup decoded 2 instead of 20,000 catalog rows')
 
 -- Reads do not migrate old schemas; the existing write open still does so.
@@ -154,10 +168,15 @@ legacy:exec([[CREATE TABLE books (book_id TEXT PRIMARY KEY,kind TEXT NOT NULL DE
 legacy:exec([[CREATE TABLE chapters (book_id TEXT NOT NULL,chapter_uid TEXT NOT NULL,position INTEGER NOT NULL,
     payload TEXT NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(book_id,chapter_uid))]])
 legacy:exec([[INSERT INTO chapters VALUES('200','4',1,'{"chapterUid":4,"title":"legacy"}',0)]])
+legacy:exec([[INSERT INTO chapters VALUES('201','5',7,'{"chapterId":"5","title":"old alternate ID"}',0)]])
 legacy:exec([[INSERT INTO books(book_id,payload,on_shelf) VALUES('200','{"bookId":"200","title":"legacy book"}',1)]])
 legacy:exec([[CREATE VIEW my_cloud_marks AS SELECT 'invalid' AS book_id]])
 legacy:close()
 rows=assert(store:getChapters('200'));assert(#rows==1 and rows[1].title=='legacy')
+titles,positions=store:getChapterTitlePositions('200',{'4'})
+assert(titles['4']=='legacy' and positions['4']==1)
+titles,positions=store:getChapterTitlePositions('201',{'5'})
+assert(titles['5']=='old alternate ID' and positions['5']==7)
 assert(store:getBook('200').title=='legacy book' and store:getShelf()[1].title=='legacy book')
 assert(not marks:list_ids() and #assert(thoughts:list_ids())==0,'invalid cache schema was treated as empty')
 legacy=assert(SQ3.open(assert(store:databasePath()),'ro'))

@@ -2516,34 +2516,69 @@ local function chapter_cache_lookup(host,book,downloaded_count)
     end, combined, combined and full
 end
 
-local function saved_chapter_rows(host, book, catalog, unavailable_chapter)
+local function saved_chapter_rows(host, book, book_id, unavailable_chapter)
     local identity = require('weread.lib.reader_context')
     local is_cached, combined, full_path = chapter_cache_lookup(host, book)
-    local rows, seen, missing_titles = {}, {}, {}
-    catalog = type(catalog)=='table' and catalog or {}
-    local function append(uid, title, position)
-        local ok, id = pcall(identity.identifier, uid, true)
-        if not ok or seen[id] or id==unavailable_chapter or not is_cached(id) then return end
-        seen[id] = true
+    local rows, missing_titles = {}, {}
+    local available, ids, spine = {}, {}, {}
+    local function remember(uid)
+        local ok,id=pcall(identity.identifier,uid,true)
+        if not ok or id==unavailable_chapter then return nil end
+        if available[id]==nil then
+            available[id]=is_cached(id)
+            if available[id] then ids[#ids+1]=id end
+        end
+        if available[id] then return id end
+    end
+    for position, member in ipairs(combined and combined.order or {}) do
+        spine[position]=remember(member:match('^chapter_(.+)$')) or false
+    end
+    for uid in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do remember(uid) end
+    if #ids==0 then return rows,missing_titles,full_path end
+
+    local function append(id, title, position)
+        if not available[id] then return end
+        available[id]=false
         if type(title)~='string' or title=='' then
             missing_titles[#missing_titles+1]=id
             title=T(_('Chapter ID %1'),id)
         end
         rows[#rows + 1] = { chapterUid = id, position = position, title = title }
     end
-    for index, chapter in ipairs(catalog) do
-        if type(chapter)=='table' then append(chapter.chapterUid or chapter.chapterId, chapter.title, index) end
+
+    local db=host.library_db
+    local titles,positions
+    -- A dense download is cheaper to project from one sequential catalog read.
+    if #ids<=512 and db and db.getChapterTitlePositions then
+        titles,positions=db:getChapterTitlePositions(book_id,ids)
     end
-    for position, member in ipairs(combined and combined.order or {}) do
-        append(member:match('^chapter_(.+)$'),nil,#catalog==0 and position or nil)
+    local has_catalog=positions~=nil
+    if has_catalog then
+        local ordered={}
+        for id in pairs(positions) do ordered[#ordered+1]=id end
+        table.sort(ordered,function(a,b)
+            return positions[a]<positions[b] or positions[a]==positions[b] and a<b
+        end)
+        for _,id in ipairs(ordered) do append(id,titles[id],positions[id]) end
+    else
+        local catalog=db and db:getChapters(book_id)
+        if type(catalog)~='table' or #catalog==0 then
+            catalog=Content.load_catalog_cache(host.client,host.settings,book)
+        end
+        has_catalog=type(catalog)=='table' and #catalog>0
+        for index,chapter in ipairs(has_catalog and catalog or {}) do
+            if type(chapter)=='table' then
+                local ok,id=pcall(identity.identifier,chapter.chapterUid or chapter.chapterId,true)
+                if ok then append(id,chapter.title,index) end
+            end
+        end
     end
-    local other_ids = {}
-    for uid in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do
-        local ok, id = pcall(identity.identifier, uid, true)
-        if ok and not seen[id] then other_ids[#other_ids + 1] = id end
-    end
-    table.sort(other_ids, function(a,b) return #a < #b or #a == #b and a < b end)
-    for _, uid in ipairs(other_ids) do append(uid) end
+
+    for position,id in ipairs(spine) do if id then append(id,nil,not has_catalog and position or nil) end end
+    local remaining={}
+    for _,id in ipairs(ids) do if available[id] then remaining[#remaining+1]=id end end
+    table.sort(remaining, function(a,b) return #a < #b or #a == #b and a < b end)
+    for _,id in ipairs(remaining) do append(id) end
     return rows,missing_titles,full_path
 end
 
@@ -2723,11 +2758,7 @@ function M:showSavedChapters(book_id, detail, reader)
     local function scan()
         local book=source.load_book()
         if not book then return {missing=true} end
-        local catalog=self.library_db and self.library_db:getChapters(book_id)
-        if type(catalog)~='table' or #catalog==0 then
-            catalog=Content.load_catalog_cache(self.client,self.settings,book)
-        end
-        local rows,missing_titles,full_path=saved_chapter_rows(self,book,catalog,reader and reader.unavailable_chapter)
+        local rows,missing_titles,full_path=saved_chapter_rows(self,book,book_id,reader and reader.unavailable_chapter)
         if not reader then
             for _,row in ipairs(rows) do
                 row.cached_path=ReadAccess.cached_chapter(book.cached_chapters,row.chapterUid)
