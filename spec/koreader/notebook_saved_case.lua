@@ -1,4 +1,90 @@
 -- Verify the local-by-book view without depending on the cloud list.
+local function large_book_search(host,catalog,counters,wait,tick)
+    local Catalog=require('weread.ui.notebook_catalog')
+    local Stored=require('weread.lib.notebook_catalog_store')
+    local Notes=require('weread.lib.my_cloud_marks_store')
+    local Search=require('weread.lib.shelf_search')
+    local UI=require('ui/uimanager')
+    local tr=require('weread.lib.plugin_util').tr
+    local ffi=require('ffi')
+    local parent=tonumber(ffi.C.getpid())
+    local library,codec=host.library_db,host.client
+    local store=Stored:new(library,codec,library:accountKey())
+    local many={schema=1,fetched_at=1000,books=codec:json_decode('[]')}
+    local snapshot={schema=1,fetched_at=1000,updated=codec:json_decode('[]')}
+    local notes=Notes:new(library,codec)
+    for index=1,5000 do
+        local id=tostring(950000+index)
+        many.books[index]={bookId=id,title='Large searchable catalogue '..index,
+            author=index==157 and 'Exact Local Author' or 'Synthetic Author',noteCount=index,bookmarkCount=0,reviewCount=0}
+        if index<=160 then snapshot.book_id=id;assert(notes:write(snapshot)) end
+    end
+    assert(store:write(many) and Catalog.show(host))
+    local owner=assert(host._notebook_owner)
+    wait(function() return not owner.context end)
+    local menu=owner.menu
+    local function control(label)
+        for _,item in ipairs(menu.item_table) do if item.text==tr(label) then return item end end
+        error('missing notebook action '..label)
+    end
+    local function submit(source)
+        local search=assert(source._shelf_popup)
+        search:setInputText('950157 Exact Local Author');search.buttons[1][2].callback()
+    end
+    local baseline=tonumber(counters[0]);counters[85]=0
+    local original_matches=Search.matches
+    local slow=true
+    Search.matches=function(book,...)
+        assert(tonumber(ffi.C.getpid())~=parent,'large notebook matching ran on the interface')
+        if slow then slow=false;require('socket').sleep(.8) end
+        counters[85]=counters[85]+1
+        return original_matches(book,...)
+    end
+    local unfiltered=menu.item_table
+    menu:onMenuSelect(control('Search notebooks'));submit(menu)
+    local job=assert(owner.context);assert(job.worker.job and not host.busy_message and menu.item_table==unfiltered)
+    local heartbeat=false;UI:scheduleIn(.1,function() heartbeat=true end)
+    wait(function() return heartbeat end)
+    assert(owner.context==job and counters[85]==0 and menu.item_table==unfiltered)
+    wait(function() return host.busy_message~=nil end)
+    host.busy_message:onTapClose()
+    assert(not owner.context and menu.item_table==unfiltered and not owner.search and counters[85]==0)
+
+    slow=false
+    menu:onMenuSelect(control('Search notebooks'));submit(menu)
+    wait(function() return not owner.context end)
+    local function selected(source)
+        local count,wanted=0
+        for _,item in ipairs(source.item_table) do
+            if item.notebook_id then count=count+1;wanted=item end
+        end
+        assert(count==1 and wanted.notebook_id=='950157')
+        source:onMenuSelect(wanted)
+        assert(source._shelf_popup.title=='Large searchable catalogue 157')
+        UI:close(source._shelf_popup);tick()
+    end
+    selected(menu)
+    menu:onMenuSelect(control('Sort notebooks'));assert(menu._shelf_popup).buttons[2][1].callback();tick()
+    assert(counters[85]==5000 and not host.busy_message)
+    menu:onMenuSelect(control('Browse saved notes by book'))
+    wait(function() return not owner.context end)
+    local saved=assert(menu._shelf_popup)
+    local count=0
+    for _,item in ipairs(saved.item_table) do if item.notebook_id then count=count+1 end end
+    assert(count>=160)
+    saved:onLeftButtonTap();submit(saved)
+    assert(owner.context and owner.context.worker.job and not host.busy_message)
+    wait(function() return not owner.context end)
+    selected(saved)
+    Search.matches=original_matches
+    assert(counters[85]==5000+count and tonumber(counters[0])==baseline)
+    Catalog.cancel(host)
+    assert(store:write(catalog))
+    local db=assert(library:open())
+    db:exec("DELETE FROM my_cloud_marks WHERE book_id BETWEEN '950001' AND '950160'")
+    db:close()
+end
+
 return function(host,mode,catalog,counters,wait,tick)
     local UI=require('ui/uimanager')
     local Catalog=require('weread.ui.notebook_catalog')
@@ -177,4 +263,5 @@ return function(host,mode,catalog,counters,wait,tick)
     if mode=='reopen' then
         assert(Stored:new(host.library_db,host.client,account):write(catalog))
     end
+    large_book_search(host,catalog,counters,wait,tick)
 end

@@ -12,11 +12,21 @@ local UI=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
 local M={}
+local INLINE_SEARCH_ROWS,INLINE_SEARCH_BYTES=128,64*1024
 local function current(host,owner)
     return host._notebook_owner==owner and host._notebook_menu==owner.menu and not owner.menu._shelf_closed
         and owner.account==host.library_db:accountKey() and owner.account~=nil
         and owner.epoch==(host.discovery_epoch or 0) and owner.session==host._reader_session_gen
         and owner.document==(host.ui and host.ui.document) and host.settings:auth_scope_matches(owner.scope)
+end
+local function stop_context(host,owner)
+    local context=owner.context;owner.context=nil
+    if not context then return end
+    local worker=context.worker or owner.worker
+    if worker then worker:cancel() end
+    Recovery.cancel(host,context)
+    if context.notice then UI:unschedule(context.notice) end
+    if context.busy and host.busy_message==context.busy then host:closeBusy() end
 end
 local function stop(host,owner)
     local notes=package.loaded['weread.ui.my_cloud_marks']
@@ -25,12 +35,7 @@ local function stop(host,owner)
     require('weread.ui.notebook_image_bulk').cancel(host,owner)
     require('weread.ui.thought_editor').cancel(host,owner)
     require('weread.ui.notebook_search').cancel(host,owner)
-    local context=owner.context;owner.context=nil
-    if not context then return end
-    local worker=context.worker or owner.worker
-    if worker then worker:cancel() end
-    Recovery.cancel(host,context)
-    if context.busy and host.busy_message==context.busy then host:closeBusy() end
+    stop_context(host,owner)
 end
 local function close_child(host,owner)
     if owner.child and host._my_marks_owner==owner.child then host:cancelMyCloudMarks() end
@@ -43,15 +48,14 @@ function M.cancel(host)
     if menu then menu._shelf_closed=true;Popup.close(menu);UI:close(menu) end
 end
 local render,refresh
-local function search_dialog(host,menu,view,is_current,update)
+local function search_dialog(host,menu,view,is_current,submit)
     local dialog
     local function valid() return is_current() and Popup.current(menu,dialog) end
     local function apply(value)
         if not valid() then return end
         local query=Query.trim(value)
         if #query>1024 then host:showInfo(_('Search text is too long.'));return end
-        view.search=query~='' and query or nil;view.needle=Search.prepare(view.search);view.terms=Search.terms(view.needle)
-        Popup.close(menu);update()
+        Popup.close(menu);submit(query~='' and query or nil)
     end
     dialog=require('ui/widget/inputdialog'):new{title=_('Search notebooks'),input=view.search or '',input_type='text',buttons={{
         {text=_('Clear'),callback=function() apply('') end},
@@ -76,27 +80,106 @@ local function sort_by_count(books)
     for index,original in ipairs(order) do order[index]=books[original] end
     return order
 end
-local function ordered_books(owner)
-    local cache=owner.book_order
-    if not cache or cache.snapshot~=owner.value then
-        cache={snapshot=owner.value,normalize=Search.cached_fold()}
-        owner.book_order=cache
+local function book_order(view)
+    local cache=view.book_order
+    if not cache or cache.snapshot~=view.value then
+        cache={snapshot=view.value,normalize=Search.cached_fold()}
+        view.book_order=cache
     end
-    if not cache.original or cache.needle~=owner.needle then
-        local books=owner.value.books
-        if owner.needle then
-            books={}
-            for _,book in ipairs(owner.value.books) do
-                if Search.matches(book,owner.needle,owner.terms,cache.normalize) then books[#books+1]=book end
+    return cache
+end
+local function needs_search_worker(cache)
+    if cache.long_search==nil then
+        local books=cache.snapshot.books
+        local bytes=0
+        if #books<=INLINE_SEARCH_ROWS then
+            for _,book in ipairs(books) do
+                bytes=bytes+#book.title+#book.author+#book.bookId
+                if bytes>INLINE_SEARCH_BYTES then break end
             end
         end
-        cache.needle,cache.original,cache.by_count=owner.needle,books,nil
+        cache.long_search=#books>INLINE_SEARCH_ROWS or bytes>INLINE_SEARCH_BYTES
     end
-    if owner.sort=='count' then
+    return cache.long_search
+end
+local function ordered_books(view)
+    local cache=book_order(view)
+    if not cache.original or cache.needle~=view.needle then
+        local books=view.value.books
+        if view.needle then
+            books={}
+            for _,book in ipairs(view.value.books) do
+                if Search.matches(book,view.needle,view.terms,cache.normalize) then books[#books+1]=book end
+            end
+        end
+        cache.needle,cache.original,cache.by_count=view.needle,books,nil
+    end
+    if view.sort=='count' then
         if not cache.by_count then cache.by_count=sort_by_count(cache.original) end
         return cache.by_count
     end
     return cache.original
+end
+local function submit_search(host,owner,view,menu,valid,update,query)
+    if not valid() then return end
+    local needle=Search.prepare(query)
+    local terms=Search.terms(needle)
+    local cache=book_order(view)
+    local active=owner.context
+    if active and active.search_view==view then stop_context(host,owner) end
+    if not needle or needle==cache.needle or not needs_search_worker(cache) then
+        view.search,view.needle,view.terms=query,needle,terms
+        update()
+        return
+    end
+    if owner.context or host.busy_message then
+        host:showInfo(_('Wait for the current operation to finish.'));return
+    end
+    local snapshot=cache.snapshot
+    local job={search_view=view};owner.context=job
+    local function complete(result,cancelled)
+        if owner.context~=job then return end
+        stop_context(host,owner)
+        if not valid() or view.value~=snapshot then return end
+        local flags=type(result)=='table' and result.flags
+        if type(flags)~='string' or #flags~=#snapshot.books or flags:find('[^01]') then
+            if view.needle and view.needle~=cache.needle then
+                -- The refreshed snapshot cannot reuse the previous filter.
+                view.search,view.needle,view.terms=nil,nil,nil
+                update()
+            end
+            if not cancelled then host:showInfo(_('Could not search notebooks.')) end
+            return
+        end
+        local matches={}
+        for index,book in ipairs(snapshot.books) do
+            if flags:byte(index)==49 then matches[#matches+1]=book end
+        end
+        cache.needle,cache.original,cache.by_count=needle,matches,nil
+        view.search,view.needle,view.terms=query,needle,terms
+        update()
+    end
+    local ok,worker=pcall(function()
+        return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,fast_start=true}
+    end)
+    if not ok or not worker then complete();return end
+    job.worker=worker
+    job.notice=function()
+        if owner.context~=job then return end
+        if not valid() or view.value~=snapshot then complete();return end
+        if host.busy_message or menu._shelf_popup then return end
+        host:showBusy(_('Searching notebooks…\nTap or press a key to cancel.'),function() complete(nil,true) end)
+        job.busy=host.busy_message
+    end
+    UI:scheduleIn(.35,job.notice)
+    local started,running=pcall(worker.start,worker,function()
+        local flags={}
+        for index,book in ipairs(snapshot.books) do
+            flags[index]=Search.matches(book,needle,terms,cache.normalize) and '1' or '0'
+        end
+        return {flags=table.concat(flags)}
+    end,complete)
+    if not started or not running then complete() end
 end
 local function sort_dialog(host,owner)
     local dialog
@@ -185,12 +268,17 @@ local function show_saved_books(host,owner,books)
     menu.onLeftButtonTap=function()
         if valid() then
             require('weread.ui.my_cloud_marks').cancel_saved(host,menu)
-            search_dialog(host,menu,view,valid,function() menu:switchItemTable(nil,items()) end)
+            search_dialog(host,menu,view,valid,function(query)
+                submit_search(host,owner,view,menu,valid,function()
+                    Popup.redraw(menu,function() if valid() then menu:switchItemTable(nil,items()) end end)
+                end,query)
+            end)
         end
         return true
     end
     local on_close=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
+        if owner.context and owner.context.search_view==view then stop_context(host,owner) end
         require('weread.ui.my_cloud_marks').cancel_saved(host,widget)
         widget._shelf_closed=true;Popup.close(widget);close_child(host,owner)
         if on_close then return on_close(widget,...) end
@@ -235,9 +323,20 @@ local function browse_saved(host,owner)
 end
 
 render=function(host,owner)
-    if not current(host,owner) then return end
+    local function valid() return current(host,owner) end
+    if not valid() then return end
     Popup.redraw(owner.menu,function()
-        if not current(host,owner) then return end
+        if not valid() then return end
+        local function search(query)
+            submit_search(host,owner,owner,owner.menu,valid,function() render(host,owner) end,query)
+        end
+        if owner.value and owner.needle then
+            local cache=book_order(owner)
+            if cache.needle~=owner.needle and needs_search_worker(cache) then
+                if not owner.context then search(owner.search) end
+                return
+            end
+        end
         local items={{text=_('Refresh my notebooks'),callback=function() if current(host,owner) then refresh(host,owner) end end},
             {text=_('Browse saved notes by book'),callback=function() browse_saved(host,owner) end},
             {text=_('Search all saved notes'),callback=function()
@@ -276,8 +375,7 @@ render=function(host,owner)
             if owner.search and #search_text<#owner.search then search_text=search_text..'…' end
             items[#items+1]={text=_('Search notebooks'),mandatory=search_text,callback=function()
                 if current(host,owner) then
-                    search_dialog(host,owner.menu,owner,function() return current(host,owner) end,
-                        function() render(host,owner) end)
+                    search_dialog(host,owner.menu,owner,valid,search)
                 end
             end}
             items[#items+1]={text=_('Sort notebooks'),mandatory=_(owner.sort=='count' and 'Most notes first' or 'Original order'),callback=function()

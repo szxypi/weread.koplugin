@@ -1,6 +1,8 @@
 package.path='./?.lua;'..package.path
 local UI={close=function(_self,view) view.closed=true;if view.onCloseWidget then view:onCloseWidget() end end,
-    show=function(self,view) self.top=view end,nextTick=function(_self,callback) callback() end}
+    show=function(self,view) self.top=view end,nextTick=function(_self,callback) callback() end,pending={}}
+function UI:scheduleIn(delay,callback) self.pending[callback]=delay end
+function UI:unschedule(callback) self.pending[callback]=nil end
 package.preload['ui/uimanager']=function() return UI end
 package.preload['ui/widget/buttondialog']=function() return {new=function(_self,data) return data end} end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_self,data) return data end} end
@@ -57,7 +59,7 @@ local function fixture(saved)
     Data.matches=function(_settings,access) return access.native.revision==value.revision and value.valid end
     Data.validate=function(_client,row) assert(type(row)=='table' and row.schema==1);return row end
     package.loaded['weread.lib.memory_worker']={new=function(_self,options) return {start=function(_worker,task,callback)
-        if options.fast_start then
+        if options.max_bytes==Store.MAX_PAYLOAD+65536 then
             if value.fail_cache_start then return false end
             value.cache_task,value.cache_complete=task,callback;return true
         end
@@ -176,6 +178,83 @@ expect(listed(menu)=='New alpha' and matches==previous_matches+1 and value.write
     'current search and sort were not rebuilt from the refreshed snapshot')
 Search.matches=original_matches
 Catalog.cancel(host)
+do
+    local large={schema=1,fetched_at=1000,books={}}
+    for index=1,150 do
+        large.books[index]={bookId=tostring(940000+index),title='Guide '..index,author='General author'}
+    end
+    large.books[2]={bookId='940002',title='Alpha guide',author='Other',noteCount=1,reviewCount=0,bookmarkCount=0}
+    large.books[150]={bookId='940150',title='Last guide',author='Alpha author',noteCount=2,reviewCount=0,bookmarkCount=0}
+    host,value=fixture(large);open_catalog(host,value);menu=host._notebook_menu
+    local owner=host._notebook_owner
+    local all=menu.item_table
+    local matched,inside_worker=0,false
+    Search.matches=function(...)
+        assert(inside_worker,'large notebook filter matched books on the interface')
+        matched=matched+1
+        return original_matches(...)
+    end
+    local function finish()
+        inside_worker=true;local result=value.task();inside_worker=false
+        value.complete(result)
+    end
+    search('alpha guide')
+    local notice=assert(owner.context.notice);local cancelled=value.complete
+    expect(not owner.search and menu.item_table==all and UI.pending[notice]==.35 and not host.busy_message,
+        'pending search redrew the UI or showed a premature dialog')
+    notice();host.busy_message.cancel()
+    cancelled({flags=string.rep('1',150)})
+    expect(not owner.context and not UI.pending[notice] and menu.item_table==all and not owner.search,
+        'cancelled search applied its filter')
+    search('alpha guide');notice=owner.context.notice
+    finish()
+    expect(matched==150 and listed(menu)=='Alpha guide,Last guide' and not UI.pending[notice] and not host.busy_message,
+        'background results did not preserve multiword matching or order')
+    search('ALPHA GUIDE')
+    row(menu,'Sort notebooks').callback();menu._shelf_popup.buttons[2][1].callback()
+    expect(value.started==2 and matched==150 and listed(menu)=='Last guide,Alpha guide' and owner.search=='ALPHA GUIDE',
+        'equivalent search or sorting rescanned a large snapshot')
+    search('bad wire result');local kept=menu.item_table
+    value.complete({flags=string.rep('2',150)})
+    expect(menu.item_table==kept and owner.search=='ALPHA GUIDE' and #value.notices==1 and not owner.context,
+        'invalid worker flags replaced the committed result')
+    value.online=true;row(menu,'Refresh my notebooks').callback()
+    local next_catalog={schema=1,fetched_at=1001,books={unpack(large.books)}}
+    next_catalog.books[2]={bookId='940002',title='Renamed guide',author='Other'}
+    value.complete(next_catalog)
+    expect(owner.context and menu.item_table==kept and owner.search=='ALPHA GUIDE' and owner.value==next_catalog,
+        'refresh applied the old filter to a different catalog')
+    finish()
+    expect(listed(menu)=='Last guide' and matched==300,'refresh did not reapply the filter on the worker')
+    row(menu,'Refresh my notebooks').callback()
+    next_catalog={schema=1,fetched_at=1002,books=large.books}
+    value.complete(next_catalog)
+    owner.context.notice();host.busy_message.cancel()
+    expect(row(menu,'Alpha guide') and not owner.search and not owner.context and value.writes==2,
+        'cancelling a refreshed filter did not show the newly saved unfiltered books')
+    search('alpha guide');local superseded=value.complete
+    search('Renamed guide');local latest=owner.context
+    superseded({flags=string.rep('1',150)})
+    expect(owner.context==latest and not owner.search,'retired filter overwrote a newer query')
+    finish()
+    expect(row(menu,'No matching notebooks.') and owner.search=='Renamed guide' and not next(UI.pending),
+        'latest search did not commit its own results')
+    Search.matches=original_matches
+    Catalog.cancel(host)
+
+    local long_text={schema=1,fetched_at=1000,books={}}
+    for index=1,9 do
+        long_text.books[index]={bookId=tostring(940000+index),title=string.rep('a',4096),author=string.rep('b',4096)}
+    end
+    host,value=fixture(long_text);open_catalog(host,value);menu=host._notebook_menu
+    search('aaa')
+    expect(host._notebook_owner.context and value.started==1,'small list above the text limit ran inline')
+    local stale_done=value.complete
+    value.account='other';stale_done({flags=string.rep('1',9)})
+    expect(not host._notebook_owner.search and not host._notebook_owner.context and not next(UI.pending),
+        'stale account accepted notebook search results')
+    Catalog.cancel(host)
+end
 for _,change in ipairs({'account','epoch','session','document','scope','revision','close','cancel'}) do
     host,value=fixture(snapshot());value.online=true;open_catalog(host,value);menu=host._notebook_menu
     row(menu,'Refresh my notebooks').callback();local callback=value.complete
@@ -260,6 +339,24 @@ value.account='different'
 complete(value.task())
 expect(not menu._shelf_popup and not host.busy_message,'stale saved notebook lookup escaped account scope')
 Catalog.cancel(host)
+do
+    local ids={}
+    for index=1,140 do ids[index]=tostring(940000+index) end
+    Saved.with_read_snapshot=function(_library,_client,task)
+        return task({list_ids=function() return ids end},{list_ids=function() return {} end})
+    end
+    host,value=fixture(snapshot());open_catalog(host,value);menu=host._notebook_menu
+    row(menu,'Browse saved notes by book').callback();value.complete(value.task())
+    saved_menu=assert(menu._shelf_popup)
+    saved_menu:onLeftButtonTap()
+    popup=assert(saved_menu._shelf_popup);popup.input='940140';popup.buttons[1][2].callback()
+    local late=value.complete
+    expect(host._notebook_owner.context and #saved_menu.item_table==140,'saved-book filter cleared the old list while pending')
+    UI:close(saved_menu);late({flags=string.rep('0',139)..'1'})
+    expect(not host._notebook_owner.context and not menu._shelf_popup and not next(UI.pending)
+        and #saved_menu.item_table==140 and not value.link_checks,'closed saved-book view accepted a stale search')
+    Catalog.cancel(host)
+end
 Notes.open_saved_book=old_open;Saved.with_read_snapshot=old_snapshot
 for _,change in ipairs({'close','account','replace'}) do
     host,value=fixture(snapshot());value.online=true;Catalog.show(host)
