@@ -2,6 +2,23 @@ package.path='./?.lua;'..package.path
 local UI={}
 function UI:close(view) if view.onCloseWidget then view:onCloseWidget() end end
 package.preload['ui/uimanager']=function() return UI end
+local pending={}
+local Worker={}
+function Worker:new() return setmetatable({},{__index=self}) end
+function Worker:start(task,done)
+    pending[#pending+1]={worker=self,task=task,done=done}
+    return true
+end
+function Worker:cancel() self.cancelled=true end
+package.loaded['weread.lib.memory_worker']=Worker
+local function drain()
+    local batch=pending;pending={}
+    for _,job in ipairs(batch) do
+        local ok,result
+        if not job.worker.cancelled then ok,result=pcall(job.task) end
+        job.done(ok and result or nil)
+    end
+end
 package.preload['weread.ui.shelf_popup']=function() return {
     current=function(owner,view) return owner._shelf_popup==view end,
     close=function(owner) local view=owner._shelf_popup;owner._shelf_popup=nil;if view then UI:close(view) end end,
@@ -11,7 +28,7 @@ package.preload['weread.lib.plugin_util']=function() return {tr=function(v) retu
     T=function(text,...) for i=1,select('#',...) do text=text:gsub('%%'..i,tostring(select(i,...))) end;return text end} end
 local state
 local function module(kind)
-    return {list=function() if state.error==kind then return nil,'storage' end;return state[kind] end,
+    return {list=function() state.reads=state.reads+1;if state.error==kind then return nil,'storage' end;return state[kind] end,
         get=function(_host,id) if state.get_error==kind then return nil,'storage' end
             for _,v in ipairs(state[kind]) do if v.book_id==id then return v end end end}
 end
@@ -24,39 +41,69 @@ local function entry(id,kind,phase,time,title)
     return {book_id=id,id=kind..id,phase=phase,created_at=time,before=false,desired=true,title=title}
 end
 local function fixture()
-    state={account='first',finished={entry('41','f','queued',2)},members={entry('42','m','queued',1,'Saved title')}}
+    state={account='first',reads=0,finished={entry('41','f','queued',2)},members={entry('42','m','queued',1,'Saved title')}}
     local host={client={},library_db={},ui={document={}},shelf_regular={{bookId='41',title='Shelf title'}},settings={}}
     function host.library_db:accountKey() return state.account end
     function host.library_db:open() end
-    function host.settings:get() return {} end
+    function host.settings:get() error('the list loaded every book') end
     function host:showInfo(message) state.info=message end
-    function host:showList(title,items) state.items=items;return {title=title,item_table=items} end
+    function host:showList(title,items)
+        state.items=items
+        return {title=title,item_table=items,switchItemTable=function(menu,_,rows) menu.item_table=rows;state.items=rows end}
+    end
     function host:isNetworkConnected() error('local list must not use network') end
     return host
 end
+local function show(host)
+    local opened=Changes.show(host);drain()
+    return opened
+end
 local host=fixture();host.shelf_view={}
 expect(Changes.show(host),'list did not open')
+expect(state.reads==0 and state.items[1].text=='Loading offline changes…' and not state.items[1].select_enabled,
+    'opening waited for the local queue or allowed selecting an unloaded row')
+drain()
 expect(#state.items==2 and state.items[1].text=='Saved title' and state.items[2].text=='Shelf title','sort or identity failed')
 expect(state.items[1].mandatory=='Add to shelf · Pending sync' and state.items[2].mandatory=='Mark finished · Pending sync','action labels lost')
 expect(host.shelf_view._shelf_popup==host._offline_changes_menu,'shelf did not own list')
 state.items[1].callback();expect(state.selected=='42' and not host._offline_changes_menu,'selection did not open current shelf status')
-host=fixture();state.members[1].title='';expect(Changes.show(host),'missing-title list failed')
+host=fixture();state.members[1].title='';expect(show(host),'missing-title list failed')
 expect(state.items[1].text=='Book ID: 42','missing title was guessed')
 host=fixture();host.shelf_regular=nil
-function host.library_db:getShelf() return {{bookId='41',title='Cached shelf title'}} end
-expect(Changes.show(host) and state.items[2].text=='Cached shelf title','cached shelf title was not loaded in the main menu')
-host=fixture();Changes.show(host);local stale=state.items[1].callback;state.account='second';stale()
+function host.library_db:getShelfEntry(id) assert(id=='41');return {book={bookId=id,title='Cached shelf title'}} end
+expect(show(host) and state.items[2].text=='Cached shelf title','cached shelf title was not loaded in the main menu')
+host=fixture()
+function host.settings:book_title_lookup()
+    return function(id) assert(id=='41');return 'Local title' end
+end
+expect(show(host) and state.items[2].text=='Local title' and state.items[1].text=='Saved title',
+    'one-book metadata lookup missed a title or replaced the saved queue label')
+host=fixture();state.finished[1].title='Already saved'
+local looked_up=false
+function host.settings:book_title_lookup() looked_up=true end
+expect(show(host) and state.items[2].text=='Already saved' and not looked_up,'all titled requests triggered a metadata scan')
+host=fixture();show(host);local stale=state.items[1].callback;state.account='second';stale()
 expect(not state.selected,'old-account selection survived account change')
-host=fixture();Changes.show(host);stale=state.items[1].callback;state.members[1]=entry('42','replacement','queued',1,'New title');stale()
+host=fixture();show(host);stale=state.items[1].callback;state.members[1]=entry('42','replacement','queued',1,'New title');stale();drain()
 expect(not state.selected and state.info:find('list was refreshed',1,true) and state.items[1].text=='New title','replaced record was selected')
-host=fixture();Changes.show(host);stale=state.items[1].callback;state.members={};stale()
+stale();expect(not next(pending) and not state.selected,'superseded callback restarted the list')
+host=fixture();show(host);stale=state.items[1].callback;state.members[1].phase='dispatching';stale();drain()
+expect(not state.selected and state.items[1].mandatory=='Add to shelf · Needs review',
+    'a request whose write may have been sent still appeared as pending')
+host=fixture();show(host);stale=state.items[1].callback;state.members={};stale();drain()
 expect(not state.selected and state.items[1].text=='Shelf title','completed record was selected')
-host=fixture();state.finished={};state.members={};expect(not Changes.show(host) and state.info=='No offline changes.','empty list misreported')
-host=fixture();state.error='finished';expect(not Changes.show(host) and state.info=='Could not read offline changes.','unreadable queue hidden')
-host=fixture();Changes.show(host);state.get_error='members';state.items[1].callback()
+host=fixture();state.finished={};state.members={};expect(show(host) and state.items[1].text=='No offline changes.','empty list misreported')
+host=fixture();state.error='finished';expect(show(host) and state.items[1].text=='Could not read offline changes.','unreadable queue hidden')
+host=fixture();show(host);state.get_error='members';state.items[1].callback()
 expect(state.info=='Could not read offline changes.' and host._offline_changes_menu and not state.selected,'read error acted on stale item')
-host=fixture();state.members[1].phase='dispatching';Changes.show(host)
+host=fixture();state.members[1].phase='dispatching';show(host)
 expect(state.items[1].mandatory=='Add to shelf · Needs review','uncertain write was shown as queued')
-host=fixture();Changes.show(host);stale=state.items[1].callback;Changes.cancel(host);stale()
+host=fixture();show(host);stale=state.items[1].callback;Changes.cancel(host);stale()
 expect(not state.selected,'closed list retained callback')
+host=fixture();Changes.show(host);local worker=host._offline_changes_menu._offline_worker
+Changes.cancel(host);drain()
+expect(worker.cancelled and not host._offline_changes_menu and state.reads==0,'closing the menu kept its pending read alive')
+host=fixture();Changes.show(host);state.account='second';drain()
+expect(state.items[1].text=='Loading offline changes…' and not state.items[1].callback,
+    'an old-account read displayed its result')
 print('offline_changes_ui_spec: '..checks..' checks')

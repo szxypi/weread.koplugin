@@ -79,13 +79,46 @@ return function(reader,plugin,pump,shot,clean_popups)
             extra_finish=assert(finish_queue:put('987654322',false,true))
         end
         clean_popups(reader)
-        assert(require('weread.ui.offline_changes').show(plugin))
+        local Changes=require('weread.ui.offline_changes')
+        local Finish=require('weread.ui.finish_offline')
+        local list,lookup=Finish.list,plugin.settings.book_title_lookup
+        if expected_before then
+            Finish.list=function(host)
+                assert(tonumber(require('ffi').C.getpid())~=parent,'offline queue read blocked the reader')
+                require('socket').sleep(.35)
+                return list(host)
+            end
+            plugin.settings.book_title_lookup=function()
+                assert(tonumber(require('ffi').C.getpid())~=parent,'local titles were read on the reader')
+                return function(book_id)
+                    assert(book_id=='987654322','a saved title triggered another lookup')
+                    return '合成离线核对书'
+                end
+            end
+            assert(Changes.show(plugin))
+            local loading=assert(plugin._offline_changes_menu)
+            local worker=assert(loading._offline_worker)
+            assert(loading.item_table[1].text==tr('Loading offline changes…') and worker.job.pid~=parent)
+            plugin:onSuspend()
+            assert(not plugin._offline_changes_menu and not worker.job,'suspend left the offline list read running')
+            plugin:onResume()
+            assert(writes()==old,'opening the queue or waking offline sent a request')
+        end
+        assert(Changes.show(plugin))
         local changes=assert(plugin._offline_changes_menu)
+        if expected_before then
+            local heartbeat=false
+            require('ui/uimanager'):nextTick(function() heartbeat=true end)
+            pump(function() return heartbeat end)
+            assert(changes._offline_worker,'the offline list read blocked other reader events')
+        end
+        pump(function() return not changes._offline_worker end)
+        Finish.list,plugin.settings.book_title_lookup=list,lookup
         if expected_before then
             local saw_long,saw_finish=false,false
             for _,item in ipairs(changes.item_table) do
                 saw_long=saw_long or item.text==long_title and item.mandatory:find(tr('Add to shelf'),1,true)~=nil
-                saw_finish=saw_finish or item.mandatory:find(tr('Mark finished'),1,true)~=nil
+                saw_finish=saw_finish or item.text=='合成离线核对书' and item.mandatory:find(tr('Mark finished'),1,true)~=nil
             end
             assert(#changes.item_table==3 and saw_long and saw_finish,'mixed offline change list lost items or labels')
             shot('offline-changes')
@@ -116,6 +149,7 @@ return function(reader,plugin,pump,shot,clean_popups)
             if expected_before then plugin.isNetworkConnected=function() return false end end
             plugin:onResume()
         end
+        plugin.isNetworkConnected=function() return true end
         local metadata,owner
         if expected_before then
             plugin:showBookshelf();owner=assert(plugin.shelf_view)
@@ -123,7 +157,6 @@ return function(reader,plugin,pump,shot,clean_popups)
             assert(plugin:refreshBookRecord({book_id=id,title='合成测试书籍'},nil,{automatic=true}))
             metadata=assert(plugin.book_metadata_context)
         end
-        plugin.isNetworkConnected=function() return true end
         require('weread.ui.membership_offline').pump(plugin)
         local sync=assert(plugin._membership_offline_sync)
         assert(sync.job and not sync.job.claim,'membership preparation was not active')

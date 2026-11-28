@@ -308,6 +308,10 @@ function Settings:book_lookup()
     return indexed_book_lookup(self, BookStore.load)
 end
 
+function Settings:book_title_lookup()
+    return indexed_book_lookup(self, BookStore.load_title)
+end
+
 function Settings:pending_progress_lookup()
     return indexed_book_lookup(self, BookStore.load_pending_progress, self:account_state_scope())
 end

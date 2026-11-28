@@ -255,6 +255,7 @@ local ok,reason=pcall(function()
         plugin:cancelShelfState()
         assert(require('weread.ui.offline_changes').show(plugin))
         local menu=assert(plugin._offline_changes_menu)
+        pump(function() return not menu._offline_worker end)
         local item
         for _,entry in ipairs(menu.item_table) do
             if entry.text==queued.title and entry.mandatory:find(tr('Pending sync'),1,true) then item=entry end

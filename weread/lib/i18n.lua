@@ -74,6 +74,7 @@ local zh = {
     ["Remove from shelf"] = "移出书架",
     ["Offline changes"] = "离线修改",
     ["Could not read offline changes."] = "无法读取离线修改。",
+    ["Loading offline changes…"] = "正在读取离线修改…",
     ["Sign in to view offline changes."] = "请登录后查看离线修改。",
     ["No offline changes."] = "没有离线修改。",
     ["Book ID: %1"] = "书籍编号：%1",

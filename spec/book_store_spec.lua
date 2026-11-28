@@ -80,6 +80,20 @@ local routed, routing_index = BookStore.save(settings, "routing", {
 })
 expect(routed, "could not save path lookup fixture")
 local original_open, lookup_reads = io.open, {}
+do
+    local metadata_only=0
+    rawset(io,'open',function(path,mode)
+        assert(path==index.cache_dir..'/metadata.json','title lookup loaded reading state or articles')
+        metadata_only=metadata_only+1
+        return original_open(path,mode)
+    end)
+    local title=BookStore.load_title(settings,'book/42',index)
+    local conflict=BookStore.load_title(settings,'book/43',index)
+    rawset(io,'open',original_open)
+    expect(title=='Fixture book' and not conflict and metadata_only==2,'title lookup used the wrong book or more than one metadata read')
+    expect(BookStore.load_title(settings,42,{title='Legacy inline title'})=='Legacy inline title',
+        'title lookup lost an older inline index')
+end
 rawset(io, "open", function(path, mode)
     lookup_reads[#lookup_reads + 1] = path
     return original_open(path, mode)

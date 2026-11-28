@@ -272,6 +272,18 @@ function BookStore.load(settings, book_id, index)
     return book
 end
 
+local title_fields = { 'book_id', 'bookId', 'title' }
+
+function BookStore.load_title(settings, book_id, index)
+    local metadata, unreadable = read_json(resolved_dir(settings, book_id, index) .. '/metadata.json')
+    if unreadable then return nil end
+    local book = {}
+    merge_fields(book, index, title_fields)
+    merge_fields(book, metadata, title_fields)
+    local verified = require('weread.lib.read_access').cached_book({ [book_id] = book }, book_id)
+    return verified and type(book.title)=='string' and book.title or nil
+end
+
 local progress_fields = {'book_id', 'bookId', 'recent_read_account', 'pending_upload_account', 'pending_upload_position'}
 
 -- Shelf progress can use the cloud snapshot without hydrating a local book
