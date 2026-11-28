@@ -258,6 +258,7 @@ if not eink_fallback then
     plugin:onSuspend()
     for _i = 1, 4 do tick() end
     assert(not plugin.book_reading_context and not Reader.instance, "suspended preparation opened reader")
+    plugin:onResume()
 
     press(plugin._book_detail_view, "▤ Read")
     pump(function() return plugin.downloader._active_job ~= nil end)
