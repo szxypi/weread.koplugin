@@ -31,6 +31,14 @@ worker=Worker:new{scheduler=scheduler,codec=codec,max_bytes=262144}
 assert(worker:start(function() return data end,function() end,function() end))
 launch(42,43)
 assert(#output==0 and closed==1 and attempts==1,'failed result prefix sent data or leaked the descriptor')
+output,closed,attempts,fail={},0,0,false
+worker=Worker:new{scheduler=scheduler}
+assert(worker:start_stream(function(send)
+    assert(send(data))
+    error('synthetic producer interruption')
+end,function() return true end,function() end))
+launch(42,43)
+assert(table.concat(output)==data and closed==1,'stream interruption lost bytes or leaked the descriptor')
 package.loaded.ffi,package.loaded['ffi/util']=previous_ffi,previous_util
 package.loaded['weread.lib.memory_worker']=nil
 print('memory_worker_pipe_spec: partial writes, EINTR, GC pinning and prefix failure passed')

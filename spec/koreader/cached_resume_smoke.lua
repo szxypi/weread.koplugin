@@ -168,15 +168,60 @@ local function check_saved_chapter_picker(reader, with_standalone)
         assert(menu.title==tr('Downloaded chapters'))
         return menu
     end
-    local encode=current.client.json_encode
-    current.client.json_encode=function(self,value,...)
-        if type(value)=='table' and value.rows and value.rows[1] and value.rows[1].chapterUid then
-            return string.rep(' ',8*1024*1024+1)
+    -- Keep long legacy titles off the first page. The actual pipe must carry
+    -- more than 8 MiB from a single background scan without publishing a
+    -- partial list, even while the reader is handling input.
+    local list_size=G_reader_settings:readSetting('items_per_page')
+    G_reader_settings:saveSetting('items_per_page',3)
+    local long_title=('合成旧标题\n'):rep(200000)
+    assert((original_count-3)*#long_title>8*1024*1024)
+    current.library_db.getChapterTitlePositions=function(self,book_id,ids)
+        assert(tonumber(ffi.C.getpid())~=pid,'oversized catalog rescanned in the interface')
+        local titles,positions=read_catalog(self,book_id,ids)
+        for uid,position in pairs(positions) do
+            if position>3 then titles[uid]=long_title..uid end
         end
-        return encode(self,value,...)
+        return titles,positions
     end
-    assert(#picker().item_table==original_count,'large legacy projection lost downloaded chapters')
-    current.client.json_encode=encode
+    local Transfer=require('weread.lib.saved_chapter_transfer')
+    local transfer_write=Transfer.write
+    Transfer.write=function(result,send)
+        local first=true
+        return transfer_write(result,function(bytes)
+            local sent=send(bytes)
+            if first and sent then first=false;socket.sleep(.65) end
+            return sent
+        end)
+    end
+    clean(reader)
+    local transfer_detail=assert(current:showBookMenu(book(current)))
+    press(transfer_detail,'Downloaded chapters')
+    local worker=assert(current._saved_chapter_load).worker
+    local worker_pid=assert(worker.job).pid
+    local bytes_read, read=0, worker.runner.read
+    worker.runner.read=function(fd)
+        local bytes=read(fd)
+        if bytes then bytes_read=bytes_read+#bytes end
+        return bytes
+    end
+    pump(function() return bytes_read>0 end)
+    heartbeat=false
+    UI:scheduleIn(.1,function() heartbeat=true end)
+    pump(function() return heartbeat and current.busy_message~=nil end)
+    assert(current._saved_chapter_load and not current._saved_chapter_menu and reader:getCurrentPage()==before_page)
+    current.busy_message:onTapClose()
+    pump(function() return worker.runner.done(worker_pid) end)
+    assert(not current._saved_chapter_load and not current._saved_chapter_menu
+        and current._book_detail_view==transfer_detail,'cancelling a partial transfer changed the current view')
+    Transfer.write=transfer_write
+    local large_menu=picker()
+    local last_entry=large_menu.item_table[original_count]
+    assert(#large_menu.item_table==original_count and last_entry.text==long_title..last_entry.chapter_id,
+        'large legacy projection lost downloaded chapters or title bytes')
+    clean(reader)
+    current.library_db.getChapterTitlePositions=read_catalog
+    if list_size then G_reader_settings:saveSetting('items_per_page',list_size)
+    else G_reader_settings:delSetting('items_per_page') end
     local function turn_past_end(action)
         clean(reader)
         local previous=G_reader_settings:readSetting('end_document_action')

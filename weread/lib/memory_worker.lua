@@ -53,7 +53,7 @@ function Worker:new(options)
         "invalid memory worker capacity")
     assert(type(timeout) == "number" and timeout >= 1 and timeout <= 3600 and timeout % 1 == 0,
         "invalid memory worker timeout")
-    return setmetatable({ scheduler = assert(options.scheduler), codec = assert(options.codec),
+    return setmetatable({ scheduler = assert(options.scheduler), codec = options.codec,
         runner = options.runner or runner(), now = options.now or os.time, limit = limit, timeout = timeout,
         first_poll = options.fast_start and ACTIVE_POLL or IDLE_POLL }, self)
 end
@@ -68,19 +68,71 @@ function Worker:cancel()
     if not job then return end
     self.job = nil
     self.scheduler:unschedule(job.poll)
+    job.poll = nil
     self.runner.terminate(job.pid)
     self.runner.close(job.fd)
-    job.chunks = nil
     self:_collect(job)
+end
+
+function Worker:_start(produce, receive, complete)
+    self:cancel()
+    local ok, pid, fd = pcall(self.runner.run, produce)
+    if not ok or type(pid) ~= "number" or type(fd) ~= "number" then return false end
+    local job = { pid = pid, fd = fd, started = self.now() }
+    self.job = job
+    job.poll = function()
+        if self.job ~= job then return end
+        local received = false
+        for _ = 1, READS_PER_TICK do
+            local chunk = self.runner.read(job.fd)
+            local valid = chunk ~= nil
+            if valid and #chunk > 0 then
+                received = true
+                local accepted
+                valid, accepted = pcall(receive, chunk)
+                valid = valid and accepted
+                if self.job ~= job then return end
+            end
+            local done = self.runner.done(job.pid)
+            if not valid or self.now() - job.started > self.timeout then
+                self:cancel()
+                complete(false)
+                return
+            elseif chunk == '' then
+                if done then
+                    self.runner.close(job.fd)
+                    self.job = nil
+                    complete(true)
+                    return
+                end
+                break
+            end
+        end
+        -- Drain active pipes promptly, but allow input and paint between bursts.
+        self.scheduler:scheduleIn(received and ACTIVE_POLL or IDLE_POLL, job.poll)
+    end
+    self.scheduler:scheduleIn(self.first_poll, job.poll)
+    return true
+end
+
+-- A streaming caller validates its own records and completion marker. The
+-- worker closes the pipe even if the producer fails between records.
+function Worker:start_stream(produce, receive, complete)
+    return self:_start(function(output)
+        pcall(produce, function(bytes) return self.runner.write(output, bytes, true) end)
+        self.runner.close(output)
+    end, receive, complete)
 end
 
 -- Optional progress is a bounded stream of integer percentages on the same
 -- anonymous pipe. At most 101 small updates can precede the normal result;
 -- source text and credentials never enter progress frames.
 function Worker:start(task, callback, on_progress)
-    self:cancel()
+    local codec = assert(self.codec)
     local streaming = type(on_progress) == 'function'
-    local ok, pid, fd = pcall(self.runner.run, function(output)
+    local chunks, size, prefix, last_progress = {}, 0, '', -1
+    local result_started = not streaming
+    return self:_start(function(output)
         local last = -1
         local function report(value)
             if not streaming or type(value) ~= 'number' or value % 1 ~= 0
@@ -91,7 +143,7 @@ function Worker:start(task, callback, on_progress)
         local success, value
         if streaming then success, value = pcall(task, report)
         else success, value = pcall(task) end
-        local encoded, bytes = pcall(self.codec.json_encode, self.codec,
+        local encoded, bytes = pcall(codec.json_encode, codec,
             success and value or { error = "worker_failed" })
         if not encoded or type(bytes) ~= "string" or #bytes > self.limit then bytes = '{"error":"worker_failed"}' end
         -- The marker can travel separately: the parent already accepts
@@ -101,70 +153,42 @@ function Worker:start(task, callback, on_progress)
             return
         end
         self.runner.write(output, bytes)
-    end)
-    if not ok or type(pid) ~= "number" or type(fd) ~= "number" then return false end
-    local job = { pid = pid, fd = fd, chunks = {}, size = 0, started = self.now(),
-        streaming = streaming, prefix = '', last_progress = -1 }
-    self.job = job
-    job.poll = function()
-        if self.job ~= job then return end
-        local received = false
-        for _ = 1, READS_PER_TICK do
-            local chunk = self.runner.read(job.fd)
-            local empty = chunk == ''
-            if chunk and not empty then received = true end
-            local valid = true
-            if chunk and streaming and not job.result_started then
-                job.prefix = job.prefix .. chunk
-                while #job.prefix > 0 and not job.result_started do
-                    if job.prefix:sub(1,1) == 'r' then
-                        job.result_started = true
-                        chunk = job.prefix:sub(2); job.prefix = ''
-                    elseif job.prefix:sub(1,1) == 'p' then
-                        local at = job.prefix:find('\n', 1, true)
-                        if not at then
-                            if #job.prefix > 4 then valid = false end
-                            chunk = ''; break
-                        end
-                        local raw = job.prefix:sub(2,at-1)
-                        local value = raw:match('^%d%d?%d?$') and tonumber(raw)
-                        if not value or tostring(value) ~= raw or value > 100 or value <= job.last_progress then valid = false; break end
-                        job.last_progress = value
-                        job.prefix = job.prefix:sub(at+1)
-                        pcall(on_progress,value)
-                        if self.job ~= job then return end
-                    else valid = false; break end
+    end, function(chunk)
+        if not result_started then
+            local job = self.job
+            prefix = prefix .. chunk
+            while #prefix > 0 do
+                local marker = prefix:sub(1,1)
+                if marker == 'r' then
+                    result_started = true
+                    chunk, prefix = prefix:sub(2), ''
+                    break
                 end
-                if not job.result_started then chunk = '' end
+                if marker ~= 'p' then return false end
+                local at = prefix:find('\n', 1, true)
+                if not at then return #prefix <= 4 end
+                local raw = prefix:sub(2,at-1)
+                local value = raw:match('^%d%d?%d?$') and tonumber(raw)
+                if not value or tostring(value) ~= raw or value > 100 or value <= last_progress then return false end
+                last_progress = value
+                prefix = prefix:sub(at+1)
+                pcall(on_progress,value)
+                if self.job ~= job then return false end
             end
-            if chunk and (not streaming or job.result_started) then
-                job.size = job.size + #chunk
-                if job.size <= self.limit then job.chunks[#job.chunks + 1] = chunk end
-            end
-            local done = self.runner.done(job.pid)
-            if not valid or not chunk or job.size > self.limit or self.now() - job.started > self.timeout then
-                self:cancel()
-                callback(nil)
-                return
-            elseif done and empty then
-                self.runner.close(job.fd)
-                self.job = nil
-                local parsed, value = false, nil
-                if not streaming or job.result_started then
-                    parsed, value = pcall(self.codec.json_decode, self.codec, table.concat(job.chunks))
-                end
-                job.chunks = nil
-                callback(parsed and type(value) == "table" and value or nil)
-                return
-            end
-            if empty then break end
+            if not result_started then return true end
         end
-        -- Drain active pipes promptly, but limit each UI tick's work. Idle
-        -- workers keep the lower-frequency poll to avoid needless wakeups.
-        self.scheduler:scheduleIn(received and ACTIVE_POLL or IDLE_POLL, job.poll)
-    end
-    self.scheduler:scheduleIn(self.first_poll, job.poll)
-    return true
+        size = size + #chunk
+        if size > self.limit then return false end
+        if #chunk > 0 then chunks[#chunks + 1] = chunk end
+        return true
+    end, function(success)
+        local parsed, value
+        if success and result_started then
+            parsed, value = pcall(codec.json_decode, codec, table.concat(chunks))
+        end
+        chunks = nil
+        callback(parsed and type(value) == "table" and value or nil)
+    end)
 end
 
 return Worker

@@ -127,4 +127,24 @@ f.runner.write=function(_fd,_raw,_keep_open) writes=writes+1;return false end
 f.worker:start(function() return 'never sent' end,function(value) got=value or 'failed' end,function() end)
 f.run();f.idle();_,closed=f.state()
 expect(writes==1 and closed and got=='failed','failed result marker did not close without sending the body')
+f=fixture(nil,nil,16384);got=nil
+local stream_bytes=0
+f.worker:start_stream(function(send)
+    for _=1,20 do assert(send(string.rep('x',16384))) end
+end,function(bytes) stream_bytes=stream_bytes+#bytes;return true end,function(ok) got=ok end)
+f.run();f.tick()
+expect(not got and stream_bytes==65536,'stream consumed more than four reads before yielding')
+f.idle();_,closed=f.state()
+expect(got and closed and stream_bytes==327680,'stream incorrectly stopped at the JSON result limit')
+f=fixture();got=nil
+f.worker:start_stream(function(send) return send('bad frame') end,function() return false end,function(ok) got=ok end)
+f.run();f.idle();terminated,closed=f.state()
+expect(got==false and terminated and closed,'invalid stream did not stop its worker')
+f=fixture(nil,nil,2);got=nil
+f.worker:start_stream(function(send) return send('cancel after first bytes') end,function()
+    f.worker:cancel()
+    return false
+end,function(ok) got=ok end)
+f.run();f.idle();terminated,closed=f.state()
+expect(got==nil and terminated and closed,'cancelled stream published an outcome')
 print("PASS: " .. checks .. " bounded memory worker checks")

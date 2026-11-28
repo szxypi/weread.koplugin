@@ -1,0 +1,87 @@
+-- Transfer verified cache rows from the scanner without serializing a whole
+-- catalog at once. Lengths preserve long titles and paths with line breaks.
+local M = {}
+local BLOCK_BYTES = 65536
+local MAX_HEADER = 64
+local MAX_INTEGER = 9007199254740991
+
+function M.write(result, send)
+    if result.missing then return send('missing\n') end
+    local parts, size = {}, 0
+    local function append(bytes)
+        local length = #bytes
+        if length == 0 then return true end
+        if size + length > BLOCK_BYTES and size > 0 then
+            if not send(table.concat(parts)) then return false end
+            parts, size = {}, 0
+        end
+        if length >= BLOCK_BYTES then return send(bytes) end
+        parts[#parts + 1], size = bytes, size + length
+        return true
+    end
+    for _, row in ipairs(result.rows) do
+        local path = type(row.cached_path) == 'string' and row.cached_path or ''
+        local header = ('%d %d %d %d\n'):format(#row.chapterUid, #row.title, #path, row.position or 0)
+        if not append(header) or not append(row.chapterUid) or not append(row.title) or not append(path) then
+            return false
+        end
+    end
+    return append('end\n') and send(table.concat(parts))
+end
+
+function M.reader()
+    local rows, header = {}, ''
+    local sizes, field, remaining, pieces, row, result
+    local names = {'chapterUid', 'title', 'cached_path'}
+    local function receive(bytes)
+        local offset = 1
+        while offset <= #bytes do
+            if result then result = nil; return false end
+            if not sizes then
+                local newline = bytes:find('\n', offset, true)
+                local last = newline and newline - 1 or #bytes
+                if #header + last - offset + 1 > MAX_HEADER then return false end
+                header = header .. bytes:sub(offset, last)
+                if not newline then return true end
+                offset = newline + 1
+                if header == 'end' then
+                    result = {rows=rows}
+                elseif header == 'missing' and #rows == 0 then
+                    result = {missing=true}
+                else
+                    local id, title, path, position = header:match('^(%d+) (%d+) (%d+) (%d+)$')
+                    id, title, path, position = tonumber(id), tonumber(title), tonumber(path), tonumber(position)
+                    if not id or id < 1 or id > 128 or title < 1 or title > MAX_INTEGER
+                        or path > MAX_INTEGER or position > MAX_INTEGER then return false end
+                    sizes, field, remaining = {id, title, path}, 1, id
+                    row = {position=position > 0 and position or nil}
+                    pieces = {}
+                end
+                header = ''
+            else
+                local length = math.min(remaining, #bytes - offset + 1)
+                local piece = bytes:sub(offset, offset + length - 1)
+                offset, remaining = offset + length, remaining - length
+                if remaining > 0 then
+                    pieces[#pieces + 1] = piece
+                else
+                    if #pieces > 0 then
+                        pieces[#pieces + 1] = piece
+                        piece = table.concat(pieces)
+                        pieces = {}
+                    end
+                    row[names[field]] = piece
+                    field = field + 1
+                    remaining = sizes[field]
+                    if not remaining or remaining == 0 then
+                        rows[#rows + 1], sizes, row = row, nil, nil
+                    end
+                end
+            end
+        end
+        return true
+    end
+    return receive, function(success) return success and result or nil end
+end
+
+return M

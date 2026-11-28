@@ -1,0 +1,44 @@
+package.path = './?.lua;' .. package.path
+local Transfer = require('weread.lib.saved_chapter_transfer')
+
+local payload = {rows={
+    {chapterUid='9007199254740993', title='两行\n正文\0和表情 📖', position=4,
+        cached_path='/cache/含空格\n原书.epub'},
+    {chapterUid='CB_legacy', title='Recovered chapter'},
+}}
+local blocks = {}
+assert(Transfer.write(payload, function(block) blocks[#blocks+1]=block;return true end))
+local wire = table.concat(blocks)
+for width=1,#wire do
+    local receive, finish = Transfer.reader()
+    for offset=1,#wire,width do assert(receive(wire:sub(offset,offset+width-1))) end
+    local rows = assert(finish(true)).rows
+    assert(#rows==2 and not finish(false))
+    for index,expected in ipairs(payload.rows) do
+        for key,value in pairs(expected) do assert(rows[index][key]==value,key) end
+    end
+    assert(not rows[2].position and not rows[2].cached_path)
+end
+
+local title = ('长旧标题\n'):rep(700000)
+local receive, finish = Transfer.reader()
+local written = 0
+assert(Transfer.write({rows={{chapterUid='0',title=title}}},function(block)
+    written=written+#block
+    for offset=1,#block,8192 do assert(receive(block:sub(offset,offset+8191))) end
+    return true
+end))
+assert(written>8*1024*1024 and finish(true).rows[1].title==title,'long title did not survive incremental transfer')
+
+for _,raw in ipairs({'','1 2 0 1\n1z','1 2 0 1\n1z\n','mi','end\nextra','end\nend\n',
+    ('9'):rep(65),'0 1 0 0\n','129 1 0 0\n','1 9007199254740992 0 0\n','1 1 0 0\n1xmissing\n'}) do
+    receive,finish=Transfer.reader()
+    assert(not receive(raw) or not finish(true),'incomplete or malformed stream was published')
+end
+receive,finish=Transfer.reader()
+assert(receive('missing\n') and finish(true).missing)
+receive,finish=Transfer.reader()
+assert(receive('end\n') and #finish(true).rows==0)
+local writes=0
+assert(not Transfer.write(payload,function() writes=writes+1;return false end) and writes==1)
+print('PASS: saved chapter transfer preserves bytes, long titles and terminal state')

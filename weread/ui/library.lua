@@ -2748,17 +2748,8 @@ function M:showSavedChapters(book_id, detail, reader)
     if not request_current() then return end
     self:cancelSavedChapterLoad()
     if self._saved_chapter_menu then UIManager:close(self._saved_chapter_menu) end
-    local max_bytes=8*1024*1024
-    local codec={
-        json_encode=function(_,value)
-            local bytes=self.client:json_encode(value)
-            return #bytes<=max_bytes and bytes or '{"oversized":true}'
-        end,
-        json_decode=function(_,bytes) return self.client:json_decode(bytes) end,
-    }
     local ok,worker = pcall(function()
-        return require('weread.lib.memory_worker'):new{
-            scheduler=UIManager,codec=codec,max_bytes=max_bytes,fast_start=true}
+        return require('weread.lib.memory_worker'):new{scheduler=UIManager,fast_start=true}
     end)
     local function failed()
         self:showInfo(_('Could not load downloaded chapters.'))
@@ -2794,22 +2785,21 @@ function M:showSavedChapters(book_id, detail, reader)
         end
         return {rows=rows}
     end
-    local function complete(result)
+    local transfer=require('weread.lib.saved_chapter_transfer')
+    local receive,finish=transfer.reader()
+    local function complete(success)
         if self._saved_chapter_load~=job then return end
         self:cancelSavedChapterLoad()
         if not request_current() then return end
-        if type(result)=='table' and result.oversized==true then
-            -- Legacy catalogs can exceed the inter-process size limit.
-            local scanned,value=pcall(scan)
-            result=scanned and value or nil
-        end
-        if type(result)~='table' then failed()
+        local result=finish(success)
+        if not result then failed()
         elseif result.missing then source.missing()
-        elseif type(result.rows)~='table' then failed()
         else show_saved_chapter_list(self,source,result.rows) end
     end
-    local called,started=pcall(worker.start,worker,scan,complete)
-    if not called or not started then complete() end
+    local called,started=pcall(worker.start_stream,worker,function(send)
+        transfer.write(scan(),send)
+    end,receive,complete)
+    if not called or not started then complete(false) end
 end
 
 function M:showChapterList(book, on_close)
