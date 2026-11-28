@@ -20,9 +20,18 @@ local original=C.digest(assert(ledger:pending(account)))
 for _i,key in ipairs({'claim_parts','finish','recover','release_unsent','settle_confirmed','mark_unknown'}) do ledger[key]=function() error('unexpected ledger mutation') end end
 coverage.reserve=function() error('unexpected outgoing reservation') end
 local owner,epoch,session,document=account,0,1,{}
+local child_read,title_calls,missing_titles=false,0,false
 local host={settings={data_dir=root,get_auth_scope=function() return {epoch=epoch} end,auth_scope_matches=function(_self,scope) return scope.epoch==epoch end},
     discovery_epoch=0,_reader_session_gen=session,ui={document=document},readtime_coverage=coverage,
-    library_db={accountKey=function() return owner end,getBook=function() return {title='合成书籍 '..string.rep('很长的标题',30)} end},
+    library_db={accountKey=function() return owner end,getBookTitles=function(_self,ids)
+        assert(child_read,'the interface read book titles')
+        title_calls=title_calls+1
+        local result={}
+        if not missing_titles then
+            for _,id in ipairs(ids) do result[id]='合成书籍 '..string.rep('很长的标题',30) end
+        end
+        return result
+    end},
     client={request=function() error('unexpected HTTP') end},offline_time={store=ledger,state='disabled',update=function() end}}
 function host:closeWeReadUI() Review.close(self);self.discovery_epoch=self.discovery_epoch+1 end
 function host:showBusy(text,cancel) self.busy_message={text=text,cancel=cancel} end
@@ -33,7 +42,8 @@ local jobs={};host.offline_time_review_worker={start=function(self,task,callback
     local job={task=task,callback=callback};jobs[#jobs+1]=job;self.job=job;return true
 end,cancel=function(self) self.job=nil end}
 local function deliver(index)
-    local job=jobs[index or #jobs];local ok,value=pcall(job.task)
+    local job=jobs[index or #jobs];child_read=true
+    local ok,value=pcall(job.task);child_read=false
     job.callback(ok and value or {error='worker_failed'})
 end
 local function choose(label)
@@ -65,6 +75,7 @@ host.settings.get=nil;host._native_auto_time=nil;host._native_auto_time_blocked=
 package.loaded['weread.lib.native_direct_time_auto']=saved_auto
 Review.show(host);eq(host._offline_time_menu,nil);eq(host.busy_message~=nil,true);deliver()
 eq(host._offline_time_menu.title,'Local reading time');choose('Pending local records');deliver()
+eq(title_calls,1)
 eq(#host._offline_time_menu.item_table,22);choose('Next batch');deliver()
 eq(#host._offline_time_menu.item_table,7);choose('Previous batch');deliver()
 eq(host._offline_time_menu.item_table[1].text:match('^%d%d%d%d%-%d%d%-%d%d')~=nil,true)
@@ -73,6 +84,17 @@ local menu=host._offline_time_menu;local open=menu.item_table[1].callback;open()
 eq(host._offline_time_detail.title:find('Captured download source is available',1,true)~=nil,true)
 eq(host._offline_time_detail.title:find('+08:00',1,true)~=nil,true)
 host._offline_time_detail.buttons[1][1].callback();deliver();eq(host._offline_time_menu.title,'Pending local records')
+missing_titles=true
+choose('Next batch');deliver()
+eq(host._offline_time_menu.item_table[1].text:find('Unknown book',1,true)~=nil,true)
+local profile_reads=0
+host.settings.book_title_lookup=function()
+    assert(child_read,'the interface opened local title metadata')
+    return function(id) eq(id,'42');profile_reads=profile_reads+1;return '标题来自本机' end
+end
+choose('Previous batch');deliver()
+eq(profile_reads,1);eq(host._offline_time_menu.item_table[20].text:find('标题来自本机',1,true)~=nil,true)
+host.settings.book_title_lookup=nil;missing_titles=false
 choose('Local reading time');deliver();choose('Check saved time');deliver()
 eq(host._offline_time_detail.title:find('Local duplicate check: 600 s',1,true)~=nil,true)
 eq(C.digest(ledger:pending(account)),original)
@@ -208,7 +230,10 @@ assert(coverage:_access(function(db)
         source={ref={file='/synthetic/book.epub',chapter_uid='1',chapter_idx=0}}},Json.encode{row},
         string.rep('b',64),100,Json.encode{request_hash=string.rep('b',64),ack_at=101}):step();q:close();return true
 end))
-Review.show(host);deliver();choose('Review unfinished transfer');deliver()
+Review.show(host);deliver();choose('Review unfinished transfer')
+local read_summary=ledger.summary
+ledger.summary=function() error('the transfer detail rescanned ledger totals') end
+deliver();ledger.summary=read_summary
 eq(host._offline_time_detail.title:find('Receipt saved;',1,true)~=nil,true)
 eq(host._offline_time_detail.buttons[2][1].text,'Check cloud result without sending again')
 eq(host._offline_time_detail.buttons[3][1].text,'Keep as uncertain and continue')

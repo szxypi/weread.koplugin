@@ -614,6 +614,26 @@ function LibraryDB:putBook(book)
     return ok
 end
 
+local function prepare_book_payload(db, columns, where)
+    local prepared, stmt = pcall(db.prepare, db,
+        'SELECT '..columns..'COALESCE(detail_payload, payload) FROM books WHERE '..where)
+    if prepared then return stmt end
+    -- Verify the old schema before falling back from any preparation error.
+    local schema = db:prepare('PRAGMA table_info(books)')
+    local has_payload, has_detail = false, false
+    local ok = pcall(function()
+        local column = schema:step()
+        while column do
+            if column[2] == 'payload' then has_payload = true end
+            if column[2] == 'detail_payload' then has_detail = true end
+            column = schema:step()
+        end
+    end)
+    close_statement(schema)
+    assert(ok and has_payload and not has_detail, 'library_db/book_schema')
+    return db:prepare('SELECT '..columns..'payload FROM books WHERE '..where)
+end
+
 function LibraryDB:getBook(book_id)
     book_id=ShelfSnapshot.identity(book_id)
     if not book_id then return nil end
@@ -622,26 +642,7 @@ function LibraryDB:getBook(book_id)
     local stmt
     local result
     local ok = pcall(function()
-        local prepared, value = pcall(db.prepare, db, "SELECT COALESCE(detail_payload, payload) FROM books WHERE book_id=?")
-        if prepared then
-            stmt = value
-        else
-            -- An early schema has only payload. Check the actual columns before
-            -- falling back, so other query errors never select stale details.
-            local columns = db:prepare("PRAGMA table_info(books)")
-            local has_payload, has_detail = false, false
-            local columns_ok = pcall(function()
-                local column = columns:step()
-                while column do
-                    if column[2] == 'payload' then has_payload = true end
-                    if column[2] == 'detail_payload' then has_detail = true end
-                    column = columns:step()
-                end
-            end)
-            close_statement(columns)
-            assert(columns_ok and has_payload and not has_detail, 'library_db/book_schema')
-            stmt = db:prepare("SELECT payload FROM books WHERE book_id=?")
-        end
+        stmt = prepare_book_payload(db, '', 'book_id=?')
         local row = stmt:reset():bind(book_id):step()
         local decoded = row and shelf_book(decode(row[1]),book_id) or nil
         -- Older detail rows may contain a checkpoint copied before a sync.
@@ -651,6 +652,34 @@ function LibraryDB:getBook(book_id)
     close_statement(stmt)
     pcall(function() db:close() end)
     return ok and result or nil
+end
+
+-- The time ledger requests at most one page of book identities at a time.
+function LibraryDB:getBookTitles(ids)
+    local titles={}
+    if type(ids)~='table' or #ids>20 then return titles end
+    local keys,seen={},{}
+    for _,value in ipairs(ids) do
+        local id=ShelfSnapshot.identity(value)
+        if id and not seen[id] then keys[#keys+1]=id;seen[id]=true end
+    end
+    if #keys==0 then return titles end
+    local account=self:accountKey()
+    local db=account and self:openRead()
+    if not db then return titles end
+    local stmt
+    local ok=pcall(function()
+        local parameters=string.rep('?,',#keys-1)..'?'
+        stmt=prepare_book_payload(db,'book_id, ','book_id IN ('..parameters..')')
+        local row=stmt:bind(unpack(keys)):step()
+        while row do
+            local book=shelf_book(decode(row[2]),row[1])
+            if book and type(book.title)=='string' and book.title~='' then titles[row[1]]=book.title end
+            row=stmt:step()
+        end
+    end)
+    close_statement(stmt);pcall(function() db:close() end)
+    return ok and self:accountKey()==account and titles or {}
 end
 
 -- A shelf state must come from the last account shelf snapshot, never an old

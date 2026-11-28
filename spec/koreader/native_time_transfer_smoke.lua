@@ -8,7 +8,7 @@ return function(reader,flush_tasks,fixture_dir)
     local Lease=require('weread.lib.readtime_transfer_lease');local Json=require('json');local C=require('weread.lib.readtime_transfer_contract')
     local Wire=require('weread.lib.readtime_protocol');local zone=Wire.time_zone;Wire.time_zone=function() return '+08:00' end
     local original={ledger=host.offline_time.store,coverage=host.readtime_coverage,get_book=host.settings.get_book,
-        getBook=host.library_db.getBook,connected=host.isNetworkConnected}
+        getBookTitles=host.library_db.getBookTitles,connected=host.isNetworkConnected}
     local roots={};local count=0;local reports={};local lock_checked=false;local home=assert(os.getenv('KO_HOME'))
     local function expect(v,reason) count=count+1;assert(v,reason or 'native time UI fixture failed') end
     local function pump(predicate)
@@ -82,9 +82,12 @@ return function(reader,flush_tasks,fixture_dir)
             if id==f.book_id then return {cached_file='/synthetic-time/book.epub',chapters={{chapterUid=7,chapterIdx=0}}} end
             return original.get_book(settings,id)
         end
-        host.library_db.getBook=function(library,id)
-            if id==f.book_id then return {title='合成书籍 · 历史阅读时长'} end
-            return original.getBook(library,id)
+        host.library_db.getBookTitles=function(library,ids)
+            local names=original.getBookTitles(library,ids)
+            for _,id in ipairs(ids) do
+                if id==f.book_id then names[id]='合成书籍 · 历史阅读时长' end
+            end
+            return names
         end
         host.isNetworkConnected=function() return true end
         host.offline_time_transfer_service=Service:new{settings=f.settings,client=f.client,journal=f.journal,credentials=f.native.store,
@@ -282,7 +285,7 @@ return function(reader,flush_tasks,fixture_dir)
     reports[#reports+1]='multi_chapter_worker_deadline'
     host:closeOfflineTimeUI();host.offline_time_transfer_service=nil
     host.offline_time.store,host.readtime_coverage=original.ledger,original.coverage
-    host.settings.get_book,host.library_db.getBook,host.isNetworkConnected=original.get_book,original.getBook,original.connected
+    host.settings.get_book,host.library_db.getBookTitles,host.isNetworkConnected=original.get_book,original.getBookTitles,original.connected
     Wire.time_zone=zone
     for _i,root in ipairs(roots) do os.execute('rm -rf '..string.format('%q',root)) end
     local report={result='PASS',synthetic_only=true,account_data_posts=0,authentication_posts=0,

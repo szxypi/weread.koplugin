@@ -9,10 +9,22 @@ return function(reader,request_count,flush_tasks)
     assert(not plugin.offline_time.active,'review fixture requires a stopped collector')
     local original_summary=C.digest(assert(original_store:summary(account)))
     assert(plugin.library_db:putBook({bookId='904201',title='山谷中的离线阅读记录 · '..string.rep('这是一段很长的中文书名，用于检查原生排版与截断。',8)}))
+    assert(plugin.settings:remember_catalog_book('904202',{bookId='904202',title='只保存在本机的书'}))
+    assert(not plugin.library_db:getBook('904202'))
+    local read_titles=plugin.library_db.getBookTitles
+    local ffi=require('ffi');local parent=tonumber(ffi.C.getpid())
+    plugin.library_db.getBookTitles=function(self,ids)
+        assert(tonumber(ffi.C.getpid())~=parent,'offline time titles were read in the interface')
+        return read_titles(self,ids)
+    end
+    local connected,online=plugin.isNetworkConnected,plugin.isNetworkOnline
+    plugin.isNetworkConnected=function() return false end
+    plugin.isNetworkOnline=plugin.isNetworkConnected
     local ledger=Store:new(root);local now=os.time();local start=require('weread.lib.readtime_accounting').day(now)-86400+3600
     for index=1,146 do
         local known=index>121;local duration=known and 60 or 1;local at=start+index*61
-        local window=assert(ledger:begin(account,{book_id='904201',stats_book=1,start_time=at,time_zone='+08:00',
+        local window=assert(ledger:begin(account,{book_id=index==1 and '904202' or '904201',
+            stats_book=index==1 and 2 or 1,start_time=at,time_zone='+08:00',
             book_version=known and 7 or 0,file_id=known and string.rep('f',64) or '',version_source=known and 'epub_snapshot' or 'unavailable'}))
         assert(ledger:collect(account,window,{{page=tostring(index),start_time=at,duration=duration}},at+duration,true))
     end
@@ -56,7 +68,9 @@ return function(reader,request_count,flush_tasks)
     local function wait_detail() pump(function() return plugin._offline_time_detail~=nil end) end
     show();shot('summary');choose('Pending local records');wait_menu();shot('pending')
     assert(#plugin._offline_time_menu.item_table==22,'native page did not bound pending rows')
-    assert(plugin._offline_time_menu.item_table[1].text:match('^%d%d%d%d%-%d%d%-%d%d'),'capture time must precede a long title')
+    local long_title=plugin._offline_time_menu.item_table[2].text
+    assert(long_title:match('^%d%d%d%d%-%d%d%-%d%d') and long_title:find('…',1,true),'capture time must precede a long title')
+    assert(plugin._offline_time_menu.item_table[1].text:find('只保存在本机的书',1,true),'offline title was not recovered from local metadata')
     local first=plugin._offline_time_menu.item_table[1].callback
     choose('Next batch');wait_menu();shot('next')
     choose('Previous batch');wait_menu()
@@ -108,12 +122,14 @@ return function(reader,request_count,flush_tasks)
     assert(snapshot()==original,'native review changed source rows, states or totals')
     assert(request_count('/web/book/read')==writes,'native ledger review uploaded reading time')
     plugin:closeOfflineTimeUI();plugin.offline_time.store,plugin.readtime_coverage=original_store,original_coverage
+    plugin.library_db.getBookTitles=read_titles
+    plugin.isNetworkConnected,plugin.isNetworkOnline=connected,online
     assert(C.digest(original_store:summary(account))==original_summary,'fixture affected collected native seconds')
     local report={result='PASS',synthetic_only=true,source_rows=146,screen_width=require('device').screen:getWidth(),
         native_worker=true,sqlite=true,pending_cursor_pagination=true,capture_time_first=true,legacy_source_explained=true,unknown_no_replay_explained=true,
         covered_separate=true,scan_past_first_100=true,selected_seconds=600,original_rows_and_states_exact=true,
         stale_callback_rejected=true,busy_dismiss_cancelled=true,suspend_closed_views=true,late_result_no_reopen=true,detail_dismiss_guard=true,
-        production_collected_ledger_preserved=true,reading_writes=0}
+        native_title_reads_in_child=true,local_only_title_restored=true,production_collected_ledger_preserved=true,reading_writes=0}
     local file=assert(io.open(home..'/../evidence/offline-time-review.json','w'));file:write(plugin.client:json_encode(report));file:close()
     print('PASS: native offline ledger summary/pagination/detail/overlap/source/selection -> real workers/SQLite; cancel/suspend/stale guards, no writes, collected source unchanged')
 end

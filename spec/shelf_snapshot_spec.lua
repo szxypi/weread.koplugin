@@ -136,6 +136,46 @@ assert(db:putBook({bookId=100000000000001,title='Exact details'})
     and db:getBook('100000000000001').bookId=='100000000000001'
     and not db:putBook({bookId=9007199254740992,title='Unsafe details'}),
     'book details did not preserve or safely reject numeric IDs')
+do
+    local id='100000000000001'
+    assert(db:putBook({bookId='CB_Time',title='Imported local details'}))
+    assert(db:putBook({bookId='malformed-title',title='Wrong source'}))
+    local write=assert(db:open())
+    write:exec([[UPDATE books SET detail_payload='broken' WHERE book_id='malformed-title']])
+    write:close()
+    local get_connection,opens,queries=db.openRead,0,0
+    function db:openRead()
+        opens=opens+1
+        local reader=assert(get_connection(self))
+        local prepare=reader.prepare
+        reader.prepare=function(database,query)
+            queries=queries+1
+            return prepare(database,query)
+        end
+        return reader
+    end
+    local titles=db:getBookTitles({id,'CB_Time',id,'malformed-title','unknown'})
+    assert(opens==1 and queries==1 and titles[id]=='Exact details' and titles.CB_Time=='Imported local details'
+        and not titles['malformed-title'] and not titles.unknown,
+        'visible ledger titles used more than one read or mixed identities')
+    db.openRead=get_connection
+    local primary=account
+    function db:openRead()
+        local connection_before_switch=get_connection(self)
+        account={user_vid=user..'-other'}
+        return connection_before_switch
+    end
+    assert(not next(db:getBookTitles({id})),'batch returned titles across an account change')
+    db.openRead=get_connection
+    local old=helper.connect(other_path)
+    old:exec('CREATE TABLE books (book_id TEXT PRIMARY KEY,payload TEXT)')
+    local insert=old:prepare('INSERT INTO books VALUES (?,?)')
+    insert:bind('81',require('json').encode({bookId='81',title='Legacy schema title'})):step()
+    insert:close();old:close()
+    assert(db:getBookTitles({'81',id})['81']=='Legacy schema title' and not db:getBookTitles({id})[id],
+        'read-only batch failed the old book schema or account isolation')
+    account=primary
+end
 assert(db:cacheShelf({}, {}))
 assert(#db:getShelf() == 0 and #db:getShelfArchives() == 0, "empty snapshot retained stale data")
 assert(not db:getShelfEntry('1'),'removed shelf entry retained a status snapshot')

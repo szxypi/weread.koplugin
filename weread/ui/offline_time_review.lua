@@ -38,14 +38,31 @@ local function owns(host,context)
         and host._reader_session_gen==context.session
         and (not context.auth_checked or context.auth and host.settings:auth_scope_matches(context.auth))
 end
-local function title(host,id)
-    local book=host.library_db:getBook(id);local text=type(book)=='table' and book.title
-    if type(text)~='string' or text=='' then return _('Unknown book') end
+local function format_title(text)
+    if type(text)~='string' or text=='' then return nil end
     local chars={};local count=0
     for char in text:gsub('[%c]+',' '):gmatch('[%z\1-\127\194-\244][\128-\191]*') do
         count=count+1;if count>60 then chars[#chars+1]='…';break end;chars[#chars+1]=char
     end
-    return #chars>0 and table.concat(chars) or _('Unknown book')
+    return #chars>0 and table.concat(chars) or nil
+end
+local function titles(host,ids)
+    local stored=host.library_db:getBookTitles(ids)
+    local result,lookup={}
+    for _id_index,id in ipairs(ids) do
+        if not result[id] then
+            local caption=format_title(stored[id])
+            if not caption and host.settings.book_title_lookup then
+                lookup=lookup or host.settings:book_title_lookup()
+                caption=format_title(lookup(id))
+            end
+            result[id]=caption or _('Unknown book')
+        end
+    end
+    return result
+end
+local function title(host,id)
+    return titles(host,{id})[id]
 end
 local function time_label(row)
     local ok=pcall(require('weread.lib.readtime_protocol').zone,row.time_zone)
@@ -219,7 +236,7 @@ local function render(host,context,kind,value,args)
         if not record then load(host,context,'summary',{});return end
         local receipt=record.evidence~=nil
         local confirmed=record.phase=='confirmed' and receipt and record.evidence.audit~=nil
-        local text=title(host,record.metadata.book_id)..'\n'.._(confirmed and 'Cloud accounting is confirmed. Only local bookkeeping remains.'
+        local text=value.title..'\n'.._(confirmed and 'Cloud accounting is confirmed. Only local bookkeeping remains.'
             or receipt and 'Receipt saved; cloud accounting still needs checking.'
             or 'This transfer needs review. It will not be sent again.')
         if record.metadata.seconds then text=text..'\n'..T(_('Duration: %1'),seconds(record.metadata.seconds)) end
@@ -371,11 +388,15 @@ load=function(host,context,kind,args)
         if kind=='summary' or kind=='transfer_record' then
             local journal=require('weread.lib.readtime_transfer_store'):new{ledger=ledger,coverage=coverage,codec=host.client}
             local saved=assert(journal:read(context.account))
-            return {summary=assert(ledger:summary(context.account)),record=saved.record}
+            if kind=='summary' then return {summary=assert(ledger:summary(context.account)),record=saved.record} end
+            return {record=saved.record,title=saved.record and title(host,saved.record.metadata.book_id)}
         end
         if kind=='page' then
             local page=assert(ledger:review_page(context.account,args.category,args.cursors[args.index],args.upper_id,20))
-            for _i,entry in ipairs(page.rows) do entry.title=title(host,entry.source.book_id) end
+            local ids={}
+            for _,entry in ipairs(page.rows) do ids[#ids+1]=entry.source.book_id end
+            local names=titles(host,ids)
+            for _,entry in ipairs(page.rows) do entry.title=names[entry.source.book_id] end
             return {page=page}
         end
         if kind=='detail' then
