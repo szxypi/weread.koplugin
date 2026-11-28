@@ -137,7 +137,7 @@ expect(not put_chapters and not saved_chapters, "reading the catalog wrote to a 
 
 do
     local prior=G_reader_settings
-    local action,lookup,menu,next_open='pop-up',0,0,nil
+    local action,lookup,menu,next_open,notice='pop-up',0,0,nil,nil
     local catalog,open_downloads={{chapterUid=1},{chapterUid=2}}
     G_reader_settings={readSetting=function() return action end}
     host.ui={document={file='/cache/chapter.epub'}}
@@ -153,23 +153,32 @@ do
     host.showEndOfBookDialog=function(_self,id,at_end,downloads)
         assert(id=="book" and at_end);menu=menu+1;open_downloads=downloads;return true
     end
-    host.getChapterInfoFromFile=function() assert(catalog);return 1,nil,false end
+    local current_index=1
+    host.getChapterInfoFromFile=function() assert(catalog);return current_index,nil,false end
     host.openReaderChapter=function(_self,_book,chapter) next_open=chapter.chapterUid end
+    host.showInfo=function(_self,message) notice=message end
     expect(host:handleEndOfBook({}) and menu==1 and lookup==0,
         "chapter-end menu duplicated its own book lookup")
     action='next_file'
     expect(host:handleEndOfBook({}) and next_open==2 and lookup==1 and menu==1,
         "automatic next chapter lost its one-book lookup")
+    current_index,next_open=2,nil
+    expect(host:handleEndOfBook({}) and notice=='You have reached the last chapter.' and menu==1 and not next_open,
+        'a verified last chapter lost its end notice')
+    current_index,notice=nil,nil
+    expect(host:handleEndOfBook({}) and not notice and not next_open and menu==2
+        and open_downloads.subtitle=='Could not verify the saved chapter order',
+        'a cached catalog missing the current chapter was treated as the end of the book')
     catalog,next_open=nil,nil
     host.library_db.getChapters=function() end
-    expect(host:handleEndOfBook({}) and not next_open and lookup==2 and menu==2 and open_downloads,
+    expect(host:handleEndOfBook({}) and not next_open and lookup==4 and menu==3 and open_downloads,
         "automatic advance with no catalog did not offer locally saved chapters")
     local fallback,live=nil,function() return true end
     host.startOfflineAdjacent=function(_self,id,_expected,direction,_,done)
         assert(id=='book' and direction==1);done('order_unavailable',live);return true
     end
     host.showOfflineChapterOrder=function(_self,id,guard) assert(id=='book');fallback=guard end
-    expect(host:handleEndOfBook({}) and fallback==live and not next_open and lookup==2,
+    expect(host:handleEndOfBook({}) and fallback==live and not next_open and lookup==4,
         'automatic advance with unverified order did not retain the fallback viewport')
     host.startOfflineAdjacent,host.showOfflineChapterOrder=nil,nil
     G_reader_settings=prior

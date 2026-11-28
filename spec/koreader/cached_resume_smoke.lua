@@ -221,10 +221,14 @@ local function check_saved_chapter_picker(reader, with_standalone)
     local catalog_path=assert(require('weread.lib.content').catalog_cache_path(current.settings,book(current)))
     assert(os.remove(catalog_path))
     if with_standalone then
-        local without_open_chapter={}
+        local without_open_chapter,open_chapter={}
         for i=1,original_count do
             local chapter=long_catalog[i]
-            if tostring(chapter.chapterUid)~='2' then without_open_chapter[#without_open_chapter+1]=chapter end
+            if tostring(chapter.chapterUid)=='2' then
+                open_chapter=chapter
+            else
+                without_open_chapter[#without_open_chapter+1]=chapter
+            end
         end
         local open_path=reader.document.file
         patch(current,{chapters=false,cached_chapters={['2']=open_path,['4']=standalone_next}})
@@ -236,6 +240,25 @@ local function check_saved_chapter_picker(reader, with_standalone)
         assert(Reader.instance==reader and reader.document.file==open_path and reader:getCurrentPage()==end_page
             and menu.subtitle==tr('Chapter order is unavailable offline') and #menu.item_table==2,
             'unverified chapter order changed the open file, page, or list')
+        clean(reader)
+        local link_available=current.isNetworkLinkAvailable
+        current.isNetworkLinkAvailable=function() return true end
+        -- The device reports a link, while this fresh process cannot use HTTP.
+        turn_past_end('next_file')
+        pump(function() return not current._cached_chapter_open and not current._saved_chapter_load end)
+        menu=assert(current._saved_chapter_menu,'a connected link suppressed the picker for an incomplete catalog')
+        assert(Reader.instance==reader and reader.document.file==open_path and reader:getCurrentPage()==end_page
+            and menu.subtitle==tr('Could not verify the saved chapter order') and #menu.item_table==2,
+            'a connected link changed the open file, page, or saved list')
+        assert(current.library_db:putChapters(id,{assert(open_chapter)}))
+        local show_info,notice=current.showInfo
+        current.showInfo=function(_,message) notice=message end
+        turn_past_end('next_file')
+        assert(not current._saved_chapter_menu and notice==tr('You have reached the last chapter.')
+            and reader.document.file==open_path and reader:getCurrentPage()==end_page,
+            'a connected link failed to report a confirmed last chapter')
+        current.showInfo=show_info
+        current.isNetworkLinkAvailable=link_available
         clean(reader)
         assert(current.library_db:putChapters(id,{}))
         patch(current,{cached_chapters={['2']=open_path,['4']=open_path..'.missing'}})

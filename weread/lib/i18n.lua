@@ -679,6 +679,7 @@ local zh = {
     ["The local reading position was checked against the chapter source."] = "已核对本机阅读位置与章节原文。",
     ["Chapter order is unavailable. Reopen this chapter online to update it."] = "章节顺序不可用，请联网重新打开本章以更新。",
     ["Chapter order is unavailable offline"] = "离线无法确认章节顺序",
+    ["Could not verify the saved chapter order"] = "无法确认本机目录的章节顺序",
     ["Choose a chapter from the updated list."] = "请在更新后的目录中选择章节。",
     ["The chapter list changed. Choose a chapter from the updated list."] = "章节目录已变化，请在更新后的目录中选择章节。",
     ["You have reached the first chapter."] = "已到第一章。",

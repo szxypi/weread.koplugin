@@ -116,24 +116,24 @@ function M:handleEndOfBook(status_self)
         end) then return true end
         local book = ReadAccess.load_cached_book(self.settings, book_id)
         local chapters = self:ensureChaptersLoaded(book,true)
-        if not chapters then
-            -- Chapter IDs identify files but cannot establish which chapter follows.
-            if self:showEndOfBookDialog(book_id,true,{}) then return true end
-            return self._orig_onEndOfBook(status_self)
+        if chapters then
+            local Chapters=require('weread.lib.reader_progress_chapter')
+            book.chapters=chapters
+            local current_idx, current_ch, is_full_book, partial, proof = self:getChapterInfoFromFile(book, file)
+            if is_full_book and partial then
+                current_idx=Chapters.combined_end(book,self.ui.document,proof)
+            end
+            local next_ch,status=Chapters.catalog_step(chapters,current_idx,1,nil,is_full_book)
+            if is_full_book and not partial or status=='last' then
+                self:showInfo(_("You have reached the last chapter."))
+                return true
+            elseif next_ch then
+                self:openReaderChapter(book,next_ch)
+                return true
+            end
         end
-        book.chapters=chapters
-        local current_idx, _, is_full_book, partial, proof = self:getChapterInfoFromFile(book, file)
-        if is_full_book and partial then
-            current_idx=require('weread.lib.reader_progress_chapter').combined_end(book,self.ui.document,proof)
-            if not current_idx and self:showEndOfBookDialog(book_id,true) then return true end
-        end
-        local next_ch = current_idx and chapters[current_idx + 1]
-        if next_ch then
-            self:openReaderChapter(book, next_ch)
-        else
-            self:showInfo(_("You have reached the last chapter."))
-        end
-        return true
+        if self:showEndOfBookDialog(book_id,true,{subtitle=_('Could not verify the saved chapter order')}) then return true end
+        return self._orig_onEndOfBook(status_self)
     end
 
     -- For every other end-of-document action, prefer our WeRead navigation

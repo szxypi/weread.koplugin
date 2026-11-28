@@ -143,6 +143,12 @@ local function terminal_status(catalog,index,direction)
     return boundary
 end
 
+function M.catalog_step(catalog,index,direction,expected,combined)
+    local target=target_at(catalog,index,direction,expected,combined)
+    if target then return target,'target' end
+    if not expected then return nil,terminal_status(catalog,index,direction) or 'order_unavailable' end
+end
+
 -- The worker reads the current catalog and archive. The caller authenticates
 -- the open KOReader document and the saved catalog revision before navigation.
 function M.prepare_offline(host,request,expected,stamp)
@@ -176,15 +182,14 @@ function M.prepare_offline(host,request,expected,stamp)
         index=M.index_of(catalog,evidence.uid)
         if evidence.retained then result.retained=evidence.uid end
     end
-    local target=target_at(catalog,index,request.direction,expected,evidence.combined)
+    local target,status=M.catalog_step(catalog,index,request.direction,expected,evidence.combined)
     if target then
-        result.status,result.chapter_uid,result.origin_uid='target',id(target),id(catalog[index])
+        result.status,result.chapter_uid,result.origin_uid=status,id(target),id(catalog[index])
         return result
     end
-    if not expected then
-        local boundary=terminal_status(catalog,index,request.direction)
-        result.status=boundary or 'order_unavailable'
-        if boundary then result.origin_uid=id(catalog[index]) end
+    if status then
+        result.status=status
+        if status~='order_unavailable' then result.origin_uid=id(catalog[index]) end
         return result
     end
 end
