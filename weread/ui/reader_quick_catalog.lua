@@ -1,0 +1,61 @@
+-- Prepare only the chapter ordinals and IDs shown in the reading quick menu.
+-- Native document methods stay on the interface process.
+local Chapters=require('weread.lib.reader_progress_chapter')
+local Claims=require('weread.lib.chapter_cache_claim')
+local Open=require('weread.ui.cached_chapter_open')
+local _=require('weread.lib.plugin_util').tr
+local M={}
+
+local function chapter_id(row)
+    if type(row)~='table' then return nil end
+    local id=row.chapterUid or row.chapterId
+    if type(id)=='string' or type(id)=='number' then
+        return tostring(id)
+    end
+end
+
+local function preview(chapters,index)
+    if not index then return nil end
+    return {index=index,current=chapter_id(chapters[index]),previous=chapter_id(chapters[index-1]),
+        next=chapter_id(chapters[index+1])}
+end
+
+function M.start(host, book, viewport, at_end, current, done)
+    local file=viewport.file
+    local stamp=Open.stamp(file)
+    if not stamp then return done(nil) end
+    local viewport_path=Chapters.combined_viewport_path(viewport)
+    return Open.start(host,viewport.ui,current,function()
+        local chapters=host:ensureChaptersLoaded(book,true)
+        local result={has_catalog=chapters~=nil}
+        if not chapters then return result end
+        book.chapters=chapters
+        local evidence=host:getChapterFileEvidence(book,file,viewport_path)
+        result.combined=evidence.combined
+        if evidence.combined then
+            local proof=evidence.proof
+            if proof then
+                result.proof={kind=proof.kind,file_id=proof.file_id,opf_hash=proof.opf_hash}
+                result.complete=Claims.complete(proof,chapters)
+                if not result.complete then
+                    local index,tail=Chapters.combined_catalog_positions(book,proof,proof.viewport_member)
+                    result.nearby=preview(chapters,index)
+                    if at_end then result.tail=preview(chapters,tail) end
+                end
+            end
+        elseif evidence.uid then
+            result.retained=evidence.retained
+            for i,row in ipairs(chapters) do
+                if chapter_id(row)==tostring(evidence.uid) then result.nearby=preview(chapters,i);break end
+            end
+        end
+        return result
+    end,function(result)
+        if Open.stamp(file)~=stamp then return false end
+        if type(result)~='table' or type(result.has_catalog)~='boolean' then return done(nil) end
+        result.file_stamp=stamp
+        return done(result)
+    end,{max_bytes=65536,message=_('Loading chapter shortcuts…\nTap or press a key to cancel.')})
+end
+
+return M

@@ -12,7 +12,8 @@ return function(host,reader,pump,report,mode,home)
             and config.sync_t_b_page_margins==saved.sync)
     end
     while UI:getTopmostVisibleWidget() and UI:getTopmostVisibleWidget()~=reader do UI:close(UI:getTopmostVisibleWidget()) end
-    assert(host:onShowWeReadQuickMenu());UI:forceRePaint()
+    assert(host:onShowWeReadQuickMenu())
+    pump(function() return not host._cached_chapter_open end);UI:forceRePaint()
     assert(assert(UI:getTopmostVisibleWidget()):getButtonById('reader_typography')):onTapSelectButton()
     pump(function() return host._weread_reader_typography~=nil end)
     local parent=assert(host._weread_reader_typography)

@@ -25,12 +25,12 @@ function M.view_changed(host)
     if job and not job.current() then M.cancel(host) end
 end
 
-function M.start(host,owner,current,task,done)
+function M.start(host,owner,current,task,done,options)
     M.cancel(host)
     if not current() then return false end
     local ok,worker=pcall(function()
         return require('weread.lib.memory_worker'):new{
-            scheduler=UI,codec=host.client,max_bytes=8*1024*1024,fast_start=true,
+            scheduler=UI,codec=host.client,max_bytes=options and options.max_bytes or 8*1024*1024,fast_start=true,
         }
     end)
     if not ok or not worker then return done(nil) end
@@ -40,7 +40,7 @@ function M.start(host,owner,current,task,done)
         if host._cached_chapter_open~=job then return end
         if not current() then M.cancel(host);return end
         if host.busy_message then return end
-        host:showBusy(_('Checking downloaded chapter…\nTap or press a key to cancel.'),function()
+        host:showBusy(options and options.message or _('Checking downloaded chapter…\nTap or press a key to cancel.'),function()
             if host._cached_chapter_open==job then M.cancel(host) end
         end)
         job.busy=host.busy_message

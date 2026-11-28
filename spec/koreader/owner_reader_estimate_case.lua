@@ -23,6 +23,7 @@ return function(input,plugin,reader,pump,report)
         UI:close(UI:getTopmostVisibleWidget())
     end
     assert(plugin:onShowWeReadQuickMenu())
+    pump(function() return not plugin._cached_chapter_open end)
     UI:forceRePaint();local quick=assert(UI:getTopmostVisibleWidget())
     assert(quick:getButtonById('reader_progress')):onTapSelectButton()
     report.reader_estimate_stage=2
@@ -52,6 +53,7 @@ return function(input,plugin,reader,pump,report)
             UI:close(UI:getTopmostVisibleWidget())
         end
         assert(plugin:onShowWeReadQuickMenu())
+        pump(function() return not plugin._cached_chapter_open end)
         UI:forceRePaint();local menu=assert(UI:getTopmostVisibleWidget())
         assert(menu:getButtonById('reader_progress')):onTapSelectButton()
         pump(function() return plugin._weread_reader_progress~=nil end)

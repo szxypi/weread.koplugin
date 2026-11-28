@@ -120,6 +120,10 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
         end
         assert(not Content.load_catalog_cache(plugin.client,plugin.settings,saved))
         assert(plugin:onShowWeReadQuickMenu())
+        deadline=socket.gettime()+45
+        while plugin._cached_chapter_open do
+            UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01);assert(socket.gettime()<deadline,'quick menu timed out')
+        end
         local quick=assert(UI:getTopmostVisibleWidget())
         local chapter_button=assert(quick:getButtonById('chapter_list'))
         assert(chapter_button.enabled~=false)
@@ -313,6 +317,7 @@ if signed_out then
 end
 plugin.isNetworkOnline=function() return restore_catalog end;plugin.isNetworkConnected=plugin.isNetworkOnline
 assert(plugin:showEndOfBookDialog(book_id))
+wait(function() return not plugin._cached_chapter_open end)
 local quick=assert(UI:getTopmostVisibleWidget());local button
 for _i,row in ipairs(quick.buttons) do for _j,item in ipairs(row) do
     if item.text==require('weread.lib.i18n').tr('Search downloaded chapters') then button=item end
@@ -404,6 +409,7 @@ if limit_test then
     local function search_to_limit(term)
         owner.menu:onClose()
         assert(plugin:showEndOfBookDialog(book_id))
+        wait(function() return not plugin._cached_chapter_open end)
         assert(UI:getTopmostVisibleWidget():getButtonById('search_cached')).callback()
         wait(function() return plugin._cached_book_search_owner and plugin._cached_book_search_owner.input end)
         owner=assert(plugin._cached_book_search_owner)

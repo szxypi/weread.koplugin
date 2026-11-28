@@ -4,6 +4,75 @@ return function(reader,host,book,id,path,dir,pump)
     local Identity=require('weread.lib.book_file_identity')
     local Claims=require('weread.lib.chapter_cache_claim')
     local chapters=assert(host:ensureChaptersLoaded(book))
+    do
+        local UI,socket=require('ui/uimanager'),require('socket')
+        local ffi=require('ffi')
+        local pid=tonumber(ffi.C.getpid())
+        local library=host.library_db
+        local original=assert(library:getChapters(id))
+        local catalog={}
+        for i=1,20000 do
+            catalog[i]={chapterUid=tostring(40000+i),title=('合成长目录章节 %05d'):format(i),wordCount=8000}
+        end
+        catalog[9999],catalog[10000],catalog[10001]=chapters[1],chapters[2],chapters[3]
+        assert(library:putChapters(id,catalog))
+        local catalog_path=assert(Content.catalog_cache_path(host.settings,book))
+        local hidden=catalog_path..'.quick-test'
+        assert(os.rename(catalog_path,hidden))
+        local ensure,link=host.ensureChaptersLoaded,host.isNetworkLinkAvailable
+        local encode=host.client.json_encode
+        host.isNetworkLinkAvailable=function() return false end
+        local slow=true
+        function host:ensureChaptersLoaded(target,read_only)
+            if tonumber(ffi.C.getpid())==pid then
+                local caller=debug.getinfo(2,'S').source
+                assert(not caller:find('weread/ui/reader_navigation.lua',1,true),'quick menu read the catalog on the interface')
+                -- Other reader events still see the fixture's ordinary catalog.
+                return original
+            end
+            assert(read_only,'quick menu tried to migrate the saved catalog')
+            if slow then socket.sleep(.85) end
+            local loaded=ensure(self,target,read_only)
+            assert(#loaded==20000,'quick menu did not read the long catalog')
+            return loaded
+        end
+        function host.client:json_encode(value)
+            local encoded=encode(self,value)
+            if type(value)=='table' and value.has_catalog then
+                assert(#encoded<4096 and value.nearby.index==10000 and value.nearby.previous=='1'
+                    and value.nearby.current=='2' and value.nearby.next=='3',
+                    'quick menu transferred the whole catalog or lost the chapter ordinals')
+            end
+            return encoded
+        end
+        assert(host:onShowWeReadQuickMenu())
+        local pending=assert(host._cached_chapter_open)
+        local page=reader:getCurrentPage()
+        local heartbeat=false;UI:nextTick(function() heartbeat=true end)
+        pump(function() return heartbeat and host.busy_message~=nil end)
+        assert(host._cached_chapter_open==pending and reader:getCurrentPage()==page)
+        host.busy_message:onTapClose()
+        assert(not host._cached_chapter_open and not pending.worker.job)
+        assert(host:onShowWeReadQuickMenu())
+        pending=assert(host._cached_chapter_open)
+        reader.rolling:onGotoPage(page==1 and 2 or 1)
+        pump(function() return not host._cached_chapter_open end)
+        assert(not pending.worker.job and UI:getTopmostVisibleWidget()==reader,
+            'a delayed menu interrupted the new reading page')
+        reader.rolling:onGotoPage(page)
+        slow=false
+        assert(host:onShowWeReadQuickMenu())
+        pump(function() return not host._cached_chapter_open end)
+        local quick=assert(UI:getTopmostVisibleWidget())
+        assert(quick:getButtonById('previous_chapter').enabled~=false
+            and quick:getButtonById('next_chapter').enabled~=false and quick:getButtonById('chapter_list').enabled~=false)
+        UI:close(quick)
+        host.ensureChaptersLoaded,host.isNetworkLinkAvailable=ensure,link
+        host.client.json_encode=encode
+        assert(os.rename(hidden,catalog_path))
+        assert(library:putChapters(id,original))
+        print('PASS: offline quick menu uses a compact 20,000-chapter catalog preview and cancels on page changes')
+    end
     local shadow={};for key,value in pairs(book) do shadow[key]=value end
     shadow.cached_chapters={['2']=path,['4']=path};shadow.cached_file=path;shadow.cached_full_book=nil
     shadow.chapters=chapters;shadow.chapter_uid=4;shadow.chapter_idx=4

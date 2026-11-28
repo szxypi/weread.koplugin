@@ -31,34 +31,14 @@ local function equal_field(a,b,key)
     return tostring(a[key])==tostring(b[key])
 end
 
--- Match the EPUB's ordered chapters against the current catalog. Gaps from a
--- partial download are fine. Use the current viewport for an explicit chapter
--- switch, or the final spine member for KOReader's end-of-file event.
-local function combined_index(book,document,proof,viewport)
+-- Match the saved spine to the catalog without consulting the live document.
+function M.combined_catalog_positions(book,proof,origin)
     local catalog=book and book.chapters
     if not proof or type(proof.order)~='table' or type(proof.items)~='table'
         or type(catalog)~='table' or #catalog==0 or #catalog>20000 then return nil end
-    local verified,opf=require('weread.lib.chapter_cache_claim').document_matches(proof,document,book.book_id or book.bookId)
-    if not verified then return nil end
     local version=require('weread.lib.book_file_identity').version(book.bookVersion or book.book_version)
     if version>0 and (proof.book_version or 0)>0 and version~=proof.book_version then return nil end
-    if document.getPageFlow and document:getPageFlow(document:getCurrentPage())~=0 then return nil end
-    local origin=proof.order[#proof.order]
-    if viewport then
-        local location=require('weread.lib.source_context').location(document,viewport.mode)
-        if not location then return nil end
-        if viewport.mode=='scroll' then
-            local view=viewport.ui.view
-            local height=view and view.dimen and view.dimen.h
-            if not require('weread.lib.reader_position').contains_anchor(document,
-                {view_mode='scroll',pos=location.pos,viewport_height=height},location.xpointer) then return nil end
-        end
-        local Dom=require('weread.lib.source_dom')
-        local member=Dom.member(document,location.xpointer)
-        origin=member and Dom.chapter_member(opf,member.render_path)
-        if not origin or not proof.items[origin] then return nil end
-    end
-    local seen,matched,selected,count={},0,nil,0
+    local seen,matched,selected,ending,count={},0,nil,nil,0
     for index,row in ipairs(catalog) do
         local uid=id(row)
         if not uid or seen[uid] then return nil end
@@ -68,9 +48,41 @@ local function combined_index(book,document,proof,viewport)
             matched=matched+1
             if proof.order[matched]~=member then return nil end
             if origin==member then selected=index end
+            if matched==#proof.order then ending=index end
         end
     end
-    if count==#catalog and matched==#proof.order then return selected end
+    if count==#catalog and matched==#proof.order then return selected,ending end
+end
+
+function M.combined_main_flow(document)
+    return not document.getPageFlow or document:getPageFlow(document:getCurrentPage())==0
+end
+
+function M.combined_viewport_path(viewport)
+    if not viewport then return nil end
+    local document=viewport.document
+    local location=require('weread.lib.source_context').location(document,viewport.mode)
+    if not location then return nil end
+    if viewport.mode=='scroll' then
+        local view=viewport.ui.view
+        local height=view and view.dimen and view.dimen.h
+        if not require('weread.lib.reader_position').contains_anchor(document,
+            {view_mode='scroll',pos=location.pos,viewport_height=height},location.xpointer) then return nil end
+    end
+    local member=require('weread.lib.source_dom').member(document,location.xpointer)
+    return member and member.render_path
+end
+
+-- Authenticate the opened document before applying the saved spine order.
+local function combined_index(book,document,proof,viewport)
+    if not proof then return nil end
+    local verified,opf=require('weread.lib.chapter_cache_claim').document_matches(proof,document,book.book_id or book.bookId)
+    if not verified or not M.combined_main_flow(document) then return nil end
+    local origin=viewport and require('weread.lib.source_dom').chapter_member(opf,M.combined_viewport_path(viewport))
+    if viewport and not origin then return nil end
+    local current,ending=M.combined_catalog_positions(book,proof,origin)
+    if viewport then return current end
+    return ending
 end
 
 function M.combined_end(book,document,proof)

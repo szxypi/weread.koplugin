@@ -953,7 +953,7 @@ end
 -- cached_file historically pointed at either a full-book EPUB or the most
 -- recently downloaded single chapter. Shared mappings need archive evidence
 -- before the file can be treated as a combined book.
-function M:getFullBookCachePath(book, exists, claim_cache)
+function M:getFullBookCachePath(book, exists, claim_cache, viewport_path)
     if type(book) ~= "table" then return nil end
     local Claims=require('weread.lib.chapter_cache_claim')
     local full = book.cached_full_book
@@ -962,14 +962,14 @@ function M:getFullBookCachePath(book, exists, claim_cache)
     -- proof with the caller without building a map of all downloaded files.
     if type(full) == "string" and full ~= "" and (exists or file_exists)(full) then
         if not Claims.shared(book,full)
-            or Claims.inspect(book,full,claim_cache,true).kind=='combined' then return full end
+            or Claims.inspect(book,full,claim_cache,true,viewport_path).kind=='combined' then return full end
         if legacy == full then return nil end
     end
     if type(legacy) ~= "string" or legacy == "" then return nil end
     if book.cached_chapters and type(book.cached_chapters) ~= "table" then return nil end
     local shared,mapped=Claims.shared(book,legacy)
     if shared then
-        return Claims.inspect(book,legacy,claim_cache,true).kind=='combined' and legacy or nil
+        return Claims.inspect(book,legacy,claim_cache,true,viewport_path).kind=='combined' and legacy or nil
     end
     if mapped then return nil end
     if Claims.retained_single(book,legacy) then return nil end
@@ -988,37 +988,40 @@ end
 --   is_full_book (boolean): True if the file maps to multiple chapters (e.g. a combined EPUB), false otherwise.
 --   partial_combined (boolean): The combined file does not match the full catalog, or could not be verified.
 --   proof (table or nil): Archive evidence for a combined file.
-function M:getChapterInfoFromFile(book, file_path)
-    if not book or not file_path or type(book.chapters) ~= "table" then
-        return nil, nil, false
-    end
-
+function M:getChapterFileEvidence(book,file_path,viewport_path)
     local Claims=require('weread.lib.chapter_cache_claim')
     local current_uid,shared=Claims.mapped_chapter(book,file_path)
-    local function complete(info)
-        local document=self.ui and self.ui.document
-        return Claims.document_complete(info,document,book.book_id or book.bookId,book.chapters)
-    end
     local claim_cache = shared and {} or nil
-    local full_book_path = self:getFullBookCachePath(book,nil,claim_cache)
+    local full_book_path = self:getFullBookCachePath(book,nil,claim_cache,viewport_path)
     if full_book_path == file_path then
-        local info=Claims.combined(book,file_path,claim_cache)
-        return nil,nil,true,not complete(info),info
+        return {combined=true,proof=Claims.combined(book,file_path,claim_cache,viewport_path)}
     end
 
     if shared then
-        local info=Claims.inspect(book,file_path,nil,true)
-        if info.kind=='combined' then return nil,nil,true,not complete(info),info end
-        if info.kind~='single' then return nil,nil,false end
+        local info=Claims.inspect(book,file_path,nil,true,viewport_path)
+        if info.kind=='combined' then return {combined=true,proof=info} end
+        if info.kind~='single' then return {} end
         current_uid=info.uid
     elseif not current_uid then
         local retained=Claims.retained_single(book,file_path)
-        local document=self.ui and self.ui.document
-        if retained and document and document.file==file_path
-            and Claims.document_single(document,book.book_id or book.bookId,retained) then current_uid=retained end
+        return {uid=retained,retained=retained~=nil}
     end
+    return {uid=current_uid}
+end
 
-    local index, chapter = chapter_in_catalog(book.chapters, current_uid)
+function M:getChapterInfoFromFile(book, file_path)
+    if not book or not file_path or type(book.chapters) ~= "table" then return nil,nil,false end
+    local evidence=self:getChapterFileEvidence(book,file_path)
+    local document=self.ui and self.ui.document
+    local Claims=require('weread.lib.chapter_cache_claim')
+    if evidence.combined then
+        local complete=Claims.document_complete(evidence.proof,document,book.book_id or book.bookId,book.chapters)
+        return nil,nil,true,not complete,evidence.proof
+    end
+    local uid=evidence.uid
+    if evidence.retained and (not document or document.file~=file_path
+        or not Claims.document_single(document,book.book_id or book.bookId,uid)) then uid=nil end
+    local index, chapter = chapter_in_catalog(book.chapters, uid)
     return index, chapter, false
 end
 

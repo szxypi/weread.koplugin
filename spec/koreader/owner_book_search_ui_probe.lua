@@ -275,6 +275,7 @@ local ok,result=pcall(function()
             catalog_posts=tonumber(download_counters[2]),content_posts=tonumber(download_counters[3])}
     end
     assert(plugin:showEndOfBookDialog(input.book))
+    wait(function() return not plugin._cached_chapter_open end,20)
     local quick=assert(UI:getTopmostVisibleWidget());local button
     for _i,row in ipairs(quick.buttons) do for _j,item in ipairs(row) do
         if item.text==require('weread.lib.i18n').tr('Search entire book') then button=item end

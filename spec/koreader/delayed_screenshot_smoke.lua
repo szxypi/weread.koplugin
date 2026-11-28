@@ -65,6 +65,11 @@ end
 function M.reader(plugin,reader)
     local seen,restore=native_capture(reader)
     assert(plugin:onShowWeReadQuickMenu())
+    local menu_deadline=socket.gettime()+20
+    while plugin._cached_chapter_open do
+        assert(socket.gettime()<menu_deadline,'quick menu timed out')
+        UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+    end
     local quick=assert(UI:getTopmostVisibleWidget())
     UI:forceRePaint()
     assert(quick:getButtonById('delayed_screenshot')):onTapSelectButton()

@@ -160,7 +160,9 @@ if unknown then
         reader.document.configurable.view_mode=1
         reader:saveSettings()
     end
-    assert(reader.weread:showEndOfBookDialog(id));local quick=assert(UI:getTopmostVisibleWidget())
+    assert(reader.weread:showEndOfBookDialog(id))
+    pump(function() return not reader.weread._cached_chapter_open end)
+    local quick=assert(UI:getTopmostVisibleWidget())
     local claim_button;local tr=require('weread.lib.plugin_util').tr
     for _i,row in ipairs(quick.buttons) do for _j,button in ipairs(row) do
         if button.text==tr('Save this page locally for this account') then claim_button=button end
@@ -361,6 +363,7 @@ if not reopen then
     reader.annotation:addItem({page=xpointer,pos0=xpointer,pos1=last,drawer='underscore',text='synthetic text',
         note='synthetic note preserved across account reads',datetime='2026-11-11 12:00:00'})
     assert(reader.weread:onShowWeReadQuickMenu())
+    pump(function() return not reader.weread._cached_chapter_open end)
     local dialog=assert(UI:getTopmostVisibleWidget())
     local close=assert(dialog:getButtonById('close_book'))
     assert(close.text==require('weread.lib.plugin_util').tr('Close book and return home'))

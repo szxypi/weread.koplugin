@@ -6,7 +6,8 @@ return function(host,reader,pump,report,mode,home)
     local original=reader.document:getXPointer()
     local file=home..'/reader-typography-expected.json'
     while UI:getTopmostVisibleWidget() and UI:getTopmostVisibleWidget()~=reader do UI:close(UI:getTopmostVisibleWidget()) end
-    assert(host:onShowWeReadQuickMenu());UI:forceRePaint()
+    assert(host:onShowWeReadQuickMenu())
+    pump(function() return not host._cached_chapter_open end);UI:forceRePaint()
     local quick=assert(UI:getTopmostVisibleWidget())
     assert(quick:getButtonById('reader_typography')):onTapSelectButton()
     pump(function() return host._weread_reader_typography~=nil end)

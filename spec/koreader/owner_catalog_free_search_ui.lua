@@ -110,6 +110,7 @@ local ok=pcall(function()
         end
     end
     assert(plugin:showEndOfBookDialog(input.book))
+    wait(function() return not plugin._cached_chapter_open end)
     local quick=assert(UI:getTopmostVisibleWidget());local button
     for _i,row in ipairs(quick.buttons) do for _j,item in ipairs(row) do
         if item.text==require('weread.lib.i18n').tr('Search downloaded chapters') then button=item end

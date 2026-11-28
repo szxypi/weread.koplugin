@@ -123,7 +123,7 @@ function M.document_single(document,id,uid)
     return source==Protocol.reader_url(id,uid) and items.chapter==true
 end
 
-local function inspect(book,path)
+local function inspect(book,path,viewport_path)
     local ok,result=pcall(function()
         local id=Context.book_id(book)
         local Archive=require('weread.lib.source_archive')
@@ -140,7 +140,8 @@ local function inspect(book,path)
                 if ref~='cover' and not ref:match('^chapter_[%w_-]+$') then return {kind='unknown'} end
             end
             return {kind='combined',items=items,order=order,opf_hash=Crypto.sha256_hex(opf),rendered_paths=rendered_paths(opf),
-                file_id=identity and identity.file_id or nil,book_version=identity and identity.book_version or nil}
+                file_id=identity and identity.file_id or nil,book_version=identity and identity.book_version or nil,
+                viewport_member=viewport_path and require('weread.lib.source_dom').chapter_member(opf,viewport_path)}
         end
         if #order~=1 or not items.chapter then return {kind='unknown'} end
         local matching
@@ -160,18 +161,18 @@ local function inspect(book,path)
     return ok and result or {kind='unknown'}
 end
 
-function M.inspect(book,path,cache,verify_source)
+function M.inspect(book,path,cache,verify_source,viewport_path)
     -- The offline picker explicitly verifies the source of a sole mapping.
     if not verify_source and not M.shared(book,path,cache) then return {kind='unshared'} end
     if cache and cache[path] then return cache[path] end
-    local result=inspect(book,path)
+    local result=inspect(book,path,viewport_path)
     if cache then cache[path]=result end
     return result
 end
 
 -- Explicit full-book paths need the same EPUB proof even without mappings.
-function M.combined(book,path,cache)
-    local result=cache and cache[path] or inspect(book,path)
+function M.combined(book,path,cache,viewport_path)
+    local result=cache and cache[path] or inspect(book,path,viewport_path)
     if result.kind~='combined' then return nil end
     if cache then cache[path]=result end
     return result

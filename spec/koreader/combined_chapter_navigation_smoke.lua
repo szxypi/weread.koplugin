@@ -82,7 +82,9 @@ return function(reader,host,book,id,pump,clean,set_offline)
         button:onTapSelectButton()
     end
     local function press_quick(button_id)
-        clean(reader);assert(host:onShowWeReadQuickMenu());press(button_id)
+        clean(reader);assert(host:onShowWeReadQuickMenu())
+        pump(function() return not host._cached_chapter_open end)
+        press(button_id)
     end
     local function press_progress(button_id)
         press_quick('reader_progress')
@@ -130,6 +132,7 @@ return function(reader,host,book,id,pump,clean,set_offline)
         reader.rolling:onGotoViewRel(1)
     end
     local function press_end_next()
+        pump(function() return not host._cached_chapter_open end)
         local dialog=assert(UI:getTopmostVisibleWidget())
         local button=assert(dialog:getButtonById('next_chapter'))
         assert(button.enabled~=false,'the partial combined EPUB ended before the last book chapter')

@@ -184,6 +184,7 @@ if offline_fallback then
     local network_before=tonumber(network[0])
     plugin.isNetworkOnline=function() return false end;plugin.isNetworkConnected=plugin.isNetworkOnline
     assert(plugin:showEndOfBookDialog(book_id))
+    wait(function() return not plugin._cached_chapter_open end)
     local dialog=assert(UI:getTopmostVisibleWidget());local selected
     for _i,row in ipairs(dialog.buttons) do for _j,item in ipairs(row) do
         if item.text==_('Search entire book') then selected=item end
@@ -259,6 +260,7 @@ if renewal_test then
     function plugin:showInfo(message,...) last_info=message;return show_info(self,message,...) end
 end
 assert(plugin:showEndOfBookDialog(book_id))
+wait(function() return not plugin._cached_chapter_open end)
 local quick=assert(UI:getTopmostVisibleWidget())
 local button
 for _i,row in ipairs(quick.buttons) do for _j,item in ipairs(row) do

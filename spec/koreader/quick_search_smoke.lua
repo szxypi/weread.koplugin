@@ -49,12 +49,21 @@ local function flush()
 end
 flush()
 local plugin=assert(reader.weread)
+local function open_quick_menu()
+    local socket=require('socket')
+    local deadline=socket.gettime()+20
+    assert(plugin:showEndOfBookDialog('900001'))
+    repeat
+        flush()
+        assert(socket.gettime()<deadline,'quick menu timed out')
+        if plugin._cached_chapter_open then socket.sleep(.01) end
+    until not plugin._cached_chapter_open
+end
 local requests=0
 plugin.client.request=function() requests=requests+1;error('search attempted network',0) end
 reader.rolling:onGotoPercent(0);flush()
 local before=reader.document:getCurrentPage()
-assert(plugin:showEndOfBookDialog('900001'))
-flush()
+open_quick_menu()
 local quick=assert(UI:getTopmostVisibleWidget())
 local I18n=require('weread.lib.i18n')
 local search_button,store_button
@@ -81,12 +90,19 @@ for _i=1,10 do
     if not top or top==reader then break end
     UI:close(top);flush()
 end
-assert(plugin:showEndOfBookDialog('900001'));flush()
+open_quick_menu()
 quick=assert(UI:getTopmostVisibleWidget());store_button=nil
 for _row,buttons in ipairs(quick.buttons) do for _column,button in ipairs(buttons) do
     if button.text==I18n.tr('Search bookstore') then store_button=button end
 end end
-assert(store_button and store_button.enabled~=false);store_button.callback();flush()
+assert(store_button and store_button.enabled~=false);store_button.callback()
+local socket=require('socket')
+local deadline=socket.gettime()+20
+repeat
+    flush()
+    assert(socket.gettime()<deadline,'bookstore search timed out')
+    if not plugin.shelf_view or not plugin.shelf_view._shelf_popup then socket.sleep(.01) end
+until plugin.shelf_view and plugin.shelf_view._shelf_popup
 local store=assert(plugin.shelf_view);local store_input=assert(store._shelf_popup)
 assert(type(store_input.setInputText)=='function','bookstore search input not opened')
 store_input.buttons[1][1].callback();plugin:closeWeReadUI();flush()

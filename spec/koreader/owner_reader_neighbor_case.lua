@@ -17,6 +17,7 @@ return function(input,host,reader,pump)
             UI:close(UI:getTopmostVisibleWidget())
         end
         assert(active:onShowWeReadQuickMenu())
+        pump(function() return not active._cached_chapter_open end)
         UI:forceRePaint()
         assert(UI:getTopmostVisibleWidget():getButtonById('reader_progress')):onTapSelectButton()
         pump(function() return active._weread_reader_progress~=nil end)
@@ -60,7 +61,8 @@ return function(input,host,reader,pump)
         while UI:getTopmostVisibleWidget() and UI:getTopmostVisibleWidget()~=reader do
             UI:close(UI:getTopmostVisibleWidget())
         end
-        assert(host:onShowWeReadQuickMenu());UI:forceRePaint()
+        assert(host:onShowWeReadQuickMenu())
+        pump(function() return not host._cached_chapter_open end);UI:forceRePaint()
         return assert(UI:getTopmostVisibleWidget())
     end
     local menu=quick()

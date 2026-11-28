@@ -10,7 +10,8 @@ return function(host,reader,pump,report,mode,home)
         for key,value in pairs(saved) do assert(footer.settings[key]==value,'footer setting not restored') end
     end
     while UI:getTopmostVisibleWidget() and UI:getTopmostVisibleWidget()~=reader do UI:close(UI:getTopmostVisibleWidget()) end
-    assert(host:onShowWeReadQuickMenu());UI:forceRePaint()
+    assert(host:onShowWeReadQuickMenu())
+    pump(function() return not host._cached_chapter_open end);UI:forceRePaint()
     assert(assert(UI:getTopmostVisibleWidget()):getButtonById('reader_display')):onTapSelectButton()
     pump(function() return host._weread_reader_display~=nil end)
     local state=assert(host._weread_reader_display)
