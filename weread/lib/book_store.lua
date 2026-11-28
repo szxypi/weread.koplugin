@@ -435,9 +435,12 @@ function BookStore.patch_reading(settings, book_id, index, patch)
     local state,err
     if path then
         state,err=read_scoped_state(path)
-        if not state and not err then state,err=legacy_state(dir,read_json(dir..'/metadata.json'),scope) end
-        if not state then return false,err end
-        if not make_parent(path) then return false,'could not create reading state directory' end
+        if not state then
+            if err then return false,err end
+            state,err=legacy_state(dir,read_json(dir..'/metadata.json'),scope)
+            if not state then return false,err end
+            if not make_parent(path) then return false,'could not create reading state directory' end
+        end
     else
         path=dir..'/reading_state.json';state,err=read_json(path)
         if err then return false,'invalid reading state' end

@@ -497,7 +497,10 @@ do
         assert(path~=old_dir..'/metadata.json','existing checkpoint reopened metadata to save a page')
         return original_open(path,...)
     end)
+    local execute=os.execute
+    rawset(os,'execute',function() error('existing checkpoint started a directory creation process') end)
     local saved_page=BookStore.patch_reading(scoped,'51',legacy_home,{chapter_uid='8'})
+    rawset(os,'execute',execute)
     rawset(io,'open',original_open)
     expect(saved_page and BookStore.load(scoped,'51',legacy_home).chapter_uid=='8',
         'existing checkpoint could not save a page without metadata')
