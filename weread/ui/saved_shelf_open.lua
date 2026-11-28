@@ -50,7 +50,8 @@ function M.start(host,account,open,options)
         job.busy=host.busy_message
     end
     UI:scheduleIn(.35,job.notice)
-    local receive,finish=Transfer.reader(host.client,account)
+    local compression=Transfer.compression()
+    local receive,finish=Transfer.reader(host.client,account,compression)
     local function complete(success)
         if host._saved_shelf_open~=job then return end
         M.cancel(host)
@@ -63,7 +64,7 @@ function M.start(host,account,open,options)
         local books,archives,preferences=host.library_db:getShelfSnapshot(true)
         local snapshot={account=account,books=books,archives=archives,preferences=preferences}
         if options and options.prepare then options.prepare(snapshot) end
-        Transfer.write(host.client,snapshot,send)
+        Transfer.write(host.client,snapshot,send,compression)
     end,receive,complete)
     if (not ran or not started) and host._saved_shelf_open==job then
         M.cancel(host)

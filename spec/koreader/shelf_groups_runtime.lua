@@ -62,8 +62,12 @@ if mode=='reopen' then
             UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
         end
     end
+    local Transfer=require('weread.lib.shelf_snapshot_transfer')
+    local supports_compression=Transfer.compression
+    Transfer.compression=function() return nil end
     assert(plugin:openBookshelf() and plugin._saved_shelf_open)
     await_snapshot()
+    Transfer.compression=supports_compression
     assert(plugin.shelf_view and #plugin.shelf_regular==1499 and #plugin.shelf_mp==1
         and #plugin.shelf_regular[1499].intro>6000,'fresh process lost the large shelf snapshot')
     assert(plugin:openCachedHome() and plugin._saved_shelf_open)

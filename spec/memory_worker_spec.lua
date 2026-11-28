@@ -148,4 +148,25 @@ f.worker:start_stream(function(send) return send('cancel after first bytes') end
 end,function(ok) got=ok end)
 f.run();f.idle();terminated,closed=f.state()
 expect(got==nil and terminated and closed,'cancelled stream published an outcome')
+f=fixture();got=nil
+local work,pipe_reads=0,0
+local function buffered()
+    work=work+1
+    if work<8 then return buffered end
+    return true
+end
+local read_more=f.runner.read
+f.runner.read=function(...) pipe_reads=pipe_reads+1;return read_more(...) end
+f.worker:start_stream(function(send) return send('packed') end,function() return buffered end,
+    function(ok) got=ok end)
+f.run();f.tick()
+expect(work==3 and pipe_reads==1 and not got,'buffered stream work did not share the four-read budget')
+f.idle();expect(got and work==8 and pipe_reads==2,'stream reached EOF before buffered work finished')
+f=fixture();got=nil
+f.worker:start_stream(function(send) return send('queued') end,function()
+    return function() f.worker:cancel();return true end
+end,function(ok) got=ok end)
+f.run();f.idle()
+terminated,closed=f.state()
+expect(terminated and closed and got==nil,'cancelling from buffered work published a result')
 print("PASS: " .. checks .. " bounded memory worker checks")

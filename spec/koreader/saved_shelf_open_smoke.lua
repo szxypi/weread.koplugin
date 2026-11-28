@@ -79,27 +79,38 @@ return function(host)
     host:onResume()
     slow=false
     local Transfer=require('weread.lib.shelf_snapshot_transfer')
+    local Blocks=require('weread.lib.shelf_snapshot_blocks')
+    local native=Transfer.compression()
+    local expected_tag=native and 'z' or 'r'
+    if native then
+        assert(not native.decode('bad Zstd frame',Blocks.SIZE),'native decoder accepted a damaged frame')
+        assert(not native.decode('bad Zstd frame',Blocks.SIZE+1),'native decoder accepted an oversized buffer')
+    end
     local write=Transfer.write
-    Transfer.write=function(codec,snapshot,send)
+    Transfer.write=function(codec,snapshot,send,compression)
         local first_block=true
         return write(codec,snapshot,function(bytes)
             local sent=send(bytes)
             if first_block and sent then first_block=false;socket.sleep(.65) end
             return sent
-        end)
+        end,compression)
     end
     open_from(second,'Bookshelf')
     local transfer=assert(host._saved_shelf_open)
     local worker=transfer.worker
     local transfer_pid=assert(worker.job).pid
-    local read_pipe,bytes_read=worker.runner.read,0
+    local read_pipe,bytes_read,first_tag=worker.runner.read,0,nil
     worker.runner.read=function(fd)
         local bytes=read_pipe(fd)
-        if bytes then bytes_read=bytes_read+#bytes end
+        if bytes and #bytes>0 then
+            first_tag=first_tag or bytes:sub(1,1)
+            bytes_read=bytes_read+#bytes
+        end
         return bytes
     end
     pump(function() return bytes_read>0 and host.busy_message~=nil end)
-    assert(host.shelf_view==second and host._saved_shelf_open==transfer)
+    assert(first_tag==expected_tag and host.shelf_view==second and host._saved_shelf_open==transfer,
+        'the first large snapshot block used the wrong encoding or did not yield')
     host.busy_message:onTapClose()
     pump(function() return worker.runner.done(transfer_pid) end)
     assert(not host._saved_shelf_open and host.shelf_view==second and not host.busy_message,
@@ -117,7 +128,7 @@ return function(host)
     local show_info,message=host.showInfo,nil
     host.showInfo=function(_,value) message=value end
     Transfer.write=function(codec,snapshot,send)
-        return send('h'..codec:json_encode({account=snapshot.account,counts={b=1}})..'\nend\n')
+        return Blocks.write(send,'h'..codec:json_encode({account=snapshot.account,counts={b=1}})..'\nend\n')
     end
     open_from(shelf,'Home')
     pump(function() return not host._saved_shelf_open end)

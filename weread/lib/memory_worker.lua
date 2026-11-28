@@ -82,19 +82,30 @@ function Worker:_start(produce, receive, complete, active_poll)
     if not ok or type(pid) ~= "number" or type(fd) ~= "number" then return false end
     local job = { pid = pid, fd = fd, started = self.now() }
     self.job = job
+    local pending
+    local function consume(callback, chunk)
+        local accepted, result = pcall(callback, chunk)
+        if not accepted or not result then return false end
+        pending = type(result) == 'function' and result or nil
+        return true
+    end
     job.poll = function()
         if self.job ~= job then return end
         local received = false
         for _ = 1, READS_PER_TICK do
-            local chunk = self.runner.read(job.fd)
-            local valid = chunk ~= nil
-            if valid and #chunk > 0 then
+            local chunk, valid
+            if pending then
                 received = true
-                local accepted
-                valid, accepted = pcall(receive, chunk)
-                valid = valid and accepted
-                if self.job ~= job then return end
+                valid = consume(pending)
+            else
+                chunk = self.runner.read(job.fd)
+                valid = chunk ~= nil
+                if valid and #chunk > 0 then
+                    received = true
+                    valid = consume(receive, chunk)
+                end
             end
+            if self.job ~= job then return end
             local done = self.runner.done(job.pid)
             if not valid or self.now() - job.started > self.timeout then
                 self:cancel()
@@ -119,6 +130,8 @@ end
 
 -- A streaming caller validates its own records and completion marker. The
 -- worker closes the pipe even if the producer fails between records.
+-- A receiver can return a continuation for buffered work. Each continuation
+-- uses one read slot and the worker still honors cancellation and timeouts.
 function Worker:start_stream(produce, receive, complete)
     return self:_start(function(output)
         pcall(produce, function(bytes) return self.runner.write(output, bytes, true) end)

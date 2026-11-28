@@ -1,17 +1,18 @@
 -- A shelf snapshot travels as individual JSON records over the worker pipe.
 -- Preserve the distinction between absent lists and known empty lists.
-local M = {}
+local Blocks = require('weread.lib.shelf_snapshot_blocks')
+local M = {compression=Blocks.compression}
 local lists = {b='books', a='archives', r='recent'}
-local BLOCK_BYTES = 65536
 
-function M.write(codec, snapshot, send)
+function M.write(codec, snapshot, send, compression)
     local parts, size = {}, 0
+    local function write(bytes) return Blocks.write(send, bytes, compression) end
     local function append(bytes)
-        if size > 0 and size + #bytes > BLOCK_BYTES then
-            if not send(table.concat(parts)) then return false end
+        if size > 0 and size + #bytes > Blocks.SIZE then
+            if not write(table.concat(parts)) then return false end
             parts, size = {}, 0
         end
-        if #bytes >= BLOCK_BYTES then return send(bytes) end
+        if #bytes >= Blocks.SIZE then return write(bytes) end
         parts[#parts + 1], size = bytes, size + #bytes
         return true
     end
@@ -27,10 +28,10 @@ function M.write(codec, snapshot, send)
             if not append(key .. codec:json_encode(entry) .. '\n') then return false end
         end
     end
-    return append('end\n') and send(table.concat(parts))
+    return append('end\n') and write(table.concat(parts))
 end
 
-function M.reader(codec, account)
+function M.reader(codec, account, compression)
     local fragments, snapshot, counts = {}, nil, nil
     local finished = false
     local function frame(line)
@@ -64,7 +65,7 @@ function M.reader(codec, account)
         end
         return true
     end
-    local function receive(bytes)
+    local function records(bytes)
         local offset = 1
         while offset <= #bytes do
             if finished then finished = false; return false end
@@ -83,7 +84,8 @@ function M.reader(codec, account)
         end
         return true
     end
-    return receive, function(success) return success and finished and snapshot or nil end
+    local receive, at_boundary = Blocks.reader(records, compression)
+    return receive, function(success) return success and at_boundary() and finished and snapshot or nil end
 end
 
 return M
