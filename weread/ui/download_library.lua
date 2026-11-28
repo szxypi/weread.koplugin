@@ -290,31 +290,26 @@ local function show_plans(host,plans,removed,reload,page)
 end
 
 local load
-local function render(host, rows, plans, browse, plan_page, normalize)
+local function cancel_search(host)
+    local job=host._download_library_job
+    if job and job.search then M.cancel(host) end
+end
+
+local function render(host, rows, plans, browse, matches, plan_page, normalize)
     local query, key = browse.query, browse.copy_type
     local positions = Browse.positions(browse)
     local position = positions[key]
     local db = host.library_db
     local account = db and db:accountKey()
     normalize = normalize or Search.cached_fold()
-    local books = rows
-    if query ~= '' or key ~= 'all' then
-        local needle = Search.prepare(query)
-        local terms = Search.terms(needle)
-        books = {}
-        for _, row in ipairs(rows) do
-            local matches_type = key == 'all' or key == 'standard' and row._download_standard
-                or key == 'eink' and row._download_eink
-                or key == 'both' and row._download_standard and row._download_eink
-            if matches_type and Search.matches(row, needle, terms, normalize) then books[#books+1] = row end
-        end
-    end
+    local books = Browse.filter(matches,key)
     local function at(next_position)
         positions[key]=next_position
         return browse
     end
     local function reload(next_position) load(host, at(next_position)) end
     local function open_plans()
+        cancel_search(host)
         show_plans(host,plans,function(entry,view,menu)
             local remaining={}
             for _,candidate in ipairs(plans) do
@@ -322,7 +317,7 @@ local function render(host, rows, plans, browse, plan_page, normalize)
             end
             local previous_page=menu.page
             Popup.close(view)
-            render(host,rows,remaining,at(view:getBrowsePosition()),previous_page,normalize)
+            render(host,rows,remaining,at(view:getBrowsePosition()),matches,previous_page,normalize)
         end,reload,plan_page)
     end
     local anchor = position and position.anchor
@@ -330,8 +325,10 @@ local function render(host, rows, plans, browse, plan_page, normalize)
         anchor = require('weread.ui.library_view').bookIndex(books,position.book_id) or anchor
     end
     local title = key == 'all' and _('Downloaded books') or _(copy_labels[key])
+    local download_view={}
     host:showDiscoveryPage('downloads', books, {
         title = query == '' and title or T(_('%1 · %2'), title, query),
+        download_view = download_view,
         rotation_anchor = anchor,
         focus_book_id = position and position.focus_book_id,
         capture_download_return = function(view)
@@ -342,7 +339,7 @@ local function render(host, rows, plans, browse, plan_page, normalize)
             return function()
                 if host.library_db:accountKey() == account then
                     -- Reuse the collected list for Back. Refresh still rescans local files.
-                    render(host, rows, plans, snapshot, nil, normalize)
+                    render(host, rows, plans, snapshot, matches, nil, normalize)
                 end
             end
         end,
@@ -374,6 +371,7 @@ local function render(host, rows, plans, browse, plan_page, normalize)
         end,
         on_settings = function(view, current)
             if view._shelf_popup then return end
+            cancel_search(host)
             local dialog
             local buttons = {}
             for _index,choice in ipairs(Browse.copy_types) do
@@ -386,7 +384,7 @@ local function render(host, rows, plans, browse, plan_page, normalize)
                             if choice ~= key then
                                 at(view:getBrowsePosition())
                                 browse.copy_type=choice
-                                render(host,rows,plans,browse,nil,normalize)
+                                render(host,rows,plans,browse,matches,nil,normalize)
                             end
                         end)
                     end,
@@ -396,18 +394,37 @@ local function render(host, rows, plans, browse, plan_page, normalize)
             Popup.show(view,dialog)
         end,
         on_search = function(view, current)
+            if view._shelf_popup then return end
+            cancel_search(host)
             local dialog
             local function submit(value)
                 if not current() or not Popup.current(view, dialog) then return end
                 local next_query = Query.trim(value)
                 if #next_query > 1024 then host:showInfo(_('Search text is too long.')); return end
                 Popup.close(view)
-                if next_query ~= query then
-                    at(view:getBrowsePosition())
-                    browse.query=next_query
-                    browse.matches={}
-                    render(host,rows,plans,browse,nil,normalize)
+                if next_query==query then return end
+                local in_scope=Scope.capture(host,view,nil,{allow_shelf_redraw=true})
+                local function live()
+                    local active=host.shelf_view
+                    return not host._weread_suspended and in_scope()
+                        and active and active._download_view==download_view and not active._shelf_popup
                 end
+                local function show_matches(flags)
+                    if not live() then return end
+                    local found=Browse.matching(rows,next_query,flags)
+                    if not found then host:showInfo(_('Could not search downloaded books.'));return end
+                    at(host.shelf_view:getBrowsePosition())
+                    local next_browse={version=browse.version,copy_type=key,query=next_query,
+                        unfiltered=browse.unfiltered,matches={}}
+                    render(host,rows,plans,next_browse,found,nil,normalize)
+                end
+                if not Browse.needs_worker(rows,next_query) then
+                    show_matches(Browse.match(rows,next_query,normalize))
+                    return
+                end
+                run(host,live,_('Searching downloaded books…\nTap or press a key to cancel.'),function()
+                    return {matches=Browse.match(rows,next_query)}
+                end,function(result) show_matches(result and result.matches) end,true,true)
             end
             dialog = require('ui/widget/inputdialog'):new{
                 title = _('Search downloaded books'), input = query, input_type = 'text', buttons = {{
@@ -417,8 +434,9 @@ local function render(host, rows, plans, browse, plan_page, normalize)
             }
             Popup.show(view, dialog, function(widget) host:showInputDialog(widget) end)
         end,
-        on_select = function(book) show_detail(host, book) end,
+        on_select = function(book) cancel_search(host);show_detail(host, book) end,
         on_hold = function(book, view, current)
+            cancel_search(host)
             show_actions(host, book, view, current, reload)
         end,
     })
@@ -429,26 +447,39 @@ function M.cancel(host)
     local job = host._download_library_job
     if not job then return end
     host._download_library_job = nil
+    if job.notice then UI:unschedule(job.notice) end
     job.worker:cancel()
     if job.busy and host.busy_message == job.busy then host:closeBusy() end
 end
 
-run = function(host,current,label,task,done,cancellable)
+run = function(host,current,label,task,done,cancellable,search)
     M.cancel(host)
     local ok, worker = pcall(function()
-        return require('weread.lib.memory_worker'):new{ scheduler=UI, codec=host.client, max_bytes=4*1024*1024 }
+        return require('weread.lib.memory_worker'):new{
+            scheduler=UI,codec=host.client,max_bytes=4*1024*1024,fast_start=search,
+        }
     end)
     if not ok or not worker then
         if current() then done() end
         return
     end
-    local job = { worker=worker }
+    local job = { worker=worker,search=search }
     host._download_library_job = job
     local cancel=cancellable and function()
         if host._download_library_job==job then M.cancel(host) end
     end or nil
-    host:showBusy(label,cancel)
-    job.busy = host.busy_message
+    local function show_busy()
+        host:showBusy(label,cancel)
+        job.busy=host.busy_message
+    end
+    if search then
+        job.notice=function()
+            if host._download_library_job~=job then return end
+            if host._weread_suspended or not current() then M.cancel(host);return end
+            if not host.busy_message then show_busy() end
+        end
+        UI:scheduleIn(.35,job.notice)
+    else show_busy() end
     local function complete(result)
         if host._download_library_job ~= job then return end
         local live = not host._weread_suspended and current()
@@ -463,12 +494,12 @@ load = function(host, browse)
     local current = Scope.capture(host, host.shelf_view)
     run(host,current,_('Loading downloaded books…'),function()
         local rows,plans=collect(host,current)
-        return {rows=rows,plans=plans}
+        return {rows=rows,plans=plans,matches=Browse.match(rows,browse.query)}
     end,function(result)
-        if not result or type(result.rows)~='table' or type(result.plans)~='table' then
-            host:showInfo(_('Could not load downloaded books.'));return
-        end
-        render(host, result.rows, result.plans, browse)
+        local matches=result and type(result.rows)=='table' and type(result.plans)=='table'
+            and Browse.matching(result.rows,browse.query,result.matches)
+        if not matches then host:showInfo(_('Could not load downloaded books.'));return end
+        render(host,result.rows,result.plans,browse,matches)
     end,true)
 end
 

@@ -476,6 +476,7 @@ do
             and view.page==2 and view:getFocusedBookId()==seed.bookId and plugin.discovery_state==store,
             'return from related books lost the download filter, search, page, focus, or bookstore results')
     end
+    dofile(popup_fixtures..'download_search_smoke.lua')(plugin,records[seed.bookId].cached_full_book,evidence)
     plugin:closeWeReadUI()
     Downloads.clearBrowsePosition()
     plugin.isNetworkConnected=connected

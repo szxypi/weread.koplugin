@@ -1,4 +1,5 @@
 local Protocol=require('weread.lib.protocol')
+local Search=require('weread.lib.shelf_search')
 local ShelfSnapshot=require('weread.lib.shelf_snapshot')
 local M={KEY='download_library_browse_v1',copy_types={'all','standard','eink','both'}}
 local known={all=true,standard=true,eink=true,both=true}
@@ -48,6 +49,54 @@ end
 function M.same(a,b)
     return a and b and a.copy_type==b.copy_type and a.query==b.query
         and same_positions(a.unfiltered,b.unfiltered) and same_positions(a.matches,b.matches)
+end
+
+function M.needs_worker(rows,query)
+    if query=='' then return false end
+    if #rows>128 then return true end
+    local bytes=0
+    for _,row in ipairs(rows) do
+        bytes=bytes+#(row.title or '')+#(row.author or '')+#(row.authors or '')+#row.bookId
+        if bytes>64*1024 then return true end
+    end
+    return false
+end
+
+-- Return one byte per row so a background search can reuse the original
+-- inventory without serializing large matching books again.
+function M.match(rows,query,normalize)
+    if query=='' then return '' end
+    local needle=Search.prepare(query)
+    local terms=Search.terms(needle)
+    normalize=normalize or Search.cached_fold()
+    local flags={}
+    for index,row in ipairs(rows) do
+        flags[index]=Search.matches(row,needle,terms,normalize) and '1' or '0'
+    end
+    return table.concat(flags)
+end
+
+function M.matching(rows,query,flags)
+    if type(flags)~='string' then return nil end
+    if query=='' then return flags=='' and rows or nil end
+    if #flags~=#rows or flags:find('[^01]') then return nil end
+    local matches={}
+    for index,row in ipairs(rows) do
+        if flags:byte(index)==49 then matches[#matches+1]=row end
+    end
+    return matches
+end
+
+function M.filter(rows,kind)
+    if kind=='all' then return rows end
+    local books={}
+    for _,row in ipairs(rows) do
+        if kind=='standard' and row._download_standard or kind=='eink' and row._download_eink
+            or kind=='both' and row._download_standard and row._download_eink then
+            books[#books+1]=row
+        end
+    end
+    return books
 end
 
 return M

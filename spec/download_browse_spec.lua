@@ -20,4 +20,25 @@ for _,bad in ipairs({{version=2,copy_type='all',query=''}, {version=1,copy_type=
     {version=1,copy_type='all',query='bad\0search'}, {version=1,copy_type='all',query=string.rep('a',1025)}}) do
     assert(not Browse.normalize(bad))
 end
+local inventory={
+    {bookId='901',title='合成一',author='First Writer',_download_eink=true},
+    {bookId='902',title='合成二',author='First Writer',_download_standard=true,_download_eink=true},
+    {bookId='903',title='Other',author='Last Writer',_download_standard=true},
+    {bookId='CB_Download',title='合成四',author='First Writer',_download_standard=true},
+}
+assert(not Browse.needs_worker(inventory,'合成 first'))
+local flags=Browse.match(inventory,'合成 FIRST')
+assert(flags=='1101' and Browse.match(inventory,'cb_download')=='0001')
+local matches=assert(Browse.matching(inventory,'合成 FIRST',flags))
+assert(#matches==3 and matches[1]==inventory[1] and matches[2]==inventory[2] and matches[3]==inventory[4])
+assert(Browse.filter(matches,'all')==matches and #Browse.filter(matches,'eink')==2)
+local both=Browse.filter(matches,'both')
+assert(#both==1 and both[1]==inventory[2] and #Browse.filter(matches,'standard')==2)
+assert(Browse.matching(inventory,'',Browse.match(inventory,''))==inventory)
+for _,invalid in ipairs({'110','11010','1x01',''}) do assert(not Browse.matching(inventory,'query',invalid)) end
+assert(not Browse.matching(inventory,'','0000'))
+local large={}
+for index=1,129 do large[index]=inventory[1] end
+assert(Browse.needs_worker(large,'合成') and not Browse.needs_worker(large,''))
+assert(Browse.needs_worker({{bookId='904',title=string.rep('长',22000)}},'长'))
 print('download_browse_spec: separate filter positions, exact book IDs and malformed state passed')

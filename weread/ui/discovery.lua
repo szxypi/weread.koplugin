@@ -199,6 +199,7 @@ function M:showDiscoveryPage(tab, books, options)
     view._finish_dirty=carry_dirty
     view._discovery_tab = tab
     view._bookstore_restore=options.bookstore_restore
+    view._download_view=options.download_view
     view._capture_download_return = options.capture_download_return
     local state=options.bookstore_state
     if home or state or options.remember_position then
