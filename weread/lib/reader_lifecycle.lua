@@ -488,6 +488,7 @@ end
 
 function M:onCloseWidget()
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
+    local shelf_open=package.loaded['weread.ui.saved_shelf_open'];if shelf_open then shelf_open.cancel(self) end
     local changes=package.loaded['weread.ui.offline_changes'];if changes then changes.cancel(self) end
     local covers=package.loaded['weread.lib.shelf_cover_bitmap_cache'];if covers then covers.clear() end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.cancel(self) end
@@ -700,6 +701,7 @@ function M:onSuspend()
     if self._weread_suspended then return end
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
     self._weread_suspended=true
+    local shelf_open=package.loaded['weread.ui.saved_shelf_open'];if shelf_open then shelf_open.cancel(self) end
     local changes=package.loaded['weread.ui.offline_changes'];if changes then changes.cancel(self) end
     if self.cancelSavedChapterLoad then self:cancelSavedChapterLoad() end
     local downloads=package.loaded['weread.ui.download_library'];if downloads then downloads.cancel(self) end

@@ -66,7 +66,7 @@ expect(shown_book_id == nil,
     "quick menu keeps an empty WeRead context for a local document")
 
 local bookshelf_opened = false
-host.showBookshelf = function() bookshelf_opened = true end
+host.openBookshelf = function() bookshelf_opened = true end
 expect(host:onShowWeReadBookshelf() and bookshelf_opened,
     "bookshelf gesture opens the WeRead bookshelf")
 
@@ -103,7 +103,7 @@ local context_host = {
     showTransientInfo = function(_self, text, timeout)
         notice = { text = text, timeout = timeout }
     end,
-    showBookshelf = function() end,
+    openBookshelf = function() end,
     showSearch = function() end,
     showReadStats = function() stats_opened = true end,
     toggleAnnotationVisibility = function() annotations_toggled = true end,

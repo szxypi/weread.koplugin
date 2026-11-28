@@ -184,7 +184,7 @@ end
 package.preload["weread.ui.library"] = function()
     return {
         ensureChaptersLoaded = function() return {} end,
-        showBookshelf = function()
+        openCachedBookshelf = function()
             bookshelf_opened = true
             return true
         end,

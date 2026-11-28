@@ -35,7 +35,7 @@ end
 -- any document currently open in KOReader.
 function M:onShowWeReadBookshelf()
     cancel_pending_note(self)
-    self:showBookshelf()
+    self:openBookshelf()
     return true
 end
 
@@ -253,7 +253,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads)
         close_to_home = close_scope~=nil,
     }, {
         on_bookshelf = function()
-            self:showBookshelf()
+            self:openBookshelf()
         end,
         on_search = function()
             self:showSearch()

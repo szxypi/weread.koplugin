@@ -36,8 +36,8 @@ local WeReadPlugin = WidgetContainer:extend{
 }
 
 -- Stable entry point used by third-party launchers such as SimpleUI and ZenUI.
-function WeReadPlugin:openBookshelf()
-    return self:showBookshelf()
+function WeReadPlugin:openBookshelf(restore_browse_position)
+    return self:openCachedBookshelf(restore_browse_position)
 end
 
 -- Both SimpleUI and ZenUI discover conventional plugin launch methods.

@@ -59,11 +59,11 @@ local function home_recent(host,account,limit)
 end
 
 function M:discoveryNavigation(active, current, on_leave)
-    local function switch(callback)
+    local function switch(callback,keep_view)
         return function()
             if current and not current() then return end
             if on_leave then on_leave() end
-            self:closeWeReadUI()
+            if not keep_view then self:closeWeReadUI() end
             callback()
         end
     end
@@ -71,7 +71,7 @@ function M:discoveryNavigation(active, current, on_leave)
         { text = _("Home"), active = active == "home",
             callback = switch(function() self:showHome() end) },
         { text = _("Bookshelf"), active = active == "shelf",
-            callback = switch(function() self:showBookshelf(true) end) },
+            callback = switch(function() self:openBookshelf(true) end,true) },
         { text = _("Bookstore"), active = active == "store",
             callback = switch(function() self:openBookstore() end) },
         { text = _("My WeRead"), active = active == "profile",

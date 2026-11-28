@@ -163,7 +163,37 @@ local function list_items_per_page()
     return math.max(4, perpage)
 end
 
-function M:showBookshelf(restore_browse_position, return_position)
+local function cancel_shelf_open(host)
+    local loader=package.loaded['weread.ui.saved_shelf_open']
+    if loader then loader.cancel(host) end
+end
+
+function M:openCachedBookshelf(restore_browse_position)
+    if self._weread_suspended then return false end
+    local account=group_owner(self)
+    local function open(snapshot)
+        local unavailable=not account or snapshot
+            and (type(snapshot.books)~='table' or #snapshot.books==0 and snapshot.archives==nil)
+        if unavailable and not require('weread.lib.network_link').available(self) then
+            self:showInfo(_('No saved bookshelf. Connect to Wi-Fi and refresh the bookshelf.'))
+            return false
+        end
+        self:closeWeReadUI()
+        return self:showBookshelf(restore_browse_position,nil,snapshot)
+    end
+    if not account or not self.client or not self.library_db.getShelfSnapshot or VolatileShelf.get(self) then
+        return open()
+    end
+    if self.book_metadata_context then self:cancelBookMetadata() end
+    if self.book_reading_context then self:cancelBookReading() end
+    if self.shelf_refreshing then self:cancelShelfRefresh() end
+    if self.discovery_loading or self.category_catalog_request then self:cancelDiscoveryRequest() end
+    if restore_browse_position~=false then self:checkpointShelfBrowse() end
+    return require('weread.ui.saved_shelf_open').start(self,account,open)
+end
+
+function M:showBookshelf(restore_browse_position, return_position, snapshot)
+    cancel_shelf_open(self)
     if self._profile_view then self:closeWeReadUI() end
     if not return_position and restore_browse_position~=false then self:checkpointShelfBrowse() end
     local account=group_owner(self)
@@ -175,6 +205,9 @@ function M:showBookshelf(restore_browse_position, return_position)
     local volatile = VolatileShelf.get(self)
     local cached, archives, preferences
     if volatile then cached, archives = volatile.books, volatile.archives
+    elseif snapshot then
+        if snapshot.account~=account then return end
+        cached, archives, preferences = snapshot.books, snapshot.archives, snapshot.preferences
     elseif self.library_db then cached, archives, preferences = self.library_db:getShelfSnapshot(true) end
     if return_position then
         load_group_selection(self,preferences)
@@ -244,6 +277,7 @@ end
 
 function M:closeWeReadUI()
     self:checkpointShelfBrowse()
+    cancel_shelf_open(self)
     self:cancelSavedChapterLoad()
     local mark_navigation=package.loaded['weread.ui.my_mark_navigation']
     if mark_navigation and mark_navigation.cancel_incoming then mark_navigation.cancel_incoming(self) end
@@ -506,6 +540,7 @@ function M:cancelShelfRefresh()
 end
 
 function M:refreshBookshelf(old_view, view_options)
+    cancel_shelf_open(self)
     if self.shelf_refreshing or not self:requireShelfLogin() then return end
     self.shelf_refreshing = true
     local context = { old_view = old_view }

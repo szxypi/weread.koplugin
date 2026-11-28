@@ -27,7 +27,18 @@ plugin.isNetworkOnline=function() return false end;plugin.isNetworkConnected=plu
 if mode=='live' then assert(plugin.library_db:cacheShelf(shelf.books,shelf.archive)) end
 local books=assert(plugin.library_db:getShelf());local archives=assert(plugin.library_db:getShelfArchives())
 assert(#books==#shelf.books and #archives==#shelf.archive)
+if mode=='reopen' then
+    assert(plugin:openBookshelf() and plugin._saved_shelf_open and not plugin.shelf_view)
+    local deadline=socket.gettime()+12
+    while plugin._saved_shelf_open do
+        assert(socket.gettime()<deadline,'fresh saved shelf did not open')
+        UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+    end
+    assert(plugin.shelf_view and #plugin.shelf_regular==48,'fresh saved shelf did not restore the complete snapshot')
+    plugin:closeWeReadUI()
+end
 if mode=='live' then
+    dofile(assert(debug.getinfo(1,'S').source:match('^@(.*/)'))..'saved_shelf_open_smoke.lua')(plugin)
     local Event,Key=require('ui/event'),require('device/key')
     local function page_key(name)
         UI:sendEvent(Event:new('KeyPress',Key:new(name,{})))
