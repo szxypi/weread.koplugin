@@ -156,6 +156,12 @@ function LibraryDB:open()
             ) WITHOUT ROWID
         ]])
         db:exec([[
+            CREATE TABLE IF NOT EXISTS chapter_catalog_revision (
+                book_id TEXT PRIMARY KEY,
+                revision TEXT NOT NULL
+            ) WITHOUT ROWID
+        ]])
+        db:exec([[
             CREATE TABLE IF NOT EXISTS shelf_state (
                 name TEXT PRIMARY KEY,
                 payload TEXT NOT NULL
@@ -770,6 +776,12 @@ function LibraryDB:putChapters(book_id, chapters, encoded_catalog)
             end
         end
         close_statement(stmt)
+        stmt = db:prepare([[
+            INSERT INTO chapter_catalog_revision (book_id, revision) VALUES (?, hex(randomblob(16)))
+            ON CONFLICT(book_id) DO UPDATE SET revision=excluded.revision
+        ]])
+        stmt:bind(id):step()
+        close_statement(stmt)
         stmt = nil
         db:exec("COMMIT")
         transaction_open = false
@@ -781,13 +793,38 @@ function LibraryDB:putChapters(book_id, chapters, encoded_catalog)
     return ok
 end
 
-function LibraryDB:getChapters(book_id)
+local function chapter_revision(db,book_id)
+    local layouts=db:prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chapter_catalog_revision'")
+    local ok,present=pcall(layouts.step,layouts)
+    close_statement(layouts)
+    if not ok then error(present,0) end
+    if not present then return 'legacy' end
+    local statement=db:prepare('SELECT revision FROM chapter_catalog_revision WHERE book_id=?')
+    local read,row=pcall(function() return statement:bind(book_id):step() end)
+    close_statement(statement)
+    if not read then error(row,0) end
+    return row and row[1] or 'legacy'
+end
+
+function LibraryDB:getChapterCatalogRevision(book_id)
+    local db=book_id and self:openRead()
+    if not db then return nil end
+    local ok,value=pcall(chapter_revision,db,tostring(book_id))
+    pcall(db.close,db)
+    if ok then return value end
+end
+
+function LibraryDB:getChapters(book_id, with_revision)
     if not book_id then return nil end
     local db = self:openRead()
     if not db then return nil end
     local chapters = {}
-    local stmt
+    local stmt,revision
     local ok = pcall(function()
+        if with_revision then
+            db:exec('BEGIN')
+            revision=chapter_revision(db,tostring(book_id))
+        end
         stmt = db:prepare([[
             SELECT payload FROM chapters WHERE book_id=? ORDER BY position
         ]])
@@ -797,10 +834,13 @@ function LibraryDB:getChapters(book_id)
             if chapter then chapters[#chapters + 1] = chapter end
             row = stmt:step()
         end
+        if with_revision then db:exec('COMMIT') end
     end)
     close_statement(stmt)
     pcall(function() db:close() end)
-    return ok and #chapters > 0 and chapters or nil
+    local result=ok and #chapters>0 and chapters or nil
+    if with_revision then return result,ok and revision or nil end
+    return result
 end
 
 -- Resolve metadata by primary key without decoding the rest of the catalog.

@@ -20,10 +20,13 @@ local codec={json_encode=function(_self,value) return json.encode(value) end,
 local note_store=require('weread.lib.my_cloud_marks_store')
 local marks=note_store:new(store,codec)
 local thoughts=note_store:new(store,codec,'thoughts')
-assert(not lfs.attributes(missing) and not store:getChapters('100') and not store:getChapterTitles('100',{'1'}))
+assert(not lfs.attributes(missing) and not store:getChapters('100') and not store:getChapterTitles('100',{'1'})
+    and not store:getChapterCatalogRevision('100'))
 assert(#assert(marks:list_ids())==0 and #assert(thoughts:list_ids())==0 and not marks:read('100'))
 assert(not lfs.attributes(missing),'a read created an account database')
 assert(store:putChapters('100',{{chapterUid=1,title='old'}}))
+local first_revision=assert(store:getChapterCatalogRevision('100'))
+assert(#first_revision==32)
 assert(store:cacheShelf({{bookId='100',title='shelf'}},{{archiveId='5',title='group'}}))
 assert(store:putBook({bookId='100',title='detail'}))
 assert(store:putProfileState('statistics',{value=7}))
@@ -85,6 +88,10 @@ local function encoded()
 end
 local payload,catalog_book=encoded(),{book_id='300'}
 assert(store:putChapters('300',chapters,payload))
+local snapshot,snapshot_revision=store:getChapters('300',true)
+assert(#assert(snapshot)==#chapters and #assert(snapshot_revision)==32
+    and snapshot_revision==store:getChapterCatalogRevision('300')
+    and first_revision==store:getChapterCatalogRevision('100'))
 assert(Content.save_catalog_cache(codec,settings,catalog_book,chapters,payload))
 local function check_saved_catalog(saved)
     assert(#saved==#chapters)
@@ -100,6 +107,7 @@ chapters[65]={chapterUid=chapters[1].chapterUid,title='duplicate',chapterIdx=65}
 assert(not store:putChapters('300',chapters,encoded()),'duplicate chapter replaced the old catalog')
 chapters[65]={title='missing UID',chapterIdx=65}
 assert(not store:putChapters('300',chapters,encoded()),'incomplete payload replaced the old catalog')
+assert(store:getChapterCatalogRevision('300')==snapshot_revision,'a failed write changed the catalog revision')
 chapters[65]=last
 check_saved_catalog(assert(store:getChapters('300')))
 check_saved_catalog(assert(Content.load_catalog_cache(codec,settings,catalog_book)))
@@ -125,6 +133,8 @@ assert(store:putChapters('300',chapters,encoded()) and compatibility_writes==1)
 store.open=original_open
 check_saved_catalog(assert(store:getChapters('300')))
 assert(store:putChapters('300',{}) and not store:getChapters('300'))
+local empty,empty_revision=store:getChapters('300',true)
+assert(not empty and empty_revision and empty_revision~=snapshot_revision)
 assert(store:getChapters('100')[1].title=='new','clearing one catalog touched another book')
 
 local long={}
@@ -172,7 +182,10 @@ legacy:exec([[INSERT INTO chapters VALUES('201','5',7,'{"chapterId":"5","title":
 legacy:exec([[INSERT INTO books(book_id,payload,on_shelf) VALUES('200','{"bookId":"200","title":"legacy book"}',1)]])
 legacy:exec([[CREATE VIEW my_cloud_marks AS SELECT 'invalid' AS book_id]])
 legacy:close()
-rows=assert(store:getChapters('200'));assert(#rows==1 and rows[1].title=='legacy')
+local legacy_revision
+rows,legacy_revision=store:getChapters('200',true)
+assert(#assert(rows)==1 and rows[1].title=='legacy'
+    and legacy_revision=='legacy' and store:getChapterCatalogRevision('200')==legacy_revision)
 titles,positions=store:getChapterTitlePositions('200',{'4'})
 assert(titles['4']=='legacy' and positions['4']==1)
 titles,positions=store:getChapterTitlePositions('201',{'5'})
@@ -181,6 +194,7 @@ assert(store:getBook('200').title=='legacy book' and store:getShelf()[1].title==
 assert(not marks:list_ids() and #assert(thoughts:list_ids())==0,'invalid cache schema was treated as empty')
 legacy=assert(SQ3.open(assert(store:databasePath()),'ro'))
 assert(legacy:rowexec([[SELECT count(*) FROM pragma_table_info('books') WHERE name='detail_payload']])==0)
+assert(legacy:rowexec([[SELECT count(*) FROM sqlite_master WHERE name='chapter_catalog_revision']])==0)
 legacy:close()
 legacy=assert(store:open())
 assert(legacy:rowexec([[SELECT count(*) FROM pragma_table_info('books') WHERE name='detail_payload']])==1)

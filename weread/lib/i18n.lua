@@ -579,6 +579,7 @@ local zh = {
     ["Checking downloaded chapter…\nTap or press a key to cancel."] = "正在检查已下载章节…\n轻触屏幕或按键取消。",
     ["Loading chapter shortcuts…\nTap or press a key to cancel."] = "正在读取章节快捷操作…\n轻触屏幕或按键取消。",
     ["Preparing reading progress…\nTap or press a key to cancel."] = "正在准备阅读进度…\n轻触屏幕或按键取消。",
+    ["Checking chapter order…\nTap or press a key to cancel."] = "正在核对章节顺序…\n轻触屏幕或按键取消。",
     ["The saved E-Ink chapter changed or could not be verified. Open the book details to choose a chapter."] = "已保存的墨水屏章节已变化或无法核验，请打开书籍详情选择章节。",
     ["The last E-Ink chapter is unavailable. Choose another saved chapter."] = "上次阅读的墨水屏章节不可用，请选择其他已保存章节。",
     ["The last E-Ink chapter is unavailable."] = "上次阅读的墨水屏章节不可用。",

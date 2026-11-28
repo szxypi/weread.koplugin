@@ -48,6 +48,10 @@ return function(reader,host,book,id,path,dir,pump)
             if type(value)=='table' and value.weights then
                 assert(#encoded<256 and value.weights.chapter==8000,'progress transferred the catalog')
             end
+            if type(value)=='table' and value.status=='target' then
+                assert(#encoded<4096 and value.chapter_uid=='3' and not value.chapters,
+                    'adjacent navigation transferred the catalog or selected the wrong chapter')
+            end
             return encoded
         end
         assert(host:onShowWeReadQuickMenu())
@@ -108,12 +112,76 @@ return function(reader,host,book,id,path,dir,pump)
         assert(not progress.whole_estimate and progress.bar and progress.dialog:getButtonById('progress_input').enabled~=false,
             'an incomplete catalog disabled the current-chapter progress controls')
         UI:close(progress.dialog)
+        local read_chapters=library.getChapters
+        local open_chapter=host.openReaderChapter
+        local decode,notify=host.client.json_decode,host.showTransientInfo
+        local delay=false
+        function library:getChapters(book_id,with_revision)
+            if with_revision then
+                assert(tonumber(ffi.C.getpid())~=pid,'chapter order was read on the interface')
+                if delay then socket.sleep(.85) end
+            end
+            return read_chapters(self,book_id,with_revision)
+        end
+        local opened
+        function host:openReaderChapter(target,chapter,is_current)
+            assert(not opened and tostring(target.book_id or target.bookId)==id and is_current and is_current(),
+                'stale chapter navigation reached the EPUB opener')
+            opened=chapter.chapterUid
+        end
+        local function next_from_quick()
+            local menu=open_quick()
+            UI:forceRePaint();assert(menu:getButtonById('next_chapter')):onTapSelectButton()
+        end
+        delay=true
+        next_from_quick()
+        pump(function() return host._cached_chapter_open~=nil end)
+        pending=host._cached_chapter_open
+        heartbeat=false;UI:nextTick(function() heartbeat=true end)
+        pump(function() return heartbeat and host.busy_message~=nil end)
+        reader.rolling:onGotoPage(page==1 and 2 or 1)
+        pump(function() return not host._cached_chapter_open end)
+        assert(not pending.worker.job and not opened and UI:getTopmostVisibleWidget()==reader,
+            'a delayed next-chapter request overrode the new reading page')
+        reader.rolling:onGotoPage(page)
+        delay=false
+        local replaced,changed
+        local target_uid=catalog[10001].chapterUid
+        function host.client:json_decode(bytes)
+            local value=decode(self,bytes)
+            if tonumber(ffi.C.getpid())==pid and type(value)=='table' and value.status=='target' then
+                assert(not replaced)
+                catalog[10001].chapterUid='39999'
+                assert(library:putChapters(id,catalog))
+                replaced=true
+            end
+            return value
+        end
+        local tr=require('weread.lib.plugin_util').tr
+        function host:showTransientInfo(message,...)
+            if message==tr('Chapter information changed. Open the quick menu again.') then changed=true
+            else return notify(self,message,...) end
+        end
+        next_from_quick()
+        pump(function() return changed end)
+        assert(replaced and not opened,'a superseded SQLite snapshot opened its old neighbor')
+        host.client.json_decode,host.showTransientInfo=decode,notify
+        catalog[10001].chapterUid=target_uid
+        assert(library:putChapters(id,catalog))
+        select_progress(open_quick())
+        pump(function() return host._weread_reader_progress~=nil end)
+        progress=assert(host._weread_reader_progress)
+        UI:forceRePaint();assert(progress.dialog:getButtonById('progress_next_chapter')):onTapSelectButton()
+        pump(function() return opened end)
+        assert(opened=='3','the progress panel did not dispatch the verified next chapter')
+        library.getChapters,host.openReaderChapter=read_chapters,open_chapter
         host.ensureChaptersLoaded,host.isNetworkLinkAvailable=ensure,link
         host.client.json_encode=encode
         assert(os.rename(hidden,catalog_path))
         assert(library:putChapters(id,original))
         print('PASS: offline quick menu uses a compact 20,000-chapter catalog preview and cancels on page changes')
         print('PASS: offline progress reads fresh 20,000-chapter weights in the background and preserves local controls')
+        print('PASS: offline adjacent navigation cancels on page changes, rejects a replaced catalog and opens the correct neighbor')
     end
     local shadow={};for key,value in pairs(book) do shadow[key]=value end
     shadow.cached_chapters={['2']=path,['4']=path};shadow.cached_file=path;shadow.cached_full_book=nil

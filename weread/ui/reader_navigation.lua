@@ -59,13 +59,14 @@ function M:onShowWeReadSearch()
     return true
 end
 
-function M:openReaderChapter(book, chapter)
-    if not self.isNetworkLinkAvailable or self:isNetworkLinkAvailable() then
+function M:openReaderChapter(book, chapter, offline_current)
+    if not offline_current and (not self.isNetworkLinkAvailable or self:isNetworkLinkAvailable()) then
         return self:openChapter(book, chapter)
     end
     return self:openChapter(book, chapter, nil, {
         cached_only = true,
         background = true,
+        is_current = offline_current,
         on_cache_miss = function()
             return self:showEndOfBookDialog(book.book_id or book.bookId, nil, {
                 subtitle = _('Chapter unavailable offline'),
@@ -73,6 +74,11 @@ function M:openReaderChapter(book, chapter)
             })
         end,
     })
+end
+
+function M:startOfflineAdjacent(book_id,expected,direction,current,on_unavailable)
+    if not self.client or not self.getChapterFileEvidence then return false end
+    return require('weread.ui.reader_adjacent').start(self,book_id,expected,direction,current,on_unavailable)
 end
 
 function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
@@ -95,10 +101,8 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         type(book.cached_chapters) == 'table' and next(book.cached_chapters) ~= nil
         or type(book.cached_full_book) == 'string' or type(book.cached_file) == 'string')
 
-    local identity={}
-    for _,key in ipairs({'bookVersion','book_version','version','fileId','file_id','cache_dir'}) do
-        identity[key]=book and book[key] or nil
-    end
+    local Chapters=require('weread.lib.reader_progress_chapter')
+    local identity=Chapters.book_identity(book)
     local function reader_current()
         local scope=self.settings.get_auth_scope and self.settings:get_auth_scope()
         local same=search_scope and self.settings:auth_scope_matches(search_scope) or not search_scope and not scope
@@ -111,12 +115,8 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         return ok and current==true
     end
     local function matching_book(fresh)
-        if type(fresh)~='table' or tostring(fresh.book_id or fresh.bookId or '')~=tostring(book_id) then return false end
-        for key,value in pairs(identity) do if tostring(fresh[key])~=tostring(value) then return false end end
-        for _,key in ipairs({'bookVersion','book_version','version','fileId','file_id','cache_dir'}) do
-            if identity[key]==nil and fresh[key]~=nil then return false end
-        end
-        return true
+        return Chapters.same_book_identity(fresh,identity)
+            and tostring(fresh.book_id or fresh.bookId or '')==tostring(book_id)
     end
     local function show_book_changed()
         self:showTransientInfo(_('Chapter information changed. Open the quick menu again.'), 3)
@@ -149,7 +149,6 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         show_downloaded_chapters()
         return true
     end
-    local Chapters=require('weread.lib.reader_progress_chapter')
     local ProgressContext=require('weread.lib.reader_progress_context')
     if not prepared and not downloads and is_regular_weread_book and self.client
         and self.getChapterFileEvidence and self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable() then
@@ -253,6 +252,15 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             and (not viewport or ProgressContext.current(self,viewport))
             and (not projection or require('weread.ui.cached_chapter_open').stamp(file_path)==projection.file_stamp)
     end
+    local function move_adjacent(expected,direction,current,changed)
+        if not current() then return end
+        if self:startOfflineAdjacent(book_id,expected,direction,current,changed) then return end
+        local ok,fresh,target=pcall(Chapters.resolve,self,expected,direction)
+        if current() then
+            if ok and fresh and target then return self:openReaderChapter(fresh,target) end
+            return changed()
+        end
+    end
     local function open_adjacent(direction)
         if not chapter_action_current() then return end
         local local_target=direction<0 and native_previous or direction>0 and native_next
@@ -262,13 +270,11 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         end
         local available=direction<0 and previous_chapter or direction>0 and (next_chapter or still_at_end)
         if available then
-            if direction>0 and still_at_end and not still_at_end() then return end
             local expected=direction>0 and expected_next or expected_chapter
-            local ok,fresh,target=pcall(Chapters.resolve,self,expected,direction)
-            if chapter_action_current() then
-                if ok and fresh and target then self:openReaderChapter(fresh,target)
-                else self:showTransientInfo(_('Chapter information changed. Open the quick menu again.'),3) end
+            local function action_current()
+                return chapter_action_current() and (direction<0 or not still_at_end or still_at_end())
             end
+            return move_adjacent(expected,direction,action_current,show_book_changed)
         elseif has_catalog then
             self:showTransientInfo(_(direction<0 and 'You have reached the first chapter.' or 'You have reached the last chapter.'),1)
         elseif not is_regular_weread_book then
@@ -403,14 +409,18 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             local ok,valid=pcall(still_current)
             if not ok or not valid then return end
             local function show_progress(estimate)
-                local function resolve_chapter(direction)
-                    return Chapters.resolve(self,expected_chapter,direction)
+                local function progress_chapter(direction)
+                    return function()
+                        return move_adjacent(expected_chapter,direction,still_current,function()
+                            self:showInfo(_('Chapter information changed. Open the progress panel again.'))
+                        end)
+                    end
                 end
-                return require('weread.ui.reader_progress').show(self,{previous=previous_chapter,next=next_chapter,
+                return require('weread.ui.reader_progress').show(self,{
+                    previous_action=previous_chapter and progress_chapter(-1),next_action=next_chapter and progress_chapter(1),
                     single_chapter=current_idx~=nil and not is_full_book,
                     book=book,chapters=chapters,chapter_index=current_idx,chapter_uid=current_id,estimate=estimate,
-                    native_chapters=not partial and (is_full_book or not is_regular_weread_book),is_current=still_current,
-                    resolve_chapter=resolve_chapter,open_chapter=self.openReaderChapter})
+                    native_chapters=not partial and (is_full_book or not is_regular_weread_book),is_current=still_current})
             end
             if projection and current_idx and not is_full_book then
                 local Estimate=require('weread.lib.reader_whole_estimate')

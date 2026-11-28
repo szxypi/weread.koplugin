@@ -30,6 +30,25 @@ local function equal_field(a,b,key)
     if a[key]==nil or b[key]==nil then return a[key]==b[key] end
     return tostring(a[key])==tostring(b[key])
 end
+local identity_fields={'bookVersion','book_version','version','fileId','file_id','cache_dir'}
+function M.book_identity(book)
+    local identity={}
+    for _,key in ipairs(identity_fields) do identity[key]=book and book[key] end
+    return identity
+end
+
+function M.same_book_identity(book,identity)
+    if type(book)~='table' or type(identity)~='table' then return false end
+    for _,key in ipairs(identity_fields) do if not equal_field(book,identity,key) then return false end end
+    return true
+end
+
+function M.index_of(chapters,uid)
+    if uid==nil then return nil end
+    for index,chapter in ipairs(chapters) do
+        if id(chapter)==tostring(uid) then return index,chapter end
+    end
+end
 
 -- Match the saved spine to the catalog without consulting the live document.
 function M.combined_catalog_positions(book,proof,origin)
@@ -93,6 +112,103 @@ function M.combined_current(book,viewport,proof)
     if viewport then return combined_index(book,viewport.document,proof,viewport) end
 end
 
+local function read_catalog(host,book,stamp)
+    local catalog=book.chapters
+    if type(catalog)=='table' and #catalog>0 then
+        if not stamp then return catalog end
+        return catalog,{kind='inline',settings=stamp(host.settings.settings_file),
+            metadata=book.cache_dir and stamp(book.cache_dir..'/metadata.json')}
+    end
+    local Content=require('weread.lib.content')
+    local path=stamp and Content.catalog_cache_path(host.settings,book)
+    local file_stamp=stamp and stamp(path)
+    catalog=Content.load_catalog_cache(host.client,host.settings,book)
+    if stamp and stamp(path)~=file_stamp then return nil,false end
+    if type(catalog)=='table' and #catalog>0 then
+        return catalog,stamp and {kind='file',path=path,stamp=file_stamp} or nil
+    end
+    local db=host.library_db
+    if not db or type(db.getChapters)~='function' then return nil end
+    local book_id=book.book_id or book.bookId
+    if not stamp then return db:getChapters(book_id) end
+    local chapters,revision=db:getChapters(book_id,true)
+    if not revision then return nil end
+    return chapters,{kind='sqlite',path=path,stamp=file_stamp,revision=revision}
+end
+
+function M.catalog_current(host,book,source,stamp)
+    if not source then return false end
+    if source.kind=='inline' then
+        return (source.settings or source.metadata)~=nil and type(book.chapters)=='table' and #book.chapters>0
+            and stamp(host.settings.settings_file)==source.settings
+            and (book.cache_dir and stamp(book.cache_dir..'/metadata.json'))==source.metadata
+    end
+    if type(book.chapters)=='table' and #book.chapters>0 then return false end
+    local path=require('weread.lib.content').catalog_cache_path(host.settings,book)
+    if path~=source.path or stamp(path)~=source.stamp then return false end
+    if source.kind=='file' then return source.stamp~=nil end
+    return source.kind=='sqlite' and host.library_db
+        and host.library_db:getChapterCatalogRevision(book.book_id or book.bookId)==source.revision
+end
+
+local function target_at(catalog,index,direction,expected,combined)
+    if not index then return nil end
+    local current_id=id(catalog[index])
+    if expected and (index~=expected.index or current_id~=expected.current
+        or id(catalog[index-1])~=expected.previous or id(catalog[index+1])~=expected.next) then return nil end
+    local target=catalog[index+direction]
+    local target_id=id(target)
+    if not current_id or not target_id or target_id==current_id then return nil end
+    if combined then return target end -- The whole signed order was already checked.
+    local current_count,target_count=0,0
+    for _,row in ipairs(catalog) do
+        local uid=id(row)
+        if uid==current_id then current_count=current_count+1 end
+        if uid==target_id then target_count=target_count+1 end
+    end
+    if current_count==1 and target_count==1 then return target end
+end
+
+-- The worker reads the current catalog and archive. The caller authenticates
+-- the open KOReader document and the saved catalog revision before navigation.
+function M.prepare_offline(host,request,expected,stamp)
+    local book=ReadAccess.load_cached_book(host.settings,request.book_id)
+    if not book or expected and not M.same_book_identity(book,expected.book) then return nil end
+    local catalog,source=read_catalog(host,book,stamp)
+    if source==false then return nil end
+    local result={identity=M.book_identity(book),catalog=source}
+    if type(catalog)~='table' or #catalog==0 then
+        if not expected then result.status='no_catalog';return result end
+        return nil
+    end
+    if not source then return nil end
+    book.chapters=catalog
+    local evidence=host:getChapterFileEvidence(book,request.file,request.viewport_path)
+    local index
+    if evidence.combined then
+        local proof=evidence.proof
+        if expected and (not proof or not expected.combined_file or expected.combined_file~=proof.file_id
+            or expected.combined_opf~=proof.opf_hash) then return nil end
+        if proof then
+            result.proof={kind=proof.kind,file_id=proof.file_id,opf_hash=proof.opf_hash}
+            if require('weread.lib.chapter_cache_claim').complete(proof,catalog) then
+                if not expected then result.status='last';return result end
+                return nil
+            end
+            local current,ending=M.combined_catalog_positions(book,proof,proof.viewport_member)
+            if expected and expected.from_viewport then index=current else index=ending end
+        end
+        if not index and not expected then result.status='unverified_combined';return result end
+    else
+        if expected and expected.combined_file then return nil end
+        index=M.index_of(catalog,evidence.uid)
+        if evidence.retained then result.retained=evidence.uid end
+    end
+    local target=target_at(catalog,index,request.direction,expected,evidence.combined)
+    if target then result.status,result.chapter_uid='target',id(target);return result end
+    if not expected and (not index or index==#catalog) then result.status='last';return result end
+end
+
 function M.resolve(host,expected,direction)
     if not host or type(expected)~='table' or type(expected.book)~='table'
         or type(expected.book_id)~='string' or type(expected.index)~='number'
@@ -101,17 +217,8 @@ function M.resolve(host,expected,direction)
         or type(host.getChapterInfoFromFile)~='function' then return nil end
     local book=ReadAccess.load_cached_book(host.settings,expected.book_id)
     if not book or book.book_id==nil and book.bookId==nil then return nil end
-    for _,key in ipairs({'bookVersion','book_version','version','fileId','file_id','cache_dir'}) do
-        if not equal_field(book,expected.book,key) then return nil end
-    end
-    local catalog=book.chapters
-    if type(catalog)~='table' or #catalog==0 then
-        catalog=require('weread.lib.content').load_catalog_cache(host.client,host.settings,book)
-    end
-    if type(catalog)~='table' or #catalog==0 then
-        local db=host.library_db
-        catalog=db and type(db.getChapters)=='function' and db:getChapters(expected.book_id) or nil
-    end
+    if not M.same_book_identity(book,expected.book) then return nil end
+    local catalog=read_catalog(host,book)
     if type(catalog)~='table' or #catalog==0 then return nil end
     book.chapters=catalog
     local index,current,combined,partial,proof=host:getChapterInfoFromFile(book,expected.file)
@@ -127,23 +234,10 @@ function M.resolve(host,expected,direction)
         else
             return nil
         end
-        current=index and catalog[index]
-    elseif combined then
+    elseif combined or id(current)~=expected.current then
         return nil
     end
-    if index~=expected.index or id(current)~=expected.current
-        or id(catalog[index-1])~=expected.previous or id(catalog[index+1])~=expected.next then return nil end
-    local target=catalog[index+direction]
-    local current_id,target_id=id(current),id(target)
-    if not current_id or not target_id or target_id==current_id then return nil end
-    if expected.combined_file then return book,target end
-    local current_count,target_count=0,0
-    for _,row in ipairs(catalog) do
-        local uid=id(row)
-        if uid==current_id then current_count=current_count+1 end
-        if uid==target_id then target_count=target_count+1 end
-    end
-    if current_count~=1 or target_count~=1 then return nil end
-    return book,target
+    local target=target_at(catalog,index,direction,expected,combined)
+    if target then return book,target end
 end
 return M

@@ -226,7 +226,7 @@ local function check_saved_chapter_picker(reader, with_standalone)
             'catalog-free single EPUB did not restore its own title')
         patch(current,{cached_chapters={['2']=reader.document.file,['4']=standalone_next}})
         turn_past_end('next_file')
-        pump(function() return not current._saved_chapter_load end)
+        pump(function() return not current._cached_chapter_open and not current._saved_chapter_load end)
         menu=assert(current._saved_chapter_menu,'automatic advance did not show the offline chapter picker')
         assert(Reader.instance==reader and UI:getTopmostVisibleWidget()==menu and #menu.item_table==2,
             'automatic advance left the current reader or missed the other saved chapter')

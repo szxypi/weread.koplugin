@@ -4,6 +4,7 @@ local _=require('weread.lib.plugin_util').tr
 local M={}
 
 function M.stamp(path)
+    if type(path)~='string' or path=='' then return nil end
     local info=require('libs/libkoreader-lfs').attributes(path)
     if info and info.mode=='file' then
         -- Keep inode and file size exact across the worker's JSON boundary.

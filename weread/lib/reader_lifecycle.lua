@@ -105,6 +105,17 @@ function M:handleEndOfBook(status_self)
     end
 
     if action == "next_file" then
+        if self.startOfflineAdjacent and self:startOfflineAdjacent(book_id,nil,1,nil,function(status)
+            if status=='no_catalog' then
+                if not self:showEndOfBookDialog(book_id,true,{}) then self._orig_onEndOfBook(status_self) end
+            elseif status=='unverified_combined' then
+                self:showEndOfBookDialog(book_id,true)
+            elseif status=='last' then
+                self:showInfo(_("You have reached the last chapter."))
+            else
+                self:showTransientInfo(_("Chapter information changed. Open the quick menu again."),3)
+            end
+        end) then return true end
         local book = ReadAccess.load_cached_book(self.settings, book_id)
         local chapters = self:ensureChaptersLoaded(book,true)
         if not chapters then
