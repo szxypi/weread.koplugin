@@ -1,6 +1,8 @@
 package.path='./?.lua;'..package.path
-local UI={}
+local UI={scheduled={}}
 function UI:close(view) if view.onCloseWidget then view:onCloseWidget() end end
+function UI:scheduleIn(delay,callback) self.scheduled[callback]=delay end
+function UI:unschedule(callback) self.scheduled[callback]=nil end
 package.preload['ui/uimanager']=function() return UI end
 local pending={}
 local Worker={}
@@ -11,11 +13,12 @@ function Worker:start(task,done)
 end
 function Worker:cancel() self.cancelled=true end
 package.loaded['weread.lib.memory_worker']=Worker
+local in_worker=false
 local function drain()
-    local batch=pending;pending={}
-    for _,job in ipairs(batch) do
+    while #pending>0 do
+        local job=table.remove(pending,1)
         local ok,result
-        if not job.worker.cancelled then ok,result=pcall(job.task) end
+        if not job.worker.cancelled then in_worker=true;ok,result=pcall(job.task);in_worker=false end
         job.done(ok and result or nil)
     end
 end
@@ -33,24 +36,41 @@ package.preload['weread.lib.plugin_util']=function() return {tr=function(v) retu
     end} end
 local function module(kind)
     return {list=function() state.reads=state.reads+1;if state.error==kind then return nil,'storage' end;return state[kind] end,
-        get=function(_host,id) if state.get_error==kind then return nil,'storage' end
+        get=function(_host,id)
+            assert(in_worker,'entry was rechecked on the interface')
+            state.gets=state.gets+1
+            if state.get_error==kind then return nil,'storage' end
             for _,v in ipairs(state[kind]) do if v.book_id==id then return v end end end}
 end
 package.loaded['weread.ui.finish_offline']=module('finished')
 package.loaded['weread.ui.membership_offline']=module('members')
-package.loaded['weread.ui.shelf_state']={show=function(_host,id) state.selected=id end}
+for _,name in ipairs({'finish_change','reading_state_change','shelf_flag_change'}) do
+    package.loaded['weread.ui.'..name]={pending=function() assert(in_worker);state.gets=state.gets+1 end}
+end
+local ShelfState=require('weread.ui.shelf_state')
+ShelfState.show=function(_host,id,snapshot)
+    assert(not in_worker and snapshot.book_id==id and snapshot.account==state.account and not snapshot.book)
+    state.selected=id;state.snapshot=snapshot
+end
 local Changes=require('weread.ui.offline_changes')
 local checks=0;local function expect(v,label) checks=checks+1;assert(v,label) end
 local function entry(id,kind,phase,time,title)
     return {book_id=id,id=kind..id,phase=phase,created_at=time,before=false,desired=true,title=title}
 end
 local function fixture()
-    state={account='first',reads=0,formats=0,finished={entry('41','f','queued',2)},members={entry('42','m','queued',1,'Saved title')}}
+    state={account='first',reads=0,formats=0,gets=0,finished={entry('41','f','queued',2)},members={entry('42','m','queued',1,'Saved title')}}
     local host={client={},library_db={},ui={document={}},shelf_regular={{bookId='41',title='Shelf title'}},settings={}}
     function host.library_db:accountKey() return state.account end
     function host.library_db:open() end
+    function host.library_db:getShelfStatus()
+        assert(in_worker,'full status snapshot read on the interface')
+        state.gets=state.gets+1
+        return {present=false,book={isTop=1,secret=false,token='keep-local'},cached_at=1000}
+    end
     function host.settings:get() error('the list loaded every book') end
     function host:showInfo(message) state.info=message end
+    function host:showBusy(_,cancel) self.busy_message={cancel=cancel} end
+    function host:closeBusy() self.busy_message=nil end
     function host:showList(title,items,_,options)
         state.items=items
         return {title=title,item_table=items,onMenuChoice=function(_,item) options.on_choice(item) end,
@@ -74,8 +94,15 @@ expect(#state.items==2 and state.items[1].text=='Saved title' and state.items[2]
 expect(state.items[1].mandatory=='Add to shelf · Pending sync' and state.items[2].mandatory=='Mark finished · Pending sync','action labels lost')
 expect(host.shelf_view._shelf_popup==host._offline_changes_menu,'shelf did not own list')
 host._offline_changes_menu:onMenuChoice(state.items[1])
+host._offline_changes_menu:onMenuChoice(state.items[1])
+expect(#pending==1 and state.gets==0 and not state.selected and not host.busy_message,
+    'selection read storage in the interface, repeated a job, or showed an early dialog')
+drain()
 expect(state.selected=='42' and not host._offline_changes_menu and not rawget(state.items[1],'callback'),
     'native selection did not open current shelf status or allocated a row callback')
+expect(state.gets==6 and state.snapshot.present==false and state.snapshot.pinned==true and state.snapshot.private==false
+    and state.snapshot.member_offline.desired==true and not state.snapshot.member_offline.id and not next(UI.scheduled),
+    'the handoff reread a queue or returned unexpected snapshot fields')
 host=fixture();state.members[1].title='';expect(show(host),'missing-title list failed')
 expect(state.items[1].text=='Book ID: 42','missing title was guessed')
 host=fixture();host.shelf_regular=nil;state.members[1].title=''
@@ -108,11 +135,16 @@ stale();expect(not next(pending) and not state.selected,'superseded callback res
 host=fixture();show(host);stale=state.items[1].callback;state.members[1].phase='dispatching';stale();drain()
 expect(not state.selected and state.items[1].mandatory=='Add to shelf · Needs review',
     'a request whose write may have been sent still appeared as pending')
+host=fixture();show(host);state.items[1].callback();state.members[1].created_at=3;drain()
+expect(not state.selected and state.items[1].text=='Shelf title','selection applied a retired timestamp')
+host=fixture();state.members[1].created_at=9007199254740990;show(host)
+expect(state.items[2].offline_record.value.created_at=='9007199254740990','large timestamp was not preserved across the pipe')
+state.items[2].callback();drain();expect(state.selected=='42','a valid large timestamp prevented selection')
 host=fixture();show(host);stale=state.items[1].callback;state.members={};stale();drain()
 expect(not state.selected and state.items[1].text=='Shelf title','completed record was selected')
 host=fixture();state.finished={};state.members={};expect(show(host) and state.items[1].text=='No offline changes.','empty list misreported')
 host=fixture();state.error='finished';expect(show(host) and state.items[1].text=='Could not read offline changes.','unreadable queue hidden')
-host=fixture();show(host);state.get_error='members';state.items[1].callback()
+host=fixture();show(host);state.get_error='members';state.items[1].callback();drain()
 expect(state.info=='Could not read offline changes.' and host._offline_changes_menu and not state.selected,'read error acted on stale item')
 host=fixture();state.members[1].phase='dispatching';show(host)
 expect(state.items[1].mandatory=='Add to shelf · Needs review','uncertain write was shown as queued')
@@ -124,4 +156,24 @@ expect(worker.cancelled and not host._offline_changes_menu and state.reads==0,'c
 host=fixture();Changes.show(host);state.account='second';drain()
 expect(state.items[1].text=='Loading offline changes…' and not state.items[1].callback,
     'an old-account read displayed its result')
+host=fixture();show(host);local menu=host._offline_changes_menu
+menu:onMenuChoice(state.items[1]);worker=menu._offline_worker
+local notice=menu._offline_notice
+expect(UI.scheduled[notice]==.35 and not host.busy_message,'the selection notice was not delayed')
+notice();host.busy_message.cancel();drain()
+expect(worker.cancelled and host._offline_changes_menu==menu and not state.selected and state.gets==0 and not next(UI.scheduled),
+    'cancelling selection closed the list or left the local read active')
+menu:onMenuChoice(state.items[1]);drain()
+expect(state.selected=='42' and not host._offline_changes_menu,'cancelled selection could not be restarted')
+for _,change in ipairs({'close','file','account','suspend'}) do
+    host=fixture();host.ui.document.file='first.epub';show(host);menu=host._offline_changes_menu
+    menu:onMenuChoice(state.items[1]);local job=assert(table.remove(pending,1))
+    in_worker=true;local result=job.task();in_worker=false
+    if change=='close' then Changes.cancel(host)
+    elseif change=='file' then host.ui.document.file='second.epub'
+    elseif change=='account' then state.account='second'
+    else host._weread_suspended=true end
+    job.done(result)
+    expect(not state.selected and not next(UI.scheduled),'stale status opened after '..change)
+end
 print('offline_changes_ui_spec: '..checks..' checks')

@@ -105,6 +105,7 @@ return function(reader,plugin,pump,shot,clean_popups)
         menu:onGotoPage(menu:getPageNumber(600));UI:forceRePaint()
         assert(item.text=='Synthetic cached book 600' and item.mandatory:find(tr('Needs review'),1,true))
         menu:onMenuSelect(item)
+        pump(function() return not menu._offline_worker end)
         assert(selected=='950600' and not rawget(item,'callback') and not plugin._offline_changes_menu)
         Finish.list,Member.list,Finish.get=finish_list,member_list,finish_get
         plugin.settings.book_title_lookup,plugin.shelf_regular=lookup,shelf
@@ -179,8 +180,43 @@ return function(reader,plugin,pump,shot,clean_popups)
         end
         assert(selected and selected.mandatory:find(tr(expected_before and 'Remove from shelf' or 'Add to shelf'),1,true),
             'offline change was not visible by title and requested action')
-        selected.callback();assert(plugin._shelf_state_menu and not plugin._offline_changes_menu)
+        local saved_status=plugin.library_db.getShelfStatus
+        local membership=require('weread.ui.membership_offline')
+        local member_get=membership.get
+        local read_status=0
+        plugin.library_db.getShelfStatus=function(self,book_id)
+            if book_id==id then
+                assert(tonumber(require('ffi').C.getpid())~=parent,'selecting an offline change read status on the interface')
+                read_status=read_status+1
+                if expected_before then require('socket').sleep(.70) end
+            end
+            return saved_status(self,book_id)
+        end
+        membership.get=function(host,book_id)
+            if book_id==id then
+                assert(tonumber(require('ffi').C.getpid())~=parent and read_status==1,'selected membership was reread on the interface')
+                read_status=read_status+1
+            end
+            return member_get(host,book_id)
+        end
+        selected.callback()
+        assert(changes._offline_worker and not plugin._shelf_state_menu and not plugin.busy_message)
+        if expected_before then
+            local heartbeat=false;UI:nextTick(function() heartbeat=true end)
+            pump(function() return heartbeat end)
+            assert(changes._offline_worker and not plugin._shelf_state_menu)
+            pump(function() return plugin.busy_message~=nil end)
+            plugin.busy_message:onTapClose()
+            assert(not changes._offline_worker and not plugin._shelf_state_menu and plugin._offline_changes_menu==changes)
+            selected.callback()
+        end
+        pump(function() return not changes._offline_worker end)
+        assert(plugin._shelf_state_menu and not plugin._offline_changes_menu and not plugin.busy_message)
+        plugin.library_db.getShelfStatus=saved_status
+        membership.get=member_get
         assert(row('In cloud bookshelf').mandatory:find(tr('Pending sync'),1,true),'selected offline status was not shown')
+        assert(row('Saved cloud bookshelf state').mandatory==tr(expected_before and 'Yes' or 'No'),
+            'prepared menu lost its saved cloud state')
         row('Change cloud membership').callback();assert(plugin._membership_offline_dialog).ok_callback()
         assert(not require('weread.ui.membership_offline').get(plugin,id) and writes()==old,
             'canceling saved change sent a request or left the intent')

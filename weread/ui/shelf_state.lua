@@ -41,38 +41,91 @@ local function text(value)
     if value==true then return _('Yes') elseif value==false then return _('No') end
     return _('Not provided')
 end
-function M.show(host,id)
-    if type(id)~='string' or id=='' or #id>256 or id:find('[%z%c]') then return false end
-    M.cancel(host)
+local function valid_id(id)
+    return type(id)=='string' and id~='' and #id<=256 and not id:find('[%z%c]')
+end
+local function numeric_id(id)
+    return #id<=20 and id:match('^[1-9]%d*$')
+end
+local function projected_change(entry)
+    return entry and {desired=entry.desired,phase=entry.phase} or nil
+end
+
+-- Only display fields cross the worker boundary. Prompts and dispatch still
+-- look up their own current records through the normal action handlers.
+function M.read(host,id,expected)
+    if not valid_id(id) then return nil,'invalid' end
     local owner=scope(host)
     local ok,entry=pcall(host.library_db.getShelfStatus,host.library_db,id)
-    if not current(host,owner) then return false end
-    local book=ok and type(entry)=='table' and entry.book or nil
-    local present
-    if ok and type(entry)=='table' and type(entry.present)=='boolean' then present=entry.present end
-    local offline=host.client and host.library_db.open and require('weread.ui.finish_offline').get(host,id)
-    local member_offline=host.client and host.library_db.open and require('weread.ui.membership_offline').get(host,id)
-    local finished=Flags.display(book,'finished')
+    if not current(host,owner) then return nil,'session' end
+    entry=ok and type(entry)=='table' and entry or {}
+    local book=entry.book
+    local snapshot={book_id=id,account=owner.account,has_book=not not book,cached_at=entry.cached_at,
+        pinned=Flags.display(book,'pinned'),private=Flags.display(book,'private'),finished=Flags.display(book,'finished')}
+    if type(entry.present)=='boolean' then snapshot.present=entry.present end
+    if host.shelf_membership and require('weread.lib.shelf_membership_write').book_id(id) then
+        snapshot.membership_pending=not not host.shelf_membership:pending()
+    end
+    local offline,member,finish_reason,member_reason
+    if host.client and host.library_db.open then
+        if numeric_id(id) then snapshot.finish_pending=not not require('weread.ui.finish_change').pending(host) end
+        if require('weread.lib.reading_state').id(id) then
+            snapshot.reading_pending=not not require('weread.ui.reading_state_change').pending(host)
+        end
+        if require('weread.lib.shelf_flag_change_contract').pin_id(id) then
+            local pending=require('weread.ui.shelf_flag_change').pending(host)
+            if pending then
+                snapshot.flag_pending=type(pending)=='table' and pending.metadata
+                    and pending.metadata.kind=='pinned' and 'pinned' or 'private'
+            end
+        end
+        offline,finish_reason=require('weread.ui.finish_offline').get(host,id)
+        member,member_reason=require('weread.ui.membership_offline').get(host,id)
+    end
+    if not current(host,owner) then return nil,'session' end
+    if expected then
+        local fresh,reason
+        if expected.kind=='finish' then fresh,reason=offline,finish_reason
+        else fresh,reason=member,member_reason end
+        local selected=expected.value
+        if reason then return nil,'storage' end
+        if not fresh or fresh.id~=selected.id or fresh.phase~=selected.phase
+            or string.format('%.0f',fresh.created_at)~=selected.created_at
+            or fresh.before~=selected.before or fresh.desired~=selected.desired then return nil,'changed' end
+    end
+    snapshot.offline,snapshot.member_offline=projected_change(offline),projected_change(member)
+    return snapshot
+end
+
+function M.show(host,id,snapshot)
+    if not valid_id(id) then return false end
+    M.cancel(host)
+    local owner=scope(host)
+    snapshot=snapshot or M.read(host,id)
+    if type(snapshot)~='table' or snapshot.account~=owner.account or snapshot.book_id~=id
+        or not current(host,owner) then return false end
+    local present,finished=snapshot.present,snapshot.finished
+    local offline,member_offline=snapshot.offline,snapshot.member_offline
     local items={
         {text=_('In cloud bookshelf'),mandatory=member_offline and (text(member_offline.desired)..' · '.._(member_offline.phase=='queued' and 'Pending sync' or 'Needs review'))
             or (type(present)=='boolean' and text(present) or _('Unknown')),select_enabled=false},
-        {text=_('Pinned'),mandatory=text(Flags.display(book,'pinned')),select_enabled=false},
-        {text=_('Private reading'),mandatory=text(Flags.display(book,'private')),select_enabled=false},
+        {text=_('Pinned'),mandatory=text(snapshot.pinned),select_enabled=false},
+        {text=_('Private reading'),mandatory=text(snapshot.private),select_enabled=false},
         {text=_('Finished reading'),mandatory=offline and (text(offline.desired)..' · '.._(offline.phase=='queued' and 'Pending sync' or 'Needs review'))
             or text(finished),select_enabled=false},
     }
     if member_offline then items[#items+1]={text=_('Saved cloud bookshelf state'),mandatory=type(present)=='boolean' and text(present) or _('Unknown'),select_enabled=false} end
     if offline then items[#items+1]={text=_('Saved cloud finished mark'),mandatory=text(finished),select_enabled=false} end
-    if book or type(present)=='boolean' then
-        local stamp=entry.cached_at
+    if snapshot.has_book or type(present)=='boolean' then
+        local stamp=snapshot.cached_at
         local date=type(stamp)=='number' and stamp>=1 and stamp<=4102444800 and os.date('%Y-%m-%d %H:%M',stamp)
         items[#items+1]={text=_('Saved shelf snapshot'),mandatory=date or _('Time unavailable'),select_enabled=false}
     end
     if present==false then
         items[#items+1]={text=_('The last saved bookshelf does not contain this book.'),select_enabled=false}
-    elseif present==true and not book then
+    elseif present==true and not snapshot.has_book then
         items[#items+1]={text=_('Saved status fields are unavailable for this book.'),select_enabled=false}
-    elseif not book then
+    elseif not snapshot.has_book then
         items[#items+1]={text=_('No saved shelf snapshot for this book.'),select_enabled=false}
     end
     local menu
@@ -80,18 +133,17 @@ function M.show(host,id)
         items[#items+1]={text=_('Change cloud membership'),callback=function()
             if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.shelf_membership_write').open(host,id) end
         end}
-        local pending=host.shelf_membership:pending()
-        if pending then
+        if snapshot.membership_pending then
             items[#items+1]={text=_('Check pending bookshelf change'),callback=function()
                 if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.shelf_membership_write').open(host,id,true) end
             end}
         end
     end
-    if host.client and host.library_db.open and id:match('^[1-9]%d*$') and #id<=20 then
+    if host.client and host.library_db.open and numeric_id(id) then
         items[#items+1]={text=_('Change finished mark'),callback=function()
             if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.finish_change').open(host,id) end
         end}
-        if require('weread.ui.finish_change').pending(host) then
+        if snapshot.finish_pending then
             items[#items+1]={text=_('Check pending finished-mark change'),callback=function()
                 if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.finish_change').open(host,id,true) end
             end}
@@ -104,13 +156,13 @@ function M.show(host,id)
         items[#items+1]={text=_('Change started-reading status'),callback=function()
             if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.reading_state_change').open(host,id) end
         end}
-        if require('weread.ui.reading_state_change').pending(host) then
+        if snapshot.reading_pending then
             items[#items+1]={text=_('Check pending started-reading change'),callback=function()
                 if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.reading_state_change').open(host,id,true) end
             end}
         end
     end
-    if host.client and host.library_db.open and id:match('^[1-9]%d*$') and #id<=20 then
+    if host.client and host.library_db.open and numeric_id(id) then
         items[#items+1]={text=_('Change private reading'),callback=function()
             if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.shelf_flag_change').open(host,id) end
         end}
@@ -119,12 +171,11 @@ function M.show(host,id)
         items[#items+1]={text=_('Change cloud pin'),callback=function()
             if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.shelf_flag_change').open(host,id,false,'pinned') end
         end}
-        local pending=require('weread.ui.shelf_flag_change').pending(host)
-        if type(pending)=='table' and pending.metadata and pending.metadata.kind=='pinned' then
+        if snapshot.flag_pending=='pinned' then
             items[#items+1]={text=_('Check pending cloud pin change'),callback=function()
                 if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.shelf_flag_change').open(host,id,true,'pinned') end
             end}
-        elseif pending and id:match('^[1-9]%d*$') and #id<=20 then
+        elseif snapshot.flag_pending and numeric_id(id) then
             items[#items+1]={text=_('Check pending private-reading change'),callback=function()
                 if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.shelf_flag_change').open(host,id,true) end
             end}

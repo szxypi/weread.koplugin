@@ -7,14 +7,16 @@ local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
 local M={}
 local function context(host)
+    local document=host.ui and host.ui.document
     return {account=host.library_db:accountKey(),epoch=host.discovery_epoch or 0,
-        session=host._reader_session_gen,document=host.ui and host.ui.document,
+        session=host._reader_session_gen,document=document,file=document and document.file,
         parent=host._book_detail_view,owner=host.shelf_view}
 end
 local function current(host,ctx)
     return not host._weread_suspended and ctx.account and ctx.account==host.library_db:accountKey()
         and ctx.epoch==(host.discovery_epoch or 0)
         and ctx.session==host._reader_session_gen and ctx.document==(host.ui and host.ui.document)
+        and (not ctx.document or ctx.document.file==ctx.file)
         and ctx.parent==host._book_detail_view and ctx.owner==host.shelf_view
         and (not ctx.owner or not ctx.owner._shelf_closed)
 end
@@ -83,7 +85,8 @@ local function read(host,owner,modules)
     for _,record in ipairs(records) do
         local entry=record.value
         record.title=usable_title(entry.title) or titles[entry.book_id]
-        record.value={book_id=entry.book_id,id=entry.id,phase=entry.phase,before=entry.before,desired=entry.desired}
+        record.value={book_id=entry.book_id,id=entry.id,phase=entry.phase,created_at=string.format('%.0f',entry.created_at),
+            before=entry.before,desired=entry.desired}
     end
     return {records=records}
 end
@@ -111,20 +114,57 @@ function M.show(host)
         return active() and not menu._offline_worker and type(item)=='table' and item.offline_index
             and menu.item_table[item.offline_index]==item
     end
+    local function stop_worker(widget)
+        local worker=widget._offline_worker;widget._offline_worker=nil
+        if worker then worker:cancel() end
+        if widget._offline_notice then UI:unschedule(widget._offline_notice);widget._offline_notice=nil end
+        if widget._offline_busy and host.busy_message==widget._offline_busy then host:closeBusy() end
+        widget._offline_busy=nil
+    end
+    local function start_worker(limit,task,done,show_notice)
+        local ok,worker=pcall(function()
+            return require('weread.lib.memory_worker'):new{
+                scheduler=UI,codec=host.client,max_bytes=limit,fast_start=true,
+            }
+        end)
+        if not ok or not worker then if active() then done() end;return end
+        menu._offline_worker=worker
+        if show_notice then
+            menu._offline_notice=function()
+                if not active() or menu._offline_worker~=worker or host.busy_message then return end
+                host:showBusy(_('Checking saved shelf status…\nTap or press a key to cancel.'),function()
+                    if menu._offline_worker==worker then stop_worker(menu) end
+                end)
+                menu._offline_busy=host.busy_message
+            end
+            UI:scheduleIn(.35,menu._offline_notice)
+        end
+        local function complete(result)
+            if menu._offline_worker~=worker then return end
+            stop_worker(menu)
+            if active() then done(result) end
+        end
+        local started,running=pcall(worker.start,worker,task,complete)
+        if not started or not running then complete() end
+    end
     local function select_item(item)
         if not valid_item(item) then return end
         local record=item.offline_record
-        local entry=record.value
-        local ok,fresh,reason=pcall(modules[record.kind].get,host,entry.book_id)
-        if not valid_item(item) then return end
-        if not ok or reason then host:showInfo(_('Could not read offline changes.'));return end
-        if not fresh or fresh.id~=entry.id or fresh.phase~=entry.phase
-            or fresh.before~=entry.before or fresh.desired~=entry.desired then
-            load(true)
-            return
-        end
-        M.cancel(host)
-        require('weread.ui.shelf_state').show(host,entry.book_id)
+        local id=record.value.book_id
+        local ShelfState=require('weread.ui.shelf_state')
+        start_worker(nil,function()
+            local snapshot,reason=ShelfState.read(host,id,record)
+            return {snapshot=snapshot,changed=reason=='changed'}
+        end,function(result)
+            if not valid_item(item) then return end
+            if type(result)=='table' and result.changed==true then load(true);return end
+            local snapshot=type(result)=='table' and result.snapshot
+            if type(snapshot)~='table' or snapshot.book_id~=id or snapshot.account~=owner.account then
+                host:showInfo(_('Could not read offline changes.'));return
+            end
+            M.cancel(host)
+            ShelfState.show(host,id,snapshot)
+        end,true)
     end
     local row_layout={__index=function(item,key)
         local record=item.offline_record
@@ -148,8 +188,7 @@ function M.show(host)
     local close=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
         if host._offline_changes_menu==widget then host._offline_changes_menu=nil end
-        local worker=widget._offline_worker;widget._offline_worker=nil
-        if worker then worker:cancel() end
+        stop_worker(widget)
         if close then return close(widget,...) end
     end
     if owner.owner then Popup.show(owner.owner,menu,function() end) end
@@ -161,29 +200,15 @@ function M.show(host)
         return items
     end
     load=function(refresh)
-        local ok,worker=pcall(function()
-            return require('weread.lib.memory_worker'):new{
-                scheduler=UI,codec=host.client,max_bytes=4*1024*1024,fast_start=true,
-            }
-        end)
-        if not ok or not worker then
-            menu:switchItemTable(nil,status_row('Could not read offline changes.'));return
-        end
-        menu._offline_worker=worker
         if refresh then menu:switchItemTable(nil,status_row('Loading offline changes…')) end
-        local function complete(result)
-            if menu._offline_worker~=worker then return end
-            menu._offline_worker=nil
-            if not active() then return end
+        start_worker(4*1024*1024,function() return read(host,owner,modules) end,function(result)
             local records=type(result)=='table' and result.records
             if type(records)~='table' then
                 menu:switchItemTable(nil,status_row('Could not read offline changes.'));return
             end
             menu:switchItemTable(nil,#records==0 and status_row('No offline changes.') or rows(records))
             if refresh then host:showInfo(_('Offline changes have changed. The list was refreshed.')) end
-        end
-        local started,running=pcall(worker.start,worker,function() return read(host,owner,modules) end,complete)
-        if not started or not running then complete() end
+        end)
     end
     load()
     return true

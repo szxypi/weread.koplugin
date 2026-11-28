@@ -99,4 +99,13 @@ for _,id in ipairs({'42','CB_abc'}) do
     row(menu,'Check started-reading status').callback()
     expect(not opened and stopped>0,'dismissed status menu retained reading action')
 end
+host,value=fixture();value.entry={present=false,cached_at=1000,book={secret=0,payload='unrelated'}}
+local snapshot=assert(State.read(host,'42'))
+host.library_db.getShelfStatus=function() error('prepared status was reread') end
+expect(not snapshot.book and snapshot.book_id=='42' and snapshot.private==false and snapshot.present==false,
+    'status projection did not preserve false or limit returned data')
+expect(State.show(host,'42',snapshot) and row(host._shelf_state_menu,'In cloud bookshelf').mandatory=='No',
+    'prepared status did not render')
+value.account='b'
+expect(not State.show(host,'42',snapshot) and not host._shelf_state_menu,'prepared status escaped account scope')
 print('PASS: shelf status native menu coordination ('..checks..' checks)')

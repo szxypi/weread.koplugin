@@ -261,7 +261,9 @@ local ok,reason=pcall(function()
             if entry.text==queued.title and entry.mandatory:find(tr('Pending sync'),1,true) then item=entry end
         end
         assert(item and item.mandatory:find(tr('Add to shelf'),1,true))
-        item.callback();assert(plugin._shelf_state_menu and not plugin._offline_changes_menu)
+        item.callback()
+        pump(function() return not menu._offline_worker end)
+        assert(plugin._shelf_state_menu and not plugin._offline_changes_menu)
     end
     if input.permit_writes then
         report.phase='add'
