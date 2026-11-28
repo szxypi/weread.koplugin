@@ -160,6 +160,25 @@ if empty_local then
         local_results=2,local_network_requests=0}))
     os.exit(0)
 end
+local control,count
+if renewal_test or offline_fallback then
+    local http,ltn12=require('socket.http'),require('ltn12')
+    local endpoint=settings.mock_endpoint
+    control=function(value)
+        local bytes=plugin.client:json_encode(value)
+        local _,code=http.request{url=endpoint..'/__control',proxy=endpoint,method='POST',
+            headers={['content-type']='application/json',['content-length']=#bytes},source=ltn12.source.string(bytes),sink=ltn12.sink.null()}
+        assert(code==200)
+    end
+    count=function(path)
+        local chunks={};local _,code=http.request{url=endpoint..'/__state',proxy=endpoint,sink=ltn12.sink.table(chunks)}
+        assert(code==200);local total=0
+        for _i,value in ipairs(plugin.client:json_decode(table.concat(chunks)).totals) do
+            if value.path==path then total=total+value.count end
+        end
+        return total
+    end
+end
 if offline_fallback then
     local _=require('weread.lib.i18n').tr
     local network_before=tonumber(network[0])
@@ -191,6 +210,36 @@ if offline_fallback then
     assert(warned and owner.state.pages==1 and #owner.value==1 and not owner.job,
         'disconnect discarded the online page')
     local warning=UI:getTopmostVisibleWidget();if warning and warning~=owner.menu then UI:close(warning) end
+    assert(tonumber(network[0])==before_disconnect)
+    plugin.isNetworkOnline=function() return true end;plugin.isNetworkConnected=plugin.isNetworkOnline
+    control{match='/web/book/search_v2',times=1,status=401,web_renewal_mode='rotate'}
+    local auth=require('weread.lib.web_authorization')
+    local original_run=auth.run
+    network[1]=0
+    auth.run=function(...)
+        local result=original_run(...)
+        network[1]=1
+        socket.sleep(8)
+        return result
+    end
+    local items,state=owner.menu.item_table,owner.state
+    local anchor=assert(reader.document:getXPointer())
+    owner.menu:onMenuSelect(items[1])
+    wait(function() return owner.recovery and network[1]==1 end)
+    assert(count('/web/login/renewal')==1 and plugin.web_renewal.store:read().phase=='pending')
+    local pid=assert(plugin.web_renewal.worker.job).pid
+    before_disconnect=tonumber(network[0]);warned=false
+    plugin.isNetworkOnline=function() return false end;plugin.isNetworkConnected=plugin.isNetworkOnline
+    plugin:onNetworkDisconnected()
+    assert(warned and not owner.job and not owner.recovery and not plugin._web_renewal_request
+        and plugin._book_search_owner==owner and owner.state==state and owner.menu.item_table==items
+        and #owner.value==1 and reader.document:getXPointer()==anchor,
+        'disconnect during renewal discarded the result or changed the reading page')
+    wait(function() return require('ffi/util').isSubProcessDone(pid) end)
+    auth.run=original_run
+    assert(plugin.web_renewal.store:read().phase=='pending' and count('/web/login/renewal')==1,
+        'disconnect replayed or erased the unconfirmed renewal')
+    warning=UI:getTopmostVisibleWidget();if warning and warning~=owner.menu then UI:close(warning) end
     local fallback
     for _i,item in ipairs(owner.menu.item_table) do if item.text==_('Search downloaded chapters') then fallback=item end end
     assert(fallback,'disconnect did not offer cached search');owner.menu:onMenuSelect(fallback)
@@ -201,7 +250,7 @@ if offline_fallback then
     assert(#cached.value==2 and tonumber(network[0])==before_disconnect,'disconnect fallback made a request or missed results')
     plugin:cancelBookSearch()
     print('\nWEREAD_BOOK_SEARCH_UI='..require('json').encode({result='PASS',offline_entry=true,disconnect_fallback=true,
-        cloud_results_preserved=true,offline_results=2,offline_network_requests=0}))
+        cloud_results_preserved=true,offline_results=2,offline_network_requests=0,renewal_pending_preserved=true}))
     os.exit(0)
 end
 local last_info
@@ -253,24 +302,7 @@ if cancel_only or cancel_resume then
         os.exit(0)
     end
 end
-local control,count
 if renewal_test then
-    local http,ltn12=require('socket.http'),require('ltn12')
-    local endpoint=settings.mock_endpoint
-    control=function(value)
-        local bytes=plugin.client:json_encode(value)
-        local _,code=http.request{url=endpoint..'/__control',proxy=endpoint,method='POST',
-            headers={['content-type']='application/json',['content-length']=#bytes},source=ltn12.source.string(bytes),sink=ltn12.sink.null()}
-        assert(code==200)
-    end
-    count=function(path)
-        local chunks={};local _,code=http.request{url=endpoint..'/__state',proxy=endpoint,sink=ltn12.sink.table(chunks)}
-        assert(code==200);local total=0
-        for _i,value in ipairs(plugin.client:json_decode(table.concat(chunks)).totals) do
-            if value.path==path then total=total+value.count end
-        end
-        return total
-    end
     control{match='/web/book/search_v2',times=1,status=401,web_renewal_mode='rotate'}
 end
 if cancel_resume then

@@ -293,6 +293,17 @@ for _i,item in ipairs(owner.menu.items) do if item.text=='Search downloaded chap
 expect(offline_action~=nil,'disconnect did not offer downloaded chapters')
 offline_action.callback();expect(cached_calls==1 and cached_request.keyword=='term','disconnect fallback lost the query')
 cached_calls=0;online=true;Search.cancel(host)
+owner=open_and_submit();local lost_worker=active_worker;online=false
+Search.network_disconnected(host)
+expect(not host._book_search_owner and not owner.job and cached_calls==1 and cached_request.keyword=='term',
+    'network event did not preserve an in-flight first query')
+lost_worker:complete()
+expect(owner.state.pages==0 and #owner.value==0,'disconnected first worker committed a late result')
+cached_calls=0;online=true
+owner=open_and_submit();account='456';online=false
+Search.network_disconnected(host)
+expect(not host._book_search_owner and not owner.job and cached_calls==0,'disconnect opened a previous account’s local query')
+account='123';online=true
 owner=open_and_submit();access_current=false;active_worker:complete();access_current=true
 expect(owner.state.pages==0 and #owner.value==0 and not host._book_search_owner
     and host.info=='WeRead login changed. Search again.','changed authorization committed a stale response')
@@ -316,6 +327,26 @@ expect(navigation_calls==nav_before and not owner.navigation,'result navigation 
 fetch_mode='ok';renewal.callback(true);active_worker:complete()
 expect(owner.state.pages==2 and #owner.value==2,'renewed later page repeated or lost results')
 Search.cancel(host)
+fetch_mode='ok';owner=open_and_submit();active_worker:complete()
+fetch_mode='expired';owner.menu.items[1].callback();active_worker:complete();renewal=pending_renewal
+local pages,items=owner.state,owner.menu.items;local renewals_before_disconnect=renewals
+online=false;Search.network_disconnected(host)
+expect(not renewal.guard() and not owner.recovery and not host.busy_message and host._book_search_owner==owner
+    and owner.state==pages and owner.menu.items==items and #owner.value==1 and host.info=='offline',
+    'disconnect during renewal discarded results or redrew the menu')
+renewal.callback(true)
+expect(not owner.job and owner.state==pages,'late renewal retried after disconnect')
+online=true;owner.menu.items[1].callback();active_worker:complete()
+expect(renewals==renewals_before_disconnect and not owner.recovery and owner.state==pages,
+    'reconnect replayed the renewal for the same page')
+fetch_mode='ok';owner.menu.items[1].callback();active_worker:complete()
+expect(owner.state.finished and #owner.value==2,'explicit retry did not resume from the same cursor')
+Search.cancel(host)
+fetch_mode='expired';owner=open_and_submit();active_worker:complete();renewal=pending_renewal
+online=false;renewal.callback(false,'session_changed')
+expect(not host._book_search_owner and owner.state.pages==0 and cached_request.keyword=='term' and cached_calls==1,
+    'offline renewal completion without a disconnect event lost the original query')
+cached_calls=0;online=true
 fetch_mode='expired';synchronous_renewal=true;owner=open_and_submit();active_worker:complete();synchronous_renewal=false
 expect(owner.job and not owner.recovery,'synchronous renewal lost the replacement page worker')
 active_worker:complete();expect(owner.state.pages==1 and #owner.value==1,'synchronous renewal failed to display results')

@@ -566,7 +566,8 @@ def main():
                 if args.search_cancel_resume:expected['cancel_resume']=True
                 if args.search_offline_fallback:
                     expected=dict(result='PASS',offline_entry=True,disconnect_fallback=True,
-                                  cloud_results_preserved=True,offline_results=2,offline_network_requests=0)
+                                  cloud_results_preserved=True,offline_results=2,offline_network_requests=0,
+                                  renewal_pending_preserved=True)
                 if args.search_no_login_fallback:
                     expected=dict(result='PASS',signed_out_entry=True,offline_results=2,network_requests=0)
                 if args.search_empty_local:
@@ -580,12 +581,12 @@ def main():
                 if args.search_fallback_early:search_requests=3
                 if not args.search_missing and not args.search_renewal and not args.search_current_fallback and not args.search_select_chapter:
                     search_requests+=1 # reopen the online results after the offline handoff
-                if args.search_offline_fallback:search_requests=1
+                if args.search_offline_fallback:search_requests=2
                 if args.search_no_login_fallback:search_requests=0
                 if args.search_empty_local:search_requests=1
                 if args.search_cancel_only:search_requests=0
                 assert server.request_totals[('/web/book/search_v2','')]==search_requests, 'unexpected search request count'
-                assert server.request_totals[('/web/login/renewal','')]==(2 if args.search_renewal else 0), 'unexpected renewal count'
+                assert server.request_totals[('/web/login/renewal','')]==(2 if args.search_renewal else int(args.search_offline_fallback)), 'unexpected renewal count'
                 assert server.request_totals[('/web/book/read','')]==0, 'search navigation wrote reading progress'
                 if args.search_local_interrupt:
                     from fetch_weread_epub import weread_e
@@ -594,7 +595,7 @@ def main():
                     assert len(first_reads)==1, 'resuming download requested the completed chapter again'
                 for event in server.events:
                     if event['method']=='POST':
-                        assert (args.search_renewal and event['path'] in {'/__control','/web/login/renewal'}
+                        assert ((args.search_renewal or args.search_offline_fallback) and event['path'] in {'/__control','/web/login/renewal'}
                             or event['path']=='/web/book/chapterInfos'
                             or event['path'] in {'/web/book/chapter/e_0','/web/book/chapter/e_1',
                                                  '/web/book/chapter/e_2','/web/book/chapter/e_3'}), 'unexpected modifying request'

@@ -79,6 +79,25 @@ local function try_downloaded(host,owner)
 end
 
 local render,fetch_page,switch_search,choose_chapter,restore_search
+local function offline_search(host,owner)
+    if try_downloaded(host,owner) then return true end
+    owner.local_available=true
+    -- Completed online pages already offer local search. Preserve their
+    -- current menu items and focus when only the network has changed.
+    if not owner.state or owner.state.pages==0 then render(host,owner) end
+    host:showOffline(_('Search entire book'))
+    return false
+end
+
+function M.network_disconnected(host)
+    local owner=host._book_search_owner
+    if not owner or not (owner.job or owner.recovery) then return end
+    if not current(host,owner) then M.cancel(host);return end
+    stop_work(host,owner)
+    stop_recovery(host,owner)
+    offline_search(host,owner)
+end
+
 render=function(host,owner)
     if not current(host,owner) or not owner.menu then return end
     Popup.redraw(owner.menu,function()
@@ -278,10 +297,7 @@ end
 
 fetch_page=function(host,owner,recovered)
     if not current(host,owner) or not owner.state or owner.job or owner.recovery or owner.navigation then return false end
-    if not NetworkLink.available(host) then
-        if try_downloaded(host,owner) then return true end
-        owner.local_available=true;render(host,owner);host:showOffline(_('Search entire book'));return false
-    end
+    if not NetworkLink.available(host) then return offline_search(host,owner) end
     local access=Access.capture(host.settings)
     if not access or not access.web then
         if try_downloaded(host,owner) then return true end
@@ -304,6 +320,7 @@ fetch_page=function(host,owner,recovered)
         if type(value)=='table' and value.reason=='web_http_401' and value.page==nil
             and type(value.state)=='table' and value.state.book==owner.id and value.state.keyword==owner.keyword
             and value.state.pages==previous.pages and not recovered and owner.recovery_state~=previous then
+            if not NetworkLink.available(host) then offline_search(host,owner);return end
             local renewal=require('weread.ui.web_renewal')
             owner.recovery_state=previous
             local recovery={};owner.recovery=recovery
@@ -317,6 +334,7 @@ fetch_page=function(host,owner,recovered)
                 if owner.recovery~=recovery then return end
                 stop_recovery(host,owner)
                 if not current(host,owner) or owner.state~=previous then M.cancel(host);return end
+                if not NetworkLink.available(host) then offline_search(host,owner);return end
                 if reason=='session_changed' then M.cancel(host);return end
                 if not ok then owner.local_available=true;render(host,owner);host:showInfo(renewal.error_text(reason));return end
                 local fresh=Access.capture(host.settings)
@@ -389,10 +407,7 @@ local function prepare_catalog(host,owner,chapters)
     local prepared=Reading.catalog(chapters)
     if prepared then begin_search(host,owner,prepared);return end
     if not NetworkLink.available(host) then
-        if not try_downloaded(host,owner) then
-            owner.local_available=true;render(host,owner);host:showOffline(_('Search entire book'))
-        end
-        return
+        offline_search(host,owner);return
     end
     local WorkerSettings=require('weread.lib.worker_settings')
     local fingerprint=WorkerSettings.fingerprint(host.settings)
