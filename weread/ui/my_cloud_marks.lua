@@ -12,6 +12,7 @@ local UI=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local MAX_PREVIEWS=128
+local TITLE_WIRE_LIMIT=2*1024*1024
 local INLINE_SEARCH_ROWS,INLINE_SEARCH_BYTES=128,64*1024
 local function same_scope(host,owner)
     return owner.account==host.library_db:accountKey() and owner.account~=nil
@@ -61,7 +62,7 @@ end
 local function chapter_title(owner,row)
     if owner.thoughts and row.chapterName and row.chapterName~='' then return row.chapterName end
     return owner.chapter_titles and owner.chapter_titles[row.chapterUid]
-        or owner.catalog_titles and owner.catalog_titles[row.chapterUid]
+        or owner.catalog_titles and owner.catalog_titles[tostring(row.chapterUid)]
 end
 local function chapter(owner,row)
     return chapter_title(owner,row) or _('Chapter unavailable')
@@ -136,6 +137,46 @@ local function sort_dialog(host,owner)
     Popup.show(owner.menu,dialog)
 end
 
+local function catalog_titles(host,owner,value,titles,wire_limit)
+    local found={}
+    if owner.thoughts or not value or type(host.library_db.getChapterTitles)~='function' then return found end
+    local missing,seen={},{}
+    for _,item in ipairs(value.updated) do
+        local uid=item.chapterUid
+        if type(uid)=='number' and uid>0 and not titles[uid] and not seen[uid] then
+            missing[#missing+1]=tostring(uid);seen[uid]=true
+        end
+    end
+    if #missing==0 then return found end
+    local ok,result=pcall(host.library_db.getChapterTitles,host.library_db,owner.id,missing)
+    if not ok or type(result)~='table' then return found end
+    local size=2
+    for _,uid in ipairs(missing) do
+        local title=result[uid]
+        if Data.valid_text(title,4096,false,true) then
+            -- Account for the JSON key and worst-case escaping. Very large
+            -- title tables can still use the ordinary catalog lookup.
+            size=size+#uid+6*#title+8
+            if wire_limit and size>wire_limit then return nil end
+            found[uid]=title
+        end
+    end
+    return found
+end
+
+local function snapshot_catalog_titles(host,owner,value)
+    if not value or owner.thoughts then return {} end
+    local titles={}
+    for _,item in ipairs(value.chapters or {}) do titles[item.chapterUid]=item.title end
+    return catalog_titles(host,owner,value,titles,TITLE_WIRE_LIMIT)
+end
+
+local function use_snapshot(owner,value,titles)
+    owner.value=value
+    owner.catalog_titles=titles
+    owner.catalog_title_source=titles and value or nil
+end
+
 local function ordered_rows(host,owner)
     local view=owner.note_view
     if not view or view.value~=owner.value then
@@ -144,25 +185,9 @@ local function ordered_rows(host,owner)
         local titles={}
         for _i,item in ipairs(value and value.chapters or {}) do titles[item.chapterUid]=item.title end
         owner.chapter_titles=titles
-        owner.catalog_titles={}
-        if not owner.thoughts and type(host.library_db.getChapterTitles)=='function' then
-            local missing,seen={},{}
-            for _i,item in ipairs(rows) do
-                local uid=item.chapterUid
-                if type(uid)=='number' and uid>0 and not titles[uid] and not seen[uid] then
-                    missing[#missing+1]=tostring(uid);seen[uid]=true
-                end
-            end
-            if #missing>0 then
-                local ok,result=pcall(host.library_db.getChapterTitles,host.library_db,owner.id,missing)
-                if ok and type(result)=='table' then
-                    for _,uid in ipairs(missing) do
-                        if Data.valid_text(result[uid],4096,false,true) then
-                            owner.catalog_titles[tonumber(uid)]=result[uid]
-                        end
-                    end
-                end
-            end
+        if owner.catalog_title_source~=value then
+            owner.catalog_titles=catalog_titles(host,owner,value,titles)
+            owner.catalog_title_source=value
         end
         view={value=value,rows=rows}
         owner.note_view=view
@@ -446,7 +471,8 @@ refresh=function(host,owner,resume_draft,automatic)
     host:showBusy(_(owner.labels.loading),function() if owner.context==context then stop(host,owner) end end)
     context.busy=host.busy_message
     if not owner.worker then
-        local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=Store.MAX_PAYLOAD} end)
+        local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{
+            scheduler=UI,codec=host.client,max_bytes=Store.MAX_PAYLOAD+TITLE_WIRE_LIMIT+65536} end)
         if not ok then stop(host,owner);failed();return false end
         owner.worker=worker
     end
@@ -477,7 +503,7 @@ refresh=function(host,owner,resume_draft,automatic)
             if type(changed)=='function' then changed(host,value) end
         end
         local resume=context.resume_draft and owner.generation==context.generation and not owner.menu._shelf_popup
-        owner.value=value;render(host,owner)
+        use_snapshot(owner,value,result.catalog_titles);render(host,owner)
         if resume and current(host,owner) and not owner.menu._shelf_popup then
             require('weread.ui.thought_editor').resume(host,owner,context.resume_draft.key,context.resume_draft.token,current,render)
         end
@@ -486,7 +512,9 @@ refresh=function(host,owner,resume_draft,automatic)
         if not valid() then stop(host,owner);return false end
         local ok,started=pcall(owner.worker.start,owner.worker,function()
             local success,value=pcall(owner.data.fetch,host.client,owner.id,access,{recover_auth=host.native_renewal~=nil and not context.recovery_attempted})
-            return success and value or {native_expired=value==(owner.data.EXPIRED or 'my_marks/native_expired')}
+            if not success then return {native_expired=value==(owner.data.EXPIRED or 'my_marks/native_expired')} end
+            value.catalog_titles=snapshot_catalog_titles(host,owner,value)
+            return value
         end,complete)
         if not ok or not started then stop(host,owner);failed();return false end
         return true
@@ -579,9 +607,9 @@ local function load_snapshot(host,owner,source,valid,done)
     if source.saved_note_open or not valid() then return false end
     local ok,worker=pcall(function()
         return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,
-            max_bytes=Store.MAX_PAYLOAD+65536,fast_start=true}
+            max_bytes=Store.MAX_PAYLOAD+TITLE_WIRE_LIMIT+65536,fast_start=true}
     end)
-    if not ok or not worker then done(nil,false);return false end
+    if not ok or not worker then done(false);return false end
     if host._my_marks_loading_source then M.cancel_saved(host,host._my_marks_loading_source) end
     local job={worker=worker,previous=host._my_marks_owner};source.saved_note_open=job
     host._my_marks_loading_source=source
@@ -603,17 +631,19 @@ local function load_snapshot(host,owner,source,valid,done)
         if source.saved_note_open~=job then return end
         M.cancel_saved(host,source)
         if not still_current() then return end
-        if type(result)~='table' or result.read~=true then done(nil,false);return end
+        if type(result)~='table' or result.read~=true then done(false);return end
         local snapshot=result.snapshot
         if snapshot~=nil and (type(snapshot)~='table' or snapshot.book_id~=owner.id) then
-            done(nil,false);return
+            done(false);return
         end
-        done(snapshot,true)
+        use_snapshot(owner,snapshot,result.catalog_titles)
+        done(true)
     end
     -- An empty cache is a valid read. An unsuccessful worker must not trigger
     -- the automatic cloud refresh used when a book has no saved notes yet.
     local started,active=pcall(worker.start,worker,function()
-        return {read=true,snapshot=owner.store:read(owner.id)}
+        local value=owner.store:read(owner.id)
+        return {read=true,snapshot=value,catalog_titles=snapshot_catalog_titles(host,owner,value)}
     end,complete)
     if not started or not active then complete();return false end
     return true
@@ -635,13 +665,12 @@ function M.open(host,id,variant,options)
     local function valid() return not options.current or options.current() end
     if not valid() then return false end
     M.cancel_saved(host,source)
-    return load_snapshot(host,owner,source,valid,function(snapshot,ok)
+    return load_snapshot(host,owner,source,valid,function(ok)
         if not ok then
             host:showInfo(_(request and 'Could not open the original notes. Your local draft is kept.'
                 or 'Could not open saved notes.'))
             return
         end
-        owner.value=snapshot
         if present(host,owner,request) and options.on_open then options.on_open(owner) end
     end)
 end
@@ -651,9 +680,8 @@ local function open_saved(host,id,variant,note_id,source,valid,done)
     if not Data.display_id(id) or not host.library_db then done(false);return false end
     local owner=new_owner(host,id,variant)
     if not owner then done(false);return false end
-    return load_snapshot(host,owner,source,valid,function(snapshot)
-        if not snapshot then done(false);return end
-        owner.value=snapshot
+    return load_snapshot(host,owner,source,valid,function(ok)
+        if not ok or not owner.value then done(false);return end
         done(present(host,owner,nil,note_id))
     end)
 end

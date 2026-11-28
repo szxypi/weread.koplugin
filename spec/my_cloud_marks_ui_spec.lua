@@ -407,12 +407,16 @@ local bookmark_view=snapshot();bookmark_view.updated[2].range='25'
 host,value=fixture(bookmark_view)
 bookmark_view.chapters={}
 local title_reads=0
+local in_title_worker=false
 host.library_db.getChapterTitles=function(_self,id,ids)
+    assert(in_title_worker,'chapter titles were read on the interface')
     title_reads=title_reads+1
     assert(id=='900001' and #ids==1 and ids[1]=='7')
     return {['7']='缓存章节'}
 end
-expect(Marks.show(host,'900001','bookmarks'),'offline bookmark view rejected')
+expect(Marks.open(host,'900001','bookmarks') and title_reads==0 and not host._my_marks_menu,'offline bookmark view rejected or read synchronously')
+in_title_worker=true;local cached_bookmark=value.task();in_title_worker=false
+value.complete(cached_bookmark)
 menu=host._my_marks_menu
 expect(menu.title=='My cloud bookmarks' and host._my_marks_owner.filter==0,'bookmark scope/title lost')
 expect(not pcall(row,menu,'All cloud marks') and not pcall(row,menu,'合成引用'),'bookmark view exposed other types')
@@ -423,6 +427,16 @@ row(menu,'缓存章节').callback()
 expect(menu._shelf_popup.buttons_table[1][1].id=='open_bookmark' and menu._shelf_popup.buttons_table[2][1].id=='delete_bookmark','point without preview lost actions')
 expect(menu._shelf_popup.text:find('No saved quote text.',1,true),'missing server preview synthesized')
 expect(title_reads==1,'searching existing notes repeated the chapter title lookup')
+UI:close(menu._shelf_popup)
+value.online=true
+local old_fetch=Data.fetch
+Data.fetch=function() return bookmark_view end
+row(menu,'Refresh my cloud marks').callback()
+in_title_worker=true;local refreshed_bookmark=value.task();in_title_worker=false
+Data.fetch=old_fetch
+value.complete(refreshed_bookmark)
+expect(title_reads==2 and row(menu,'缓存章节') and value.writes==1,
+    'refresh discarded the cached chapter title or repeated its lookup on the interface')
 Marks.cancel(host)
 expect(not Marks.show(host,'900001','untrusted_table'),'arbitrary personal note mode accepted')
 -- Cross-book draft restoration resumes only after the owned reference is

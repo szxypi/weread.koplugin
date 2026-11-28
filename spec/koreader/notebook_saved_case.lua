@@ -4,6 +4,8 @@ return function(host,mode,catalog,counters,wait,tick)
     local Catalog=require('weread.ui.notebook_catalog')
     local Stored=require('weread.lib.notebook_catalog_store')
     local Notes=require('weread.lib.my_cloud_marks_store')
+    local ffi=require('ffi')
+    local parent=tonumber(ffi.C.getpid())
     local tr=require('weread.lib.plugin_util').tr
     local account=host.library_db:accountKey()
     local id='900099'
@@ -58,8 +60,17 @@ return function(host,mode,catalog,counters,wait,tick)
     host:cancelMyCloudMarks()
     saved:onMenuSelect(saved.item_table[1])
     choices=assert(saved._shelf_popup)
+    local get_titles=host.library_db.getChapterTitles
+    counters[83]=0
+    host.library_db.getChapterTitles=function(self,book,ids)
+        assert(tonumber(ffi.C.getpid())~=parent,'bookmark title lookup ran on the interface')
+        counters[83]=counters[83]+1
+        return get_titles(self,book,ids)
+    end
     choices.buttons[3][1].callback()
     wait(function() return not saved.saved_note_open end)
+    host.library_db.getChapterTitles=get_titles
+    assert(counters[83]==1,'bookmark chapter name was not resolved alongside the saved snapshot')
     opened=assert(host._my_marks_owner)
     assert(opened.id==id and opened.bookmarks and not opened.context)
     local bookmark=assert(find(opened.menu,'my_note_id','saved-point-extra'),'bookmark without preview was lost')
@@ -73,8 +84,6 @@ return function(host,mode,catalog,counters,wait,tick)
             markText='合成示例 😀 filterword '..index,createTime=index}
     end
     assert(marks:write{schema=1,book_id=id,fetched_at=1000,chapters=previous.chapters,updated=many})
-    local ffi=require('ffi')
-    local parent=tonumber(ffi.C.getpid())
     local read,interface_reads=Notes.read,0
     counters[82]=0
     Notes.read=function(self,book_id)
