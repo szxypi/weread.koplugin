@@ -14,7 +14,9 @@ return function(reader,host,book,id,path,dir,pump)
         for i=1,20000 do
             catalog[i]={chapterUid=tostring(40000+i),title=('合成长目录章节 %05d'):format(i),wordCount=8000}
         end
-        catalog[9999],catalog[10000],catalog[10001]=chapters[1],chapters[2],chapters[3]
+        for i=1,3 do
+            catalog[9998+i]={chapterUid=chapters[i].chapterUid,title=chapters[i].title,wordCount=8000}
+        end
         assert(library:putChapters(id,catalog))
         local catalog_path=assert(Content.catalog_cache_path(host.settings,book))
         local hidden=catalog_path..'.quick-test'
@@ -26,7 +28,7 @@ return function(reader,host,book,id,path,dir,pump)
         function host:ensureChaptersLoaded(target,read_only)
             if tonumber(ffi.C.getpid())==pid then
                 local caller=debug.getinfo(2,'S').source
-                assert(not caller:find('weread/ui/reader_navigation.lua',1,true),'quick menu read the catalog on the interface')
+                assert(not caller:find('weread/ui/reader_navigation.lua',1,true),'reader controls read the catalog on the interface')
                 -- Other reader events still see the fixture's ordinary catalog.
                 return original
             end
@@ -42,6 +44,9 @@ return function(reader,host,book,id,path,dir,pump)
                 assert(#encoded<4096 and value.nearby.index==10000 and value.nearby.previous=='1'
                     and value.nearby.current=='2' and value.nearby.next=='3',
                     'quick menu transferred the whole catalog or lost the chapter ordinals')
+            end
+            if type(value)=='table' and value.weights then
+                assert(#encoded<256 and value.weights.chapter==8000,'progress transferred the catalog')
             end
             return encoded
         end
@@ -66,12 +71,49 @@ return function(reader,host,book,id,path,dir,pump)
         local quick=assert(UI:getTopmostVisibleWidget())
         assert(quick:getButtonById('previous_chapter').enabled~=false
             and quick:getButtonById('next_chapter').enabled~=false and quick:getButtonById('chapter_list').enabled~=false)
-        UI:close(quick)
+        local function select_progress(menu)
+            UI:forceRePaint();assert(menu:getButtonById('reader_progress')):onTapSelectButton()
+        end
+        local function open_quick()
+            assert(host:onShowWeReadQuickMenu())
+            pump(function() return not host._cached_chapter_open end)
+            return assert(UI:getTopmostVisibleWidget())
+        end
+        slow=true
+        select_progress(quick)
+        pump(function() return host._cached_chapter_open~=nil end)
+        pending=host._cached_chapter_open
+        reader.rolling:onGotoPage(page==1 and 2 or 1)
+        pump(function() return not host._cached_chapter_open end)
+        assert(not pending.worker.job and not host._weread_reader_progress and UI:getTopmostVisibleWidget()==reader,
+            'a delayed estimate interrupted the new reading page')
+        reader.rolling:onGotoPage(page)
+        slow=false
+        quick=open_quick()
+        catalog[1].wordCount=16000
+        assert(library:putChapters(id,catalog))
+        select_progress(quick)
+        pump(function() return host._weread_reader_progress~=nil end)
+        local progress=assert(host._weread_reader_progress)
+        local expected=(10000+progress.snapshot.percent/100)/20001*100
+        assert(progress.whole_estimate and math.abs(progress.whole_estimate-expected)<1e-7,
+            'whole-book estimate did not use the refreshed 20,000-chapter weights')
+        UI:close(progress.dialog)
+        quick=open_quick()
+        catalog[1].wordCount=nil
+        assert(library:putChapters(id,catalog))
+        select_progress(quick)
+        pump(function() return host._weread_reader_progress~=nil end)
+        progress=assert(host._weread_reader_progress)
+        assert(not progress.whole_estimate and progress.bar and progress.dialog:getButtonById('progress_input').enabled~=false,
+            'an incomplete catalog disabled the current-chapter progress controls')
+        UI:close(progress.dialog)
         host.ensureChaptersLoaded,host.isNetworkLinkAvailable=ensure,link
         host.client.json_encode=encode
         assert(os.rename(hidden,catalog_path))
         assert(library:putChapters(id,original))
         print('PASS: offline quick menu uses a compact 20,000-chapter catalog preview and cancels on page changes')
+        print('PASS: offline progress reads fresh 20,000-chapter weights in the background and preserves local controls')
     end
     local shadow={};for key,value in pairs(book) do shadow[key]=value end
     shadow.cached_chapters={['2']=path,['4']=path};shadow.cached_file=path;shadow.cached_full_book=nil

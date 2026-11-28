@@ -401,23 +401,35 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
                 return true
             end
             local ok,valid=pcall(still_current)
-            if ok and valid then
-                local estimate_catalog,estimate_book=chapters,book
-                if projection and current_idx and not is_full_book then
-                    estimate_catalog,estimate_book=catalog_for_action()
-                    if not estimate_catalog or chapter_id(estimate_catalog[current_idx])~=current_id
-                        or chapter_id(estimate_catalog[current_idx-1])~=previous_id
-                        or chapter_id(estimate_catalog[current_idx+1])~=next_id then show_book_changed();return end
-                end
+            if not ok or not valid then return end
+            local function show_progress(estimate)
                 local function resolve_chapter(direction)
                     return Chapters.resolve(self,expected_chapter,direction)
                 end
-                require('weread.ui.reader_progress').show(self,{previous=previous_chapter,next=next_chapter,
+                return require('weread.ui.reader_progress').show(self,{previous=previous_chapter,next=next_chapter,
                     single_chapter=current_idx~=nil and not is_full_book,
-                    book=estimate_book,chapters=estimate_catalog,chapter_index=current_idx,chapter_uid=current_id,
+                    book=book,chapters=chapters,chapter_index=current_idx,chapter_uid=current_id,estimate=estimate,
                     native_chapters=not partial and (is_full_book or not is_regular_weread_book),is_current=still_current,
                     resolve_chapter=resolve_chapter,open_chapter=self.openReaderChapter})
             end
+            if projection and current_idx and not is_full_book then
+                local Estimate=require('weread.lib.reader_whole_estimate')
+                return require('weread.ui.cached_chapter_open').start(self,reader_ui,still_current,function()
+                    local fresh=ReadAccess.load_cached_book(self.settings,book_id)
+                    local catalog=matching_book(fresh) and self:ensureChaptersLoaded(fresh,true)
+                    if not catalog or chapter_id(catalog[current_idx])~=current_id
+                        or chapter_id(catalog[current_idx-1])~=previous_id
+                        or chapter_id(catalog[current_idx+1])~=next_id then return {changed=true} end
+                    return {weights=Estimate.weights(catalog,current_idx,current_id)}
+                end,function(result)
+                    if type(result)=='table' and result.changed then return show_book_changed() end
+                    local weights=type(result)=='table' and result.weights
+                    return show_progress(function(percent)
+                        return Estimate.for_document_weights(document,book,current_id,weights,percent)
+                    end)
+                end,{max_bytes=65536,message=_('Preparing reading progress…\nTap or press a key to cancel.')})
+            end
+            return show_progress()
         end,
         on_reader_typography = function()
             local current_scope=self.settings.get_auth_scope and self.settings:get_auth_scope()

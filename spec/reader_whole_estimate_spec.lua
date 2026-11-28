@@ -27,8 +27,21 @@ local missing=catalog[2];catalog[2]=nil;assert(not M.estimate(catalog,1,'1',50))
 local book={book_id='book',bookVersion=7}
 metadata={identity={chapter_count=1,book_version=7}}
 near(M.for_document({},book,catalog,2,'2',50),20)
+local weights=assert(M.weights(catalog,2,'2'))
+assert(weights.before==100 and weights.chapter==200 and weights.total==1000)
+near(M.for_document_weights({},book,'2',weights,50),20)
+assert(not M.estimate_from_weights({before=900,chapter=200,total=1000},50))
+assert(not M.estimate_from_weights({before=0,chapter=1,total=0},50) and not M.estimate_from_weights(weights,math.huge))
 metadata.identity.book_version=8;assert(not M.for_document({},book,catalog,2,'2',50))
+assert(not M.for_document_weights({},book,'2',weights,50))
 metadata.identity.book_version=0;near(M.for_document({},book,catalog,2,'2',50),20)
 metadata.identity.chapter_count=2;assert(not M.for_document({},book,catalog,2,'2',50))
 metadata=nil;assert(not M.for_document({},book,catalog,2,'2',50))
+local long={}
+for i=1,20000 do long[i]={chapterUid=tostring(i),wordCount=1000000000} end
+local large=assert(M.weights(long,10001,'10001'))
+assert(large.before==10000000000000 and large.chapter==1000000000 and large.total==20000000000000)
+near(M.estimate_from_weights(large,0),50)
+long[20001]={chapterUid='20001',wordCount=100}
+assert(not M.weights(long,10001,'10001'))
 print('reader_whole_estimate_spec: weighted scope, malformed catalogs and file binding passed')
