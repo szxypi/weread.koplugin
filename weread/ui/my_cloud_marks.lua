@@ -270,6 +270,130 @@ submit_search=function(host,owner,query)
     end
 end
 
+local function show_note(host,owner,row,generation)
+    if not current(host,owner) or owner.generation~=generation then return end
+    local has_quote=row.abstract~=nil and row.abstract~=''
+    local parts={chapter(owner,row)}
+    if owner.thoughts then
+        if has_quote then parts[#parts+1]=_('Quoted text')..'\n'..row.abstract end
+        if row.content~='' then parts[#parts+1]=_('Thought')..'\n'..row.content
+        else parts[#parts+1]=_('No thought text was returned.') end
+        if row.attachment_state=='partial' then parts[#parts+1]=_('Some thought attachments could not be displayed.') end
+        if row.attachment_state then parts[#parts+1]=_('Editing thoughts with attachments is not available yet.') end
+        if row.attachment_state and not row.attachment_digest then
+            parts[#parts+1]=_('Cannot safely delete this thought because its attachments could not be verified. Refresh the thought list and try again.')
+        end
+    else
+        if row.markText and row.markText~='' then parts[#parts+1]=row.markText end
+        if row.abstract and row.abstract~='' and row.abstract~=row.markText then parts[#parts+1]=row.abstract end
+    end
+    if #parts==1 then parts[#parts+1]=_(owner.thoughts and 'No thought text was returned.' or 'No saved quote text.') end
+    local viewer
+    local buttons
+    if owner.thoughts and row.attachment_state then
+        local urls=require('weread.lib.thought_attachments').decode(row.attachment_urls) or {}
+        for index in ipairs(urls) do
+            local selected=index
+            buttons=buttons or {};buttons[#buttons+1]={{id='thought_image_'..index,
+                text=require('weread.lib.plugin_util').T(_('View thought image %1'),tostring(index)),callback=function()
+                require('weread.ui.thought_images').open(host,owner,row,selected,viewer,current,generation)
+            end}}
+        end
+    end
+    local target=require(owner.thoughts and 'weread.lib.my_thought_target' or row.type==0 and 'weread.lib.my_bookmark_target' or 'weread.lib.my_mark_target')
+    if target.can_locate(row,not owner.writable and row.type==0) then
+        buttons=buttons or {};buttons[#buttons+1]={{id=owner.thoughts and 'open_thought_quote' or row.type==0 and 'open_bookmark' or 'open_highlight',
+            text=_(owner.thoughts and 'Open thought quoted text' or row.type==0 and 'Open bookmark position' or 'Open highlighted text'),callback=function()
+            if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
+            stop(host,owner)
+            require('weread.ui.my_mark_navigation').start(host,owner,row,current)
+        end}}
+    end
+    local editor=require('weread.ui.thought_editor')
+    if owner.mark_writable and not owner.thoughts and row.type==0 and target.can_locate(row) then
+        buttons=buttons or {};buttons[#buttons+1]={{id='delete_bookmark',text=_('Delete cloud bookmark'),callback=function()
+            if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
+            stop(host,owner);require('weread.ui.mark_editor').start(host,owner,'bookmark_delete',row,current,render)
+        end}}
+    end
+    if owner.mark_writable and not owner.thoughts and row.type==1 then
+        buttons=buttons or {};buttons[#buttons+1]={{id='delete_highlight',text=_('Delete highlight'),callback=function()
+            if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
+            stop(host,owner);require('weread.ui.mark_editor').start(host,owner,'delete',row,current,render)
+        end}}
+        local styles=require('weread.lib.mark_style')
+        if styles.editable(row) then
+            buttons[#buttons+1]={{id='change_highlight_style',text=_('Change highlight style'),callback=function()
+                if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
+                local choices={};local dialog
+                for _j,style in ipairs(styles.values) do
+                    choices[#choices+1]={{id='highlight_style_'..style,text=_(styles.labels[style])..(row.style==style and ' ✓' or ''),
+                        enabled=row.style~=style,callback=function()
+                        if not current(host,owner) or not Popup.current(owner.menu,dialog) then return end
+                        stop(host,owner);require('weread.ui.mark_editor').start(host,owner,'style',row,current,render,style)
+                    end}}
+                end
+                dialog=require('ui/widget/buttondialog'):new{title=_('Change highlight style'),buttons=choices}
+                Popup.show(owner.menu,dialog)
+            end}}
+        end
+        local colors=require('weread.lib.mark_color')
+        if colors.editable(row) then
+            buttons[#buttons+1]={{id='change_highlight_color',text=_('Change highlight color'),callback=function()
+                if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
+                local choices,dialog={}
+                for _j,color in ipairs(colors.values) do
+                    choices[#choices+1]={{id='highlight_color_'..color,text=_(colors.labels[color])..(row.colorStyle==color and ' ✓' or ''),
+                        enabled=row.colorStyle~=color,callback=function()
+                        if not current(host,owner) or not Popup.current(owner.menu,dialog) then return end
+                        stop(host,owner);require('weread.ui.mark_editor').start(host,owner,'color',row,current,render,nil,color)
+                    end}}
+                end
+                dialog=require('ui/widget/buttondialog'):new{title=_('Change highlight color'),buttons=choices}
+                Popup.show(owner.menu,dialog)
+            end}}
+        end
+    end
+    local operations=owner.mark_writable and (owner.thoughts and editor.can_edit(row) and (owner.writable or row.isPrivate==1)
+        and (row.attachment_state and (row.attachment_digest and {'delete'} or {}) or {'edit','delete'})
+        or not owner.thoughts and editor.can_create(row) and {'create'}) or {}
+    for _j,operation in ipairs(operations) do
+        buttons=buttons or {};buttons[#buttons+1]={{id='thought_'..operation,
+            text=_(operation=='create' and 'Write private thought' or operation=='edit' and 'Edit this thought' or 'Delete this thought'),callback=function()
+                if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
+                stop(host,owner);editor.start(host,owner,operation,row,current,render)
+            end}}
+    end
+    if require('weread.ui.excerpt_notes').text(owner,row) then
+        buttons=buttons or {};buttons[#buttons+1]={{id='excerpt_card',text=_('Excerpt card'),callback=function()
+            require('weread.ui.excerpt_notes').open(host,owner,row,viewer,current,generation)
+        end}}
+    end
+    viewer=require('weread.ui.thought_text').viewer{title=kind(row,owner),text=table.concat(parts,'\n\n'),
+        buttons_table=buttons,add_default_buttons=true}
+    Popup.show(owner.menu,viewer)
+end
+
+-- A render owns one entry layout. KOReader asks for the label only on the
+-- visible page and keeps its normal selection handling for the controls.
+local function note_entry(host,owner,view,generation)
+    return {__index=function(item,key)
+        local row=item.note
+        if key=='text' then
+            local content=owner.thoughts and row.content or row.markText
+            if not content or content=='' then content=row.abstract end
+            if not content or content=='' then content=chapter(owner,row) end
+            return note_preview(view,content)
+        elseif key=='mandatory' then
+            return kind(row,owner)
+        elseif key=='callback' then
+            local callback=function() show_note(host,owner,row,generation) end
+            item.callback=callback
+            return callback
+        end
+    end}
+end
+
 render=function(host,owner)
     if not current(host,owner) then return end
     Popup.redraw(owner.menu,function()
@@ -329,117 +453,15 @@ render=function(host,owner)
             local date=stamp<=4102444800 and os.date('%Y-%m-%d %H:%M',stamp) or _('Time unavailable')
             items[#items+1]={text=_(owner.labels.saved),mandatory=date,select_enabled=false}
             local count=0
+            local entry=note_entry(host,owner,view,generation)
             for _i,row in ipairs(rows) do
                 local has_quote=row.abstract~=nil and row.abstract~=''
                 local row_type=owner.thoughts and (has_quote and 1 or 0) or row.type
                 if (owner.filter==nil or row_type==owner.filter) and matches(owner,view,row) then
                     count=count+1
-                    local content=owner.thoughts and row.content or row.markText
-                    if not content or content=='' then content=row.abstract end
-                    if not content or content=='' then content=chapter(owner,row) end
-                    items[#items+1]={text_func=function() return note_preview(view,content) end,mandatory=kind(row,owner),
-                        my_note_id=owner.thoughts and row.reviewId or row.bookmarkId,callback=function()
-                        if not current(host,owner) or owner.generation~=generation then return end
-                        local parts={chapter(owner,row)}
-                        if owner.thoughts then
-                            if has_quote then parts[#parts+1]=_('Quoted text')..'\n'..row.abstract end
-                            if row.content~='' then parts[#parts+1]=_('Thought')..'\n'..row.content
-                            else parts[#parts+1]=_('No thought text was returned.') end
-                            if row.attachment_state=='partial' then parts[#parts+1]=_('Some thought attachments could not be displayed.') end
-                            if row.attachment_state then parts[#parts+1]=_('Editing thoughts with attachments is not available yet.') end
-                            if row.attachment_state and not row.attachment_digest then
-                                parts[#parts+1]=_('Cannot safely delete this thought because its attachments could not be verified. Refresh the thought list and try again.')
-                            end
-                        else
-                            if row.markText and row.markText~='' then parts[#parts+1]=row.markText end
-                            if row.abstract and row.abstract~='' and row.abstract~=row.markText then parts[#parts+1]=row.abstract end
-                        end
-                        if #parts==1 then parts[#parts+1]=_(owner.thoughts and 'No thought text was returned.' or 'No saved quote text.') end
-                        local viewer
-                        local buttons
-                        if owner.thoughts and row.attachment_state then
-                            local urls=require('weread.lib.thought_attachments').decode(row.attachment_urls) or {}
-                            for index in ipairs(urls) do
-                                local selected=index
-                                buttons=buttons or {};buttons[#buttons+1]={{id='thought_image_'..index,
-                                    text=require('weread.lib.plugin_util').T(_('View thought image %1'),tostring(index)),callback=function()
-                                    require('weread.ui.thought_images').open(host,owner,row,selected,viewer,current,generation)
-                                end}}
-                            end
-                        end
-                        local target=require(owner.thoughts and 'weread.lib.my_thought_target' or row.type==0 and 'weread.lib.my_bookmark_target' or 'weread.lib.my_mark_target')
-                        if target.can_locate(row,not owner.writable and row.type==0) then
-                            buttons=buttons or {};buttons[#buttons+1]={{id=owner.thoughts and 'open_thought_quote' or row.type==0 and 'open_bookmark' or 'open_highlight',
-                                text=_(owner.thoughts and 'Open thought quoted text' or row.type==0 and 'Open bookmark position' or 'Open highlighted text'),callback=function()
-                                if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
-                                stop(host,owner)
-                                require('weread.ui.my_mark_navigation').start(host,owner,row,current)
-                            end}}
-                        end
-                        local editor=require('weread.ui.thought_editor')
-                        if owner.mark_writable and not owner.thoughts and row.type==0 and target.can_locate(row) then
-                            buttons=buttons or {};buttons[#buttons+1]={{id='delete_bookmark',text=_('Delete cloud bookmark'),callback=function()
-                                if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
-                                stop(host,owner);require('weread.ui.mark_editor').start(host,owner,'bookmark_delete',row,current,render)
-                            end}}
-                        end
-                        if owner.mark_writable and not owner.thoughts and row.type==1 then
-                            buttons=buttons or {};buttons[#buttons+1]={{id='delete_highlight',text=_('Delete highlight'),callback=function()
-                                if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
-                                stop(host,owner);require('weread.ui.mark_editor').start(host,owner,'delete',row,current,render)
-                            end}}
-                            local styles=require('weread.lib.mark_style')
-                            if styles.editable(row) then
-                                buttons[#buttons+1]={{id='change_highlight_style',text=_('Change highlight style'),callback=function()
-                                    if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
-                                    local choices={};local dialog
-                                    for _j,style in ipairs(styles.values) do
-                                        choices[#choices+1]={{id='highlight_style_'..style,text=_(styles.labels[style])..(row.style==style and ' ✓' or ''),
-                                            enabled=row.style~=style,callback=function()
-                                            if not current(host,owner) or not Popup.current(owner.menu,dialog) then return end
-                                            stop(host,owner);require('weread.ui.mark_editor').start(host,owner,'style',row,current,render,style)
-                                        end}}
-                                    end
-                                    dialog=require('ui/widget/buttondialog'):new{title=_('Change highlight style'),buttons=choices}
-                                    Popup.show(owner.menu,dialog)
-                                end}}
-                            end
-                            local colors=require('weread.lib.mark_color')
-                            if colors.editable(row) then
-                                buttons[#buttons+1]={{id='change_highlight_color',text=_('Change highlight color'),callback=function()
-                                    if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
-                                    local choices,dialog={}
-                                    for _j,color in ipairs(colors.values) do
-                                        choices[#choices+1]={{id='highlight_color_'..color,text=_(colors.labels[color])..(row.colorStyle==color and ' ✓' or ''),
-                                            enabled=row.colorStyle~=color,callback=function()
-                                            if not current(host,owner) or not Popup.current(owner.menu,dialog) then return end
-                                            stop(host,owner);require('weread.ui.mark_editor').start(host,owner,'color',row,current,render,nil,color)
-                                        end}}
-                                    end
-                                    dialog=require('ui/widget/buttondialog'):new{title=_('Change highlight color'),buttons=choices}
-                                    Popup.show(owner.menu,dialog)
-                                end}}
-                            end
-                        end
-                        local operations=owner.mark_writable and (owner.thoughts and editor.can_edit(row) and (owner.writable or row.isPrivate==1)
-                            and (row.attachment_state and (row.attachment_digest and {'delete'} or {}) or {'edit','delete'})
-                            or not owner.thoughts and editor.can_create(row) and {'create'}) or {}
-                        for _j,operation in ipairs(operations) do
-                            buttons=buttons or {};buttons[#buttons+1]={{id='thought_'..operation,
-                                text=_(operation=='create' and 'Write private thought' or operation=='edit' and 'Edit this thought' or 'Delete this thought'),callback=function()
-                                    if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
-                                    stop(host,owner);editor.start(host,owner,operation,row,current,render)
-                                end}}
-                        end
-                        if require('weread.ui.excerpt_notes').text(owner,row) then
-                            buttons=buttons or {};buttons[#buttons+1]={{id='excerpt_card',text=_('Excerpt card'),callback=function()
-                                require('weread.ui.excerpt_notes').open(host,owner,row,viewer,current,generation)
-                            end}}
-                        end
-                        viewer=require('weread.ui.thought_text').viewer{title=kind(row,owner),text=table.concat(parts,'\n\n'),
-                            buttons_table=buttons,add_default_buttons=true}
-                        Popup.show(owner.menu,viewer)
-                    end}
+                    items[#items+1]=setmetatable({
+                        note=row,my_note_id=owner.thoughts and row.reviewId or row.bookmarkId,
+                    },entry)
                 end
             end
             if count==0 then items[#items+1]={text=_(owner.needle and 'No matching notes in this view.' or owner.labels.empty),select_enabled=false} end
@@ -535,12 +557,12 @@ end
 local function present(host,owner,request,saved_note_id)
     if not same_scope(host,owner) then return false end
     local thoughts=owner.thoughts
+    local saved_note
     if saved_note_id then
-        local found=false
         for _,row in ipairs(owner.value and (thoughts and owner.value.reviews or owner.value.updated) or {}) do
-            if (thoughts and row.reviewId or row.bookmarkId)==saved_note_id then found=true;break end
+            if (thoughts and row.reviewId or row.bookmarkId)==saved_note_id then saved_note=row;break end
         end
-        if not found then return false end
+        if not saved_note then return false end
     end
     M.cancel(host)
     owner.labels=thoughts and {title='My cloud thoughts',refresh='Refresh my cloud thoughts',saved='Saved cloud thoughts',
@@ -561,14 +583,9 @@ local function present(host,owner,request,saved_note_id)
         if on_close then return on_close(instance,...) end
     end
     render(host,owner)
-    if saved_note_id then
-        for _,item in ipairs(menu.item_table or {}) do
-            if item.my_note_id==saved_note_id then
-                item.callback()
-                if current(host,owner) and menu._shelf_popup then return true end
-                break
-            end
-        end
+    if saved_note then
+        show_note(host,owner,saved_note,owner.generation)
+        if current(host,owner) and menu._shelf_popup then return true end
         if host._my_marks_owner==owner then M.cancel(host) end
         return false
     end

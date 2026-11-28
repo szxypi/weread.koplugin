@@ -75,12 +75,12 @@ do
     expect(Marks.show(host,'900001') and previews==0,'building the list eagerly formatted note labels')
     local menu=host._my_marks_menu
     local item=assert(row(menu,prefix..' 😀 '))
-    expect(item.text_func()==prefix..' 😀 ' and previews==1,'preview split Unicode, kept controls, or recomputed the label')
+    expect(item.text==prefix..' 😀 ' and previews==1,'preview split Unicode, kept controls, or recomputed the label')
     item.callback()
     expect(menu._shelf_popup.text:find(notes.updated[1].markText,1,true),'truncated label replaced the original note')
     UI:close(menu._shelf_popup)
     row(menu,'Highlights only').callback()
-    expect(row(menu,prefix..' 😀 ').text_func()==prefix..' 😀 ' and previews==1,'filtering recomputed a displayed preview')
+    expect(row(menu,prefix..' 😀 ').text==prefix..' 😀 ' and previews==1,'filtering recomputed a displayed preview')
     Marks.cancel(host)
     protocol.utf8_substr=substr
 end
