@@ -30,6 +30,8 @@ def main():
                         help='Measure a downloaded chapter status update against rebuilding the catalog.')
     parser.add_argument('--check-title-search', action='store_true',
                         help='Compare first and repeated title searches on the same catalog.')
+    parser.add_argument('--check-filter-yield', action='store_true',
+                        help='Check long chapter filters, cancellation, and offline focus restoration.')
     parser.add_argument('--check-download-selection', action='store_true',
                         help='Measure the download picker opening and the first selection.')
     parser.add_argument('--max-row-paints', type=int)
@@ -40,6 +42,8 @@ def main():
     args = parser.parse_args()
     if args.chapters < 100:
         parser.error('--chapters must be at least 100 for the scrolling benchmark')
+    if args.check_filter_yield and args.chapters < 10000:
+        parser.error('--check-filter-yield requires at least 10000 chapters')
     repo = Path(__file__).resolve().parent.parent
     runtime = args.koreader.resolve()
     with tempfile.TemporaryDirectory(prefix='weread-chapters-', dir='/dev/shm') as directory:
@@ -70,6 +74,8 @@ def main():
             env['WEREAD_CHAPTER_CACHE_UPDATE'] = '1'
         if args.check_title_search:
             env['WEREAD_CHAPTER_TITLE_SEARCH'] = '1'
+        if args.check_filter_yield:
+            env['WEREAD_CHAPTER_FILTER_YIELD'] = '1'
         if args.check_download_selection:
             env['WEREAD_CHAPTER_DOWNLOAD_SELECTION'] = '1'
         code, output, repaint = run_child([str(runtime / 'luajit'), str(repo / 'spec/koreader/eink_chapter_benchmark.lua')],

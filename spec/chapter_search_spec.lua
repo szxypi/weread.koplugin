@@ -1,6 +1,13 @@
 package.path = "./?.lua;" .. package.path
 
-package.preload['weread.ui.shelf_popup']=function() return {} end
+local scheduled={}
+package.preload['ui/uimanager']=function() return {
+    scheduleIn=function(_,delay,task) scheduled[task]=delay end,
+    unschedule=function(_,task) scheduled[task]=nil end,
+} end
+package.preload['weread.ui.shelf_popup']=function() return {
+    redraw=function(view,callback) if view._shelf_popup then view._shelf_redraw=callback else callback() end end,
+} end
 package.preload['weread.lib.plugin_util']=function()
     return {tr=function(value) return value end,T=function(_,index,label) return index..'. '..label end}
 end
@@ -47,4 +54,44 @@ assert(limited('abc')=='abc' and limited('abc')=='abc' and folds==before+2,
 assert(limited('a')=='a' and limited('b')=='b')
 before=folds
 assert(limited('a')=='a' and limited('b')=='b' and folds==before,'budgeted folds were not retained')
+
+local many={}
+for index=1,200 do many[index]={title=(index==3 or index==198) and 'The same ÉLAN' or 'Chapter '..index} end
+local sliced=ChapterSearch.title_filter(many)
+local actual_clock=os.clock
+local elapsed=0
+rawset(os,'clock',function() elapsed=elapsed+.008;return elapsed end)
+local host={showBusy=function(self,_label,cancel) self.busy_message={cancel=cancel} end,
+    closeBusy=function(self) self.busy_message=nil end}
+local view={}
+local live=true
+local applied
+local function submit(query)
+    ChapterSearch.submit(host,view,query,function() return live end,sliced,function(name,indices,title_counts)
+        applied={query=name,indices=indices,counts=title_counts}
+    end)
+    return host._chapter_title_search
+end
+local job=assert(submit('Élan'))
+assert(not applied and not host.busy_message and scheduled[job.step]==.002 and scheduled[job.notice]==.35)
+job.step()
+assert(not applied and host._chapter_title_search==job)
+job.notice();host.busy_message.cancel();job.step()
+assert(not next(scheduled) and not applied and not host._chapter_title_search and not host.busy_message)
+local older=assert(submit('Chapter 1'))
+job=assert(submit('Élan'));older.step()
+view._shelf_popup={}
+for _i=1,3 do job.step() end
+assert(not applied and view._shelf_redraw,'completed filter changed a covered menu')
+view._shelf_popup=nil;view._shelf_redraw()
+assert(applied.query=='Élan' and table.concat(applied.indices,',')=='3,198' and applied.counts['The same ÉLAN']==2)
+assert(not next(scheduled),'successful filter left scheduled work')
+job=assert(submit('Chapter 1'));live=false;job.step()
+assert(not host._chapter_title_search and not next(scheduled) and applied.query=='Élan')
+live=true;job=assert(submit('Chapter 1'));host._weread_suspended=true;job.step()
+assert(not host._chapter_title_search and not next(scheduled) and applied.query=='Élan')
+host._weread_suspended=nil
+job=assert(submit('Chapter 2'));submit('');job.step()
+assert(applied.query=='' and not applied.indices and not next(scheduled),'clearing restored a pending filter')
+rawset(os,'clock',actual_clock)
 print('chapter_search_spec: literal, Unicode, multiword, duplicates and catalog lifetime passed')

@@ -373,6 +373,7 @@ function M:onPosUpdate()
 end
 
 function M:onCloseDocument()
+    local chapter_search=package.loaded['weread.ui.chapter_search'];if chapter_search then chapter_search.cancel(self) end
     if self.cancelSavedChapterLoad then self:cancelSavedChapterLoad() end
     local cached_chapter=package.loaded['weread.ui.cached_chapter_open']
     if cached_chapter then cached_chapter.cancel(self) end
@@ -720,6 +721,7 @@ function M:onSuspend()
     if self._weread_suspended then return end
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
     self._weread_suspended=true
+    local chapter_search=package.loaded['weread.ui.chapter_search'];if chapter_search then chapter_search.cancel(self) end
     local shelf_open=package.loaded['weread.ui.saved_shelf_open'];if shelf_open then shelf_open.cancel(self) end
     local changes=package.loaded['weread.ui.offline_changes'];if changes then changes.cancel(self) end
     if self.cancelSavedChapterLoad then self:cancelSavedChapterLoad() end

@@ -1734,6 +1734,7 @@ local zh = {
     ["%1 words"] = "%1 字",
     ["Chapter list"] = "章节目录",
     ["Find chapter"] = "查找章节",
+    ["Finding chapters…\nTap or press a key to cancel."] = "正在查找章节…\n点击或按任意键取消。",
     ["Chapter filter: %1"] = "章节筛选：%1",
     ["Matching chapters"] = "匹配章节",
     ["Matching chapters…"] = "批量选择匹配章节…",

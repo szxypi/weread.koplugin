@@ -514,8 +514,8 @@ function M.start(host,book,view,options)
         local search=''
         local unavailable={}
         local by_index,menu,unfiltered_position
+        local matches,counts
         local function items()
-            local matches,counts=filter_titles(search)
             local result={}
             by_index={}
             for number=1,(matches and #matches or #rows) do
@@ -550,6 +550,7 @@ function M.start(host,book,view,options)
                 if ctx.menu~=menu or ctx.busy or ctx.copy_menu or not index
                     or by_index[index]~=item or not item.select_enabled then return end
                 if not view_current() then M.cancel(host);return end
+                ChapterSearch.cancel(host,menu)
                 if picker then
                     if not current() then M.cancel(host);return end
                     ctx.menu=nil;UIManager:close(menu)
@@ -576,6 +577,7 @@ function M.start(host,book,view,options)
         ctx.menu=menu
         local closed=menu.onCloseWidget
         menu.onCloseWidget=function(widget,...)
+            ChapterSearch.cancel(host,widget)
             widget._shelf_closed=true
             Popup.close(widget)
             if ctx.menu==widget and host._native_direct_reading==ctx then ctx.menu=nil;M.cancel(host) end
@@ -584,8 +586,8 @@ function M.start(host,book,view,options)
         local function menu_current()
             return ctx.menu==menu and not ctx.busy and not ctx.copy_menu and view_current()
         end
-        local function filter(query,index,focus)
-            search=query
+        local function filter(query,index,focus,indices,title_counts)
+            search,matches,counts=query,indices,title_counts
             menu.subtitle=search~='' and T(_('Chapter filter: %1'),search) or subtitle
             menu.itemnumber=focus
             menu:switchItemTable(nil,items(),focus or index,nil,menu.subtitle)
@@ -593,7 +595,7 @@ function M.start(host,book,view,options)
             if search=='' then unfiltered_position=nil end
         end
         local function search_titles()
-            ChapterSearch.prompt(host,menu,search,menu_current,function(query)
+            ChapterSearch.prompt(host,menu,search,menu_current,filter_titles,function(query,indices,title_counts)
                 if query=='' then
                     local position=unfiltered_position
                     filter(query,position and position.index,position and position.focus)
@@ -604,7 +606,7 @@ function M.start(host,book,view,options)
                     unfiltered_position={index=menu:getFirstVisibleItemIndex(),
                         focus=focused and focused.entry and focused.entry.chapter_index}
                 end
-                filter(query)
+                filter(query,nil,nil,indices,title_counts)
             end)
         end
         local function select_section()
@@ -617,6 +619,7 @@ function M.start(host,book,view,options)
                 local number=type(item)=='table' and item.section_index
                 if not number or choices[number]~=item or not menu_current() or not Popup.current(menu,sections_menu) then return end
                 local index=sections[number].target
+                ChapterSearch.cancel(host,menu)
                 Popup.close(menu)
                 if search~='' then filter('',index)
                 else menu:onGotoPage(menu:getPageNumber(index)) end

@@ -2591,24 +2591,24 @@ local function show_saved_chapter_list(self, source, rows)
     local Popup = require('weread.ui.shelf_popup')
     local Cleanup = require('weread.ui.book_cache_cleanup')
     local query, menu, visible = '', nil, nil
-    local unfiltered_position
+    local unfiltered_position, matches, counts, full_counts
     local subtitle = reader and (reader.subtitle or '') or _('Hold a separately downloaded chapter to remove its copy')
     local unavailable_label = _('Unavailable offline')
     local function current()
         return menu and self._saved_chapter_menu == menu and not menu._shelf_closed and source.current()
     end
     local function items()
-        local matches, counts = filter_titles(query)
         local entries = {}
         visible = {}
-        if not counts then
-            counts={}
-            for _,row in ipairs(rows) do counts[row.title]=(counts[row.title] or 0)+1 end
+        if not counts and not full_counts then
+            full_counts={}
+            for _,row in ipairs(rows) do full_counts[row.title]=(full_counts[row.title] or 0)+1 end
         end
+        local title_counts = counts or full_counts
         for index=1,(matches and #matches or #rows) do
             local row = rows[matches and matches[index] or index]
-            local text = ChapterSearch.label(row.title, row.position, counts)
-            if not row.position and counts[row.title]>1 then
+            local text = ChapterSearch.label(row.title, row.position, title_counts)
+            if not row.position and title_counts[row.title]>1 then
                 text=text..' · '..T(_('Chapter ID %1'),row.chapterUid)
             end
             local entry = { text = text, chapter_id = row.chapterUid, select_enabled = not row.unavailable,
@@ -2644,6 +2644,7 @@ local function show_saved_chapter_list(self, source, rows)
         left_icon='appbar.search', subtitle=subtitle, on_choice=function(entry)
             local chapter = visible[entry]
             if not current() or not chapter or chapter.unavailable then return end
+            ChapterSearch.cancel(self, menu)
             local fresh = source.load_book()
             if not current() then return end
             if not fresh then source.missing();return end
@@ -2671,6 +2672,7 @@ local function show_saved_chapter_list(self, source, rows)
         if reader then return true end
         local chapter = visible[entry]
         if not current() or not chapter then return true end
+        ChapterSearch.cancel(self, menu)
         local path = chapter.cached_path
         if not path or not file_exists(path) then
             self:showInfo(_('No separate chapter download could be verified.'))
@@ -2685,9 +2687,9 @@ local function show_saved_chapter_list(self, source, rows)
         return true
     end
     menu.onLeftButtonTap = function()
-        ChapterSearch.prompt(self, menu, query, current, function(value)
+        ChapterSearch.prompt(self, menu, query, current, filter_titles, function(value, indices, title_counts)
             if query=='' then unfiltered_position=browse_position() end
-            query = value
+            query, matches, counts = value, indices, title_counts
             rebuild(query=='' and unfiltered_position or nil)
             if query=='' then unfiltered_position=nil end
         end)
@@ -2695,6 +2697,7 @@ local function show_saved_chapter_list(self, source, rows)
     end
     local on_close = menu.onCloseWidget
     menu.onCloseWidget = function(widget,...)
+        ChapterSearch.cancel(self, widget)
         local chapter_open=package.loaded['weread.ui.cached_chapter_open']
         if chapter_open then chapter_open.cancel(self,widget) end
         if self._saved_chapter_menu == widget then self._saved_chapter_menu = nil end
@@ -2803,7 +2806,7 @@ function M:showChapterList(book, on_close)
     local ChapterSearch = require("weread.ui.chapter_search")
     local Popup = require("weread.ui.shelf_popup")
     local search = ""
-    local filter_titles, unfiltered_position
+    local unfiltered_position
     local function reloadBookCache()
         if not self.settings then return end
         local book_id = book.book_id or book.bookId
@@ -2813,26 +2816,25 @@ function M:showChapterList(book, on_close)
             if latest[field] ~= nil then book[field] = latest[field] end
         end
     end
-    local showCatalog
-    showCatalog = function(chapters, old_view, rows, position)
-        if old_view and (self._chapter_list_view ~= old_view or old_view._catalog_closed) then return end
-        if not rows then
-            -- Downloads persist their cache paths before invoking on_complete.
-            reloadBookCache()
-            rows = {}
-            local is_cached = chapter_cache_lookup(self, book)
-            for _index, chapter in ipairs(chapters) do
-                local chapter_uid = chapter.chapterUid or chapter.chapterId
-                rows[#rows + 1] = {
-                    title = chapter.title or T(_("Chapter %1"), tostring(chapter_uid)),
-                    status = is_cached(chapter_uid) and _("Cached")
-                        or T(_("%1 words"), tostring(chapter.wordCount or 0)),
-                    source = chapter,
-                }
-            end
-            filter_titles = ChapterSearch.title_filter(rows)
+    local function project(chapters)
+        reloadBookCache()
+        local rows = {}
+        local is_cached = chapter_cache_lookup(self, book)
+        for _index, chapter in ipairs(chapters) do
+            local chapter_uid = chapter.chapterUid or chapter.chapterId
+            rows[#rows + 1] = {
+                title = chapter.title or T(_("Chapter %1"), tostring(chapter_uid)),
+                status = is_cached(chapter_uid) and _("Cached")
+                    or T(_("%1 words"), tostring(chapter.wordCount or 0)),
+                source = chapter,
+            }
         end
-        local matches, counts = filter_titles(search)
+        return {rows = rows, filter = ChapterSearch.title_filter(rows)}
+    end
+    local function showCatalog(chapters, old_view, catalog, position)
+        if old_view and (self._chapter_list_view ~= old_view or old_view._catalog_closed) then return end
+        catalog = catalog or project(chapters)
+        local rows, matches, counts = catalog.rows, catalog.matches, catalog.counts
         local visible = rows
         if matches then
             visible = {}
@@ -2846,22 +2848,24 @@ function M:showChapterList(book, on_close)
             UIManager:close(old_view)
         end
         local view
+        local function current() return view and self._chapter_list_view == view and not view._catalog_closed end
         local function mark_downloaded(targets)
-            if self._chapter_list_view ~= view or view._catalog_closed then return end
+            if not current() then return end
             reloadBookCache()
             local is_cached = chapter_cache_lookup(self,book,#targets)
             local changed = {}
             for _, chapter in ipairs(targets) do
                 if is_cached(chapter.chapterUid or chapter.chapterId) then changed[chapter] = true end
             end
-            if not view:markChaptersCached(changed) then return showCatalog(chapters, view, nil, view:browsingPosition()) end
+            local updated = view:markChaptersCached(changed)
             -- Duplicate search results may use presentation rows distinct
             -- from the full catalog. Keep their source rows up to date too.
-            if visible ~= rows then
+            if not updated or visible ~= rows then
                 for _i, row in ipairs(rows) do
                     if changed[row.source] then row.status = _("Cached") end
                 end
             end
+            if not updated then return showCatalog(chapters, view, catalog, view:browsingPosition()) end
         end
         view = ChapterListView.show({
             title = book.title or _("Chapter list"),
@@ -2871,30 +2875,36 @@ function M:showChapterList(book, on_close)
             browsing_position = position,
         }, {
             on_refresh = self:safeCallback(_("Refresh chapter list"), function()
+                ChapterSearch.cancel(self, view)
                 self:loadChapters(book, function(refreshed_chapters)
-                    if self._chapter_list_view ~= view or view._catalog_closed then return end
-                    unfiltered_position = nil
-                    showCatalog(refreshed_chapters, view)
-                    self:showTransientInfo(T(_("Chapter list refreshed: %1 chapters"),
-                        tostring(#refreshed_chapters)), 2)
+                    if not current() then return end
+                    local refreshed = project(refreshed_chapters)
+                    ChapterSearch.submit(self, view, search, current, refreshed.filter, function(_query, indices, title_counts)
+                        unfiltered_position = nil
+                        refreshed.matches, refreshed.counts = indices, title_counts
+                        showCatalog(refreshed_chapters, view, refreshed)
+                        self:showTransientInfo(T(_("Chapter list refreshed: %1 chapters"),
+                            tostring(#refreshed_chapters)), 2)
+                    end)
                 end, true)
             end),
             on_select_download = self:safeCallback(_("Select chapters to download"), function()
+                ChapterSearch.cancel(self, view)
                 self:showChapterDownloadSelection(book, chapters, mark_downloaded)
             end),
             on_search = self:safeCallback(_("Find chapter"), function()
-                ChapterSearch.prompt(self, view, search, function()
-                    return self._chapter_list_view == view and not view._catalog_closed
-                end, function(query)
+                ChapterSearch.prompt(self, view, search, current, catalog.filter, function(query, indices, title_counts)
                     if search == "" then unfiltered_position = view:browsingPosition() end
                     search = query
+                    catalog.matches, catalog.counts = indices, title_counts
                     local position_to_restore = query == "" and unfiltered_position or nil
                     if query == "" then unfiltered_position = nil end
-                    showCatalog(chapters, view, rows, position_to_restore)
+                    showCatalog(chapters, view, catalog, position_to_restore)
                 end)
             end),
             on_select = function(chapter)
-                if self._chapter_list_view ~= view or view._catalog_closed then return end
+                if not current() then return end
+                ChapterSearch.cancel(self, view)
                 local offline=self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
                 self:openChapter(book, chapter, function(_, refresh_catalog)
                     UIManager:scheduleIn(0.1, function()
@@ -2912,6 +2922,7 @@ function M:showChapterList(book, on_close)
         self._chapter_list_view = view
         local on_close_widget=view.onCloseWidget
         view.onCloseWidget=function(widget,...)
+            ChapterSearch.cancel(self, widget)
             widget._catalog_closed=true
             widget._shelf_closed=true
             local chapter_open=package.loaded['weread.ui.cached_chapter_open']
@@ -2967,6 +2978,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
         rows[index] = { uid = uid, title = chapter.title or T(_("Chapter %1"), uid) }
     end
     local filter_titles = ChapterSearch.title_filter(rows)
+    local matches, counts
     -- KOReader reads these properties when constructing visible items.
     local chapter_entry = { __index = function(item, key)
         if key == "text" or key == "mandatory" then
@@ -3039,7 +3051,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
             end,
         })
     end
-    local function chooseMatching(matches, items)
+    local function chooseMatching(matched, items)
         if items ~= current_items or not current() or menu._shelf_popup then return end
         local dialog
         local function action(callback)
@@ -3053,7 +3065,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
         end
         local function selectMatching(checked)
             local changed
-            for _, index in ipairs(matches) do
+            for _, index in ipairs(matched) do
                 if selectChapter(rows[index].uid, checked) then changed = true end
             end
             if changed then update_visible_items() end
@@ -3070,6 +3082,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
     end
     local choose = self:safeCallback(_("Select chapters to download"), function(item)
         if type(item) ~= "table" or current_items[item.idx] ~= item or not current() or menu._shelf_popup then return end
+        ChapterSearch.cancel(self, menu)
         if item.download then
             if not selecting_range then download() end
         elseif item.selection_options then
@@ -3081,7 +3094,6 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
         end
     end)
     local function buildItems()
-        local matches, counts = filter_titles(search)
         local range_available = #rows > 1
         local chapters_per_page = math.max(1, perpage - (range_available and 2 or 1))
         local items = {}
@@ -3116,9 +3128,10 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
         _("No chapters."), { items_per_page = perpage, left_icon = "appbar.search", subtitle = "", on_choice = choose })
     if menu then
         menu.onLeftButtonTap = function()
-            ChapterSearch.prompt(self, menu, search, current, function(query)
+            ChapterSearch.prompt(self, menu, search, current, filter_titles, function(query, indices, title_counts)
                 if search == "" and menu.getFirstVisibleItemIndex then unfiltered_item = menu:getFirstVisibleItemIndex() end
                 search = query
+                matches, counts = indices, title_counts
                 menu.subtitle = search ~= "" and T(_("Chapter filter: %1"), search) or ""
                 local position = search == "" and unfiltered_item or nil
                 if search == "" then unfiltered_item = nil end
@@ -3128,6 +3141,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
         end
         local on_close_widget=menu.onCloseWidget
         menu.onCloseWidget=function(widget,...)
+            ChapterSearch.cancel(self, widget)
             widget._weread_closed=true
             Popup.close(widget)
             require('weread.ui.download_recovery').cancel(self,false,widget)

@@ -4,6 +4,75 @@ require('setupkoenv')
 local json=require('json')
 local report={result='UNVERIFIED'}
 
+local function check_filter_yield(chapter_count)
+    local Library=require('weread.ui.library')
+    local Common=require('weread.ui.common')
+    local Search=require('weread.ui.chapter_search')
+    local UI=require('ui/uimanager')
+    local socket=require('socket')
+    local chapters={}
+    for index=1,chapter_count do
+        chapters[index]={chapterUid=tostring(index),title=string.rep('离线目录验证 ÉLAN ',8)..index}
+    end
+    chapters[chapter_count-1].title='Exact duplicate chapter'
+    chapters[chapter_count].title='Exact duplicate chapter'
+    local reads,selected=0
+    local host={safeCallback=function(_,_,callback) return callback end,showInputDialog=Common.showInputDialog,
+        showBusy=Common.showBusy,closeBusy=Common.closeBusy,refreshUI=Common.refreshUI,
+        isNetworkLinkAvailable=function() return false end,
+        loadChapters=function(_,_,callback) reads=reads+1;callback(chapters) end,
+        openChapter=function(_,_,chapter,_,options)
+            assert(options.background and options.owner);selected=chapter
+        end}
+    Library.showChapterList(host,{book_id='123',title='Synthetic offline catalog'})
+    local original=assert(host._chapter_list_view)
+    UI:forceRePaint()
+    local middle=math.floor(chapter_count/2)
+    original:moveFocusTo(1,1,require('ui/widget/focusmanager').FORCED_FOCUS)
+    original:moveFocusTo(1,middle+1,require('ui/widget/focusmanager').FORCED_FOCUS)
+    require('weread.ui.focus_nav').scrollToFocused(original)
+    UI:forceRePaint()
+    local position=original:browsingPosition()
+    assert(position.offset.y>0 and position.focused,'initial catalog did not scroll and focus')
+    local function submit(view,query)
+        view.on_search()
+        local input=assert(view._shelf_popup);input:setInputText(query)
+        local start=os.clock()
+        input.buttons[1][2].callback()
+        return (os.clock()-start)*1000
+    end
+    local first_cpu=submit(original,'cancel this match')
+    assert(host._chapter_title_search and host._chapter_list_view==original and not host.busy_message)
+    Search.cancel(host,original)
+    local query_cpu=submit(original,'EXACT duplicate')
+    assert(host._chapter_title_search and host._chapter_list_view==original and not host.busy_message)
+    local heartbeat=false
+    UI:nextTick(function()
+        assert(host._chapter_title_search and host._chapter_list_view==original)
+        heartbeat=true
+    end)
+    local deadline=socket.gettime()+10
+    while host._chapter_title_search do
+        assert(socket.gettime()<deadline,'catalog title search did not finish')
+        UI:setInputTimeout(0); UI:handleInput(); socket.sleep(.001)
+    end
+    assert(heartbeat and not host.busy_message)
+    local filtered=assert(host._chapter_list_view)
+    assert(filtered~=original and #filtered.chapters==2 and filtered.chapters[1].source==chapters[chapter_count-1]
+        and filtered.chapters[2].source==chapters[chapter_count]
+        and filtered.chapters[2].title==chapter_count..'. Exact duplicate chapter')
+    filtered.on_select(filtered.chapters[2].source)
+    assert(selected==chapters[chapter_count])
+    submit(filtered,'')
+    local restored=assert(host._chapter_list_view)
+    UI:forceRePaint()
+    assert(#restored.chapters==chapter_count and restored:browsingPosition().offset.y==position.offset.y
+        and restored:getFocusItem()==restored._chapter_rows[middle] and reads==1)
+    UI:close(restored)
+    return {heartbeat=true,cancelled=true,duplicate_order=true,focus_restored=true,catalog_reads=reads,
+        first_submit_cpu_ms=first_cpu,next_submit_cpu_ms=query_cpu}
+end
+
 local function measure_download_selection(chapter_count)
     local UI=require('ui/uimanager')
     local Device=require('device')
@@ -336,7 +405,7 @@ local ok,reason=pcall(function()
             update_cpu_ms=update_cpu,rebuild_cpu_ms=rebuild_cpu,dirty_height=region.h,screen_height=Device.screen:getHeight()}
     end
     UI:close(view)
-    report={result='PASS',chapters=#chapters,initialization_ms=build_ms,initialization_cpu_ms=build_cpu_ms,
+    local measured={result='PASS',chapters=#chapters,initialization_ms=build_ms,initialization_cpu_ms=build_cpu_ms,
         initial_text_widgets=text_widgets,repaint_ms=repaint_ms,repaint_cpu_ms=math.floor(repaint_cpu*1000+.5),
         row_layout_updates=row_layout_updates,
         lua_kib=heap,geometry_checksum=checksum,geometry=geometry,row_paints=row_paints,initial_materialized_rows=initial_frames,
@@ -344,6 +413,8 @@ local ok,reason=pcall(function()
         press_verified=true,prepaint_press_verified=prepaint_press,cache_update=cache_update,
         title_search=os.getenv('WEREAD_CHAPTER_TITLE_SEARCH')=='1' and measure_title_search(chapter_count) or nil,
         download_selection=os.getenv('WEREAD_CHAPTER_DOWNLOAD_SELECTION')=='1' and measure_download_selection(chapter_count) or nil}
+    if os.getenv('WEREAD_CHAPTER_FILTER_YIELD')=='1' then measured.filter_yield=check_filter_yield(chapter_count) end
+    report=measured
 end)
 if not ok then report.error=tostring(reason) end
 io.write('\nWEREAD_CHAPTER_BENCHMARK='..json.encode(report)..'\n')
