@@ -70,10 +70,29 @@ return function(reader,host,book,id,path,dir,pump)
         'opening a combined chapter reread the archive or lost the verified target')
     navigation.open=open_combined
     proof_reads=0
+    local ffi=require('ffi')
+    local parent=tonumber(ffi.C.getpid())
+    pcall(ffi.cdef,'void *mmap(void *, unsigned long, int, int, int, long); int munmap(void *, unsigned long);')
+    local memory=ffi.C.mmap(nil,4096,3,0x21,-1,0)
+    assert(memory~=ffi.cast('void *',-1))
+    local worker_proofs=ffi.cast('int *',memory)
+    function archive.read(candidate,wanted,...)
+        if candidate==combined and wanted['OEBPS/content.opf'] then
+            assert(tonumber(ffi.C.getpid())~=parent,'saved list inspected the archive on the interface')
+            worker_proofs[0]=worker_proofs[0]+1
+        end
+        return read_archive(candidate,wanted,...)
+    end
     host:showSavedChapters(id,nil,{is_current=function() return true end,load_book=function() return shadow end})
+    pump(function() return not host._saved_chapter_load end)
     local downloaded=assert(host._saved_chapter_menu)
-    assert(#downloaded.item_table==2 and proof_reads==1,
+    assert(#downloaded.item_table==2 and worker_proofs[0]==1,
         'the downloaded chapter list reread the archive or showed an absent chapter')
+    assert(ffi.C.munmap(memory,4096)==0)
+    function archive.read(candidate,wanted,...)
+        if candidate==combined and wanted['OEBPS/content.opf'] then proof_reads=proof_reads+1 end
+        return read_archive(candidate,wanted,...)
+    end
     require('ui/uimanager'):close(downloaded)
     shadow.chapter_uid=5;shadow.chapter_idx=5;opened=nil
     available,reason,uid=host:openBookForReading(shadow,true,{prefer_exact=true})
@@ -147,6 +166,7 @@ return function(reader,host,book,id,path,dir,pump)
     local UI=require('ui/uimanager')
     local picker_scope={is_current=function() return true end,load_book=function() return shadow end}
     host:showSavedChapters(id,nil,picker_scope)
+    pump(function() return not host._saved_chapter_load end)
     local picker=assert(host._saved_chapter_menu)
     picker:onLeftButtonTap()
     local search=assert(picker._shelf_popup)
@@ -181,6 +201,7 @@ return function(reader,host,book,id,path,dir,pump)
     opened=nil
     shadow.cached_full_book=combined
     host:showSavedChapters(id,nil,picker_scope)
+    pump(function() return not host._saved_chapter_load end)
     picker=assert(host._saved_chapter_menu)
     assert(picker.item_table[2].select_enabled~=false,'reopening the picker marked a replacement file unavailable')
     UI:close(picker)

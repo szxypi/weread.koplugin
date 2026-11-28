@@ -55,6 +55,7 @@ return function(reader,current,id,report,pump,tick,press,evidence,detail,close_r
     local first,second=assert(saved.cached_chapters['2']),assert(saved.cached_chapters['4'])
     local first_bytes,second_bytes=read(first),read(second)
     press(view,'Downloaded chapters')
+    pump(function() return not host._saved_chapter_load end)
     local picker=assert(host._saved_chapter_menu)
     assert(#picker.item_table==6,'full copy did not provide all six chapters')
     hold(picker,1)
@@ -74,7 +75,9 @@ return function(reader,current,id,report,pump,tick,press,evidence,detail,close_r
         and pending:get(token,'1'),'single chapter cleanup modified unrelated downloads or lost its metadata')
     view=assert(host._book_detail_view)
     dismiss(view)
-    press(view,'Downloaded chapters');picker=assert(host._saved_chapter_menu)
+    press(view,'Downloaded chapters')
+    pump(function() return not host._saved_chapter_load end)
+    picker=assert(host._saved_chapter_menu)
     assert(#picker.item_table==6,'removed standalone chapter disappeared despite being in the full copy')
     hold(picker,2)
     assert(not host.book_cache_cleanup_job and read(full)==full_bytes,'removed chapter still offered cleanup')
@@ -105,6 +108,7 @@ return function(reader,current,id,report,pump,tick,press,evidence,detail,close_r
     local requests=0
     Client.request=function() requests=requests+1;error('offline chapter requested network access') end
     press(view,'Downloaded chapters')
+    pump(function() return not host._saved_chapter_load end)
     picker=assert(host._saved_chapter_menu)
     assert(#picker.item_table==2,'downloaded picker did not list the two retained chapters')
     picker:onMenuSelect(picker.item_table[1])

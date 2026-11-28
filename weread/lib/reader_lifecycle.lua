@@ -358,6 +358,7 @@ function M:onPosUpdate()
 end
 
 function M:onCloseDocument()
+    if self.cancelSavedChapterLoad then self:cancelSavedChapterLoad() end
     local home_resume=package.loaded['weread.ui.native_home_resume']
     if home_resume then
         pcall(home_resume.record_closed,self)
@@ -698,6 +699,7 @@ function M:onSuspend()
     if self._weread_suspended then return end
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
     self._weread_suspended=true
+    if self.cancelSavedChapterLoad then self:cancelSavedChapterLoad() end
     local downloads=package.loaded['weread.ui.download_library'];if downloads then downloads.cancel(self) end
     local native_direct=package.loaded['weread.ui.native_direct_reading'];if native_direct then native_direct.cancel(self) end
     local direct_navigation=package.loaded['weread.ui.native_direct_navigation'];if direct_navigation then direct_navigation.cancel(self) end

@@ -244,6 +244,7 @@ end
 
 function M:closeWeReadUI()
     self:checkpointShelfBrowse()
+    self:cancelSavedChapterLoad()
     local mark_navigation=package.loaded['weread.ui.my_mark_navigation']
     if mark_navigation and mark_navigation.cancel_incoming then mark_navigation.cancel_incoming(self) end
     local thought_replies = package.loaded['weread.ui.thought_replies']
@@ -2043,6 +2044,7 @@ function M:showBookMenu(book, options)
         end),
         on_close = function()
             if self._book_detail_view == view then
+                self:cancelSavedChapterLoad()
                 local reviews = package.loaded['weread.ui.native_book_reviews']
                 if reviews then reviews.cancel(self) end
                 local gateway_reviews = package.loaded['weread.ui.gateway_book_reviews']
@@ -2516,34 +2518,18 @@ local function saved_chapter_rows(host, book, catalog, unavailable_chapter)
     return rows,missing_titles,full_path
 end
 
-function M:showSavedChapters(book_id, detail, reader)
-    if not reader and self._book_detail_view ~= detail then return end
-    local page_current = reader and reader.is_current
-        or require('weread.ui.page_scope').capture(self, detail, '_book_detail_view')
-    local load_book = reader and reader.load_book or function()
-        local book = ReadAccess.load_cached_book(self.settings, book_id)
-        if not book then self:showInfo(_('No downloaded chapters found.')) end
-        return book
-    end
-    if not page_current() then return end
-    if self._saved_chapter_menu then UIManager:close(self._saved_chapter_menu) end
-    local latest = load_book()
-    if not latest then return end
-    local catalog = self.library_db and self.library_db:getChapters(book_id)
-    if type(catalog)~='table' or #catalog==0 then
-        catalog = Content.load_catalog_cache(self.client, self.settings, latest)
-    end
-    local rows,missing_titles,full_path = saved_chapter_rows(self, latest, catalog, reader and reader.unavailable_chapter)
+local function show_saved_chapter_list(self, source, rows)
+    local reader = source.reader
     local ChapterSearch = require('weread.ui.chapter_search')
     local filter_titles = ChapterSearch.title_filter(rows,nil,true)
     local Popup = require('weread.ui.shelf_popup')
     local Cleanup = require('weread.ui.book_cache_cleanup')
     local query, menu, visible = '', nil, nil
-    local unfiltered_position,title_worker
+    local unfiltered_position
     local subtitle = reader and (reader.subtitle or '') or _('Hold a separately downloaded chapter to remove its copy')
     local unavailable_label = _('Unavailable offline')
     local function current()
-        return menu and self._saved_chapter_menu == menu and not menu._shelf_closed and page_current()
+        return menu and self._saved_chapter_menu == menu and not menu._shelf_closed and source.current()
     end
     local function items()
         local matches, counts = filter_titles(query)
@@ -2592,8 +2578,9 @@ function M:showSavedChapters(book_id, detail, reader)
         left_icon='appbar.search', subtitle=subtitle, on_choice=function(entry)
             local chapter = visible[entry]
             if not current() or not chapter or chapter.unavailable then return end
-            local fresh = load_book()
-            if not fresh or not current() then return end
+            local fresh = source.load_book()
+            if not current() then return end
+            if not fresh then source.missing();return end
             local opened = self:openChapter(fresh, chapter, nil, {
                 cached_only = true,
                 on_cache_miss = function()
@@ -2615,15 +2602,15 @@ function M:showSavedChapters(book_id, detail, reader)
         if reader then return true end
         local chapter = visible[entry]
         if not current() or not chapter then return true end
-        local path = ReadAccess.cached_chapter(latest.cached_chapters, chapter.chapterUid)
+        local path = chapter.cached_path
         if not path or not file_exists(path) then
             self:showInfo(_('No separate chapter download could be verified.'))
             return true
         end
-        Cleanup.show(self, {book_id}, entry.text, function()
-            local fresh = ReadAccess.load_cached_book(self.settings, book_id)
+        Cleanup.show(self, {source.book_id}, entry.text, function()
+            local fresh = ReadAccess.load_cached_book(self.settings, source.book_id)
             UIManager:close(menu)
-            UIManager:close(detail)
+            UIManager:close(source.detail)
             if fresh then self:showBookMenu(fresh) end
         end, {path=path, chapter_uid=chapter.chapterUid})
         return true
@@ -2640,34 +2627,108 @@ function M:showSavedChapters(book_id, detail, reader)
     local on_close = menu.onCloseWidget
     menu.onCloseWidget = function(widget,...)
         if self._saved_chapter_menu == widget then self._saved_chapter_menu = nil end
-        if title_worker then title_worker:cancel();title_worker=nil end
         local cleanup = self.book_cache_cleanup_job
         if cleanup and cleanup.owner.saved_chapters == widget then Cleanup.cancel(self) end
         widget._shelf_closed = true
         Popup.close(widget)
         if on_close then return on_close(widget,...) end
     end
-    if #missing_titles>0 then
-        local ok,worker=pcall(function()
-            return require('weread.lib.memory_worker'):new{scheduler=UIManager,codec=self.client,max_bytes=4*1024*1024}
-        end)
-        if ok and worker then
-            title_worker=worker
-            local called,started=pcall(worker.start,worker,function()
-                return require('weread.lib.chapter_cache_claim').saved_titles(latest,full_path,missing_titles,current)
-            end,function(titles)
-                title_worker=nil
-                if not current() or type(titles)~='table' or not next(titles) then return end
-                Popup.redraw(menu,function()
-                    if not current() then return end
-                    local position=browse_position()
-                    for _,row in ipairs(rows) do row.title=titles[row.chapterUid] or row.title end
-                    rebuild(position)
-                end)
-            end)
-            if not called or not started then worker:cancel();title_worker=nil end
-        end
+end
+
+function M:cancelSavedChapterLoad()
+    local job = self._saved_chapter_load
+    if not job then return end
+    self._saved_chapter_load = nil
+    UIManager:unschedule(job.notice)
+    job.worker:cancel()
+    if job.busy and self.busy_message == job.busy then self:closeBusy() end
+end
+
+function M:showSavedChapters(book_id, detail, reader)
+    if not reader and self._book_detail_view ~= detail then return end
+    local page_current = reader and reader.is_current
+        or require('weread.ui.page_scope').capture(self, detail, '_book_detail_view')
+    local source = {book_id=book_id,detail=detail,reader=reader,
+        current=function() return not self._weread_suspended and page_current() end,
+        load_book=reader and reader.load_book or function()
+            return ReadAccess.load_cached_book(self.settings, book_id)
+        end,
+        missing=reader and reader.on_book_changed or function()
+            self:showInfo(_('No downloaded chapters found.'))
+        end,
+    }
+    local function request_current()
+        return source.current() and (not reader or not reader.is_load_current or reader.is_load_current())
     end
+    if not request_current() then return end
+    self:cancelSavedChapterLoad()
+    if self._saved_chapter_menu then UIManager:close(self._saved_chapter_menu) end
+    local max_bytes=8*1024*1024
+    local codec={
+        json_encode=function(_,value)
+            local bytes=self.client:json_encode(value)
+            return #bytes<=max_bytes and bytes or '{"oversized":true}'
+        end,
+        json_decode=function(_,bytes) return self.client:json_decode(bytes) end,
+    }
+    local ok,worker = pcall(function()
+        return require('weread.lib.memory_worker'):new{
+            scheduler=UIManager,codec=codec,max_bytes=max_bytes,fast_start=true}
+    end)
+    local function failed()
+        self:showInfo(_('Could not load downloaded chapters.'))
+    end
+    if not ok or not worker then failed();return end
+    local job={worker=worker}
+    self._saved_chapter_load=job
+    job.notice=function()
+        if self._saved_chapter_load~=job then return end
+        if not request_current() then self:cancelSavedChapterLoad();return end
+        if self.busy_message then return end
+        self:showBusy(_('Loading downloaded chapters…\nTap or press a key to cancel.'),function()
+            if self._saved_chapter_load==job then self:cancelSavedChapterLoad() end
+        end)
+        job.busy=self.busy_message
+    end
+    UIManager:scheduleIn(.35,job.notice)
+    local function scan()
+        local book=source.load_book()
+        if not book then return {missing=true} end
+        local catalog=self.library_db and self.library_db:getChapters(book_id)
+        if type(catalog)~='table' or #catalog==0 then
+            catalog=Content.load_catalog_cache(self.client,self.settings,book)
+        end
+        local rows,missing_titles,full_path=saved_chapter_rows(self,book,catalog,reader and reader.unavailable_chapter)
+        if not reader then
+            for _,row in ipairs(rows) do
+                row.cached_path=ReadAccess.cached_chapter(book.cached_chapters,row.chapterUid)
+            end
+        end
+        if #missing_titles>0 then
+            local loaded,titles=pcall(require('weread.lib.chapter_cache_claim').saved_titles,
+                book,full_path,missing_titles,source.current)
+            if loaded and type(titles)=='table' then
+                for _,row in ipairs(rows) do row.title=titles[row.chapterUid] or row.title end
+            end
+        end
+        return {rows=rows}
+    end
+    local function complete(result)
+        if self._saved_chapter_load~=job then return end
+        self:cancelSavedChapterLoad()
+        if not request_current() then return end
+        if type(result)=='table' and result.oversized==true then
+            -- Legacy catalogs can exceed the inter-process size limit.
+            local scanned,value=pcall(scan)
+            result=scanned and value or nil
+        end
+        if type(result)~='table' then failed()
+        elseif result.missing then source.missing()
+        elseif type(result.rows)~='table' then failed()
+        else show_saved_chapter_list(self,source,result.rows) end
+    end
+    local called,started=pcall(worker.start,worker,scan,complete)
+    if not called or not started then complete() end
 end
 
 function M:showChapterList(book, on_close)

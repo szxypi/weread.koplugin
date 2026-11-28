@@ -129,11 +129,10 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
             UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01);assert(socket.gettime()<deadline,'saved chapter list timed out')
         end
         local picker=plugin._saved_chapter_menu
-        local tr=require('weread.lib.i18n').tr
-        local label_for_chapter=require('ffi/util').template(tr('Chapter ID %1'),second_uid)
         local selected
-        for _,item in ipairs(picker.item_table) do if item.text==label_for_chapter then selected=item end end
-        assert(#picker.item_table==2 and selected,'saved chapter picker lost the other downloaded chapter')
+        for _,item in ipairs(picker.item_table) do if item.chapter_id==second_uid then selected=item end end
+        assert(#picker.item_table==2 and selected and selected.text=='合成第二章',
+            'saved chapter picker lost the other downloaded chapter or its archived title')
         local target_path=assert(full and saved.cached_full_book or saved.cached_chapters[second_uid])
         local target
         if full then

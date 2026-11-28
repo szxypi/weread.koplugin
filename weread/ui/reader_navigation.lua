@@ -115,16 +115,29 @@ function M:showEndOfBookDialog(book_id, at_end, downloads)
         end
         return true
     end
-    local function load_current_book()
+    local function show_book_changed()
+        self:showTransientInfo(_('Chapter information changed. Open the quick menu again.'), 3)
+    end
+    local function read_current_book()
         if not valid_reader() then return end
         local ok, fresh = pcall(ReadAccess.load_cached_book, self.settings, book_id)
         if not valid_reader() then return end
         if ok and matching_book(fresh) then return fresh end
-        self:showTransientInfo(_('Chapter information changed. Open the quick menu again.'), 3)
+    end
+    local function load_current_book()
+        local fresh=read_current_book()
+        if not fresh and valid_reader() then show_book_changed() end
+        return fresh
     end
     local function show_downloaded_chapters()
         self:showSavedChapters(book_id, nil, {
-            is_current = valid_reader, load_book = load_current_book,
+            is_current = valid_reader, load_book = read_current_book,
+            on_book_changed = show_book_changed,
+            is_load_current = function()
+                return self.progress_sync==progress_sync and (not progress_sync
+                    or progress_sync.generation==sync_generation
+                        and progress_sync.navigation_generation==navigation_generation)
+            end,
             subtitle = downloads and downloads.subtitle,
             unavailable_chapter = downloads and downloads.unavailable_chapter,
         })

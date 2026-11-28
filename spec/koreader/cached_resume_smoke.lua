@@ -128,14 +128,55 @@ local function check_full_chapter_status(current)
 end
 local function check_saved_chapter_picker(reader, with_standalone)
     local full,current=reader.document.file,reader.weread
+    local before_page=reader:getCurrentPage()
+    local long_catalog=assert(current.library_db:getChapters(id))
+    local original_count=#long_catalog
+    for index=original_count+1,5000 do
+        long_catalog[index]={chapterUid=tostring(10000+index),title='Synthetic uncached chapter '..index}
+    end
+    assert(current.library_db:putChapters(id,long_catalog))
+    local ffi=require('ffi')
+    local pid=tonumber(ffi.C.getpid())
+    local read_catalog=current.library_db.getChapters
+    local blocked_detail=assert(current:showBookMenu(book(current)))
+    current.library_db.getChapters=function(self,book_id)
+        assert(tonumber(ffi.C.getpid())~=pid,'saved chapter catalog was read on the interface')
+        socket.sleep(.9)
+        return read_catalog(self,book_id)
+    end
+    press(blocked_detail,'Downloaded chapters')
+    assert(current._saved_chapter_load and not current._saved_chapter_menu and not current.busy_message)
+    local heartbeat=false
+    UI:scheduleIn(.1,function() heartbeat=true end)
+    pump(function() return heartbeat end)
+    assert(current._saved_chapter_load and not current._saved_chapter_menu and reader:getCurrentPage()==before_page)
+    pump(function() return current.busy_message~=nil end)
+    assert(current._saved_chapter_load)
+    current.busy_message:onTapClose()
+    assert(not current._saved_chapter_load and not current._saved_chapter_menu and current._book_detail_view==blocked_detail)
+    press(blocked_detail,'Downloaded chapters')
+    UI:close(blocked_detail)
+    assert(not current._saved_chapter_load and not current._saved_chapter_menu)
+    current.library_db.getChapters=read_catalog
+    assert(reader:getCurrentPage()==before_page)
     local function picker()
         clean(reader)
         local detail_view=assert(current:showBookMenu(book(current)))
         press(detail_view,'Downloaded chapters')
-        local menu=assert(UI:getTopmostVisibleWidget())
+        pump(function() return not current._saved_chapter_load end)
+        local menu=assert(current._saved_chapter_menu)
         assert(menu.title==tr('Downloaded chapters'))
         return menu
     end
+    local encode=current.client.json_encode
+    current.client.json_encode=function(self,value,...)
+        if type(value)=='table' and value.rows and value.rows[1] and value.rows[1].chapterUid then
+            return string.rep(' ',8*1024*1024+1)
+        end
+        return encode(self,value,...)
+    end
+    assert(#picker().item_table==original_count,'large legacy projection lost downloaded chapters')
+    current.client.json_encode=encode
     local function turn_past_end(action)
         clean(reader)
         local previous=G_reader_settings:readSetting('end_document_action')
@@ -184,6 +225,7 @@ local function check_saved_chapter_picker(reader, with_standalone)
             'catalog-free single EPUB did not restore its own title')
         patch(current,{cached_chapters={['2']=reader.document.file,['4']=standalone_next}})
         turn_past_end('next_file')
+        pump(function() return not current._saved_chapter_load end)
         menu=assert(current._saved_chapter_menu,'automatic advance did not show the offline chapter picker')
         assert(Reader.instance==reader and UI:getTopmostVisibleWidget()==menu and #menu.item_table==2,
             'automatic advance left the current reader or missed the other saved chapter')
