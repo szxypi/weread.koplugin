@@ -196,6 +196,7 @@ local ok,reason=pcall(function()
             menu:onLeftButtonTap()
             local dialog=assert(menu._shelf_popup)
             dialog:setInputText('无匹配的合成类别');dialog.buttons[1][2].callback()
+            wait(function() return not plugin.category_search_cancel and menu._shelf_popup~=nil end)
             local results=assert(menu._shelf_popup)
             assert(#results.item_table==1 and results.item_table[1].select_enabled==false)
             results:onLeftButtonTap()
@@ -205,14 +206,16 @@ local ok,reason=pcall(function()
             dialog=assert(menu._shelf_popup)
             dialog:setInputText('　'..sample.entry.title..(parent_category and '　'..parent_category.title or '')..'　')
             dialog.buttons[1][2].callback()
+            wait(function() return not plugin.category_search_cancel and menu._shelf_popup~=nil end)
             results=assert(menu._shelf_popup)
             if mock then assert(#results.item_table==1) end
             row=nil
             for _,item in ipairs(results.item_table) do
                 if item.entry and item.entry.id==sample.entry.id and item.entry.rank==sample.entry.rank then row=item;break end
             end
-            assert(row and row.text:find(sample.entry.title,1,true)
-                and (not parent_category or row.text:find(parent_category.title,1,true)), 'search lost the category or its parent')
+            local caption=row and (row.text or row.text_func())
+            assert(caption and caption:find(sample.entry.title,1,true)
+                and (not parent_category or caption:find(parent_category.title,1,true)), 'search lost the category or its parent')
             UI:forceRePaint()
             stale=function() results:onMenuSelect(row) end
             stale()
