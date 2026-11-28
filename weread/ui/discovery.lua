@@ -445,10 +445,21 @@ end
 
 function M:showDiscoveryCategoryPicker(data)
     local menu
+    local search_job,search_worker,large_search
     local owner = self.shelf_view
     local scope = Scope.capture(self, owner)
     local function current()
-        return self._discovery_menu==menu and scope() and (not owner or Popup.current(owner, menu))
+        return not self._weread_suspended and self._discovery_menu==menu
+            and scope() and (not owner or Popup.current(owner, menu))
+    end
+    local function cancel_search(source)
+        local job=search_job
+        if not job or source and source~=job.source then return end
+        search_job=nil
+        if self.category_search_cancel==cancel_search then self.category_search_cancel=nil end
+        UIManager:unschedule(job.notice)
+        search_worker:cancel()
+        if job.busy and self.busy_message==job.busy then self:closeBusy() end
     end
     local function dismiss()
         if self._discovery_menu == menu then self._discovery_menu = nil end
@@ -479,28 +490,12 @@ function M:showDiscoveryCategoryPicker(data)
         if #items == 0 then items[1] = { text = _("No available categories."), select_enabled = false } end
         return items
     end
-    local function result_rows(keyword)
-        local Search = require('weread.lib.shelf_search')
-        local needle = Search.prepare(keyword)
-        local terms = Search.terms(needle)
-        local items = {}
-        local function match(entries, path)
-            for _, entry in ipairs(entries) do
-                if Search.matches({title=entry.title,author=path},needle,terms) then
-                    items[#items+1] = {text=entry.title .. '  ·  ' .. path,entry=entry}
-                end
-                if #entry.children>0 then match(entry.children,path .. ' › ' .. entry.title) end
-            end
-        end
-        match(data.ranks, _('Book rankings'))
-        match(data.categories, _('Browse categories'))
-        if #items==0 then items[1]={text=_('No matching rankings or categories.'),select_enabled=false} end
-        return items
-    end
     local prompt
-    local function show_results(keyword)
+    local function show_results(keyword,items)
+        if not items then self:showInfo(_('Could not search saved rankings and categories.'));return end
+        if #items==0 then items[1]={text=_('No matching rankings or categories.'),select_enabled=false} end
         local results
-        results = self:showList(_('Ranking and category results'),result_rows(keyword),nil,{
+        results = self:showList(_('Ranking and category results'),items,nil,{
             left_icon='appbar.search',on_choice=function(item)
                 if not current() or not Popup.current(menu,results) or results._shelf_popup or not item.entry then return end
                 browse(item.entry)
@@ -511,16 +506,59 @@ function M:showDiscoveryCategoryPicker(data)
         local closed=results.onCloseWidget
         results.onCloseWidget=function(widget,...)
             widget._shelf_closed=true
+            cancel_search(widget)
             Popup.close(widget)
             if closed then return closed(widget,...) end
         end
         Popup.show(menu,results,function() end)
+    end
+    local function find(source,query)
+        local Search=require('weread.lib.category_search')
+        local labels={ranks=_('Book rankings'),categories=_('Browse categories')}
+        if large_search==nil then large_search=Search.needs_worker(data,labels) end
+        if not large_search then
+            show_results(query,Search.rows(data,labels,Search.match(data,labels,query)))
+            return
+        end
+        if not search_worker then
+            local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{
+                scheduler=UIManager,codec=self.client,fast_start=true} end)
+            if not ok or not worker then show_results(query);return end
+            search_worker=worker
+        end
+        local job={source=source}
+        search_job=job;self.category_search_cancel=cancel_search
+        local function live()
+            return current() and (source==menu or Popup.current(menu,source)) and not source._shelf_popup
+        end
+        job.notice=function()
+            if search_job~=job then return end
+            if not live() then cancel_search();return end
+            if self.busy_message then return end
+            self:showBusy(_('Searching rankings and categories…\nTap or press a key to cancel.'),function()
+                if search_job==job then cancel_search() end
+            end)
+            job.busy=self.busy_message
+        end
+        UIManager:scheduleIn(.35,job.notice)
+        local function complete(result)
+            if search_job~=job then return end
+            cancel_search()
+            if live() then
+                local flags=type(result)=='table' and result.matches
+                show_results(query,Search.rows(data,labels,flags,true))
+            end
+        end
+        local started,running=pcall(search_worker.start,search_worker,
+            function() return {matches=Search.match(data,labels,query)} end,complete)
+        if not started or not running then complete() end
     end
     prompt=function(source,keyword)
         local function active()
             return current() and (source==menu or Popup.current(menu,source))
         end
         if not active() or source._shelf_popup then return true end
+        cancel_search()
         local dialog
         local function submit(value)
             if not active() or not Popup.current(source,dialog) then return end
@@ -528,7 +566,7 @@ function M:showDiscoveryCategoryPicker(data)
             if #query>1024 then self:showInfo(_('Search text is too long.'));return end
             Popup.close(source)
             if query==keyword then return end
-            if query=='' then Popup.close(menu) else show_results(query) end
+            if query=='' then Popup.close(menu) else find(source,query) end
         end
         dialog=require('ui/widget/inputdialog'):new{
             title=_('Find a ranking or category'),input=keyword,input_type='text',
@@ -558,11 +596,19 @@ function M:showDiscoveryCategoryPicker(data)
     local select=menu.onMenuSelect
     menu.onMenuSelect=function(widget,item,...)
         if not current() then return true end
+        cancel_search()
         if item and item.sub_item_table_func then
             item.sub_item_table=item.sub_item_table_func()
             item.sub_item_table_func=nil
         end
         return select(widget,item,...)
+    end
+    local close_level=menu.onClose
+    if close_level then
+        menu.onClose=function(widget,...)
+            cancel_search()
+            return close_level(widget,...)
+        end
     end
     menu.onLeftButtonTap=function() return prompt(menu,'') end
     self._discovery_menu = menu
@@ -575,6 +621,7 @@ function M:showDiscoveryCategoryPicker(data)
     local on_close = menu.onCloseWidget
     menu.onCloseWidget = function(widget, ...)
         widget._shelf_closed=true
+        cancel_search()
         Popup.close(widget)
         forget()
         if on_close then return on_close(widget, ...) end
@@ -679,6 +726,7 @@ end
 
 function M:cancelDiscoveryRequest()
     require("weread.ui.category_catalog").cancel(self)
+    if self.category_search_cancel then self.category_search_cancel() end
     local suggestions=package.loaded['weread.ui.search_suggestions']
     if suggestions then suggestions.cancel(self) end
     local saved=package.loaded['weread.ui.saved_searches']

@@ -105,6 +105,57 @@ return function(plugin,evidence)
     assert(#directory.item_table==25 and not directory.item_table[25].sub_item_table)
     directory:onMenuSelect(directory.item_table[25])
     assert(#directory.item_table==201 and directory.item_table[201].text=='合成叶节点 200')
+    directory:onGotoPage(directory.page_num)
+    local page=directory.page
+    local function submit(source,query)
+        source:onLeftButtonTap()
+        local prompt=assert(source._shelf_popup)
+        prompt:setInputText(query)
+        prompt.buttons[1][2].callback()
+    end
+    local Search=require('weread.lib.category_search')
+    local match,slow=Search.match,true
+    Search.match=function(...)
+        assert(tonumber(ffi.C.getpid())~=pid,'large category search matched text on the interface')
+        if slow then socket.sleep(.7) end
+        return match(...)
+    end
+    local target='合成分支 24 合成叶节点 200'
+    submit(directory,target)
+    assert(plugin.category_search_cancel and not plugin.busy_message and not directory._shelf_popup)
+    heartbeat=false
+    UIManager:scheduleIn(.1,function() heartbeat=true end)
+    pump(function() return heartbeat end)
+    assert(plugin.category_search_cancel and directory.page==page,'large category search blocked the interface')
+    pump(function() return plugin.busy_message~=nil end)
+    plugin.busy_message:onTapClose()
+    assert(not plugin.category_search_cancel and not directory._shelf_popup and directory.page==page)
+    slow=false
+    submit(directory,target)
+    pump(function() return not plugin.category_search_cancel end)
+    local results=assert(directory._shelf_popup)
+    local hit=assert(results.item_table[1])
+    assert(#results.item_table==1 and hit.entry.id=='324200'
+        and hit.text_func():find('合成叶节点 200  ·  ',1,true)
+        and hit.text_func():find('合成分支 24',1,true),'parent-qualified search selected the wrong leaf')
+    slow=true
+    submit(results,'合成大目录')
+    pump(function() return plugin.busy_message~=nil end)
+    plugin.busy_message:onTapClose()
+    assert(directory._shelf_popup==results and not results._shelf_popup,'cancelling a new search lost the old results')
+    slow=false
+    submit(results,'合成大目录')
+    pump(function() return not plugin.category_search_cancel end)
+    results=assert(directory._shelf_popup)
+    assert(#results.item_table==4825)
+    results:onGotoPage(results.page_num)
+    assert(results.item_table[4825].entry.id=='324200','large search lost the last result')
+    slow=true
+    submit(results,target)
+    assert(plugin.category_search_cancel)
+    UIManager:close(directory)
+    assert(not plugin.category_search_cancel and not plugin._discovery_menu,'closing the directory kept a search running')
+    Search.match=match
     assert(plugin:showDiscoveryCategories() and plugin._discovery_menu~=directory and not plugin.category_catalog_request)
     local stale=plugin._discovery_menu
     settings:set('account',account);settings:flush()
@@ -172,6 +223,7 @@ return function(plugin,evidence)
     client.request=native_request;plugin:closeWeReadUI()
     local report={result='PASS',synthetic_only=true,public_get_in_child=true,ui_heartbeat=true,sqlite_reopened=true,
         offline_catalog_read_in_child=true,offline_catalog_heartbeat=true,lazy_subcategories=true,
+        offline_category_search_in_child=true,category_search_cancelled=true,all_category_matches_preserved=true,
         guest_offline_reopen=true,rank_and_subcategory_preserved=true,stale_menu_rejected=true,cached_age_label=true,
         replacement_menu_callbacks_current=true,
         clock_rollback_kept_cached_labels=true,
