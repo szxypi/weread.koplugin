@@ -140,18 +140,26 @@ function M.start(host,direction,notes)
                 and candidate.catalog_sha256==entry.catalog_sha256 and candidate.catalog_count==entry.catalog_count
                 and candidate.catalog_order==entry.catalog_order+which and reciprocal==entry.chapter_uid
         end
+        local function open_saved(candidate)
+            local opened,verified=Cache.open(host.settings,scope.vid,entry.book_id,candidate,current,true)
+            if opened then opened.saved_entry=verified end
+            return opened
+        end
         local function finish(value)
             close_busy()
             if type(value)=='table' and value.error=='copy_changed' and ctx.menu then
                 host:showInfo(_(cannot_verify));return
             end
-            if type(value)~='table' or not Path.contains(host.settings,value.path)
-                or value.book_version~=entry.book_version or type(value.source_sha256)~='string'
-                or #value.source_sha256~=64 or not value.source_sha256:match('^[a-f0-9]+$') then
+            local saved=type(value)=='table' and value.saved_entry
+            if not Cache.valid_entry(saved,entry.book_id,scope.vid) or not matches(saved)
+                or not Path.contains(host.settings,value.path) or value.book_version~=saved.book_version
+                or value.source_sha256~=saved.source_sha256 or value.file_id~=saved.file_id
+                or type(saved.file_id)~='string' or #saved.file_id~=64 or not saved.file_id:match('^[a-f0-9]+$') then
                 fail(cannot_verify);return
             end
             local destination=value.path
-            M.cancel(host);host:openFile(destination)
+            local after_open=require('weread.ui.native_home_resume').for_verified_open(destination,saved,scope)
+            M.cancel(host);host:openFile(destination,after_open)
         end
         run(function()
             if not source_unchanged() then return {error='changed'} end
@@ -163,8 +171,7 @@ function M.start(host,direction,notes)
             end
             if #choices>1 then return {choices=choices} end
             if #choices==1 then
-                return Cache.open(host.settings,scope.vid,entry.book_id,choices[1],current)
-                    or {error='copy_changed',failed_copy=choices[1]}
+                return open_saved(choices[1]) or {error='copy_changed',failed_copy=choices[1]}
             end
             return {error='not_saved'}
         end,function(value)
@@ -216,7 +223,7 @@ function M.start(host,direction,notes)
                         end)
                         run(function()
                             if not source_unchanged() or not matches(selected) then return {error='changed'} end
-                            return Cache.open(host.settings,scope.vid,entry.book_id,selected,current) or {error='copy_changed'}
+                            return open_saved(selected) or {error='copy_changed'}
                         end,finish)
                     end,
                 })

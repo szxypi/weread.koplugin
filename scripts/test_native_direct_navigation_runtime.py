@@ -57,23 +57,22 @@ def frame(child,marker):
     assert len(lines)==1
     return json.loads(lines[0][len(marker):])
 
-def run(runtime, full_only=False):
+def run(runtime, selected=None):
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     try:
         with tempfile.TemporaryDirectory(prefix='weread-native-nav-package-',dir='/dev/shm') as package_dir:
             candidate=Path(package_dir)/'candidate.zip'
             subprocess.run(['bash',str(REPO/'scripts/package_release.sh'),str(candidate)],cwd=REPO,check=True,capture_output=True)
-            run_cases(runtime,server,candidate,full_only)
-        print('PASS: native adjacent navigation, legacy catalogs, gap protection and online download at both sizes')
+            run_cases(runtime,server,candidate,selected)
+        print('PASS: selected native navigation and resume cases at both sizes')
     finally:
         server.shutdown();server.server_close();thread.join()
 
-def run_cases(runtime,server,candidate,full_only=False):
+def run_cases(runtime,server,candidate,selected):
+        modes = selected or ('gap_online','legacy','two','gap','online','full','copies','adjacent_resume')
         for width,height,dpi in ((600,800,167),(1264,1680,300)):
-            for mode in ('gap_online','legacy','two','gap','online','full','copies'):
-                if full_only and mode!='full':
-                    continue
+            for mode in modes:
                 with tempfile.TemporaryDirectory(prefix='weread-native-nav-',dir='/dev/shm') as root:
                     xdg=Path(root)/'xdg';xdg.mkdir(mode=0o700)
                     env=dict(os.environ,KO_HOME=root,XDG_RUNTIME_DIR=str(xdg),LD_LIBRARY_PATH=str(runtime/'libs'),
@@ -90,14 +89,23 @@ def run_cases(runtime,server,candidate,full_only=False):
                     server.interrupt_catalog=Path(root)/'interrupt-catalog'
                     server.catalog_interruptions=0
                     server.hierarchical=mode in ('online','legacy','gap_online')
-                    payload=dict(credentials=credentials,mock_endpoint=endpoint,mode=mode,plugin_profile=mode=='full')
-                    if mode in ('full','online','legacy','gap_online'):
+                    installed = mode in ('full','adjacent_resume')
+                    payload=dict(credentials=credentials,mock_endpoint=endpoint,mode='full' if installed else mode,plugin_profile=installed)
+                    if installed or mode in ('online','legacy','gap_online'):
                         (Path(root)/'settings').mkdir();(Path(root)/'plugins').mkdir()
                         extract_candidate(candidate,Path(root)/'plugins')
                     child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_nav_prepare.lua'),str(REPO)],
                         input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=150)
                     saved=frame(child,'WEREAD_DIRECT_NAV_PREPARED=')
-                    assert '37' in saved and (('38' in saved)==(mode in ('two','full','copies'))) and (('39' in saved)==(mode in ('gap','gap_online')))
+                    assert '37' in saved and (('38' in saved)==(installed or mode in ('two','copies'))) and (('39' in saved)==(mode in ('gap','gap_online')))
+                    if mode=='adjacent_resume':
+                        for stage,path in (('adjacent_close',saved['37']),('reopen',saved['38'])):
+                            child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_home_resume_probe.lua'),str(REPO)],
+                                input=json.dumps(dict(mode=stage,path=path,alternative=saved['38'])),text=True,env=env,cwd=runtime,
+                                capture_output=True,timeout=150)
+                            assert frame(child,'WEREAD_NATIVE_HOME=')==dict(ok=True,mode=stage,network_blocked=True)
+                        assert server.chapters==['37','38'] and server.valid and not server.leaked
+                        continue
                     payload.update(first=saved['37'],second=saved.get('38'),missing_copy=saved.get('missing_copy'),last=saved.get('39'))
                     if mode not in ('online','legacy','gap_online'):payload.pop('credentials')
                     probe='native_direct_full_reader_probe.lua' if mode=='full' else 'native_direct_nav_probe.lua'
@@ -135,6 +143,8 @@ def run_cases(runtime,server,candidate,full_only=False):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--koreader',type=Path,required=True)
-    parser.add_argument('--full-only',action='store_true')
+    group=parser.add_mutually_exclusive_group()
+    group.add_argument('--full-only',action='store_true')
+    group.add_argument('--adjacent-resume-only',action='store_true')
     args=parser.parse_args()
-    run(args.koreader.resolve(),args.full_only)
+    run(args.koreader.resolve(),('full',) if args.full_only else ('adjacent_resume',) if args.adjacent_resume_only else None)

@@ -15,7 +15,8 @@ local settings=require('weread.lib.settings'):new()
 local suspend_record=input.mode=='record_suspended'
 local record_alternative=input.mode=='record_alternative'
 local close_home=input.mode=='close_home'
-local record=input.mode=='record' or record_alternative or suspend_record or close_home
+local adjacent_close=input.mode=='adjacent_close'
+local record=input.mode=='record' or record_alternative or suspend_record or close_home or adjacent_close
 local downloads_inventory=input.mode=='downloads_inventory'
 if record or downloads_inventory then
     settings:set('account',{user_vid=vid,name='Synthetic',login_method='qr'})
@@ -24,7 +25,7 @@ if record or downloads_inventory then
     local report=settings:get('read_report');report.enabled=false;settings:set('read_report',report)
     if record then settings:set('books',{[id]={book_id=id,title='Synthetic book',author='Fixture'}}) end
     settings:flush()
-    if suspend_record or close_home then assert(settings:patch_reading_state(id,{native_home_resume=false})) end
+    if suspend_record or close_home or adjacent_close then assert(settings:patch_reading_state(id,{native_home_resume=false})) end
 elseif input.mode=='switch' then
     assert(vid=='12345678' and id=='42')
     settings:update_auth({account={user_vid='87654321',name='Other'},cookies={wr_vid='87654321',wr_skey='synthetic-other'}},
@@ -52,13 +53,51 @@ if record then
             return identify(...)
         end
     end
-    if close_home then
+    if close_home or adjacent_close then
         G_reader_settings:saveSetting('lastdir',home)
         require('weread.ui.native_home_resume').record=function() return false end
     end
+    if adjacent_close then require('ui/network/manager').isConnected=function() return false end end
     Reader:showReader(input.path)
     pump(function() return Reader.instance and Reader.instance.weread end)
     local reader=Reader.instance
+    if adjacent_close then
+        local starting=reader.weread
+        local scope=starting.settings:get_auth_scope()
+        local entry=assert(require('weread.lib.native_direct_cache').identify(starting.settings,scope.vid,input.path,
+            function() return Reader.instance==reader and reader.document.file==input.path end))
+        assert(require('weread.ui.native_home_resume').remember(starting,entry,scope))
+        assert(starting:onShowWeReadQuickMenu())
+        local next_button
+        pump(function()
+            local top=UI:getTopmostVisibleWidget()
+            next_button=top and type(top.getButtonById)=='function' and top:getButtonById('next_chapter')
+            return next_button
+        end)
+        UI:forceRePaint();next_button:onTapSelectButton()
+        pump(function() return Reader.instance and Reader.instance.document.file==input.alternative end)
+        local next_reader=Reader.instance
+        local active=assert(next_reader.weread)
+        assert(not active._native_home_resume and active.settings:get_book(id).native_home_resume.entry.chapter_uid=='37')
+        local ready=assert(active._native_home_verified_open)
+        assert(ready.entry.chapter_uid=='38' and ready.path==input.alternative)
+        assert(next_reader.document:getPageCount()>=2)
+        local next_page=next_reader:getCurrentPage()==2 and 1 or 2
+        next_reader.rolling:onGotoPage(next_page);UI:forceRePaint()
+        local anchor=assert(require('weread.lib.source_context').location(next_reader.document,'page')).xpointer
+        assert(next_reader:getCurrentPage()==next_page and active._native_direct_reconnect.dirty)
+        next_reader:onHome()
+        assert(not Reader.instance and FM.instance and FM.instance.weread)
+        local recent=assert(FM.instance.weread.settings:get_book(id).native_home_resume)
+        assert(recent.entry.chapter_uid=='38' and recent.entry.file_id==ready.entry.file_id,
+            'normal close retained the previous chapter')
+        local reminder=assert(require('weread.lib.native_direct_pending').read(active.library_db,active.settings,
+            scope,ready.entry,function() return true end))
+        assert(reminder.xpointer==anchor,'normal close lost the new chapter page reminder')
+        local file=assert(io.open(home..'/anchor','wb'));assert(file:write(anchor));file:close()
+        print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
+        return
+    end
     if suspend_record then
         local active=reader.weread
         local interrupted=assert(active._native_home_resume,'chapter verification was not pending at reader start')

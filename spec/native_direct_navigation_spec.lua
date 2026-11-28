@@ -11,9 +11,9 @@ package.preload['weread.lib.plugin_util']=function() return {tr=function(text) r
 local source={book_id='42',chapter_uid='37',book_version=1,source_sha256=string.rep('c',64),key=string.rep('a',64),copy=0,
     file_id=string.rep('f',64),missing_images=0,catalog_sha256=string.rep('b',64),catalog_order=2,catalog_count=3,catalog_prev='36',catalog_next='38'}
 local next_entry={book_id='42',chapter_uid='38',book_version=1,source_sha256=string.rep('d',64),key=string.rep('e',64),copy=0,
-    title='Next',missing_images=2,catalog_sha256=source.catalog_sha256,catalog_order=3,catalog_count=3,catalog_prev='37'}
+    title='Next',file_id=string.rep('1',64),missing_images=2,catalog_sha256=source.catalog_sha256,catalog_order=3,catalog_count=3,catalog_prev='37'}
 local full_entry={book_id='42',chapter_uid='38',book_version=1,source_sha256=string.rep('d',64),key=string.rep('f',64),copy=0,
-    title='Next',missing_images=0,catalog_sha256=source.catalog_sha256,catalog_order=3,catalog_count=3,catalog_prev='37'}
+    title='Next',file_id=string.rep('2',64),missing_images=0,catalog_sha256=source.catalog_sha256,catalog_order=3,catalog_count=3,catalog_prev='37'}
 local rows={next_entry};local source_ok=true;local can_open=true
 local listed_uid
 local page=1;local in_worker=false
@@ -25,10 +25,11 @@ package.preload['weread.lib.native_direct_cache']=function() return {MAX_ENTRIES
     valid_entry=function(entry,id,account) return (entry==source or entry==next_entry or entry==full_entry) and id=='42' and account=='123' end,
     identify=function(_,_,_,current) return current() and source_ok and source or nil end,
     list=function(_,_,_,_,uid) listed_uid=uid;return rows end,
-    open=function(_,_,_,entry,current)
+    open=function(_,_,_,entry,current,with_entry)
+        assert(with_entry)
         if (entry==next_entry or entry==full_entry) and current() and can_open then return {
             path=entry==next_entry and '/tmp/x/native-reader-v1/next.epub' or '/tmp/x/native-reader-v1/full.epub',
-            book_version=1,source_sha256=entry.source_sha256,missing_images=entry.missing_images} end
+            book_version=1,source_sha256=entry.source_sha256,file_id=entry.file_id,missing_images=entry.missing_images},entry end
     end,
 } end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function(document) return document.identity or {} end} end
@@ -85,7 +86,7 @@ local function fixture()
         showMyCloudMarks=function(_,id) s.notes={'marks',id} end,
         showMyCloudBookmarks=function(_,id) s.notes={'bookmarks',id} end,
         showMyCloudThoughts=function(_,id) s.notes={'thoughts',id} end,
-        openFile=function(_,file) s.opened=s.opened+1;s.path=file end,
+        openFile=function(_,file,on_open) s.opened=s.opened+1;s.path=file;s.on_open=on_open end,
         _native_direct_navigation_worker={start=function(_,task,callback) s.jobs[#s.jobs+1]={task=task,callback=callback};return true end,
             cancel=function() s.cancelled=true end}}
     function s.finish(index) local job=s.jobs[index];in_worker=true;local value=job.task();in_worker=false;job.callback(value) end
@@ -97,7 +98,13 @@ expect(shown and shown.opts.show_previous_chapter and shown.opts.show_next_chapt
 shown.callbacks.on_next();s.finish(2)
 expect(s.opened==1 and s.path:find('/native%-reader%-v1/next.epub') and listed_uid=='38',
     'adjacent saved chapter not found through its targeted lookup')
+expect(type(s.on_open)=='function','adjacent chapter did not retain its verified resume proof')
 expect(reads==0,'quick menu and adjacent navigation read catalog weights')
+host,s=fixture();Nav.start(host);s.finish(1);shown.callbacks.on_next()
+local verified_job=s.jobs[2];local inconsistent=verified_job.task()
+inconsistent.file_id=source.file_id;verified_job.callback(inconsistent)
+expect(s.opened==0 and not s.on_open and s.message:find('could not be verified',1,true),
+    'an unrelated file identity passed the adjacent chapter check')
 host,s=fixture();Nav.start(host);s.finish(1)
 shown.callbacks.on_reader_progress();shown.callbacks.on_reader_progress()
 expect(not progress_options and #s.jobs==2 and not host.busy_message,'reading progress skipped or repeated deferred lookup')
@@ -164,7 +171,8 @@ expect(s.cancelled and not host.busy_message and host._native_direct_navigation.
 s.select(2);stop();stopped_job.callback(stopped_result)
 expect(#s.jobs==5 and s.opened==0 and host.busy_message,'cancelled check affected a newer choice')
 s.finish(5)
-expect(s.opened==1 and s.path:find('/full.epub',1,true),'replacement copy did not open from the chooser')
+expect(s.opened==1 and s.path:find('/full.epub',1,true) and type(s.on_open)=='function',
+    'replacement copy did not open from the chooser with its verified resume proof')
 host,s=fixture();Nav.start(host);s.finish(1);rows={next_entry,full_entry};shown.callbacks.on_next();s.finish(2)
 s.select(2);local queued=s.jobs[3];local ready=queued.task();s.account='other';queued.callback(ready)
 expect(s.opened==0 and not host._native_direct_navigation,'late selection opened under a different account')
