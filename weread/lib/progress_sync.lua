@@ -48,6 +48,12 @@ local function document_path(document)
         or (type(document.getFilePath) == "function" and document:getFilePath())
 end
 
+local function cancel_offline_open(self)
+    local opening=self.offline_open
+    self.offline_open=nil
+    if opening and opening.cancel then opening.cancel() end
+end
+
 function ProgressSync:new(options)
     options = options or {}
     assert(options.settings, "progress sync settings are required")
@@ -78,6 +84,7 @@ function ProgressSync:new(options)
         get_book = options.get_book,
         get_chapters = options.get_chapters,
         get_offline_position_context = options.get_offline_position_context,
+        prepare_offline_position = options.prepare_offline_position,
         refresh_catalog = options.refresh_catalog,
         get_file_context = options.get_file_context,
         is_retained_chapter = options.is_retained_chapter,
@@ -164,6 +171,7 @@ end
 -- A different EPUB can have the same original chapter with a new spine/path.
 -- Preserve the previous local intent until that source-bound jump succeeds.
 function ProgressSync:begin_file_resume(options)
+    cancel_offline_open(self)
     self:_begin_source_transition('file_resume')
     local id=tostring(self.detect_book() or '')
     local baseline,reason=self:capture_local(true)
@@ -344,6 +352,7 @@ end
 -- session explicitly, so old dialogs, tasks and chapter downloads cannot act
 -- with the newly installed credentials.
 function ProgressSync:on_account_changed()
+    cancel_offline_open(self)
     if self.suspended_at ~= nil then self._suspend_session_invalid = true end
     self.interval:halt()
     self.file_resume=nil
@@ -1780,6 +1789,7 @@ function ProgressSync:cancel_pending_jump(reason)
 end
 
 function ProgressSync:on_reader_ready()
+    cancel_offline_open(self)
     self.interval:halt()
     self.source_local_anchor=nil
     self.file_resume=nil
@@ -1804,8 +1814,13 @@ function ProgressSync:on_reader_ready()
     self.dirty = false
     self.state = "waiting"
 
-    self.scheduler:scheduleIn(OPEN_DELAY_SECONDS, function()
+    local function ready()
         if generation ~= self.generation then return end
+        local opening=self.offline_open
+        -- Keep the original reader-ready delay without polling or forcing a
+        -- catalog read when the background preparation takes longer.
+        if opening and opening.cancel then opening.ready=ready;return end
+        self.offline_open=nil
         local book_id = self.detect_book()
         if not book_id or is_mp_book(book_id) then
             self.state = "unsupported"
@@ -1829,18 +1844,40 @@ function ProgressSync:on_reader_ready()
             if reason=='partial_combined_book' then self.notify('local_unavailable',{error=reason}) end
             return
         end
-        self.local_position = local_position
-        self:_persist(book_id, { last_local_position = local_position })
+        if opening then
+            self:_checkpoint_position(local_position,"offline_reader_start",nil,opening)
+        else
+            self.local_position = local_position
+            self:_persist(book_id, { last_local_position = local_position })
+        end
         if self:_config().pull_on_open ~= true then
             self.state = "unverified"
             return
         end
         self:_pull({ manual = false })
-    end)
+    end
+    if self.prepare_offline_position and not self.pending_jump then
+        local book_id,document=self.detect_book(),self.get_document()
+        if book_id and not is_mp_book(book_id) and document
+            and not (self.is_retained_chapter and self.is_retained_chapter()) then
+            local opening={}
+            opening.cancel=self.prepare_offline_position(tostring(book_id),document,function()
+                if generation~=self.generation or self.offline_open~=opening then return end
+                opening.cancel=nil
+                if opening.ready then opening.ready() end
+            end)
+            if opening.cancel then
+                opening.fraction=self:_local_fraction()
+                self.offline_open=opening
+                self.current_book_id=tostring(book_id)
+            end
+        end
+    end
+    self.scheduler:scheduleIn(OPEN_DELAY_SECONDS,ready)
 end
 
 function ProgressSync:on_page_update()
-    if not self.current_book_id then return end
+    if not self.current_book_id or self.offline_open and not self.local_position then return end
     -- Reading the live engine pointer is needed only while a recovery owns a
     -- location guard. Ordinary page turns still capture their local position.
     local pull,active_cycle=self.pull_job,self.interval.cycle
@@ -1875,7 +1912,17 @@ function ProgressSync:checkpoint_local(reason, source_position)
         if not self.file_resume.failed or self:_file_resume_unchanged(self.file_resume) then return end
         self.file_resume=nil
     end
-    local position = self:capture_local(true) or self.local_position
+    local opening=self.offline_open
+    if opening and opening.cancel then
+        -- Close and suspend need a durable point before leaving this call.
+        opening.cancel()
+        opening.cancel=nil
+        if opening.ready then self.scheduler:scheduleIn(0,opening.ready) end
+    end
+    return self:_checkpoint_position(self:capture_local(true) or self.local_position,reason,source_position,opening)
+end
+
+function ProgressSync:_checkpoint_position(position,reason,source_position,opening)
     if not position or (self.current_book_id ~= position.book_id and not self.verified) then return end
     local account = self:_account_key()
     if not account or self.checkpoint_account and self.checkpoint_account ~= account then return end
@@ -1883,6 +1930,11 @@ function ProgressSync:checkpoint_local(reason, source_position)
         position.source_position = copy(source_position)
     end
     if self.local_position and not PositionMapper.same_position(position, self.local_position) then self.dirty = true end
+    local context=self.document_context
+    if opening and not self.local_position and opening.fraction and context and context.compact then
+        local chapter=context.position_catalog.by_uid[tostring(position.current_chapter_uid)]
+        if chapter and math.floor(opening.fraction*chapter.words)~=position.chapter_offset then self.dirty=true end
+    end
     if self.cb_cloud_view_target then
         local held=self:current_source_target()
         local same=type(held)=='table'
@@ -1928,6 +1980,7 @@ function ProgressSync:on_close_document(source_position, close_token, close_posi
     self.interval:halt()
     local position = close_position or self:checkpoint_local("document_close", source_position)
         or self:capture_local(true) or self.local_position
+    cancel_offline_open(self)
     if position and self.verified
         and self:_config().upload_on_close == true then
         if not self.local_position
@@ -1957,6 +2010,7 @@ function ProgressSync:on_suspend(source_position)
     self._suspend_was_offline = self._suspend_was_offline or self.network_disconnected == true or not self.is_online()
     self.interval:halt()
     local position = self:checkpoint_local("suspend", source_position)
+    cancel_offline_open(self)
     self.generation = self.generation + 1
     if self.file_resume then self.file_resume.scope.generation=self.generation end
     for _, slot in ipairs({"remote_anchor", "source_anchor"}) do
@@ -1970,7 +2024,7 @@ function ProgressSync:on_suspend(source_position)
 end
 
 function ProgressSync:on_network_disconnected()
-    if not self.current_book_id then return false end
+    if not self.current_book_id or self.offline_open and not self.local_position then return false end
     -- Suspend already saved the live source point before pausing its collector.
     -- A later network event must not replace it with a source-less checkpoint.
     if self.suspended_at == nil then self:checkpoint_local("network_disconnected") end

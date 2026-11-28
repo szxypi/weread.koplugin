@@ -159,6 +159,74 @@ local function fixture(remote, options)
     }
 end
 
+test('initial offline lookup leaves page events responsive and checkpoints the latest viewport',function()
+    local f=fixture({})
+    f.values.sync.pull_on_open=false
+    local done,cancelled,reads
+    f.sync.prepare_offline_position=function(_id,_document,ready)
+        done=ready
+        return function() cancelled=true end
+    end
+    local index=require('weread.lib.position_mapper').single_chapter_index(chapters)
+    f.sync.get_offline_position_context=function()
+        reads=(reads or 0)+1
+        return index,chapters[2]
+    end
+    f.sync:on_reader_ready()
+    assert(f.step())
+    f.document.page=50
+    f.sync:on_page_update()
+    eq(reads,nil,'page move did not force a synchronous catalog read')
+    done()
+    eq(cancelled,nil,'normal receipt did not cancel the worker')
+    eq(f.sync.offline_open,nil,'normal receipt completed startup')
+    local position=f.values.books.book.pending_upload_position
+    assert(position and position.chapter_uid==22 and position.chapter_offset>75,'page moved while preparing was not saved')
+    eq(reads,1,'startup captured once from the prepared index')
+end)
+
+test('closing or suspending with an initial lookup pending saves local movement',function()
+    for _,closing in ipairs({true,false}) do
+        local f=fixture({})
+        f.values.sync.pull_on_open=false
+        local done,cancelled
+        f.sync.prepare_offline_position=function(_id,_document,ready)
+            done=ready
+            return function() cancelled=(cancelled or 0)+1 end
+        end
+        local index=require('weread.lib.position_mapper').single_chapter_index(chapters)
+        f.sync.get_offline_position_context=function() return index,chapters[2] end
+        f.sync:on_reader_ready()
+        f.document.page=53
+        if closing then f.sync:on_close_document() else f.sync:on_suspend() end
+        local position=f.values.books.book.pending_upload_position
+        assert(position and position.chapter_uid==22 and position.chapter_offset>75,'early exit lost the local position')
+        eq(cancelled,1,'early exit cancelled exactly its own lookup')
+        done()
+        f.drain()
+        eq(f.values.books.book.last_local_position.chapter_offset,position.chapter_offset,'old result left the saved point intact')
+        eq(f.sync.offline_open,nil,'early exit cleared the preparation')
+    end
+end)
+
+test('a pending offline lookup cannot initialize the next account',function()
+    local f=fixture({})
+    local done,stopped
+    f.sync.prepare_offline_position=function(_id,_document,ready)
+        done=ready
+        return function() stopped=true end
+    end
+    f.sync:on_reader_ready()
+    assert(f.step())
+    f.values.account={user_vid='fixture-account-b'}
+    f.sync:on_account_changed()
+    eq(stopped,true,'account switch cancelled the lookup')
+    done()
+    f.drain()
+    eq(f.values.books.book.last_local_position,nil,'old lookup wrote progress for the new account')
+    eq(f.sync.current_book_id,nil,'old lookup initialized a new reader session')
+end)
+
 test('an unsupported compact catalog uses the same rows for fallback',function()
     local f=fixture({})
     f.sync.get_offline_position_context=function() return nil,nil,chapters end

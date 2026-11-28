@@ -94,12 +94,23 @@ local tr=require('weread.lib.plugin_util').tr
 local read_chapters=Library.getChapters
 local Catalog=require('weread.lib.cached_catalog_snapshot')
 local read_catalog=Catalog.read
-local long,cache_file,heartbeat,replaced,missing,forbid_catalog,replaced_file
+local long={}
+for i=1,10000 do
+    long[i]=chapters[i] or {chapterUid=10000+i,chapterIdx=i,files={('Text/chapter%05d.xhtml'):format(i)},wordCount=2000}
+end
+local cache_file=assert(Content.catalog_cache_path(settings,book))
+assert(Library:new(settings):putChapters(book.bookId,long))
+assert(os.rename(cache_file,cache_file..'.short'))
+local heartbeat,replaced,missing,forbid_catalog,replaced_file
+local cold_open=true
 local progress_reads,shared_index=0
 function Catalog.read(...)
     assert(not forbid_catalog,'offline history reread an unchanged catalog')
     local source=debug.getinfo(2,'S').source
-    if source:find('weread/lib/offline_position_catalog.lua',1,true) then progress_reads=progress_reads+1 end
+    if source:find('weread/lib/offline_position_catalog.lua',1,true) then
+        if tonumber(ffi.C.getpid())==pid then progress_reads=progress_reads+1
+        elseif cold_open then socket.sleep(1.65) end
+    end
     return read_catalog(...)
 end
 function Library:getChapters(id,with_revision)
@@ -136,16 +147,27 @@ local steps={function()
     UIManager:show(reader);reader.rolling:onGotoPage(1)
 end,function()
     assert(current(),'chapter hooks not attached')
+    local progress=reader.weread.progress_sync
+    assert(progress.offline_open and progress.offline_open.cancel and not progress.local_position and progress_reads==0,
+        'cold offline reader did not leave its directory lookup in the worker')
+    reader.rolling:onGotoPage(2)
+    assert(progress.offline_open and progress.offline_open.cancel and progress_reads==0,
+        'turning a page forced a synchronous cold-catalog read')
+end,function()
+    local progress=reader.weread.progress_sync
+    if progress.offline_open then return false end
+    assert(progress_reads==0,'ordinary opening decoded the cold directory on the interface')
+    local _,position=check_position()
+    local saved=assert(reader.weread.settings:get_book(book.bookId))
+    assert(saved.last_local_position.chapter_offset==position.chapter_offset
+        and saved.pending_upload_position.chapter_offset==position.chapter_offset
+        and reader:getCurrentPage()==2,'first offline checkpoint omitted the page turned during preparation')
+    receipts.offline_cold_lookup_allows_page_turn=true
+    cold_open=false
+    reader.rolling:onGotoPage(1)
     origin=reader.rolling.xpointer
     local host=reader.weread
-    long={}
-    for i=1,10000 do
-        long[i]=chapters[i] or {chapterUid=10000+i,chapterIdx=i,files={('Text/chapter%05d.xhtml'):format(i)},wordCount=2000}
-    end
     assert(not host.settings:get_book(book.bookId).chapters)
-    assert(host.library_db:putChapters(book.bookId,long))
-    cache_file=assert(Content.catalog_cache_path(host.settings,book))
-    assert(os.rename(cache_file,cache_file..'.short'))
     local client,decode=host.client,host.client.json_decode
     function client:json_decode(payload)
         local value=decode(self,payload)
@@ -191,8 +213,8 @@ end,function()
     if not arrived(target_path) then return false end
     assert(reader.rolling.xpointer=='#_doc_fragment_0_ 中','cached target anchor mismatch')
     shared_index=check_position()
-    assert(shared_index.total_words==20000000 and progress_reads==2,
-        'the initial book and its catalog replacement should each build once')
+    assert(shared_index.total_words==20000000 and progress_reads==1,
+        'the catalog replacement should cause one position-index rebuild')
     first_target=reader.rolling.xpointer;receipts.cached_native_tap=true
     UIManager:forceRePaint();Screen:shot(evidence .. '/chapter-link-target.png')
     forbid_catalog=true
@@ -200,13 +222,13 @@ end,function()
 end,function()
     if not arrived(path) then return false end
     assert(reader.rolling.xpointer==origin,'cross-file Back did not restore exact native point')
-    assert(check_position()==shared_index and progress_reads==2,'new source reader rebuilt the position index')
+    assert(check_position()==shared_index and progress_reads==1,'new source reader rebuilt the position index')
     receipts.cross_file_back_exact=true
     assert(reader.link:onGoForwardLink())
 end,function()
     if not arrived(target_path) then return false end
     assert(reader.rolling.xpointer==first_target,'Forward did not restore target')
-    assert(check_position()==shared_index and progress_reads==2,'new target reader rebuilt the position index')
+    assert(check_position()==shared_index and progress_reads==1,'new target reader rebuilt the position index')
     receipts.offline_position_index_reused=true
     receipts.cross_file_forward_exact=true
     receipts.offline_unchanged_history_without_full_catalog=true
@@ -227,7 +249,7 @@ end,function()
     if not arrived(path) then return false end
     assert(reader.rolling.xpointer==origin);receipts.local_history_above_boundary=true
     local refreshed,position=check_position()
-    assert(refreshed~=shared_index and refreshed.total_words==20002000 and progress_reads==3)
+    assert(refreshed~=shared_index and refreshed.total_words==20002000 and progress_reads==2)
     local host=reader.weread
     host:onFlushSettings()
     local saved=assert(host.settings:get_book(book.bookId)).last_local_position
@@ -337,7 +359,26 @@ end,function()
     assert(not reader.weread.progress_sync.verified,'link granted cloud verification')
     receipts.no_cloud_verification_grant=true
     UIManager:forceRePaint();Screen:shot(evidence .. '/chapter-link-return.png')
+    local host=reader.weread
+    reader:onClose()
+    assert(Content.save_catalog_cache(host.client,host.settings,book,long))
+    function Catalog.read(...)
+        if tonumber(ffi.C.getpid())~=pid then socket.sleep(1.2) end
+        return read_catalog(...)
+    end
+    reader=ReaderUI:new{dimen=Screen:getSize(),document=Registry:openDocument(path)}
+    UIManager:show(reader)
+    local progress=reader.weread.progress_sync
+    assert(progress.offline_open and progress.offline_open.cancel,'quick close did not begin a cold preparation')
+    reader.rolling:onGotoPage(2)
+    local expected=math.floor(progress:_local_fraction()*chapters[1].wordCount)
+    assert(expected>0 and progress.offline_open.cancel)
     reader:onClose();reader=nil
+    Catalog.read=read_catalog
+    local saved=assert(require('weread.lib.settings'):new():get_book(book.bookId))
+    assert(not progress.offline_open and saved.last_local_position.chapter_offset==expected
+        and saved.pending_upload_position.chapter_offset==expected,'quick close lost the exact offline position')
+    receipts.offline_quick_close_keeps_pending_position=true
 end}
 local failure,index,started=nil,1,os.time()
 local function advance()
@@ -346,7 +387,7 @@ local function advance()
     local ok,value=xpcall(steps[index],debug.traceback)
     if not ok then failure='step ' .. index .. ': ' .. value;UIManager:quit();return end
     if value~=false then index=index+1;started=os.time() end
-    UIManager:scheduleIn(index==2 and 2 or 0.3,advance)
+    UIManager:scheduleIn(index==2 and .76 or 0.3,advance)
 end
 advance();UIManager:run();assert(not failure,failure)
 assert(index>#steps,'standalone navigation stopped early')
