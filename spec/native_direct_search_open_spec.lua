@@ -13,14 +13,26 @@ local entry={book_id='42',chapter_uid='37',book_version=1}
 local hit={chapter_uid='37',file_id=file_id,byte=4,anchor={co=2,text='long enough anchor',point_offset=1,
     point_unit='unicode_scalars',basis='filtered_xhtml_utf16'}}
 local path='/tmp/native-reader-v1/target.epub'
+local verified_copy={path=path,file_id=file_id}
+local same_file=true
+local match_reads,digest_reads=0,0
+local digest_current=true
 package.preload['weread.lib.native_direct_cache']=function() return {
     valid_entry=function(e,id,account) return e==entry and id=='42' and account=='123' end,
+    open_current=function(_,account,chapter,proof)
+        return account=='123' and chapter==entry and proof==verified_copy and same_file
+    end,
+    recheck_search=function(_,account,chapter,proof,current)
+        assert(account=='123' and chapter==entry and proof==verified_copy and current())
+        digest_reads=digest_reads+1
+        return digest_current
+    end,
 } end
 package.preload['weread.lib.native_direct_search']=function() return {find_hit=function(_,_,e,keyword,selected,ignore,current)
     assert(e==entry and keyword=='needle' and selected==hit and not ignore and current())
-    return changed_file and {error='changed'} or {path=path,hit=hit}
+    match_reads=match_reads+1
+    return changed_file and {error='changed'} or {path=path,hit=hit,file=verified_copy}
 end} end
-package.preload['weread.lib.native_direct_path']=function() return {contains=function(_,value) return value==path end} end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function() return {
     book_id='42',book_version=1,file_id=file_id} end} end
 package.preload['weread.lib.source_dom']=function() return {open_direct_prepared=function(_,_,_,_,options)
@@ -55,6 +67,7 @@ local function expect(value,message) checks=checks+1;assert(value,message) end
 local host=fixture(path);expect(Search.start(host,entry,hit,'needle',false),'same chapter did not start')
 worker:complete();tick();worker:complete()
 expect(moved==1 and not host._native_direct_search_open,'same-chapter target was not verified and opened')
+expect(match_reads==1 and digest_reads==1,'same-chapter navigation repeated the text match or skipped the final digest')
 local committed,finished=0,0
 local callbacks={is_current=function() return true end,
     on_commit=function() committed=committed+1 end,on_finish=function() finished=finished+1 end}
@@ -66,6 +79,20 @@ expect(moved==1 and not host.message and not host._native_direct_search_open and
     'cancelling the check moved the reader or discarded results')
 host=fixture(path);Search.start(host,entry,hit,'needle',false);page=2;Search.on_view_changed(host)
 expect(not host._native_direct_search_open and worker.cancelled,'page change left navigation active');page=1
+host=fixture('/tmp/native-reader-v1/other.epub');Search.start(host,entry,hit,'needle',false,callbacks)
+local receipt=worker.task()
+same_file=false;worker.callback(receipt);same_file=true
+expect(not host.opened and host.message and committed==0 and finished==3,
+    'replacing a verified cross-chapter file opened it and discarded the results')
+host=fixture(path);Search.start(host,entry,hit,'needle',false,callbacks);worker:complete();tick()
+receipt=worker.task()
+same_file=false;worker.callback(receipt);same_file=true
+expect(moved==1 and host.message and committed==0 and finished==4,
+    'replacing a file after the final digest still moved the reader')
+host=fixture(path);Search.start(host,entry,hit,'needle',false,callbacks);worker:complete();tick()
+digest_current=false;worker:complete();digest_current=true
+expect(moved==1 and host.message and committed==0 and finished==5,
+    'a file whose contents changed after text matching was accepted')
 host=fixture('/tmp/native-reader-v1/other.epub');Search.start(host,entry,hit,'needle',false);worker:complete()
 expect(host.opened==path and type(host.callback)=='function','cross-chapter handoff not prepared')
 local next_host=fixture(path);local next_reader=next_host.ui;next_reader.weread=next_host

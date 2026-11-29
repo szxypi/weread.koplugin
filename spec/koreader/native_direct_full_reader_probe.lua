@@ -315,6 +315,38 @@ for _,row in ipairs(owner.menu.item_table) do
     if row.text==wanted.title..' · '..wanted.hit.context then item=row end
 end
 assert(item,'search result missing from reader menu')
+local function replace_before_navigation(host_instance,target,final_check)
+    local Worker=require('weread.lib.memory_worker')
+    local start=Worker.start
+    local replaced=false
+    Worker.start=function(worker,task,callback,...)
+        local ctx=host_instance._native_direct_search_open
+        if ctx and ctx.worker==worker then
+            return start(worker,task,function(value)
+                if value and value.file and (value.hit==nil)==final_check then
+                    assert(value.file.open_snapshot and value.file.archive_digest)
+                    local original=assert(io.open(target,'rb'))
+                    local bytes=assert(original:read('*a'));assert(original:close())
+                    local replacement=assert(io.open(target..'.replacement','wb'))
+                    assert(replacement:write(bytes));assert(replacement:close())
+                    assert(os.rename(target..'.replacement',target))
+                    replaced=true;Worker.start=start
+                end
+                callback(value)
+            end,...)
+        end
+        return start(worker,task,callback,...)
+    end
+    return function()
+        Worker.start=start
+        assert(replaced,'the cache was not replaced after the expected worker check')
+    end
+end
+local function close_search_notice()
+    local notice=assert(UI:getTopmostVisibleWidget())
+    assert(notice.text==util.tr('Could not locate this downloaded search result. The cached chapter may have changed.'))
+    UI:close(notice)
+end
 do
     local menu,items,menu_page=owner.menu,owner.menu.item_table,owner.menu.page
     local current_point=assert(before_search.document:getXPointer())
@@ -329,10 +361,14 @@ do
     assert(host._native_direct_search_open,'changed result did not reach the cache check')
     pump(function() return not host._native_direct_search_open end)
     results_preserved()
-    local notice=assert(UI:getTopmostVisibleWidget())
-    assert(notice.text==util.tr('Could not locate this downloaded search result. The cached chapter may have changed.'))
-    UI:close(notice)
+    close_search_notice()
     file=assert(io.open(input.first,'wb'));assert(file:write(original_bytes));assert(file:close())
+    local did_replace=replace_before_navigation(host,input.first,false)
+    menu:onMenuSelect(item)
+    pump(function() return not host._native_direct_search_open end)
+    did_replace()
+    results_preserved()
+    close_search_notice()
     menu:onMenuSelect(item)
     assert(host.busy_message):onTapClose()
     results_preserved()
@@ -367,8 +403,28 @@ local same_item
 for _,row in ipairs(same.menu.item_table) do
     if row.text==same_hit.title..' · '..same_hit.hit.context then same_item=row end
 end
-assert(same_item);same.menu:onMenuSelect(same_item)
+assert(same_item)
+local same_origin=assert(searched.document:getXPointer())
+local receipt=assert(input.first:match('^(.+)/[^/]+$'))..'/receipt.txt'
+local replaced=replace_before_navigation(search_host,receipt,true)
+same.menu:onMenuSelect(same_item)
 pump(function() return not search_host._native_direct_search_open end)
+replaced()
+assert(search_host._native_direct_search==same and not same.navigation and Reader.instance==searched
+    and searched.document:getXPointer()==same_origin,'a replaced receipt moved the reader or lost its search results')
+close_search_notice()
+local backend=require('weread.lib.native_direct_search')
+local find_hit=backend.find_hit
+local markers=home..'/native-search-match-runs'
+backend.find_hit=function(...)
+    local log=assert(io.open(markers,'ab'));assert(log:write('match\n'));assert(log:close())
+    return find_hit(...)
+end
+same.menu:onMenuSelect(same_item)
+pump(function() return not search_host._native_direct_search_open end)
+backend.find_hit=find_hit
+local match_log=assert(io.open(markers,'rb'))
+assert(match_log:read('*a')=='match\n' and match_log:close(),'same-chapter navigation parsed the match more than once')
 assert(Reader.instance==searched,'same-chapter result reopened the file')
 local same_point=assert(verified_index:locate_anchor(same_hit.hit.anchor))
 assert(searched.document:isXPointerInCurrentPage(same_point.xpointer),'same-chapter search opened the wrong page')

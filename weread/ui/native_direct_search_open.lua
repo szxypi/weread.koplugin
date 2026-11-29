@@ -4,7 +4,6 @@ local Cache=require('weread.lib.native_direct_cache')
 local Search=require('weread.lib.native_direct_search')
 local Context=require('weread.lib.source_context')
 local Identity=require('weread.lib.book_file_identity')
-local Path=require('weread.lib.native_direct_path')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local function location(reader,doc) return Context.location(doc,reader.view and reader.view.view_mode) end
@@ -62,25 +61,23 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks)
         scheduler=UI,codec=host.client,max_bytes=1024*1024,timeout=180} end)
     if not ok then fail();return false end
     ctx.worker=worker
-    local function run(done)
-        local called,started=pcall(worker.start,worker,function()
-            local active=function() return host.settings:auth_scope_matches(scope) end
-            local result=Search.find_hit(host.settings,scope.vid,entry,keyword,hit,ignore_case,active)
-            local found=type(result)=='table' and result.hit
-            if not found or found.byte~=hit.byte or found.file_id~=hit.file_id or not same_anchor(found.anchor,hit.anchor) then
-                return {error='changed'}
-            end
-            return {path=result.path}
-        end,function(result)
+    local file_id=hit.file_id
+    local function active() return host.settings:auth_scope_matches(scope) end
+    local function run(task,done)
+        local called,started=pcall(worker.start,worker,task,function(result)
             if host._native_direct_search_open~=ctx then return end
             if not current() then M.cancel(host);return end
-            if type(result)~='table' or not Path.contains(host.settings,result.path) then fail();return end
-            done(result.path)
+            local file=type(result)=='table' and result.file
+            if type(file)~='table' or file.file_id~=file_id or not Cache.open_current(host.settings,scope.vid,entry,file) then
+                fail();return
+            end
+            done(result)
         end)
         if not called or not started then fail();return false end
         return true
     end
-    local function locate(path)
+    local function locate(result)
+        local path,anchor=result.file.path,result.hit.anchor
         if path~=doc.file then
             local used=false;local started=os.time()
             local function handoff(next_reader)
@@ -93,21 +90,21 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks)
                     or not next_host.settings:auth_scope_matches(scope) or not next_host.library_db
                     or next_host.library_db:accountKey()~=account then return false end
                 local identity=Identity.read_document(next_doc,entry.book_id)
-                if identity.book_id~=entry.book_id or identity.book_version~=entry.book_version or identity.file_id~=hit.file_id then return false end
-                return M.receive(next_host,entry,hit,keyword,ignore_case,scope,account)
+                if identity.book_id~=entry.book_id or identity.book_version~=entry.book_version or identity.file_id~=file_id then return false end
+                return M.receive(next_host,entry,result.hit,keyword,ignore_case,scope,account)
             end
             if callbacks then callbacks.on_commit() end
             M.cancel(host);host:openFile(path,handoff);return
         end
         local identity=Identity.read_document(doc,entry.book_id)
-        if identity.book_id~=entry.book_id or identity.book_version~=entry.book_version or identity.file_id~=hit.file_id then fail();return end
+        if identity.book_id~=entry.book_id or identity.book_version~=entry.book_version or identity.file_id~=file_id then fail();return end
         ctx.thread=coroutine.create(function()
             local first,last=true,os.clock()
             local index=require('weread.lib.source_dom').open_direct_prepared(doc,entry.book_id,entry.chapter_uid,identity,{
                 is_current=current,yield=function()
                     if first or os.clock()-last>=.02 then first=false;coroutine.yield();last=os.clock() end
                 end})
-            return index and index:locate_anchor(hit.anchor) or nil
+            return index and index:locate_anchor(anchor) or nil
         end)
         local step
         step=function()
@@ -117,12 +114,13 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks)
             if not resumed then fail();return end
             if coroutine.status(ctx.thread)~='dead' then ctx.task=step;UI:scheduleIn(.1,step);return end
             ctx.thread=nil
-            if type(point)~='table' or point.co~=hit.anchor.co or point.book_id~=entry.book_id
-                or point.chapter_uid~=entry.chapter_uid or point.file_id~=hit.file_id
+            if type(point)~='table' or point.co~=anchor.co or point.book_id~=entry.book_id
+                or point.chapter_uid~=entry.chapter_uid or point.file_id~=file_id
                 or point.render_path~='OEBPS/text/chapter.xhtml' or type(point.xpointer)~='string'
                 or #point.xpointer>4096 then fail();return end
-            run(function(fresh)
-                if fresh~=path or not current() then fail();return end
+            run(function()
+                if Cache.recheck_search(host.settings,scope.vid,entry,result.file,active) then return {file=result.file} end
+            end,function()
                 ctx.committing=true
                 if callbacks then callbacks.on_commit() end
                 local geometry=require('weread.lib.reader_position')
@@ -137,7 +135,13 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks)
         end
         ctx.task=step;UI:scheduleIn(.1,step)
     end
-    return run(locate)
+    return run(function()
+        local result=Search.find_hit(host.settings,scope.vid,entry,keyword,hit,ignore_case,active)
+        local found=type(result)=='table' and result.hit
+        if found and found.byte==hit.byte and found.file_id==file_id and same_anchor(found.anchor,hit.anchor) then
+            return result
+        end
+    end,locate)
 end
 function M.receive(host,entry,hit,keyword,ignore_case,scope,account)
     M.cancel(host)

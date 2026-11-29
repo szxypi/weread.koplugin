@@ -795,7 +795,7 @@ local function verify_open(settings,account,lfs,book_dir,dir,entry,current,text_
         save_presence(settings,account,entry.book_id,entry,current)
     end
     return {path=path,book_version=entry.book_version,source_sha256=entry.source_sha256,
-        missing_images=entry.missing_images,file_id=identity.file_id},text,digest,file_info
+        missing_images=entry.missing_images,file_id=identity.file_id},text,digest
 end
 
 local function open_entry(settings,account,book_id,entry,current,with_snapshot)
@@ -831,22 +831,31 @@ function M.open(settings,account,book_id,entry,current,with_entry)
     return opened
 end
 
--- Read the search text together with its identity. After scanning, verify the
--- same sidecars and exact archive digest before returning any result.
+-- Recheck the original EPUB bytes and sidecars after text or DOM matching.
+-- The search has already decoded and matched those bytes.
+function M.recheck_search(settings,account,entry,opened,current)
+    if type(opened)~='table' or not hash(opened.archive_digest) then return false end
+    local book_id=type(entry)=='table' and entry.book_id
+    local lfs,_,dir,actual,_,snapshot=open_entry(settings,account,book_id,entry,current,true)
+    if not lfs or not same_open(opened.open_snapshot,snapshot) then return false end
+    local path=dir..'/'..filename(book_id,actual.chapter_uid)
+    return path==opened.path and receipt_digest(lfs,dir,path,actual)==opened.archive_digest
+        and same_open(snapshot,open_snapshot(lfs,dir,path)) and current()==true
+end
+
+-- Verify the saved text before reading it and bind the result to the file
+-- and sidecars that will be checked again after scanning and before opening.
 function M.open_search(settings,account,entry,current)
     local book_id=type(entry)=='table' and entry.book_id
-    local lfs,book_dir,dir,actual,ref=open_entry(settings,account,book_id,entry,current)
+    local lfs,book_dir,dir,actual,ref,snapshot=open_entry(settings,account,book_id,entry,current,true)
     if not lfs then return nil end
     local limit=require('weread.lib.source_coordinates').MAX_BYTES
-    local opened,text,digest,file_info=verify_open(settings,account,lfs,book_dir,dir,actual,current,limit)
-    if not opened then return nil end
-    local path=opened.path
+    local opened,text,digest=verify_open(settings,account,lfs,book_dir,dir,actual,current,limit)
+    if not opened or not same_open(snapshot,open_snapshot(lfs,dir,opened.path)) then return nil end
+    opened.open_snapshot,opened.archive_digest=snapshot,digest
     local pinned=attach_ref(actual,ref)
     local function recheck()
-        local check_fs,_,check_dir=open_entry(settings,account,book_id,pinned,current)
-        return check_dir==dir and same_file(file_info,mode(check_fs,path))
-            and receipt_digest(check_fs,dir,path,pinned)==digest and same_file(file_info,mode(check_fs,path))
-            and current()==true and not mode(check_fs,dir..'/'..RETIRING)
+        return M.recheck_search(settings,account,pinned,opened,current)
     end
     return opened,text,recheck
 end

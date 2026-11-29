@@ -79,7 +79,7 @@ local function scan(settings,account,entry,keyword,from,ignore_case,current,opti
                 local anchor=found and (map:anchor(co,{segment_only=true}) or map:anchor(co))
                 if anchor then
                     local hit={anchor=anchor,chapter_uid=entry.chapter_uid,file_id=saved.file_id,byte=source_first}
-                    if expected_file_id then return finish({path=saved.path,hit=hit}) end
+                    if expected_file_id then return finish({path=saved.path,hit=hit,file=saved}) end
                     hit.context=map:snippet(source_first,80) or Protocol.utf8_substr(map.flat:sub(source_first),80)
                     hits[#hits+1]=hit
                 else unresolved=unresolved+1 end
