@@ -16,7 +16,7 @@ FLAGS={'native_filemanager','native_reader','archive_worker','heartbeat','exact_
 COUNTS={'failed_line','requests','located','buttons','source_files','screenshots'}
 PERSONAL_FLAGS={'personal_display','personal_native_text','personal_position_notes_unchanged','personal_file_unchanged'}
 PERSONAL_COUNTS={'personal_spans'}
-CHECKPOINT_FLAGS={'checkpoint_verified','unmatched_note_preserved'}
+CHECKPOINT_FLAGS={'checkpoint_verified','unmatched_note_preserved','checkpoint_entry'}
 DOWNLOAD_FLAGS={'missing_cache','download_confirmed','cancel_zero_requests','downloaded_source_verified','no_data_posts'}
 DOWNLOAD_COUNTS={'confirmations','downloaded_chapters','http_gets','catalog_posts','content_posts','forbidden_requests','http_failures'}
 DOWNLOAD_FRAME=b'\nWEREAD_NOTE_DOWNLOAD_RESULT='
@@ -63,7 +63,8 @@ def validate(value,mode,count,chapters,*,shots=False,download=False,personal=Fal
     if not isinstance(value,dict) or set(value)!=flags|counts|{'result','mode','phase'}:raise ValueError('ui_schema')
     if any(type(value[key]) is not bool or not value[key] for key in FLAGS):raise ValueError('ui_flags')
     if personal and (any(value[key] is not True for key in PERSONAL_FLAGS) or type(value['personal_spans']) is not int or value['personal_spans']!=count):raise ValueError('ui_personal')
-    if checkpoint and (value['checkpoint_verified'] is not True or value['unmatched_note_preserved'] is not (mode=='live')):
+    if checkpoint and (value['checkpoint_verified'] is not True
+                       or any(value[key] is not (mode=='live') for key in ('unmatched_note_preserved','checkpoint_entry'))):
         raise ValueError('ui_checkpoint')
     if download:
         if any(type(value[key]) is not bool for key in DOWNLOAD_FLAGS):raise ValueError('ui_flags')

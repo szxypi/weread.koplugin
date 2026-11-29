@@ -14,6 +14,13 @@ local function root(host,book)
     return Content.book_resolved_dir(host.settings,book.book_id or book.bookId,book)
 end
 
+local function has_workspace(host,book)
+    local dir=root(host,book)
+    local fs=require('libs/libkoreader-lfs')
+    return fs.symlinkattributes(Content.full_download_workspace_dir(dir,false),'mode')=='directory'
+        or fs.symlinkattributes(Content.full_download_workspace_dir(dir,true),'mode')=='directory'
+end
+
 function M.list(host,entry,current,skip_uids,probe_receipts)
     local target=Recovery.cachedTargets(host,entry,current)
     if not target then return end
@@ -72,6 +79,14 @@ function M.find(host,id,uid,scope,current)
         end
     end
     if #result>0 then return result end
+end
+
+function M.has_plan(host,book)
+    local db=host.library_db
+    local id=Access.display_book_id(book.book_id or book.bookId)
+    local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
+    if not id or not scope or not db or not db.getProfileState or not has_workspace(host,book) then return false end
+    return M.find(host,id,nil,scope,function() return host.settings:auth_scope_matches(scope) end)~=nil
 end
 
 -- Merge only unpublished UIDs into the normal downloaded-chapter projection.
@@ -245,10 +260,7 @@ function M.resume(host,book,uid,view,origin,on_unavailable)
     local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
     local id=Access.display_book_id(book.book_id or book.bookId)
     if not id or not scope then return false end
-    local dir=root(host,book)
-    local fs=require('libs/libkoreader-lfs')
-    if fs.symlinkattributes(Content.full_download_workspace_dir(dir,false),'mode')~='directory'
-        and fs.symlinkattributes(Content.full_download_workspace_dir(dir,true),'mode')~='directory' then return false end
+    if not has_workspace(host,book) then return false end
     local Reading=require('weread.ui.book_reading')
     local account=db:accountKey()
     local positions=Reading.local_positions(book,account)

@@ -1880,6 +1880,7 @@ local zh = {
     ["Loading downloaded chapters…\nTap or press a key to cancel."] = "正在检查已下载的章节…\n轻触屏幕或按键取消。",
     ["Could not load downloaded chapters."] = "无法读取已下载的章节。",
     ["No downloaded chapters found."] = "没有找到已下载的章节。",
+    ["This chapter is not saved on this device. Connect to download it."] = "本机尚未保存此章。联网后可下载。",
     ["Saved text"] = "已存正文",
     ["This chapter is saved in an unfinished download."] = "此章正文保存在未完成的下载中。",
     ["Chapter unavailable offline"] = "该章节暂不能离线阅读",

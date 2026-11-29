@@ -1976,7 +1976,7 @@ function M:showBookMenu(book, options)
             self:readCachedCopy(latest or book,view)
         end)}
     end
-    if any_cached_chapter or is_full_cached then
+    if any_cached_chapter or is_full_cached or require('weread.ui.checkpoint_reading').has_plan(self,saved) then
         actions[#actions+1]={text=_('Downloaded chapters'),callback=self:safeCallback(_('Downloaded chapters'),function()
             if cache_scope and cache_scope() and self._book_detail_view==view then
                 self:showSavedChapters(book_id,view)
@@ -2603,7 +2603,15 @@ local function show_saved_chapter_list(self, source, rows)
     local Cleanup = require('weread.ui.book_cache_cleanup')
     local query, menu, entry_type = '', nil, nil
     local unfiltered_position, matches, counts, full_counts
-    local subtitle = reader and (reader.subtitle or '') or _('Hold a separately downloaded chapter to remove its copy')
+    local subtitle = reader and reader.subtitle or ''
+    if not reader then
+        for _,row in ipairs(rows) do
+            if row.cached_path then
+                subtitle = _('Hold a separately downloaded chapter to remove its copy')
+                break
+            end
+        end
+    end
     local current_chapter = reader and reader.current_chapter
     local unavailable_label = _('Unavailable offline')
     local function current()
@@ -2931,11 +2939,16 @@ function M:showChapterList(book, on_close)
                 if not current() then return end
                 ChapterSearch.cancel(self, view)
                 local offline=self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
+                local function unavailable()
+                    self:showInfo(_('This chapter is not saved on this device. Connect to download it.'))
+                end
+                local local_first=offline or require('weread.ui.checkpoint_reading').has_plan(self,book)
                 self:openChapter(book, chapter, function(_, refresh_catalog)
                     UIManager:scheduleIn(0.1, function()
                         refresh_catalog(function() return mark_downloaded({ chapter }) end)
                     end)
-                end,offline and {background=true,owner=view})
+                end,local_first and {background=true,owner=view,cached_only=offline,
+                    on_cache_miss=unavailable,on_network_unavailable=unavailable})
             end,
             on_close = function()
                 require('weread.ui.catalog_request').cancel(self,view)
@@ -3415,6 +3428,15 @@ function M:openBookForReading(book, quiet, options)
     return unavailable()
 end
 
+local function choose_paused_chapter(host,book,view,origin)
+    if not (view or origin and origin.current())
+        or not require('weread.ui.checkpoint_reading').has_plan(host,book) then return false end
+    view=view or host:showBookMenu(book)
+    if not view then return false end
+    host:showSavedChapters(ShelfSnapshot.persisted_id(book),view)
+    return true
+end
+
 -- The selection or confirmation has already looked up the current record.
 function M:readCachedCopy(record,view,origin)
     if view and self._book_detail_view~=view then return false end
@@ -3422,6 +3444,7 @@ function M:readCachedCopy(record,view,origin)
     local opened,reason,uid=self:openBookForReading(record,true,{prefer_exact=true})
     if opened then return true end
     local function unavailable()
+        if choose_paused_chapter(self,record,view,origin) then return true end
         if reason=='resume_not_cached' then return require('weread.ui.missing_resume').show(self,id,view,uid,origin) end
         if reason=='ambiguous_cache' then
             self:showInfo(_('No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'))
@@ -3506,6 +3529,8 @@ function M:startBookReading(book, view, origin, options)
                 })
             end
         end
+        local paused=owner and require('weread.ui.checkpoint_reading').has_plan(self,latest)
+        if not online and paused and choose_paused_chapter(self,latest,view,origin) then return true end
         if reason=='resume_not_cached' and not exact then
             return require('weread.ui.missing_resume').show(self,id,view,uid,origin)
         end
@@ -3516,9 +3541,12 @@ function M:startBookReading(book, view, origin, options)
             self:showInfo(_(unreadable_epub_message));return false
         end
         local cached_fallback
-        if reason=='resume_not_cached' then
+        if paused or reason=='resume_not_cached' then
             cached_fallback=function()
-                return require('weread.ui.missing_resume').show(self,id,view,uid,origin)
+                if paused and choose_paused_chapter(self,latest,view,origin) then return true end
+                if reason=='resume_not_cached' then
+                    return require('weread.ui.missing_resume').show(self,id,view,uid,origin)
+                end
             end
         end
         return require("weread.ui.book_reading").start(self, latest, view, origin, cached_fallback)
