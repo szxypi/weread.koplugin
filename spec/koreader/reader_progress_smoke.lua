@@ -62,8 +62,11 @@ return function(reader,host,pump,shot,clean,full)
     else
         local next_button=assert(state.dialog:getButtonById('progress_next_chapter'))
         assert(next_button.enabled~=false,'native full-file chapter navigation was unavailable')
-        next_button:onTapSelectButton();pump(function() return not host._weread_reader_progress end)
-        assert(reader:getCurrentPage()>state.snapshot.page,'native next chapter did not navigate')
+        next_button:onTapSelectButton()
+        pump(function()
+            return not host._weread_reader_progress and reader:getCurrentPage()>state.snapshot.page
+        end)
+        assert(require('apps/reader/readerui').instance==reader,'the progress panel reopened the entire EPUB')
         reader.rolling:onGotoXPointer(origin);UI:forceRePaint()
     end
     state=open()
