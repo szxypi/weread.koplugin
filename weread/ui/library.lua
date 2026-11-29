@@ -3900,11 +3900,11 @@ function M:openChapter(book, chapter, on_downloaded, options)
         if self._read_resume_token then require('weread.ui.read_resume').cancel(self) end
         return loader.start(self,options.owner,current,function()
             local result=resolve_chapter_file(self,book,chapter_uid,file,cached_only,loader.stamp)
-            if scope and not result.path and not result.changed then
+            if scope and not options.skip_checkpoint and not result.path and not result.changed then
                 result.checkpoints=require('weread.ui.checkpoint_reading').find(self,book_id,chapter_id,scope,current)
             end
             return result
-        end,finish)
+        end,finish,{on_cancel=options.on_cache_cancel,on_stale=options.on_cache_cancel})
     end
     return finish(resolve_chapter_file(self,book,chapter_uid,file,cached_only))
 end

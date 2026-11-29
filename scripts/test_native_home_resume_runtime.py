@@ -315,6 +315,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
             print('PASS: long offline catalogs show checked E-Ink badges with regional redraws at both sizes')
             print('PASS: long offline catalogs check ordinary EPUBs in a worker and keep ordinary and E-Ink status in search results')
             print('PASS: offline reader shortcuts, progress and end-of-chapter offer only the matching E-Ink copy')
+            print('PASS: E-Ink navigation can return to the exact regular EPUB or combined chapter offline at both sizes')
         if offline_fallback_only:
             return
         print('PASS: native-only reading and catalogs from details and bookshelf, and offline details reopening at both sizes')

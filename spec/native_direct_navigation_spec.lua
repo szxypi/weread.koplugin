@@ -228,6 +228,44 @@ expect(s.opened==0 and auto_target and auto_target.options.target.uid=='38' and 
     'online corrupt copy could not be downloaded again or lost the failed-copy identity')
 host,s=fixture();Nav.start(host,1);s.finish(1);expect(#s.jobs==2,'end-of-book did not navigate');s.finish(2)
 expect(s.opened==1,'end-of-book did not open adjacent chapter')
+host,s=fixture();Nav.start(host,1);local initial=s.jobs[1];page=2;Nav.view_changed(host);s.finish(1)
+expect(s.jobs[1]==initial and #s.jobs==1 and s.opened==0 and not host._native_direct_navigation,
+    'turning the page before end-of-book verification allowed an old navigation')
+do
+    local stamp='source-file'
+    package.loaded['weread.ui.cached_chapter_open']={
+        stamp=function() return stamp end,cancel=function() end,
+    }
+    local cached
+    local function setup(owner)
+        local target,state=fixture()
+        cached=nil
+        target.settings.get_book=function(_,id)
+            return {book_id=id,_library_account_key=owner,cached_chapters={['38']='/tmp/ordinary.epub'}}
+        end
+        function target:openChapter(book,chapter,_,options)
+            assert(book.book_id=='42' and chapter.chapterUid=='38' and options.cached_only
+                and options.background and options.skip_checkpoint and options.is_current())
+            cached=options
+            return true
+        end
+        Nav.start(target);state.finish(1);rows={};shown.callbacks.on_next();state.finish(2)
+        return target
+    end
+    local fallback_host=setup('owner')
+    expect(cached and not auto_target and cached.is_current(),'offline adjacent EPUB lookup did not start')
+    stamp='replaced-file'
+    expect(not cached.is_current(),'a replaced E-Ink source could still open its former neighbor')
+    stamp='source-file'
+    cached.on_cache_miss()
+    expect(auto_target and auto_target.options.cached and not fallback_host._native_direct_navigation,
+        'missing ordinary copy did not offer the original saved E-Ink list')
+    fallback_host=setup('owner');cached.on_cache_cancel()
+    expect(not fallback_host._native_direct_navigation and not auto_target,'cancelled lookup displayed other copies')
+    setup('other')
+    expect(not cached and auto_target and auto_target.options.cached,'a foreign account supplied the ordinary copy')
+    package.loaded['weread.ui.cached_chapter_open']=nil
+end
 source.catalog_order=3;source.catalog_next=nil
 host,s=fixture();Nav.start(host);s.finish(1)
 expect(shown.opts.enable_next_chapter==false and shown.opts.enable_previous_chapter,'last chapter menu offered Next')

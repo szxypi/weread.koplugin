@@ -2,6 +2,7 @@
 local UI=require('ui/uimanager')
 local Cache=require('weread.lib.native_direct_cache')
 local Path=require('weread.lib.native_direct_path')
+local Access=require('weread.lib.read_access')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
@@ -15,10 +16,17 @@ function M.cancel(host)
     if not ctx then return end
     host._native_direct_navigation=nil
     if host._native_direct_navigation_worker then host._native_direct_navigation_worker:cancel() end
+    local cached=package.loaded['weread.ui.cached_chapter_open']
+    if cached then cached.cancel(host,ctx) end
     if ctx.busy and host.busy_message==ctx.busy then host:closeBusy() end
     ctx.busy=nil
     local menu=ctx.menu;ctx.menu=nil
     if menu then UI:close(menu) end
+end
+
+function M.view_changed(host)
+    local ctx=host._native_direct_navigation
+    if ctx and ctx.step_current and not ctx.step_current() then M.cancel(host) end
 end
 
 function M.start(host,direction,notes)
@@ -51,9 +59,16 @@ function M.start(host,direction,notes)
             and (not host.library_db or host.library_db:accountKey()==ctx.account)
     end
     local function page_current()
-        return not ctx.location or context.same_location(ctx.location,
-            context.location(document,reader.view and reader.view.view_mode or 'page'))
+        return (not ctx.step_current or ctx.step_current()) and (not ctx.location or context.same_location(ctx.location,
+            context.location(document,reader.view and reader.view.view_mode or 'page')))
     end
+    local function capture_step_page()
+        local Context=require('weread.lib.source_context')
+        local function location() return Context.location(document,reader.view and reader.view.view_mode) end
+        local point=location()
+        if point then return function() return Context.same_location(point,location()) end end
+    end
+    if direction==1 or direction==-1 then ctx.step_current=capture_step_page() end
     local function busy(label,cancel)
         local dialog
         host:showBusy(_(label),function()
@@ -80,7 +95,7 @@ function M.start(host,direction,notes)
         return book
     end
     local function choose_chapter(options)
-        if not current() then return end
+        if not current() or not page_current() then return end
         local book=active_book()
         options.from_reader=true
         M.cancel(host)
@@ -124,11 +139,14 @@ function M.start(host,direction,notes)
         if not uid then
             fail(which==1 and 'You have reached the last chapter.' or 'You have reached the first chapter.');return
         end
+        ctx.step_current=capture_step_page()
+        local Open=ctx.step_current and host.openChapter and require('weread.ui.cached_chapter_open')
+        local source_stamp=Open and Open.stamp(path)
         local cannot_verify='The saved chapter changed or could not be verified. Existing files were kept.'
         busy('Checking adjacent saved chapter...')
         local function source_unchanged()
             local source=Cache.identify(host.settings,scope.vid,path,current)
-            return source and source.key==entry.key and source.copy==entry.copy
+            return source and source.key==entry.key and source.copy==entry.copy and source.file_id==entry.file_id
                 and source.source_sha256==entry.source_sha256 and source.book_version==entry.book_version
                 and source.catalog_sha256==entry.catalog_sha256 and source.catalog_order==entry.catalog_order
                 and source.catalog_count==entry.catalog_count and source.catalog_prev==entry.catalog_prev
@@ -144,6 +162,30 @@ function M.start(host,direction,notes)
             local opened,verified=Cache.open(host.settings,scope.vid,entry.book_id,candidate,current,true)
             if opened then opened.saved_entry=verified end
             return opened
+        end
+        local function try_standard(on_unavailable)
+            if not source_stamp or not ctx.account then return false end
+            local book=Access.load_cached_book(host.settings,entry.book_id)
+            if not book or book._library_account_key and book._library_account_key~=ctx.account
+                or not (book.cached_full_book or book.cached_file or Access.cached_chapter(book.cached_chapters,uid)) then
+                return false
+            end
+            local identity=require('weread.lib.book_file_identity').read_document(document,entry.book_id)
+            if identity.book_id~=entry.book_id or identity.file_id~=entry.file_id or identity.book_version~=entry.book_version then
+                fail(cannot_verify)
+                return true
+            end
+            local function still_current()
+                return current() and page_current() and Open.stamp(path)==source_stamp
+            end
+            local function cancel()
+                if host._native_direct_navigation==ctx then M.cancel(host) end
+            end
+            if not still_current() then cancel();return true end
+            return host:openChapter(book,{chapterUid=uid},nil,{
+                cached_only=true,background=true,skip_checkpoint=true,owner=ctx,is_current=still_current,
+                on_cache_miss=on_unavailable,on_cache_invalid=on_unavailable,on_cache_cancel=cancel,
+            })
         end
         local function finish(value)
             close_busy()
@@ -179,7 +221,10 @@ function M.start(host,direction,notes)
             local reason=type(value)=='table' and value.error
             if reason=='not_saved' or reason=='copy_changed' then
                 if not connected(host) then
-                    choose_saved('Chapter unavailable offline',value.failed_copy)
+                    local function unavailable()
+                        choose_saved('Chapter unavailable offline',value.failed_copy)
+                    end
+                    if not try_standard(unavailable) then unavailable() end
                     return
                 end
                 local target={uid=uid,from_uid=entry.chapter_uid,catalog_sha256=entry.catalog_sha256,
