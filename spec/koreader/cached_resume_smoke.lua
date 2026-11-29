@@ -48,9 +48,12 @@ local function clean(reader)
     while UI:getTopmostVisibleWidget() and UI:getTopmostVisibleWidget()~=reader do UI:close(UI:getTopmostVisibleWidget()) end
 end
 local function shot(name) UI:forceRePaint();Device.screen:shot(evidence..'/'..name..'.png') end
-local function close_reader()
+local function close_reader(allow_retained)
     local reader=assert(Reader.instance)
-    pump(function() return reader.weread.progress_sync.current_book_id==id end)
+    pump(function()
+        local progress=reader.weread.progress_sync
+        return progress.current_book_id==id or allow_retained and reader.weread:isRetainedChapter() and progress.state=='unverified'
+    end)
     clean(reader)
     reader.weread:onFlushSettings();reader:onClose(false)
     assert(not Reader.instance)
@@ -459,6 +462,11 @@ end
 FM:showFiles(home)
 local host=assert(FM.instance.weread)
 local restart=os.getenv('WEREAD_TEST_DOWNLOAD_INTERRUPTION')
+if offline and (restart=='previous-version' or restart=='previous-version-selection') then
+    local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+    dofile(fixtures..'checkpoint_previous_version_case.lua')(host,book,pump,tick,close_reader,evidence)
+    os.exit(0)
+end
 if offline and (restart=='restart' or restart=='restart-selection' or restart=='selection-isolation') then
     local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
     dofile(fixtures..'checkpoint_restart_case.lua')(host,book,pump,tick,close_reader,evidence)

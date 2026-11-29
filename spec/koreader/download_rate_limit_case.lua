@@ -22,10 +22,12 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     local interruption=os.getenv('WEREAD_TEST_DOWNLOAD_INTERRUPTION')
     local search_test=interruption=='search' or interruption=='search-selection'
     local isolation=interruption=='selection-isolation'
+    local historical=interruption=='previous-version' or interruption=='previous-version-selection'
     local restart=interruption=='restart' or interruption=='restart-selection' or isolation
-    local selected=interruption=='selection' or interruption=='search-selection' or interruption=='restart-selection' or isolation
+    local selected=interruption=='selection' or interruption=='search-selection' or interruption=='restart-selection'
+        or interruption=='previous-version-selection' or isolation
     local disconnect=interruption=='disconnect'
-    local committed=(selected or interruption=='service' or search_test or restart) and 3 or 1
+    local committed=(selected or interruption=='service' or search_test or restart or historical) and 3 or 1
     local verify_images=interruption=='service' and os.getenv('WEREAD_TEST_CONTENT_FORMAT')~='txt'
     if verify_images then
         local cache=host.settings:get('cache',{})
@@ -133,6 +135,19 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             end
             local original_requests=server_requests()
             set_offline(true)
+            if historical then
+                if selected then assert(store:setSavedOnly(id,plan,true,current)) end
+                local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+                dofile(fixtures..'checkpoint_previous_version_case.lua')(host,book,pump,tick,close_reader,
+                    assert(os.getenv('WEREAD_EVIDENCE')),{
+                        id=id,uid=tostring(job.chapters[2].chapterUid),slot=slot,kind=selected and 'selected' or 'standard',
+                        catalog_backup=job.workspace.path..'/catalog.json',
+                        check_offline=function() assert(server_requests()==original_requests,'earlier EPUB contacted WeRead') end,
+                        reconnect=function() set_offline(false) end,
+                        disconnect=function() set_offline(true) end,
+                    })
+                os.exit(0)
+            end
             local Reader=require('apps/reader/readerui')
             local lfs=require('libs/libkoreader-lfs')
             local uid=tostring(job.chapters[1].chapterUid)

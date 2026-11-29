@@ -241,7 +241,7 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
         local reading=require('weread.ui.checkpoint_reading')
         local function plan_current() return current() and Popup.current(view,menu) end
         run(host,plan_current,_('Checking saved chapters…'),function()
-            return reading.list(host,entry,plan_current)
+            return reading.list(host,entry,plan_current,nil,nil,true)
         end,function(result)
             if not result or not result.rows then
                 host:showInfo(_('The saved download needs verification. Connect to continue.'))
@@ -250,15 +250,18 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
             local picker
             local rows=result.rows
             for i,row in ipairs(rows) do row.row=i end
-            picker=host:showList(_('Read saved chapters'),rows,
-                _('No verified chapters are available to read offline.'),{on_choice=function(item)
+            local title=result.previous_version and _('Read saved chapters · Earlier version') or _('Read saved chapters')
+            picker=host:showList(title,rows,
+                _('No verified chapters are available to read offline.'),{
+                subtitle=result.previous_version and _('Reading position is saved for this copy.') or nil,
+                on_choice=function(item)
                     local function choice_current()
                         return plan_current() and Popup.current(menu,picker)
                     end
                     if not choice_current() or type(item)~='table' or rows[item.row]~=item then return end
                     reading.open(host,entry.book,item.uid,
                         {{kind=entry.kind,revision=entry.record.revision,index=item.index,slot=entry.record.slot}},
-                        choice_current,{owner=picker})
+                        choice_current,{owner=picker,previous_version=result.previous_version==true})
                 end})
             if picker then Popup.show(menu,picker,function() end) end
         end,true)

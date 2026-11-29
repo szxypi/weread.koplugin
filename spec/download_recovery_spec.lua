@@ -271,4 +271,20 @@ assert(Recovery.start(host,unknown,chapters,'full',{resume_plan=saved}))
 assert(not state.job.options.on_start() and not host._full_download_recovery,
     'an unverified reader version could reuse a known-version workspace')
 
+host.settings.get_book=function() return {book_id='900001',bookVersion=8} end
+host.library_db.getChapters=function() error('earlier task consulted the current catalog') end
+local Content=require('weread.lib.content')
+Content.load_catalog_cache=function() error('earlier task consulted the shared catalog') end
+local backup={}
+Content.open_full_download_workspace=function(_,_,_,_,existing_only,slot)
+    assert(existing_only and slot==scoped)
+    return backup
+end
+Content.load_download_catalog=function() return chapters,true end
+assert(not Recovery.cachedTargets(host,entry,current),'earlier chapters were offered to the ordinary reader or EPUB builder')
+local earlier=assert(Recovery.cachedTargets(host,entry,current,true))
+assert(earlier.previous_version and earlier.book.bookVersion==7 and not earlier.position_catalog)
+Content.load_download_catalog=function() return {chapters[1]},true end
+assert(not Recovery.cachedTargets(host,entry,current,true),'a mismatched earlier catalog passed verification')
+
 print('download_recovery_spec: scoped manual-download renewal and offline build passed')

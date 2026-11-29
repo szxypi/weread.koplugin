@@ -42,7 +42,7 @@ function M.resumeSelection(host,book,chapters,reference,current)
     if current() then host:showInfo(_(selection_changed)) end
 end
 
-function M.cachedTargets(host,entry,page_current)
+function M.cachedTargets(host,entry,page_current,allow_previous_version)
     local scope=host.settings:get_auth_scope()
     local id=Access.display_book_id(entry.book.bookId)
     if not scope or not id or (entry.kind~='standard' and entry.kind~='selected') then return end
@@ -55,7 +55,8 @@ function M.cachedTargets(host,entry,page_current)
     local saved, conflict=Access.load_cached_book(host.settings,id)
     if conflict then return end
     saved=saved or {}
-    if FileIdentity.version(saved.bookVersion)>record.version then return end
+    local previous_version=FileIdentity.version(saved.bookVersion)>record.version
+    if previous_version and not (allow_previous_version and record.slot and record.version>0) then return end
     local book={book_id=id,title=saved.title or entry.book.title,author=saved.author or entry.book.author,
         bookVersion=record.version,intro=saved.intro or entry.book.intro,cover=saved.cover or entry.book.cover,
         cache_dir=saved.cache_dir,
@@ -74,8 +75,16 @@ function M.cachedTargets(host,entry,page_current)
         if workspace then
             local raw,complete=Content.load_download_catalog(workspace)
             chapters=match(raw)
-            if chapters and (complete or entry.kind=='standard') then position_catalog=Reading.catalog(raw) end
+            if chapters and not previous_version and (complete or entry.kind=='standard') then
+                position_catalog=Reading.catalog(raw)
+            end
         end
+    end
+    -- An older task must have its own matching catalog. The shared catalog
+    -- may describe the same chapter IDs in the current edition.
+    if previous_version then
+        if chapters and current() then return {book=book,chapters=chapters,plan=record,previous_version=true} end
+        return
     end
     chapters=chapters or match(host.library_db:getChapters(id))
     if not chapters and current() then

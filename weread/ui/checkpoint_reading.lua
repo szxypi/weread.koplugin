@@ -2,6 +2,7 @@
 local Access=require('weread.lib.read_access')
 local Content=require('weread.lib.content')
 local Identity=require('weread.lib.book_file_identity')
+local Claims=require('weread.lib.chapter_cache_claim')
 local Operations=require('weread.lib.book_operation')
 local Cache=require('weread.lib.chapter_cache_path')
 local Recovery=require('weread.ui.download_recovery')
@@ -22,8 +23,8 @@ local function has_workspace(host,book)
         or fs.symlinkattributes(Content.full_download_workspace_parent(dir),'mode')=='directory'
 end
 
-function M.list(host,entry,current,skip_uids,probe_receipts)
-    local target=Recovery.cachedTargets(host,entry,current)
+function M.list(host,entry,current,skip_uids,probe_receipts,allow_previous_version)
+    local target=Recovery.cachedTargets(host,entry,current,allow_previous_version)
     if not target then return end
     local lease,reason=Operations.open(root(host,target.book),false)
     if not lease then return reason=='absent' and {rows={}} or nil end
@@ -47,7 +48,7 @@ function M.list(host,entry,current,skip_uids,probe_receipts)
         return result
     end)
     lease:release()
-    if ok then return {rows=rows} end
+    if ok then return {rows=rows,previous_version=target.previous_version} end
 end
 
 local function existing_copy(book,path,uid,version,xhtml,css,source)
@@ -66,6 +67,12 @@ local function existing_copy(book,path,uid,version,xhtml,css,source)
     local record=meta and Position.decode_metadata(members[meta])
     if source and (not record or record.capture_id~=source.receipt or record.file_id~=identity.file_id) then return end
     if archive.epub_container_readable(path)~=false then return path end
+end
+
+local function retained_copy(book,path,uid,claims)
+    if not path or path==book.cached_file or Claims.retained_single(book,path)~=uid then return false end
+    local _,mapped=Claims.shared(book,path,claims)
+    return not mapped
 end
 
 -- Look up plan revisions alongside the ordinary cached-file check. The
@@ -153,9 +160,9 @@ function M.search_reader(host,id,current)
     return read,function() if lease then lease:release() end end
 end
 
-local function load_chapter(host,metadata,id,uid,candidate,dir,current)
+local function load_chapter(host,metadata,id,uid,candidate,dir,current,allow_previous_version)
     local entry=entry_for(metadata,id,candidate)
-    local target=Recovery.cachedTargets(host,entry,current)
+    local target=Recovery.cachedTargets(host,entry,current,allow_previous_version)
     if not target or root(host,target.book)~=dir then return end
     local index=candidate.index
     if not index then
@@ -174,6 +181,7 @@ end
 
 function M.open(host,metadata,uid,candidates,current,options)
     options=options or {}
+    local allow_previous_version=options.previous_version==true and not options.bind and not options.on_ready
     local function unavailable()
         if not current() then return false end
         if options.on_unavailable then return options.on_unavailable() end
@@ -213,23 +221,37 @@ function M.open(host,metadata,uid,candidates,current,options)
     local function restore_missing_catalog(target)
         if not target.position_catalog or not live() then return end
         local path=Content.catalog_cache_path(host.settings,target.book)
-        if path and not require('libs/libkoreader-lfs').symlinkattributes(path,'mode') then
-            Content.save_catalog_cache(host.client,host.settings,target.book,target.position_catalog)
-        end
+        if not path or require('libs/libkoreader-lfs').symlinkattributes(path,'mode') then return end
+        local fresh,changed=Access.load_cached_book(host.settings,id)
+        if changed or fresh and Identity.version(fresh.bookVersion)>target.plan.version then return end
+        Content.save_catalog_cache(host.client,host.settings,target.book,target.position_catalog)
     end
     return Open.start(host,options.owner,live,function()
         for i,candidate in ipairs(candidates) do
-            local target,chapter,html,assets,css,source=load_chapter(host,metadata,id,uid,candidate,dir,live)
-            if target then
+            local target,chapter,html,assets,css,source=load_chapter(host,metadata,id,uid,candidate,dir,live,allow_previous_version)
+            if target and (options.previous_version==nil or (target.previous_version==true)==options.previous_version) then
                 local version=target.plan.version
                 local rendered=Content.single_chapter_xhtml(target.book,chapter,html)
-                local existing=existing_copy(target.book,previous,uid,version,rendered,css,source)
-                    or existing_copy(target.book,alternate,uid,version,rendered,css,source)
+                local existing
+                if target.previous_version then
+                    local claims={}
+                    for path in pairs(type(book.annotation_documents)=='table' and book.annotation_documents or {}) do
+                        if retained_copy(book,path,uid,claims) then
+                            if not live() then return end
+                            existing=existing_copy(target.book,path,uid,version,rendered,css,source)
+                            if existing then break end
+                        end
+                    end
+                else
+                    existing=existing_copy(target.book,previous,uid,version,rendered,css,source)
+                        or existing_copy(target.book,alternate,uid,version,rendered,css,source)
+                end
                 if existing then
                     local bound=options.bind and options.bind(existing)
                     if not options.bind or bound then
                         restore_missing_catalog(target)
-                        return {path=existing,candidate=i,bound=bound}
+                        return {path=existing,candidate=i,bound=bound,previous_version=target.previous_version,
+                            stamp=target.previous_version and Open.stamp(existing) or nil}
                     end
                 end
                 local _,staged=Content.save_chapter_epub(host.settings,target.book,chapter,html,assets,css,
@@ -238,7 +260,7 @@ function M.open(host,metadata,uid,candidates,current,options)
                 -- The click must still refer to the same captured chapter.
                 if not options.bind or bound then
                     restore_missing_catalog(target)
-                    return {copy=staged,chapter=chapter,candidate=i,bound=bound}
+                    return {copy=staged,chapter=chapter,candidate=i,bound=bound,previous_version=target.previous_version}
                 end
                 Cache.discard_copy(staged)
             end
@@ -251,13 +273,18 @@ function M.open(host,metadata,uid,candidates,current,options)
         local first,second=Access.cached_chapter_candidates(saved and saved.cached_chapters,uid)
         if not latest or latest.revision~=candidate.revision or changed or first~=previous
             or second~=alternate or root(host,saved or book)~=dir then return fail() end
+        local previous_version=saved and Identity.version(saved.bookVersion)>latest.version or false
+        if previous_version~=(result.previous_version==true) then return fail() end
         local path=result.path
-        if path~=previous and path~=alternate then path=nil end
+        if previous_version then
+            if not retained_copy(saved,path,uid) or not Open.matches_opened_file(path,result.stamp) then path=nil end
+        elseif path~=previous and path~=alternate then path=nil end
         if result.copy and result.chapter then
             copy=result.copy
             if copy.path~=stage.path or copy.target~=stage.target then copy=nil end
             if not copy or not Cache.publish_copy(copy) then return fail() end
-            local change={cache_dir=dir,cached_chapters={[uid]=copy.target}}
+            local change={cache_dir=dir}
+            if not previous_version then change.cached_chapters={[uid]=copy.target} end
             Content.register_annotation_document(change,copy.target,{result.chapter})
             local called,recorded=pcall(host.settings.record_download,host.settings,id,saved or {
                 book_id=id,title=metadata.title,author=metadata.author,bookVersion=latest.version,
@@ -268,6 +295,7 @@ function M.open(host,metadata,uid,candidates,current,options)
         end
         if not path then return fail() end
         cleanup()
+        if previous_version then return host:openFile(path) end
         if options.on_ready then return options.on_ready(path,result.bound) end
         return host:openFile(path,nil,saved or metadata,current)
     end,{max_bytes=65536,message=_('Opening saved chapter…'),cleanup=cleanup,
