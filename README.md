@@ -39,14 +39,14 @@
 - 笔记导出：将本机保存的云端划线、书签和想法导出为 Markdown 或 JSON，详见[导出说明](docs/cloud-notes-export.md)。
 - 书摘卡片：从阅读器选区或已保存的云端划线、想法预览不同模板，保存为本机 PNG，或通过同一局域网扫码取图；手机与真机验收仍在进行，见[说明](docs/excerpt-cards.md)。
 
-该阶段尚未合并到 `main`，未发布正式版本。部分功能已通过 KOReader 模拟环境及真实账号验证；更多书籍、网络状态和 Kindle 真机仍需验收。各功能的实现和验证边界见[开发与验收清单](docs/development-roadmap.md)。
+该阶段的可安装版本已发布到 GitHub Releases。部分功能已通过 KOReader 模拟环境及真实账号验证，实体 Kindle 仍待验收。各功能的实现和验证边界见[开发与验收清单](docs/development-roadmap.md)。
 
-## 开发版试装
+## 安装
 
 建议使用 KOReader 2026.03 或更高版本。
 
-1. 从界面迁移分支获取源码，或使用该分支生成的测试安装包。
-2. 备份已有插件，将完整的 `weread.koplugin` 目录放入 `koreader/plugins/`。
+1. 前往 [GitHub Releases](https://github.com/szxypi/weread.koplugin/releases/latest)，下载 Assets 中的 `weread.koplugin-v*.zip`。
+2. 解压并备份已有插件，将新的 `weread.koplugin` 目录放入 `koreader/plugins/`。
 3. 完整重启 KOReader，进入“工具 → 微信读书 → 微信读书首页”。
 
 自行打包：
@@ -57,7 +57,7 @@ cd weread.koplugin
 bash scripts/package_release.sh dist/weread.koplugin-eink-ui-dev.zip
 ```
 
-开发版沿用基线内部版本号。插件的在线更新只检查本项目的正式 Release；当前尚未发布正式版本，开发分支的后续改动需要重新打包安装。
+插件的在线更新检查本项目的正式 Release。测试尚未发布的开发分支改动时，可自行打包安装。
 
 连续书架列表的墨水屏性能优化及模拟测试见[性能说明](docs/eink-performance.md)；实体 Kindle 测量仍待完成。
 
