@@ -2425,36 +2425,7 @@ function M:cancelMPDownloadRecovery()
     return require('weread.ui.mp_download_recovery').cancel(self)
 end
 
-function M:loadChapters(book, callback, force_refresh, read_only_cache)
-    if not force_refresh then
-        local book_id = book.book_id or book.bookId
-        local cached, source = book.chapters, "inline"
-        if type(cached) ~= "table" or #cached == 0 then
-            cached = self.library_db and self.library_db:getChapters(book_id)
-            source = "database"
-            if type(cached) ~= "table" or #cached == 0 then
-                cached = Content.load_catalog_cache(self.client, self.settings, book)
-                source = "file"
-            end
-        end
-        if type(cached) == "table" and #cached > 0 then
-            book.chapters = cached
-            if not read_only_cache then
-                if source ~= "database" and self.library_db and book_id then
-                    self.library_db:putChapters(book_id, cached)
-                end
-                if source ~= "file" then
-                    local path = Content.catalog_cache_path(self.settings, book)
-                    if path and not file_exists(path) then
-                        local ok, err = Content.save_catalog_cache(self.client, self.settings, book, cached)
-                        if not ok then logger.warn("save chapter catalog cache failed:", log_error(err)) end
-                    end
-                end
-            end
-            callback(cached)
-            return
-        end
-    end
+local function fetch_chapter_list(self, book, callback, force_refresh)
     if not self:requireLogin(true, false) then
         return
     end
@@ -2501,6 +2472,52 @@ function M:loadChapters(book, callback, force_refresh, read_only_cache)
             callback(chapters,version)
         end,{current=current,chapter_view=chapter_view})
     end)
+end
+
+function M:loadChapters(book, callback, force_refresh, read_only_cache)
+    if not force_refresh then
+        local book_id = book.book_id or book.bookId
+        local cached, source = book.chapters, "inline"
+        if type(cached) ~= "table" or #cached == 0 then
+            cached = self.library_db and self.library_db:getChapters(book_id)
+            source = "database"
+            if type(cached) ~= "table" or #cached == 0 then
+                cached = Content.load_catalog_cache(self.client, self.settings, book)
+                source = "file"
+            end
+        end
+        if type(cached) == "table" and #cached > 0 then
+            book.chapters = cached
+            if not read_only_cache then
+                if source ~= "database" and self.library_db and book_id then
+                    self.library_db:putChapters(book_id, cached)
+                end
+                if source ~= "file" then
+                    local path = Content.catalog_cache_path(self.settings, book)
+                    if path and not file_exists(path) then
+                        local ok, err = Content.save_catalog_cache(self.client, self.settings, book, cached)
+                        if not ok then logger.warn("save chapter catalog cache failed:", log_error(err)) end
+                    end
+                end
+            end
+            callback(cached)
+            return
+        end
+        if read_only_cache then
+            local in_scope=require('weread.ui.page_scope').capture(self,self.shelf_view)
+            local previous=self._chapter_list_view
+            local function current()
+                return in_scope() and self._chapter_list_view==previous
+            end
+            local function on_missing()
+                if require('weread.lib.network_link').available(self) then fetch_chapter_list(self,book,callback,false)
+                else self:showInfo(_('No saved chapter list. Connect to load it.')) end
+            end
+            if require('weread.ui.catalog_request').start_saved(self,book,current,callback,on_missing) then return end
+            return on_missing()
+        end
+    end
+    fetch_chapter_list(self,book,callback,force_refresh)
 end
 
 -- Match the chapter-opening rules when presenting offline availability.
@@ -2852,7 +2869,7 @@ function M:showChapterList(book, on_close)
             if latest[field] ~= nil then book[field] = latest[field] end
         end
     end
-    local function project(chapters)
+    local function project(chapters,saved_text)
         reloadBookCache()
         local rows = {}
         local is_cached = chapter_cache_lookup(self, book)
@@ -2861,12 +2878,13 @@ function M:showChapterList(book, on_close)
             rows[#rows + 1] = {
                 title = chapter.title or T(_("Chapter %1"), tostring(chapter_uid)),
                 status = is_cached(chapter_uid) and _("Cached")
+                    or saved_text and saved_text[chapter_uid] and _("Saved text")
                     or T(_("%1 words"), tostring(chapter.wordCount or 0)),
                 source = chapter,
                 catalog_index = index,
             }
         end
-        return {rows = rows, filter = ChapterSearch.title_filter(rows), layout = {}}
+        return {rows = rows, filter = ChapterSearch.title_filter(rows), layout = {}, recovered = saved_text~=nil}
     end
     local function showCatalog(chapters, old_view, catalog, position)
         if old_view and (self._chapter_list_view ~= old_view or old_view._catalog_closed) then return end
@@ -2913,7 +2931,8 @@ function M:showChapterList(book, on_close)
             title = book.title or _("Chapter list"),
             chapters = visible,
             chapter_layout = catalog.layout,
-            subtitle = counts and T(_("Chapter filter: %1"), search) or nil,
+            subtitle = counts and T(_("Chapter filter: %1"), search)
+                or catalog.recovered and _("Chapter list from saved download") or nil,
             empty_text = #visible == 0 and _(counts and "No matching chapters." or "No chapters.") or nil,
             browsing_position = position,
         }, {
@@ -2931,10 +2950,10 @@ function M:showChapterList(book, on_close)
                     end)
                 end, true)
             end),
-            on_select_download = self:safeCallback(_("Select chapters to download"), function()
+            on_select_download = not catalog.recovered and self:safeCallback(_("Select chapters to download"), function()
                 ChapterSearch.cancel(self, view)
                 self:showChapterDownloadSelection(book, chapters, mark_downloaded)
-            end),
+            end) or nil,
             on_search = self:safeCallback(_("Find chapter"), function()
                 ChapterSearch.prompt(self, view, search, current, catalog.filter, function(query, indices, title_counts)
                     if search == "" then unfiltered_position = view:browsingPosition() end
@@ -2950,14 +2969,16 @@ function M:showChapterList(book, on_close)
                 ChapterSearch.cancel(self, view)
                 local offline=self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
                 local function unavailable()
-                    self:showInfo(_('This chapter is not saved on this device. Connect to download it.'))
+                    self:showInfo(_(catalog.recovered and not offline and 'Refresh the chapter list to download this chapter.'
+                        or 'This chapter is not saved on this device. Connect to download it.'))
                 end
-                local local_first=offline or require('weread.ui.checkpoint_reading').has_plan(self,book)
+                local cached_only=offline or catalog.recovered
+                local local_first=cached_only or require('weread.ui.checkpoint_reading').has_plan(self,book)
                 self:openChapter(book, chapter, function(_, refresh_catalog)
                     UIManager:scheduleIn(0.1, function()
                         refresh_catalog(function() return mark_downloaded({ chapter }) end)
                     end)
-                end,local_first and {background=true,owner=view,cached_only=offline,
+                end,local_first and {background=true,owner=view,cached_only=cached_only,
                     on_cache_miss=unavailable,on_network_unavailable=unavailable})
             end,
             on_close = function()
@@ -2982,8 +3003,8 @@ function M:showChapterList(book, on_close)
         end
         return view
     end
-    self:loadChapters(book, function(chapters)
-        showCatalog(chapters)
+    self:loadChapters(book, function(chapters,_,saved_text)
+        showCatalog(chapters,nil,saved_text and project(chapters,saved_text))
     end, false, true)
 end
 

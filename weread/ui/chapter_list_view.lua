@@ -149,7 +149,8 @@ local ChapterListView = FocusManager:extend{
 }
 
 function ChapterListView:toolbar()
-    local width = math.floor(self.screen_w / (self.on_search and 3 or 2))
+    local count = 1 + (self.on_select_download and 1 or 0) + (self.on_search and 1 or 0)
+    local width = math.floor(self.screen_w / count)
     local function button(label, size, action)
         return Button:new{
             text = _(label), width = size,
@@ -158,13 +159,14 @@ function ChapterListView:toolbar()
             callback = function() if action and not self._catalog_closed then action() end end,
         }
     end
-    local refresh = button(self.on_search and "Refresh" or "↻ Refresh chapter list", width, self.on_refresh)
-    local select_width = self.on_search and width or self.screen_w - width
-    local select = button(self.on_search and "Select download…" or "✓ Select chapters to download",
-        select_width, self.on_select_download)
-    local buttons = { refresh, select }
+    local buttons = {button(self.on_search and "Refresh" or "↻ Refresh chapter list",
+        count==1 and self.screen_w or width, self.on_refresh)}
+    if self.on_select_download then
+        buttons[#buttons+1] = button(self.on_search and "Select download…" or "✓ Select chapters to download",
+            self.on_search and width or self.screen_w - width, self.on_select_download)
+    end
     if self.on_search then
-        buttons[3] = button("Find chapter", self.screen_w - width - select_width, self.on_search)
+        buttons[#buttons+1] = button("Find chapter", self.screen_w - width * #buttons, self.on_search)
     end
     self._toolbar_buttons = buttons
     return HorizontalGroup:new{ unpack(buttons) }

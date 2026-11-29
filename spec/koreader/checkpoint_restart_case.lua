@@ -25,6 +25,14 @@ return function(host,book,pump,tick,close_reader,evidence)
     assert(not lfs.symlinkattributes(fixture.path),'the original package is still available')
     local receipt=read(fixture.target_receipt)
     local checked_order=false
+    local checked_full_catalog=false
+    local function chapter_list(detail)
+        local tr=require('weread.lib.plugin_util').tr
+        for _,button in ipairs(detail._footer_actions) do
+            if button.text==tr('☷ Chapter list') then button.callback();return end
+        end
+        error('missing chapter list action')
+    end
     local function check_catalog_order(menu)
         if not fixture.catalog_positions then return end
         local previous=0
@@ -40,6 +48,38 @@ return function(host,book,pump,tick,close_reader,evidence)
             and not lfs.symlinkattributes(Content.catalog_cache_path(host.settings,book(host))),
             'browsing offline replaced the regular catalog')
         checked_order=true
+    end
+    if fixture.catalog_positions then
+        local tr=require('weread.lib.plugin_util').tr
+        local detail=assert(host:showBookMenu(book(host)))
+        chapter_list(detail)
+        assert(host._catalog_request and not host._chapter_list_view)
+        detail:onClose()
+        assert(not host._catalog_request and not host._chapter_list_view,'closing details left a pending saved catalog')
+        detail=assert(host:showBookMenu(book(host)))
+        chapter_list(detail)
+        pump(function() return host._chapter_list_view~=nil end)
+        local view=host._chapter_list_view
+        assert(view.subtitle==tr('Chapter list from saved download') and #view.chapters==6
+            and #view._toolbar_buttons==2 and view.on_search and view.on_refresh)
+        local saved_chapter,missing
+        for index,row in ipairs(view.chapters) do
+            local uid=tostring(row.source.chapterUid)
+            assert(index==fixture.catalog_positions[uid],'the recovered full catalog lost its original order')
+            if uid==expected.chapter_uid then saved_chapter=row end
+            if index==6 then missing=row end
+        end
+        assert(saved_chapter and saved_chapter.status==tr('Saved text') and missing.status~=tr('Saved text'))
+        local notice,show= nil,host.showInfo
+        host.showInfo=function(_,why) notice=why end
+        view.on_select(missing.source)
+        pump(function() return notice~=nil end)
+        host.showInfo=show
+        assert(not Reader.instance and host._chapter_list_view==view
+            and notice==tr('This chapter is not saved on this device. Connect to download it.'))
+        assert(Resume.same_position(expected,Resume.from_book(book(host),host.library_db:accountKey())))
+        host:closeWeReadUI()
+        checked_full_catalog=true
     end
     if not fixture.selected then
         local Downloads=require('weread.ui.download_library')
@@ -133,6 +173,23 @@ return function(host,book,pump,tick,close_reader,evidence)
     assert(not plugin.progress_sync.verified and read(fixture.target_receipt)==receipt
         and assert(store:read(id,current,fixture.slot)).revision==fixture.revision)
     close_reader()
+    if fixture.catalog_positions and not fixture.selected then
+        host=assert(require('apps/filemanager/filemanager').instance.weread)
+        local Content=require('weread.lib.content')
+        assert(host.library_db:putChapters(id,{}) and os.remove(Content.catalog_cache_path(host.settings,book(host))))
+        chapter_list(assert(host:showBookMenu(book(host))))
+        pump(function() return host._chapter_list_view~=nil end)
+        local view=host._chapter_list_view
+        local chapter=assert(view.chapters[1].source)
+        assert(tostring(chapter.chapterUid)~=expected.chapter_uid)
+        view.on_select(chapter)
+        pump(function()
+            local opened=Reader.instance
+            return opened and opened.document and require('weread.lib.position_source').read_document(
+                opened.document,id,chapter.chapterUid)
+        end)
+        close_reader()
+    end
     if fixture.kept_download then
         host=assert(require('apps/filemanager/filemanager').instance.weread)
         local kept=fixture.kept_download
@@ -151,5 +208,6 @@ return function(host,book,pump,tick,close_reader,evidence)
         no_neighbor_available=not fixture.selected,damaged_target_preserved=fixture.selected,
         partial_inventory_verified=not fixture.selected,
         saved_catalog_order=checked_order,
+        ordinary_catalog_offline=checked_full_catalog,
     }))
 end

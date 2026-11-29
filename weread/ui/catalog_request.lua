@@ -31,9 +31,76 @@ function M.cancel(host,view)
     local ctx=host._catalog_request
     if not ctx or view and ctx.chapter_view~=view then return end
     host._catalog_request=nil
-    if host._catalog_request_worker then host._catalog_request_worker:cancel() end
+    local worker=ctx.worker or host._catalog_request_worker
+    if worker then worker:cancel() end
+    if ctx.notice then UIManager:unschedule(ctx.notice) end
     if ctx.request then require('weread.ui.web_renewal').cancel(host,ctx.request) end
     if ctx.busy and host.busy_message==ctx.busy then host:closeBusy() end
+end
+
+-- Recover the catalog without installing it as the book's current edition.
+function M.start_saved(host,book,current,callback,on_missing)
+    local Access=require('weread.lib.read_access')
+    local id=Access.display_book_id(book.book_id or book.bookId)
+    local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
+    if not id or not scope or not host.client or not host.library_db or not host.library_db.getProfileState then return false end
+    local saved,conflict=Access.load_cached_book(host.settings,id)
+    local Checkpoint=require('weread.ui.checkpoint_reading')
+    if conflict or not Checkpoint.has_workspace(host,saved or book) then return false end
+    M.cancel(host)
+    local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{
+        scheduler=UIManager,fast_start=true,
+    } end)
+    if not ok or not worker then return false end
+    local ctx={worker=worker}
+    host._catalog_request=ctx
+    local function live()
+        return host._catalog_request==ctx and not host._weread_suspended and current()
+            and host.settings:auth_scope_matches(scope)
+    end
+    ctx.notice=function()
+        if not live() then
+            if host._catalog_request==ctx then M.cancel(host) end
+            return
+        end
+        if host.busy_message then return end
+        host:showBusy(_('Checking saved chapters…'),function()
+            if host._catalog_request==ctx then M.cancel(host) end
+        end)
+        ctx.busy=host.busy_message
+    end
+    UIManager:scheduleIn(.35,ctx.notice)
+    local transfer=require('weread.lib.search_catalog_transfer')
+    local receive,finish=transfer.reader(host.client)
+    local function complete(success)
+        if host._catalog_request~=ctx then return end
+        local owned=live()
+        M.cancel(host)
+        if not owned then return end
+        local result=finish(success)
+        local chapters=result and result.chapters
+        if not chapters or #chapters==0 then on_missing();return end
+        local saved_text={}
+        for _,chapter in ipairs(chapters) do
+            if chapter.saved_text then
+                saved_text[chapter.chapterUid]=true
+                chapter.saved_text=nil
+            end
+        end
+        callback(chapters,nil,saved_text)
+    end
+    local function scan(send)
+        local checkpoints,chapters=Checkpoint.available(host,id,saved or book,live,nil,{include_catalog=true})
+        if chapters and live() then
+            for _,chapter in ipairs(chapters) do
+                chapter.saved_text=checkpoints[chapter.chapterUid] and true or nil
+            end
+        end
+        if live() then transfer.write(host.client,{chapters=chapters},send) end
+    end
+    local called,started=pcall(worker.start_stream,worker,scan,receive,complete)
+    if not called or not started then complete(false) end
+    return true
 end
 
 function M.start(host,book,callback,options)

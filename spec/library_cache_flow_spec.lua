@@ -210,7 +210,7 @@ package.loaded['weread.ui.catalog_request']={start=function(target,book,done)
     if ok then done(value)
     else target:showInfo(value=='download_read/rate_limited'
         and 'WeRead is limiting requests. Download stopped. Please try again later.' or 'catalog failed') end
-end,cancel=function() end}
+end,start_saved=function() return false end,cancel=function() end}
 host:loadChapters({ book_id = "42", title = "Catalog" }, function(chapters)
     callback_chapters = chapters
 end, true)
@@ -323,6 +323,14 @@ do
     expect(callback_chapters == fetched_chapters and written_chapters == fetched_chapters
         and catalog_save_count == saved_count + 1,
         "opening a catalog without local chapters did not fetch and save it")
+    local connected,show=host.isNetworkConnected,host.showInfo
+    local unavailable
+    host.isNetworkConnected=function() return false end
+    host.showInfo=function(_,text) unavailable=text end
+    host:loadChapters({book_id="42"},function() error("uncached catalog opened offline") end,false,true)
+    host.isNetworkConnected,host.showInfo=connected,show
+    expect(unavailable=="No saved chapter list. Connect to load it." and catalog_save_count==saved_count+1,
+        "an offline catalog miss should explain how to load the chapter list")
 end
 
 local partial = {
