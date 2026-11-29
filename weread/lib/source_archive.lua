@@ -44,7 +44,9 @@ local function read_members(path, wanted, batch, zip_probe, discard_data)
         if type(name) ~= 'string' or #name > 1024 or type(maximum) ~= 'number' or maximum % 1 ~= 0
             or maximum < 1 or maximum > limit then return nil, 'source_archive/invalid' end
     end
-    if count == 0 or count > (batch and M.MAX_BATCH_MEMBERS or M.MAX_MEMBERS) then return nil, 'source_archive/invalid' end
+    local chapter_probe = batch and zip_probe and discard_data
+    local member_limit = chapter_probe and Catalog.MAX_CHAPTERS or batch and M.MAX_BATCH_MEMBERS or M.MAX_MEMBERS
+    if count == 0 or count > member_limit then return nil, 'source_archive/invalid' end
     local archive, entry, lib, ffi, zip_supported, limit_exceeded
     local ok, result = pcall(function()
         ffi = require('ffi')
@@ -60,17 +62,34 @@ local function read_members(path, wanted, batch, zip_probe, discard_data)
             or lib.archive_read_support_filter_all(archive) ~= lib.ARCHIVE_OK then return nil end
         if lib.archive_read_open_filename(archive, path, 10240) ~= lib.ARCHIVE_OK then return nil end
         local members, found, used = {}, 0, 0
+        local seen = chapter_probe and {} or nil
         local unreadable
         local buffer = ffi.new('char[?]', 65536)
         for _i = 1, M.MAX_ENTRIES do
             local status = lib.archive_read_next_header2(archive, entry)
-            if status == lib.ARCHIVE_EOF then return (batch or found == count) and members or nil end
-            if status ~= lib.ARCHIVE_OK then return nil end
+            if status == lib.ARCHIVE_EOF then
+                if seen then
+                    for name in pairs(wanted) do if not seen[name] then members[name] = false end end
+                end
+                return (batch or found == count) and members or nil
+            end
+            if status ~= lib.ARCHIVE_OK then return seen and members or nil end
             local pointer = lib.archive_entry_pathname(entry)
-            if pointer == nil then return nil end
+            if pointer == nil then return seen and members or nil end
             local name = ffi.string(pointer)
             local maximum = wanted[name]
-            if maximum then
+            if maximum and seen then
+                local size = tonumber(lib.archive_entry_size(entry))
+                if seen[name] or lib.archive_entry_filetype(entry) ~= lib.AE_IFREG
+                    or not size or size % 1 ~= 0 or size <= 0 then
+                    members[name] = false
+                elseif size <= maximum then
+                    local bytes, reason = read_entry_data(lib, archive, ffi, buffer, size, true)
+                    members[name] = bytes ~= nil
+                    if reason and reason < lib.ARCHIVE_FAILED then return members end
+                end
+                seen[name] = true
+            elseif maximum then
                 if members[name] ~= nil or unreadable and unreadable[name]
                     or lib.archive_entry_filetype(entry) ~= lib.AE_IFREG then return nil end
                 local size = tonumber(lib.archive_entry_size(entry))
@@ -100,6 +119,17 @@ local function read_members(path, wanted, batch, zip_probe, discard_data)
     if discard_data and limit_exceeded then return nil, 'source_archive/zip_probe_limit' end
     if not ok or not result then return nil, 'source_archive/unavailable' end
     return result
+end
+
+-- Verify each recognized chapter with one ZIP walk and one reusable buffer.
+-- Missing entries are conclusive only after reaching the end of the ZIP.
+function M.epub_chapters_readable(path, members)
+    local wanted = {}
+    for _, name in pairs(members) do
+        if name then wanted[name] = M.MAX_MEMBER_BYTES end
+    end
+    if not next(wanted) then return {} end
+    return read_members(path, wanted, true, true, true)
 end
 
 function M.read(path, wanted)

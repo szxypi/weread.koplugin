@@ -25,6 +25,54 @@ return function(reader,host,book,id,pump,clean,set_offline)
     assert(host.library_db:putChapters(id,selected))
     pump(function() return host.progress_sync.current_book_id==id end)
     set_offline(true)
+    do
+        local Archive=require('weread.lib.source_archive')
+        local tr=require('weread.lib.plugin_util').tr
+        local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+        local damage=dofile(fixtures..'epub_member_damage.lua')
+        local missing=combined..'.missing-chapter.epub'
+        local damaged=combined..'.damaged-chapter.epub'
+        local first,second,third='OEBPS/text/chapter-001.xhtml','OEBPS/text/chapter-002.xhtml','OEBPS/text/chapter-003.xhtml'
+        damage(combined,missing,third,true)
+        damage(missing,damaged,second,false)
+        local readable=assert(Archive.epub_chapters_readable(damaged,{first,second,third}))
+        assert(readable[first]==true and readable[second]==false and readable[third]==false,
+            'one combined EPUB scan did not isolate a corrupt member and a missing member')
+        local broken={};for key,value in pairs(copy) do broken[key]=value end
+        broken.cached_full_book=damaged;broken.cached_file=damaged
+        broken.cached_chapters={['2']=damaged};broken.chapters=chapters
+        saved=host.settings:get('books',{});saved[id]=broken;host.settings:set('books',saved);host.settings:flush()
+        assert(host.library_db:putChapters(id,chapters))
+        clean(reader);host:showChapterList(broken)
+        pump(function() return host._chapter_list_view and not host._catalog_download_status end)
+        local view=assert(host._chapter_list_view)
+        local cached=tr('Cached')
+        assert(view.chapters[1].status==cached and view.chapters[2].status~=cached and view.chapters[4].status~=cached,
+            'the catalog advertised an unreadable combined chapter or hid the healthy one')
+        view.on_select_download()
+        local selection=assert(host._chapter_download_selection)
+        pump(function() return not host._catalog_download_status end)
+        local rows={}
+        for _,item in ipairs(selection.item_table) do if item.chapter_index then rows[item.chapter_index]=item end end
+        assert(rows[1].mandatory==cached and rows[2].mandatory~=cached and rows[4].mandatory~=cached,
+            'download selection advertised an unreadable combined chapter')
+        clean(reader)
+        local detail=assert(host:showBookMenu(broken))
+        host:showSavedChapters(id,detail)
+        pump(function() return host._saved_chapter_menu~=nil end)
+        local downloaded=assert(host._saved_chapter_menu)
+        assert(#downloaded.item_table==1 and downloaded.item_table[1].chapter_id=='1',
+            'the downloaded list did not retain only the readable chapter')
+        downloaded:onMenuSelect(downloaded.item_table[1])
+        pump(function() return Reader.instance and Reader.instance.document.file==damaged end)
+        reader=assert(Reader.instance);host=assert(reader.weread)
+        local chapter_start=assert(Dom.chapter_start(reader.document,id,'1'))
+        pump(function() return reader.document:isXPointerInCurrentPage(chapter_start) end)
+        assert(host.settings:get_book(id).cached_full_book==damaged,'showing health status changed the cache record')
+        saved=host.settings:get('books',{});saved[id]=copy;host.settings:set('books',saved);host.settings:flush()
+        assert(host.library_db:putChapters(id,selected))
+        print('PASS: corrupted and missing combined EPUB members are omitted while a healthy chapter still opens offline')
+    end
     local function select_chapter(current,selected_book,index)
         clean(current.ui);current:showChapterList(selected_book)
         pump(function() return current._chapter_list_view~=nil end)

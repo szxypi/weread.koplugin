@@ -369,6 +369,13 @@ return function(reader,host,book,id,path,dir,pump)
     host:showSavedChapters(id,nil,picker_scope)
     pump(function() return not host._saved_chapter_load end)
     local picker=assert(host._saved_chapter_menu)
+    assert(#picker.item_table==1 and picker.item_table[1].chapter_id=='2',
+        'the downloaded list kept a chapter which was already missing')
+    UI:close(picker)
+    shadow.cached_full_book=combined
+    host:showSavedChapters(id,nil,picker_scope)
+    pump(function() return not host._saved_chapter_load end)
+    picker=assert(host._saved_chapter_menu)
     picker:onLeftButtonTap()
     local search=assert(picker._shelf_popup)
     search:setInputText('合成重复章节');search.buttons[1][2].callback()
@@ -381,6 +388,7 @@ return function(reader,host,book,id,path,dir,pump)
         end
     end
     local subtitle=picker.subtitle
+    shadow.cached_full_book=missing_body
     picker:onMenuSelect(second)
     pump(function() return not host._cached_chapter_open end)
     local unavailable=picker.item_table[2]

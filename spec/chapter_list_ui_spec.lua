@@ -274,7 +274,15 @@ expect(host._chapter_list_view==batch_view and catalog_view_data.chapters[2].sta
 
 local claims=require('weread.lib.chapter_cache_claim')
 local old_combined,old_usable=claims.combined,claims.usable
-local proof={items={chapter_1=true,chapter_3=true}}
+local proof={kind='combined',items={chapter_1=true,chapter_3=true,chapter_7=true},
+    rendered_paths={chapter_1='first',chapter_3='third',chapter_7='seventh'}}
+local Archive=require('weread.lib.source_archive')
+local scans=0
+Archive.epub_chapters_readable=function(path,members)
+    assert(path=='/cache/full.epub' and members==proof.rendered_paths)
+    scans=scans+1
+    return {first=true,third=true,seventh=false}
+end
 claims.combined=function(_,path) if path=='/cache/full.epub' then return proof end end
 claims.usable=function(_,path) return path~='/cache/wrong.epub' end
 host.getFullBookCachePath=function() return '/cache/full.epub' end
@@ -294,6 +302,8 @@ expect(catalog_view_data.chapters[2].status=='Cached','numeric single-chapter ke
 expect(catalog_view_data.chapters[4].status=='400 words' and catalog_view_data.chapters[5].status=='500 words',
     'missing or unverified cache was shown as available')
 expect(catalog_view_data.chapters[6].status=='600 words','damaged chapter was marked cached')
+expect(catalog_view_data.chapters[7].status=='700 words' and scans==1,
+    'the catalog rechecked the same combined EPUB or marked its broken chapter cached')
 expect(mappings['4']=='/cache/missing.epub','display removed the stale cache mapping')
 host:showChapterDownloadSelection(book,chapters)
 local status_menu=shown[#shown]
@@ -302,7 +312,10 @@ expect(chapter_item(status_menu,1).mandatory=='Cached' and chapter_item(status_m
 expect(chapter_item(status_menu,2).mandatory=='Cached' and chapter_item(status_menu,4).mandatory=='400 words'
     and chapter_item(status_menu,5).mandatory=='500 words' and chapter_item(status_menu,6).mandatory=='600 words',
     'download selection used incorrect cache status')
+expect(chapter_item(status_menu,7).mandatory=='700 words' and scans==2,
+    'download selection rechecked the same combined EPUB or marked its broken chapter cached')
 claims.combined,claims.usable=old_combined,old_usable
+Archive.epub_chapters_readable=nil
 host.getFullBookCachePath=nil
 
 local manager=require('ui/uimanager')

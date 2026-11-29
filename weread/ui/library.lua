@@ -2604,28 +2604,36 @@ end
 
 -- Match the chapter-opening rules when presenting offline availability.
 -- A combined EPUB may contain only part of the catalog, so check each UID.
-local function chapter_cache_lookup(host,book,verify_body)
+local function chapter_cache_lookup(host,book)
     local claims=require('weread.lib.chapter_cache_claim')
     local identity=require('weread.lib.reader_context')
-    local cache,containers={},{}
+    local cache,containers,bodies={},{},{}
     local full=host.getFullBookCachePath and host:getFullBookCachePath(book,nil,cache) or book.cached_full_book
     local function check_container(path)
         if containers[path]==nil then containers[path]=cached_epub_readable(path) end
         return containers[path]
     end
+    local function check_body(path,uid,proof)
+        if proof.kind~='combined' then return cached_chapter_readable(book,path,uid,cache,proof) end
+        local member=proof.rendered_paths and proof.rendered_paths['chapter_'..tostring(uid)]
+        if not member then return true end
+        if bodies[path]==nil then
+            bodies[path]=require('weread.lib.source_archive').epub_chapters_readable(path,proof.rendered_paths) or false
+        end
+        return not bodies[path] or bodies[path][member]~=false
+    end
     local combined=full and file_exists(full) and claims.combined(book,full,cache)
-    if combined and verify_body and not check_container(full) then combined=nil end
+    if combined and not check_container(full) then combined=nil end
     return function(uid)
         for _,path in ipairs({ReadAccess.cached_chapter_candidates(book.cached_chapters,uid)}) do
             if file_exists(path) and claims.usable(book,path,uid,cache,true) then
-                -- Opening a combined chapter checks its own member. Listing a large
-                -- book can reuse one container and spine check for all its rows.
-                if not verify_body or check_container(path) and (claims.inspect(book,path,cache,true).kind=='combined'
-                    or cached_chapter_readable(book,path,uid,cache)) then return true,path end
+                if check_container(path) and check_body(path,uid,claims.inspect(book,path,cache,true)) then
+                    return true,path
+                end
             end
         end
         local ok,id=pcall(identity.identifier,uid,true)
-        return ok and combined and combined.items['chapter_'..id]==true or false
+        return ok and combined and combined.items['chapter_'..id]==true and check_body(full,id,combined) or false
     end, combined, combined and full
 end
 
@@ -2633,7 +2641,7 @@ local function scan_chapter_downloads(host,book,chapters)
     if not book.cached_full_book and not book.cached_file
         and not (type(book.cached_chapters)=='table' and next(book.cached_chapters)) then return nil end
     return function(current)
-        local is_cached=chapter_cache_lookup(host,book,true)
+        local is_cached=chapter_cache_lookup(host,book)
         local flags={}
         for index,chapter in ipairs(chapters) do
             if index%128==0 and not current() then return end
