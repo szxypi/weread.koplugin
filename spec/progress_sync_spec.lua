@@ -2598,6 +2598,61 @@ test("suspend recovers a failed checkpoint before resuming and close releases ow
     eq(f.notifications[#f.notifications].code,"local_checkpoint_failed","close reported the failed save")
 end)
 
+test("wake retries a blocked local checkpoint and preserves the latest page", function()
+    local f = fixture({}, { is_online = function() return false end })
+    f.values.sync.pull_on_open = false
+    f.sync:on_reader_ready(); f.drain()
+    f.document.page = 71; f.sync:on_page_update()
+    local persist, blocked, attempts = f.sync._persist, true, 0
+    f.sync._persist = function(self, book_id, patch)
+        if patch.last_local_position then
+            attempts = attempts + 1
+            if blocked then error("synthetic unavailable storage", 0) end
+        end
+        return persist(self, book_id, patch)
+    end
+    f.sync:on_suspend()
+    f.sync:on_resume()
+    f.sync:on_resume()
+    eq(attempts, 2, "sleep and wake each tried once")
+    eq(#f.queue, 1, "a duplicate wake did not restart or duplicate the retry")
+    eq(f.queue[1].delay, 15, "wake retry waits for storage to recover")
+    f.step()
+    eq(attempts, 3, "first retry ran once")
+    eq(#f.queue, 1, "a second retry is still available")
+    f.document.page = 79; f.sync:on_page_update()
+    blocked = false; f.drain()
+    eq(attempts, 4, "recovered on the second retry")
+    eq(f.values.books.book.pending_upload_position.percent, 79, "retry kept the latest page")
+    eq(f.sync.lifecycle_checkpoint_pending, nil, "retired the failed checkpoint")
+    eq(#f.uploads, 0, "saving offline cannot send progress")
+    eq(#f.choices, 0, "saving offline cannot compare progress")
+end)
+
+test("wake retry is bounded and belongs to the open reading session", function()
+    for _, change in ipairs({ "none", "account", "document", "sleep", "close" }) do
+        local f = fixture({}, { is_online = function() return false end })
+        f.values.sync.pull_on_open = false
+        f.sync:on_reader_ready(); f.drain()
+        f.document.page = 71; f.sync:on_page_update()
+        local attempts = 0
+        f.sync._persist = function()
+            attempts = attempts + 1
+            error("synthetic unavailable storage", 0)
+        end
+        f.sync:on_suspend()
+        f.sync:on_resume()
+        if change == "account" then f.sync:on_account_changed()
+        elseif change == "document" then f.sync.get_document = function() return { file = f.document.file } end
+        elseif change == "sleep" then f.sync:on_suspend()
+        elseif change == "close" then f.sync:on_close_document() end
+        local before = attempts
+        f.drain()
+        eq(attempts - before, change == "none" and 2 or 0, "retry writes after " .. change)
+        eq(f.sync.resume_checkpoint_task, nil, "retired task after " .. change)
+    end
+end)
+
 test("storage errors cannot preserve or grant progress verification", function()
     local f = fixture({})
     f.values.sync.pull_on_open = false

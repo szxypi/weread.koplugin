@@ -18,6 +18,8 @@ ProgressSync.__index = ProgressSync
 
 local OPEN_DELAY_SECONDS = 0.6
 local RESUME_RECHECK_SECONDS = 5 * 60
+local RESUME_CHECKPOINT_RETRY_SECONDS = 15
+local RESUME_CHECKPOINT_RETRIES = 2
 local PULL_RETRY_DELAY_SECONDS = 15
 local PULL_MAX_RETRIES = 3
 local BUSY_RETRY_SECONDS = 2
@@ -52,6 +54,12 @@ local function cancel_offline_open(self)
     local opening=self.offline_open
     self.offline_open=nil
     if opening and opening.cancel then opening.cancel() end
+end
+
+local function cancel_resume_checkpoint(self)
+    local task = self.resume_checkpoint_task
+    self.resume_checkpoint_task = nil
+    if task and self.scheduler.unschedule then self.scheduler:unschedule(task) end
 end
 
 function ProgressSync:new(options)
@@ -359,6 +367,7 @@ end
 -- with the newly installed credentials.
 function ProgressSync:on_account_changed()
     cancel_offline_open(self)
+    cancel_resume_checkpoint(self)
     if self.suspended_at ~= nil then self._suspend_session_invalid = true end
     self.interval:halt()
     self.file_resume=nil
@@ -1809,6 +1818,7 @@ end
 
 function ProgressSync:on_reader_ready()
     cancel_offline_open(self)
+    cancel_resume_checkpoint(self)
     self.interval:halt()
     self.source_local_anchor=nil
     self.file_resume=nil
@@ -1973,6 +1983,7 @@ function ProgressSync:_checkpoint_position(position,reason,source_position,openi
         patch.pending_upload_account = account
     end
     self:_persist(position.book_id, patch)
+    cancel_resume_checkpoint(self)
     self.lifecycle_checkpoint_pending = nil
     self.local_position = copy(position)
     return position
@@ -2012,6 +2023,7 @@ function ProgressSync:prepare_close(source_position)
 end
 
 function ProgressSync:on_close_document(source_position, close_token, close_position)
+    cancel_resume_checkpoint(self)
     self.interval:halt()
     local position = close_position or self:checkpoint_for_lifecycle("document_close", source_position)
     local unsaved = self.lifecycle_checkpoint_pending
@@ -2045,6 +2057,7 @@ end
 
 function ProgressSync:on_suspend(source_position)
     if self.suspended_at ~= nil then return end
+    cancel_resume_checkpoint(self)
     self._suspend_was_offline = self._suspend_was_offline or self.network_disconnected == true or not self.is_online()
     self.interval:halt()
     local position = self:checkpoint_for_lifecycle("suspend", source_position)
@@ -2091,6 +2104,7 @@ function ProgressSync:on_network_connected()
 end
 
 function ProgressSync:on_resume()
+    if self.resume_checkpoint_task then return end
     local slept = self.suspended_at and self.now() - self.suspended_at or 0
     self.suspended_at = nil
     local reconnect = self._suspend_was_offline == true or self._reconnect_while_suspended == true
@@ -2108,17 +2122,36 @@ function ProgressSync:on_resume()
         return
     end
     local deferred = self.lifecycle_checkpoint_pending
-    if deferred and not self:checkpoint_for_lifecycle("resume") then return end
-    local automatic = self:_config().pull_on_open == true
-    if deferred or pending or (automatic and (slept >= RESUME_RECHECK_SECONDS or not self.verified)) then
-        self:_clear_verified("resume_recheck")
-        if automatic then
-            if reconnect and (self.pending_jump or self:current_source_target()) then return end
-            if reconnect then self.network_disconnected = nil end
-            self:_pull({ manual = false, reconnect = reconnect, resume = true })
+    local function finish_resume()
+        local automatic = self:_config().pull_on_open == true
+        if deferred or pending or (automatic and (slept >= RESUME_RECHECK_SECONDS or not self.verified)) then
+            self:_clear_verified("resume_recheck")
+            if automatic then
+                if reconnect and (self.pending_jump or self:current_source_target()) then return end
+                if reconnect then self.network_disconnected = nil end
+                self:_pull({ manual = false, reconnect = reconnect, resume = true })
+            end
+        end
+        self.interval:refresh()
+    end
+    if not deferred or self:checkpoint_for_lifecycle("resume") then return finish_resume() end
+
+    local scope, document = self:_scope(), self.get_document()
+    local remaining = RESUME_CHECKPOINT_RETRIES
+    local function retry()
+        if self.resume_checkpoint_task ~= retry then return end
+        self.resume_checkpoint_task = nil
+        if not self.lifecycle_checkpoint_pending or self.suspended_at ~= nil or self.file_resume
+            or self.get_document() ~= document or not self:_session_current(scope) then return end
+        remaining = remaining - 1
+        if self:checkpoint_for_lifecycle("resume") then return finish_resume() end
+        if remaining > 0 then
+            self.resume_checkpoint_task = retry
+            self.scheduler:scheduleIn(RESUME_CHECKPOINT_RETRY_SECONDS, retry)
         end
     end
-    self.interval:refresh()
+    self.resume_checkpoint_task = retry
+    self.scheduler:scheduleIn(RESUME_CHECKPOINT_RETRY_SECONDS, retry)
 end
 
 function ProgressSync:sync_now()
