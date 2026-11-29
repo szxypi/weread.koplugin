@@ -20,9 +20,14 @@ local function snapshot()
     return {schema=1,book_id='900001',fetched_at=1000,updated={{bookmarkId='synthetic-1',type=1,chapterUid=7,markText='合成引用',range='12-24'},
         {bookmarkId='synthetic-2',type=0,chapterUid=7}},chapters={{chapterUid=7,title='合成章节'}}}
 end
+local states={}
 local function fixture(saved)
     local value={account='synthetic-account',scope={vid='900000',epoch=1},online=false,saved=saved,notices={},writes=0,valid=true,revision=1}
     local host={_reader_session_gen=1,ui={document={}},_book_detail_view={},settings={},client={}}
+    states[host]=value
+    local encoded={}
+    host.client.json_encode=function(_,row) encoded[#encoded+1]=row;return tostring(#encoded) end
+    host.client.json_decode=function(_,bytes) if bytes=='[]' then return {} end;return encoded[tonumber(bytes)] end
     host.settings.get_auth_scope=function() return value.scope end
     host.settings.auth_scope_matches=function(_self,scope) return value.valid and scope==value.scope end
     host.library_db={accountKey=function() return value.account end}
@@ -41,6 +46,7 @@ local function fixture(saved)
     Store.new=function() return {read=function()
         value.reads=(value.reads or 0)+1
         if value.on_read then value.on_read() end
+        if value.read_failure then return nil,false end
         return value.saved
     end,write=function(_self,row)
         if value.save_fail then return false end;value.saved=row;value.writes=value.writes+1;return true
@@ -50,8 +56,33 @@ local function fixture(saved)
     Data.validate=function(_client,row,id) assert(type(row)=='table' and row.schema==1 and row.book_id==id);return row end
     package.loaded['weread.lib.memory_worker']={new=function() return {start=function(_self,task,callback)
         value.task=task;value.complete=callback;value.started=(value.started or 0)+1;return true
+    end,start_stream=function(self,produce,receive,complete)
+        local function task()
+            local frames={}
+            local sent=produce(function(bytes) frames[#frames+1]=bytes;return true end)
+            if sent then return frames end
+        end
+        local function deliver(frames)
+            self.cancel=function() end
+            if not frames then complete(false);return end
+            for _,bytes in ipairs(frames) do
+                local valid=receive(bytes)
+                while type(valid)=='function' do valid=valid() end
+                if not valid then complete(false);return end
+            end
+            complete(true)
+        end
+        if value.immediate_snapshot then deliver(task());return true end
+        return self:start(task,deliver)
     end,cancel=function() value.cancelled=(value.cancelled or 0)+1 end} end}
     return host,value
+end
+local function open_view(host,id,variant)
+    local state=states[host]
+    state.immediate_snapshot=true
+    local accepted=Marks.open(host,id,variant)
+    state.immediate_snapshot=nil
+    return accepted
 end
 local function row(menu,label)
     for _,item in ipairs(menu.item_table) do
@@ -72,7 +103,7 @@ do
         if limit==80 then previews=previews+1 end
         return substr(value,limit)
     end
-    expect(Marks.show(host,'900001') and previews==0,'building the list eagerly formatted note labels')
+    expect(open_view(host,'900001') and previews==0,'building the list eagerly formatted note labels')
     local menu=host._my_marks_menu
     local item=assert(row(menu,prefix..' 😀 '))
     expect(item.text==prefix..' 😀 ' and previews==1,'preview split Unicode, kept controls, or recomputed the label')
@@ -160,9 +191,15 @@ do
     expect(host._my_marks_owner==previous and not state.link_checks and #state.notices==1,
         'worker failure affected the previous menu or started network recovery')
     state.saved=nil
+    state.read_failure=true
+    expect(Marks.open(host,'900001','thoughts'),'unreadable-cache case could not start')
+    state.complete(state.task())
+    expect(host._my_marks_owner==previous and not state.link_checks and #state.notices==2,
+        'an unreadable snapshot triggered refresh or replaced the current view')
+    state.read_failure=false
     expect(Marks.open(host,'900001','thoughts'),'cache-miss case could not start')
     state.complete(state.task())
-    expect(host._my_marks_owner.thoughts and not host._my_marks_owner.value and state.link_checks==1 and state.started==3,
+    expect(host._my_marks_owner.thoughts and not host._my_marks_owner.value and state.link_checks==1 and state.started==4,
         'unsaved notes did not open their offline state')
     state.saved=snapshot();state.online=true
     expect(Marks.open(host,'900001'),'first read could not start')
@@ -176,7 +213,7 @@ do
         'closing plugin notes left an active read or accepted its late result')
 end
 local host,value=fixture(snapshot())
-expect(Marks.show(host,'900001'),'saved marks did not open offline')
+expect(open_view(host,'900001'),'saved marks did not open offline')
 local menu=host._my_marks_menu
 expect(not value.link_checks and not value.started and row(menu,'合成引用') and row(menu,'合成章节'),'offline cached quote/bookmark missing')
 row(menu,'Highlights only').callback();expect(not pcall(row,menu,'合成章节'),'bookmark escaped highlights filter')
@@ -197,7 +234,7 @@ expect(not host._my_marks_menu and not menu._shelf_popup,'stale popup reopened a
 -- Saved-note search remains local, composes with filters and owns its dialog.
 local search_snapshot=snapshot();search_snapshot.updated[1].markText='Alpha quotation'
 search_snapshot.updated[1].abstract='Other excerpt';search_snapshot.chapters[1].title='Synthetic chapter'
-host,value=fixture(search_snapshot);Marks.show(host,'900001');menu=host._my_marks_menu
+host,value=fixture(search_snapshot);open_view(host,'900001');menu=host._my_marks_menu
 local function search(text)
     row(menu,'Search saved notes').callback();local dialog=menu._shelf_popup
     dialog.input=text;dialog.buttons[1][2].callback()
@@ -228,7 +265,7 @@ local ordered=snapshot();ordered.updated={
     {bookmarkId='d',type=1,markText='Match D',createTime=200,chapterIdx=1},
     {bookmarkId='e',type=1,markText='Match E',chapterIdx=1},
 }
-host,value=fixture(ordered);Marks.show(host,'900001');menu=host._my_marks_menu
+host,value=fixture(ordered);open_view(host,'900001');menu=host._my_marks_menu
 local function visible_ids()
     local ids={};for _,item in ipairs(menu.item_table) do if item.my_note_id then ids[#ids+1]=item.my_note_id end end
     return table.concat(ids,',')
@@ -261,14 +298,14 @@ row(menu,'Sort saved notes').callback();local stale_sort=menu._shelf_popup
 Marks.cancel(host);stale_sort.buttons[1][1].callback()
 expect(not host._my_marks_menu and not menu._shelf_popup,'old sort dialog reopened a closed owner')
 ordered.updated[#ordered.updated+1]={bookmarkId='f',type=0,markText='Match F',createTime=300,chapterIdx=2}
-host,value=fixture(ordered);Marks.show(host,'900001','bookmarks');menu=host._my_marks_menu
+host,value=fixture(ordered);open_view(host,'900001','bookmarks');menu=host._my_marks_menu
 sort(2);expect(visible_ids()=='f,b','bookmark-only view did not sort within its filter')
 sort(4);expect(visible_ids()=='f,b','bookmark chapter ordering failed')
 expect(value.writes==0 and not value.started,'bookmark sorting accessed storage or network')
 Marks.cancel(host)
 
 for _,change in ipairs({'account','epoch','session','document','parent','scope','revision','close','cancel'}) do
-    host,value=fixture(snapshot());value.online=true;Marks.show(host,'900001');menu=host._my_marks_menu
+    host,value=fixture(snapshot());value.online=true;open_view(host,'900001');menu=host._my_marks_menu
     row(menu,'Refresh my cloud marks').callback();local callback=value.complete
     if change=='account' then value.account='other' elseif change=='epoch' then host.discovery_epoch=1
     elseif change=='session' then host._reader_session_gen=2 elseif change=='document' then host.ui.document={}
@@ -277,16 +314,16 @@ for _,change in ipairs({'account','epoch','session','document','parent','scope',
     else host.busy_message.cancel() end
     callback(snapshot());expect(value.writes==0 and #value.notices==0 and not host.busy_message,change..' applied stale worker result')
 end
-host,value=fixture(snapshot());value.online=true;value.save_fail=true;Marks.show(host,'900001');menu=host._my_marks_menu
+host,value=fixture(snapshot());value.online=true;value.save_fail=true;open_view(host,'900001');menu=host._my_marks_menu
 row(menu,'Refresh my cloud marks').callback();changed=snapshot();changed.updated[1].markText='New unsaved';value.complete(changed)
 expect(value.writes==0 and row(menu,'合成引用') and #value.notices==1,'failed save replaced cache')
-host,value=fixture();value.online=true;Marks.show(host,'900001');expect(value.started==1,'empty first visit did not load')
+host,value=fixture();value.online=true;open_view(host,'900001');expect(value.started==1,'empty first visit did not load')
 value.complete({error='worker_failed'});expect(value.writes==0 and #value.notices==1,'failed response saved as empty success')
 Marks.cancel(host)
-expect(not Marks.show(host,'CB_') and not Marks.show(host,'MP_WXS_synthetic'),'unsupported book type opened')
+expect(not open_view(host,'CB_') and not open_view(host,'MP_WXS_synthetic'),'unsupported book type opened')
 local cb=snapshot();cb.book_id='CB_Synthetic'
 host,value=fixture(cb)
-expect(Marks.show(host,'CB_Synthetic') and not value.started,'imported-book highlights did not open offline')
+expect(open_view(host,'CB_Synthetic') and not value.started,'imported-book highlights did not open offline')
 menu=host._my_marks_menu
 expect(row(menu,'Local thought drafts') and row(menu,'Check last thought change') and row(menu,'Check last cloud mark change'),
     'imported book hid draft or recovery')
@@ -300,41 +337,41 @@ expect(menu._shelf_popup.text=='合成章节\n\n合成引用' and #menu._shelf_p
     'imported-book highlight did not expose verified actions')
 Marks.cancel(host)
 cb.updated[1].style=1;cb.updated[1].colorStyle=0
-host=fixture(cb);expect(Marks.show(host,'CB_Synthetic'),'imported styled highlight did not open')
+host=fixture(cb);expect(open_view(host,'CB_Synthetic'),'imported styled highlight did not open')
 menu=host._my_marks_menu;row(menu,'合成引用').callback()
 expect(#menu._shelf_popup.buttons_table==6 and menu._shelf_popup.buttons_table[3][1].id=='change_highlight_style'
     and menu._shelf_popup.buttons_table[4][1].id=='change_highlight_color',
     'verified imported style action was hidden')
 Marks.cancel(host)
 cb.updated[1].colorStyle=3
-host=fixture(cb);expect(Marks.show(host,'CB_Synthetic'),'imported colored highlight did not open')
+host=fixture(cb);expect(open_view(host,'CB_Synthetic'),'imported colored highlight did not open')
 menu=host._my_marks_menu;row(menu,'合成引用').callback()
 expect(#menu._shelf_popup.buttons_table==6 and menu._shelf_popup.buttons_table[3][1].id=='change_highlight_style'
     and menu._shelf_popup.buttons_table[4][1].id=='change_highlight_color','imported colored marker lost style or color editing')
 Marks.cancel(host)
 cb.updated[1].style=2
-host=fixture(cb);expect(Marks.show(host,'CB_Synthetic'),'imported colored wavy highlight did not open')
+host=fixture(cb);expect(open_view(host,'CB_Synthetic'),'imported colored wavy highlight did not open')
 menu=host._my_marks_menu;row(menu,'合成引用').callback()
 expect(#menu._shelf_popup.buttons_table==6 and menu._shelf_popup.buttons_table[3][1].id=='change_highlight_style'
     and menu._shelf_popup.buttons_table[4][1].id=='change_highlight_color','imported colored wavy highlight lost editing')
 Marks.cancel(host)
 cb.updated[2].range='25'
 host,value=fixture(cb)
-expect(Marks.show(host,'CB_Synthetic','bookmarks') and not value.started,'imported-book bookmarks did not open offline')
+expect(open_view(host,'CB_Synthetic','bookmarks') and not value.started,'imported-book bookmarks did not open offline')
 menu=host._my_marks_menu;row(menu,'合成章节').callback()
 expect(#menu._shelf_popup.buttons_table==1 and menu._shelf_popup.buttons_table[1][1].id=='delete_bookmark',
     'imported-book bookmark exposed unverified navigation or hid deletion')
 Marks.cancel(host)
 cb.updated[2].markText='独一无二的导入书书签原文预览文字。'
 host=fixture(cb)
-expect(Marks.show(host,'CB_Synthetic','bookmarks'),'imported-book bookmarks did not reopen')
+expect(open_view(host,'CB_Synthetic','bookmarks'),'imported-book bookmarks did not reopen')
 menu=host._my_marks_menu;row(menu,cb.updated[2].markText).callback()
 expect(#menu._shelf_popup.buttons_table==2 and menu._shelf_popup.buttons_table[1][1].id=='open_bookmark'
     and menu._shelf_popup.buttons_table[2][1].id=='delete_bookmark',
     'imported-book bookmark did not expose source-verified navigation and deletion')
 Marks.cancel(host)
 -- Explicit expiry permits one parent-owned renewal and one replayed GET only.
-host,value=fixture(snapshot());value.online=true;Marks.show(host,'900001');menu=host._my_marks_menu
+host,value=fixture(snapshot());value.online=true;open_view(host,'900001');menu=host._my_marks_menu
 local renewals=0
 host.native_renewal={start=function(_self,options,complete)
     renewals=renewals+1;expect(options.expected_revision==1,'renewed unrelated grant');value.revision=value.revision+2;complete(true);return true,{}
@@ -344,12 +381,12 @@ expect(renewals==1 and value.started==2 and host._my_marks_owner.context,'expiry
 value.complete({native_expired=true})
 expect(renewals==1 and value.writes==0 and not host._my_marks_owner.context and #value.notices==1,'second expiry renewed repeatedly')
 -- A queued cancel from a completed busy dialog cannot stop a newer refresh.
-host,value=fixture(snapshot());value.online=true;Marks.show(host,'900001');menu=host._my_marks_menu
+host,value=fixture(snapshot());value.online=true;open_view(host,'900001');menu=host._my_marks_menu
 row(menu,'Refresh my cloud marks').callback();local old_cancel=host.busy_message.cancel
 value.complete(snapshot());row(menu,'Refresh my cloud marks').callback();old_cancel()
 expect(host._my_marks_owner.context and host.busy_message,'old cancel closed new refresh')
 Marks.cancel(host)
-host,value=fixture(snapshot());value.online=true;value.native_missing=true;Marks.show(host,'900001');menu=host._my_marks_menu
+host,value=fixture(snapshot());value.online=true;value.native_missing=true;open_view(host,'900001');menu=host._my_marks_menu
 row(menu,'Refresh my cloud marks').callback();expect(not value.started and #value.notices==1,'missing grant started worker')
 -- The thought adapter shares ownership while keeping its rows and filters separate.
 host,value=fixture();value.saved={schema=1,book_id='900001',fetched_at=1000,reviews={
@@ -357,7 +394,7 @@ host,value=fixture();value.saved={schema=1,book_id='900001',fetched_at=1000,revi
     {reviewId='synthetic-thought-b',content='My standalone thought',abstract='',chapterName='Chapter',createTime=200,chapterIdx=1},
     {reviewId='synthetic-thought-c',content='',abstract='Only source'}}}
 package.loaded['weread.lib.my_cloud_thoughts']={capture=Data.capture,matches=Data.matches,validate=Data.validate,EXPIRED='my_thoughts/native_expired'}
-expect(Marks.show(host,'900001','thoughts'),'thought adapter did not open')
+expect(open_view(host,'900001','thoughts'),'thought adapter did not open')
 menu=host._my_marks_menu;expect(menu.title=='My cloud thoughts','thought mode retained the highlight title')
 row(menu,'Sort saved notes').callback();menu._shelf_popup.buttons[2][1].callback()
 expect(visible_ids()=='synthetic-thought-b,synthetic-thought-a,synthetic-thought-c','thought time ordering failed')
@@ -380,13 +417,13 @@ UI:close(menu._shelf_popup);row(menu,'Other thoughts').callback()
 expect(row(menu,'My standalone thought') and not pcall(row,menu,'My quoted thought'),'standalone thought filter failed')
 local old_refresh=row(menu,'Refresh my cloud thoughts').callback
 value.online=true;old_refresh();local old_complete=value.complete
-value.saved=snapshot();Marks.show(host,'900001');local replacement=host._my_marks_menu
+value.saved=snapshot();open_view(host,'900001');local replacement=host._my_marks_menu
 old_refresh();old_complete({schema=1,book_id='900001',fetched_at=1001,reviews={}})
 expect(host._my_marks_menu==replacement and value.writes==0 and not host.busy_message and value.cancelled==1,'old thought result changed a highlight view')
 Marks.cancel(host)
 host,value=fixture();value.saved={schema=1,book_id='CB_Synthetic',fetched_at=1000,reviews={
     {reviewId='synthetic-thought',content='Imported thought',abstract='Quoted source',isPrivate=1,type=1,chapterUid=7,range='12-25'}}}
-expect(Marks.show(host,'CB_Synthetic','thoughts'),'imported-book thoughts did not open')
+expect(open_view(host,'CB_Synthetic','thoughts'),'imported-book thoughts did not open')
 menu=host._my_marks_menu
 expect(row(menu,'Check last thought change'),'imported-book thought recovery missing')
 row(menu,'Imported thought').callback()
@@ -397,7 +434,7 @@ expect(#menu._shelf_popup.buttons_table==4 and menu._shelf_popup.buttons_table[1
 Marks.cancel(host)
 host,value=fixture();value.saved={schema=1,book_id='CB_Synthetic',fetched_at=1000,reviews={
     {reviewId='synthetic-public',content='Imported public thought',abstract='Quote',isPrivate=0,type=1,chapterUid=7,range='12-25'}}}
-expect(Marks.show(host,'CB_Synthetic','thoughts'),'imported public thought did not open')
+expect(open_view(host,'CB_Synthetic','thoughts'),'imported public thought did not open')
 menu=host._my_marks_menu;row(menu,'Imported public thought').callback()
 expect(#menu._shelf_popup.buttons_table==2 and menu._shelf_popup.buttons_table[1][1].id=='open_thought_quote'
     and menu._shelf_popup.buttons_table[2][1].id=='excerpt_card',
@@ -438,7 +475,7 @@ value.complete(refreshed_bookmark)
 expect(title_reads==2 and row(menu,'缓存章节') and value.writes==1,
     'refresh discarded the cached chapter title or repeated its lookup on the interface')
 Marks.cancel(host)
-expect(not Marks.show(host,'900001','untrusted_table'),'arbitrary personal note mode accepted')
+expect(not open_view(host,'900001','untrusted_table'),'arbitrary personal note mode accepted')
 -- Cross-book draft restoration resumes only after the owned reference is
 -- available; a user action during refresh invalidates the handoff.
 local original_editor=package.loaded['weread.ui.thought_editor']
@@ -478,7 +515,7 @@ menu._shelf_popup={};value.complete(snapshot())
 expect(#resumes==0,'late reference refresh opened an editor over another popup')
 Marks.cancel(host)
 host,value=fixture(snapshot());resumes={}
-expect(Marks.show(host,'900001'),'source notes did not open')
+expect(open_view(host,'900001'),'source notes did not open')
 local original_menu=host._my_marks_menu
 expect(Marks.open(host,'900001',nil,{source=original_menu,resume_draft=request}),'draft read did not start')
 local handoff_complete,value_from_worker=value.complete,value.task()
@@ -508,7 +545,7 @@ do
         return find(text,...)
     end
     local large,state=fixture(notes)
-    expect(Marks.show(large,'900001'),'large saved list did not open')
+    expect(open_view(large,'900001'),'large saved list did not open')
     local list=large._my_marks_menu
     row(list,'Search saved notes').callback()
     local dialog=list._shelf_popup;dialog.input='needle';dialog.buttons[1][2].callback()
@@ -561,7 +598,7 @@ do
     local note=snapshot()
     note.updated[1].markText=string.rep('字',23000)..'needle'
     local small,state=fixture(note)
-    expect(Marks.show(small,'900001'),'single long note list did not open')
+    expect(open_view(small,'900001'),'single long note list did not open')
     local list=small._my_marks_menu
     row(list,'Search saved notes').callback()
     local dialog=list._shelf_popup

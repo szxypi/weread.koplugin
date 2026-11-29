@@ -165,11 +165,11 @@ local function catalog_titles(host,owner,value,titles,wire_limit)
     return found
 end
 
-local function snapshot_catalog_titles(host,owner,value)
+local function snapshot_catalog_titles(host,owner,value,wire_limit)
     if not value or owner.thoughts then return {} end
     local titles={}
     for _,item in ipairs(value.chapters or {}) do titles[item.chapterUid]=item.title end
-    return catalog_titles(host,owner,value,titles,TITLE_WIRE_LIMIT)
+    return catalog_titles(host,owner,value,titles,wire_limit)
 end
 
 local function use_snapshot(owner,value,titles)
@@ -541,7 +541,7 @@ refresh=function(host,owner,resume_draft,automatic)
         local ok,started=pcall(owner.worker.start,owner.worker,function()
             local success,value=pcall(owner.data.fetch,host.client,owner.id,access,{recover_auth=host.native_renewal~=nil and not context.recovery_attempted})
             if not success then return {native_expired=value==(owner.data.EXPIRED or 'my_marks/native_expired')} end
-            value.catalog_titles=snapshot_catalog_titles(host,owner,value)
+            value.catalog_titles=snapshot_catalog_titles(host,owner,value,TITLE_WIRE_LIMIT)
             return value
         end,complete)
         if not ok or not started then stop(host,owner);failed();return false end
@@ -610,17 +610,6 @@ local function present(host,owner,request,saved_note_id,local_draft)
     return true
 end
 
-function M.show(host,id,variant)
-    if not Data.display_id(id) or not host.library_db
-        or variant~=nil and variant~='thoughts' and variant~='bookmarks' then return false end
-    local owner=new_owner(host,id,variant)
-    if not owner then host:showInfo(_('Please scan the QR code to log in first.'));return false end
-    M.cancel(host)
-    local ok,value=pcall(owner.store.read,owner.store,id)
-    owner.value=ok and value or nil
-    return present(host,owner)
-end
-
 function M.cancel_saved(host,source)
     local job=source.saved_note_open
     if not job then return end
@@ -634,8 +623,7 @@ end
 local function load_snapshot(host,owner,source,valid,done)
     if source.saved_note_open or not valid() then return false end
     local ok,worker=pcall(function()
-        return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,
-            max_bytes=Store.MAX_PAYLOAD+TITLE_WIRE_LIMIT+65536,fast_start=true}
+        return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,fast_start=true}
     end)
     if not ok or not worker then done(false);return false end
     if host._my_marks_loading_source then M.cancel_saved(host,host._my_marks_loading_source) end
@@ -655,25 +643,48 @@ local function load_snapshot(host,owner,source,valid,done)
     end
     -- A quick local read needs no extra dialog or e-ink repaint.
     UI:scheduleIn(.35,job.show_busy)
-    local function complete(result)
+    local Transfer=require('weread.lib.shelf_snapshot_transfer')
+    local receive,finish=Transfer.reader(host.client,owner.account,nil,'notes')
+    local function complete(success)
         if source.saved_note_open~=job then return end
         M.cancel_saved(host,source)
         if not still_current() then return end
-        if type(result)~='table' or result.read~=true then done(false);return end
-        local snapshot=result.snapshot
-        if snapshot~=nil and (type(snapshot)~='table' or snapshot.book_id~=owner.id) then
-            done(false);return
+        local result=finish(success)
+        if not result or result.book_id~=owner.id then done(false);return end
+        if result.schema==nil and not (result.updated or result.reviews or result.chapters or result.title_rows) then
+            use_snapshot(owner,nil,{})
+        else
+            if result.schema~=1 or type(result.fetched_at)~='number'
+                or owner.thoughts and (not result.reviews or result.updated or result.chapters)
+                or not owner.thoughts and (not result.updated or not result.chapters or result.reviews)
+                or not result.title_rows then done(false);return end
+            local titles={}
+            for _,row in ipairs(result.title_rows) do
+                if type(row.uid)~='string' or type(row.title)~='string' then done(false);return end
+                titles[row.uid]=row.title
+            end
+            result.account,result.title_rows=nil,nil
+            use_snapshot(owner,result,titles)
         end
-        use_snapshot(owner,snapshot,result.catalog_titles)
         done(true)
     end
     -- An empty cache is a valid read. An unsuccessful worker must not trigger
     -- the automatic cloud refresh used when a book has no saved notes yet.
-    local started,active=pcall(worker.start,worker,function()
-        local value=owner.store:read(owner.id)
-        return {read=true,snapshot=value,catalog_titles=snapshot_catalog_titles(host,owner,value)}
-    end,complete)
-    if not started or not active then complete();return false end
+    local started,active=pcall(worker.start_stream,worker,function(send)
+        local value,read=owner.store:read(owner.id)
+        if read==false then return false end
+        local snapshot={account=owner.account,book_id=owner.id}
+        if value then
+            snapshot.schema,snapshot.fetched_at=value.schema,value.fetched_at
+            snapshot.updated,snapshot.chapters,snapshot.reviews=value.updated,value.chapters,value.reviews
+            snapshot.title_rows={}
+            for uid,title in pairs(snapshot_catalog_titles(host,owner,value)) do
+                snapshot.title_rows[#snapshot.title_rows+1]={uid=uid,title=title}
+            end
+        end
+        return Transfer.write(host.client,snapshot,send,nil,false,'notes')
+    end,receive,complete)
+    if not started or not active then complete(false);return false end
     return true
 end
 
@@ -710,6 +721,8 @@ function M.open(host,id,variant,options)
         if present(host,owner,request,nil,local_draft) and options.on_open then options.on_open(owner) end
     end)
 end
+
+M.show=M.open
 
 local function open_saved(host,id,variant,note_id,source,valid,done)
     if not valid() then return false end

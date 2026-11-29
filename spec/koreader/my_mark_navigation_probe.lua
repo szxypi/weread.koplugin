@@ -417,7 +417,10 @@ local ok,reason=pcall(function()
             for _j,button in ipairs(detail._action_buttons) do if button.text==tr(thoughts and 'My cloud thoughts' or bookmarks and 'My cloud bookmarks' or 'My cloud highlights') then entry=button end end
             assert(entry);entry.callback()
             wait(function() return not plugin._my_marks_loading_source end)
-        else assert(require('weread.ui.my_cloud_marks').show(plugin,id,thoughts and 'thoughts' or bookmarks and 'bookmarks' or nil)) end
+        else
+            assert(require('weread.ui.my_cloud_marks').show(plugin,id,thoughts and 'thoughts' or bookmarks and 'bookmarks' or nil))
+            wait(function() return not plugin._my_marks_loading_source end)
+        end
         local owner=assert(plugin._my_marks_owner);assert(not owner.context)
         local menu=owner.menu;local index
         for at,item in ipairs(menu.item_table) do if item.my_note_id==note_id(row) then index=at end end

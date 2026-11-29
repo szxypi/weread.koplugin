@@ -224,7 +224,7 @@ if txt then
     -- optional view name in that argument, so mirror the real plugin method.
     host.showMyCloudMarks=function(self,id) return Marks.show(self,id) end
     assert(require('weread.ui.native_direct_navigation').open_notes(host,bookmark and 'bookmarks' or 'marks'))
-    wait(function() return host._my_marks_owner or not host._native_direct_navigation end)
+    wait(function() return host._my_marks_owner or not host._native_direct_navigation and not host._my_marks_loading_source end)
     owner=assert(host._my_marks_owner)
     local selected
     for _,item in ipairs(owner.menu.item_table) do

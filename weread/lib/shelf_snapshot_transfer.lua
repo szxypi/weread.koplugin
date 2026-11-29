@@ -6,6 +6,9 @@ local M = {compression=Blocks.compression}
 local formats = {
     shelf = {lists={b='books', a='archives', r='recent'}, fields={'preferences', 'recent_limit'}},
     downloads = {lists={d='rows', p='plans'}, fields={'matches'}, max_record=4*1024*1024},
+    notes = {lists={m='updated', v='reviews', c='chapters', t='title_rows'},
+        fields={'book_id', 'schema', 'fetched_at'}, max_record=4*1024*1024,
+        max_rows=require('weread.lib.my_cloud_marks').MAX_ROWS, json_arrays=true, records_per_step=64},
 }
 local native_tags = {B='b', A='a', R='r', H='h', D='d', P='p'}
 
@@ -89,8 +92,9 @@ function M.reader(codec, account, compression, kind)
             snapshot = {account=account}
             for _, name in ipairs(format.fields) do snapshot[name] = value[name] end
             for name, count in pairs(counts) do
-                if not lists[name] or type(count) ~= 'number' or count < 0 or count % 1 ~= 0 then return false end
-                snapshot[lists[name]] = {}
+                if not lists[name] or type(count) ~= 'number' or count < 0 or count % 1 ~= 0
+                    or format.max_rows and count > format.max_rows then return false end
+                snapshot[lists[name]] = format.json_arrays and codec:json_decode('[]') or {}
             end
         else
             local entries = lists[key] and snapshot[lists[key]]
@@ -101,8 +105,9 @@ function M.reader(codec, account, compression, kind)
         end
         return true
     end
-    local function records(bytes)
-        local offset = 1
+    local function records(bytes, offset)
+        offset = offset or 1
+        local count = 0
         while offset <= #bytes do
             if finished then finished = false; return false end
             local newline = bytes:find('\n', offset, true)
@@ -120,6 +125,10 @@ function M.reader(codec, account, compression, kind)
             end
             if not frame(line) then return false end
             offset = newline + 1
+            count = count + 1
+            if not compression and count == format.records_per_step and offset <= #bytes then
+                return function() return records(bytes, offset) end
+            end
         end
         return true
     end

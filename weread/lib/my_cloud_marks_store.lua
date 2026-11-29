@@ -66,10 +66,15 @@ local function decode_snapshot(store,row,id)
     return store.data.validate(store.codec,store.codec:json_decode(row[1]),id)
 end
 function M:read(id)
-    if not Data.display_id(id) then return nil end
-    return run(self,function(db)
-        return decode_snapshot(self,statement(db,payload_query(self),M.MAX_PAYLOAD,id),id)
-    end,true)
+    if not Data.display_id(id) then return nil,false end
+    local empty={}
+    local result=run(self,function(db)
+        local row=statement(db,payload_query(self),M.MAX_PAYLOAD,id)
+        if not row then return empty end
+        return decode_snapshot(self,row,id)
+    end,true,empty)
+    if result==empty then return nil,true end
+    return result,result~=nil
 end
 local function list_ids(db,table_name)
     local stmt=db:prepare('SELECT book_id FROM '..table_name..' ORDER BY serial DESC, book_id LIMIT ?')

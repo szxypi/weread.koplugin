@@ -96,6 +96,7 @@ return function(host,mode,catalog,counters,wait,tick)
     local account=host.library_db:accountKey()
     local id='900099'
     local before=tonumber(counters[0])
+    local long_thought=string.rep('原文😀\n',10000)
     if mode=='live' then
         local books=host.settings:get('books',{})
         books[id]={book_id=id,title='Synthetic saved book',author='Local author',_library_account_key=account}
@@ -103,6 +104,7 @@ return function(host,mode,catalog,counters,wait,tick)
         assert(host.library_db:putChapters(id,{{chapterUid='1',title='Synthetic cached chapter'}}))
         local reviews=host.client:json_decode('[]')
         reviews[1]={reviewId='saved-extra-review',content='Separate local thought',isPrivate=1}
+        reviews[2]={reviewId='saved-long-review',content=long_thought,isPrivate=1}
         assert(Notes:new(host.library_db,host.client,'thoughts'):write{
             schema=1,book_id=id,fetched_at=1000,reviews=reviews})
     else
@@ -140,6 +142,7 @@ return function(host,mode,catalog,counters,wait,tick)
     wait(function() return not saved.saved_note_open end)
     local opened=assert(host._my_marks_owner)
     assert(opened.id==id and opened.thoughts and not opened.context)
+    assert(opened.value.reviews[2].content==long_thought,'streaming changed a long thought')
     local thought=assert(find(opened.menu,'my_note_id','saved-extra-review'))
     opened.menu:onMenuSelect(thought)
     assert(opened.menu._shelf_popup.text:find('Separate local thought',1,true))
@@ -165,9 +168,10 @@ return function(host,mode,catalog,counters,wait,tick)
     local marks=Notes:new(host.library_db,host.client)
     local previous=assert(marks:read(id))
     local many=host.client:json_decode('[]')
+    local padding=string.rep('笔记正文',42)
     for index=1,5000 do
         many[index]={bookmarkId='synthetic-filter-'..index,type=index%2,
-            markText='合成示例 😀 filterword '..index,createTime=index}
+            markText='合成示例 😀 filterword '..index..' '..padding,createTime=index}
     end
     assert(marks:write{schema=1,book_id=id,fetched_at=1000,chapters=previous.chapters,updated=many})
     local Protocol=require('weread.lib.protocol')
@@ -177,6 +181,14 @@ return function(host,mode,catalog,counters,wait,tick)
         return substr(value,limit)
     end
     local read,interface_reads=Notes.read,0
+    local decode=host.client.json_decode
+    local note_frames,max_note_frame=0,0
+    function host.client:json_decode(bytes,...)
+        if host._my_marks_loading_source==saved and tonumber(ffi.C.getpid())==parent then
+            note_frames=note_frames+1;max_note_frame=math.max(max_note_frame,#bytes)
+        end
+        return decode(self,bytes,...)
+    end
     counters[82]=0
     Notes.read=function(self,book_id)
         if book_id==id then
@@ -198,9 +210,18 @@ return function(host,mode,catalog,counters,wait,tick)
     host.busy_message:onTapClose()
     assert(not saved.saved_note_open and not host._my_marks_owner and menu._shelf_popup==saved)
     open_marks()
+    wait(function() return note_frames>=64 or not saved.saved_note_open end)
+    assert(note_frames>=64 and note_frames<5000 and saved.saved_note_open and not host._my_marks_owner,
+        'the entire notes snapshot was decoded before cancellation')
+    assert(host.busy_message):onTapClose()
+    assert(not saved.saved_note_open and not host._my_marks_owner and menu._shelf_popup==saved)
+    note_frames,max_note_frame=0,0
+    open_marks()
     wait(function() return not saved.saved_note_open end)
+    host.client.json_decode=decode
     Notes.read=read
-    assert(interface_reads==0 and counters[82]==1,'the successful open did not read exactly once in the worker')
+    assert(note_frames>=5000 and max_note_frame<2048,'an oversized frame was decoded on the interface')
+    assert(interface_reads==0 and counters[82]==2,'opening or retrying unexpectedly reread the snapshot')
     local notes=assert(host._my_marks_menu)
     local note_items,entry_layout=0
     for _,item in ipairs(notes.item_table) do

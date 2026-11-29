@@ -206,10 +206,12 @@ expect(cache:read('910001')==nil and cache:read('910065')~=nil)
 db=library:open();expect(tonumber(db:rowexec('SELECT COUNT(*) FROM my_cloud_marks'))==64)
 expect(not cache:write(snapshot('930001'),{preserve_existing=true}))
 expect(cache:read('930001')==nil and cache:read('910002')~=nil and cache:read('910065')~=nil)
+local absent,read_ok=cache:read('930001');expect(absent==nil and read_ok==true)
 local kept=snapshot('910002');kept.updated[1].markText='refreshed'
 expect(cache:write(kept,{preserve_existing=true}) and cache:read('910002').updated[1].markText=='refreshed')
 expect(not cache:write(snapshot('930001'),{preserve_existing=false}) and cache:read('930001')==nil)
-db:exec("UPDATE my_cloud_marks SET payload='{}' WHERE book_id='910065'");db:close();expect(cache:read('910065')==nil)
+db:exec("UPDATE my_cloud_marks SET payload='{}' WHERE book_id='910065'");db:close()
+local damaged,damaged_ok=cache:read('910065');expect(damaged==nil and damaged_ok==false)
 -- Use actual near-limit snapshots to check the aggregate payload bound.
 oversized=snapshot();oversized.updated={}
 for i=1,30 do oversized.updated[i]={bookmarkId='synthetic-'..i,markText=string.rep('x',131072)} end

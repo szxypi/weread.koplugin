@@ -4157,7 +4157,7 @@ end
 
 local function show_my_cloud_notes(host,book_id,variant,options)
     local Notes=require('weread.ui.my_cloud_marks')
-    return (options and Notes.open or Notes.show)(host,book_id,variant,options)
+    return Notes.open(host,book_id,variant,options)
 end
 
 function M:showMyCloudMarks(book_id,options)

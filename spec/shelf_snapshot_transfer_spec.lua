@@ -4,12 +4,14 @@ local Transfer=require('weread.lib.shelf_snapshot_transfer')
 -- Tokenize fixture objects to exercise record boundaries without a native JSON
 -- module. The packaged KOReader smoke test uses the production JSON codec.
 local objects, codec={}, {}
+local array_mt={}
 function codec:json_encode(value)
     local token=tostring(#objects+1)..(type(value)=='table' and value.padding or '')
     objects[#objects+1]={token=token,value=value}
     return token
 end
 function codec:json_decode(token)
+    if token=='[]' then return setmetatable({},array_mt) end
     local entry=objects[tonumber(token:match('^%d+'))]
     assert(entry and entry.token==token,'invalid fixture token')
     return entry.value
@@ -117,4 +119,19 @@ assert(receive('r\nh'..codec:json_encode({account='fixture',counts={d=1,p=0}})..
 local oversize_piece=('x'):rep(65536)
 for _=1,64 do assert(receive(oversize_piece)) end
 assert(not receive('x') and not finish(true),'oversized download record was accepted')
+local notes={account='fixture',book_id='42',schema=1,fetched_at=1000,reviews={},title_rows={}}
+for i=1,130 do notes.reviews[i]={reviewId=tostring(i)} end
+notes.reviews[130].padding=padding
+wire=encode(notes,nil,false,'notes')
+receive,finish=Transfer.reader(codec,'fixture',nil,'notes')
+local notes_step=receive(wire:sub(1,-5))
+assert(type(notes_step)=='function' and not finish(true),'the notes stream decoded the whole batch at once')
+assert(drain(notes_step) and not finish(true),'an unterminated notes snapshot was applied')
+assert(drain(receive(wire:sub(-4))))
+result=assert(finish(true))
+assert(result.book_id=='42' and result.schema==1 and result.fetched_at==1000
+    and #result.reviews==130 and result.reviews[130].padding==padding
+    and getmetatable(result.title_rows)==array_mt and not result.updated)
+receive,finish=Transfer.reader(codec,'fixture',nil,'notes')
+assert(not receive('r\nh'..codec:json_encode({account='fixture',counts={v=5001}})..'\n'))
 print('PASS: shelf snapshot framing, bounded decoding, raw fallback and account scope')
