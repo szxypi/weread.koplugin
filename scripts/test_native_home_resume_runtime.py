@@ -313,7 +313,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                     assert standard_path.read_bytes() == standard_bytes
                     assert server.chapters == ['37', '38'] and server.valid and not server.leaked
         if checkpoint_retry_only:
-            print('PASS: installed E-Ink reader recovered the timed offline position after SQLite contention at both sizes')
+            print('PASS: installed E-Ink reader recovered offline positions after SQLite contention during reading and sleep at both sizes')
             return
         if not read_entries_only:
             print('PASS: E-Ink recovery offers a checked standard download, cancels a slow check and reopens its saved page at both sizes')

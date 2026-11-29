@@ -373,4 +373,24 @@ page=2;Reconnect.view_changed(host);save_fails=true;pump();save_fails=false
 s.account='other';pump()
 expect(not saved and #tasks==0 and save_calls==1,'retry wrote after the account changed')
 Reconnect.cancel(host)
+
+saved=nil;host=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
+page=2;Reconnect.view_changed(host);save_fails=true;Reconnect.suspend(host);host._weread_suspended=true
+expect(not saved and #tasks==0 and save_calls==1,'sleep kept a timer running or lost the failed save')
+Reconnect.resume(host)
+expect(#tasks==0,'suspended reader scheduled a save before wake')
+host._weread_suspended=nil;save_fails=false;Reconnect.resume(host);Reconnect.resume(host)
+expect(#tasks==1 and delays[tasks[1]]==15,'offline wake did not schedule exactly one short retry')
+pump()
+expect(saved and saved.xpointer=='xp2' and save_calls==2 and not shown and not invoked,
+    'offline wake did not save the same page locally')
+Reconnect.suspend(host);Reconnect.resume(host)
+expect(#tasks==0 and save_calls==2,'wake rewrote an unchanged offline page')
+Reconnect.cancel(host)
+
+host=offline_reader();Reconnect.bind(host,entry,saved,nil,true)
+page=3;Reconnect.view_changed(host);save_fails=true;Reconnect.suspend(host);save_fails=false
+Reconnect.resume(host)
+expect(#tasks==0 and saved.xpointer=='xp2','wake queued replacement of an earlier reminder')
+Reconnect.cancel(host)
 print('PASS: native offline reconnect choices and session guards ('..checks..' checks)')

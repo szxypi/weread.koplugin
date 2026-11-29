@@ -101,7 +101,7 @@ local function can_autosave(ctx)
     return ctx.offline and ctx.dirty and ctx.entry and ctx.reminder_loaded and not ctx.conflict and not ctx.pending_dirty
         and (not ctx.record or ctx.autosave_record==ctx.record)
 end
-local function schedule_autosave(host,ctx)
+local function schedule_autosave(host,ctx,delay)
     if ctx.autosave_task or not can_autosave(ctx) then return end
     -- Keep one deadline across repeated page turns and a bounded retry when
     -- the local store is temporarily busy.
@@ -121,7 +121,7 @@ local function schedule_autosave(host,ctx)
         end
     end
     ctx.autosave_task=save
-    UI:scheduleIn(CHECKPOINT_DELAY,save)
+    UI:scheduleIn(delay or CHECKPOINT_DELAY,save)
 end
 local function offer_replace(host,ctx,entry,point)
     if not point or not ctx.record or ctx.pending_dirty and not Context.same_location(ctx.unsaved,point) then
@@ -274,6 +274,13 @@ function M.suspend(host)
         if M.checkpoint(host)==false then warn(host) end
         dismiss(ctx)
     end
+end
+function M.resume(host)
+    local ctx=host._native_direct_reconnect
+    if not ctx or host._weread_suspended then return end
+    if not current(host,ctx) then M.cancel(host);return end
+    if online(host) then return M.connected(host) end
+    schedule_autosave(host,ctx,CHECKPOINT_RETRY_DELAY)
 end
 function M.connected(host,manual)
     local ctx=host._native_direct_reconnect

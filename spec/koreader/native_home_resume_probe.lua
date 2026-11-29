@@ -133,6 +133,27 @@ if record then
         local point=assert(saved())
         assert(ctx.autosave_task==nil and reader:getCurrentPage()==next_page
             and reader.document:isXPointerInCurrentPage(point.xpointer))
+
+        local wake_page=next_page==2 and 1 or 2
+        reader.rolling:onGotoPage(wake_page);UI:forceRePaint()
+        assert(ctx.autosave_task and ctx.dirty)
+        blocker=assert(active.library_db:open())
+        blocker:exec('BEGIN IMMEDIATE')
+        local Event=require('ui/event')
+        UI:flushSettings()
+        UI:broadcastEvent(Event:new('Suspend'))
+        assert(active._weread_suspended and ctx.autosave_task==nil and ctx.dirty,
+            'sleep did not retain the failed save for the current page')
+        blocker:exec('ROLLBACK');blocker:close()
+        assert(assert(saved()).xpointer==point.xpointer,'failed sleep save replaced the previous reminder')
+        UI:broadcastEvent(Event:new('Resume'))
+        assert(ctx.autosave_task,'offline wake lost the pending save')
+        assert(not active._weread_suspended and not active:isNetworkConnected())
+        pump(function() return not ctx.autosave_task end)
+        local resumed=assert(saved())
+        assert(not ctx.autosave_task and not ctx.dirty and resumed.xpointer~=point.xpointer
+            and reader:getCurrentPage()==wake_page and reader.document:isXPointerInCurrentPage(resumed.xpointer),
+            'offline wake did not save the page locally without a new page turn')
         reader:onClose(false)
         print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
         return
