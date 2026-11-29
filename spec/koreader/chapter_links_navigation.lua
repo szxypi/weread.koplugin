@@ -70,6 +70,7 @@ local native_path,native_bytes,native_reference
 local native_origin
 local pure_source,pure_target,pure_collision,pure_origin
 local partial_path,full_path,partial_position,partial_bytes
+local outbound_path,outbound_position,singleton_path,singleton_position
 local offline=true
 local network=require('ui/network/manager')
 local connected=network.isConnected
@@ -757,6 +758,85 @@ end,function()
     books[book.bookId].cached_chapters['2']=target_path
     host.settings:set('books',books);host.settings:flush()
     receipts.combined_link_return_exact=true
+    local selected={chapters[1],chapters[3]}
+    local text='<p><a href="notes.xhtml#literal%252A">打开标准副本</a> '
+        ..'<a href="chapter4.xhtml#note1">打开墨水屏副本</a> <a href="#local">本章链接</a></p>'
+        ..string.rep('<p>独立组合章节的原文。</p>',50)..'<p id="local">本章位置</p>'
+    local Footnotes=require('weread.lib.footnotes')
+    local scan=Footnotes.scan_chapter(text,chapters[3])
+    local index=Footnotes.build_book_index({['3']=scan},selected,{['1']='chapter-001.xhtml',['3']='chapter-002.xhtml'})
+    local cover=require('weread.lib.native_missing_image')
+    local combined_text=Footnotes.transform_chapter(text,scan,index)
+    outbound_path=assert(Content.save_book_epub(host.settings,book,selected,{['1']=body,
+        ['3']=combined_text},'outbound-links',{},'',cover,Identity.capture(book)))
+    singleton_path=assert(Content.save_book_epub(host.settings,book,{chapters[3]},{['3']=combined_text},
+        'outbound-selected-one',{},'',nil,Identity.capture(book)))
+    books[book.bookId].cached_full_book=outbound_path
+    books[book.bookId].cached_chapters['4']=nil
+    host.settings:set('books',books);host.settings:flush()
+    host:openFile(outbound_path)
+end,function()
+    if not arrived(outbound_path) then return false end
+    assert(reader.weread._chapter_links.combined and not reader.weread._chapter_links.combined.opf_hash,
+        'opening from the library did not install combined link handling')
+    outbound_position=assert(require('weread.lib.source_dom').chapter_start(reader.document,book.bookId,'3'))
+    reader.rolling:onGotoXPointer(outbound_position)
+    tap(3)
+    local local_anchor='#_doc_fragment_2_ local'
+    assert(reader.document.file==outbound_path and reader.document:isXPointerInCurrentPage(local_anchor)
+        and not reader.weread._chapter_link_job,'an in-file link was intercepted')
+    receipts.combined_source_keeps_native_internal_links=true
+    reader.rolling:onGotoXPointer(outbound_position)
+    tap(1)
+    assert(reader.weread._chapter_link_job,'tap did not resolve the combined source member')
+end,function()
+    if not arrived(target_path) then return false end
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ literal%2A' and reader.document:isXPointerInCurrentPage(reader.rolling.xpointer))
+    receipts.combined_source_links_to_standard_offline=true
+    backward()
+end,function()
+    if not arrived(outbound_path) then return false end
+    assert(reader.rolling.xpointer==outbound_position and reader.weread.progress_sync.file_resume.preserve_only)
+    tap(2)
+end,function()
+    if not arrived(native_path) then return false end
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ note1' and reader.document:isXPointerInCurrentPage(reader.rolling.xpointer)
+        and not reader.weread._current_weread_book_id and not reader.weread.progress_sync.verified)
+    receipts.combined_source_links_to_eink_offline=true
+    backward()
+end,function()
+    if not arrived(outbound_path) then return false end
+    assert(reader.rolling.xpointer==outbound_position and reader.document:isXPointerInCurrentPage(outbound_position))
+    receipts.combined_source_return_exact=true
+    local host=reader.weread
+    local books=host.settings:get('books',{})
+    books[book.bookId].cached_full_book=singleton_path
+    host.settings:set('books',books);host.settings:flush()
+    host:openFile(singleton_path)
+end,function()
+    if not arrived(singleton_path) then return false end
+    assert(not reader.weread._chapter_links.combined and Identity.read_document(reader.document,book.bookId).chapter_count==1)
+    singleton_position=assert(require('weread.lib.source_dom').chapter_start(reader.document,book.bookId,'3'))
+    reader.rolling:onGotoXPointer(singleton_position)
+    tap(1)
+end,function()
+    if not arrived(target_path) then return false end
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ literal%2A' and reader.document:isXPointerInCurrentPage(reader.rolling.xpointer))
+    backward()
+end,function()
+    if not arrived(singleton_path) then return false end
+    assert(reader.rolling.xpointer==singleton_position and reader.document:isXPointerInCurrentPage(singleton_position))
+    receipts.selected_one_chapter_combined_source=true
+    local host=reader.weread
+    local books=host.settings:get('books',{})
+    books[book.bookId].cached_full_book=nil
+    books[book.bookId].cached_chapters['4']=downloaded_path
+    host.settings:set('books',books);host.settings:flush()
+    host:openFile(path)
+end,function()
+    if not arrived(path) then return false end
+    reader.rolling:onGotoXPointer(origin)
+    local host=reader.weread
     reader:onClose()
     assert(Content.save_catalog_cache(host.client,host.settings,book,long))
     function Catalog.read(...)

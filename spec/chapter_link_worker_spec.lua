@@ -80,6 +80,24 @@ expect(Worker.prepare(input,read,function() return nil,'source_unavailable' end)
     'native source must be verified before reading the target')
 expect(Worker.prepare(input,read,function() return {identity={file_id=string.rep('b',64)}} end).reason=='file_changed',
     'native source proof for a replaced file cannot authorize a link')
+do
+    local combined,read_archive=fresh()
+    combined.cached_chapters['191']=nil
+    combined.chapters={chapters[1],{chapterUid=192,files={'Text/body.xhtml'}}}
+    combined.fragment_number=2
+    combined.native_uri='#_doc_fragment_2_ note'
+    local combined_html='<p><a href="#note">同一原文中的另一章</a></p>'
+    local function read_combined()
+        return {identity={file_id=combined.file_id,book_version=7},html=combined_html,sha256=Crypto.sha256_hex(combined_html),
+            combined={render_path='OEBPS/text/chapter-002.xhtml'}}
+    end
+    local folded=Worker.prepare(combined,read_archive,read_combined)
+    expect(folded.kind=='ready' and folded.target_uid=='192' and folded.anchor=='note',
+        'combined source can resolve a fragment to another part of its original file')
+    combined.native_uri='#_doc_fragment_1_ note'
+    expect(Worker.prepare(combined,read_archive,read_combined).reason=='link_unsupported',
+        'fragment from a different rendered member cannot be treated as a source link')
+end
 input.cached_chapters['192']=nil
 result=Worker.prepare(input,read,read_saved_source)
 expect(result.kind=='needs_download' and result.target_uid=='192' and not result.anchor_verified,

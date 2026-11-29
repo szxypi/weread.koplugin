@@ -243,10 +243,11 @@ function M.rebased_href(render_path,raw_href)
     elseif file:sub(1,1)~='/' then file=(render_path:match('^(.*)/') or '') .. '/' .. file end
     return uri_key(file,anchor)
 end
-function M.native_uri_key(render_path,value)
+function M.native_uri_key(render_path,value,fragment_number)
     if type(value)~='string' then return nil end
-    local fragment_id=value:match('^#_doc_fragment_0_ (.*)$')
+    local number,fragment_id=value:match('^#_doc_fragment_(%d+)_ (.*)$')
     if fragment_id then
+        if number~=tostring(fragment_number or 0) then return nil end
         fragment_id=decode(fragment_id)
         return fragment_id and render_path .. '#' .. fragment_id or nil
     end

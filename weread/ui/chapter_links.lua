@@ -85,7 +85,7 @@ local function link_reader(host,native,combined)
     local identity=Identity.read_document(ui.document,id)
     if combined then
         if identity.file_id~=combined.file_id then return end
-    elseif identity.chapter_count~=1 or native and identity.file_id~=native.file_id then return end
+    elseif not identity.chapter_count or native and (identity.chapter_count~=1 or identity.file_id~=native.file_id) then return end
     return ui,id,identity
 end
 local function describe_reader(host,expected,native,combined)
@@ -224,11 +224,18 @@ local function open(host,job,result,book)
         or job.offline and (not result.target_stamp or Open.stamp(result.target_path)~=result.target_stamp) then
         fail(host,job);return
     end
+    if job.combined and not job.combined.opf_hash then
+        local source=job.source_combined
+        if not require('weread.lib.chapter_cache_claim').document_matches(source,host.ui.document,job.book_id) then
+            fail(host,job);return
+        end
+        job.combined.opf_hash,job.combined.partial=source.opf_hash,source.partial
+    end
     job.source_sha256=result.source_sha256
     local departing=frame(host,job,job.direction,job.index)
     local sync=host.progress_sync
     if sync and not job.native then
-        sync:checkpoint_local('chapter_link_departure')
+        if not (job.source_combined and job.source_combined.partial) then sync:checkpoint_local('chapter_link_departure') end
         sync:begin_file_resume_departure()
     end
     dismiss(host,job);job.dispatched=true
@@ -439,7 +446,7 @@ end
 
 local function link_input(job,book,chapters,uid)
     return {book_id=job.book_id,chapter_uid=uid,file=job.path,file_id=job.file_id,
-        native_uri=job.native_uri,chapters=chapters,cached_chapters=book.cached_chapters or {}}
+        native_uri=job.native_uri,fragment_number=job.fragment_number,chapters=chapters,cached_chapters=book.cached_chapters or {}}
 end
 prepare=function(host,job,book)
     local input=link_input(job,book,job.chapters,job.uid)
@@ -517,9 +524,9 @@ local function prepare_offline(host,job)
         return nil,'source_unavailable'
     end
     local function read_combined(path,target_uid,file_id,render_path,expected)
-        if not combined_claimed(book,path) then return end
+        if not book or not combined_claimed(book,path) then return end
         local found=Task.read_combined({book_id=job.book_id,chapters=chapters},path,target_uid,file_id,archive,render_path)
-        if found and found.combined.opf_hash==expected.opf_hash then
+        if found and (not expected.opf_hash or found.combined.opf_hash==expected.opf_hash) then
             if not chapters then found.combined.partial=expected.partial end
             return found
         end
@@ -528,8 +535,16 @@ local function prepare_offline(host,job)
     if destination then
         result=prepare_history(job,uid,archive,read_saved,read_combined)
     else
-        local read_source
-        if job.native then
+        local read_source,viewport
+        if job.combined then
+            local source=read_combined(job.path,nil,job.file_id,job.link_render_path,job.combined)
+            if not source then return end
+            viewport=job.render_path==job.link_render_path and source
+                or read_combined(job.path,nil,job.file_id,job.render_path,job.combined)
+            if not viewport then return end
+            uid=source.uid
+            read_source=function() return source end
+        elseif job.native then
             local checked,source,reason
             read_source=function(path,file_id)
                 if not checked then source,reason=read_saved(job.native,path,file_id);checked=true end
@@ -537,6 +552,9 @@ local function prepare_offline(host,job)
             end
         end
         result=Task.prepare(link_input(job,native_copies and {} or book,chapters,uid),archive,read_source)
+        if viewport then
+            result.uid,result.source_combined,result.source_sha256=viewport.uid,viewport.combined,viewport.sha256
+        end
         if not native_copies and (result.reason=='source_unavailable' or result.reason=='link_unavailable') and use_native_catalog() then
             result=Task.prepare(link_input(job,{},chapters,uid),archive,read_source)
         end
@@ -617,8 +635,9 @@ function M.attach(host,native,combined)
     M.detach(host)
     -- Document identity is already pinned when the reader opens. Defer the
     -- catalog and account checks until a candidate crosses a file boundary.
-    local ui=link_reader(host,native,combined)
+    local ui,_,identity=link_reader(host,native,combined)
     if not ui then return false end
+    if not combined and identity.chapter_count>1 then combined={file_id=identity.file_id} end
     local link=ui.link
     local state={link=link,document=ui.document,native=native,combined=combined,wrappers={},originals={}}
     host._chapter_links=state
@@ -634,17 +653,32 @@ function M.attach(host,native,combined)
         state.wrappers[name]=wrapper;link[name]=wrapper
     end
     install('onGotoLink',function(target)
-        if combined then return false end
         if type(target)~='table' or type(target.xpointer)~='string' then return false end
         local pointer=BookLinks.native_xpointer(state.document,target.xpointer)
         if state.document:isXPointerInDocument(pointer) then return false end
-        if not BookLinks.native_uri_key(Task.RENDER_PATH,target.xpointer) then return false end
-        if native or use_offline(host) then
+        if not target.xpointer:match('^#_doc_fragment_%d+_ ') and not BookLinks.native_uri_key(Task.RENDER_PATH,target.xpointer) then
+            return false
+        end
+        local offline=use_offline(host)
+        if state.combined and not offline then return false end
+        if native or offline then
+            local path,fragment_number=Task.RENDER_PATH,0
+            if not native then
+                local member=target.from_xpointer and Dom.member(state.document,target.from_xpointer)
+                if member and member.render_path:match('^OEBPS/text/chapter%-%d+%.xhtml$') then
+                    path=member.render_path
+                    fragment_number=(tonumber(member.root:match('%[(%d+)%]$')) or 1)-1
+                elseif state.combined then return false end
+            end
+            if not BookLinks.native_uri_key(path,target.xpointer,fragment_number) then return false end
+            if path~=Task.RENDER_PATH and not state.combined then state.combined={file_id=identity.file_id} end
             local current=describe_reader(host)
             if not current then return false end
             current.native_uri,current.from_xpointer,current.direction=target.xpointer,target.from_xpointer,'new'
+            current.link_render_path,current.fragment_number=path,fragment_number
             return start_offline(host,current)
         end
+        if not BookLinks.native_uri_key(Task.RENDER_PATH,target.xpointer) then return false end
         local current,book=describe(host)
         if not current then return false end
         local job=start(host,current);job.native_uri=target.xpointer;job.from_xpointer=target.from_xpointer;job.direction='new'

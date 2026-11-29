@@ -1,4 +1,4 @@
--- Independent archive reads for standalone chapter links. No native document
+-- Independent archive reads for chapter links. No native document
 -- handles, networking, UI state, or credential objects enter this worker.
 local Archive=require('weread.lib.source_archive')
 local Identity=require('weread.lib.book_file_identity')
@@ -67,7 +67,7 @@ function M.read_combined(book,path,chapter_uid,expected,reader,render_path)
     local identity=members and Identity.decode(members[Identity.PATH])
     if not identity or identity.file_id~=path_proof.file_id or Crypto.sha256_hex(members[opf_path])~=path_proof.opf_hash then return end
     return {identity=identity,html=members[member],sha256=Crypto.sha256_hex(members[member]),
-        uid=item:sub(9),combined={opf_hash=path_proof.opf_hash,file_id=path_proof.file_id,
+        uid=item:sub(9),combined={kind='combined',opf_hash=path_proof.opf_hash,file_id=path_proof.file_id,
             render_path=member,partial=not Claims.complete(path_proof,book.chapters)}}
 end
 
@@ -121,12 +121,13 @@ function M.prepare(input,reader,read_saved_source)
         source,reason=read(input.file,input.book_id,input.chapter_uid,input.file_id,reader)
     end
     if not source then return failure(reason or 'source_unavailable') end
-    local native=Links.native_uri_key(M.RENDER_PATH,input.native_uri)
+    local render_path=source.combined and source.combined.render_path or M.RENDER_PATH
+    local native=Links.native_uri_key(render_path,input.native_uri,input.fragment_number)
     if not native then return failure('link_unsupported') end
     local scan=Footnotes.scan_links(source.html,current)
     local plan,planned
     for _i,href in ipairs(scan.link_hrefs) do
-        if Links.rebased_href(M.RENDER_PATH,href)==native then
+        if Links.rebased_href(render_path,href)==native then
             plan=plan or Links.catalog_planner(chapters,scan)
             local candidate=plan(href)
             if not candidate or candidate.uid==input.chapter_uid then return failure('link_unavailable') end
