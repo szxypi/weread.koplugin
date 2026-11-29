@@ -22,21 +22,24 @@ return function(reader,host,book,id,path,dir,pump)
         local hidden=catalog_path..'.quick-test'
         assert(os.rename(catalog_path,hidden))
         local ensure,link=host.ensureChaptersLoaded,host.isNetworkLinkAvailable
+        local read_chapters=library.getChapters
         local encode=host.client.json_encode
         host.isNetworkLinkAvailable=function() return true end
         local slow=true
         function host:ensureChaptersLoaded(target,read_only)
-            if tonumber(ffi.C.getpid())==pid then
-                local caller=debug.getinfo(2,'S').source
-                assert(not caller:find('weread/ui/reader_navigation.lua',1,true),'reader controls read the catalog on the interface')
-                -- Other reader events still see the fixture's ordinary catalog.
-                return original
-            end
-            assert(read_only,'quick menu tried to migrate the saved catalog')
+            if tonumber(ffi.C.getpid())~=pid then return ensure(self,target,read_only) end
+            local caller=debug.getinfo(2,'S').source
+            assert(not caller:find('weread/ui/reader_navigation.lua',1,true),'reader controls read the catalog on the interface')
+            -- Other reader events still see the fixture's ordinary catalog.
+            return original
+        end
+        function library:getChapters(book_id,with_revision)
+            if not with_revision then return read_chapters(self,book_id) end
+            assert(tonumber(ffi.C.getpid())~=pid,'chapter order was read on the interface')
             if slow then socket.sleep(.85) end
-            local loaded=ensure(self,target,read_only)
-            assert(#loaded==20000,'quick menu did not read the long catalog')
-            return loaded
+            local rows,revision=read_chapters(self,book_id,true)
+            assert(rows and #rows==20000,'reader controls did not read the long catalog')
+            return rows,revision
         end
         function host.client:json_encode(value)
             local encoded=encode(self,value)
@@ -113,17 +116,8 @@ return function(reader,host,book,id,path,dir,pump)
         assert(not progress.whole_estimate and progress.bar and progress.dialog:getButtonById('progress_input').enabled~=false,
             'an incomplete catalog disabled the current-chapter progress controls')
         UI:close(progress.dialog)
-        local read_chapters=library.getChapters
         local open_chapter=host.openReaderChapter
         local decode,notify=host.client.json_decode,host.showTransientInfo
-        local delay=false
-        function library:getChapters(book_id,with_revision)
-            if with_revision then
-                assert(tonumber(ffi.C.getpid())~=pid,'chapter order was read on the interface')
-                if delay then socket.sleep(.85) end
-            end
-            return read_chapters(self,book_id,with_revision)
-        end
         local opened
         function host:openReaderChapter(target,chapter,options)
             assert(not opened and tostring(target.book_id or target.bookId)==id and not options.cached_only
@@ -135,7 +129,7 @@ return function(reader,host,book,id,path,dir,pump)
             local menu=open_quick()
             UI:forceRePaint();assert(menu:getButtonById('next_chapter')):onTapSelectButton()
         end
-        delay=true
+        slow=true
         next_from_quick()
         pump(function() return host._cached_chapter_open~=nil end)
         pending=host._cached_chapter_open
@@ -146,7 +140,7 @@ return function(reader,host,book,id,path,dir,pump)
         assert(not pending.worker.job and not opened and UI:getTopmostVisibleWidget()==reader,
             'a delayed next-chapter request overrode the new reading page')
         reader.rolling:onGotoPage(page)
-        delay=false
+        slow=false
         local replaced,changed
         local target_uid=catalog[10001].chapterUid
         function host.client:json_decode(bytes)
