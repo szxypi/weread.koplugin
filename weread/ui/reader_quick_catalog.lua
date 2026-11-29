@@ -26,6 +26,7 @@ function M.start(host, book, viewport, at_end, current, done)
     local stamp=Open.stamp(file)
     if not stamp then return done(nil) end
     local viewport_path=Chapters.combined_viewport_path(viewport)
+    local trailing_path=Chapters.combined_trailing_path(viewport)
     return Open.start(host,viewport.ui,current,function()
         local chapters,source=Catalog.navigation(host,book,Open.stamp)
         local result={has_catalog=chapters~=nil,download_version=source and source.kind=='download' and source.version or nil}
@@ -37,11 +38,13 @@ function M.start(host, book, viewport, at_end, current, done)
             if proof then
                 result.proof={kind=proof.kind,file_id=proof.file_id,opf_hash=proof.opf_hash}
                 if chapters then result.complete=Claims.complete(proof,chapters) end
-                if chapters and not result.complete then
+                if chapters then
                     book.chapters=chapters
-                    local index,tail=Chapters.combined_catalog_positions(book,proof,proof.viewport_member)
+                    local index,tail,forward=Chapters.combined_shortcut_positions(book,proof,viewport_path,
+                        result.complete,file,trailing_path)
                     result.nearby=preview(chapters,index)
-                    if at_end then result.tail=preview(chapters,tail) end
+                    result.forward=preview(chapters,forward)
+                    if at_end and not result.complete then result.tail=preview(chapters,tail) end
                 end
             end
         elseif evidence.uid then

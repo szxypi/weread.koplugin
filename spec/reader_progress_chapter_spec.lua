@@ -118,5 +118,37 @@ do
         'a missing catalog hid the combined file chapter or discarded its evidence')
     proof.viewport_member='chapter_3'
     assert(not offline().file_uid,'a manifest entry outside the spine was accepted as the current chapter')
+
+    catalog={{chapterUid='2'},{chapterUid='4'}}
+    proof.items.cover=true;proof.viewport_member='chapter_2'
+    request.direction=1
+    local selected={book=baseline,index=1,current='2',next='4',from_viewport=true,
+        combined_file=proof.file_id,combined_opf=proof.opf_hash}
+    target_result=assert(offline(selected))
+    assert(target_result.status=='target' and target_result.chapter.chapterUid=='4','complete EPUB rejected an explicit chapter step')
+    assert(offline().status=='last','complete EPUB end advanced to another file')
+    proof.viewport_member=nil;request.viewport_path='OEBPS/text/cover.xhtml'
+    selected.index,selected.current,selected.next=0,nil,'2'
+    assert(assert(offline(selected)).chapter.chapterUid=='2','the cover did not lead to the first chapter')
+    request.direction=-1;assert(not offline(selected),'the cover offered a previous chapter')
+    request.direction=1;request.viewport_path='OEBPS/text/other.xhtml'
+    assert(not offline(selected),'an unknown page was treated as the cover')
+
+    catalog[3]={chapterUid='5'}
+    proof.items.chapter_5=true;proof.order[3]='chapter_5';proof.viewport_member='chapter_2'
+    proof.rendered_paths={chapter_4='OEBPS/text/chapter-002.xhtml',chapter_5='OEBPS/text/chapter-003.xhtml'}
+    local Claims=require('weread.lib.chapter_cache_claim')
+    local original=Claims.chapter_readable
+    local readable=true
+    Claims.chapter_readable=function(_,_,chapter_uid) assert(chapter_uid=='4');return readable end
+    selected.index,selected.current,selected.previous,selected.next=2,'4','2','5'
+    selected.from_trailing_view=true
+    request.trailing_path=proof.rendered_paths.chapter_4
+    assert(assert(offline(selected)).chapter.chapterUid=='5','opening the facing page again prevented forward reading')
+    readable=false
+    assert(not offline(selected),'a failed facing-page check hid the adjacent chapter')
+    request.trailing_path=proof.rendered_paths.chapter_5;readable=true
+    assert(not offline(selected),'an unrelated facing page hid the adjacent chapter')
+    Claims.chapter_readable=original
 end
 print('reader_progress_chapter_spec: independent catalog and mapping checks passed')

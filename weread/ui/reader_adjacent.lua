@@ -25,7 +25,8 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
     end
     if not current() then return true end
     local request={book_id=tostring(book_id),file=viewport.file,direction=direction,
-        viewport_path=Chapters.combined_viewport_path(viewport)}
+        viewport_path=Chapters.combined_viewport_path(viewport),
+        trailing_path=expected and expected.from_trailing_view and Chapters.combined_trailing_path(viewport)}
     Open.start(host,viewport.ui,current,function()
         return Chapters.prepare_adjacent(host,request,expected,Open.stamp)
     end,function(result)

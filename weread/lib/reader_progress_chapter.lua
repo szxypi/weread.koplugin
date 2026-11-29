@@ -74,6 +74,22 @@ function M.combined_catalog_positions(book,proof,origin)
     if count==#catalog and matched==#proof.order then return selected,ending end
 end
 
+function M.combined_shortcut_positions(book,proof,viewport_path,complete,file,trailing_path)
+    local current,ending=M.combined_catalog_positions(book,proof,proof.viewport_member)
+    if ending and complete and proof.items.cover and viewport_path=='OEBPS/text/cover.xhtml' then current=0 end
+    local forward
+    if current and complete and trailing_path and proof.rendered_paths then
+        local uid=id(book.chapters[current+1])
+        -- KOReader already shows the facing page. Step over an adjacent
+        -- chapter only if that exact chapter is visible and verified.
+        if uid and proof.rendered_paths['chapter_'..uid]==trailing_path
+            and require('weread.lib.chapter_cache_claim').chapter_readable(book,file,uid,nil,proof) then
+            forward=current+1
+        end
+    end
+    return current,ending,forward
+end
+
 function M.combined_main_flow(document)
     return not document.getPageFlow or document:getPageFlow(document:getCurrentPage())==0
 end
@@ -91,6 +107,14 @@ function M.combined_viewport_path(viewport)
     end
     local member=require('weread.lib.source_dom').member(document,location.xpointer)
     return member and member.render_path
+end
+
+function M.combined_trailing_path(viewport)
+    if viewport.mode~='page' or viewport.visible_pages<2 or viewport.page>=viewport.total or not viewport.ui.rolling then return nil end
+    local doc=viewport.document
+    local ok,point=pcall(doc.getPageXPointer,doc,viewport.page+1)
+    local member=ok and require('weread.lib.source_dom').member(doc,point)
+    return member and member.render_path or nil
 end
 
 -- Identify the visible chapter independently of the catalog's ordering.
@@ -128,7 +152,7 @@ local function target_at(catalog,index,direction,expected,combined)
         or id(catalog[index-1])~=expected.previous or id(catalog[index+1])~=expected.next) then return nil end
     local target=catalog[index+direction]
     local target_id=id(target)
-    if not current_id or not target_id or target_id==current_id then return nil end
+    if not target_id or target_id==current_id or not current_id and not (combined and index==0 and direction==1) then return nil end
     if combined then return target end -- The whole signed order was already checked.
     local current_count,target_count=0,0
     for _,row in ipairs(catalog) do
@@ -178,12 +202,15 @@ function M.prepare_adjacent(host,request,expected,stamp)
         if expected and (not proof or not expected.combined_file or expected.combined_file~=proof.file_id
             or expected.combined_opf~=proof.opf_hash) then return nil end
         if proof then
-            if require('weread.lib.chapter_cache_claim').complete(proof,catalog) then
-                if not expected then result.status='last';return result end
-                return nil
+            local complete=require('weread.lib.chapter_cache_claim').complete(proof,catalog)
+            if complete and not expected then
+                result.status='last';return result
             end
-            local current,ending=M.combined_catalog_positions(book,proof,proof.viewport_member)
-            if expected and expected.from_viewport then index=current else index=ending end
+            local current,ending,forward=M.combined_shortcut_positions(book,proof,request.viewport_path,complete,
+                request.file,request.trailing_path)
+            if expected and expected.from_trailing_view then index=forward
+            elseif expected and expected.from_viewport then index=current
+            else index=ending end
         end
     else
         if expected and expected.combined_file then return nil end

@@ -21,10 +21,30 @@ return function(reader,host,book,id,pump,clean,set_offline)
     copy.cached_full_book=combined;copy.cached_file=combined
     copy.cached_chapters={['2']=combined,['4']=combined..'.missing'}
     copy.chapters=selected
+    local function set_catalog(rows)
+        assert(Content.save_catalog_cache(host.client,host.settings,book,rows))
+        assert(host.library_db:putChapters(id,rows))
+    end
     local saved=host.settings:get('books',{});saved[id]=copy;host.settings:set('books',saved);host.settings:flush()
-    assert(host.library_db:putChapters(id,selected))
+    set_catalog(selected)
     pump(function() return host.progress_sync.current_book_id==id end)
     set_offline(true)
+    local function press(button_id)
+        UI:forceRePaint()
+        local button=assert(UI:getTopmostVisibleWidget():getButtonById(button_id))
+        assert(button.enabled~=false,button_id..' did not offer the adjacent catalog chapter')
+        button:onTapSelectButton()
+    end
+    local function press_quick(button_id)
+        clean(reader);assert(host:onShowWeReadQuickMenu())
+        pump(function() return not host._cached_chapter_open end)
+        press(button_id)
+    end
+    local function press_progress(button_id)
+        press_quick('reader_progress')
+        pump(function() return host._weread_reader_progress and host._weread_reader_progress.dialog end)
+        press(button_id)
+    end
     do
         local Archive=require('weread.lib.source_archive')
         local tr=require('weread.lib.plugin_util').tr
@@ -56,7 +76,7 @@ return function(reader,host,book,id,pump,clean,set_offline)
         broken.cached_full_book=damaged;broken.cached_file=damaged
         broken.cached_chapters={['2']=damaged};broken.chapters=chapters
         saved=host.settings:get('books',{});saved[id]=broken;host.settings:set('books',saved);host.settings:flush()
-        assert(host.library_db:putChapters(id,chapters))
+        set_catalog(chapters)
         clean(reader);host:showChapterList(broken)
         pump(function() return host._chapter_list_view and not host._catalog_download_status end)
         local view=assert(host._chapter_list_view)
@@ -103,10 +123,38 @@ return function(reader,host,book,id,pump,clean,set_offline)
         local chapter_start=assert(Dom.chapter_start(reader.document,id,'1'))
         pump(function() return reader.document:isXPointerInCurrentPage(chapter_start) end)
         assert(host.settings:get_book(id).cached_full_book==damaged,'showing health status changed the cache record')
+        -- The archive has the exact catalog spine, even though chapter two
+        -- fails its CRC and chapter four is missing. Its native TOC can skip them.
+        broken.chapters=selected
+        saved=host.settings:get('books',{});saved[id]=broken;host.settings:set('books',saved);host.settings:flush()
+        set_catalog(selected)
+        local snapshot=require('weread.lib.cached_catalog_snapshot')
+        local order=assert(snapshot.navigation(host,assert(host.settings:get_book(id)),
+            require('weread.ui.cached_chapter_open').stamp))
+        assert(require('weread.lib.chapter_cache_claim').complete(
+            require('weread.lib.chapter_cache_claim').combined(broken,damaged),order))
+        local page,point=reader:getCurrentPage(),reader.document:getXPointer()
+        press_quick('next_chapter')
+        pump(function() return host._saved_chapter_menu~=nil end)
+        assert(Reader.instance==reader and reader:getCurrentPage()==page and reader.document:getXPointer()==point
+            and not host.downloader._active_job,'the failed shortcut changed the page or started a download')
+        local fallback=host._saved_chapter_menu
+        assert(#fallback.item_table==1 and fallback.item_table[1].chapter_id=='1')
+        clean(reader)
+        local separate,staged=Content.save_chapter_epub(host.settings,broken,selected[2],text2,{},'',
+            Identity.capture(broken),nil,nil,nil,true)
+        assert(separate~=original_path and require('weread.lib.chapter_cache_path').publish_copy(staged))
+        saved=host.settings:get('books',{});saved[id].cached_chapters={['2']=separate}
+        host.settings:set('books',saved);host.settings:flush()
+        press_progress('progress_next_chapter')
+        pump(function() return Reader.instance and Reader.instance.document.file==separate end)
+        reader=assert(Reader.instance);host=assert(reader.weread)
+        assert(require('weread.lib.chapter_cache_claim').document_single(reader.document,id,'2'))
         saved=host.settings:get('books',{});saved[id]=copy;host.settings:set('books',saved);host.settings:flush()
-        assert(host.library_db:putChapters(id,selected))
+        set_catalog(selected)
         print('PASS: three views shared one combined EPUB scan; replacing it caused one new scan')
         print('PASS: corrupted and missing combined EPUB members are omitted while a healthy chapter still opens offline')
+        print('PASS: complete-spine chapter shortcuts retain the page on damaged content and open a verified alternate')
     end
     local function select_chapter(current,selected_book,index)
         clean(current.ui);current:showChapterList(selected_book)
@@ -131,13 +179,25 @@ return function(reader,host,book,id,pump,clean,set_offline)
     assert(first_member.render_path=='OEBPS/text/chapter-002.xhtml','same-file selection chose the wrong member')
     select_chapter(host,latest,3);pump(function() return reader.document:isXPointerInCurrentPage(target) end)
     assert(Reader.instance==original_reader,'return selection reopened the reader')
+    press_quick('previous_chapter')
+    pump(function() return reader.document:isXPointerInCurrentPage(first) end)
+    press_progress('progress_next_chapter')
+    pump(function() return reader.document:isXPointerInCurrentPage(target) end)
+    assert(Reader.instance==original_reader,'complete EPUB chapter shortcuts reopened a healthy archive')
+    reader.rolling:onGotoPage(1)
+    local cover=assert(Dom.member(reader.document,reader.document:getPageXPointer(1)))
+    assert(cover.render_path=='OEBPS/text/cover.xhtml')
+    press_quick('next_chapter')
+    local first_chapter=assert(Dom.chapter_start(reader.document,id,'1'))
+    pump(function() return reader.document:isXPointerInCurrentPage(first_chapter) end)
+    assert(Reader.instance==original_reader,'cover navigation reopened the archive')
     -- The same EPUB is only a subset of the real six-chapter
     -- catalog. Navigation must keep the old pending position and stop sync.
     local before=assert(host.settings:get_book(id))
     local pending={book_id=id,chapter_uid=4,chapter_idx=4,chapter_offset=10,percent=50}
     local account=assert(host.library_db:accountKey())
     assert(host.settings:patch_reading_state(id,{pending_upload_position=pending,pending_upload_account=account}))
-    assert(host.library_db:putChapters(id,chapters));latest.chapters=chapters
+    set_catalog(chapters);latest.chapters=chapters
     -- Only chapters actually present in the partial EPUB are available.
     clean(reader);host:showChapterList(latest)
     pump(function()
@@ -228,22 +288,6 @@ return function(reader,host,book,id,pump,clean,set_offline)
     end
     G_reader_settings:saveSetting('items_per_page',perpage)
     select_chapter(host,latest,2);pump(function() return reader.document:isXPointerInCurrentPage(first) end)
-    local function press(button_id)
-        UI:forceRePaint()
-        local button=assert(UI:getTopmostVisibleWidget():getButtonById(button_id))
-        assert(button.enabled~=false,button_id..' did not offer the adjacent catalog chapter')
-        button:onTapSelectButton()
-    end
-    local function press_quick(button_id)
-        clean(reader);assert(host:onShowWeReadQuickMenu())
-        pump(function() return not host._cached_chapter_open end)
-        press(button_id)
-    end
-    local function press_progress(button_id)
-        press_quick('reader_progress')
-        pump(function() return host._weread_reader_progress and host._weread_reader_progress.dialog end)
-        press(button_id)
-    end
     local beginning=assert(Dom.chapter_start(reader.document,id,'1'))
     press_quick('previous_chapter')
     pump(function() return reader.document:isXPointerInCurrentPage(beginning) end)
@@ -334,7 +378,7 @@ return function(reader,host,book,id,pump,clean,set_offline)
         pending_upload_account=before.pending_upload_account or false,last_local_position=before.last_local_position or false,
         last_local_account=before.last_local_account or false}))
     local restore=host.settings:get('books',{});restore[id]=book;host.settings:set('books',restore);host.settings:flush()
-    assert(host.library_db:putChapters(id,chapters))
+    set_catalog(chapters)
     host:openFile(original_path,function(next_reader)
         if next_reader.document:isXPointerInDocument(original_point) then next_reader.rolling:onGotoXPointer(original_point) end
     end)
