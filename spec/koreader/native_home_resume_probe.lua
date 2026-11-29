@@ -16,7 +16,8 @@ local suspend_record=input.mode=='record_suspended'
 local record_alternative=input.mode=='record_alternative'
 local close_home=input.mode=='close_home'
 local adjacent_close=input.mode=='adjacent_close'
-local retry_record=input.mode=='record_retry'
+local reconnect_retry=input.mode=='record_reconnect_retry'
+local retry_record=input.mode=='record_retry' or reconnect_retry
 local outage_record=input.mode=='record_outage'
 local record=input.mode=='record' or record_alternative or suspend_record or close_home or adjacent_close or retry_record or outage_record
 local downloads_inventory=input.mode=='downloads_inventory'
@@ -168,6 +169,35 @@ if record then
         local task=assert(ctx.autosave_task)
         local blocker=assert(active.library_db:open())
         blocker:exec('BEGIN IMMEDIATE')
+        if reconnect_retry then
+            local started=socket.gettime()
+            local reconnect=require('weread.ui.native_direct_reconnect')
+            local sync=active.settings:get('sync');sync.pull_on_open=true;active.settings:set('sync',sync)
+            active.isNetworkConnected=function() return true end
+            active.isNetworkOnline=active.isNetworkConnected
+            local requests=home..'/reconnect-checkpoint-request'
+            active.client.request=function()
+                assert(io.open(requests,'w')):close()
+                error('local reconnect checkpoint attempted a network request')
+            end
+            reconnect.connected(active)
+            local retry=assert(ctx.autosave_task)
+            assert(retry~=task and ctx.pending_dirty and not ctx.record)
+            local anchor=assert(require('weread.lib.source_context').location(reader.document,'page')).xpointer
+            assert(require('docsettings'):open(input.path):readSetting('last_xpointer')==anchor,
+                'busy reminder storage prevented the reconnect from saving the reader page')
+            reconnect.connected(active);assert(ctx.autosave_task==retry)
+            blocker:exec('ROLLBACK');blocker:close()
+            pump(function() return ctx.dialog and ctx.dialog:getButtonById('reconnect_cloud') end)
+            pump(function() return not ctx.autosave_task end)
+            assert(socket.gettime()-started>=14 and not ctx.pending_dirty and ctx.dialog
+                and assert(saved()).xpointer==anchor and reader.document:isXPointerInCurrentPage(anchor))
+            assert(not require('libs/libkoreader-lfs').attributes(requests),'reconnect wrote to the service while waiting')
+            local file=assert(io.open(home..'/anchor','wb'));assert(file:write(anchor));assert(file:close())
+            sync.pull_on_open=false;active.settings:set('sync',sync);assert(active.settings:flush())
+            print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
+            os.exit(0)
+        end
         UI:unschedule(task);task()
         assert(ctx.autosave_task==task and not ctx.record,'a busy SQLite database lost its retry')
         blocker:exec('ROLLBACK');blocker:close()
@@ -197,6 +227,7 @@ if record then
             and reader:getCurrentPage()==wake_page and reader.document:isXPointerInCurrentPage(resumed.xpointer),
             'offline wake did not save the page locally without a new page turn')
         reader:onClose(false)
+        assert(pending.remove(active.library_db,active.settings,ctx.scope,ctx.entry,resumed,function() return true end))
         print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
         return
     end
@@ -1134,7 +1165,7 @@ else
     local file=assert(io.open(home..'/anchor','rb'));local anchor=assert(file:read('*a'));file:close()
     assert(reader.document:isXPointerInCurrentPage(anchor),'native page was not restored')
     assert(not reader.weread:detectWeReadBook(),'native resume gained Web position authority')
-    if input.mode=='reopen_outage' then
+    if input.mode=='reopen_outage' or input.mode=='reopen_reconnect_retry' then
         local active=reader.weread
         local ctx=assert(active._native_direct_reconnect)
         pump(function() return ctx.reminder_loaded end)

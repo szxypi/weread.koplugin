@@ -75,7 +75,7 @@ local function flush_page(ctx,point)
     return false
 end
 local function can_replace_reminder(ctx)
-    return not ctx.conflict and (not ctx.record or ctx.autosave_record==ctx.record)
+    return not ctx.conflict and (ctx.pending_dirty or not ctx.record or ctx.autosave_record==ctx.record)
 end
 function M.checkpoint(host,replace_conflict,force,idle)
     local ctx=host._native_direct_reconnect
@@ -119,26 +119,27 @@ function M.checkpoint(host,replace_conflict,force,idle)
         copy=ctx.entry.copy,xpointer=point.xpointer}
     ctx.autosave_record=ctx.record
     cancel_autosave(ctx)
-    ctx.pending_dirty=false;ctx.unsaved=nil;ctx.conflict=nil
+    ctx.pending_dirty=false;ctx.unsaved=nil;ctx.attempted_pending=nil;ctx.conflict=nil
     ctx.saved_page=point
     if local_only(ctx) then ctx.baseline=point;ctx.dirty=false end
     return true
 end
 local function can_autosave(ctx)
-    return local_only(ctx) and ctx.entry and ctx.reminder_loaded and not ctx.pending_dirty
+    return ctx.entry and ctx.reminder_loaded and (local_only(ctx) or ctx.pending_dirty)
 end
 local function schedule_autosave(host,ctx,delay,point)
     if ctx.autosave_task or not can_autosave(ctx) then return end
-    if (not ctx.dirty or not can_replace_reminder(ctx))
+    if (not (ctx.dirty or ctx.pending_dirty) or not can_replace_reminder(ctx))
         and Context.same_location(ctx.flushed_page,point or location(ctx)) then return end
     -- Keep one deadline across repeated page turns and a bounded retry when
     -- the local store is temporarily busy.
-    local remaining=CHECKPOINT_RETRIES
+    local remaining=CHECKPOINT_RETRIES-(ctx.pending_dirty and 1 or 0)
+    if ctx.pending_dirty then ctx.attempted_pending=ctx.unsaved end
     local function save()
         if ctx.autosave_task~=save then return end
         ctx.autosave_task=nil
-        if not current(host,ctx) or host._weread_suspended or ctx.dialog or ctx.task
-            or not can_autosave(ctx) or not ctx.service_unavailable and online(host) then return end
+        if not current(host,ctx) or host._weread_suspended or not can_autosave(ctx)
+            or not ctx.pending_dirty and (ctx.dialog or ctx.task or not ctx.service_unavailable and online(host)) then return end
         local saved=M.checkpoint(host,false,false,true)
         if saved==true then
             ctx.dismissed=nil
@@ -150,6 +151,14 @@ local function schedule_autosave(host,ctx,delay,point)
     end
     ctx.autosave_task=save
     UI:scheduleIn(delay or CHECKPOINT_DELAY,save)
+end
+local function checkpoint_reconnect(host,ctx,point)
+    if not ctx.pending_dirty or not ctx.entry or ctx.autosave_task or ctx.attempted_pending==ctx.unsaved then return end
+    ctx.attempted_pending=ctx.unsaved
+    if M.checkpoint(host,false,false,true)==false then
+        warn(host)
+        schedule_autosave(host,ctx,CHECKPOINT_RETRY_DELAY,point)
+    end
 end
 local function offer_replace(host,ctx,entry,point)
     if not point or not ctx.record or ctx.pending_dirty and not Context.same_location(ctx.unsaved,point) then
@@ -223,9 +232,11 @@ function M.bind(host,entry,record,weights,reminder_loaded)
             ctx.autosave_record=record
         end
     end
-    if reminder_loaded then ctx.reminder_loaded=true end
-    if ctx.pending_dirty and M.checkpoint(host)==false then warn(host) end
-    schedule_autosave(host,ctx)
+    if reminder_loaded and not ctx.reminder_loaded then
+        ctx.reminder_loaded=true;ctx.attempted_pending=nil
+    end
+    checkpoint_reconnect(host,ctx)
+    if not ctx.pending_dirty then schedule_autosave(host,ctx) end
     if ctx.record and online(host) and not ctx.offline and not ctx.dismissed then
         ctx.pending=location(ctx);M.connected(host)
     end
@@ -237,6 +248,9 @@ function M.synced(host,entry,point)
     ctx.saved_page=point
     if ctx.service_unavailable then
         cancel_autosave(ctx);ctx.service_unavailable=nil;ctx.baseline=point;ctx.dirty=false
+    end
+    if ctx.pending_dirty and Context.same_location(ctx.unsaved,point) then
+        ctx.pending_dirty=false;ctx.unsaved=nil;ctx.attempted_pending=nil
     end
     if not same_entry(entry,ctx.record) then return end
     if ctx.conflict then
@@ -289,6 +303,10 @@ function M.view_changed(host)
     if ctx.pending and not Context.same_location(ctx.pending,now) then
         dismiss(ctx);ctx.pending=nil;if ctx.record then ctx.dismissed=true end
     end
+    if ctx.pending_dirty and not Context.same_location(ctx.unsaved,now) then
+        cancel_autosave(ctx)
+        ctx.pending_dirty=false;ctx.unsaved=nil;ctx.attempted_pending=nil;ctx.conflict=nil
+    end
     if local_only(ctx) or not online(host) then
         if not ctx.service_unavailable then ctx.offline=true end
         ctx.dirty=not Context.same_location(ctx.baseline,now)
@@ -325,7 +343,7 @@ function M.suspend(host)
     local ctx=host._native_direct_reconnect
     if ctx then
         cancel_autosave(ctx)
-        local save_page=local_only(ctx) and not ctx.pending_dirty
+        local save_page=local_only(ctx) or ctx.pending_dirty
         if M.checkpoint(host,false,false,save_page)==false then warn(host) end
         dismiss(ctx)
     end
@@ -334,6 +352,7 @@ function M.resume(host)
     local ctx=host._native_direct_reconnect
     if not ctx or host._weread_suspended then return end
     if not current(host,ctx) then M.cancel(host);return end
+    ctx.attempted_pending=nil
     if not ctx.service_unavailable and online(host) then return M.connected(host) end
     schedule_autosave(host,ctx,CHECKPOINT_RETRY_DELAY)
 end
@@ -346,11 +365,12 @@ function M.connected(host,manual)
     if not now then M.cancel(host);return end
     local settings=host.settings:get('sync',{})
     if not manual then
-        cancel_autosave(ctx)
         local changed=ctx.offline and ctx.dirty and not Context.same_location(ctx.baseline,now)
+        if ctx.offline and not ctx.pending_dirty then cancel_autosave(ctx) end
+        if ctx.offline and not ctx.autosave_task then ctx.attempted_pending=nil end
         ctx.offline=false;ctx.baseline=now;ctx.dirty=false
         if changed then ctx.pending=now;ctx.unsaved=now;ctx.pending_dirty=true end
-        if ctx.pending_dirty and ctx.entry and M.checkpoint(host)==false then warn(host) end
+        checkpoint_reconnect(host,ctx,now)
         if type(settings)~='table' or settings.pull_on_open~=true then
             if not ctx.pending_dirty then ctx.pending=nil end
             return

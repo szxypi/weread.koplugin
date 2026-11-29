@@ -268,7 +268,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                         'downloads_repair_unwritable', 'downloads_missing_all', 'downloads_pending', 'downloads_discard',
                         'record_standard', 'select_standard_detail', 'select_standard_downloads', 'select_native_downloads',
                         'select_removed_downloads', *standard_modes)
-                    cases = ('record_retry', 'record_outage', 'reopen_outage') if checkpoint_retry_only else (*modes, *fallback_modes, 'switch')
+                    cases = ('record_retry', 'record_reconnect_retry', 'reopen_reconnect_retry', 'record_outage', 'reopen_outage') \
+                        if checkpoint_retry_only else (*modes, *fallback_modes, 'switch')
                     if catalog_selection_only:
                         cases = ('record', 'record_standard', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
                                  'fallback_eink_catalog_online', 'fallback_eink_catalog_unavailable', 'fallback_eink_catalog_limited')
@@ -329,6 +330,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                     assert server.chapters == ['37', '38'] and server.valid and not server.leaked
         if checkpoint_retry_only:
             print('PASS: installed E-Ink reader recovered offline positions after SQLite contention during reading and sleep at both sizes')
+            print('PASS: E-Ink reconnect retried the local checkpoint without turning pages and reopened offline at both sizes')
             print('PASS: installed E-Ink reader saved the page and reminder after a connected progress outage and reopened offline at both sizes')
             return
         if catalog_selection_only:
