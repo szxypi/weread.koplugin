@@ -830,34 +830,51 @@ else
             assert(message==tr('No cached file.') and picker()==menu and host.shelf_view==view and not Reader.instance)
             assert(os.rename(input.standard..'.moved',input.standard))
             local Archive=require('weread.lib.source_archive')
+            local Popup=require('weread.ui.shelf_popup')
             local ffi,lfs=require('ffi'),require('libs/libkoreader-lfs')
             local readable,pid=Archive.epub_container_readable,tonumber(ffi.C.getpid())
             local reached=home..'/standard-fallback-verification-reached'
+            local release=home..'/standard-fallback-verification-release'
             Archive.epub_container_readable=function(path)
                 if path==input.standard then
                     assert(tonumber(ffi.C.getpid())~=pid,'standard copy verification blocked the interface')
                     assert(assert(io.open(reached,'wb')):close())
-                    socket.sleep(8)
+                    local deadline=socket.gettime()+12
+                    while not lfs.attributes(release) do assert(socket.gettime()<deadline);socket.sleep(.01) end
                 end
                 return readable(path)
             end
+            local redraws=0
+            Popup.redrawForMetadata(host,view,function() redraws=redraws+10 end)
             standard_action()()
             pump(function() return host._cached_chapter_open and host._cached_chapter_open.busy
                 and lfs.attributes(reached) end)
             local job=host._cached_chapter_open
             assert(job.owner==view and host.shelf_view==view and not Reader.instance and not picker())
+            assert(redraws==0 and job.pending_shelf_redraw and not Popup.canRedrawNow(host,view),
+                'the native fallback released a pending bookshelf refresh before verifying the standard copy')
+            Popup.redrawForMetadata(host,view,function() redraws=redraws+1 end)
             job.busy:onTapClose()
             assert(not host._cached_chapter_open and not host.busy_message and UI:getTopmostVisibleWidget()==view
                 and not Reader.instance,'cancelling standard-copy verification lost the opening page')
+            pump(function() return redraws~=0 end)
+            assert(redraws==1,'cancelling did not apply the latest bookshelf refresh exactly once')
             local saved=assert(host.settings:get_book(id)).native_home_resume
             assert(saved.entry.file_id==standard_record.native.entry.file_id,'cancelling changed the E-Ink resume record')
-            Archive.epub_container_readable=readable
+            assert(os.remove(reached))
             view.on_select(selected,'books')
             pump(function() return picker() end)
             menu=assert(picker())
             assert(#menu.item_table==1)
             standard_action()()
+            pump(function() return lfs.attributes(reached)~=nil end)
+            Popup.redrawForMetadata(host,view,function() redraws=redraws+10 end)
+            assert(redraws==1,'metadata refresh ran while checking the replacement copy')
+            assert(assert(io.open(release,'wb')):close())
             pump(function() return Reader.instance and Reader.instance.document.file==input.standard end)
+            UI:setInputTimeout(0);UI:handleInput()
+            Archive.epub_container_readable=readable
+            assert(redraws==1,'opening the reader redrew the closed bookshelf')
             assert(Reader.instance.document:isXPointerInCurrentPage(standard_record.anchor),
                 'mixed resume fallback lost the ordinary saved page')
         elseif input.mode=='invalid_resume' then

@@ -1,7 +1,9 @@
 package.path='./?.lua;'..package.path
+local scheduled={}
 package.preload['ui/uimanager']=function()
     return {isWidgetShown=function(_,widget) return widget.visible end,
-        close=function(_,widget) widget.visible=false end}
+        close=function(_,widget) widget.visible=false end,
+        nextTick=function(_,callback) scheduled[#scheduled+1]=callback end}
 end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
 local Resume=require('weread.ui.read_resume')
@@ -219,6 +221,26 @@ do
     expect(notice.visible and state.opens==0,'deferred handoff bypassed the preparation notice')
     state.prepared(copy(original))
     expect(state.opens==1 and notice.visible==false,'the preparation notice invalidated its own handoff')
+end
+do
+    local Popup=require('weread.ui.shelf_popup')
+    local redraws=0
+    local function drain() while #scheduled>0 do table.remove(scheduled,1)() end end
+    local data={hosts(true)};parent,state,dispatch=data[1],data[3],data[4]
+    local shelf={};parent.shelf_view=shelf
+    local previous={shelf_owner=shelf}
+    parent._cached_chapter_open=previous
+    Popup.redrawForMetadata(parent,shelf,function() redraws=redraws+1 end)
+    parent._cached_chapter_open=nil
+    Popup.resumeMetadata(parent,previous)
+    Resume.open(parent,'/new.epub',book,dispatch)
+    drain()
+    expect(redraws==0 and parent._read_resume_token.pending_shelf_redraw,'archive check did not hand the redraw to source preparation')
+    parent.progress_sync.chapter_navigation_generation=1
+    state.prepared(copy(original))
+    drain()
+    expect(redraws==1 and state.opens==0 and not parent._read_resume_token,
+        'expired source preparation kept the bookshelf refresh waiting')
 end
 local storage_data={hosts(true)};parent,state,dispatch=storage_data[1],storage_data[3],storage_data[4]
 Resume.open(parent,'/new.epub',book,dispatch)

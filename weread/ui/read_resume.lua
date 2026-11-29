@@ -68,7 +68,9 @@ end
 function M.cancel(host)
     local token=host._read_resume_token
     host._read_resume_token=nil
-    if token then close_preparing_notice(token) end
+    if not token then return end
+    close_preparing_notice(token)
+    if token.pending_shelf_redraw then require('weread.ui.shelf_popup').resumeMetadata(host,token) end
 end
 function M.on_close(host)
     local token=host._read_resume_token
@@ -126,7 +128,11 @@ function M.open(host,path,book,dispatch,is_target_current,recreated_position)
     end
     local file_current
     local function ready(check_origin)
-        if token.dispatched or not valid_parent(false) then return false end
+        if token.dispatched then return false end
+        if not valid_parent(false) then
+            if host._read_resume_token==token then M.cancel(host) end
+            return false
+        end
         close_preparing_notice(token)
         if (not check_origin or not is_target_current or is_target_current())
             and (not file_current or file_current()) then return true end
@@ -145,14 +151,14 @@ function M.open(host,path,book,dispatch,is_target_current,recreated_position)
             if not ready(false) then return end
             if not paused then position=nil end
         end
-        if not position then host._read_resume_token=nil;dispatch();return end
+        if not position then M.cancel(host);dispatch();return end
         token.dispatched=true
         local used=false
         dispatch(function(reader)
             if used then return false end
             used=true
             local valid=valid_parent(true)
-            if host._read_resume_token==token then host._read_resume_token=nil end
+            if host._read_resume_token==token then M.cancel(host) end
             local next_host=type(reader)=='table' and reader.weread
             local sync=next_host and next_host.progress_sync
             local doc=type(reader)=='table' and reader.document
@@ -187,6 +193,7 @@ function M.open(host,path,book,dispatch,is_target_current,recreated_position)
     end
     local live=host.progress_sync and document and tostring(host:detectWeReadBook() or '')==id
     if live and host.source_position then
+        if not host._book_detail_view then token.shelf_owner=host.shelf_view end
         local stamp=require('weread.ui.cached_chapter_open').stamp
         local expected=stamp(path)
         file_current=function()

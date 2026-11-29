@@ -84,7 +84,8 @@ function M.start(host,book,view,origin,resolve,open,on_miss)
             return open(host,latest,result)
         end
         return on_miss(result.reason,result.uid)
-    end,{message=_('Checking downloaded copy…\nTap or press a key to cancel.'),max_bytes=65536})
+    end,{message=_('Checking downloaded copy…\nTap or press a key to cancel.'),max_bytes=65536,
+        shelf_owner=not view and owner or nil})
 end
 
 return M

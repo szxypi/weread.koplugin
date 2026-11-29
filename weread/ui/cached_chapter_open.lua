@@ -27,6 +27,7 @@ function M.cancel(host,owner)
     UI:unschedule(job.notice)
     job.worker:cancel()
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
+    if job.pending_shelf_redraw then require('weread.ui.shelf_popup').resumeMetadata(host,job) end
     if job.cleanup then job.cleanup() end
     if job.on_cancel then job.on_cancel() end
 end
@@ -60,7 +61,8 @@ function M.start(host,owner,current,task,done,options)
         }
     end)
     if not ok or not worker then return finish(nil) end
-    local job={worker=worker,owner=owner,current=current,cleanup=cleanup,on_cancel=options and options.on_cancel}
+    local job={worker=worker,owner=owner,current=current,cleanup=cleanup,on_cancel=options and options.on_cancel,
+        shelf_owner=options and options.shelf_owner}
     host._cached_chapter_open=job
     job.notice=function()
         if host._cached_chapter_open~=job then return end

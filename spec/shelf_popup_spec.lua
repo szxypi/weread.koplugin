@@ -195,12 +195,14 @@ do
     host.book_metadata_context=nil;Popup.resumeMetadata(host,context);flush()
     expect(value==7,'metadata cancellation lost popup-deferred redraw')
 end
-for _,key in ipairs({'book_reading_context','_native_home_resume','_native_direct_reading'}) do
+for _,key in ipairs({'book_reading_context','_native_home_resume','_native_direct_reading',
+    '_cached_chapter_open','_read_resume_token'}) do
     local view={}
     local context={shelf_owner=view}
     local host={shelf_view=view,[key]=context}
     local redraws=0
     local function redraw() redraws=redraws+1 end
+    expect(not Popup.canRedrawNow(host,view),'an active read allowed an immediate shelf redraw')
     Popup.redrawForMetadata(host,view,redraw)
     expect(redraws==0 and context.pending_shelf_redraw,'shelf changed during selected book preparation')
     host[key]=nil;Popup.resumeMetadata(host,context);flush()
