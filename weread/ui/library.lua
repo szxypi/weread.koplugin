@@ -2542,7 +2542,8 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
         spine[position]=remember(member:match('^chapter_(.+)$')) or false
     end
     for uid in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do remember(uid) end
-    local checkpoints=require('weread.ui.checkpoint_reading').available(host,book_id,book,current,available)
+    local checkpoints,checkpoint_catalog=require('weread.ui.checkpoint_reading').available(
+        host,book_id,book,current,available,{include_catalog=true})
     checkpoints[unavailable_chapter or '']=nil
     for id in pairs(checkpoints) do
         available[id]=true
@@ -2581,6 +2582,7 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
         if type(catalog)~='table' or #catalog==0 then
             catalog=Content.load_catalog_cache(host.client,host.settings,book)
         end
+        if type(catalog)~='table' or #catalog==0 then catalog=checkpoint_catalog end
         has_catalog=type(catalog)=='table' and #catalog>0
         for index,chapter in ipairs(has_catalog and catalog or {}) do
             if type(chapter)=='table' then

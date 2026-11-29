@@ -68,8 +68,11 @@ function M.list(host,entry,current,skip_uids,probe_receipts,allow_previous_versi
         end
         return result
     end)
+    local owns=lease:owns()
     lease:release()
-    if ok then return {rows=rows,previous_version=target.previous_version} end
+    if ok and owns and current() then
+        return {rows=rows,previous_version=target.previous_version},target.position_catalog,target.plan.version
+    end
 end
 
 local function existing_copy(book,path,uid,version,xhtml,css,source)
@@ -126,8 +129,17 @@ function M.has_plan(host,book)
     return M.find(host,id,nil,scope,function() return host.settings:auth_scope_matches(scope) end)~=nil
 end
 
+local function same_chapter_order(left,right)
+    if #left~=#right then return false end
+    for index,chapter in ipairs(left) do
+        if chapter.chapterUid~=right[index].chapterUid then return false end
+    end
+    return true
+end
+
 -- Merge only unpublished UIDs into the normal downloaded-chapter projection.
-function M.available(host,book_id,book,current,already_cached,probe_receipts)
+function M.available(host,book_id,book,current,already_cached,options)
+    options=options or {}
     local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
     local id=Access.display_book_id(book_id)
     local function live()
@@ -135,20 +147,28 @@ function M.available(host,book_id,book,current,already_cached,probe_receipts)
     end
     local plans=M.find(host,id,nil,scope,live)
     local chapters={}
+    local catalog,version,conflicting_order
     local skip=setmetatable({}, {__index=already_cached})
     -- If both download types are paused, resolve overlaps before choosing
     -- a receipt. An incomplete full-book copy must not hide the selection.
-    probe_receipts=probe_receipts and plans and #plans==1
+    local probe_receipts=options.probe_receipts and plans and #plans==1
     for _,plan in ipairs(plans or {}) do
         local entry={kind=plan.kind,book={bookId=id,title=book.title,author=book.author,
             intro=book.intro,cover=book.cover},record={revision=plan.revision,slot=plan.slot}}
-        local result=M.list(host,entry,live,skip,probe_receipts)
+        local result,plan_catalog,plan_version=M.list(host,entry,live,skip,probe_receipts)
+        if options.include_catalog and plan_catalog then
+            if not version or plan_version>version then
+                catalog,version,conflicting_order=plan_catalog,plan_version,false
+            elseif plan_version==version and not conflicting_order then
+                conflicting_order=not same_chapter_order(catalog,plan_catalog)
+            end
+        end
         for _,row in ipairs(result and result.rows or {}) do
             chapters[row.uid]={title=row.text,kind=plan.kind,revision=plan.revision,index=row.index,slot=plan.slot}
             skip[row.uid]=true
         end
     end
-    return chapters
+    return chapters,not conflicting_order and catalog or nil
 end
 
 local function entry_for(book,id,candidate)

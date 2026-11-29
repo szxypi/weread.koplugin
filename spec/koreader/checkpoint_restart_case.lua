@@ -24,6 +24,23 @@ return function(host,book,pump,tick,close_reader,evidence)
     assert(Resume.same_position(expected,Resume.from_book(book(host),host.library_db:accountKey())))
     assert(not lfs.symlinkattributes(fixture.path),'the original package is still available')
     local receipt=read(fixture.target_receipt)
+    local checked_order=false
+    local function check_catalog_order(menu)
+        if not fixture.catalog_positions then return end
+        local previous=0
+        assert(#menu.item_table>=2,'the empty shared catalog hid saved chapters')
+        for _,item in ipairs(menu.item_table) do
+            local position=assert(fixture.catalog_positions[item.chapter_id])
+            assert(item.chapter.position==position and position>previous,
+                'offline chapters lost the positions from the saved catalog')
+            previous=position
+        end
+        local Content=require('weread.lib.content')
+        assert(not host.library_db:getChapters(id)
+            and not lfs.symlinkattributes(Content.catalog_cache_path(host.settings,book(host))),
+            'browsing offline replaced the regular catalog')
+        checked_order=true
+    end
     if not fixture.selected then
         local Downloads=require('weread.ui.download_library')
         local function inventory(open)
@@ -64,6 +81,7 @@ return function(host,book,pump,tick,close_reader,evidence)
         view.on_select(view.books[1])
         pump(function() return host._saved_chapter_menu~=nil end)
         local menu=host._saved_chapter_menu
+        check_catalog_order(menu)
         local offered=false
         for _,item in ipairs(menu.item_table) do
             if item.chapter_id==expected.chapter_uid and item.select_enabled then offered=true end
@@ -86,6 +104,7 @@ return function(host,book,pump,tick,close_reader,evidence)
         host.shelf_view.on_select(selected,'books')
         pump(function() return host._saved_chapter_menu~=nil end)
         local menu=host._saved_chapter_menu
+        check_catalog_order(menu)
         assert(#menu.item_table>0 and menu.item_table[1].select_enabled,'no alternative saved chapter was offered')
         for _,item in ipairs(menu.item_table) do
             assert(item.chapter_id~=expected.chapter_uid,'the damaged chapter was offered as downloaded')
@@ -131,5 +150,6 @@ return function(host,book,pump,tick,close_reader,evidence)
         discarded_task_epub_retained=fixture.kept_download~=nil,
         no_neighbor_available=not fixture.selected,damaged_target_preserved=fixture.selected,
         partial_inventory_verified=not fixture.selected,
+        saved_catalog_order=checked_order,
     }))
 end

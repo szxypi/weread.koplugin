@@ -343,9 +343,12 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                         end
                     end
                 end
-                if isolation then
+                local catalog_positions
+                if isolation or not selected then
                     local restored=assert(Content.load_catalog_cache(host.client,host.settings,saved_book))
-                    assert(#restored==6,'the partial selection replaced the whole-book catalog')
+                    assert(#restored==6,'the partial download replaced the whole-book catalog')
+                    catalog_positions={}
+                    for index,chapter in ipairs(restored) do catalog_positions[tostring(chapter.chapterUid)]=index end
                     assert(host.library_db:putChapters(id,{}))
                     assert(os.remove(Content.catalog_cache_path(host.settings,saved_book)))
                 end
@@ -356,7 +359,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 end
                 write(assert(os.getenv('WEREAD_EVIDENCE'))..'/checkpoint-restart-input.json',
                     Json.encode({position=saved_position,path=filename,book_id=id,selected=selected,revision=plan.revision,slot=slot,
-                        kept_download=kept_download,bodies=bodies,
+                        kept_download=kept_download,bodies=bodies,catalog_positions=catalog_positions,
                         target_receipt=Content.full_download_checkpoint_path(job.workspace,job.chapters[3],3),
                         body=Content.full_download_chapter_path(job.workspace,job.chapters[3],3)}))
                 os.exit(0)

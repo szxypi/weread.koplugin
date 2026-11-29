@@ -319,7 +319,7 @@ local function prepare_plan(host,owner,job)
         -- The scan verifies the checkpoint and source bytes. Planning only
         -- needs to know if a completed chapter receipt is present.
         local checkpoints=owner.scope and require('weread.ui.checkpoint_reading').available(host,owner.id,book,
-            function() return current(host,owner) end,nil,true) or {}
+            function() return current(host,owner) end,nil,{probe_receipts=true}) or {}
         local entries,missing,total=queue(book,chapters,owner.file,full,checkpoints)
         if entries then Transfer.write(host.client,{chapters=chapters,queue=entries,full=full,missing=missing,total=total},send) end
     end,receive,complete)
