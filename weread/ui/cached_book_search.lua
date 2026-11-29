@@ -153,6 +153,59 @@ local function queue(book,chapters,file,full,checkpoints)
 end
 
 local render,start,download_missing,fetch_catalog
+
+local function discovered_plan(owner,result)
+    if type(result)~='table' or result.error or type(result.entries)~='table'
+        or #result.entries>Catalog.MAX_CHAPTERS or type(result.incomplete)~='boolean' then return nil end
+    local indexed,last={},0
+    for _,row in ipairs(result.entries) do
+        if type(row)~='table' or type(row.uid)~='string' or not Access.book_id(row.uid)
+            or type(row.index)~='number' or row.index%1~=0 or row.index<=last or row.index>100000 or indexed[row.uid]
+            or type(row.raw_sha256)~='string' or #row.raw_sha256~=64 or row.raw_sha256:find('[^a-f0-9]')
+            or type(row.render_path)~='string' or #row.render_path>35
+            or not (row.index==1 and row.render_path=='OEBPS/text/chapter.xhtml'
+                or tonumber(row.render_path:match('^OEBPS/text/chapter%-(%d+)%.xhtml$'))==row.index) then return nil end
+        indexed[row.uid]=row;last=row.index
+    end
+    local plan,known={},{}
+    for _,entry in ipairs(owner.queue) do known[entry.uid]=entry end
+    local title=_('Downloaded chapter %1')
+    local function append(entry,archive)
+        local uid=entry and entry.uid or archive.uid
+        local label=entry and entry.title
+        if archive and (not owner.catalog or not entry) then label=T(title,archive.index) end
+        plan[#plan+1]={uid=uid,title=label,archive=archive}
+    end
+    local discovered=false
+    local incomplete=owner.discovery_incomplete==true
+    if owner.catalog then
+        for _,entry in ipairs(owner.queue) do append(entry,indexed[entry.uid]) end
+        if owner.catalog_from_download then
+            incomplete=result.incomplete
+            for _,row in ipairs(result.entries) do
+                if not known[row.uid] then
+                    if #plan==Catalog.MAX_CHAPTERS then incomplete=true;break end
+                    append(nil,row)
+                end
+            end
+        end
+    else
+        incomplete=result.incomplete
+        local total=#owner.queue
+        for _,row in ipairs(result.entries) do if not known[row.uid] then total=total+1 end end
+        if total<=Catalog.MAX_CHAPTERS then
+            for _,row in ipairs(result.entries) do append(known[row.uid],row) end
+            for _,entry in ipairs(owner.queue) do if not indexed[entry.uid] then append(entry) end end
+            discovered=#result.entries>0
+        else
+            incomplete=true
+            for _,entry in ipairs(owner.queue) do append(entry,indexed[entry.uid]) end
+        end
+    end
+    return {queue=plan,full=owner.full,missing=owner.missing,total=owner.missing+#plan,
+        discovered=discovered,discovery_incomplete=incomplete}
+end
+
 render=function(host,owner)
     if not current(host,owner) or not owner.menu then return end
     Popup.redraw(owner.menu,function()
@@ -514,60 +567,18 @@ start=function(host,owner,job)
         end
         if owner.discovery_pending then
             local request={book=owner.id,file=owner.full}
-            local called,started=pcall(worker.start,worker,function() return Search.discover(request) end,function(result)
+            local previous=owner.queue
+            local receive,finish=Transfer.reader(host.client,previous)
+            local called,started=pcall(worker.start_stream,worker,function(send)
+                local plan=discovered_plan(owner,Search.discover(request))
+                if plan then return Transfer.write(host.client,plan,send,previous) end
+            end,receive,function(success)
                 if owner.job~=job then return end
                 if not current(host,owner) then M.cancel(host);return end
-                local valid=type(result)=='table' and not result.error and type(result.entries)=='table'
-                    and #result.entries<=Catalog.MAX_CHAPTERS and type(result.incomplete)=='boolean'
-                local seen,last={},0
-                if valid then for _i,row in ipairs(result.entries) do
-                    if type(row)~='table' or type(row.uid)~='string' or not Access.book_id(row.uid)
-                        or type(row.index)~='number' or row.index%1~=0
-                        or row.index<=last or row.index>100000 or seen[row.uid]
-                        or type(row.raw_sha256)~='string' or #row.raw_sha256~=64 or row.raw_sha256:find('[^a-f0-9]')
-                        or type(row.render_path)~='string' or #row.render_path>35
-                        or not (row.index==1 and row.render_path=='OEBPS/text/chapter.xhtml'
-                            or tonumber(row.render_path:match('^OEBPS/text/chapter%-(%d+)%.xhtml$'))==row.index) then
-                        valid=false;break
-                    end
-                    seen[row.uid]=true;last=row.index
-                end end
-                if valid and owner.catalog then
-                    local indexed={}
-                    for _i,row in ipairs(result.entries) do indexed[row.uid]=row end
-                    for _i,chapter in ipairs(owner.queue) do
-                        chapter.archive=indexed[chapter.uid]
-                        indexed[chapter.uid]=nil
-                    end
-                    if owner.catalog_from_download then
-                        owner.discovery_incomplete=result.incomplete
-                        local paths={owner.full}
-                        for _,row in ipairs(result.entries) do
-                            if indexed[row.uid] then
-                                if #owner.queue>=Catalog.MAX_CHAPTERS then owner.discovery_incomplete=true;break end
-                                local title=T(_('Downloaded chapter %1'),row.index)
-                                owner.queue[#owner.queue+1]={uid=row.uid,title=title,paths=paths,archive=row}
-                                owner.titles[row.uid]=title
-                                owner.total=owner.total+1
-                            end
-                        end
-                    end
-                elseif valid then
-                    local mapped,merged={},{}
-                    local full_path,chapter_label={owner.full},_('Downloaded chapter %1')
-                    for _i,row in ipairs(owner.queue) do mapped[row.uid]=row end
-                    for _i,row in ipairs(result.entries) do
-                        local existing=mapped[row.uid]
-                        local title=T(chapter_label,row.index)
-                        local chapter=existing or {uid=row.uid,paths=full_path}
-                        chapter.title,chapter.archive=title,row
-                        merged[#merged+1]=chapter;owner.titles[row.uid]=title;mapped[row.uid]=nil
-                    end
-                    for _i,row in ipairs(owner.queue) do if mapped[row.uid] then merged[#merged+1]=row end end
-                    if #merged<=Catalog.MAX_CHAPTERS then
-                        owner.queue=merged;owner.total=#merged;owner.discovered=#result.entries>0
-                        owner.discovery_incomplete=result.incomplete
-                    else owner.discovery_incomplete=true end
+                local plan=finish(success)
+                if plan and plan.full==owner.full and plan.missing==owner.missing then
+                    owner.queue,owner.titles,owner.total=plan.queue,plan.titles,plan.total
+                    owner.discovered,owner.discovery_incomplete=plan.discovered,plan.discovery_incomplete
                 elseif owner.catalog_missing or owner.catalog_from_download then owner.discovery_incomplete=true end
                 owner.discovery_pending=false
                 later()

@@ -401,6 +401,17 @@ local Search=require('weread.lib.cached_book_search');local original=Search.scan
 if full then Search.discover=function(...) socket.sleep(.8);return original_discover(...) end
 else Search.scan=function(...) socket.sleep(.8);return original(...) end end
 local owner=plugin._cached_book_search_owner
+local discovery_frames,max_discovery_frame=0,0
+local decode=Client.json_decode
+if long_full then
+    function Client:json_decode(bytes,...)
+        if owner.discovery_pending and type(bytes)=='string' and tonumber(ffi.C.getpid())==pid then
+            discovery_frames=discovery_frames+1
+            max_discovery_frame=math.max(max_discovery_frame,#bytes)
+        end
+        return decode(self,bytes,...)
+    end
+end
 if limit_test then require('weread.ui.cached_book_search').MAX_RESULTS=2 end
 if ignore_case then UI:forceRePaint();Device.screen:shot(evidence..'/cached-search-options.png') end
 if unicode_case then
@@ -427,9 +438,16 @@ local resumed_busy=assert(plugin.busy_message)
 wait(function() return owner.worker and owner.worker.job end)
 assert(plugin.busy_message==resumed_busy,'preparation and scanning repainted the waiting dialog')
 plugin.ensureChaptersLoaded,plugin.getFullBookCachePath=ensure,full_path
+local initial_queue=owner.queue
+if long_full then
+    wait(function() return discovery_frames>=64 end)
+    assert(discovery_frames<long_full and owner.discovery_pending and owner.queue==initial_queue,
+        'archive index was applied before the full stream was delivered')
+end
 local scan_pid=owner.worker.job.pid;assert(plugin.busy_message);plugin.busy_message:onTapClose()
 wait(function() return require('ffi/util').isSubProcessDone(scan_pid) end)
 assert(not owner.job and #owner.value==0);Search.scan=original;Search.discover=original_discover
+if long_full then assert(owner.discovery_pending and owner.queue==initial_queue,'cancelled stream published a partial index') end
 if damaged then
     Search.scan=function(input,read_archive)
         local index=read_archive and 2 or 3
@@ -438,6 +456,7 @@ if damaged then
     end
 end
 local menu_rebuilds,busy_menu_rebuilds=0,0
+discovery_frames,max_discovery_frame=0,0
 local switch_items=owner.menu.switchItemTable
 owner.menu.switchItemTable=function(menu,...)
     menu_rebuilds=menu_rebuilds+1
@@ -448,6 +467,7 @@ local search_start=socket.gettime()
 owner.menu:onMenuSelect(owner.menu.item_table[1])
 wait(function() return (owner.finished or limit_test and owner.limit) and not owner.job end)
 local search_ms=math.floor((socket.gettime()-search_start)*1000+.5)
+Client.json_decode=decode
 owner.menu.switchItemTable=switch_items
 local count=incomplete and 1 or 2
 local unavailable=(no_catalog or long_full) and 0 or #chapters-2
@@ -619,6 +639,7 @@ if long_full then
     end
     print('\nWEREAD_CACHED_LONG_FULL='..require('json').encode({chapters=owner.checked,
         batch_reads=tonumber(requests[1]),search_ms=search_ms,
+        discovery_frames=discovery_frames,max_discovery_frame=max_discovery_frame,
         menu_rebuilds=menu_rebuilds,busy_menu_rebuilds=busy_menu_rebuilds}))
 end
 print('\nWEREAD_CACHED_SEARCH_UI='..require('json').encode({result='PASS',results=count,unavailable=unavailable,

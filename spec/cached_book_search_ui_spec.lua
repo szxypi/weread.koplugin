@@ -65,7 +65,7 @@ package.preload['weread.ui.my_mark_navigation']=function() return {
 local worker,starts=nil,0
 local encoded_rows={}
 local defer_plan,plan_task
-package.preload['weread.lib.memory_worker']=function() return {new=function()
+package.preload['weread.lib.memory_worker']=function() return {new=function(_,options)
     local instance={}
     function instance:start(task,callback) self.task,self.callback=task,callback;worker=self;starts=starts+1;return true end
     function instance:start_stream(produce,receive,complete)
@@ -76,6 +76,9 @@ package.preload['weread.lib.memory_worker']=function() return {new=function()
                 return accepted==true
             end)
             complete(sent~=false)
+        end
+        if not options.fast_start then
+            return self:start(run,function() end)
         end
         if defer_plan then plan_task=run else run() end
         return true

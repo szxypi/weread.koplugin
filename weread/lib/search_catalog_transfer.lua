@@ -1,10 +1,10 @@
--- Stream the catalog and local scan plan in bounded records so a valid large
--- catalog does not have to fit into one encoded worker message.
+-- Stream catalogs and scan plans in bounded records. Archive discovery can
+-- refer back to the previous plan for titles, paths and checkpoint metadata.
 local MAX_ROWS=require('weread.lib.chapter_catalog').MAX_CHAPTERS
 local MAX_LINE=128*1024
 local M={}
 
-function M.write(codec,result,send)
+function M.write(codec,result,send,previous_queue)
     local parts,size={},0
     local function append(line)
         if #line>MAX_LINE then return false end
@@ -19,16 +19,23 @@ function M.write(codec,result,send)
     local chapters,entries=result.chapters,result.queue
     if not record('h',{chapters=chapters and #chapters,entries=entries and #entries,
         full=result.full,missing=result.missing,total=result.total,
-        catalog_from_download=result.catalog_from_download}) then return false end
+        catalog_from_download=result.catalog_from_download,discovered=result.discovered,
+        discovery_incomplete=result.discovery_incomplete}) then return false end
     local index_by_uid={}
     for index,chapter in ipairs(chapters or {}) do
         if not record('c',chapter) then return false end
         if entries then index_by_uid[chapter.chapterUid]=index end
     end
+    local previous_by_uid={}
+    for index,entry in ipairs(previous_queue or {}) do previous_by_uid[entry.uid]=index end
     for _,entry in ipairs(entries or {}) do
         -- A known catalog has already sent the titles.
-        if not record('q',{uid=entry.uid,index=index_by_uid[entry.uid],
-            title=not chapters and entry.title or nil,paths=entry.paths,checkpoint=entry.checkpoint}) then return false end
+        local row={uid=entry.uid,index=index_by_uid[entry.uid],title=not chapters and entry.title or nil}
+        if previous_queue then
+            row.prior,row.archive=previous_by_uid[entry.uid],entry.archive
+            if row.prior and previous_queue[row.prior].title==row.title then row.title=nil end
+        else row.paths,row.checkpoint=entry.paths,entry.checkpoint end
+        if not record('q',row) then return false end
     end
     return append('end\n') and send(table.concat(parts))
 end
@@ -37,9 +44,9 @@ local function count(value)
     return type(value)=='number' and value>=0 and value<=MAX_ROWS and value%1==0
 end
 
-function M.reader(codec)
+function M.reader(codec,previous_queue)
     local tail,result,complete='',nil,false
-    local chapters,entries
+    local chapters,entries,full_paths
     local function read(line)
         if complete then return false end
         if line=='end' then
@@ -55,21 +62,36 @@ function M.reader(codec)
             if chapters~=nil and not count(chapters) or entries~=nil and not count(entries) then return false end
             if value.catalog_from_download~=nil
                 and (value.catalog_from_download~=true or not chapters or chapters==0) then return false end
+            if previous_queue and (chapters~=nil or not entries or type(value.full)~='string'
+                or type(value.discovered)~='boolean' or type(value.discovery_incomplete)~='boolean') then return false end
+            if previous_queue then full_paths={value.full} end
             if entries and (not count(value.missing) or not count(value.total) or value.missing+entries~=value.total
                 or value.full~=nil and type(value.full)~='string') then return false end
             result={chapters=chapters and {},queue=entries and {},titles=entries and {},full=value.full,
-                missing=value.missing,total=value.total,catalog_from_download=value.catalog_from_download}
+                missing=value.missing,total=value.total,catalog_from_download=value.catalog_from_download,
+                discovered=value.discovered,discovery_incomplete=value.discovery_incomplete}
         elseif result and tag=='c' and chapters and #result.chapters<chapters then
             if type(value.chapterUid)~='string' or type(value.title)~='string' then return false end
             result.chapters[#result.chapters+1]=value
         elseif result and tag=='q' and entries and #result.queue<entries then
-            if type(value.uid)~='string' or type(value.paths)~='table' or #value.paths>3
-                or #value.paths<1 and not value.checkpoint or value.checkpoint~=nil
-                    and not require('weread.lib.cached_book_search').valid_checkpoint(value.checkpoint) then return false end
+            if type(value.uid)~='string' or result.titles[value.uid]~=nil then return false end
             local chapter=chapters and result.chapters[value.index]
             local title=chapter and chapter.chapterUid==value.uid and chapter.title or not chapters and value.title
+            local paths,checkpoint=value.paths,value.checkpoint
+            if previous_queue then
+                local previous=previous_queue[value.prior]
+                if value.prior~=nil and (not previous or previous.uid~=value.uid)
+                    or value.archive~=nil and (type(value.archive)~='table' or value.archive.uid~=value.uid)
+                    or not previous and not value.archive then return false end
+                title=title or previous and previous.title
+                paths=previous and previous.paths or full_paths
+                checkpoint=previous and previous.checkpoint
+            elseif value.archive~=nil or type(paths)~='table' or #paths>3 or #paths<1 and not checkpoint
+                or checkpoint~=nil and not require('weread.lib.cached_book_search').valid_checkpoint(checkpoint) then
+                return false
+            end
             if type(title)~='string' then return false end
-            result.queue[#result.queue+1]={uid=value.uid,title=title,paths=value.paths,checkpoint=value.checkpoint}
+            result.queue[#result.queue+1]={uid=value.uid,title=title,paths=paths,checkpoint=checkpoint,archive=value.archive}
             result.titles[value.uid]=title
         else return false end
         return true
