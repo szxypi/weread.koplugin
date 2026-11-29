@@ -6,6 +6,8 @@ local Footnotes=require('weread.lib.footnotes')
 local Links=require('weread.lib.book_link_paths')
 local Crypto=require('weread.lib.crypto')
 local Access=require('weread.lib.read_access')
+local Claims=require('weread.lib.chapter_cache_claim')
+local opf_limit=require('weread.lib.chapter_catalog').MAX_PACKAGE_BYTES
 local M={RENDER_PATH='OEBPS/text/chapter.xhtml',MAX_CATALOG=10000}
 local function text(value,maximum)
     return type(value)=='string' and #value>0 and #value<=maximum and not value:find('[%z%c]')
@@ -37,7 +39,41 @@ local function bind(link,path,target)
         if count~=1 then return nil,count==0 and 'anchor_missing' or 'anchor_ambiguous' end
     end
     return {target_path=path,target_file_id=target.identity.file_id,
-        target_sha256=target.sha256 or Crypto.sha256_hex(target.html),anchor_verified=true}
+        target_sha256=target.sha256 or Crypto.sha256_hex(target.html),anchor_verified=true,combined=target.combined}
+end
+
+-- Read the actual spine member without importing the ReaderUI ZIP handle.
+-- For history, the viewport's rendered member replaces the chapter UID.
+function M.read_combined(book,path,chapter_uid,expected,reader,render_path)
+    local path_proof=Claims.combined(book,path)
+    if not path_proof or not path_proof.file_id or expected and path_proof.file_id~=expected then return end
+    local item=chapter_uid and 'chapter_'..chapter_uid
+    if not item and render_path then
+        for candidate,member in pairs(path_proof.rendered_paths) do
+            if path_proof.items[candidate] and member==render_path then
+                if item then return end
+                item=candidate
+            end
+        end
+    end
+    local member=item and path_proof.items[item] and path_proof.rendered_paths[item]
+    if not member or render_path and member~=render_path then return end
+    for candidate,other in pairs(path_proof.rendered_paths) do
+        if candidate~=item and path_proof.items[candidate] and other==member then return end
+    end
+    local opf_path='OEBPS/content.opf'
+    local members=(reader or Archive.read)(path,{[opf_path]=opf_limit,[Identity.PATH]=Identity.MAX_BYTES,
+        [member]=Archive.MAX_MEMBER_BYTES})
+    local identity=members and Identity.decode(members[Identity.PATH])
+    if not identity or identity.file_id~=path_proof.file_id or Crypto.sha256_hex(members[opf_path])~=path_proof.opf_hash then return end
+    return {identity=identity,html=members[member],sha256=Crypto.sha256_hex(members[member]),
+        uid=item:sub(9),combined={opf_hash=path_proof.opf_hash,file_id=path_proof.file_id,
+            render_path=member,partial=not Claims.complete(path_proof,book.chapters)}}
+end
+
+function M.bind_combined(link,book,path,reader)
+    local target=M.read_combined(book,path,link.target_uid,nil,reader)
+    if target then return bind(link,path,target) end
 end
 
 -- A target produced from a paused download must pass the same archive and

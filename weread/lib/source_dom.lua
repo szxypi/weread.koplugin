@@ -179,7 +179,7 @@ end
 
 -- Resolve a combined EPUB chapter by its source identifier and its actual
 -- rendered spine member. Titles and the saved reading position are not IDs.
-function M.chapter_start(document,book_id,uid,expected)
+function M.chapter_start(document,book_id,uid,expected,anchor)
     return protected(function()
         local Context=require('weread.lib.reader_context')
         book_id=Context.identifier(book_id)
@@ -203,6 +203,7 @@ function M.chapter_start(document,book_id,uid,expected)
             fail('chapter_unavailable')
         end
         local path='OEBPS/'..href
+        if expected and expected.render_path and expected.render_path~=path then fail('chapter_mismatch') end
         local ordinal=spine(opf,path)
         local root=document:getNormalizedXPointer('/body/DocFragment['..ordinal..']')
         if type(root)~='string' or fragment(root)~=root then fail('chapter_unavailable') end
@@ -210,6 +211,13 @@ function M.chapter_start(document,book_id,uid,expected)
         if not member or member.root~=root or member.render_path~=path then fail('chapter_mismatch') end
         local snapshot=Source.document_metadata(document,book_id,uid)
         if snapshot and snapshot.record.render_path~=path then fail('chapter_mismatch') end
+        if anchor and anchor~='' then
+            local target='#_doc_fragment_'..(ordinal-1)..'_ '..anchor
+            if not document:isXPointerInDocument(target) or fragment(document:getNormalizedXPointer(target))~=root then
+                fail('anchor_unavailable')
+            end
+            return target
+        end
         local first=type(document.getNextVisibleChar)=='function' and document:getNextVisibleChar(root..'.0')
         if type(first)=='string' and fragment(first)==root then return first end
         return member.xpointer

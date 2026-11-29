@@ -69,6 +69,7 @@ local checkpoint,receipt_path,checkpoint_bytes,checkpoint_copy
 local native_path,native_bytes,native_reference
 local native_origin
 local pure_source,pure_target,pure_collision,pure_origin
+local partial_path,full_path,partial_position,partial_bytes
 local offline=true
 local network=require('ui/network/manager')
 local connected=network.isConnected
@@ -680,6 +681,82 @@ end,function()
     receipts.no_cloud_verification_grant=true
     UIManager:forceRePaint();Screen:shot(evidence .. '/chapter-link-return.png')
     local host=reader.weread
+    local bodies={['1']=body,['2']=target,['3']='<p id="资料">多章归档里的独立资料</p>',
+        ['4']='<p id="note1">本地整书的一章</p>'}
+    local cover=require('weread.lib.native_missing_image')
+    partial_path=assert(Content.save_book_epub(host.settings,book,{chapters[1],chapters[2],chapters[3]},
+        bodies,'link-partial',{},'',nil,Identity.capture(book)))
+    full_path=assert(Content.save_book_epub(host.settings,book,chapters,bodies,'link-full',{},'',cover,Identity.capture(book)))
+    local books=host.settings:get('books',{})
+    books[book.bookId].cached_chapters['2']=partial_path
+    host.settings:set('books',books);host.settings:flush()
+    partial_bytes=bytes(partial_path)
+    local client,decode=host.client,host.client.json_decode
+    function client:json_decode(payload)
+        local value=decode(self,payload)
+        if type(value)=='table' and value.combined and value.target_path==partial_path then
+            restore(partial_path,partial_bytes..'replaced after verification')
+            receipts.combined_target_changed=true
+            self.json_decode=decode
+        end
+        return value
+    end
+    tap(2)
+end,function()
+    if not current() or reader.weread._chapter_link_job then return false end
+    assert(receipts.combined_target_changed and reader.document.file==path and reader.rolling.xpointer==origin,
+        'changed combined file was opened')
+    receipts.replaced_combined_target_keeps_source=true
+    restore(partial_path,partial_bytes)
+    while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
+    tap(2)
+end,function()
+    if not arrived(partial_path) then return false end
+    local host=reader.weread
+    assert(reader.rolling.xpointer=='#_doc_fragment_1_ literal%2A' and host._chapter_links.combined)
+    assert(reader.document:isXPointerInCurrentPage(reader.rolling.xpointer),'linked note is outside the current page')
+    assert(host.progress_sync.file_resume and host.progress_sync.file_resume.preserve_only and not host.progress_sync.verified)
+    receipts.partial_combined_link_anchors_offline=true
+    local Dom=require('weread.lib.source_dom')
+    partial_position=assert(Dom.chapter_start(reader.document,book.bookId,'3'))
+    reader.rolling:onGotoXPointer(partial_position)
+    backward()
+end,function()
+    if not arrived(path) then return false end
+    assert(reader.rolling.xpointer==origin)
+    assert(reader.link:onGoForwardLink())
+end,function()
+    if not arrived(partial_path) then return false end
+    assert(reader.rolling.xpointer==partial_position and reader.document:isXPointerInCurrentPage(partial_position),
+        'forward lost the later combined chapter')
+    receipts.combined_link_forward_exact_after_turn=true
+    backward()
+end,function()
+    if not arrived(path) then return false end
+    assert(reader.rolling.xpointer==origin)
+    local host=reader.weread
+    local books=host.settings:get('books',{})
+    books[book.bookId].cached_chapters['2']=nil
+    books[book.bookId].cached_full_book=full_path
+    host.settings:set('books',books);host.settings:flush()
+    tap(1)
+end,function()
+    if not arrived(full_path) then return false end
+    local host=reader.weread
+    assert(reader.rolling.xpointer=='#_doc_fragment_2_ 中' and host._chapter_links.combined)
+    assert(reader.document:isXPointerInCurrentPage(reader.rolling.xpointer),'combined cover offset led to the wrong page')
+    assert(not host._chapter_links.combined.partial and not host.progress_sync.verified and not host.progress_sync.file_resume)
+    receipts.full_combined_link_respects_cover_and_anchor=true
+    backward()
+end,function()
+    if not arrived(path) then return false end
+    assert(reader.rolling.xpointer==origin)
+    local host=reader.weread
+    local books=host.settings:get('books',{})
+    books[book.bookId].cached_full_book=nil
+    books[book.bookId].cached_chapters['2']=target_path
+    host.settings:set('books',books);host.settings:flush()
+    receipts.combined_link_return_exact=true
     reader:onClose()
     assert(Content.save_catalog_cache(host.client,host.settings,book,long))
     function Catalog.read(...)
