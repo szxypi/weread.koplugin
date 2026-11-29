@@ -1,6 +1,7 @@
 -- Save readable E-Ink chapters independently. A cancelled or failed batch
 -- leaves completed chapters usable; a later batch verifies and skips them.
 local Cache=require('weread.lib.native_direct_cache')
+local Plan=require('weread.lib.native_direct_batch_plan')
 local Path=require('weread.lib.native_direct_path')
 local Protocol=require('weread.lib.native_position_protocol')
 local M={}
@@ -39,6 +40,42 @@ local function best_saved(settings,account,id,copies,current)
         local saved=Cache.open(settings,account,id,entry,current)
         if saved then return saved,entry end
     end
+end
+
+function M.finish_offline(settings,account,store,record,current)
+    local id=record.book_id
+    local latest=store:read(id,current)
+    if not latest or latest.revision~=record.revision then return {error='changed'} end
+    if not latest.downloadable then return {error='verification'} end
+    local lease,reason=Cache.acquire(settings,account,id)
+    if not lease then return {error=reason=='absent' and 'incomplete' or reason=='busy' and 'busy' or 'storage'} end
+    local function working() return current() and lease:owns() end
+    local function required(order)
+        local offset=order-latest.first+1
+        return latest.downloadable:sub(offset,offset)=='1'
+    end
+    local ok,result=pcall(function()
+        local rows=Cache.list(settings,account,id,working,nil,function(entry)
+            return Plan.matches_saved_chapter(latest,entry) and required(entry.catalog_order)
+        end)
+        if not rows then return {error='storage'} end
+        local copies={}
+        for _,entry in ipairs(rows) do
+            local order=entry.catalog_order
+            local group=copies[order] or {}
+            group[#group+1]=entry
+            copies[order]=group
+        end
+        for order=latest.first,latest.last do
+            if required(order) and not best_saved(settings,account,id,copies[order],working) then
+                return {error='incomplete'}
+            end
+        end
+        if working() and store:remove(id,latest,working) then return {ok=true} end
+        return {error='changed'}
+    end)
+    lease:release()
+    return ok and result or {error='storage'}
 end
 
 function M.run(client,settings,book,catalog,selected,current,progress,range)

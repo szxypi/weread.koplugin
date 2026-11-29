@@ -1,5 +1,5 @@
 -- Open saved chapters from the actual Downloads queue after a batch crash.
-return function(home,scope,settings,pump)
+return function(home,scope,settings,pump,finish)
     local UI=require('ui/uimanager')
     local Cache=require('weread.lib.native_direct_cache')
     local Plan=require('weread.lib.native_direct_batch_plan')
@@ -16,9 +16,9 @@ return function(home,scope,settings,pump)
     local library=require('weread.lib.library_db'):new(settings)
     local store=Plan:new(library,scope)
     local record=assert(store:read(id,current))
-    assert(record.first==1 and record.last==2 and record.count==3)
+    assert(record.first==1 and record.last==2 and record.count==3 and record.downloadable=='11')
     local seed=assert(Cache.list(settings,scope.vid,id,current))
-    assert(#seed==1 and seed[1].chapter_uid=='37')
+    assert(#seed==(finish and 2 or 1) and seed[1].chapter_uid=='37')
     local expected=assert(Cache.open(settings,scope.vid,id,seed[1],current)).path
     local expected_title=seed[1].title~='' and seed[1].title or tr('Untitled chapter')
 
@@ -38,12 +38,14 @@ return function(home,scope,settings,pump)
         fixtures[#fixtures+1]=dir
         return dir
     end
-    add_copy('39',3,record.version,record.digest)
-    add_copy('38',2,record.version+1,record.digest)
-    add_copy('38',2,record.version,string.rep('f',64))
-    local incomplete=add_copy('38',2,record.version,record.digest)
-    assert(os.remove(incomplete..'/receipt.txt'))
-    assert(#assert(Cache.list(settings,scope.vid,id,current))==5)
+    if not finish then
+        add_copy('39',3,record.version,record.digest)
+        add_copy('38',2,record.version+1,record.digest)
+        add_copy('38',2,record.version,string.rep('f',64))
+        local incomplete=add_copy('38',2,record.version,record.digest)
+        assert(os.remove(incomplete..'/receipt.txt'))
+        assert(#assert(Cache.list(settings,scope.vid,id,current))==5)
+    end
 
     G_reader_settings:saveSetting('extra_plugin_paths',{home..'/plugins'})
     local Loader=require('pluginloader')
@@ -66,7 +68,7 @@ return function(home,scope,settings,pump)
     local read_catalog=Catalog.read
     Catalog.read=function() return nil end
 
-    local function saved_menu()
+    local function task_action(title)
         Downloads.show(host)
         pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
         local view=host.shelf_view
@@ -81,8 +83,55 @@ return function(home,scope,settings,pump)
         local actions=assert(tasks._shelf_popup)
         local before=probes
         for _,row in ipairs(actions.buttons) do
-            if row[1].text==tr('Saved E-Ink chapters') then row[1].callback() end
+            if row[1].text==tr(title) then
+                row[1].callback()
+                return before
+            end
         end
+        error('missing task action '..title)
+    end
+
+    local function finish_task()
+        local before=task_action('Finish offline')
+        pump(function() return message~=nil end)
+        assert(probes==before,'offline completion probed the network')
+    end
+    local incomplete_message=tr('Some chapters are missing or unusable. Read saved chapters or reconnect to finish the download.')
+    if finish then
+        local second=assert(Cache.open(settings,scope.vid,id,seed[2],current)).path
+        local function change_header(replacement)
+            local file=assert(io.open(second,'r+b'))
+            local original=assert(file:read(1))
+            assert(file:seek('set',0) and file:write(replacement) and file:close())
+            return original
+        end
+        local original=change_header('X')
+        finish_task()
+        assert(message==incomplete_message and store:read(id,current).revision==record.revision,
+            'an EPUB with modified bytes closed the task')
+        change_header(original)
+        message=nil
+        finish_task()
+        assert(message==tr('Saved E-Ink chapters verified. Download completed.') and not store:read(id,current))
+        assert(Cache.open(settings,scope.vid,id,seed[1],current).path==expected
+            and Cache.open(settings,scope.vid,id,seed[2],current).path==second,
+            'finishing the task removed a saved chapter')
+        local view=assert(host.shelf_view)
+        for _,button in ipairs(view._action_buttons or {}) do
+            assert(button.text~=T(tr('Unfinished downloads · %1'),1),'finished task stayed visible')
+        end
+        local listed=false
+        for _,book in ipairs(view:getVisibleBooks()) do if book.bookId==id then listed=true;break end end
+        assert(listed,'finishing the task removed the book from Downloads')
+        return
+    end
+
+    finish_task()
+    assert(message==incomplete_message and store:read(id,current).revision==record.revision,
+        'an incomplete range closed the task')
+    message=nil
+    local function saved_menu()
+        local before=task_action('Saved E-Ink chapters')
         pump(function() return host._native_direct_reading and host._native_direct_reading.menu or message end)
         assert(not message and probes==before,message)
         local menu=assert(host._native_direct_reading.menu)
@@ -95,7 +144,7 @@ return function(home,scope,settings,pump)
 
     local old_menu=saved_menu()
     local replacement=assert(store:begin({book_id=id,reading_digest=record.digest,version=record.version,
-        chapters={{},{},{}}},{first=1,last=2},record,current))
+        chapters={{downloadable=true},{downloadable=true},{downloadable=true}}},{first=1,last=2},record,current))
     old_menu:onMenuSelect(old_menu.item_table[1])
     pump(function() return message~=nil end)
     assert(message==tr('This download plan changed. Reopen the unfinished downloads list.') and not opened)

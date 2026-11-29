@@ -7,6 +7,7 @@ local M={}
 M.__index=M
 local PREFIX={eink='eink_batch_v1:',standard='standard_full_v1:',selected='standard_selected_v1:'}
 local MAX_SELECTION_BYTES=20000*21
+local MAX_DOWNLOADABLE_BYTES=20000
 
 local function hex(value,length)
     return type(value)=='string' and #value==length and value:match('^[a-f0-9]+$')~=nil
@@ -27,12 +28,16 @@ local function valid(record,id,account,kind)
         or not Protocol.integer(record.version,0,2147483647) or not Protocol.integer(record.count,1,20000)
         or not Protocol.integer(record.first,1,record.count)
         or not Protocol.integer(record.last,record.first,record.count) then return false end
+    if record.downloadable~=nil and (kind~='eink' or type(record.downloadable)~='string'
+        or #record.downloadable~=record.last-record.first+1 or record.downloadable:find('[^01]')
+        or not record.downloadable:find('1',1,true)) then return false end
     for field in pairs(record) do
         if not fields[field] and (kind~='selected' or field~='selection')
             and (kind=='eink' or field~='slot' or not hex(record.slot,64))
             and (kind~='selected' or field~='chapter_label' or type(record.chapter_label)~='string'
                 or #record.chapter_label>256 or record.chapter_label:find('[%z%c]'))
             and (kind=='eink' or field~='saved_only' or record.saved_only~=true)
+            and (kind~='eink' or field~='downloadable')
             and (kind=='eink' or field~='completed' or record.completed~=true or record.saved_only) then return false end
     end
     if kind=='selected' then
@@ -93,7 +98,8 @@ function M:list(guard,book_id,include_completed)
         local json=require('json')
         statement=db:prepare([[SELECT name,CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload END
             FROM profile_state WHERE name GLOB ? ORDER BY name]])
-        statement:bind(self.kind=='selected' and MAX_SELECTION_BYTES+1024 or 1024,prefix..'*')
+        local maximum=self.kind=='selected' and MAX_SELECTION_BYTES or self.kind=='eink' and MAX_DOWNLOADABLE_BYTES or 0
+        statement:bind(maximum+1024,prefix..'*')
         local result,finished={},{}
         while true do
             local row=statement:step()
@@ -136,6 +142,21 @@ function M.matches_saved_chapter(record,entry)
     return entry.book_id==record.book_id and entry.book_version==record.version
         and entry.catalog_sha256==record.digest and entry.catalog_count==record.count
         and entry.catalog_order~=nil and entry.catalog_order>=record.first and entry.catalog_order<=record.last
+end
+
+-- Only an online catalog can identify the chapters the task was allowed to
+-- download. Legacy plans without this evidence still resume online.
+local function downloadable_flags(chapters,first,last)
+    if not Protocol.integer(first,1,#chapters) or not Protocol.integer(last,first,#chapters)
+        or last-first+1>MAX_DOWNLOADABLE_BYTES then return end
+    local flags,any={},false
+    for index=first,last do
+        local chapter=chapters[index]
+        if type(chapter)~='table' or type(chapter.downloadable)~='boolean' then return end
+        flags[#flags+1]=chapter.downloadable and '1' or '0'
+        any=any or chapter.downloadable
+    end
+    if any then return table.concat(flags) end
 end
 
 function M:catalogSlot(catalog)
@@ -190,6 +211,7 @@ function M:begin(catalog,range,expected,guard,slot)
     if range then first,last=range.first,range.last end
     local record={schema=1,account=self.account,book_id=id,version=catalog.version,digest=catalog.reading_digest,
         count=#catalog.chapters,first=first,last=last,revision=revision(),slot=slot}
+    if self.kind=='eink' then record.downloadable=downloadable_flags(catalog.chapters,first,last) end
     if self.kind=='selected' then
         record.selection=catalog.selection
         if slot and #catalog.chapters>0 then

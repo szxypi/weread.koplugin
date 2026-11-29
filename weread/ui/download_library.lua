@@ -421,6 +421,30 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
             }),true)}},
             {{text=_('Saved E-Ink chapters'),callback=action(open({cached=true,saved_plan=entry.record}))}},
         }
+        if entry.record.downloadable then
+            buttons[#buttons+1]={{text=_('Finish offline'),callback=action(function()
+                local messages={
+                    incomplete='Some chapters are missing or unusable. Read saved chapters or reconnect to finish the download.',
+                    busy='This download is in use. Try again after the other task finishes.',
+                    verification='The saved download needs verification. Connect to continue.',
+                }
+                run(host,ready,_('Checking saved chapters…'),function()
+                    local scope=host.settings:get_auth_scope()
+                    if not scope then return {error='changed'} end
+                    local store=Plan:new(host.library_db,scope,'eink')
+                    return require('weread.lib.native_direct_batch').finish_offline(host.settings,scope.vid,store,entry.record,
+                        function() return ready() and host.settings:auth_scope_matches(scope) end)
+                end,function(result)
+                    if result and result.ok then
+                        changed(entry,view,menu)
+                        host:showInfo(_('Saved E-Ink chapters verified. Download completed.'))
+                    else
+                        host:showInfo(_(result and messages[result.error]
+                            or 'Could not finish this download. Refresh the list and try again.'))
+                    end
+                end,{cancellable=true})
+            end)}}
+        end
     end
     buttons[#buttons+1]={{text=_(plan_action(entry)),
         callback=action(function() confirm_plan_action(host,entry,view,menu,current,changed) end)}}

@@ -82,8 +82,8 @@ def run_publication_cases(runtime, server, candidate, width, height, dpi, payloa
                    EMULATE_READER_W=str(width), EMULATE_READER_H=str(height), EMULATE_READER_DPI=str(dpi), WEREAD_SYNTHETIC='1')
         command = [str(runtime/'luajit'), str(REPO/'spec/koreader/native_direct_batch_probe.lua'), str(REPO)]
 
-        def launch(mode, offline=False):
-            child = subprocess.run(command, input=json.dumps(dict(payload, mode=mode)), text=True,
+        def launch(mode, offline=False, **options):
+            child = subprocess.run(command, input=json.dumps(dict(payload, mode=mode, **options)), text=True,
                                    env=env, cwd=runtime, capture_output=True, timeout=150)
             if child.returncode:
                 raise AssertionError(child.stdout[-6000:] + child.stderr[-6000:])
@@ -131,9 +131,10 @@ def run_publication_cases(runtime, server, candidate, width, height, dpi, payloa
         launch('offline_task_range', offline=True)
         assert server.chapters == ['37', '38']
         server.catalog_faults = ['transport', 429]
-        launch('range_reopen')
+        launch('range_reopen', keep_plan_after_resume=True)
         assert server.chapters == ['37', '38', '38'], 'resuming after a crash downloaded an already saved chapter'
         launch('offline_retry', offline=True)
+        launch('offline_task_finish', offline=True)
         assert server.chapters == ['37', '38', '38'] and server.valid and not server.leaked
         print(f'PASS: durable E-Ink chapter publication, whole-process loss and offline resume at {width}x{height}')
 

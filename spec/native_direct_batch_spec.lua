@@ -4,7 +4,16 @@ local capacity_mode,reserved,acquires,scans,releases
 local opened_copies
 local repair_attempts,repair_results,published
 package.preload['weread.lib.native_direct_cache']=function() return {
-    list=function(_,_,_,_,selection) cache_selection=selection;return rows end,
+    list=function(_,_,_,_,selection,filter)
+        cache_selection=selection
+        if not filter then return rows end
+        local filtered={}
+        for _,entry in ipairs(rows) do if filter(entry) then filtered[#filtered+1]=entry end end
+        return filtered
+    end,
+    acquire=function()
+        return {owns=function() return true end,release=function() releases=releases+1 end}
+    end,
     open=function(_,_,_,entry)
         opened_copies[#opened_copies+1]=entry.missing_images
         return usable[entry.chapter_uid] and not entry.damaged and {missing_images=entry.missing_images}
@@ -71,6 +80,32 @@ local function run(range,on_progress)
 end
 local checks=0
 local function expect(value,message) checks=checks+1;assert(value,message) end
+do
+    setup()
+    rows[1].book_id='42'
+    local plan={book_id='42',version=1,digest='digest',count=3,first=1,last=3,downloadable='101',revision='current'}
+    local store={read=function() return plan end}
+    local removed=0
+    store.remove=function(_,id,latest,current)
+        assert(id=='42' and latest==plan and current())
+        removed=removed+1;return true
+    end
+    local function finish(record)
+        return Batch.finish_offline({},'123',store,record or plan,function() return live end)
+    end
+    expect(finish().error=='incomplete' and removed==0 and releases==1,'missing chapter retired the download')
+    rows[2]={book_id='42',chapter_uid='3',book_version=2,catalog_sha256='digest',catalog_order=3,catalog_count=3,missing_images=0}
+    usable['3']=true
+    expect(finish().error=='incomplete' and removed==0,'a different edition completed the download')
+    rows[2].book_version=1;rows[2].damaged=true
+    expect(finish().error=='incomplete' and removed==0,'an unusable copy completed the download')
+    rows[2].damaged=false
+    expect(finish({book_id='42',revision='old'}).error=='changed' and removed==0,'a stale confirmation retired the download')
+    expect(finish().ok and removed==1 and releases==4 and #downloads==0,
+        'one inaccessible chapter prevented the completion of otherwise fully saved chapters')
+    plan.downloadable=nil
+    expect(finish().error=='verification' and removed==1,'legacy download was closed without online availability evidence')
+end
 setup();local result=run()
 expect(result.ok and result.saved==1 and result.downloaded==1 and result.unavailable==1 and result.missing==1,
     'batch did not distinguish verified, downloaded and unavailable chapters')

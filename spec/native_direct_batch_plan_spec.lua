@@ -87,6 +87,16 @@ assert(not restored.saved_only and restored.revision~=retained.revision)
 local imported=assert(Plan.standard_catalog('CB_Fixture',0,chapters))
 assert(plain:begin(imported,nil,nil,current) and not reopened:read('CB_Fixture',current))
 assert(after_restart:remove('43',restored,current) and not plain:read('43',current) and reopened:read('43',current))
+local offline_catalog={book_id='77',version=1,reading_digest=string.rep('a',64),
+    chapters={{downloadable=true},{downloadable=false},{downloadable=true}}}
+local offline=assert(reopened:begin(offline_catalog,{first=2,last=3},nil,current))
+assert(offline.downloadable=='01','the plan dropped the confirmed availability of a selected range')
+assert(reopened:read('77',current).downloadable=='01' and reopened:list(current,'77')[1].downloadable=='01')
+for _,invalid in ipairs({'1','10x','00',true}) do
+    offline.downloadable=invalid
+    assert(not reopened:verified(offline,'77'),'invalid offline evidence passed validation')
+end
+assert(reopened:remove('77',assert(reopened:read('77',current)),current))
 local selections=Plan:new(library,scope,'selected')
 local third={chapterUid='19',chapterIdx=3}
 local picked=assert(selections:begin(Plan.standard_catalog('43',7,{chapters[1],third}),nil,nil,current))

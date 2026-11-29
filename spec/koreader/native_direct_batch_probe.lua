@@ -22,9 +22,10 @@ local function pump(predicate)
         UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
     end
 end
-if input.mode=='offline_task_range' then
+if input.mode=='offline_task_range' or input.mode=='offline_task_finish' then
     assert(dofile(assert(arg[1])..'/spec/koreader/offline_network_guard.lua')())
-    dofile(arg[1]..'/spec/koreader/native_direct_task_range_case.lua')(home,scope,settings,pump)
+    dofile(arg[1]..'/spec/koreader/native_direct_task_range_case.lua')(
+        home,scope,settings,pump,input.mode=='offline_task_finish')
     print('WEREAD_DIRECT_BATCH='..json.encode{ok=true,mode=input.mode,network_blocked=true});os.exit(0)
 end
 if input.mode=='publication_sync' then
@@ -700,6 +701,9 @@ end
 local function pending_plan()
     return require('weread.lib.native_direct_batch_plan'):new(host.library_db,scope):read('42',function() return true end)
 end
+if range_reopen and input.keep_plan_after_resume then
+    host.library_db.deleteProfileStateIf=function() return false end
+end
 host:showBookMenu({book_id='42',title='Synthetic',author='Fixture',chapters={}})
 local view=assert(host._book_detail_view);local action
 local util=require('weread.lib.plugin_util')
@@ -907,11 +911,16 @@ else
             or (input.mode=='locked' or input.mode=='range') and '0' or input.mode=='cleanup_redownload' and '2' or '3'
         local unavailable=(input.mode=='locked' or range_mode and not range_retry) and '1' or '0'
         local missing=input.mode=='range_damaged_copy' and '1' or '0'
-        if repair_seed then
+        if range_reopen and input.keep_plan_after_resume then
+            assert(text==tr('E-Ink chapters were saved. Open Downloads to read them or retry closing the unfinished task.')
+                and pending_plan().downloadable=='11',text)
+        elseif repair_seed then
             assert(text==T(template,2,0,0,2),text)
             check_repair_copies(false)
         else assert(text==T(template,downloaded,saved,unavailable,missing),text) end
-        if range_retry or range_reopen then assert(not pending_plan(),'completed batch left a resume offer') end
+        if range_retry or range_reopen and not input.keep_plan_after_resume then
+            assert(not pending_plan(),'completed batch left a resume offer')
+        end
     end
     assert(not host._native_direct_reading and not host.busy_message)
 end
