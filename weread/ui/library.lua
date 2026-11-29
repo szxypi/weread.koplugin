@@ -3750,7 +3750,8 @@ function M:openChapter(book, chapter, on_downloaded, options)
             local candidates=result.checkpoints
             result.checkpoints=nil
             return require('weread.ui.checkpoint_reading').open(self,book,chapter_id,candidates,current,{
-                owner=options.owner,on_unavailable=function() return finish(result) end,
+                owner=options.owner,preserve_catalog=options.preserve_catalog,
+                on_unavailable=function() return finish(result) end,
             })
         elseif cached_only then
             return unavailable(options.on_cache_miss)

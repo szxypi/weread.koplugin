@@ -43,7 +43,7 @@ function M.resumeSelection(host,book,chapters,reference,current)
     if current() then host:showInfo(_(selection_changed)) end
 end
 
-function M.cachedTargets(host,entry,page_current,allow_previous_version)
+function M.cachedTargets(host,entry,page_current,allow_previous_version,catalog_stamp)
     local scope=host.settings:get_auth_scope()
     local id=Access.display_book_id(entry.book.bookId)
     if not scope or not id or (entry.kind~='standard' and entry.kind~='selected') then return end
@@ -62,8 +62,7 @@ function M.cachedTargets(host,entry,page_current,allow_previous_version)
         bookVersion=record.version,intro=saved.intro or entry.book.intro,cover=saved.cover or entry.book.cover,
         cache_dir=saved.cache_dir,
         cached_full_book=saved.cached_full_book,cached_file=saved.cached_file,cached_chapters=saved.cached_chapters}
-    local function match(raw)
-        local chapters=Reading.catalog(raw)
+    local function match(chapters)
         if not chapters or not current() then return end
         if store:range(record,Plan.standard_catalog(id,record.version,chapters)) then return chapters end
         if entry.kind=='selected' then
@@ -74,22 +73,32 @@ function M.cachedTargets(host,entry,page_current,allow_previous_version)
     if record.slot then
         local workspace=M.checkpointWorkspace(host,entry,{book=book,plan=record})
         if workspace then
+            local path=catalog_stamp and Content.download_catalog_path(workspace)
+            local stamp=catalog_stamp and catalog_stamp(path)
             local raw,complete=Content.load_download_catalog(workspace)
-            chapters=match(raw)
+            local catalog=Reading.catalog(raw)
+            chapters=match(catalog)
             if chapters and not previous_version and (complete or entry.kind=='standard') then
-                position_catalog=Reading.catalog(raw)
+                position_catalog=catalog
+            end
+            if catalog_stamp then
+                if position_catalog and stamp and catalog_stamp(path)==stamp and current() then
+                    return {position_catalog=position_catalog,plan=record,path=path,stamp=stamp}
+                end
+                return
             end
         end
     end
+    if catalog_stamp then return end
     -- An older task must have its own matching catalog. The shared catalog
     -- may describe the same chapter IDs in the current edition.
     if previous_version then
         if chapters and current() then return {book=book,chapters=chapters,plan=record,previous_version=true} end
         return
     end
-    chapters=chapters or match(host.library_db:getChapters(id))
+    chapters=chapters or match(Reading.catalog(host.library_db:getChapters(id)))
     if not chapters and current() then
-        chapters=match(Content.load_catalog_cache(host.client,host.settings,book))
+        chapters=match(Reading.catalog(Content.load_catalog_cache(host.client,host.settings,book)))
         book.chapters=nil
     end
     if chapters and current() then return {book=book,chapters=chapters,position_catalog=position_catalog,plan=record} end

@@ -177,6 +177,42 @@ local function entry_for(book,id,candidate)
         intro=book.intro,cover=book.cover},record={revision=candidate.revision,slot=candidate.slot}}
 end
 
+-- Navigation needs the checked order and its freshness proof, not a scan of
+-- every chapter's content. The chapter opener verifies the selected body.
+function M.order_catalog(host,book,stamp)
+    local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
+    local id=Access.display_book_id(book.book_id or book.bookId)
+    if not scope or not id or not M.has_workspace(host,book) then return end
+    local function live()
+        return not host._weread_suspended and host.settings:auth_scope_matches(scope)
+    end
+    local latest,reference,conflict
+    for _,plan in ipairs(M.find(host,id,nil,scope,live) or {}) do
+        if plan.slot then
+            local target=Recovery.cachedTargets(host,entry_for(book,id,plan),live,false,stamp)
+            if target and (not latest or target.plan.version>latest.plan.version) then
+                latest,reference,conflict=target,plan,false
+            elseif target and target.plan.version==latest.plan.version and not conflict then
+                conflict=not same_chapter_order(latest.position_catalog,target.position_catalog)
+            end
+        end
+    end
+    if latest and not conflict then
+        return latest.position_catalog,{kind='download',scope=scope,record=reference,path=latest.path,
+            stamp=latest.stamp,version=latest.plan.version}
+    end
+end
+
+function M.order_current(host,book,snapshot,stamp)
+    if not host.library_db or stamp(snapshot.path)~=snapshot.stamp then return false end
+    local ref=snapshot.record
+    local function current()
+        return host.settings:auth_scope_matches(snapshot.scope)
+    end
+    local plan=Plan:new(host.library_db,snapshot.scope,ref.kind):read(book.book_id or book.bookId,current,ref.slot)
+    return plan and plan.revision==ref.revision
+end
+
 -- Reuse the checked catalog within a search batch. A matched file will be
 -- materialized only after the user selects a result.
 function M.search_reader(host,id,current)
@@ -261,7 +297,7 @@ function M.open(host,metadata,uid,candidates,current,options)
         return unavailable()
     end
     local function restore_missing_catalog(target)
-        if not target.position_catalog or not live() then return end
+        if options.preserve_catalog or not target.position_catalog or not live() then return end
         local path=Content.catalog_cache_path(host.settings,target.book)
         if not path or require('libs/libkoreader-lfs').symlinkattributes(path,'mode') then return end
         local fresh,changed=Access.load_cached_book(host.settings,id)

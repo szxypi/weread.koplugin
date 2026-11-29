@@ -1,6 +1,7 @@
 -- Prepare only the chapter ordinals and IDs shown in the reading quick menu.
 -- Native document methods stay on the interface process.
 local Chapters=require('weread.lib.reader_progress_chapter')
+local Catalog=require('weread.lib.cached_catalog_snapshot')
 local Claims=require('weread.lib.chapter_cache_claim')
 local Open=require('weread.ui.cached_chapter_open')
 local _=require('weread.lib.plugin_util').tr
@@ -26,8 +27,8 @@ function M.start(host, book, viewport, at_end, current, done)
     if not stamp then return done(nil) end
     local viewport_path=Chapters.combined_viewport_path(viewport)
     return Open.start(host,viewport.ui,current,function()
-        local chapters=host:ensureChaptersLoaded(book,true)
-        local result={has_catalog=chapters~=nil}
+        local chapters,source=Catalog.navigation(host,book,Open.stamp)
+        local result={has_catalog=chapters~=nil,download_version=source and source.kind=='download' and source.version or nil}
         if not chapters then return result end
         book.chapters=chapters
         local evidence=host:getChapterFileEvidence(book,file,viewport_path)
@@ -53,6 +54,9 @@ function M.start(host, book, viewport, at_end, current, done)
     end,function(result)
         if Open.stamp(file)~=stamp then return false end
         if type(result)~='table' or type(result.has_catalog)~='boolean' then return done(nil) end
+        if result.download_version and not Catalog.matches_document(viewport.document,book.book_id or book.bookId,
+            result.download_version) then result={has_catalog=false} end
+        result.from_download=result.download_version~=nil
         result.file_stamp=stamp
         return done(result)
     end,{max_bytes=65536,message=_('Loading chapter shortcuts…\nTap or press a key to cancel.')})

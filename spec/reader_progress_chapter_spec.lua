@@ -50,6 +50,9 @@ function document:getPageXPointer() return '/body/DocFragment[1]/body/p.0' end
 function document:getNormalizedXPointer(value) return value end
 function document:getHTMLFromXPointers() return '<DocFragment Source="'..render_path..'">' end
 function document:getPageFlow() return page_flow end
+local Snapshot=require('weread.lib.cached_catalog_snapshot')
+assert(Snapshot.matches_document(document,'1',1) and not Snapshot.matches_document(document,'1',2)
+    and not Snapshot.matches_document(document,'2',1),'saved chapter order accepted the wrong book or version')
 host.ui={document=document,getCurrentPage=document.getCurrentPage,handleEvent=function() end}
 host.getChapterInfoFromFile=function() return nil,nil,true,true,proof end
 local at_end={book=baseline,book_id='1',file=document.file,index=4,current='4',previous='3',next='5',

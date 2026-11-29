@@ -437,12 +437,16 @@ function Content.open_full_download_workspace(settings, book, selection, reset_s
     }
 end
 
+function Content.download_catalog_path(workspace)
+    return workspace.path .. "/catalog.json"
+end
+
 function Content.save_download_catalog(workspace, chapters, complete)
     if not complete then
         local _, saved_complete = Content.load_download_catalog(workspace)
         if saved_complete then return true end
     end
-    local path = workspace.path .. "/catalog.json"
+    local path = Content.download_catalog_path(workspace)
     local mode = require("libs/libkoreader-lfs").symlinkattributes(path .. ".part", "mode")
     if mode and mode ~= "file" then return false end
     local ok, encoded = pcall(require("json").encode, {chapters=chapters, complete=complete==true})
@@ -450,7 +454,7 @@ function Content.save_download_catalog(workspace, chapters, complete)
 end
 
 function Content.load_download_catalog(workspace)
-    local path = workspace.path .. "/catalog.json"
+    local path = Content.download_catalog_path(workspace)
     if require("libs/libkoreader-lfs").symlinkattributes(path, "mode") ~= "file" then return end
     local file = io.open(path, "rb")
     if not file then return end

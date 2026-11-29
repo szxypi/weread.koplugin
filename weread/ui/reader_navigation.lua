@@ -79,6 +79,7 @@ function M:openReaderChapter(book, chapter, options)
     end
     return self:openChapter(book, chapter, nil, {
         cached_only = cached_only,
+        preserve_catalog = options.preserve_catalog,
         background = true,
         is_current = function()
             return picker_current() and (not options.catalog_current or options.catalog_current())
@@ -230,7 +231,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     local function chapter_id(ch) return ch and tostring(ch.chapterUid or ch.chapterId or '') or nil end
     local current_id,previous_id,next_id=chapter_id(current_chapter),chapter_id(previous_chapter),chapter_id(next_chapter)
     local expected_chapter={book=identity,book_id=tostring(book_id),file=file_path,index=current_idx,
-        current=current_id,previous=previous_id,next=next_id}
+        current=current_id,previous=previous_id,next=next_id,from_download=projection and projection.from_download}
     if partial and current_idx then
         expected_chapter.combined_file,expected_chapter.combined_opf=proof.file_id,proof.opf_hash
         expected_chapter.from_viewport=true
@@ -257,7 +258,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
                 still_at_end=function() return Context.same_location(ending,location()) end
                 expected_next={book=identity,book_id=tostring(book_id),file=file_path,index=tail_preview.index,
                     current=tail_preview.current,previous=tail_preview.previous,next=tail_preview.next,
-                    combined_file=proof.file_id,combined_opf=proof.opf_hash}
+                    combined_file=proof.file_id,combined_opf=proof.opf_hash,from_download=projection and projection.from_download}
             end
         end
     end
@@ -454,9 +455,11 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             end
             if projection and current_idx and not is_full_book then
                 local Estimate=require('weread.lib.reader_whole_estimate')
-                return require('weread.ui.cached_chapter_open').start(self,reader_ui,still_current,function()
+                local Open=require('weread.ui.cached_chapter_open')
+                return Open.start(self,reader_ui,still_current,function()
                     local fresh=ReadAccess.load_cached_book(self.settings,book_id)
-                    local catalog=matching_book(fresh) and self:ensureChaptersLoaded(fresh,true)
+                    local catalog=matching_book(fresh) and require('weread.lib.cached_catalog_snapshot').navigation(
+                        self,fresh,Open.stamp)
                     if not catalog or chapter_id(catalog[current_idx])~=current_id
                         or chapter_id(catalog[current_idx-1])~=previous_id
                         or chapter_id(catalog[current_idx+1])~=next_id then return {changed=true} end

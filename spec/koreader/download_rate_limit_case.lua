@@ -456,6 +456,9 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 local Source=require('weread.lib.position_source')
                 local origin=read_saved(2)
                 local from_path=origin.document.file
+                local origin_host=origin.weread
+                local catalog_path=Content.catalog_cache_path(origin_host.settings,book(origin_host))
+                assert(origin_host.library_db:putChapters(id,{}) and os.remove(catalog_path))
                 local neighbor=selected and '1' or '3'
                 assert(not book(origin.weread).cached_chapters[neighbor],'neighbor already had a published EPUB')
                 local direction=selected and 'previous_chapter' or 'next_chapter'
@@ -476,7 +479,6 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                             end
                         end
                     end)
-                    local origin_host=origin.weread
                     local pid=assert(origin_host._cached_chapter_open.worker.job).pid
                     origin_host:onSuspend()
                     origin_host:onResume()
@@ -489,7 +491,16 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                     request('/__control',{match=path,times=-1,skip=0,status=503})
                     set_offline(false)
                 end
-                choose(direction)
+                if selected then
+                    choose(direction)
+                else
+                    local old_action=G_reader_settings:readSetting('end_document_action')
+                    G_reader_settings:saveSetting('end_document_action','next_file')
+                    origin.rolling:onGotoPage(origin.document:getPageCount())
+                    origin.rolling:onGotoViewRel(1)
+                    if old_action then G_reader_settings:saveSetting('end_document_action',old_action)
+                    else G_reader_settings:delSetting('end_document_action') end
+                end
                 pump(function() return Reader.instance and Reader.instance.document.file~=from_path end)
                 if not selected then
                     set_offline(true)
@@ -498,6 +509,8 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 local target=Reader.instance
                 assert(Source.read_document(target.document,id,neighbor),'adjacent control opened the wrong chapter')
                 assert(book(target.weread).cached_chapters[neighbor]==target.document.file)
+                assert(not lfs.symlinkattributes(catalog_path) and not target.weread.library_db:getChapters(id),
+                    'reading from the saved order changed the regular chapter catalog')
                 choose(selected and 'next_chapter' or 'previous_chapter')
                 pump(function() return Reader.instance and Reader.instance.document.file==from_path end)
                 if selected then

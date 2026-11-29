@@ -37,6 +37,10 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
             return Catalog.current(host,book,result.catalog,Open.stamp)
         end
         if not catalog_current() then return on_unavailable('changed') end
+        local from_download=result.catalog.kind=='download'
+        if from_download and not Catalog.matches_document(viewport.document,request.book_id,result.catalog.version) then
+            return on_unavailable('order_unavailable',current)
+        end
         if result.proof and (not Claims.document_matches(result.proof,viewport.document,request.book_id)
             or not Chapters.combined_main_flow(viewport.document))
             or result.retained and not Claims.document_single(viewport.document,request.book_id,result.retained) then
@@ -54,7 +58,8 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
         end
         local chapter=result.chapter
         if type(chapter)~='table' or type(chapter.chapterUid)~='string' then return on_unavailable('changed') end
-        return host:openReaderChapter(book,chapter,{cached_only=cached_only,catalog_current=catalog_current,
+        return host:openReaderChapter(book,chapter,{cached_only=cached_only or from_download or expected and expected.from_download,
+            preserve_catalog=from_download,catalog_current=catalog_current,
             get_current_chapter=verified_origin,is_current=current})
     end,{max_bytes=65536,message=_('Checking chapter order…\nTap or press a key to cancel.')})
     return true

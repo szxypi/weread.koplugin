@@ -25,8 +25,26 @@ function M.read(host,book,stamp)
     return chapters,{kind='sqlite',path=path,stamp=file_stamp,revision=revision}
 end
 
+function M.navigation(host,book,stamp)
+    local catalog,source=M.read(host,book,stamp)
+    if catalog or not source then return catalog,source end
+    local saved,snapshot=require('weread.ui.checkpoint_reading').order_catalog(host,book,stamp)
+    if saved then snapshot.regular=source;return saved,snapshot end
+    return nil,source
+end
+
+function M.matches_document(document,book_id,version)
+    local identity=require('weread.lib.book_file_identity').read_document(document,book_id)
+    return identity.book_id==tostring(book_id)
+        and (version==0 or identity.book_version==0 or version==identity.book_version)
+end
+
 function M.current(host,book,source,stamp)
     if not source then return false end
+    if source.kind=='download' then
+        return M.current(host,book,source.regular,stamp)
+            and require('weread.ui.checkpoint_reading').order_current(host,book,source,stamp)
+    end
     if source.kind=='inline' then
         return (source.settings or source.metadata)~=nil and type(book.chapters)=='table' and #book.chapters>0
             and stamp(host.settings.settings_file)==source.settings

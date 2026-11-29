@@ -287,6 +287,28 @@ assert(earlier.previous_version and earlier.book.bookVersion==7 and not earlier.
 Content.load_download_catalog=function() return {chapters[1]},true end
 assert(not Recovery.cachedTargets(host,entry,current,true),'a mismatched earlier catalog passed verification')
 
+do
+    local get_book=host.settings.get_book
+    host.settings.get_book=function() return {book_id='900001',bookVersion=7} end
+    Content.load_download_catalog=function() return chapters,true end
+    local path='/fixture/workspace/catalog.json'
+    Content.download_catalog_path=function(where) assert(where==backup);return path end
+    local function stamp(file)
+        assert(file==path)
+        return 'unchanged'
+    end
+    local catalog_only=assert(Recovery.cachedTargets(host,entry,current,false,stamp))
+    assert(catalog_only.path==path and catalog_only.stamp=='unchanged'
+        and #catalog_only.position_catalog==#chapters)
+    local reads=0
+    assert(not Recovery.cachedTargets(host,entry,current,false,function(file)
+        assert(file==path)
+        reads=reads+1
+        return tostring(reads)
+    end),'a catalog replaced during the read supplied chapter order')
+    host.settings.get_book=get_book
+end
+
 local root='/fixture/900001'
 local parent=root..'/.weread-download-resume'
 local workspace_path=parent..'/'..scoped

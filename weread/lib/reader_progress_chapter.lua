@@ -154,7 +154,7 @@ end
 function M.prepare_adjacent(host,request,expected,stamp)
     local book=ReadAccess.load_cached_book(host.settings,request.book_id)
     if not book or expected and not M.same_book_identity(book,expected.book) then return nil end
-    local catalog,source=Catalog.read(host,book,stamp)
+    local catalog,source=Catalog.navigation(host,book,stamp)
     if source==false then return nil end
     local result={identity=M.book_identity(book),catalog=source}
     if type(catalog)~='table' or #catalog==0 then
