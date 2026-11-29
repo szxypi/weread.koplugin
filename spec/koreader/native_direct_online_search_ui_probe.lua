@@ -99,13 +99,49 @@ if input.case=='offline_scan' then
 else
     assert(require('weread.lib.native_credentials'):new(settings):save(input.credentials,scope,0,1))
 end
+local checkpoint=input.case=='checkpoint' or input.case=='checkpoint_interrupt'
+local checkpoint_plan,checkpoint_path,checkpoint_bytes
+if checkpoint then
+    local Content=require('weread.lib.content')
+    local Source=require('weread.lib.position_source')
+    local Plan=require('weread.lib.native_direct_batch_plan')
+    local db=require('weread.lib.library_db'):new(settings)
+    local id='42'
+    local current=function() return settings:auth_scope_matches(scope) end
+    local entry=assert(require('weread.lib.native_direct_cache').identify(settings,scope.vid,input.path,current))
+    local target={book_id=id,bookVersion=entry.book_version,title='Synthetic saved search',cached_chapters={}}
+    local catalog={{chapterUid='37',chapterIdx=1,title='First chapter',wordCount=500},
+        {chapterUid='38',chapterIdx=2,title='Second chapter',wordCount=500}}
+    local row=catalog[2]
+    local selected=assert(Plan.standard_catalog(id,entry.book_version,{row}))
+    local store=Plan:new(db,scope,'selected')
+    checkpoint_plan=assert(store:begin(selected,nil,nil,current))
+    local lease=assert(require('weread.lib.book_operation').prepare(Content.book_resolved_dir(settings,id,target)))
+    local marker=require('weread.lib.crypto').sha256_hex(store.account..':'..selected.reading_digest)
+    local workspace=assert(Content.open_full_download_workspace(settings,target,marker))
+    workspace.checkpoint_scope=assert(store:checkpointScope(checkpoint_plan))
+    assert(Content.save_full_download_css(workspace,''))
+    local source=assert(Source.capture(target,row,input.checkpoint_raw,input.checkpoint_format))
+    local receipt=assert(Content.store_position_source(workspace,target,row,source))
+    local body=input.checkpoint_format=='web_txt' and Content.txt_to_xhtml(input.checkpoint_raw) or input.checkpoint_raw
+    assert(Content.save_full_download_chapter(workspace,row,1,body,entry.book_version,receipt))
+    checkpoint_path=assert(Content.full_download_checkpoint_path(workspace,row,1))
+    local file=assert(io.open(checkpoint_path,'rb'));checkpoint_bytes=file:read('*a');assert(file:close())
+    lease:release()
+    settings:set('books',{[id]=target});settings:flush()
+    assert(db:putChapters(id,catalog))
+end
 local loader=require('pluginloader');loader.enabled_plugins,loader.disabled_plugins,loader.loaded_plugins={},{},{}
 for _,item in ipairs(loader:_discover()) do if item.name=='weread' then loader:_load{item} end end
 assert(#loader.enabled_plugins==1)
 local UI=require('ui/uimanager');local socket=require('socket');local Reader=require('apps/reader/readerui')
 local function wait(predicate)
     local deadline=socket.gettime()+100
-    while not predicate() do assert(socket.gettime()<deadline,'native online search timeout');UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01) end
+    local line=debug.getinfo(2,'l').currentline
+    while not predicate() do
+        assert(socket.gettime()<deadline,'native online search timeout at line '..line)
+        UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+    end
 end
 Reader:showReader(input.path);wait(function() return Reader.instance and Reader.instance.weread end)
 local reader=Reader.instance;local host=reader.weread
@@ -232,11 +268,41 @@ if input.case=='fallback' then
     print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,offline_fallback=true});return
 end
 local target=owner.value[1];assert(target.chapter_uid==input.uid)
+local expected_checkpoint_position
+if checkpoint then
+    local Target=require('weread.lib.book_search_target')
+    expected_checkpoint_position=assert(Target.project(input.checkpoint_raw,'42',target,input.checkpoint_format))
+    local Recovery=require('weread.ui.download_recovery')
+    local request={kind='selected',book={bookId='42'},record=checkpoint_plan}
+    local saved=assert(Recovery.cachedTargets(host,request,function() return true end),'selected fixture catalog differs')
+    local workspace=assert(Recovery.checkpointWorkspace(host,request,saved),'selected fixture workspace missing')
+    local Content=require('weread.lib.content')
+    local html,_,_,source=Content.load_completed_download_chapter(
+        workspace,saved.chapters[1],1,Content.load_full_download_css(workspace))
+    assert(html and source,'selected fixture source or receipt is incomplete')
+end
 local item
 for _,candidate in ipairs(owner.menu.item_table) do
     if candidate.select_enabled~=false and candidate.text:find(input.keyword,1,true) then item=candidate end
 end
-assert(item);owner.menu:onMenuSelect(item)
+assert(item)
+local function disconnect()
+    link=false
+    host:onNetworkDisconnected()
+end
+if input.case=='checkpoint' then disconnect() end
+if input.case=='checkpoint_interrupt' then
+    local resolver=require('weread.lib.native_direct_online_search_target')
+    local resolve=resolver.resolve
+    resolver.resolve=function(...) socket.sleep(.8);return resolve(...) end
+end
+owner.menu:onMenuSelect(item)
+if input.case=='checkpoint_interrupt' then
+    local job=assert(owner.navigation)
+    assert(job.worker.job and job.on_disconnect)
+    disconnect()
+    assert(owner.navigation and owner.navigation~=job and not job.worker.job)
+end
 if input.case=='cancel' or input.case=='download' or input.case=='denied' then
     wait(function() return host.checked_message or owner.navigation and owner.navigation.confirm end)
     assert(not host.checked_message and owner.navigation and owner.navigation.confirm,'missing download confirmation')
@@ -259,11 +325,29 @@ if input.case=='mismatch' then
 end
 local destination
 if input.case=='same' then destination=reader
-else wait(function() return Reader.instance and Reader.instance~=reader end);destination=Reader.instance end
+else
+    wait(function() return host.checked_message or Reader.instance and Reader.instance~=reader end)
+    assert(not host.checked_message,host.checked_message)
+    destination=Reader.instance
+end
 local active=assert(destination.weread)
+if checkpoint then
+    wait(function()
+        local selected=active.progress_sync and active.progress_sync:current_source_target()
+        return active.source_navigation and active.source_navigation.state=='ready'
+            and selected and selected.chapter_uid==input.uid and selected.chapter_offset==expected_checkpoint_position.chapter_offset
+    end)
+    local saved=assert(active.settings:get_book('42'))
+    assert(saved.cached_chapters[input.uid]==destination.document.file and not active.progress_sync.verified)
+    local Plan=require('weread.lib.native_direct_batch_plan')
+    local store=Plan:new(active.library_db,assert(active.settings:get_auth_scope()),'selected')
+    assert(store:read('42',function() return true end).revision==checkpoint_plan.revision)
+    local file=assert(io.open(checkpoint_path,'rb'));assert(file:read('*a')==checkpoint_bytes and file:close())
+end
 wait(function() return host.checked_message or active.checked_message
     or not active._native_online_search_incoming and not active._native_online_search_open and not owner.navigation end)
 assert(not host.checked_message and not active.checked_message,'verified navigation failed')
 local matches=assert(destination.document:findAllText(input.keyword,false,0,5,false,0));assert(#matches==1 and matches[1].start)
 assert(destination.document:isXPointerInCurrentPage(matches[1].start),'search result opened the wrong page')
-print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,visible=true,cross=destination~=reader})
+print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,visible=true,cross=destination~=reader,
+    checkpoint_kept=checkpoint or nil})

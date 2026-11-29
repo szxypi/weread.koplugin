@@ -1441,6 +1441,7 @@ local zh = {
     ["Failed to clear underlines and thoughts: %1"] = "清除划线和想法失败：%1",
     ["Remove"] = "移除",
     ["Could not locate this search result in the original text. Try downloading the chapter again."] = "无法在原文中定位此搜索结果，请尝试重新下载章节。",
+    ["No matching source is saved for this result. Search downloaded chapters or reconnect."] = "本机没有与这条结果匹配的原文。可搜索已下载章节，或联网后重试。",
     ["Locating search result…"] = "正在定位搜索结果…",
     ["No matching downloaded chapter. Download it and locate this search result?"] = "尚未下载匹配的章节，是否下载并定位此搜索结果？",
     ["Settings"] = "设置",

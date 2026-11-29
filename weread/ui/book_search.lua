@@ -92,8 +92,10 @@ end
 
 function M.network_disconnected(host)
     local owner=host._book_search_owner
-    if not owner or not (owner.job or owner.recovery) then return end
+    if not owner then return end
     if not current(host,owner) then M.cancel(host);return end
+    if owner.navigation and owner.navigation.on_disconnect then owner.navigation.on_disconnect() end
+    if not (owner.job or owner.recovery) then return end
     stop_work(host,owner)
     stop_recovery(host,owner)
     offline_search(host,owner)

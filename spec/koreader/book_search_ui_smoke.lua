@@ -2,6 +2,8 @@
 require('setupkoenv')
 local home,evidence=assert(os.getenv('KO_HOME')),assert(os.getenv('WEREAD_EVIDENCE'))
 local missing=os.getenv('WEREAD_TEST_SEARCH_MISSING')=='1'
+local checkpoint_kind=os.getenv('WEREAD_TEST_SEARCH_CHECKPOINT')
+if checkpoint_kind=='' then checkpoint_kind=nil end
 local catalog_missing=os.getenv('WEREAD_TEST_SEARCH_CATALOG_MISSING')=='1'
 local renewal_test=os.getenv('WEREAD_TEST_SEARCH_RENEWAL')=='1'
 local imported=os.getenv('WEREAD_TEST_SEARCH_CB')=='1'
@@ -256,7 +258,7 @@ if offline_fallback then
     os.exit(0)
 end
 local last_info
-if renewal_test then
+if renewal_test or checkpoint_kind then
     local show_info=plugin.showInfo
     function plugin:showInfo(message,...) last_info=message;return show_info(self,message,...) end
 end
@@ -566,8 +568,49 @@ if long_catalog then assert(#owner.chapters==long_catalog and owner.state.order[
 UI:forceRePaint();Device.screen:shot(evidence..'/book-search-results.png')
 local expected=assert(require('weread.lib.book_search_target').project(bodies[second_uid],book_id,owner.value[2]))
 local before_navigation=tonumber(network[0])
+local plan,receipt_path,receipt
+if checkpoint_kind then
+    local Plan=require('weread.lib.native_direct_batch_plan')
+    local store=Plan:new(plugin.library_db,assert(plugin.settings:get_auth_scope()),checkpoint_kind)
+    local all=assert(require('weread.ui.book_reading').catalog(chapters))
+    local selected=checkpoint_kind=='selected'
+    local candidate=assert(Plan.standard_catalog(book_id,book.bookVersion,selected and {all[2]} or all))
+    local function live() return true end
+    plan=assert(store:begin(candidate,nil,nil,live))
+    local lease=assert(require('weread.lib.book_operation').prepare(Content.book_resolved_dir(settings,book_id,book)))
+    local selection=selected and require('weread.lib.crypto').sha256_hex(store.account..':'..candidate.reading_digest)
+    local workspace=assert(Content.open_full_download_workspace(settings,book,selection))
+    workspace.checkpoint_scope=assert(store:checkpointScope(plan))
+    assert(Content.save_full_download_css(workspace,''))
+    local function save(raw,source)
+        local position=assert(Content.store_position_source(workspace,book,all[2],source))
+        assert(Content.save_full_download_chapter(workspace,all[2],selected and 1 or 2,raw,book.bookVersion,position))
+    end
+    local changed=bodies[second_uid]:gsub('amberneedle','cobalttext')
+    save(changed,assert(Source.capture(book,all[2],changed,'web_xhtml')))
+    lease:release()
+    local origin,location=reader.document.file,reader.document:getXPointer()
+    plugin.isNetworkConnected=function() return false end
+    plugin.isNetworkLinkAvailable=plugin.isNetworkConnected
+    plugin.isNetworkOnline=function() error('saved search lookup attempted to probe the Internet',0) end
+    plugin:onNetworkDisconnected()
+    owner.menu:onMenuSelect(hit_item(owner.menu,2))
+    wait(function() return not owner.navigation end)
+    assert(last_info==require('weread.lib.i18n').tr(
+        'No matching source is saved for this result. Search downloaded chapters or reconnect.'))
+    local notice=UI:getTopmostVisibleWidget()
+    if notice and notice~=owner.menu then UI:close(notice) end
+    assert(reader.document.file==origin and reader.document:getXPointer()==location and #owner.value==2
+        and not plugin.settings:get_book(book_id).cached_chapters[second_uid] and tonumber(network[0])==before_navigation)
+    lease=assert(require('weread.lib.book_operation').prepare(Content.book_resolved_dir(settings,book_id,book)))
+    save(bodies[second_uid],sources[second_uid])
+    lease:release()
+    receipt_path=assert(Content.full_download_checkpoint_path(workspace,all[2],selected and 1 or 2))
+    local file=assert(io.open(receipt_path,'rb'))
+    receipt=file:read('*a');assert(file:close())
+end
 owner.menu:onMenuSelect(hit_item(owner.menu,2))
-if missing then
+if missing and not checkpoint_kind then
     wait(function() return owner.navigation and owner.navigation.confirm end)
     assert(tonumber(network[0])==before_navigation,'lookup requested network before download confirmation')
     local confirmation=owner.navigation.confirm
@@ -588,9 +631,20 @@ wait(function()
 end)
 assert(reader.document:isXPointerInCurrentPage(assert(plugin.progress_sync.source_anchor).xpointer))
 assert(not plugin.progress_sync.verified and not plugin.read_report.job)
-assert(not missing or tonumber(network[0])>before_navigation)
+assert(not missing or checkpoint_kind or tonumber(network[0])>before_navigation)
 local result={result='PASS',pages=2,results=2,
     verified_navigation=true,network_worker=worker_used,downloaded=missing,catalog_downloaded=catalog_missing}
+if checkpoint_kind then
+    local saved=assert(plugin.settings:get_book(book_id))
+    local Plan=require('weread.lib.native_direct_batch_plan')
+    local active=Plan:new(plugin.library_db,assert(plugin.settings:get_auth_scope()),checkpoint_kind)
+    local file=assert(io.open(receipt_path,'rb'))
+    assert(file:read('*a')==receipt and file:close())
+    assert(active:read(book_id,function() return true end).revision==plan.revision
+        and saved.cached_chapters[second_uid]==reader.document.file and tonumber(network[0])==before_navigation)
+    result.checkpoint,result.unmatched_kept,result.checkpoint_kept=checkpoint_kind,true,true
+    result.downloaded,result.offline_network_requests=false,tonumber(network[0])-before_navigation
+end
 if renewal_test then result.renewal_scenarios=true end
 if imported then result.imported_search=true end
 if cancel_resume then result.cancel_resume=true end

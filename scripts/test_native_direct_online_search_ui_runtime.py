@@ -15,7 +15,7 @@ import test_native_direct_position_runtime as fixture
 
 REPO=Path(__file__).resolve().parent.parent
 CASES=('same','cached','download','cancel','denied','mismatch','offline','fallback',
-       'service_down','disconnect_input','offline_scan')
+       'service_down','disconnect_input','offline_scan','checkpoint','checkpoint_interrupt')
 
 
 class Handler(fixture.Handler):
@@ -85,9 +85,12 @@ def main():
                         uid='37' if case in ('same','mismatch','offline','disconnect_input','service_down') else '38'
                         keyword='Unique paragraph 0100' if uid=='37' else 'Target paragraph 0100'
                         payload.update(uid=uid,keyword=keyword);server.uid,server.keyword=uid,keyword
+                        if case.startswith('checkpoint'):
+                            payload.update(checkpoint_raw=fixture.TXT2 if args.txt else fixture.BODY2,
+                                           checkpoint_format='web_txt' if args.txt else 'web_xhtml')
                         server.mode='cross_denied' if case=='denied' else 'mismatch' if case=='mismatch' else 'match';server.calls=[]
                         child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_online_search_ui_probe.lua'),str(REPO)],
-                            input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=240)
+                            input=json.dumps(payload,ensure_ascii=False),encoding='utf-8',env=env,cwd=runtime,capture_output=True,timeout=240)
                         result=frame(child,'WEREAD_NATIVE_ONLINE_UI=');assert result['ok'] and result['case']==case
                         if case=='offline_scan':
                             assert result['chapters']==40 and result['cancel_resume'] and result['last_hit_visible'] and not server.calls
@@ -102,6 +105,10 @@ def main():
                         elif case=='cancel':assert result['cancelled']
                         elif case=='denied':assert result['denied']
                         elif case=='mismatch':assert result['blocked']
+                        elif case.startswith('checkpoint'):
+                            assert result['visible'] and result['cross'] and result['checkpoint_kept']
+                            search=('GET','weread.qq.com','/web/book/search_v2')
+                            assert server.calls and server.calls[-1]==search and server.calls.count(search)==1,server.calls
                         else:assert result['visible'] and result['cross']==(case!='same')
                         assert server.valid and not server.leaked
                         assert not any(path in ('/web/book/read','/book/read','/book/addBookmark','/review/add') for _,_,path in server.calls)

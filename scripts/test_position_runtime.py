@@ -133,6 +133,8 @@ def main():
     parser.add_argument('--source-format', choices=('web_xhtml','web_txt'), default='web_xhtml')
     parser.add_argument('--search-scope', choices=('full','chapter'), default='full')
     parser.add_argument('--search-missing', action='store_true')
+    parser.add_argument('--search-checkpoint', choices=('standard','selected'),
+                        help='Open a displayed search result from a paused download after disconnecting')
     parser.add_argument('--search-catalog-missing', action='store_true')
     parser.add_argument('--search-long-catalog', action='store_true', help='Find and open results in chapter 20,000')
     parser.add_argument('--search-renewal', action='store_true')
@@ -202,6 +204,10 @@ def main():
     if args.search_local_download and (args.probe!='book-search' or not args.search_cb or not args.search_missing
                                        or args.search_renewal or args.search_current_fallback or args.search_catalog_missing):
         parser.error('local download fixture requires imported book search with a missing chapter')
+    if args.search_checkpoint and (args.probe!='book-search' or not args.search_missing or any((args.search_local_download,
+            args.search_catalog_missing,args.search_renewal,args.search_current_fallback,args.search_offline_fallback,
+            args.search_no_login_fallback,args.search_empty_local))):
+        parser.error('--search-checkpoint requires the missing-chapter book-search fixture')
     if args.search_local_interrupt and not args.search_local_download:
         parser.error('local interruption fixture requires local download')
     if args.search_local_restart and not args.search_local_interrupt:
@@ -296,6 +302,7 @@ def main():
                                         WEREAD_TEST_CLOUD_READ_RENEWAL=args.cloud_read_renewal or '',
                                         WEREAD_TEST_SEARCH_SCOPE=args.search_scope,
                                         WEREAD_TEST_SEARCH_MISSING='1' if args.search_missing else '0',
+                                        WEREAD_TEST_SEARCH_CHECKPOINT=args.search_checkpoint or '',
                                         WEREAD_TEST_SEARCH_CATALOG_MISSING='1' if args.search_catalog_missing else '0',
                                         WEREAD_TEST_SEARCH_LONG_CATALOG=str(LONG_CATALOG_SIZE) if args.search_long_catalog else '',
                                         WEREAD_TEST_SEARCH_RENEWAL='1' if args.search_renewal else '0',
@@ -575,6 +582,9 @@ def main():
                 if args.search_cancel_only:
                     expected=dict(result='PASS',cancelled_search=True,catalog_missing=args.search_catalog_missing,
                                   local_results=2,network_requests=0)
+                if args.search_checkpoint:
+                    expected.update(downloaded=False,checkpoint=args.search_checkpoint,unmatched_kept=True,
+                                    checkpoint_kept=True,offline_network_requests=0)
                 assert value==expected, 'online search result mismatch'
                 search_requests=(2 if args.search_local_restart else 1) if args.search_local_download else 7 if args.search_renewal else 3 if args.search_select_chapter else 2
                 if args.search_select_resume:search_requests=4
@@ -599,7 +609,9 @@ def main():
                             or event['path']=='/web/book/chapterInfos'
                             or event['path'] in {'/web/book/chapter/e_0','/web/book/chapter/e_1',
                                                  '/web/book/chapter/e_2','/web/book/chapter/e_3'}), 'unexpected modifying request'
-                if args.search_missing:
+                if args.search_checkpoint:
+                    assert not any('/web/book/chapter/' in event['path'] for event in server.events)
+                elif args.search_missing:
                     assert server.request_totals[('/web/book/chapter/e_0','')]>0, 'missing chapter was not downloaded'
                 if args.search_catalog_missing and not args.search_cancel_only:
                     assert server.request_totals[('/web/book/chapterInfos','')]>0, 'missing catalog was not loaded'

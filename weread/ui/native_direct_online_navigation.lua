@@ -8,6 +8,7 @@ local WebAccess=require('weread.lib.source_currentness')
 local Context=require('weread.lib.source_context')
 local Identity=require('weread.lib.book_file_identity')
 local Path=require('weread.lib.native_direct_path')
+local NetworkLink=require('weread.lib.network_link')
 local Navigation=require('weread.ui.my_mark_navigation')
 local _=require('weread.lib.plugin_util').tr
 local M={}
@@ -152,6 +153,10 @@ function M.open(host,entry,hit,native,web,scope,owner,expected)
 end
 function M.start(host,owner,hit,is_current)
     if not owner.native_entry or type(is_current)~='function' or not is_current(host,owner) then return false end
+    local Target=require('weread.lib.book_search_target')
+    local row=Target.row(owner.id,hit)
+    if not row then return false end
+    if not NetworkLink.available(host) then return Navigation.start(host,owner,row,is_current) end
     local reader=host.ui;local doc=reader and reader.document;local at=doc and location(reader,doc)
     local native=NativeAccess.capture(host.settings);local web=WebAccess.capture(host.settings);local scope=owner.scope
     if not at or not scope then host:showInfo(_(message()));return false end
@@ -171,6 +176,10 @@ function M.start(host,owner,hit,is_current)
             and accesses(host,native,web,scope,owner.account) and Context.same_location(at,location(reader,doc))
     end
     job.current=current
+    job.on_disconnect=function()
+        if not current() then Navigation.cancel(host,owner);return false end
+        return Navigation.start(host,owner,row,is_current)
+    end
     local function fail(reason)
         if owner.navigation~=job then return end
         local live=current();Navigation.cancel(host,owner);if live then host:showInfo(_(message(reason))) end
@@ -185,6 +194,7 @@ function M.start(host,owner,hit,is_current)
     local run
     run=function(download)
         if not current() then Navigation.cancel(host,owner);return end
+        if not NetworkLink.available(host) then return job.on_disconnect() end
         busy()
         local called,started=pcall(worker.start,worker,function()
             local resolved,why=Resolver.resolve(host.client,host.settings,owner.native_entry,doc.file,frozen,native,web,
@@ -193,6 +203,7 @@ function M.start(host,owner,hit,is_current)
         end,function(value)
             if owner.navigation~=job then return end
             if not current() then Navigation.cancel(host,owner);return end
+            if not NetworkLink.available(host) then return job.on_disconnect() end
             if job.busy and host.busy_message==job.busy then host:closeBusy() end;job.busy=nil
             local target=type(value)=='table' and value.target
             if type(target)~='table' then

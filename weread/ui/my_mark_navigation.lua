@@ -4,6 +4,7 @@ local MarkTarget=require('weread.lib.my_mark_target')
 local ThoughtTarget=require('weread.lib.my_thought_target')
 local BookmarkTarget=require('weread.lib.my_bookmark_target')
 local Context=require('weread.lib.source_context')
+local NetworkLink=require('weread.lib.network_link')
 local WorkerSettings=require('weread.lib.worker_settings')
 local UI=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
@@ -207,11 +208,18 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
             and age<=(job.downloading and 1800 or 120)
             and (not host.ui.document and not job.location or Context.same_location(job.location,at))
     end
+    job.current=current
     local function fail(message)
         if owner.navigation~=job then return end
         if not current() then M.cancel(host,owner);return end
         M.cancel(host,owner)
         host:showInfo(_(message or job.failed_label))
+    end
+    local missing_search_source='No matching source is saved for this result. Search downloaded chapters or reconnect.'
+    if owner.search_results and not owner.local_search then
+        job.on_disconnect=function()
+            if job.confirm then fail(missing_search_source) end
+        end
     end
     local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=4*1024*1024,timeout=180} end)
     if not ok then fail();return false end
@@ -225,6 +233,10 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
         job.busy=host.busy_message
     end
     local launch,handle
+    local function connected()
+        if owner.search_results then return NetworkLink.available(host) end
+        return host:isNetworkOnline()
+    end
     local function run(task,done)
         local called,started=pcall(worker.start,worker,task,function(result)
             if not current() then if owner.navigation==job then M.cancel(host,owner) end;return end
@@ -235,7 +247,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
     end
     local function download()
         if not current() then return end
-        if not host:isNetworkOnline() or not host:requireLogin(true,false) then fail();return end
+        if not connected() or not host:requireLogin(true,false) then fail();return end
         local Content=require('weread.lib.content')
         local Reading=require('weread.ui.book_reading')
         local fingerprint=WorkerSettings.fingerprint(host.settings)
@@ -285,7 +297,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
             and (not local_source_sha or result.position.raw_sha256==local_source_sha)
     end
     local function find_checkpoints()
-        if owner.search_results or local_direct or not owner.scope or not host.library_db
+        if owner.local_search or local_direct or not owner.scope or not host.library_db
             or not host.library_db.getProfileState
             or frozen.type==0 and not local_source_sha and not BookmarkTarget.can_locate(frozen,true) then return end
         return require('weread.ui.checkpoint_reading').find(host,owner.id,tostring(frozen.chapterUid),owner.scope,
@@ -294,10 +306,12 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
     local function open_checkpoint(candidates,on_unavailable,version)
         close_busy(host,job)
         job.checkpoint_owner=owner.menu or owner
+        local function cancel() if owner.navigation==job then M.cancel(host,owner) end end
         return require('weread.ui.checkpoint_reading').open(host,book,tostring(frozen.chapterUid),
             candidates,current,{
                 owner=job.checkpoint_owner,
-                on_cancel=function() if owner.navigation==job then M.cancel(host,owner) end end,
+                on_cancel=cancel,
+                on_stale=cancel,
                 on_unavailable=on_unavailable,
                 bind=function(path)
                     local bound=Target.bind_file(path,owner.id,frozen,job.request_id)
@@ -311,7 +325,11 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
     end
     local function unavailable()
         if owner.local_search or local_source_sha then fail();return end
-        if job.download_attempted or not host:isNetworkOnline() then fail();return end
+        if job.download_attempted then fail();return end
+        if not connected() then
+            fail(owner.search_results and missing_search_source or nil)
+            return
+        end
         close_busy(host,job)
         local confirm
         confirm=require('ui/widget/confirmbox'):new{
