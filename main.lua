@@ -169,6 +169,13 @@ function WeReadPlugin:init()
         renew=function(options,callback) return require('weread.ui.web_renewal').run(self,options,callback) end,
         cancel=function(handle) require('weread.ui.web_renewal').cancel(self,handle) end,
         can_recover=function(book_id) return not self.source_dispatch:pending(book_id) end}
+    local function source_catalog(book_id, book)
+        local chapters = self.library_db and self.library_db:getChapters(book_id)
+        if chapters then return chapters end
+        -- Re-read the local catalog for source verification. The reader's
+        -- in-memory position context can outlive a catalog replacement.
+        return self:ensureChaptersLoaded(book or self.settings:get_book(book_id), true)
+    end
     self.source_position = SourcePosition:new{
         recovery = self.source_recovery,
         on_auth_failure = function(book_id)
@@ -190,9 +197,7 @@ function WeReadPlugin:init()
             if not position then return nil,reason end
             local book = self.settings:get_book(position.book_id)
             if not book or not context then return nil end
-            local chapters
-            if self.library_db then chapters=self.library_db:getChapters(position.book_id)
-            else chapters=book.chapters end
+            local chapters = source_catalog(position.book_id, book)
             return type(chapters)=="table" and #chapters>0
                 and {book_id=position.book_id,percent=position.percent,chapters=chapters} or nil
         end,
@@ -214,11 +219,7 @@ function WeReadPlugin:init()
     }
     self.source_upload = require("weread.lib.source_upload"):new{source=self.source_position,scheduler=UIManager}
     self.source_close = require("weread.lib.source_close"):new{source=self.source_position,scheduler=UIManager,
-        get_catalog=function(book_id)
-            if self.library_db then return self.library_db:getChapters(book_id) end
-            local book=self.settings:get_book(book_id)
-            return book and book.chapters
-        end}
+        get_catalog=source_catalog}
     self.progress_sync = ProgressSync:new{
         recovery = self.source_recovery,
         source_dispatch = self.source_dispatch,

@@ -107,6 +107,10 @@ assert(document:isXPointerInCurrentPage(target.xpointer),'imported cloud target 
 local source=assert(plugin.source_position:current())
 assert(source.chapter_uid=='6' and source.chapter_offset==target_offset and not source.upload_verified)
 plugin.isNetworkOnline=function() return true end;plugin.isNetworkConnected=function() return true end
+local saved=assert(plugin.settings:get_book(id))
+assert(plugin.settings:remember_catalog_book(id,saved))
+assert(not plugin.settings:get_book(id).chapters and not plugin.library_db:getChapters(id),
+    'source preview fixture must use the standalone catalog')
 local preview_done,preview,receipt,preview_error=false,nil,nil,nil
 assert(plugin.source_position:prepare_cb_current_preview(function(candidate,why,checked)
     preview_done,preview,preview_error,receipt=true,candidate,why,checked
@@ -116,7 +120,22 @@ assert(preview and receipt and not preview_error,'imported source preview failed
 assert(plugin.source_position:is_current_cb_preview(receipt,preview),'imported source preview expired')
 assert(not plugin.source_position:is_current_upload_preview(receipt,preview)
     and not plugin.source_position:upload_preview_deadline(receipt,preview),'imported preview enabled uploading')
-local saved=assert(plugin.settings:get_book(id))
+assert(not plugin.library_db:getChapters(id),'read-only source preview wrote the library catalog')
+local catalog=assert(Content.load_catalog_cache(plugin.client,plugin.settings,saved))
+local target_index
+for index,chapter in ipairs(catalog) do
+    if tostring(chapter.chapterUid)=='6' then target_index=index;break end
+end
+local target_chapter=assert(catalog[target_index])
+local chapter_ordinal=target_chapter.chapterIdx
+assert(chapter_ordinal==preview.chapter_idx
+    and plugin.source_close.get_catalog(id)[target_index].chapterIdx==chapter_ordinal)
+target_chapter.chapterIdx=#catalog+20
+assert(Content.save_catalog_cache(plugin.client,plugin.settings,saved,catalog))
+assert(not plugin.source_position:is_current_cb_preview(receipt,preview),'replaced standalone catalog kept the old preview')
+target_chapter.chapterIdx=chapter_ordinal
+assert(Content.save_catalog_cache(plugin.client,plugin.settings,saved,catalog))
+saved=assert(plugin.settings:get_book(id))
 assert(saved.pending_upload_position.chapter_uid=='1' and saved.pending_upload_reason=='synthetic_pending')
 assert(not plugin.progress_sync.verified,'read-only viewing enabled uploading')
 local xpointer=assert(target.xpointer)
@@ -133,5 +152,6 @@ assert(not plugin.progress_sync.verified,'reopening granted upload authority')
 local output=assert(io.open(assert(os.getenv('WEREAD_EVIDENCE'))..'/cb-cloud-view-xpointer.txt','w'))
 output:write(xpointer);output:close();reader:onClose(false)
 print('\nWEREAD_CB_CLOUD_VIEW='..client:json_encode({result='PASS',native_navigation=true,pending_preserved=true,
-    upload_disabled=true,local_reopen=true,download_confirmed=single,approximate=approximate,source_preview=true}))
+    upload_disabled=true,local_reopen=true,download_confirmed=single,approximate=approximate,source_preview=true,
+    file_catalog_rechecked=true}))
 os.exit(0)
