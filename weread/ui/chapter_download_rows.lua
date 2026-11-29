@@ -1,4 +1,4 @@
--- Update the fixed-height native Menu rows used by the chapter download picker.
+-- Update selected fixed-height rows without rebuilding the native menu.
 local UIManager = require("ui/uimanager")
 
 local M = {}
@@ -17,10 +17,15 @@ local function update_row(change)
     return true
 end
 
-function M.update(menu)
+local function chapter_entry(entry)
+    return entry.download or entry.selection_options or entry.chapter_index
+end
+
+function M.update(menu, include)
     if menu._weread_closed or menu.items_max_lines or not menu.is_borderless or menu.show_parent ~= menu
         or not menu.item_group or type(menu.item_table) ~= "table" or not UIManager.getTopmostVisibleWidget
         or UIManager:getTopmostVisibleWidget() ~= menu then return false end
+    include = include or chapter_entry
     local screen = require("device").screen
     local width, height = screen:getWidth(), screen:getHeight()
     if menu.screen_w ~= width or menu.screen_h ~= height then return false end
@@ -28,7 +33,7 @@ function M.update(menu)
     local changes = {}
     for _, widget in ipairs(menu.item_group) do
         local entry = widget.entry
-        if entry and (entry.download or entry.selection_options or entry.chapter_index) then
+        if entry and include(entry) then
             local text, mandatory = entry.text, entry.mandatory
             if text ~= widget.text or mandatory ~= widget.mandatory then
                 local region = widget[1] and widget[1].dimen

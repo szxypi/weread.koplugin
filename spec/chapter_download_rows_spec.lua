@@ -57,6 +57,11 @@ assert(#dirty == 1 and dirty[1].y == 80 and dirty[1].h == 120)
 assert(Rows.update(menu) and #dirty == 1, 'identical rows requested another refresh')
 
 widgets = fixture()
+assert(Rows.update(menu, function(entry) return entry == widgets[3].entry end))
+assert(widgets[1].builds == 0 and widgets[3].builds == 1 and #dirty == 1 and dirty[1].y == 160,
+    'updating the chosen rows also rebuilt an unrelated row')
+
+widgets = fixture()
 top = {}
 assert(not Rows.update(menu) and not dirty[1] and widgets[1].builds == 0, 'an overlay allowed a partial repaint')
 top, screen_width = menu, 800

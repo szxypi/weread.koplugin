@@ -80,7 +80,7 @@ local function collect(host, current)
     end
     if cache then
         if not native_complete then native_entries=cache.list_books(host.settings,scope.vid,seen,native_current) end
-        for _,entry in ipairs(native_entries) do
+        for _entry_index,entry in ipairs(native_entries) do
             local id=entry.book_id
             if not seen[id] then
                 local metadata=host.library_db.getBook and host.library_db:getBook(id)
@@ -96,7 +96,7 @@ local function collect(host, current)
     local function live()
         return current() and host.settings:auth_scope_matches(scope)
     end
-    for _,entry in ipairs(records) do
+    for _entry_index,entry in ipairs(records) do
         local id=entry.record.book_id
         local book=books[id]
         if not book and host.library_db.getBook then book=Data.book(host.library_db:getBook(id)) end
@@ -285,7 +285,7 @@ local function confirm_discard(host,entry,view,menu,current,changed,bytes)
     Popup.show(menu,dialog)
 end
 
-local function show_plan_actions(host, entry, view, menu, current, changed, reload, bytes)
+local function show_plan_actions(host, entry, view, menu, current, changed, reload, discard)
     if menu._shelf_popup then return end
     local dialog
     local function action(callback)
@@ -380,61 +380,116 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
         callback=action(function() confirm_plan_action(host,entry,view,menu,current,changed) end)}}
     if scoped_epub(entry) then
         buttons[#buttons+1]={{text=_('Delete unfinished download'),
-            callback=action(function() confirm_discard(host,entry,view,menu,current,changed,bytes) end)}}
+            callback=action(discard)}}
     end
     buttons[#buttons+1]={{text=_('Cancel'),callback=action()}}
     dialog=require('ui/widget/buttondialog'):new{title=entry.book.title,buttons=buttons}
     Popup.show(menu,dialog)
 end
 
-local function show_plans(host,plans,changed,reload,page,saved_only,sizes)
+local function show_plans(host,plans,changed,reload,page,saved_only)
     local view=host.shelf_view
     if not view or view._shelf_popup then return end
     local page_current=Scope.capture(host,view)
     local function current() return not host._weread_suspended and page_current() end
-    if not sizes then
-        for _index,entry in ipairs(plans) do
-            if scoped_epub(entry) then
-                return run(host,current,_('Checking temporary download sizes…'),function()
-                    local recovery=require('weread.ui.download_recovery')
-                    local measured={}
-                    for index,plan in ipairs(plans) do
-                        measured[index]=scoped_epub(plan) and recovery.workspace_bytes(host,plan,current) or false
-                    end
-                    return {sizes=measured}
-                end,function(result)
-                    show_plans(host,plans,changed,reload,page,saved_only,result and result.sizes or {})
-                end,{cancellable=true,search=true})
-            end
-        end
+    local items,sizes={},{}
+    local menu,update_items
+    local function active() return current() and Popup.current(view,menu) end
+    local function set_size(index,bytes)
+        sizes[index]=type(bytes)=='number' and bytes or false
+        items[index].mandatory=sizes[index] and require('util').getFriendlySize(sizes[index]) or _('Size unavailable')
     end
-    sizes=sizes or {}
-    local items,menu={}
+    local function redraw_sizes()
+        local visible_page=menu.page
+        Popup.redraw(menu,function()
+            if not active() or menu.page~=visible_page or UI:getTopmostVisibleWidget()~=menu then return end
+            if require('weread.ui.chapter_download_rows').update(menu,function(item) return items[item.index]==item end) then
+                return
+            end
+            local focus=menu.getFocusItem and menu:getFocusItem()
+            local position
+            for index,widget in ipairs(menu.item_group or {}) do
+                if widget==focus then position=index;break end
+            end
+            update_items(menu,position,not menu.items_max_lines)
+        end)
+    end
+    local function cancel_sizes()
+        local job=host._download_library_job
+        if job and job.size_menu==menu then M.cancel(host) end
+    end
+    local function measure_visible()
+        if not active() or menu._shelf_popup then return end
+        local job=host._download_library_job
+        local visible_page=menu.page
+        if job and (job.size_menu~=menu or job.size_page==visible_page) then return end
+        cancel_sizes()
+        local indices={}
+        for _,widget in ipairs(menu.item_group or {}) do
+            local index=widget.entry and widget.entry.index
+            if index and sizes[index]==nil and scoped_epub(plans[index]) then indices[#indices+1]=index end
+        end
+        if #indices==0 then return end
+        local function visible() return active() and menu.page==visible_page end
+        run(host,visible,nil,function()
+            local recovery=require('weread.ui.download_recovery')
+            local measured={}
+            for offset,index in ipairs(indices) do
+                if not visible() then return end
+                measured[offset]=recovery.workspace_bytes(host,plans[index],visible) or false
+            end
+            return {sizes=measured}
+        end,function(result)
+            for offset,index in ipairs(indices) do set_size(index,result and result.sizes and result.sizes[offset]) end
+            redraw_sizes()
+            measure_visible()
+        end,{size_menu=menu})
+    end
+    local function discard(index)
+        local entry=plans[index]
+        if sizes[index]~=nil then
+            confirm_discard(host,entry,view,menu,current,changed,sizes[index])
+            return
+        end
+        local page_at_selection=menu.page
+        local function selected() return active() and menu.page==page_at_selection and not menu._shelf_popup end
+        run(host,selected,_('Checking temporary download sizes…'),function()
+            return {bytes=require('weread.ui.download_recovery').workspace_bytes(host,entry,selected)}
+        end,function(result)
+            if menu._shelf_popup then return end
+            set_size(index,result and result.bytes)
+            confirm_discard(host,entry,view,menu,current,changed,sizes[index])
+            redraw_sizes()
+        end,{cancellable=true,search=true,size_menu=menu})
+    end
     for index,entry in ipairs(plans) do
         local text=saved_only and _(entry.kind=='standard' and 'Full EPUB' or 'Selected EPUBs')
             or entry.kind=='standard' and T(_('Full EPUB · %1 chapters'),entry.record.count)
             or entry.kind=='selected' and T(_('Selected EPUBs · %1 chapters'),entry.record.count)
             or T(_('Chapters %1–%2'),entry.record.first,entry.record.last)
         local label=entry.record.chapter_label
-        local bytes=sizes[index]
-        local size=scoped_epub(entry) and (type(bytes)=='number' and require('util').getFriendlySize(bytes)
-            or _('Size unavailable')) or nil
-        items[index]={text=text..' · '..entry.book.title..(label and ' · '..label or ''),index=index,mandatory=size}
+        items[index]={text=text..' · '..entry.book.title..(label and ' · '..label or ''),index=index}
     end
     menu=host:showList(_(saved_only and 'Saved partial downloads' or 'Unfinished downloads'),items,nil,{on_choice=function(item)
         if type(item)~='table' or not item.index or items[item.index]~=item or not current()
             or not Popup.current(view,menu) then return end
-        show_plan_actions(host,plans[item.index],view,menu,current,changed,reload,sizes[item.index])
+        show_plan_actions(host,plans[item.index],view,menu,current,changed,reload,function() discard(item.index) end)
     end})
     if not menu then return end
     local closed=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
         widget._shelf_closed=true
+        cancel_sizes()
         Popup.close(widget)
         if closed then return closed(widget,...) end
     end
+    update_items=menu.updateItems
+    menu.updateItems=function(widget,...)
+        update_items(widget,...)
+        measure_visible()
+    end
     Popup.show(view,menu,function() end)
-    if page and page>1 then menu:onGotoPage(math.min(page,menu.page_num)) end
+    if page and page>1 then menu:onGotoPage(math.min(page,menu.page_num)) else measure_visible() end
 end
 
 local load
@@ -627,14 +682,15 @@ run = function(host,current,label,task,done,options)
     local delayed=options.search or options.receive~=nil
     local ok, worker = pcall(function()
         return require('weread.lib.memory_worker'):new{
-            scheduler=UI,codec=host.client,max_bytes=4*1024*1024,fast_start=delayed,
+            scheduler=UI,codec=host.client,max_bytes=4*1024*1024,fast_start=delayed or options.size_menu~=nil,
         }
     end)
     if not ok or not worker then
         if current() then done() end
         return
     end
-    local job = { worker=worker,search=options.search }
+    local job = { worker=worker,search=options.search,size_menu=options.size_menu,
+        size_page=options.size_menu and options.size_menu.page }
     host._download_library_job = job
     local cancel=options.cancellable and function()
         if host._download_library_job==job then M.cancel(host) end
@@ -650,7 +706,7 @@ run = function(host,current,label,task,done,options)
             if not host.busy_message then show_busy() end
         end
         UI:scheduleIn(.35,job.notice)
-    else show_busy() end
+    elseif not options.size_menu then show_busy() end
     local function complete(result)
         if host._download_library_job ~= job then return end
         local live = not host._weread_suspended and current()

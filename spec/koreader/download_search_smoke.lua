@@ -208,6 +208,11 @@ return function(host,path,evidence)
     assert(os.remove(account_dir..'/.native-presence-'..book_hash))
     assert(not Cache.present(settings,scope.vid,'961002'))
     assert(db:putProfileState(Browse.KEY,Browse.new()));Downloads.clearBrowsePosition()
+    local book_metadata=Cache.book_metadata
+    local missing_title=off_shelf[#off_shelf]
+    Cache.book_metadata=function(book_settings,vid,entry,current_check)
+        if entry.book_id~=missing_title then return book_metadata(book_settings,vid,entry,current_check) end
+    end
     local function check_inventory()
         Downloads.show(host)
         local view=ready()
@@ -215,7 +220,8 @@ return function(host,path,evidence)
         for _,row in ipairs(view.books) do assert(not by_id[row.bookId]);by_id[row.bookId]=row end
         assert(by_id['961002']._download_eink and by_id['961002']._download_standard)
         for _,id in ipairs(off_shelf) do
-            assert(by_id[id]._download_eink and not by_id[id]._download_standard and by_id[id].title=='Local book '..id)
+            local title=id==missing_title and require('weread.lib.plugin_util').T(tr('Book ID: %1'),id) or 'Local book '..id
+            assert(by_id[id]._download_eink and not by_id[id]._download_standard and by_id[id].title==title)
         end
     end
     check_inventory()
@@ -227,6 +233,7 @@ return function(host,path,evidence)
     assert(not complete and #rows==0,'excess account directories produced a partial inventory')
     check_inventory()
     Cache.MAX_BOOKS=max_books
+    Cache.book_metadata=book_metadata
     local foreign,foreign_complete=list_books(settings,'12345678',nil,function() return true end)
     assert(foreign_complete and #foreign==0,'native inventory crossed account directories')
     local cancelled,cancelled_complete=list_books(settings,scope.vid,nil,function() return false end)
