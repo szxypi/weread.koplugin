@@ -5,6 +5,7 @@ return function(host,book,pump,tick,close_reader,evidence)
     local Access=require('weread.lib.read_access')
     local Resume=require('weread.ui.read_resume')
     local lfs=require('libs/libkoreader-lfs')
+    local UI=require('ui/uimanager')
     local function read(path)
         local file=assert(io.open(path,'rb'))
         local bytes=assert(file:read('*a'));assert(file:close());return bytes
@@ -24,24 +25,32 @@ return function(host,book,pump,tick,close_reader,evidence)
     local receipt=read(fixture.target_receipt)
     assert(host:openCachedHome())
     pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='home' end)
-    local home=host.shelf_view
-    local selected
-    for _,row in ipairs(home.books) do
-        if Access.display_book_id(row.bookId or row.book_id)==id then selected=row;break end
+    local function home_item()
+        for _,row in ipairs(host.shelf_view.books) do
+            if Access.display_book_id(row.bookId or row.book_id)==id then return row end
+        end
     end
+    local selected=home_item()
     assert(selected and (not not selected._cached)==fixture.selected,'home did not show the recent reading item')
     if fixture.selected then
         local original=read(fixture.body)
         write(fixture.body,original..'<!-- invalid saved text -->')
-        home.on_select(selected,'books')
-        pump(function() return host._missing_resume_confirmation~=nil end)
+        host.shelf_view.on_select(selected,'books')
+        pump(function() return host._saved_chapter_menu~=nil end)
+        local menu=host._saved_chapter_menu
+        assert(#menu.item_table>0 and menu.item_table[1].select_enabled,'no alternative saved chapter was offered')
+        for _,item in ipairs(menu.item_table) do
+            assert(item.chapter_id~=expected.chapter_uid,'the damaged chapter was offered as downloaded')
+        end
         assert(not Reader.instance and Resume.same_position(expected,Resume.from_book(book(host),host.library_db:accountKey())),
             'damaged saved text opened a different chapter')
-        host._missing_resume_confirmation.dialog.cancel_callback()
+        UI:close(menu)
+        UI:close(assert(host._book_detail_view))
         write(fixture.body,original)
         tick()
+        selected=assert(home_item())
     end
-    home.on_select(selected,'books')
+    host.shelf_view.on_select(selected,'books')
     pump(function()
         local reader=Reader.instance
         local sync=reader and reader.weread and reader.weread.progress_sync
