@@ -166,9 +166,11 @@ function M.start(host,direction,notes)
         end
         local function try_standard(on_unavailable)
             if not source_stamp or not ctx.account then return false end
-            local book=Access.load_cached_book(host.settings,entry.book_id)
-            if not book or book._library_account_key and book._library_account_key~=ctx.account
-                or not (book.cached_full_book or book.cached_file or Access.cached_chapter(book.cached_chapters,uid)) then
+            local book,conflict=Access.load_cached_book(host.settings,entry.book_id)
+            if conflict or book and book._library_account_key and book._library_account_key~=ctx.account then return false end
+            book=book or {book_id=entry.book_id}
+            if not (book.cached_full_book or book.cached_file or Access.cached_chapter(book.cached_chapters,uid)
+                or require('weread.ui.checkpoint_reading').has_workspace(host,book)) then
                 return false
             end
             local identity=require('weread.lib.book_file_identity').read_document(document,entry.book_id)
@@ -184,7 +186,7 @@ function M.start(host,direction,notes)
             end
             if not still_current() then cancel();return true end
             return host:openChapter(book,{chapterUid=uid},nil,{
-                cached_only=true,background=true,skip_checkpoint=true,owner=ctx,is_current=still_current,
+                cached_only=true,background=true,preserve_catalog=true,owner=ctx,is_current=still_current,
                 on_cache_miss=on_unavailable,on_cache_invalid=on_unavailable,on_cache_cancel=cancel,
             })
         end

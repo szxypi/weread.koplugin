@@ -204,7 +204,7 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
 
 
 def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoint_retry_only=False,
-        catalog_selection_only=False):
+        catalog_selection_only=False, mixed_navigation_only=False):
     standard_modes = ('standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads')
     fallback_modes = ('fallback_eink_web_unavailable', 'fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
                       'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
@@ -225,7 +225,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
             subprocess.run(['bash', str(REPO/'scripts/package_release.sh'), str(candidate)], cwd=REPO,
                            check=True, capture_output=True)
             for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
-                if not (offline_fallback_only or checkpoint_retry_only or catalog_selection_only):
+                if not (offline_fallback_only or checkpoint_retry_only or catalog_selection_only or mixed_navigation_only):
                     for entry in ('details_txt_start', 'shelf_txt_start', 'details_txt_exact', 'shelf_txt_exact',
                                   'shelf_txt_missing', 'details_txt_wrong', 'details_txt', 'shelf_txt', 'details_preferred',
                                   'shelf_preferred', 'details', 'details_exact', 'details_new', 'catalog', 'catalog_pending',
@@ -273,6 +273,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                     if catalog_selection_only:
                         cases = ('record', 'record_standard', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
                                  'fallback_eink_catalog_online', 'fallback_eink_catalog_unavailable', 'fallback_eink_catalog_limited')
+                    if mixed_navigation_only:
+                        cases = ('record', 'fallback_eink_reader')
                     for mode in cases:
                         standard = mode.startswith('standard_')
                         fallback = mode in fallback_modes
@@ -337,6 +339,9 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
             print('PASS: ordinary chapter catalog opens saved E-Ink copies online and offline at both sizes')
             print('PASS: missing ordinary catalog falls back to saved E-Ink chapters after HTTP 503 or 429 at both sizes')
             return
+        if mixed_navigation_only:
+            print('PASS: mixed-format adjacent navigation and paused-download chapter recovery at both sizes')
+            return
         if not read_entries_only:
             print('PASS: E-Ink recovery offers a checked standard download, cancels a slow check and reopens its saved page at both sizes')
             print('PASS: standard reading outages and missing or damaged downloads offer saved E-Ink chapters at both sizes')
@@ -378,6 +383,7 @@ if __name__ == '__main__':
     modes.add_argument('--offline-fallback-only', action='store_true')
     modes.add_argument('--checkpoint-retry-only', action='store_true')
     modes.add_argument('--catalog-selection-only', action='store_true')
+    modes.add_argument('--mixed-navigation-only', action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(), args.read_entries_only, args.offline_fallback_only, args.checkpoint_retry_only,
-        args.catalog_selection_only)
+        args.catalog_selection_only, args.mixed_navigation_only)

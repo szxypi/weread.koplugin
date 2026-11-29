@@ -289,5 +289,80 @@ return function(input,id,host,home,pump)
     assert(Reader.instance==found and found:getCurrentPage()==end_page)
     local log=assert(io.open(attempts,'r'));assert(log:read('*a')=='attempt\n');assert(log:close())
     assert(os.rename(combined..'.hidden',combined))
+    link_connected=false
+
+    local Plan=require('weread.lib.native_direct_batch_plan')
+    local normalized=assert(require('weread.ui.book_reading').catalog(catalog))
+    local lfs=require('libs/libkoreader-lfs')
+    local function bytes(path)
+        local input_file=assert(io.open(path,'rb'))
+        local value=assert(input_file:read('*a'));assert(input_file:close());return value
+    end
+    local function write(path,value)
+        local output=assert(io.open(path,'wb'));assert(output:write(value));assert(output:close())
+    end
+    for _,kind in ipairs({'standard','selected'}) do
+        assert(Reader.instance==found)
+        assert(found_host.library_db:putChapters(id,catalog))
+        quick(found_host,'previous_chapter');expect_eink(choose(found,found_host),input.alternative)
+        local native=Reader.instance;local plugin=native.weread
+        local books_now=plugin.settings:get('books',{});local book_now=assert(books_now[id])
+        book_now.cached_chapters['39']=nil
+        book_now.cached_full_book,book_now.cached_file,book_now.chapters=nil,nil,nil
+        plugin.settings:set('books',books_now);assert(plugin.settings:flush())
+        assert(plugin.library_db:putChapters(id,{}))
+        local shared=Content.catalog_cache_path(plugin.settings,book_now)
+        if lfs.attributes(shared) then assert(os.remove(shared)) end
+        local scope=assert(plugin.settings:get_auth_scope())
+        local store=Plan:new(plugin.library_db,scope,kind)
+        local function live() return Reader.instance==native end
+        local chapters=kind=='selected' and {normalized[6]} or normalized
+        local seed=assert(Plan.standard_catalog(id,Identity.version(book_now.bookVersion),chapters))
+        local dir=Content.book_resolved_dir(plugin.settings,id,book_now)
+        local lease=assert(require('weread.lib.book_operation').prepare(dir))
+        local plan=assert(store:begin(seed,nil,nil,live,store:catalogSlot(seed)))
+        local selection=kind=='selected' and require('weread.lib.crypto').sha256_hex(store.account..':'..plan.digest)
+        local workspace=assert(Content.open_full_download_workspace(plugin.settings,book_now,selection,nil,nil,plan.slot))
+        workspace.checkpoint_scope=assert(store:checkpointScope(plan))
+        assert(Content.save_download_catalog(workspace,normalized,true))
+        assert(Content.save_full_download_css(workspace,''))
+        local checkpoint_index=kind=='selected' and 1 or 6
+        local marker='Readable next chapter from a '..kind..' paused download'
+        local body=assert(Content.save_full_download_chapter(workspace,normalized[6],checkpoint_index,'<p>'..marker..'</p>',plan.version))
+        local receipt=assert(Content.full_download_checkpoint_path(workspace,normalized[6],checkpoint_index))
+        local original,proof=bytes(body),bytes(receipt)
+        lease:release()
+        local page=native:getCurrentPage()
+        if kind=='standard' then
+            local load=Content.load_completed_download_chapter
+            Content.load_completed_download_chapter=function(...)
+                assert(tonumber(require('ffi').C.getpid())~=pid,'the saved text was checked on the interface')
+                require('socket').sleep(1)
+                return load(...)
+            end
+            quick(plugin,'next_chapter')
+            pump(function() local job=plugin._cached_chapter_open;return job and job.cleanup and job.busy end)
+            plugin._cached_chapter_open.busy:onTapClose()
+            Content.load_completed_download_chapter=load
+            assert(live() and native:getCurrentPage()==page and not plugin._cached_chapter_open
+                and not plugin._native_direct_navigation and not plugin.settings:get_book(id).cached_chapters['39'])
+            write(body,original..'<!-- altered -->')
+            quick(plugin,'next_chapter')
+            pump(function() return plugin._native_direct_reading and plugin._native_direct_reading.menu end)
+            assert(live() and native:getCurrentPage()==page and not plugin.settings:get_book(id).cached_chapters['39'])
+            UI:close(plugin._native_direct_reading.menu)
+            write(body,original)
+        end
+        native.rolling:onGotoPage(native.document:getPageCount())
+        native.rolling:onGotoViewRel(1)
+        pump(function() return Reader.instance and not live() end)
+        found=Reader.instance;found_host=found.weread
+        assert(tostring(found_host:detectWeReadBook())==id
+            and found_host.settings:get_book(id).cached_chapters['39']==found.document.file)
+        local hits=assert(found.document:findAllText(marker,false,0,4,false,0));assert(#hits==1)
+        assert(bytes(body)==original and bytes(receipt)==proof and not lfs.attributes(shared))
+        assert(store:remove(id,plan,function() return true end),'reading changed the paused download record')
+        assert(bytes(attempts)=='attempt\n','opening saved text performed a network request')
+    end
     Client.request=request
 end

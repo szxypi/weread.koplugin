@@ -249,17 +249,20 @@ do
     package.loaded['weread.ui.cached_chapter_open']={
         stamp=function() return stamp end,cancel=function() end,
     }
+    local plan=package.loaded['weread.ui.checkpoint_reading']
+    package.loaded['weread.ui.checkpoint_reading']={has_workspace=function(_,book) return book.cache_dir=='/tmp/paused' end}
     local cached
-    local function setup(owner,online)
+    local function setup(owner,online,paused)
         local target,state=fixture()
         cached=nil
         state.online=online==true
         target.settings.get_book=function(_,id)
-            return {book_id=id,_library_account_key=owner,cached_chapters={['38']='/tmp/ordinary.epub'}}
+            return {book_id=id,_library_account_key=owner,cache_dir=paused and '/tmp/paused',
+                cached_chapters=not paused and {['38']='/tmp/ordinary.epub'} or nil}
         end
         function target:openChapter(book,chapter,_,options)
             assert(book.book_id=='42' and chapter.chapterUid=='38' and options.cached_only
-                and options.background and options.skip_checkpoint and options.is_current())
+                and options.background and not options.skip_checkpoint and options.preserve_catalog and options.is_current())
             cached=options
             return true
         end
@@ -283,6 +286,11 @@ do
     expect(not fallback_host._native_direct_navigation and not auto_target,'cancelled lookup displayed other copies')
     setup('other')
     expect(not cached and auto_target and auto_target.options.cached,'a foreign account supplied the ordinary copy')
+    setup('owner',false,true)
+    expect(cached and not auto_target and cached.is_current(),'an unfinished ordinary download did not get checked')
+    setup('other',false,true)
+    expect(not cached and auto_target and auto_target.options.cached,'a foreign account supplied a download checkpoint')
+    package.loaded['weread.ui.checkpoint_reading']=plan
     package.loaded['weread.ui.cached_chapter_open']=nil
 end
 source.catalog_order=3;source.catalog_next=nil

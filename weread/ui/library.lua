@@ -3962,6 +3962,7 @@ function M:openChapter(book, chapter, on_downloaded, options)
             return require('weread.ui.checkpoint_reading').open(self,book,chapter_id,candidates,current,{
                 owner=options.owner,preserve_catalog=options.preserve_catalog,
                 on_unavailable=function() return finish(result) end,
+                on_cancel=options.on_cache_cancel,on_stale=options.on_cache_cancel,
             })
         end
         if not cached_only and options and options.try_cached_alternative
