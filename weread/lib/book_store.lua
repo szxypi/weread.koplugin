@@ -132,7 +132,7 @@ local function write_json(path, value, durable_root)
         local available
         available,util=pcall(require,'ffi/util')
         if not available or type(util)~='table' or type(util.fsyncOpenedFile)~='function' or type(util.fsyncDirectory)~='function' then
-            return false,'reading state synchronization unavailable'
+            return false,'book storage synchronization unavailable'
         end
     end
     local tmp_path = path .. ".tmp"
@@ -142,10 +142,10 @@ local function write_json(path, value, durable_root)
     local sync_ok,sync_err=true,nil
     if write_ok and util then
         local called,flushed,flush_err=pcall(file.flush,file)
-        if not called or not flushed then sync_ok,sync_err=false,flush_err or 'reading state flush failed'
+        if not called or not flushed then sync_ok,sync_err=false,flush_err or 'book storage flush failed'
         else
             local called_sync,synced=pcall(util.fsyncOpenedFile,file,true)
-            if not called_sync or synced~=true then sync_ok,sync_err=false,'reading state file synchronization failed' end
+            if not called_sync or synced~=true then sync_ok,sync_err=false,'book storage file synchronization failed' end
         end
     end
     -- Buffered writes may succeed while fclose reports the actual I/O error.
@@ -170,7 +170,7 @@ local function write_json(path, value, durable_root)
             if dir and dir~='' and not seen[dir] then
                 seen[dir]=true
                 local called,synced=pcall(util.fsyncDirectory,dir)
-                if not called or synced~=true then return false,'reading state directory synchronization failed' end
+                if not called or synced~=true then return false,'book storage directory synchronization failed' end
             end
         end
     end
@@ -464,7 +464,7 @@ function BookStore.patch_reading(settings, book_id, index, patch)
     return write_json(path,state,(patch.source_dispatch~=nil or state.source_dispatch~=nil) and dir or nil)
 end
 
-function BookStore.save(settings, book_id, book)
+function BookStore.save(settings, book_id, book, durable_metadata)
     book = type(book) == "table" and book or {}
     local dir = resolved_dir(settings, book_id, book)
     if not make_dir(dir) then return false,'could not create book directory' end
@@ -497,7 +497,7 @@ function BookStore.save(settings, book_id, book)
         end
     end
 
-    local ok, err = write_json(dir .. "/metadata.json", metadata)
+    local ok, err = write_json(dir .. "/metadata.json", metadata, durable_metadata and dir or nil)
     if not ok then return false, err end
     if path then
         -- Only the bounded reading-state patch may create or clear this
@@ -551,14 +551,14 @@ end
 
 -- Existing downloads only change metadata. The account checkpoint can be
 -- written independently by an active reader or a just-closed reader worker.
-function BookStore.record_download(settings, book_id, index, book, change)
+function BookStore.record_download(settings, book_id, index, book, change, durable)
     local record = {}
     if not index then
         merge(record, book)
         record.cache_dir = change.cache_dir or record.cache_dir
         record.reader_url = record.reader_url or change.reader_url
         BookStore.apply_download(record, change)
-        local ok, value = BookStore.save(settings, book_id, record)
+        local ok, value = BookStore.save(settings, book_id, record, durable)
         if not ok then return false, value end
         record.cache_dir = value.cache_dir
         return true, record, value
@@ -580,7 +580,7 @@ function BookStore.record_download(settings, book_id, index, book, change)
     end
     BookStore.apply_download(record, change)
     merge_fields(metadata, record, download_metadata_fields)
-    local ok, err = write_json(path, metadata)
+    local ok, err = write_json(path, metadata, durable and dir or nil)
     if not ok then return false, err end
     record.cache_dir = dir
     return true, record

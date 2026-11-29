@@ -561,6 +561,47 @@ local guarded=pcall(Content.save_book_epub,settings,book,chapters,
     nil,nil,function() return false end)
 expect(not guarded and read_all(full_path)=='prior-full-book' and not io.open(full_path..'.part','rb'),
     'failed full-book account guard replaced the previously downloaded book')
+do
+    local source_archive=require('weread.lib.source_archive')
+    local probe=source_archive.epub_container_readable
+    local assets=Content.full_download_workspace_assets(workspace)
+    local verified=false
+    local synced=false
+    local allow_file,allow_directory=false,false
+    source_archive.epub_container_readable=function(path)
+        expect(path==full_path..'.part' and read_all(full_path)=='prior-full-book',
+            'archive verification should precede replacement')
+        return verified
+    end
+    sync_file_hook=function(part)
+        expect(part:read('*a')=='archive','the completed archive was not synchronized')
+        synced=true
+        return allow_file
+    end
+    sync_directory_hook=function(dir)
+        expect(synced and dir==full_path:match('^(.*)/') and read_all(full_path)=='archive',
+            'the EPUB directory was synchronized before publishing the file')
+        return allow_directory
+    end
+    local function save_completed_epub()
+        return pcall(Content.save_book_epub,settings,book,chapters,
+            {__workspace_text_dir=workspace.rendered_text_dir,__source_workspace=workspace},'full',
+            assets,nil,nil,source_identity,nil,nil,nil,true)
+    end
+    expect(not save_completed_epub() and not synced and read_all(full_path)=='prior-full-book'
+        and not io.open(full_path..'.part','rb'),'a malformed ZIP replaced the previous EPUB')
+    verified=true
+    expect(not save_completed_epub() and synced and read_all(full_path)=='prior-full-book'
+        and not io.open(full_path..'.part','rb'),'an unsynchronized archive replaced the previous EPUB')
+    allow_file=true
+    expect(not save_completed_epub() and read_all(full_path)=='archive',
+        'a directory synchronization failure was reported as a completed EPUB')
+    write(full_path,'prior-full-book')
+    allow_directory=true
+    expect(save_completed_epub() and read_all(full_path)=='archive','the EPUB could not be saved on retry')
+    sync_directory_hook,sync_file_hook=nil,nil
+    source_archive.epub_container_readable=probe
+end
 write(first_style.path,'corrupt')
 expect(not Content.full_download_chapter_exists(workspace,chapters[1],1)
     and not Content.full_download_rendered_chapter_exists(workspace,chapters[1],1),

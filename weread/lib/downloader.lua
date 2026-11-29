@@ -516,7 +516,8 @@ local function prefetch_current(settings,dl)
 end
 
 function Downloader:_recordDownload(dl, book_id, change, first_record)
-    local called, ok, record = pcall(self.settings.record_download, self.settings, book_id, first_record or dl.book, change)
+    local called, ok, record = pcall(self.settings.record_download, self.settings, book_id, first_record or dl.book,
+        change, dl.resumable)
     if not called or not ok then
         local reason = called and record or ok
         logger.warn("save download metadata failed:", log_error(reason))
@@ -1703,7 +1704,7 @@ function Downloader:_step(dl)
                         end
                         paths[uid] = Content.save_chapter_epub(
                             self.settings, packaging_book, chapter, xhtml, assets or {},
-                            css, identity, source, nil, guard
+                            css, identity, source, nil, guard, nil, dl.resumable
                         )
                     end
                     path, chapter_paths = paths[tostring(dl.selected[1].chapterUid or 1)], paths
@@ -1729,7 +1730,8 @@ function Downloader:_step(dl)
                         dl.resumable and Content.full_download_workspace_assets(dl.workspace,dl.chapters,css) or dl.assets,
                         css, cover_data, dl.source_identity,
                         { workspace = dl.workspace, receipts = dl.position_sources or {} }, nil,
-                        (dl.native_chapter_resources or dl.full_auth_scope) and native_guard or nil
+                        (dl.native_chapter_resources or dl.full_auth_scope) and native_guard or nil,
+                        dl.resumable
                     )
                 end
                 return { path = path, chapter_paths = chapter_paths, cache_dir = packaging_book.cache_dir,

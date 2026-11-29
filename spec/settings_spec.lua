@@ -355,4 +355,56 @@ local _, write_reason = Access.cached_book_for_update(lookup, "42")
 expect(write_reason == "invalid_identity", "a read-only book lookup was accepted for an update")
 values.books = old_books
 
+do
+    local path = os.tmpname()
+    settings.settings_file,store.data = path,values
+    local primary = assert(io.open(path,"wb"))
+    assert(primary:write("return {books={},setting_to_keep='original'}"))
+    assert(primary:close())
+    values.books,values.setting_to_keep = {},"original"
+    local allow_write,allow_directory = false,false
+    local writes,directory_syncs = 0,0
+    package.loaded["ffi/util"] = {
+        fsyncOpenedFile = function() return true end,
+        fsyncDirectory = function(candidate)
+            expect(candidate==path,"download index synchronized the wrong directory")
+            directory_syncs=directory_syncs+1
+            return allow_directory
+        end,
+    }
+    package.loaded["dump"] = function(data)
+        return string.format("{books={['54']={cache_dir=%q}},setting_to_keep=%q}",
+            data.books["54"].cache_dir,data.setting_to_keep)
+    end
+    package.loaded["weread.lib.notes_export_file"] = {create=function()
+        local stage=path..".part"
+        local output={path=stage}
+        function output:write(bytes)
+            writes=writes+1
+            local pending=assert(io.open(stage,"wb"))
+            assert(pending:write(allow_write and bytes or bytes:sub(1,8)))
+            assert(pending:close())
+            return allow_write
+        end
+        function output:sync() return true end
+        function output:accept() return true end
+        function output:abort() os.remove(stage) end
+        return output
+    end}
+    local function record()
+        return settings:record_download("54",{book_id="54"},{},true)
+    end
+    expect(not record() and not values.books["54"] and not dofile(path).books["54"]
+        and dofile(path).setting_to_keep=="original" and directory_syncs==0,
+        "a partial settings write replaced the primary file or committed the in-memory index")
+    allow_write=true
+    expect(not record() and dofile(path).books["54"].cache_dir=="/saved/54" and directory_syncs==1,
+        "the download index was treated as durable before directory synchronization")
+    allow_directory=true
+    expect(record() and writes==2 and directory_syncs==2 and dofile(path).setting_to_keep=="original",
+        "retry could not confirm the on-disk index without rewriting the settings file")
+    os.remove(path)
+    settings.settings_file=original_path
+end
+
 print(("settings_spec: %d checks"):format(checks))

@@ -25,7 +25,8 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     local isolation=interruption=='selection-isolation' or discard
     local historical=interruption=='previous-version' or interruption=='previous-version-selection'
     local build_selection=interruption=='offline-build-selection'
-    local offline_build=interruption=='offline-build' or build_selection
+    local build_storage_failure=interruption=='offline-build-storage'
+    local offline_build=interruption=='offline-build' or build_selection or build_storage_failure
     local failed_resume=interruption=='resume-no-chapters'
     local failed_resume_requests=0
     local restart=interruption=='restart' or interruption=='restart-selection' or isolation
@@ -266,10 +267,41 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 end
                 UI:close(confirm_build(task_actions))
                 assert(store:read(id,current,slot).revision==plan.revision)
-                task_menu:onMenuSelect(task_menu.item_table[1])
-                local confirm=confirm_build(assert(task_menu._shelf_popup))
-                confirm.ok_callback()
-                UI:close(confirm)
+                local function begin_build()
+                    task_menu:onMenuSelect(task_menu.item_table[1])
+                    local confirm=confirm_build(assert(task_menu._shelf_popup))
+                    confirm.ok_callback()
+                    UI:close(confirm)
+                end
+                if build_storage_failure then
+                    local util=require('ffi/util')
+                    local open,sync=io.open,util.fsyncOpenedFile
+                    local handle,failures,message
+                    failures=0
+                    rawset(io,'open',function(filename,mode)
+                        local opened,err,errno=open(filename,mode)
+                        if opened and mode=='wb' and filename:sub(-#'/metadata.json.tmp')=='/metadata.json.tmp' then
+                            handle=opened
+                        end
+                        return opened,err,errno
+                    end)
+                    util.fsyncOpenedFile=function(opened,...)
+                        if opened==handle then failures=failures+1;return false end
+                        return sync(opened,...)
+                    end
+                    host.downloader.show_info=function(text) message=text end
+                    begin_build()
+                    pump(function() return message and not host.downloader._active_job end)
+                    rawset(io,'open',open)
+                    util.fsyncOpenedFile,host.downloader.show_info=sync,old_info
+                    assert(failures==1 and message==tr('Could not save book information. Check storage and try again.'))
+                    assert(store:read(id,current,slot).revision==plan.revision and not book(host).cached_full_book
+                        and task_view._shelf_popup==task_menu and server_requests()==original_requests,
+                        'a storage failure published the book, lost its task, or made a request')
+                    local retained=Content.full_download_completed_chapters(job.workspace,job.chapters,job.source_identity.book_version)
+                    for index=1,committed do assert(retained[index],'storage failure cleared a saved chapter') end
+                end
+                begin_build()
                 pump(function()
                     if host.downloader._active_job then return false end
                     local downloaded=book(host)
@@ -291,7 +323,8 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                     host=next_host
                 else set_offline(false) end
                 return function()
-                    return {offline_build=true,kept_queue_on_cancel=true,offline_http_requests=0,selected=build_selection}
+                    return {offline_build=true,kept_queue_on_cancel=true,offline_http_requests=0,selected=build_selection,
+                        retried_storage_failure=build_storage_failure}
                 end,host
             end
             local build_notice

@@ -1513,7 +1513,7 @@ local function commit_file(part_path, path)
     return true
 end
 
-local function write_epub(path, entries, output, before_commit)
+local function write_epub(path, entries, output, before_commit, durable)
     if output then
         -- KOReader's optional hash-based sidecars sample the beginning of the
         -- EPUB. Give each independently published translation copy its own
@@ -1577,10 +1577,21 @@ local function write_epub(path, entries, output, before_commit)
             end
         end
     end, debug.traceback)
-    pcall(function() archive:close() end)
-    if not ok then
+    local closed, close_result = pcall(archive.close, archive)
+    if not ok or not closed or close_result == false then
         pcall(os.remove, part_path)
-        error(err, 0)
+        error(err or (not closed and close_result) or "failed to close EPUB", 0)
+    end
+    if durable then
+        -- KOReader's archiver does not return libarchive's close status.
+        -- Check the completed ZIP directory before replacing a readable copy.
+        local readable = require("weread.lib.source_archive").epub_container_readable(part_path)
+        local synced, sync_err
+        if readable then synced, sync_err = sync_file(part_path) end
+        if not synced then
+            pcall(os.remove, part_path)
+            error(sync_err or "could not verify completed EPUB", 0)
+        end
     end
     if before_commit then
         local allowed,reason=pcall(before_commit,path)
@@ -1593,6 +1604,10 @@ local function write_epub(path, entries, output, before_commit)
     if not committed then
         pcall(os.remove, part_path)
         error(commit_err or "failed to commit EPUB", 0)
+    end
+    if durable then
+        local synced, sync_err = sync_directory(parent_dir(path))
+        if not synced then error(sync_err, 0) end
     end
 end
 
@@ -1871,7 +1886,7 @@ function Content.checkpoint_search_snapshot(workspace,book,chapter,index,css)
     return {metadata=metadata,identity=identity,record=record}
 end
 
-function Content.save_chapter_epub(settings, book, chapter, xhtml, assets, css, source_identity, position_reference, output, before_commit, stage_copy)
+function Content.save_chapter_epub(settings, book, chapter, xhtml, assets, css, source_identity, position_reference, output, before_commit, stage_copy, durable)
     local book_id = book.book_id or book.bookId
     local dir = Content.book_resolved_dir(settings, book_id, book)
     os.execute("mkdir -p " .. string.format("%q", dir))
@@ -1952,13 +1967,13 @@ function Content.save_chapter_epub(settings, book, chapter, xhtml, assets, css, 
             return true
         end
     end
-    write_epub(path, entries, output, guard)
+    write_epub(path, entries, output, guard, durable)
     if plan and plan.target then return plan.target,require('weread.lib.chapter_cache_path').ready_copy(plan) end
     Content.register_annotation_document(book, path, { chapter })
     return path
 end
 
-function Content.save_book_epub(settings, book, chapters, chapter_bodies, suffix, assets, css, cover_data, source_identity, position_sources, output, before_commit)
+function Content.save_book_epub(settings, book, chapters, chapter_bodies, suffix, assets, css, cover_data, source_identity, position_sources, output, before_commit, durable)
     local book_id = book.book_id or book.bookId
     local dir = Content.book_resolved_dir(settings, book_id, book)
     os.execute("mkdir -p " .. string.format("%q", dir))
@@ -2161,7 +2176,7 @@ function Content.save_book_epub(settings, book, chapters, chapter_bodies, suffix
             recursive = true,
         })
     end
-    write_epub(path, entries, output, before_commit)
+    write_epub(path, entries, output, before_commit, durable)
     Content.register_annotation_document(book, path, chapters)
     return path
 end

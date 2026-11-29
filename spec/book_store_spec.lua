@@ -622,6 +622,20 @@ do
     rawset(os, "rename", original_rename)
     expect(not failed and bytes(path)==before_failure and bytes(account_path)==checkpoint,
         'failed download commit modified the cached record or the reading checkpoint')
+    local full_book={cached_full_book=root..'/full.epub'}
+    sync_events={};fail_sync='file'
+    expect(not BookStore.record_download(scoped,'52',current_home,{book_id='52'},full_book,true)
+        and #sync_events==1 and sync_events[1]=='file' and bytes(path)==before_failure
+        and not exists(path..'.tmp'),'an unsynchronized download record replaced the previous metadata')
+    sync_events={};fail_sync='directory'
+    expect(not BookStore.record_download(scoped,'52',current_home,{book_id='52'},full_book,true)
+        and #sync_events==2 and sync_events[2]==current_home.cache_dir,
+        'the download record claimed success before the directory was synchronized')
+    sync_events={};fail_sync=nil
+    expect(BookStore.record_download(scoped,'52',current_home,{book_id='52'},full_book,true)
+        and #sync_events==3 and sync_events[3]==root
+        and codec.decode(bytes(path)).cached_full_book==full_book.cached_full_book and bytes(account_path)==checkpoint,
+        'retry did not synchronize the complete record or preserved reading state')
     local legacy_download = {cached_chapters={[8]='legacy path',['9007199254740992']='other chapter'}}
     BookStore.apply_download(legacy_download,{cached_chapters={['8']=incoming,['9007199254740993']='new chapter'}})
     expect(not legacy_download.cached_chapters[8] and legacy_download.cached_chapters['8']==incoming

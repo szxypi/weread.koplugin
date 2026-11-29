@@ -342,13 +342,60 @@ function Settings:get_book(book_id, legacy_numeric)
     return index and BookStore.load(self, book_id, index) or nil
 end
 
-local function save_book_index(settings, indexes, book_id, index, legacy_key)
+local function updated_book_indexes(indexes, book_id, index, legacy_key)
     local updated = {}
     for key, value in pairs(indexes) do updated[key] = value end
     if legacy_key then updated[legacy_key] = nil end
     updated[book_id] = index
-    settings.store:saveSetting("books", updated)
+    return updated
+end
+
+local function save_book_index(settings, indexes, book_id, index, legacy_key)
+    settings.store:saveSetting("books", updated_book_indexes(indexes, book_id, index, legacy_key))
     settings:flush()
+end
+
+local function save_download_index(settings, indexes, book_id, index, legacy_key)
+    local Access = require("weread.lib.read_access")
+    local util = require("ffi/util")
+    local path = settings.settings_file
+    local read_ok, disk = pcall(dofile, path)
+    local disk_indexes = read_ok and type(disk) == "table" and disk.books
+    if type(disk_indexes) == "table" then
+        local saved, reason, numeric_key = Access.cached_book_for_update(disk_indexes, book_id)
+        if reason or saved and saved.cache_dir and saved.cache_dir ~= index.cache_dir then return false end
+        if saved and not numeric_key and saved.cache_dir == index.cache_dir then
+            -- This covers retries where the rename succeeded but the settings
+            -- directory could not be synchronized.
+            local file = io.open(path, "rb")
+            if not file then return false end
+            local called, synced = pcall(util.fsyncOpenedFile, file, true)
+            local closed = file:close()
+            if not called or synced ~= true or not closed or util.fsyncDirectory(path) ~= true then return false end
+            if indexes[book_id] ~= index or legacy_key then
+                settings.store:saveSetting("books", updated_book_indexes(indexes, book_id, index, legacy_key))
+            end
+            return true
+        end
+    end
+
+    -- LuaSettings:flush truncates the primary file and ignores I/O errors.
+    -- Write its usual format to a temporary file and publish it atomically.
+    local updated = updated_book_indexes(indexes, book_id, index, legacy_key)
+    local data = {}
+    for key, value in pairs(settings.store.data) do data[key] = value end
+    data.books = updated
+    local content = "return " .. require("dump")(data, nil, true) .. "\n"
+    local output = require("weread.lib.notes_export_file").create(path:match("^(.*)/[^/]+$"), "weread-settings", "lua_part")
+    if not output then return false end
+    local called, saved = pcall(function()
+        if not output:write(content) or not output:sync() or not output:accept(#content)
+            or not os.rename(output.path, path) then return false end
+        settings.store:saveSetting("books", updated)
+        return util.fsyncDirectory(path) == true
+    end)
+    output:abort()
+    return called and saved
 end
 
 -- Register a first catalog or retire a superseded inline copy for one book.
@@ -379,16 +426,25 @@ function Settings:remember_catalog_book(book_id, book)
     return true
 end
 
-function Settings:record_download(book_id, book, change)
+function Settings:record_download(book_id, book, change, durable)
     local indexes = self:get_book_indexes()
     local Access = require("weread.lib.read_access")
     local index, reason, legacy_key = Access.cached_book_for_update(indexes, book_id)
     if not indexes or reason or not Access.cached_book({ [book_id] = book }, book_id) then
         return false, "book_identity_conflict"
     end
-    local ok, record, new_index = BookStore.record_download(self, book_id, index, book, change)
+    local ok, record, new_index = BookStore.record_download(self, book_id, index, book, change, durable)
     if not ok then return false, record end
-    if new_index or legacy_key then
+    if durable then
+        local download_index = new_index or index
+        if download_index.cache_dir ~= record.cache_dir then
+            download_index = deepcopy(download_index)
+            download_index.cache_dir = record.cache_dir
+        end
+        if not save_download_index(self, indexes, book_id, download_index, legacy_key) then
+            return false, "could not synchronize the download index"
+        end
+    elseif new_index or legacy_key then
         save_book_index(self, indexes, book_id, new_index or index, legacy_key)
     end
     return true, record
