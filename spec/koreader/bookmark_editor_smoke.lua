@@ -100,6 +100,26 @@ return function(reader,plugin,pump,shot,clean_popups,row,tap,request,same)
     pump(function() return plugin._personal_marks and plugin._personal_marks.complete end);UI:forceRePaint()
     for _i,point in ipairs(plugin._personal_marks.bookmarks) do assert(point.bookmarkId~=id,'deleted point retained corner record') end
     assert(reader.document:getXPointer()==origin and same(reader.annotation.annotations,notes))
+    plugin.isNetworkConnected=function() return false end;plugin.isNetworkOnline=plugin.isNetworkConnected
+    open();row(owner,'Save bookmark locally');Selection.cancel(plugin);clean_popups(reader)
+    local original_page=reader.document:getCurrentPage()
+    reader.rolling:onGotoPage(original_page>1 and original_page-1 or 2);UI:forceRePaint()
+    assert(reader.document:getCurrentPage()~=original_page)
+    assert(require('weread.ui.notebook_catalog').show(plugin))
+    local notebook=assert(plugin._notebook_owner);pump(function() return not notebook.context end)
+    row(notebook,'Local bookmark and highlight drafts')
+    pump(function() return notebook.mark_editor and notebook.mark_editor.dialog and notebook.mark_editor.dialog.item_table end)
+    local saved_drafts=notebook.mark_editor.dialog.item_table
+    assert(#saved_drafts==1);saved_drafts[1].callback()
+    pump(function() return plugin._my_marks_owner and plugin._my_marks_owner.mark_editor end)
+    owner=assert(plugin._my_marks_owner);assert(notebook.child==owner)
+    tap(owner,'open_local_bookmark')
+    pump(function() return not plugin._notebook_owner and not plugin._read_resume_active end)
+    assert(reader.document:isXPointerInCurrentPage(origin),'notebook did not return to the downloaded bookmark')
+    assert(Journal:delete_draft(assert(Journal:drafts())[1]))
+    require('weread.ui.personal_marks').drafts_changed(plugin,plugin:detectWeReadBook())
+    plugin.isNetworkConnected,plugin.isNetworkOnline=connectivity,network
+    reader.rolling:onGotoXPointer(origin);clean_popups(reader);UI:forceRePaint()
     file=assert(io.open(reader.document.file,'rb'));assert(file:read('*a')==original_bytes);file:close()
     plugin.client.request=transport
     local receipt=assert(io.open(os.getenv('WEREAD_EVIDENCE')..'/bookmark-edit-result.json','wb'))

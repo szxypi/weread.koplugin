@@ -22,9 +22,18 @@ end}
 package.loaded['weread.lib.source_context']={location=function(doc) return {page=doc.page} end,
     same_location=function(a,b) return a and b and a.page==b.page end}
 local Contract=require('weread.lib.mark_edit_contract')
+target.source_sha256=string.rep('d',64)
+package.loaded['weread.lib.mark_draft']={source_file=function(_,value,row)
+    assert(value==scope and row.source.raw_sha256==target.source_sha256)
+    return state.target_file,target
+end}
 package.loaded['weread.lib.native_direct_note_target']={resolve=function(_,_,_,entry,file,book,row,online,current)
     assert(entry==source and file==state.source_file and book.book_id=='41' and row.chapterUid==3 and online and current())
     return state.bad_target and {path=state.target_file,entry=source} or {path=state.target_file,entry=target}
+end,prepare=function(_,_,_,entry,file,row,online,local_sha,current)
+    assert(entry==target and file==state.target_file and row.chapterUid==3 and not online
+        and local_sha==target.source_sha256 and current())
+    if not state.bad_target then return {path=file,entry=entry} end
 end}
 package.loaded['weread.lib.personal_mark_task']={MAX_NATIVE_BYTES=4096,prepare_direct=function(_,_,_,file,entry,metadata,rows)
     assert(file==state.target_file and entry==target)
@@ -45,7 +54,7 @@ Mark.can_locate=function() return true end;Thought.can_locate=function() return 
 local Navigation=require('weread.ui.my_mark_navigation')
 local checks=0
 local function expect(value) checks=checks+1;assert(value,'check '..checks) end
-local function fixture(kind)
+local function fixture(kind,from_manager)
     tasks,jobs={},{};state={source_file='/direct/a.epub',target_file='/direct/b.epub',account='a',valid=true}
     local settings={get_book=function() return nil end,auth_scope_matches=function(_,v) return state.valid and v==scope end}
     local function new_host(file)
@@ -63,15 +72,35 @@ local function fixture(kind)
     local owner={id='41',account='a',scope=scope,value={},thoughts=kind=='thought'}
     local row=kind=='thought' and {type=1,chapterUid=3,reviewId='thought',abstract='text',range='1-5'}
         or {type=kind=='bookmark' and 0 or 1,chapterUid=3,bookmarkId='bookmark',markText='text',range='1-5'}
+    if from_manager then
+        host.ui.document=nil
+        row.source={book_id='41',chapter_uid='3',raw_sha256=target.source_sha256}
+        host.isNetworkOnline=function() error('opening a local draft checked reachability') end
+    end
     local function finish() local work=table.remove(jobs,1);assert(work);work.callback(work.fn()) end
     local function tick() local task=table.remove(tasks,1);assert(task);task() end
-    local function start() return Navigation.start(host,owner,row,function() return state.valid end) end
+    local function start()
+        return Navigation.start(host,owner,row,function() return state.valid end,from_manager and target.source_sha256 or nil,from_manager)
+    end
     local function receive()
-        host._reader_session_gen=5
+        host._reader_session_gen=from_manager and 4 or 5
         local reader=next_host.ui;reader.weread=next_host
         return state.callback(reader)
     end
     return host,next_host,start,finish,tick,receive
+end
+do
+    local _,_,start,finish,tick,receive=fixture('bookmark',true)
+    expect(start());finish();expect(state.opened==state.target_file and receive())
+    tick();finish();finish();tick();expect(state.moved=='target')
+end
+do
+    local _,_,start,finish=fixture('bookmark',true)
+    state.bad_target=true;expect(start());finish();expect(not state.opened and state.message)
+end
+do
+    local _,_,start,finish,_,receive=fixture('bookmark',true)
+    expect(start());finish();state.account='b';expect(not receive() and not state.moved)
 end
 for _,kind in ipairs({'mark','thought','bookmark'}) do
     local _,_,start,finish,tick,receive=fixture(kind)

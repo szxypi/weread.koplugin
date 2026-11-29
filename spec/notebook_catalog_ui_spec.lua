@@ -292,13 +292,20 @@ expect(renewals==1 and value.started==2 and host._notebook_owner.context,'expiry
 value.complete({native_expired=true})
 expect(renewals==1 and value.writes==0 and not host._notebook_owner.context and #value.notices==1,'repeated expiry renewed again')
 local original_editor=package.loaded['weread.ui.thought_editor'];local draft_owner
+local original_marks=package.loaded['weread.ui.mark_editor'];local annotation_owner
 package.loaded['weread.ui.thought_editor']={cancel=function() end,drafts=function(selected,owner,is_current)
     if is_current(selected,owner) then draft_owner=owner end end}
+package.loaded['weread.ui.mark_editor']={cancel=function() end,drafts=function(selected,owner,is_current,_render,all_books)
+    if is_current(selected,owner) and all_books then annotation_owner=owner end end}
 host,value=fixture();open_catalog(host,value);menu=host._notebook_menu
 local draft_action=row(menu,'Local thought drafts').callback;draft_action()
 expect(draft_owner==host._notebook_owner and not value.started,'notebook did not open local drafts offline')
+local annotation_action=row(menu,'Local bookmark and highlight drafts').callback;annotation_action()
+expect(annotation_owner==host._notebook_owner and not value.started,'notebook did not open cross-book annotation drafts offline')
 draft_owner=nil;Catalog.cancel(host);draft_action();expect(not draft_owner,'closed notebook retained draft action')
+annotation_owner=nil;annotation_action();expect(not annotation_owner,'closed notebook retained annotation draft action')
 package.loaded['weread.ui.thought_editor']=original_editor
+package.loaded['weread.ui.mark_editor']=original_marks
 
 local Saved=require('weread.lib.my_cloud_marks_store')
 local old_snapshot=Saved.with_read_snapshot

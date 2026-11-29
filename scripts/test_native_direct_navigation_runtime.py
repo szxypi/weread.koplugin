@@ -151,6 +151,9 @@ def run_cases(runtime,server,candidate,selected):
                                              env=env,cwd=runtime,capture_output=True,timeout=100)
                         result=frame(child,'WEREAD_BOOKMARK_DRAFT=')
                         assert result.get('ok') and result.get('anchor')
+                        child=subprocess.run(command,input=json.dumps(dict(options,stage='notebook',anchor=result['anchor'])),
+                                             text=True,env=env,cwd=runtime,capture_output=True,timeout=125)
+                        assert frame(child,'WEREAD_BOOKMARK_DRAFT=')==dict(ok=True,network_blocked=True,notebook=True)
                         child=subprocess.run(command,input=json.dumps(dict(options,stage='reopen',anchor=result['anchor'])),
                                              text=True,env=env,cwd=runtime,capture_output=True,timeout=100)
                         assert frame(child,'WEREAD_BOOKMARK_DRAFT=')==dict(ok=True,network_blocked=True,cross_chapter=True)

@@ -16,6 +16,18 @@ local function same_source(a,b)
     return true
 end
 
+function M.prepare(client,settings,library,pinned,path,row,online,local_source_sha,active)
+    if not pinned or not Path.contains(settings,path) or not active() then return nil end
+    local metadata=pinned.file_id..pinned.source_sha256..pinned.key
+    local ok,value=pcall(Task.prepare_direct,client,settings,library,path,pinned,metadata,{row},online,local_source_sha)
+    local item=ok and type(value)=='table' and value.metadata==metadata and type(value.rows)=='table'
+        and #value.rows==1 and value.rows[1]
+    if type(item)~='table' or item.bookmarkId~=row.bookmarkId
+        or item.reference_hash~=Contract.row_hash(row) or item.bookmark~=(row.type==0 and true or nil)
+        or not active() then return nil end
+    return {path=path,entry=pinned}
+end
+
 function M.resolve(client,settings,library,source,file,book,row,online,current,local_source_sha)
     local scope=settings:get_auth_scope()
     local uid=type(row)=='table' and Protocol.id(row.chapterUid)
@@ -37,15 +49,8 @@ function M.resolve(client,settings,library,source,file,book,row,online,current,l
             and (not local_source_sha or candidate.source_sha256==local_source_sha)
     end
     local function prepare(pinned,path)
-        if not pinned or not matches(pinned) or not Path.contains(settings,path) or not active() then return nil end
-        local metadata=pinned.file_id..pinned.source_sha256..pinned.key
-        local ok,value=pcall(Task.prepare_direct,client,settings,library,path,pinned,metadata,{row},online,local_source_sha)
-        local item=ok and type(value)=='table' and value.metadata==metadata and type(value.rows)=='table'
-            and #value.rows==1 and value.rows[1]
-        if type(item)~='table' or item.bookmarkId~=row.bookmarkId
-            or item.reference_hash~=Contract.row_hash(row) or item.bookmark~=(row.type==0 and true or nil)
-            or not active() then return nil end
-        return {path=path,entry=pinned}
+        if not matches(pinned) then return nil end
+        return M.prepare(client,settings,library,pinned,path,row,online,local_source_sha,active)
     end
     local rows=Cache.list(settings,scope.vid,source.book_id,active,uid)
     if not rows then return nil,'storage' end

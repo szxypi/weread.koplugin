@@ -126,14 +126,63 @@ local function open_bound(host,owner,job,result,current)
         host:openFile(result.file,receive)
     end
 end
-function M.start(host,owner,row,is_current,local_source_sha)
+local function open_direct_target(host,owner,job,result,current,local_source_sha)
+    if not current() then return end
+    local Identity=require('weread.lib.book_file_identity')
+    local document=host.ui.document
+    local account,session=owner.account,host._reader_session_gen or 0
+    local target,destination=result.entry,result.path
+    local started=os.time();local used=false
+    local function receive(reader)
+        if used then return false end
+        used=true
+        local age=os.time()-started;local next_host=reader and reader.weread
+        local doc=next_host and next_host.ui and next_host.ui.document
+        if age<0 or age>180 or (host._reader_session_gen or 0)~=session+(document and 1 or 0)
+            or owner_key(host)~=account or not scope_current(host,owner) or not next_host or next_host==host
+            or not doc or doc~=reader.document or doc==document or doc.file~=destination
+            or owner_key(next_host)~=account or not scope_current(next_host,owner) then return false end
+        local id=Identity.read_document(doc,owner.id)
+        if id.book_id~=owner.id or id.file_id~=target.file_id or id.book_version~=target.book_version then return false end
+        local location=reader_location(next_host);local next_session=next_host._reader_session_gen or 0
+        if not location then return false end
+        M.cancel_incoming(next_host)
+        local incoming={id=owner.id,account=account,scope=owner.scope,value={},thoughts=owner.thoughts}
+        local pending={owner=incoming}
+        local function still_current()
+            local actual=next_host.ui and next_host.ui.document
+            local identity=actual and Identity.read_document(actual,owner.id)
+            return next_host._native_direct_note_incoming==pending and actual==doc and actual.file==destination
+                and (next_host._reader_session_gen or 0)==next_session
+                and owner_key(next_host)==account and scope_current(next_host,incoming)
+                and identity.book_id==owner.id and identity.file_id==target.file_id
+                and identity.book_version==target.book_version
+                and Context.same_location(location,reader_location(next_host))
+        end
+        pending.current=still_current
+        pending.task=function()
+            pending.task=nil
+            if next_host._native_direct_note_incoming~=pending then return end
+            if not still_current() then M.cancel_incoming(next_host);return end
+            if not M.start(next_host,incoming,job.row,still_current,local_source_sha) then M.cancel_incoming(next_host) end
+        end
+        next_host._native_direct_note_incoming=pending;UI:scheduleIn(.1,pending.task)
+        return true
+    end
+    owner.navigation=nil;close_busy(host,job)
+    host:openFile(destination,receive)
+end
+
+function M.start(host,owner,row,is_current,local_source_sha,local_direct)
     M.cancel(host,owner)
     local Target=owner.local_search and require('weread.lib.cached_search_target')
         or owner.search_results and require('weread.lib.book_search_target')
         or owner.thoughts and ThoughtTarget or row.type==0 and BookmarkTarget or MarkTarget
     if not Target.can_locate(row) or local_source_sha and (row.type~=0 and row.type~=1 or owner.thoughts
         or type(local_source_sha)~='string'
-        or #local_source_sha~=64 or not local_source_sha:match('^[a-f0-9]+$')) then return false end
+        or #local_source_sha~=64 or not local_source_sha:match('^[a-f0-9]+$'))
+        or local_direct and (not local_source_sha or type(row.source)~='table' or row.source.raw_sha256~=local_source_sha
+            or row.source.book_id~=owner.id or row.source.chapter_uid~=tostring(row.chapterUid)) then return false end
     if host.read_report and host.read_report.job then
         host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return false
     end
@@ -262,12 +311,12 @@ function M.start(host,owner,row,is_current,local_source_sha)
     -- account-scoped cache and verify its complete source/DOM coordinates.
     local document=host.ui and host.ui.document
     local direct=document and require('weread.lib.native_direct_path').contains(host.settings,document.file)
-    if direct and not owner.local_search and not owner.search_results and owner.scope then
-        local file=document.file;local account=owner.account;local session=host._reader_session_gen or 0
+    if (local_direct or direct and local_direct~=false) and not owner.local_search and not owner.search_results and owner.scope then
+        local file=document and document.file;local account=owner.account;local session=host._reader_session_gen or 0
         local Cache=require('weread.lib.native_direct_cache');local Identity=require('weread.lib.book_file_identity')
         local Task=require('weread.lib.personal_mark_task');local Contract=require('weread.lib.mark_edit_contract')
         local function file_current(entry)
-            if not current() or host.ui.document~=document or document.file~=file
+            if not document or not current() or host.ui.document~=document or document.file~=file
                 or owner_key(host)~=account or (host._reader_session_gen or 0)~=session then return false end
             local identity=Identity.read_document(document,entry.book_id)
             return identity.book_id==entry.book_id and identity.file_id==entry.file_id and identity.book_version==entry.book_version
@@ -372,48 +421,32 @@ function M.start(host,owner,row,is_current,local_source_sha)
                         or reason=='rate_limited' and 'WeRead is limiting requests. Please try again later.'
                         or reason=='auth_expired' and 'E-Ink authorization expired. Please authorize again.' or nil);return
                 end
-                local started=os.time();local used=false;local destination=result.path
-                local function receive(reader)
-                    if used then return false end
-                    used=true
-                    local age=os.time()-started;local next_host=reader and reader.weread
-                    local doc=next_host and next_host.ui and next_host.ui.document
-                    if age<0 or age>180 or (host._reader_session_gen or 0)~=session+1
-                        or owner_key(host)~=account or not scope_current(host,owner) or not next_host or next_host==host
-                        or not doc or doc~=reader.document or doc==document or doc.file~=destination
-                        or owner_key(next_host)~=account or not scope_current(next_host,owner) then return false end
-                    local id=Identity.read_document(doc,owner.id)
-                    if id.book_id~=owner.id or id.file_id~=target.file_id or id.book_version~=target.book_version then return false end
-                    local location=reader_location(next_host);local next_session=next_host._reader_session_gen or 0
-                    if not location then return false end
-                    M.cancel_incoming(next_host)
-                    local incoming={id=owner.id,account=account,scope=owner.scope,value={},thoughts=owner.thoughts}
-                    local pending={owner=incoming}
-                    local function still_current()
-                        local actual=next_host.ui and next_host.ui.document
-                        local identity=actual and Identity.read_document(actual,owner.id)
-                        return next_host._native_direct_note_incoming==pending and actual==doc and actual.file==destination
-                            and (next_host._reader_session_gen or 0)==next_session
-                            and owner_key(next_host)==account and scope_current(next_host,incoming)
-                            and identity.book_id==owner.id and identity.file_id==target.file_id
-                            and identity.book_version==target.book_version
-                            and Context.same_location(location,reader_location(next_host))
-                    end
-                    pending.current=still_current
-                    pending.task=function()
-                        pending.task=nil
-                        if next_host._native_direct_note_incoming~=pending then return end
-                        if not still_current() then M.cancel_incoming(next_host);return end
-                        if not M.start(next_host,incoming,job.row,still_current,local_source_sha) then M.cancel_incoming(next_host) end
-                    end
-                    next_host._native_direct_note_incoming=pending;UI:scheduleIn(.1,pending.task)
-                    return true
-                end
-                owner.navigation=nil;close_busy(host,job)
-                host:openFile(destination,receive)
+                open_direct_target(host,owner,job,result,current,local_source_sha)
             end)
         end
         busy()
+        if local_direct then
+            return run(function()
+                local function active() return host.settings:auth_scope_matches(owner.scope) end
+                if direct then
+                    local entry=Cache.identify(host.settings,owner.scope.vid,file,active)
+                    if entry and entry.book_id==owner.id and entry.chapter_uid==tostring(job.row.chapterUid)
+                        and entry.source_sha256==local_source_sha then return {path=file,entry=entry} end
+                end
+                local path,entry=require('weread.lib.mark_draft').source_file(host.settings,owner.scope,row)
+                return require('weread.lib.native_direct_note_target').prepare(host.client,host.settings,host.library_db,
+                    entry,path,job.row,false,local_source_sha,active)
+            end,function(result)
+                local target=type(result)=='table' and result.entry
+                if not target or not Cache.valid_entry(target,owner.id,owner.scope.vid)
+                    or target.chapter_uid~=tostring(job.row.chapterUid) or target.source_sha256~=local_source_sha
+                    or not require('weread.lib.native_direct_path').contains(host.settings,result.path) then
+                    fail('The selected source is unavailable or changed. Your local draft is kept.');return
+                end
+                if result.path==file then prepare(target)
+                else open_direct_target(host,owner,job,result,current,local_source_sha) end
+            end)
+        end
         return run(function()
             return {entry=Cache.identify(host.settings,owner.scope.vid,file,function()
                 return host.settings:auth_scope_matches(owner.scope) end)}

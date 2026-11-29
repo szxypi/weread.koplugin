@@ -94,6 +94,69 @@ local function bookmark_corner(host,count)
     assert(#display.indicator.visible==count and (display.indicator.rect~=nil)==(count>0))
     return display.indicator
 end
+if input.stage=='notebook' then
+    local FM=require('apps/filemanager/filemanager')
+    FM:showFiles(home);wait(function() return FM.instance and FM.instance.weread end)
+    local host=assert(FM.instance.weread);assert(not Reader.instance and not host.ui.document)
+    local editor=require('weread.lib.mark_draft')
+    local saved=assert(journal(host):drafts())[1]
+    local operation=highlight and 'create' or 'bookmark_create'
+    local value=assert(editor.decode(host.client,saved,'42',operation))
+    assert(not require('weread.lib.my_cloud_marks_store'):new(host.library_db,host.client):read('42'))
+    local other_id='517'
+    local row=value.reference;row.source.book_id=other_id
+    local other=Marks.new_journal(host.library_db,host.client,{highlights=not highlight})
+    local first=assert(row.range:match('^%d+'))
+    if highlight then
+        row.selection=nil;row.bookmark=true;row.type=0;row.range=first
+        row.bookmarkId='bookmark:'..row.chapterUid..':'..row.range..':'..row.source.raw_sha256
+    else
+        row.bookmark=nil;row.selection=true;row.type=1;row.range=first..'-'..(tonumber(first)+2)
+        row.bookmarkId='selection:'..row.chapterUid..':'..row.range..':'..row.source.raw_sha256
+        value.style,value.color=1,0
+    end
+    assert(editor.save(other,host.client,other_id,highlight and 'bookmark_create' or 'create',value))
+    local catalog=require('weread.ui.notebook_catalog');assert(catalog.show(host))
+    local notebook=assert(host._notebook_owner);wait(function() return not notebook.context end)
+    assert(not notebook.value)
+    local notice
+    host.showInfo=function(_,msg) notice=msg end
+    local function open_draft(id)
+        notice=nil
+        action(notebook,'Local bookmark and highlight drafts')
+        wait(function() return notice or notebook.mark_editor and notebook.mark_editor.dialog and notebook.mark_editor.dialog.item_table end)
+        assert(not notice,notice)
+        local menu=notebook.mark_editor.dialog
+        assert(#menu.item_table==2)
+        local index=id==other_id and (highlight and 1 or 2) or (highlight and 2 or 1)
+        local item=menu.item_table[index];assert(type(item.mandatory)=='string' and item.mandatory~='')
+        item.callback()
+        wait(function() return notice or host._my_marks_owner and host._my_marks_owner.mark_editor end)
+        assert(not notice,notice)
+        local owner=host._my_marks_owner
+        assert(owner.id==id and notebook.child==owner and not host.ui.document)
+        return owner
+    end
+    local missing=open_draft(other_id)
+    tap(missing,highlight and 'open_local_bookmark' or 'open_local_highlight')
+    wait(function() return notice end)
+    assert(notice==tr('The selected source is unavailable or changed. Your local draft is kept.')
+        and not Reader.instance and #assert(other:drafts())==1)
+    host:cancelMyCloudMarks()
+    local owner=open_draft('42')
+    tap(owner,highlight and 'open_local_highlight' or 'open_local_bookmark')
+    wait(function()
+        local current=Reader.instance
+        return current and current.document.file==input.first and not current.weread._native_direct_note_incoming
+    end)
+    local current=Reader.instance
+    assert(current.document:isXPointerInCurrentPage(input.anchor) and not host._notebook_owner)
+    assert(assert(journal(current.weread):drafts())[1].token==saved.token)
+    assert(other:delete_draft(assert(other:drafts())[1]))
+    current:onClose(false)
+    print('WEREAD_BOOKMARK_DRAFT='..json.encode{ok=true,network_blocked=true,notebook=true})
+    return
+end
 Reader:showReader(input.stage=='save' and input.first or input.second)
 wait(function() return Reader.instance and Reader.instance.weread end)
 local reader=assert(Reader.instance);local host=assert(reader.weread)

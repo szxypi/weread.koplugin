@@ -65,7 +65,7 @@ function M.source_file(settings,scope,reference)
         if not live() then return nil end
         if entry.source_sha256==source.raw_sha256 and (source.chapter_idx==nil or entry.chapter_idx==source.chapter_idx) then
             local opened,pinned=Cache.open(settings,scope.vid,book,entry,live,true)
-            if opened and pinned and pinned.source_sha256==source.raw_sha256 and live() then return opened.path end
+            if opened and pinned and pinned.source_sha256==source.raw_sha256 and live() then return opened.path,pinned end
         end
     end
 end

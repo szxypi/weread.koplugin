@@ -173,14 +173,13 @@ local function open_draft(ctx,draft)
     local dialog
     local function valid() return alive(ctx) and Popup.current(owner.menu,dialog) end
     local buttons={}
-    local document=host.ui and host.ui.document
-    if not saved.direct or document and require('weread.lib.native_direct_path').contains(host.settings,document.file) then
-        buttons[#buttons+1]={{id=kind.open_id,text=_(kind.open),callback=function()
-            if not valid() then return end
-            M.cancel(host,owner)
-            require('weread.ui.my_mark_navigation').start(host,owner,row,ctx.current,row.source.raw_sha256)
-        end}}
-    end
+    buttons[#buttons+1]={{id=kind.open_id,text=_(kind.open),callback=function()
+        if not valid() then return end
+        local current=ctx.journal:draft(draft.draft_key)
+        if not current or current.token~=draft.token then message(ctx,'This annotation draft changed or is unavailable.');return end
+        M.cancel(host,owner)
+        require('weread.ui.my_mark_navigation').start(host,owner,row,ctx.current,row.source.raw_sha256,saved.direct)
+    end}}
     buttons[#buttons+1]={{id=kind.submit_id,text=_(kind.submit),callback=function()
         if not valid() then return end
         if not NetworkLink.available(host) then host:showOffline(_(kind.kind));return end
@@ -218,34 +217,60 @@ function M.open_local_draft(host,owner,current,redraw,draft)
     return open_draft(ctx,draft)
 end
 
-function M.drafts(host,owner,current,redraw)
+function M.drafts(host,owner,current,redraw,all_books)
     if not current(host,owner) then return false end
     local kind=owner.bookmarks and bookmark_draft or highlight_draft
     local ctx=context(host,owner,current,redraw,kind==highlight_draft)
     ctx.draft_kind=kind
     busy(ctx,'Loading local annotation drafts…')
     return draft_worker(ctx,function()
-        local drafts=ctx.journal:drafts(owner.id)
-        if not drafts then return nil end
         local values={}
-        for _,draft in ipairs(drafts) do
-            local saved=Draft.decode(host.client,draft,owner.id,kind.operation)
-            if saved then values[#values+1]={draft_key=draft.draft_key,token=draft.token,
-                text=require('weread.lib.protocol').utf8_substr(saved.reference.markText,80):gsub('[%z%c]',' ')} end
+        local labels={}
+        local lookup=all_books and host.settings:book_title_lookup()
+        local Protocol=require('weread.lib.protocol')
+        for _i,category in ipairs(all_books and {bookmark_draft,highlight_draft} or {kind}) do
+            local highlight=category==highlight_draft
+            local journal=all_books and Service.new_journal(host.library_db,host.client,{highlights=highlight}) or ctx.journal
+            local drafts=journal:drafts(not all_books and owner.id or nil)
+            if not drafts then return nil end
+            for _j,draft in ipairs(drafts) do
+                local book=draft.book_id
+                local saved=Draft.decode(host.client,draft,book,category.operation)
+                if saved then
+                    if all_books and not labels[book] then
+                        local title=lookup and lookup(book)
+                        if not title then
+                            local cached=host.library_db:getBook(book)
+                            title=cached and cached.title
+                        end
+                        labels[book]=type(title)=='string' and title~='' and not title:find('[%z%c]')
+                            and Protocol.utf8_substr(title,20) or _('Book ID')..' '..book
+                    end
+                    local text=Protocol.utf8_substr(saved.reference.markText,80):gsub('[%z%c]',' ')
+                    values[#values+1]={draft_key=draft.draft_key,token=draft.token,book_id=book,highlight=highlight,
+                        text=all_books and _(category.kind)..' · '..text or text,label=labels[book]}
+                end
+            end
         end
         return {values=values}
     end,function(result)
         local values=type(result)=='table' and result.values
         if not values then message(ctx,'Could not load local annotation drafts.');return end
-        if #values==0 then message(ctx,kind.empty);return end
+        if #values==0 then message(ctx,all_books and 'No local bookmark or highlight drafts.' or kind.empty);return end
         local items,menu={}
-        for _,draft in ipairs(values) do
-            local selected=draft
-            items[#items+1]={text=selected.text,callback=function()
-                if alive(ctx) and Popup.current(owner.menu,menu) then open_draft(ctx,selected) end
+        for _,selected in ipairs(values) do
+            items[#items+1]={text=selected.text,mandatory=selected.label,callback=function()
+                if not alive(ctx) or not Popup.current(owner.menu,menu) then return end
+                if not all_books then open_draft(ctx,selected);return end
+                M.cancel(host,owner)
+                local variant=not selected.highlight and 'bookmarks' or nil
+                require('weread.ui.my_cloud_marks').open(host,selected.book_id,variant,{local_draft=selected,source=owner.menu,
+                    current=function() return current(host,owner) and not owner.menu._shelf_popup end,
+                    on_open=function(child) if current(host,owner) then owner.child=child end end})
             end}
         end
-        menu=require('weread.ui.thought_text').menu{title=_(kind.list),item_table=items,is_popout=true,is_borderless=false}
+        menu=require('weread.ui.thought_text').menu{title=_(all_books and 'Local bookmark and highlight drafts' or kind.list),
+            item_table=items,is_popout=true,is_borderless=false}
         present(ctx,menu)
     end)
 end

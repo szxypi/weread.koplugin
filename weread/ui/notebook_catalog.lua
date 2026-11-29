@@ -34,6 +34,7 @@ local function stop(host,owner)
     require('weread.ui.notebook_bulk').cancel(host,owner)
     require('weread.ui.notebook_image_bulk').cancel(host,owner)
     require('weread.ui.thought_editor').cancel(host,owner)
+    require('weread.ui.mark_editor').cancel(host,owner)
     require('weread.ui.notebook_search').cancel(host,owner)
     stop_context(host,owner)
 end
@@ -344,6 +345,9 @@ render=function(host,owner)
             end},
             {text=_('Local thought drafts'),callback=function()
                 if current(host,owner) then stop(host,owner);require('weread.ui.thought_editor').drafts(host,owner,current,render) end
+            end},
+            {text=_('Local bookmark and highlight drafts'),callback=function()
+                if current(host,owner) then stop(host,owner);require('weread.ui.mark_editor').drafts(host,owner,current,render,true) end
             end}}
         local books,book_offset
         if owner.value then
