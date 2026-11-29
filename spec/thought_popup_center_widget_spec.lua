@@ -153,6 +153,24 @@ for _, widget in ipairs({ CenterWidget, require("weread.ui.thought_popup.widget"
         eq(hold(30), second, "long press follows the shifted body")
         view._findItemAtContentY = function() return first end
         eq(hold(70), nil, "blank area below a short page cannot select another page's thought")
+    else
+        view._scroll_container = {
+            dimen = { y = 200, h = 110 }, pages = { 0, 85, 161 }, scroll_offset = 83,
+            _currentPageIndex = function() return 1 end,
+        }
+        view._pages.content_h = 180
+        local selected
+        view._showThoughtActionMenu = function(_, item) selected = item end
+        local function hold(y)
+            selected = nil
+            view:onHoldThought(nil, { pos = {
+                y = 200 + y, intersectWith = function() return true end,
+            } })
+            return selected
+        end
+        eq(hold(20), first, "bottom popup uses the drawn page after a partial drag")
+        view._scroll_container.scroll_offset = 0
+        eq(hold(98), nil, "bottom popup ignores the blank area before the next page")
     end
 end
 

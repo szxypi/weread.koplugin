@@ -10,9 +10,10 @@ pcall(ffi.cdef,'void *mmap(void *, unsigned long, int, int, int, long);')
 local memory=ffi.C.mmap(nil,4096,3,0x21,-1,0);assert(memory~=ffi.cast('void *',-1))
 local calls=ffi.cast('int *',memory);calls[0]=0
 local account='900000'
+local position=os.getenv('WEREAD_THOUGHT_POPUP_POSITION') or 'center'
 local settings={data_dir=home,get=function(_self,key,default)
     if key=='account' then return {user_vid=account} end
-    if key=='thought_popup' then return {position='center',height_ratio=.7,width_ratio=.8} end
+    if key=='thought_popup' then return {position=position,height_ratio=.7,width_ratio=.8} end
     if key=='cache' then return {ignore_edge_thought_taps=false} end
     return default
 end}
@@ -58,8 +59,31 @@ UI:setRunForeverMode();UI:setInputTimeout(0)
 assert(require('weread.ui.xpointer_overlay_controller')._onXPointerOverlayTap(host,
     {pos={x=math.floor(Device.screen:getWidth()/2),y=200}}))
 local popup=assert(UI:getTopmostVisibleWidget());local shown=popup.items
-assert(#shown==2 and popup.on_replies);popup:_showThoughtActionMenu(shown[2])
-local menu=assert(UI:getTopmostVisibleWidget());menu.buttons[2][1].callback()
+assert(#shown==2 and popup.on_replies)
+if Device:hasDPad() then
+    local Event,Key=require('ui/event'),require('device/key')
+    local function key(name) UI:sendEvent(Event:new('KeyPress',Key:new(name,{}))) end
+    local function choose(widget,label)
+        for _=1,#widget.layout do
+            if widget:getFocusItem().text:find(label,1,true) then break end
+            key('Down')
+        end
+        assert(widget:getFocusItem().text:find(label,1,true),'unreachable thought action: '..label)
+        UI:forceRePaint();key('Press')
+    end
+    UI:forceRePaint();key('Menu')
+    local picker=assert(UI:getTopmostVisibleWidget())
+    assert(picker~=popup and #picker.item_table==2,'Menu did not open the visible thoughts')
+    key('Back');assert(UI:getTopmostVisibleWidget()==popup,'Back did not restore the thought popup')
+    key('Menu');picker=assert(UI:getTopmostVisibleWidget())
+    choose(picker,'想法乙')
+    local menu=assert(UI:getTopmostVisibleWidget())
+    assert(menu~=picker and menu~=popup and menu.buttons,'chosen thought did not open its actions')
+    choose(menu,'查看回复')
+else
+    popup:_showThoughtActionMenu(shown[2])
+    local menu=assert(UI:getTopmostVisibleWidget());menu.buttons[2][1].callback()
+end
 wait(function() return host._native_review_replies_owner and host._native_review_replies_owner.view end)
 local view=host._native_review_replies_owner.view
 if mode=='online' then

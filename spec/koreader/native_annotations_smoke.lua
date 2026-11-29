@@ -95,6 +95,9 @@ return function(plugin, count, flush, home, pump_until)
         menu.buttons[2][1].callback()
     end
     local replies_before = count("/review/single")
+    local Device = require("device")
+    local Event, Key = require("ui/event"), require("device/key")
+    local function press_key(name) UI:sendEvent(Event:new("KeyPress", Key:new(name, {}))) end
     for _, position in ipairs({"center", "bottom"}) do
         local popup = open_thought(position)
         shot("native-annotations-keyless-thought-" .. position)
@@ -110,6 +113,58 @@ return function(plugin, count, flush, home, pump_until)
         assert(not plugin._thought_reply_owner and not plugin._native_review_replies_owner)
         assert(reader:getCurrentPage() == page_before and reader.document:getXPointer() == pointer_before
             and client:json_encode(store:get("900001", "source", uid)) == source_before)
+
+        if Device:hasKeys() then
+            local online, connected = plugin.isNetworkOnline, plugin.isNetworkConnected
+            plugin.isNetworkOnline = function() return false end
+            plugin.isNetworkConnected = plugin.isNetworkOnline
+            local requests = count("/review/single")
+            local height = original_popup.height_ratio
+            original_popup.height_ratio = 0.45
+            popup = open_thought(position)
+            UI:forceRePaint()
+            local _, first, last = popup:_thoughtViewport()
+            local initial = first
+            assert(last < popup._pages.content_h, "long thought did not span multiple pages")
+            for _ = 1, 100 do
+                if last == popup._pages.content_h then break end
+                press_key("RPgFwd")
+                local _, next_first, next_last = popup:_thoughtViewport()
+                assert(next_first > first, "page key failed to advance the thought popup")
+                first, last = next_first, next_last
+            end
+            assert(last == popup._pages.content_h, "could not reach the end of the thought")
+            press_key("RPgFwd")
+            assert(select(2, popup:_thoughtViewport()) == first, "page key passed the end of the thought")
+            press_key("LPgBack")
+            assert(select(2, popup:_thoughtViewport()) < first and initial < first, "page-back key did not turn back")
+
+            if Device:hasDPad() then
+                press_key("Menu")
+                local actions = assert(UI:getTopmostVisibleWidget())
+                assert(actions ~= popup and actions.buttons[2][1])
+                UI:forceRePaint(); press_key("Down"); UI:forceRePaint(); press_key("Press")
+                pump_until(function() return plugin._native_review_replies_owner and plugin._native_review_replies_owner.view end)
+                local saved = plugin._native_review_replies_owner.view
+                assert(#saved.result.items == 23 and saved.tab_text == "Saved replies")
+                press_key("Back"); assert(UI:getTopmostVisibleWidget() == popup)
+                press_key("Back"); assert(not UI:isWidgetShown(popup), "Back did not close the thought popup")
+                popup = open_thought(position)
+                press_key("Menu")
+                local child = assert(UI:getTopmostVisibleWidget())
+                assert(child ~= popup)
+                UI:close(popup)
+                assert(not UI:isWidgetShown(child), "closing the thought left an orphaned action menu")
+            else
+                press_key("Back")
+            end
+            flush()
+            original_popup.height_ratio = height
+            plugin.isNetworkOnline, plugin.isNetworkConnected = online, connected
+            assert(not UI:isWidgetShown(popup) and count("/review/single") == requests
+                and reader:getCurrentPage() == page_before and reader.document:getXPointer() == pointer_before,
+                "offline popup controls changed the reading location or fetched replies")
+        end
     end
     assert(count("/review/single") == replies_before + 4)
     -- Closing the parent during a slow HTTP request cancels the child and

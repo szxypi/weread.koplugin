@@ -2102,6 +2102,7 @@ local zh = {
     ["Could not save replies for offline use."] = "无法保存回复供离线查看。",
     ["Thought replies"] = "想法回复",
     ["Hold a thought to view replies."] = "长按想法查看回复。",
+    ["Press Menu for thought actions."] = "按菜单键打开想法操作。",
     ["Thought replies need E-Ink authorization."] = "查看想法回复需要墨水屏授权。",
     ["Checking the saved thought..."] = "正在核对已保存的想法…",
     ["Could not match this thought. Refresh the chapter and try again."] = "无法核对该想法，可刷新本章想法后重试。",

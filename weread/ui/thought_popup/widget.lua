@@ -12,9 +12,9 @@ a solid top border, a scrollable page viewport (scroll_container.lua), and
 bottom/tap/Back gestures.
 --]]
 
+local Actions = require("weread.ui.thought_popup.actions")
 local Blitbuffer = require("ffi/blitbuffer")
 local BottomContainer = require("ui/widget/container/bottomcontainer")
-local ButtonDialog = require("ui/widget/buttondialog")
 local Device = require("device")
 local FrameContainer = require("ui/widget/container/framecontainer")
 local Font = require("ui/font")
@@ -33,9 +33,6 @@ local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
 local Screen = Device.screen
-local PluginUtil = require("weread.lib.plugin_util")
-local _ = PluginUtil.tr
-
 local TOP_BORDER_SIZE = Size.line.thick
 local PADDING_TOP = Size.padding.large
 local PADDING_BOTTOM = Size.padding.large
@@ -61,6 +58,10 @@ local ThoughtPopupWidget = InputContainer:extend{
     _scroll_container = nil,
 
     covers_footer = true,
+    onHoldThought = Actions.hold,
+    onThoughtActions = Actions.openVisible,
+    _findItemAtContentY = Actions.findItemAtContentY,
+    _showThoughtActionMenu = Actions.showMenu,
 }
 
 function ThoughtPopupWidget:init()
@@ -100,6 +101,7 @@ function ThoughtPopupWidget:init()
         self.key_events = {
             Close = { { Device.input.group.Back } },
         }
+        Actions.registerKeys(self)
     end
 
     self._pages = PageRenderer:new{
@@ -121,6 +123,7 @@ function ThoughtPopupWidget:onShow()
 end
 
 function ThoughtPopupWidget:_reopen(opts)
+    Actions.close(self)
     self.items = opts.items or {}
     if opts.doc_font_name then self.doc_font_name = opts.doc_font_name end
     if opts.doc_font_size then self.doc_font_size = opts.doc_font_size end
@@ -147,9 +150,10 @@ function ThoughtPopupWidget:_buildLayout()
     local content_h = self._pages.content_h
 
     local ratio_h = math.floor(Screen:getHeight() * self.height_ratio)
+    local hint_text = Actions.hint(self)
     local hint
-    if self.on_replies then
-        hint = TextWidget:new{text = _("Hold a thought to view replies."),
+    if hint_text then
+        hint = TextWidget:new{text = hint_text,
             face = Font:getFace("cfont", 16), max_width = self.width - 2 * PADDING_TOP}
     end
     self._reply_hint = hint
@@ -215,6 +219,7 @@ function ThoughtPopupWidget:_buildLayout()
 end
 
 function ThoughtPopupWidget:onCloseWidget()
+    Actions.close(self)
     UIManager:setDirty(self, function()
         return "partial", self.container.dimen
     end)
@@ -250,91 +255,11 @@ function ThoughtPopupWidget:onSwipeClose(_, ges)
     return false
 end
 
-function ThoughtPopupWidget:onHoldThought(_, ges)
+function ThoughtPopupWidget:_thoughtViewport()
+    -- The viewport paints from the current page start even after a partial drag.
     local scroll = self._scroll_container
-    if scroll and scroll.dimen and ges.pos:intersectWith(scroll.dimen) then
-        local content_y = (ges.pos.y - scroll.dimen.y) + (scroll.scroll_offset or 0)
-        local item = self:_findItemAtContentY(content_y)
-        if item then
-            self:_showThoughtActionMenu(item)
-        end
-    end
-    return true
-end
-
-function ThoughtPopupWidget:_findItemAtContentY(y)
-    local pieces = self._pages and self._pages.layout and self._pages.layout.pieces
-    if not pieces then return nil end
-    local item_idx = 0
-    for _, piece in ipairs(pieces) do
-        if piece.variant == "meta" then
-            item_idx = item_idx + 1
-        end
-        if piece.kind ~= "separator" and piece.y and piece.piece_h and piece.y <= y and y < piece.y + piece.piece_h then
-            if piece.variant == "quote" then
-                return self.items and self.items[1]
-            end
-            if item_idx >= 1 and self.items and item_idx <= #self.items then
-                return self.items[item_idx]
-            end
-            return nil
-        end
-    end
-    return nil
-end
-
-function ThoughtPopupWidget:_showThoughtActionMenu(item)
-    local popup = self
-    local action_dialog
-    local buttons = {{
-        {
-            text = _("Copy"),
-            callback = function()
-                UIManager:close(action_dialog)
-                popup:_copyThoughtContent(item)
-            end,
-        },
-        {
-            text = _("Generate QR code"),
-            callback = function()
-                UIManager:close(action_dialog)
-                popup:_generateQRCode(item)
-            end,
-        },
-    }}
-    if self.on_replies then
-        buttons[#buttons + 1] = {{
-            text = _("View replies"),
-            callback = function()
-                UIManager:close(action_dialog)
-                if popup.on_replies then popup.on_replies(item, popup) end
-            end,
-        }}
-    end
-    action_dialog = ButtonDialog:new{buttons = buttons}
-    UIManager:show(action_dialog)
-end
-
-function ThoughtPopupWidget:_copyThoughtContent(item)
-    local text = tostring(item and item.content or "")
-    if text == "" then return end
-    if Device.hasClipboard and Device:hasClipboard() then
-        Device.input.setClipboardText(text)
-    end
-end
-
-function ThoughtPopupWidget:_generateQRCode(item)
-    local text = tostring(item and item.content or "")
-    if text == "" then return end
-    if Device.hasClipboard and Device:hasClipboard() then
-        Device.input.setClipboardText(text)
-    end
-    local QRMessage = require("ui/widget/qrmessage")
-    UIManager:show(QRMessage:new{
-        text = text,
-        width = Screen:getWidth(),
-        height = Screen:getHeight(),
-    })
+    local page = scroll:_currentPageIndex()
+    return scroll, scroll.pages[page], scroll.pages[page + 1] or self._pages.content_h
 end
 
 function ThoughtPopupWidget:free(full)
