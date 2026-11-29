@@ -11,12 +11,9 @@ local Style=require('weread.lib.mark_style')
 local Color=require('weread.lib.mark_color')
 local Identity=require('weread.lib.book_file_identity')
 local DirectPath=require('weread.lib.native_direct_path')
-local NativeAccess=require('weread.lib.native_read_access')
-local Currentness=require('weread.lib.source_currentness')
 local NetworkLink=require('weread.lib.network_link')
 local _=require('weread.lib.plugin_util').tr
 local M={KEY='04_weread_private_thought'}
-local local_fallback={auth_expired=true,web_expired=true,rate_limited=true,transport=true,unavailable=true}
 local function viewport_height(host)
     local get=host.progress_sync and host.progress_sync.get_viewport_height
     if type(get)~='function' then return nil end
@@ -33,8 +30,6 @@ local function current(host,owner)
         and (owner.mode~='scroll' or owner.viewport_height==viewport_height(host))
         and (host._translation_mode==nil or host._translation_mode=='original')
         and Context.same_location(owner.location,Context.location(owner.document,owner.mode))
-        and (not owner.direct or owner.offline_source
-            or NativeAccess.matches(host.settings,owner.native) and Currentness.matches(host.settings,owner.web))
 end
 local function stop(host,owner)
     local notes=package.loaded['weread.ui.my_cloud_marks']
@@ -134,21 +129,13 @@ function M.open(host,selection,bookmark)
         ) or bookmark and host.ui.highlight and host.ui.highlight.selected_text
         or host._translation_mode and host._translation_mode~='original' then return false end
     if not bookmark and #selection.text>4096 then host:showInfo(_('Select less text to write a WeRead thought.'));return false end
-    local offline_source=not NetworkLink.available(host)
     local mode=host.ui.view and host.ui.view.view_mode or 'page'
     local owner={id=id,document=document,source_file=document.file,mode=mode,location=Context.location(document,mode),
         viewport_height=mode=='scroll' and viewport_height(host) or nil,
         account=host.library_db:accountKey(),scope=host.settings:get_auth_scope(),session=host._reader_session_gen,
         epoch=host.discovery_epoch or 0,thoughts=false,bookmarks=bookmark==true,imported=not Marks.id(id),direct=direct,
-        offline_source=offline_source}
+        offline_source=not NetworkLink.available(host)}
     if not owner.location or not owner.account or not host.settings:auth_scope_matches(owner.scope) then return false end
-    if direct and not offline_source then
-        owner.native=NativeAccess.capture(host.settings);owner.web=Currentness.capture(host.settings)
-        if not owner.native or owner.native.renewal_pending or not owner.web or not owner.web.web
-            or not owner.web.web.cookies or owner.web.web.cookies.wr_vid~=owner.scope.vid then
-            owner.offline_source=true
-        end
-    end
     local menu=host:showList(_(bookmark and 'Save cloud bookmark' or 'WeRead highlight or thought'),
         {{text=_(bookmark and 'Checking bookmark position…' or 'Checking selected text…'),select_enabled=false}})
     if not menu then return false end
@@ -215,18 +202,9 @@ function M.open(host,selection,bookmark)
         local started=owner.worker:start(function()
             local row,reason
             if direct then
-                local function active() return host.settings:auth_scope_matches(owner.scope) end
                 local refs=require('weread.lib.native_direct_reference')
-                if owner.offline_source then
-                    row,reason=refs.capture_cached(host.settings,host.library_db,owner.direct_entry,owner.source_file,input,owner.scope,bookmark)
-                else
-                    row,reason=refs.capture(host.client,host.settings,owner.direct_entry,
-                        owner.source_file,input,owner.native,owner.web,active,bookmark,host.library_db)
-                    if not row and local_fallback[reason] then
-                        local draft=refs.capture_cached(host.settings,host.library_db,owner.direct_entry,owner.source_file,input,owner.scope,bookmark)
-                        if draft then return {reference=draft,offline=true} end
-                    end
-                end
+                row,reason=refs.capture_selection(host.client,host.settings,host.library_db,owner.direct_entry,
+                    owner.source_file,input,owner.scope,bookmark,not owner.offline_source)
             else row,reason=(bookmark and Bookmark or Reference).capture_native(input) end
             return {reference=row,reason=reason}
         end,function(result)
@@ -236,11 +214,9 @@ function M.open(host,selection,bookmark)
                 return
             end
             local row=type(result)=='table' and result.reference
-            local local_source=owner.offline_source or type(result)=='table' and result.offline==true
-            if not row or not (bookmark and Bookmark or Reference).valid(row,id,direct and local_source==true) then
+            if not row or not (bookmark and Bookmark or Reference).valid(row,id,direct==true) then
                 unavailable(type(result)=='table' and result.reason);return
             end
-            owner.offline_source=local_source
             owner.reference=row;render(host,owner)
         end)
         if not started then unavailable() end
@@ -253,7 +229,7 @@ function M.open(host,selection,bookmark)
         local entry=require('weread.lib.native_direct_cache').identify(host.settings,owner.scope.vid,owner.source_file,function()
             return host.settings:auth_scope_matches(owner.scope)
         end)
-        return {entry=entry,offline=entry~=nil and (owner.offline_source or not host:isNetworkOnline() or entry.chapter_idx==nil)}
+        return {entry=entry}
     end,function(result)
         if not current(host,owner) then
             if host._selection_thought_owner==owner then M.cancel(host) end
@@ -261,7 +237,7 @@ function M.open(host,selection,bookmark)
         end
         local e=type(result)=='table' and result.entry
         if not e or e.book_id~=id or not require('weread.lib.native_direct_cache').valid_entry(e,id,owner.scope.vid) then unavailable();return end
-        owner.offline_source=result.offline==true
+        owner.offline_source=owner.offline_source or e.chapter_idx==nil
         owner.direct_entry=e;begin_capture()
     end)
     if not started then unavailable();return false end

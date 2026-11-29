@@ -1,7 +1,7 @@
 package.path='./?.lua;'..package.path
 local live=true;local source_error;local file_ok=true;local calls=0
 local settings={data_dir='/synthetic'};local file='/synthetic/native-reader-v1/chapter.epub'
-local native={scope={vid='123'}};local web={web={cookies={wr_vid='123'}}};local entry={book_id='42',book_version=7}
+local native={scope={vid='123'}};local web={web={cookies={wr_vid='123'}}};local entry={book_id='42',book_version=7,chapter_idx=1}
 local original_web=web
 local scope=native.scope
 local row={selection=true};local input={first={},last={},text='quote'}
@@ -9,7 +9,9 @@ local identified=entry;local library={};local cached='verified source';local rea
 local switch_on_read
 local downloaded,chapter_opens,opened_account={},0
 function settings:auth_scope_matches(candidate) return live and candidate==scope end
-package.preload['weread.lib.native_read_access']=function() return {matches=function() return live end} end
+local captures=0
+package.preload['weread.lib.native_read_access']=function() return {matches=function() return live end,
+    capture=function() captures=captures+1;return native end} end
 package.preload['weread.lib.source_currentness']=function() return {capture=function() return web end,matches=function() return live end} end
 package.preload['weread.lib.native_direct_cache']=function() return {identify=function(_,account,path,current)
     assert(account=='123' and path==file and current());return file_ok and identified or nil end,
@@ -99,4 +101,17 @@ expect(not Direct.restore_downloaded(settings,library,native.scope,'42','draft')
     'unverified downloaded chapter restored a draft')
 expect(not Direct.restore_downloaded(settings,library,{vid='456'},'42','draft') and chapter_opens==2,
     'foreign account opened the selected chapter')
+file_ok=true
+expect(Direct.capture_selection({},settings,library,entry,file,input,scope,true,true)==row
+    and calls==previous and captures==0,'an available link triggered cloud or credential access for a cached bookmark')
+cached=nil
+expect(not Direct.capture_selection({},settings,library,entry,file,input,scope,false,false)
+    and calls==previous and captures==0,'an offline legacy chapter triggered cloud access')
+expect(Direct.capture_selection({},settings,library,entry,file,input,scope,false,true)==row
+    and calls==previous+1 and captures==1 and writes==3,'a legacy chapter could not refill its missing source')
+expect(Direct.verify({},settings,native,row,file,current,false,false,library)==row and calls==previous+2 and writes==4,
+    'the independently verified submission source was not cached')
+file_ok=false
+expect(not Direct.capture_selection({},settings,library,entry,file,input,scope,false,true)
+    and calls==previous+2 and captures==1,'a changed file was recovered using a different source')
 print('PASS: native selection and draft bind both source channels to the account ('..checks..' checks)')

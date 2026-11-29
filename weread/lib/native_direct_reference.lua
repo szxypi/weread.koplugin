@@ -1,5 +1,5 @@
 -- Native chapter writes require independent native and Web verification.
--- Offline drafts may also use the pinned chapter's native-only source;
+-- The selection menu may use the pinned chapter's downloaded source;
 -- online submission must independently verify it against the Web source.
 local Access=require('weread.lib.native_read_access')
 local Currentness=require('weread.lib.source_currentness')
@@ -17,6 +17,12 @@ local function verified(client,settings,entry,file,native,web,current,resolve_in
         {allow_txt=true,resolve_index=resolve_index})
     return raw,why,format,index
 end
+local function remember(library,entry,raw,format)
+    if library then
+        -- Keep verified notes available when the reader goes offline after sending.
+        pcall(function() require('weread.lib.native_direct_mark_source_store'):new(library):write(entry,raw,format) end)
+    end
+end
 function M.capture(client,settings,entry,file,input,native,web,current,bookmark,library)
     if type(current)~='function' or not Path.contains(settings,file) or not active(settings,native,web,current) then return nil,'invalid' end
     local raw,why,format=verified(client,settings,entry,file,native,web,current)
@@ -24,10 +30,7 @@ function M.capture(client,settings,entry,file,input,native,web,current,bookmark,
     local ref=bookmark and require('weread.lib.bookmark_reference') or Reference
     local row,reason=ref.capture_direct(input,entry,file,raw,format)
     if not active(settings,native,web,current) then return nil,'session_changed' end
-    if row and library then
-        -- A cache failure never prevents the already verified online action.
-        pcall(function() require('weread.lib.native_direct_mark_source_store'):new(library):write(entry,raw,format) end)
-    end
+    if row then remember(library,entry,raw,format) end
     if not active(settings,native,web,current) then return nil,'session_changed' end
     return row,reason
 end
@@ -62,6 +65,17 @@ function M.capture_cached(settings,library,entry,file,input,scope,bookmark)
     if not settings:auth_scope_matches(scope) then return nil,'session_changed' end
     return row,reason
 end
+function M.capture_selection(client,settings,library,entry,file,input,scope,bookmark,online)
+    local row,reason=M.capture_cached(settings,library,entry,file,input,scope,bookmark)
+    if row or reason~='offline_source_unavailable' or not online or entry.chapter_idx==nil then return row,reason end
+    local function live() return settings:auth_scope_matches(scope) end
+    if not live() then return nil,'session_changed' end
+    local native=Access.capture(settings)
+    if not native or native.renewal_pending then return nil,'auth_expired' end
+    local web=Currentness.capture(settings)
+    if not web or not web.web or not web.web.cookies or web.web.cookies.wr_vid~=scope.vid then return nil,'web_expired' end
+    return M.capture(client,settings,entry,file,input,native,web,live,bookmark,library)
+end
 function M.restore_cached(settings,library,entry,file,key,scope)
     local raw,why,format=cached(settings,library,entry,file,scope)
     if not raw then return nil,why end
@@ -88,7 +102,7 @@ function M.restore_downloaded(settings,library,scope,book_id,key)
         end
     end
 end
-function M.verify(client,settings,native,row,file,current,bookmark,draft)
+function M.verify(client,settings,native,row,file,current,bookmark,draft,library)
     if type(current)~='function' or not Path.contains(settings,file) or type(native)~='table'
         or type(native.scope)~='table' or not Access.matches(settings,native) then return nil,'invalid' end
     local web=Currentness.capture(settings)
@@ -103,6 +117,8 @@ function M.verify(client,settings,native,row,file,current,bookmark,draft)
     local ref=bookmark and require('weread.lib.bookmark_reference') or Reference
     local checked,reason=ref.verify_direct(row,entry,file,raw,format,resolve_index and index or nil)
     if not live() then return nil,'session_changed' end
+    if checked then remember(library,entry,raw,format) end
+    if not live() then return nil,'session_changed' end
     return checked,reason,entry.book_version,format
 end
 function M.restore(client,settings,entry,file,key,native,web,current,library)
@@ -111,9 +127,7 @@ function M.restore(client,settings,entry,file,key,native,web,current,library)
     if not raw then return nil,why end
     local row,reason=Reference.restore_direct(entry,file,key,raw,format)
     if not active(settings,native,web,current) then return nil,'session_changed' end
-    if row and library then
-        pcall(function() require('weread.lib.native_direct_mark_source_store'):new(library):write(entry,raw,format) end)
-    end
+    if row then remember(library,entry,raw,format) end
     if not active(settings,native,web,current) then return nil,'session_changed' end
     return row,reason
 end

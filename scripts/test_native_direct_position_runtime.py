@@ -160,7 +160,7 @@ class Handler(BaseHTTPRequestHandler):
                 and chapters in (('37','38') if plain_text else ('0,37','0,38'))
                 and query.get('bookType')==(['txt'] if plain_text else ['epub']))
             uid=chapters.split(',')[-1];raw=BODY if uid=='37' else BODY2
-            if server.mode in ('selection_direct_mark_changed','selection_direct_thought_changed','selection_direct_bookmark_changed') and sum(path=='/book/chapterdownload' for _,_,path in server.calls)>=3:
+            if server.mode in ('selection_direct_mark_changed','selection_direct_thought_changed','selection_direct_bookmark_changed') and sum(path=='/book/chapterdownload' for _,_,path in server.calls)>=2:
                 raw=raw.replace('Unique paragraph 0001','Changed paragraph 0001')
             if server.mode in ('selection_direct_auth_expired','selection_direct_limited','selection_direct_service_unavailable'):
                 code={'selection_direct_auth_expired':401,'selection_direct_limited':429,'selection_direct_service_unavailable':503}[server.mode]
@@ -168,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
             elif plain_text:
                 text=TXT if uid=='37' else TXT2
                 if server.mode.endswith('_changed') and server.mode.startswith('selection_direct_') \
-                        and sum(path=='/book/chapterdownload' for _,_,path in server.calls)>=3:
+                        and sum(path=='/book/chapterdownload' for _,_,path in server.calls)>=2:
                     text=text.replace('Unique paragraph 0002','Changed paragraph 0002')
                 manifest=json.dumps(dict(bookId='42',chapters=[dict(chapterUid=int(uid))])).encode()
                 data=plain_tar([('info.txt',manifest),('chapter-body',text.encode())])
@@ -289,12 +289,18 @@ def run(runtime,modes=MODES,plain_text=False):
                         payload['second']=prepared.get('second')
                         payload['path']=path;server.mode=mode;server.calls=[];server.cloud_offset=server.start_offset;server.cloud_summary=server.start_summary
                         server.mark=None;server.review=None
+                        if mode in ('selection_direct_mismatch','selection_direct_move','selection_direct_auth_expired',
+                                    'selection_direct_web_expired','selection_direct_limited','selection_direct_service_unavailable'):
+                            source='native-plain-source.txt' if plain_text else 'native-source.txt'
+                            Path(path).with_name(source).unlink()
+                            payload['expect_source_missing']=True
                         child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_position_reader_probe.lua')],
                             input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=150)
                         if child.returncode:
                             print(f'{width}x{height} {mode}: {server.calls}')
                         result=frame(child,'WEREAD_POSITION_READER=');assert result['ok'] and result['mode']==mode
                         if mode=='selection_direct':
+                            assert not any(path=='/book/chapterdownload' or path.startswith('/web/') for _,_,path in server.calls)
                             if plain_text:
                                 assert txt_mark_quote(result['range'],False)==result['quote']=='Unique paragraph 0002'
                             else:
@@ -312,6 +318,8 @@ def run(runtime,modes=MODES,plain_text=False):
                         assert thought_posts==(1 if mode in ('selection_direct_thought','selection_direct_thought_lost_ack','selection_direct_thought_no_effect') else 0), (mode,thought_posts)
                         assert sum(path=='/book/removeBookmark' for _,_,path in server.calls)==(1 if mode=='selection_direct_bookmark_roundtrip' else 0)
                         if mode=='selection_direct_bookmark_roundtrip':assert server.mark is None
+                        if mode in ('selection_direct_mark_changed','selection_direct_thought_changed','selection_direct_bookmark_changed'):
+                            assert sum(path=='/book/chapterdownload' for _,_,path in server.calls)==2
                         if mode not in ('move','cloud_move') and not mode.startswith(('cross_','preview','upload','interval','selection_direct')):
                             assert sum(path=='/web/book/chapter/e_0' for _,_,path in server.calls)==(2 if mode in ('cloud','cloud_after') else 1)
                         if mode.startswith('cloud') and mode!='cloud_move':

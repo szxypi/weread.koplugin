@@ -192,15 +192,15 @@ if input.mode:find('^selection_direct') then
     local quote=input.plain_text and 'Unique paragraph 0002' or 'Unique paragraph 0001'
     local matches=assert(reader.document:findAllText(quote,false,0,3,false,0))
     assert(#matches==1 and matches[1].start and matches[1]['end'])
-    local bookmark=input.mode:find('^selection_direct_bookmark')~=nil
+    local weak_draft=input.mode=='selection_direct_weak_highlight' or input.mode=='selection_direct_weak_bookmark'
+    local bookmark=input.mode:find('^selection_direct_bookmark')~=nil or input.mode=='selection_direct_weak_bookmark'
     local cloud_error=({
         selection_direct_auth_expired='Authorize or renew E-Ink login in settings, then try again.',
         selection_direct_web_expired='Log in again to verify the selected text.',
         selection_direct_limited='WeRead is limiting requests. Please try again later.',
         selection_direct_service_unavailable='This selection could not be matched to the original source. Try another passage or download this chapter again.',
     })[input.mode]
-    local local_fallback=cloud_error~=nil and not input.expect_source_missing
-    local save_draft=local_fallback or input.mode=='selection_direct_thought_draft'
+    local save_draft=input.mode=='selection_direct_thought_draft'
         or input.mode=='selection_direct_thought_offline_draft' or input.mode=='selection_direct_thought_offline_locked'
         or input.mode=='selection_direct_thought_offline_slow_check'
     if bookmark then
@@ -237,14 +237,29 @@ if input.mode:find('^selection_direct') then
             if message then assert(host.checked_message==require('weread.lib.plugin_util').tr(message),'wrong source error') end
         else
             assert(owner.reference and require(bookmark and 'weread.lib.bookmark_reference' or 'weread.lib.selection_reference').valid(owner.reference,'42'))
-            if input.offline or local_fallback then
+            if input.offline and not input.link_up then
                 assert(owner.offline_source)
                 for _,item in ipairs(owner.menu.item_table) do
                     assert(item.text~=require('weread.lib.plugin_util').tr('Save highlight'),'offline menu exposed cloud highlight')
                 end
             end
-            local thought=local_fallback or input.mode:find('^selection_direct_thought')~=nil
-            if bookmark or input.mode:find('^selection_direct_mark') or thought then
+            local thought=input.mode:find('^selection_direct_thought')~=nil
+            if weak_draft then
+                local tr=require('weread.lib.plugin_util').tr
+                local cloud_label=tr(bookmark and 'Save cloud bookmark' or 'Save highlight')
+                local local_label=tr(bookmark and 'Save bookmark locally' or 'Save highlight locally')
+                assert(not owner.offline_source,'a linked reader waited for reachability before showing the source')
+                local action,cloud
+                for _,item in ipairs(owner.menu.item_table) do
+                    if item.text==local_label then action=item.callback end
+                    if item.text==cloud_label then cloud=item.callback end
+                end
+                assert(cloud and action);action()
+                local journal=require('weread.lib.mark_edit_service').new_journal(host.library_db,host.client,{highlights=not bookmark})
+                local drafts=assert(journal:drafts())
+                assert(#drafts==1 and journal:read().phase=='idle')
+                assert(journal:delete_draft(drafts[1]))
+            elseif bookmark or input.mode:find('^selection_direct_mark') or thought then
                 local tr=require('weread.lib.plugin_util').tr
                 local label=tr(bookmark and 'Save cloud bookmark' or thought and 'Write private thought' or 'Save highlight');local action
                 for _,item in ipairs(owner.menu.item_table) do if item.text==label then action=item.callback;break end end
@@ -319,6 +334,9 @@ if input.mode:find('^selection_direct') then
                     or thought and 'Cloud thought change verified.' or bookmark and 'Cloud bookmark change verified.' or 'Cloud highlight change verified.'),
                     'unexpected direct annotation result')
                 if input.mode=='selection_direct_bookmark_roundtrip' then
+                    local raw,format=require('weread.lib.native_direct_mark_source_store'):new(host.library_db):read(owner.direct_entry)
+                    assert(raw and format==(input.plain_text and 'web_txt' or 'web_xhtml'),
+                        'the source verified before dispatch was not retained for offline display')
                     require('weread.ui.selection_thought').cancel(host);host.checked_message=nil
                     assert(host:showMyCloudBookmarks('42'),'could not open direct cloud bookmarks')
                     local notes=assert(host._my_marks_owner);local target

@@ -12,7 +12,7 @@ function M.observe(client,settings,selected,book)
     if not current(settings,selected) then error('thought_edit/login',0) end
     return Thoughts.fetch(client,book,{native=selected},{recover_auth=true})
 end
-function M.preview(client,settings,selected,input)
+function M.preview(client,settings,selected,input,library)
     local snapshot=M.observe(client,settings,selected,input.book_id)
     local marks,metadata,direct_version,source_format
     if input.operation=='create' then
@@ -21,7 +21,7 @@ function M.preview(client,settings,selected,input)
             if input.reference.selection then
                 if require('weread.lib.native_direct_path').contains(settings,input.source_file) then
                     local reference,why,version,format=require('weread.lib.native_direct_reference').verify(client,settings,selected,input.reference,
-                        input.source_file,function() return current(settings,selected) end)
+                        input.source_file,function() return current(settings,selected) end,nil,nil,library)
                     if not reference then error(why=='auth_expired' and 'native_direct/auth_expired'
                         or why=='web_expired' and 'source_currentness/web_expired' or 'thought_edit/source',0) end
                     if not require('weread.lib.native_position_protocol').integer(version,0,2147483647) then error('thought_edit/source',0) end
@@ -80,7 +80,7 @@ function M.run(client,settings,selected,input,record,store,options)
     end
     local out={kind='unconfirmed',attempted=false}
     if not owns() then out.kind='login';return out end
-    local ok,plan=pcall(M.preview,client,settings,selected,input)
+    local ok,plan=pcall(M.preview,client,settings,selected,input,store.library)
     if not ok then out.kind=M.expired(plan) and 'login' or M.source_login(plan) and 'source_login' or 'changed';return out end
     if not M.same(plan.metadata,record.metadata) or not Contract.validate_body(input.operation,plan.body,plan.source_format)
         or Contract.body_hash(plan.body)~=record.metadata.request_hash then out.kind='changed';return out end
