@@ -44,6 +44,10 @@ local function module(kind)
 end
 package.loaded['weread.ui.finish_offline']=module('finished')
 package.loaded['weread.ui.membership_offline']=module('members')
+package.loaded['weread.ui.shelf_flag_offline']={cancel=function() end,
+    queue=function(_,kind) return {list=function() return state[kind] or {} end} end,
+    get=function(_,id,kind) for _,value in ipairs(state[kind] or {}) do if id==value.book_id then return value end end end,
+    action=function(kind,desired) return kind=='pinned' and (desired and 'Pin in WeRead' or 'Unpin in WeRead') or 'Make private' end}
 local Store=require('weread.lib.thought_edit_store')
 function Store:peek()
     assert(in_worker,'note journal was read on the interface')
@@ -218,4 +222,9 @@ Changes.cancel(host)
 host=fixture();state.note_error='thought';state.mark=note('mark','pending')
 expect(show(host) and #state.items==4 and state.items[3].mandatory=='Bookmark change · Needs review'
     and state.items[4].text=='Could not read saved note changes.','corrupt thought journal hid unrelated work')
+host=fixture();state.pinned={entry('42','p','queued',3,'Pin draft')};state.private={entry('41','p','dispatching',4,'Privacy draft')}
+expect(show(host) and state.items[3].mandatory=='Pin in WeRead · Awaiting confirmation'
+    and state.items[4].mandatory=='Make private · Needs review','saved shelf flags lost their manual review state')
+state.items[3].callback();drain()
+expect(state.snapshot.book_id=='42' and state.snapshot.pinned_offline.desired==true,'saved pin opened a different request')
 print('offline_changes_ui_spec: '..checks..' checks')

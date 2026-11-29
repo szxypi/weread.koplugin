@@ -23,10 +23,16 @@ local function observe(client,settings,selected,id,inspect)
 end
 function M.observe(client,settings,selected,id) return observe(client,settings,selected,id,false) end
 function M.inspect(client,settings,selected,id) return observe(client,settings,selected,id,true) end
-function M.preview(client,settings,selected,id,desired,kind)
+function M.preview(client,settings,selected,id,desired,kind,saved_before)
     kind=kind or 'private';assert(kind=='private' or kind=='pinned','shelf_flag_change/kind')
     assert(kind=='pinned' and Contract.pin_id(id) or kind=='private' and Contract.id(id),'shelf_flag_change/target')
     local observed=M.observe(client,settings,selected,id)
+    if saved_before~=nil then
+        local row=Contract.flags(observed.raw)[id]
+        local actual=row and row[kind].value
+        if actual==desired then return {saved_status='current',observed=observed} end
+        if actual~=saved_before then return {saved_status='changed'} end
+    end
     if desired==nil then
         local row=Contract.flags(observed.raw)[id]
         if kind=='pinned' then

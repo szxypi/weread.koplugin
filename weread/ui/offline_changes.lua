@@ -135,8 +135,13 @@ function M.show(host)
     end
     local owner=context(host)
     if not current(host,owner) then host:showInfo(_('Sign in to view offline changes.'));return false end
+    local FlagOffline=require('weread.ui.shelf_flag_offline')
+    local function flag_module(kind)
+        return {list=function() return FlagOffline.queue(host,kind):list() end}
+    end
     local modules={
         finish=require('weread.ui.finish_offline'),membership=require('weread.ui.membership_offline'),
+        pinned=flag_module('pinned'),private=flag_module('private'),
     }
     local menu,load,note_owner
     local function active()
@@ -233,9 +238,12 @@ function M.show(host)
         if key=='text' then return record.title or T(_('Book ID: %1'),entry.book_id) end
         if key=='mandatory' then
             local label=note_action(record)
+            local flag=record.kind=='pinned' or record.kind=='private'
             local action=label and _(label) or record.kind=='finish' and (entry.desired and _('Mark finished') or _('Mark unfinished'))
+                or flag and FlagOffline.action(record.kind,entry.desired)
                 or (entry.desired and _('Add to shelf') or _('Remove from shelf'))
-            local status=_(entry.phase=='queued' and 'Pending sync' or entry.phase=='prepared' and 'Unsent' or 'Needs review')
+            local status=_(entry.phase=='queued' and (flag and 'Awaiting confirmation' or 'Pending sync')
+                or entry.phase=='prepared' and 'Unsent' or 'Needs review')
             return T(_('%1 · %2'),action,status)
         end
         if key=='callback' then

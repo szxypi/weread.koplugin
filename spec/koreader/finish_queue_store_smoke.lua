@@ -43,7 +43,18 @@ expect(store:remove(released),'released intent did not remain editable')
 local queued=assert(store:put('42',true,false));local conflict=assert(store:transition(queued,'conflict'))
 expect(conflict.phase=='conflict' and not store:transition(queued,'dispatching'),'conflict sent automatically')
 local revised=assert(store:put('42',false,true,conflict));expect(revised.phase=='queued' and revised.id~=conflict.id,'explicit conflict replacement failed')
+local pinned=Queue:new(library,{kind='pinned'});local private=Queue:new(library,{kind='private'})
+library.open=function() error('reading an empty flag queue opened a writer') end
+expect(#assert(pinned:list())==0 and private:get('42')==nil,'missing flag table failed a read-only lookup')
+library.open=open
+local pin=assert(pinned:put('CB_synthetic',false,true))
+local privacy=assert(private:put('42',false,true))
+expect(not private:put('CB_synthetic',false,true) and not pinned:remove(privacy),'flag identity or queue separation weakened')
+expect(store:get('42').id==revised.id and private:get('42').id==privacy.id and pinned:get('CB_synthetic').id==pin.id,
+    'flag requests shared the legacy finished queue')
+account='900099';expect(#assert(pinned:list())==0 and not private:remove(privacy),'flag request escaped its account');account='900000'
+expect(pinned:remove(pin) and private:remove(privacy),'valid flag requests could not be removed')
 local db=assert(library:open());db:exec("UPDATE finish_offline_queue SET phase='unknown' WHERE book_id='42'");db:close()
 expect(not store:list() and not store:get('42') and not store:remove(revised),'invalid row was silently replaced')
 ffi.C.munmap(memory,4096)
-print('PASS: offline finished-mark queue SQLite, account and interruption ('..checks..' checks)')
+print('PASS: offline shelf queue SQLite, account and interruption ('..checks..' checks)')

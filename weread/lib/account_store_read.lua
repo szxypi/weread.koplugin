@@ -2,7 +2,7 @@
 -- The caller falls back to its ordinary setup path only when a table is absent
 -- or a read-only connection is unavailable, never on a damaged existing table.
 local M={}
-function M.try(library,tables,read)
+function M.try(library,tables,read,on_missing)
     local account=library:accountKey();if not account then return nil,'account',true end
     if type(library.openRead)=='function' then
         local opened,db=pcall(library.openRead,library)
@@ -23,6 +23,7 @@ function M.try(library,tables,read)
             pcall(db.close,db)
             if not ok then return nil,'storage',true end
             if not missing then return value,nil,true end
+            if on_missing then return on_missing(),nil,true end
         end
     end
     if library:accountKey()~=account then return nil,'account',true end

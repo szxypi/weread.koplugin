@@ -2,6 +2,7 @@ local UI=require('ui/uimanager')
 local Confirm=require('ui/widget/confirmbox')
 local Util=require('weread.lib.plugin_util');local _=Util.tr
 local Paused=require('weread.ui.offline_paused')
+local Offline=require('weread.ui.shelf_flag_offline')
 local T=require('ffi/util').template
 local M={}
 local function service(host)
@@ -40,8 +41,22 @@ local function message(reason,pin)
     if pin then return _('Could not prepare or save this cloud pin change. Check E-Ink login, network and storage, then try again.') end
     return _('Could not prepare or save this private-reading change. Check E-Ink login, network and storage, then try again.')
 end
-function M.open(host,id,resolving,kind)
-    kind=kind or 'private';if kind~='private' and kind~='pinned' then return false end
+function M.open(host,id,resolving,kind,saved)
+    kind=kind or 'private'
+    if not Offline.supports(id,kind) then return false end
+    local queue
+    if not resolving then
+        local entry,reason=Offline.get(host,id,kind)
+        if reason then host:showInfo(message(reason,kind=='pinned'));return false end
+        if saved then
+            if not entry or entry.id~=saved.id or entry.phase~='queued' or entry.account~=saved.account
+                or entry.before~=saved.before or entry.desired~=saved.desired or entry.created_at~=saved.created_at then
+                host:showInfo(_('Offline changes have changed. The list was refreshed.'))
+                require('weread.ui.shelf_state').show(host,id);return false
+            end
+            saved=entry;queue=Offline.queue(host,kind)
+        elseif entry or not host:isNetworkConnected() then return Offline.open(host,id,kind) end
+    end
     local member=package.loaded['weread.ui.membership_offline'];if member then member.cancel_sync(host,true) end
     local offline=package.loaded['weread.ui.finish_offline'];if offline then offline.cancel_sync(host,true) end
     if require('weread.ui.reading_state_change').block(host) then return false end
@@ -82,7 +97,15 @@ function M.open(host,id,resolving,kind)
     busy(_(pin and 'Checking cloud pin and reading position…' or 'Checking private reading and reading position…'))
     local started,reason=task:prepare(id,function() return current(host,ctx) end,function(plan,why)
         if not current(host,ctx) then return end
-        if not plan then finish(message(why,pin));return end
+        if not plan then
+            if why=='saved_current' and queue then
+                apply()
+                finish(queue:remove(saved) and _('The cloud already has the requested shelf status.') or message('storage',pin))
+            elseif why=='saved_changed' then
+                finish(_('The current cloud status could not confirm the saved starting state. The request is kept.'))
+            else finish(message(why,pin)) end
+            return
+        end
         if host.busy_message==ctx.busy then host:closeBusy() end;ctx.busy=nil
         local book_id=plan.metadata.book_id;local book=host.library_db:getBook(book_id)
         local title=type(book)=='table' and book.title or _('Selected book')
@@ -129,6 +152,11 @@ function M.open(host,id,resolving,kind)
                     end}
                 ctx.dialog=final;UI:show(final);return
             end
+            local claim
+            if queue then
+                claim=queue:transition(saved,'dispatching')
+                if not claim then finish(_('Offline changes have changed. The list was refreshed.'),book_id);return end
+            end
             busy(_(pin and 'Updating cloud pin…\nCancelling may leave the result unconfirmed.'
                 or 'Updating private reading…\nCancelling may leave the result unconfirmed.'))
             local committed,error_=task:commit(plan,function(result,finished)
@@ -145,9 +173,13 @@ function M.open(host,id,resolving,kind)
                             or 'The unpin request succeeded and the cloud no longer reports a pin marker.')
                     else text_=_(pin and 'The cloud pin was verified by reading the bookshelf again.'
                         or 'The private-reading state was verified by reading the cloud bookshelf again.') end
+                    if claim and not queue:remove(claim) then text_=message('storage',pin) end
                 elseif result.kind=='changed' then text_=_(pin and 'The bookshelf or reading position changed after confirmation. No cloud pin request was sent. Check again.'
                     or 'The bookshelf or reading position changed after confirmation. No private-reading request was sent. Check again.')
                 else text_=message(result.kind,pin) end
+                if claim and finished and result.attempted==false and result.kind~='noop' then
+                    if not queue:release_unsent(claim) then text_=message('storage',pin) end
+                end
                 finish(text_,book_id)
             end)
             if not committed then finish(message(error_,pin),book_id) end
@@ -155,7 +187,7 @@ function M.open(host,id,resolving,kind)
         dialog=Confirm:new{text=text,ok_text=label,keep_dialog_open=true,ok_callback=accept,
             cancel_callback=function() if ctx.dialog==dialog then M.cancel(host) end end}
         ctx.dialog=dialog;UI:show(dialog)
-    end,resolving,kind)
+    end,resolving,kind,saved)
     if not started then finish(message(reason,pin));return false end
     return true
 end

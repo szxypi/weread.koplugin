@@ -1,8 +1,9 @@
 -- Cached account snapshot and independently verified cloud changes.
 local Flags=require('weread.lib.shelf_flags')
+local FlagOffline=require('weread.ui.shelf_flag_offline')
 local UIManager=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
-local _=Util.tr
+local _,T=Util.tr,Util.T
 local M={}
 local function scope(host)
     local document=host.ui and host.ui.document
@@ -16,6 +17,7 @@ local function current(host,owner)
         and owner.parent==host._book_detail_view
 end
 function M.cancel(host)
+    FlagOffline.cancel(host)
     local reading_state=package.loaded['weread.ui.reading_state']
     if reading_state then reading_state.cancel(host) end
     local reading_change=package.loaded['weread.ui.reading_state_change']
@@ -67,6 +69,7 @@ function M.read(host,id,expected)
         snapshot.membership_pending=not not host.shelf_membership:pending()
     end
     local offline,member,finish_reason,member_reason
+    local flag_requests,flag_errors={},{}
     if host.client and host.library_db.open then
         if numeric_id(id) then snapshot.finish_pending=not not require('weread.ui.finish_change').pending(host) end
         if require('weread.lib.reading_state').id(id) then
@@ -81,12 +84,16 @@ function M.read(host,id,expected)
         end
         offline,finish_reason=require('weread.ui.finish_offline').get(host,id)
         member,member_reason=require('weread.ui.membership_offline').get(host,id)
+        for _,kind in ipairs({'pinned','private'}) do
+            flag_requests[kind],flag_errors[kind]=FlagOffline.get(host,id,kind)
+        end
     end
     if not current(host,owner) then return nil,'session' end
     if expected then
         local fresh,reason
         if expected.kind=='finish' then fresh,reason=offline,finish_reason
-        else fresh,reason=member,member_reason end
+        elseif expected.kind=='membership' then fresh,reason=member,member_reason
+        else fresh,reason=flag_requests[expected.kind],flag_errors[expected.kind] end
         local selected=expected.value
         if reason then return nil,'storage' end
         if not fresh or fresh.id~=selected.id or fresh.phase~=selected.phase
@@ -94,6 +101,9 @@ function M.read(host,id,expected)
             or fresh.before~=selected.before or fresh.desired~=selected.desired then return nil,'changed' end
     end
     snapshot.offline,snapshot.member_offline=projected_change(offline),projected_change(member)
+    snapshot.pinned_offline,snapshot.private_offline=projected_change(flag_requests.pinned),projected_change(flag_requests.private)
+    snapshot.pinned_known=entry.present==true and type(Flags.flag(book,'isTop').value)=='boolean'
+    snapshot.private_known=entry.present==true and type(Flags.flag(book,'secret').value)=='boolean'
     return snapshot
 end
 
@@ -166,11 +176,27 @@ function M.show(host,id,snapshot)
         items[#items+1]={text=_('Change private reading'),callback=function()
             if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.shelf_flag_change').open(host,id) end
         end}
+        if snapshot.private_offline or snapshot.private_known then
+            local request=snapshot.private_offline
+            items[#items+1]={text=_(request and 'Saved private-reading request' or 'Save private-reading request for later'),
+                mandatory=request and T(_('%1 · %2'),FlagOffline.action('private',request.desired),
+                    _(request.phase=='queued' and 'Awaiting confirmation' or 'Needs review')) or nil,callback=function()
+                    if host._shelf_state_menu==menu and current(host,owner) then FlagOffline.open(host,id,'private') end
+                end}
+        end
     end
     if host.client and host.library_db.open and require('weread.lib.shelf_flag_change_contract').pin_id(id) then
         items[#items+1]={text=_('Change cloud pin'),callback=function()
             if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.shelf_flag_change').open(host,id,false,'pinned') end
         end}
+        if snapshot.pinned_offline or snapshot.pinned_known then
+            local request=snapshot.pinned_offline
+            items[#items+1]={text=_(request and 'Saved cloud pin request' or 'Save cloud pin request for later'),
+                mandatory=request and T(_('%1 · %2'),FlagOffline.action('pinned',request.desired),
+                    _(request.phase=='queued' and 'Awaiting confirmation' or 'Needs review')) or nil,callback=function()
+                    if host._shelf_state_menu==menu and current(host,owner) then FlagOffline.open(host,id,'pinned') end
+                end}
+        end
         if snapshot.flag_pending=='pinned' then
             items[#items+1]={text=_('Check pending cloud pin change'),callback=function()
                 if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.shelf_flag_change').open(host,id,true,'pinned') end
@@ -205,6 +231,7 @@ function M.show(host,id,snapshot)
         menu.onCloseWidget=function(instance,...)
             local owned=host._shelf_state_menu==instance
             if host._shelf_state_menu==instance then
+                FlagOffline.cancel(host)
                 local reading_state=package.loaded['weread.ui.reading_state'];if reading_state then reading_state.cancel(host) end
                 local reading_change=package.loaded['weread.ui.reading_state_change'];if reading_change then reading_change.cancel(host) end
                 local member=package.loaded['weread.ui.membership_offline'];if member then member.cancel_dialog(host) end

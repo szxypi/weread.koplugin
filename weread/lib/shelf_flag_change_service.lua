@@ -24,7 +24,7 @@ function M:_worker(task,callback)
     self.worker=self.worker or require('weread.lib.memory_worker'):new{scheduler=self.scheduler,codec=self.client,max_bytes=8*1024*1024}
     return self.worker:start(task,callback)
 end
-function M:prepare(id,guard,callback,resolving,kind)
+function M:prepare(id,guard,callback,resolving,kind,saved)
     if self.job or self.preview then return false,'busy' end
     local selected=Access.capture(self.settings,self.store);if not selected or selected.renewal_pending then return false,'login' end
     local record,reason=self.journal:read();if not record then return false,reason end
@@ -32,11 +32,16 @@ function M:prepare(id,guard,callback,resolving,kind)
     elseif record.phase~='idle' then return false,'pending' end
     kind=kind or 'private';if kind~='private' and kind~='pinned' then return false,'unavailable' end
     if not (kind=='pinned' and Contract.pin_id(id) or kind=='private' and Contract.id(id)) or not guard() then return false,'unavailable' end
+    local before,desired
+    if saved then
+        before,desired=saved.before,saved.desired
+        if resolving or type(before)~='boolean' or type(desired)~='boolean' or before==desired then return false,'unavailable' end
+    end
     self.last_snapshot=nil
     local job={book_id=id,guard=guard,access=selected,started=self.now(),record=resolving and record or nil,revision=record.revision}
     self.job=job
     local called,started=pcall(self._worker,self,function()
-        if not resolving then return Task.preview(self.client,self.settings,selected,id,nil,kind) end
+        if not resolving then return Task.preview(self.client,self.settings,selected,id,desired,kind,before) end
         local observed=Task.inspect(self.client,self.settings,selected,id);local flags=Contract.flags(observed.raw);local row=flags[id]
         local read,point=pcall(Contract.observation_hash,observed.progress,id)
         return {metadata=record.metadata,observed=observed,current_present=row~=nil,current_private=row and row.private.value,
@@ -46,8 +51,18 @@ function M:prepare(id,guard,callback,resolving,kind)
         if self.job~=job then return end
         if not self:current(job) then self:cancel();callback(nil,'session_changed');return end
         self.job=nil
+        if saved and type(plan)=='table' and plan.saved_status then
+            if plan.saved_status=='changed' then callback(nil,'saved_changed');return end
+            local ok,flags=pcall(Contract.flags,plan.observed and plan.observed.raw)
+            local row=ok and flags[id]
+            if plan.saved_status=='current' and row and row[kind].value==desired and self:_save(plan.observed) then
+                callback(nil,'saved_current');return
+            end
+            callback(nil,'unavailable');return
+        end
         if type(plan)~='table' or not Contract.valid_metadata(plan.metadata) or plan.metadata.book_id~=id
             or plan.metadata.kind~=kind or not plan.observed then callback(nil,'unavailable');return end
+        if saved and (plan.metadata.before~=before or plan.metadata.desired~=desired) then callback(nil,'saved_changed');return end
         local frozen={};for k,v in pairs(plan.metadata) do frozen[k]=v end
         job.metadata=frozen;job.observed=self.client:json_decode(self.client:json_encode(plan.observed));plan.resolving=resolving==true
         job.current_present,job.current_private,job.current_pinned,job.position_unchanged=plan.current_present,plan.current_private,plan.current_pinned,plan.position_unchanged
