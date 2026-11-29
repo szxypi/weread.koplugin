@@ -555,6 +555,8 @@ function M:cancelOfflineShelfChecks()
     M.cancelStartupShelfSync(self)
     local paused=package.loaded['weread.ui.offline_paused']
     if paused then paused.cancel_queue_check(self) end
+    local shelf_check=package.loaded['weread.ui.offline_shelf_check']
+    if shelf_check then shelf_check.cancel(self) end
 end
 
 function M:onCloseWidget()

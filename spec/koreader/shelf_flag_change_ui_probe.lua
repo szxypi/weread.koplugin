@@ -175,6 +175,17 @@ local ok,reason=pcall(function()
         report.phase='read-only-reopen';expect(state().posts==7 and journal:read().phase=='pending');accept();expect(state().posts==7);saved(true)
         local remaining,reason=require('weread.ui.shelf_flag_offline').get(plugin,'41','private')
         expect(not remaining and not reason)
+        local queue=require('weread.ui.shelf_flag_offline').queue(plugin,'private')
+        local detached=assert(queue:transition(assert(queue:put('41',false,true)),'dispatching'))
+        expect(plugin:showShelfState('41'))
+        local menu=assert(plugin._shelf_state_menu)
+        for _,item in ipairs(menu.item_table) do
+            if item.text==tr('Check pending private-reading change') then menu:onMenuSelect(item);break end
+        end
+        wait(function() return plugin._offline_shelf_check and plugin._offline_shelf_check.dialog end)
+        expect(queue:get('41').id==detached.id and state().posts==7)
+        plugin._offline_shelf_check.dialog.ok_callback()
+        expect(not plugin._offline_shelf_check and not queue:get('41') and state().posts==7)
         report.phase='restore';local view=open();confirm(view);expect(state().posts==8 and journal:read().phase=='idle');saved(false);shot('restored')
         expect(state().shelf.books[2].secret==0 and state().shelf.books[2].finishReading==1 and state().progress.book.chapterOffset==100)
     end

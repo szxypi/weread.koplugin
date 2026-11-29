@@ -8,6 +8,7 @@ local queue_read_delays={.25,1}
 function M.dialog_open(host)
     return host._finish_change_ui or host._shelf_flag_change_ui or host._shelf_membership_ui
         or host._reading_state_change_ui or host._finish_offline_dialog or host._membership_offline_dialog
+        or host._offline_shelf_check
 end
 
 function M.cancel_queue_check(host)

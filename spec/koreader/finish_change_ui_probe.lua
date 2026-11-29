@@ -524,6 +524,67 @@ local ok,reason=pcall(function()
         accept();expect(state().posts==12 and journal:read().phase=='idle');saved(true)
         local remaining,reason=queue:get('41')
         expect(not remaining and not reason and state().posts==12)
+
+        report.phase='detached-offline-review'
+        local function claim(before)
+            return assert(queue:transition(assert(queue:put('41',before,not before)),'dispatching'))
+        end
+        local function check()
+            expect(plugin:showShelfState('41'))
+            local menu=assert(plugin._shelf_state_menu)
+            for _,item in ipairs(menu.item_table) do
+                if item.text==tr('Check pending finished-mark change') then menu:onMenuSelect(item);return end
+            end
+            error('missing detached finished-mark check')
+        end
+        local function close_notice()
+            local top=UI:getTopmostVisibleWidget();if top~=plugin._shelf_state_menu then UI:close(top) end
+        end
+        local first=claim(false)
+        requests=state().requests
+        plugin.isNetworkConnected=function() return false end
+        check();expect(not plugin._offline_shelf_check and state().requests==requests and queue:get('41').id==first.id)
+        close_notice()
+        plugin.isNetworkConnected=function() return true end
+        check();expect(plugin._offline_shelf_check and plugin._offline_shelf_check.worker)
+        plugin.isNetworkConnected=function() return false end;plugin:onNetworkDisconnected()
+        expect(not plugin._offline_shelf_check and queue:get('41').id==first.id)
+        plugin.isNetworkConnected=function() return true end
+        fault('preflight_503_once');check()
+        wait(function() return not plugin._offline_shelf_check end)
+        expect(queue:get('41').id==first.id
+            and UI:getTopmostVisibleWidget().text==tr('Could not check this cloud result. The offline change is kept.'))
+        close_notice()
+        check();wait(function() return plugin._offline_shelf_check and plugin._offline_shelf_check.dialog end)
+        local detached=plugin._offline_shelf_check.dialog
+        expect(queue:remove(first))
+        local later=claim(true)
+        detached.ok_callback()
+        expect(not plugin._offline_shelf_check and queue:get('41').id==later.id)
+        close_notice()
+        check();wait(function() return not plugin._offline_shelf_check end)
+        expect(queue:get('41').id==later.id
+            and UI:getTopmostVisibleWidget().text==tr('The cloud state differs from the saved request. The offline change is kept.'))
+        close_notice()
+        expect(queue:remove(later))
+        local verified=claim(false)
+        check();wait(function() return plugin._offline_shelf_check and plugin._offline_shelf_check.dialog end)
+        detached=plugin._offline_shelf_check.dialog;detached.cancel_callback()
+        expect(not plugin._offline_shelf_check and queue:get('41').id==verified.id)
+        check();wait(function() return plugin._offline_shelf_check and plugin._offline_shelf_check.dialog end)
+        detached=plugin._offline_shelf_check.dialog;plugin:cancelOfflineShelfChecks();detached.ok_callback()
+        expect(not plugin._offline_shelf_check and queue:get('41').id==verified.id)
+        check();wait(function() return plugin._offline_shelf_check and plugin._offline_shelf_check.dialog end)
+        local cache_shelf=plugin.library_db.cacheShelf
+        plugin.library_db.cacheShelf=function() return false end
+        plugin._offline_shelf_check.dialog.ok_callback()
+        plugin.library_db.cacheShelf=cache_shelf
+        expect(not plugin._offline_shelf_check and queue:get('41').id==verified.id)
+        close_notice()
+        check();wait(function() return plugin._offline_shelf_check and plugin._offline_shelf_check.dialog end)
+        plugin._offline_shelf_check.dialog.ok_callback()
+        expect(not plugin._offline_shelf_check and not queue:get('41') and state().posts==12 and journal:read().phase=='idle')
+        saved(true)
         report.phase='retry-before-restart'
         local top=UI:getTopmostVisibleWidget();if top~=plugin._shelf_state_menu then UI:close(top) end
         plugin.isNetworkConnected=function() return false end

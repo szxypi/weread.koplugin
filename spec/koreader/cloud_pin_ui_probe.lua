@@ -192,6 +192,13 @@ local ok,reason=pcall(function()
             expect(state().posts==0 and entry('pinned').phase=='queued')
             change(function(v) v.progress.book.chapterOffset=100 end);review('pinned',true);confirm_prepared('pinned')
             expect(state().posts==1 and not entry('pinned'));saved(nil)
+            local queue=Offline.queue(plugin,'pinned')
+            local unpin=assert(queue:transition(assert(queue:put(target,true,false)),'dispatching'))
+            expect(plugin:showShelfState(target));choose('Check pending cloud pin change')
+            wait(function() return not plugin._offline_shelf_check end)
+            expect(state().posts==1 and entry('pinned').id==unpin.id and UI:getTopmostVisibleWidget().text
+                ==tr('The cloud did not provide this status. The offline change is kept.'))
+            clear_notice();expect(queue:remove(unpin))
             if target=='41' then
                 report.phase='saved-privacy'
                 expect(entry('private').phase=='queued');review('private',true);confirm_prepared('private')
