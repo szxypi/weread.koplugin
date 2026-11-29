@@ -5,10 +5,21 @@ local Identity=require('weread.lib.book_file_identity')
 local Protocol=require('weread.lib.protocol')
 local Crypto=require('weread.lib.crypto')
 local M={}
-local counts_key={}
+local counts_key,paths_key={},{}
 
 local function cached_chapters(book)
     return type(book.cached_chapters)=='table' and book.cached_chapters or {}
+end
+
+local function mappings_by_path(book)
+    local paths={}
+    for uid,path in pairs(cached_chapters(book)) do
+        if type(path)=='string' then
+            if not paths[path] then paths[path]={} end
+            paths[path][uid]=path
+        end
+    end
+    return paths
 end
 
 local function chapter_key(key)
@@ -123,7 +134,7 @@ function M.document_single(document,id,uid)
     return source==Protocol.reader_url(id,uid) and items.chapter==true
 end
 
-local function inspect(book,path,viewport_path)
+local function inspect(book,path,viewport_path,cache)
     local ok,result=pcall(function()
         local id=Context.book_id(book)
         local Archive=require('weread.lib.source_archive')
@@ -144,8 +155,14 @@ local function inspect(book,path,viewport_path)
                 viewport_member=viewport_path and require('weread.lib.source_dom').chapter_member(opf,viewport_path)}
         end
         if #order~=1 or not items.chapter then return {kind='unknown'} end
+        -- A saved list can inspect many single EPUBs in one background scan.
+        local mappings=cached_chapters(book)
+        if cache then
+            if not cache[paths_key] then cache[paths_key]=mappings_by_path(book) end
+            mappings=cache[paths_key][path] or {}
+        end
         local matching
-        for key,value in pairs(book.cached_chapters or {}) do
+        for key,value in pairs(mappings) do
             if value==path then
                 local valid,uid=pcall(Context.identifier,key,true)
                 if not valid then return {kind='unknown'} end
@@ -165,14 +182,14 @@ function M.inspect(book,path,cache,verify_source,viewport_path)
     -- The offline picker explicitly verifies the source of a sole mapping.
     if not verify_source and not M.shared(book,path,cache) then return {kind='unshared'} end
     if cache and cache[path] then return cache[path] end
-    local result=inspect(book,path,viewport_path)
+    local result=inspect(book,path,viewport_path,cache)
     if cache then cache[path]=result end
     return result
 end
 
 -- Explicit full-book paths need the same EPUB proof even without mappings.
 function M.combined(book,path,cache,viewport_path)
-    local result=cache and cache[path] or inspect(book,path,viewport_path)
+    local result=cache and cache[path] or inspect(book,path,viewport_path,cache)
     if result.kind~='combined' then return nil end
     if cache then cache[path]=result end
     return result
@@ -269,14 +286,7 @@ end
 -- Index the mappings once, so the saved-chapter worker never scans all of
 -- a book's chapter mappings for each separate EPUB.
 function M.saved_titles(book,full_path,missing,current)
-    local by_path={}
-    for uid,path in pairs(cached_chapters(book)) do
-        if type(path)=='string' then
-            local mapped=by_path[path] or {}
-            mapped[uid]=path
-            by_path[path]=mapped
-        end
-    end
+    local by_path=mappings_by_path(book)
     local id=Context.book_id(book)
     local checked={}
     local function title_for(path,uid)
@@ -291,8 +301,8 @@ function M.saved_titles(book,full_path,missing,current)
     local access=require('weread.lib.read_access')
     for _,uid in ipairs(missing) do
         if not current() then return nil end
-        local path=access.cached_chapter(book.cached_chapters,uid)
-        titles[uid]=title_for(path,uid) or title_for(full_path,uid)
+        local path,alternate=access.cached_chapter_candidates(book.cached_chapters,uid)
+        titles[uid]=title_for(path,uid) or title_for(alternate,uid) or title_for(full_path,uid)
     end
     return current() and titles or nil
 end

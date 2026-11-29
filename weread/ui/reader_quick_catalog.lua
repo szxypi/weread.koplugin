@@ -31,12 +31,11 @@ function M.start(host, book, viewport, at_end, current, done)
         local result={has_catalog=chapters~=nil,download_version=source and source.kind=='download' and source.version or nil}
         local evidence=host:getChapterFileEvidence(book,file,viewport_path)
         result.combined=evidence.combined
+        result.file_uid=Chapters.file_chapter_uid(evidence)
         if evidence.combined then
             local proof=evidence.proof
             if proof then
                 result.proof={kind=proof.kind,file_id=proof.file_id,opf_hash=proof.opf_hash}
-                local member=proof.viewport_member
-                result.file_uid=member and proof.items[member] and member:match('^chapter_(.+)$') or nil
                 if chapters then result.complete=Claims.complete(proof,chapters) end
                 if chapters and not result.complete then
                     book.chapters=chapters
@@ -46,7 +45,6 @@ function M.start(host, book, viewport, at_end, current, done)
                 end
             end
         elseif evidence.uid then
-            result.file_uid=evidence.uid
             result.retained=evidence.retained
             result.nearby=preview(chapters,Chapters.index_of(chapters or {},evidence.uid))
         end

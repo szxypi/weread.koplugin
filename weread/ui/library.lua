@@ -2593,7 +2593,7 @@ end
 
 -- Match the chapter-opening rules when presenting offline availability.
 -- A combined EPUB may contain only part of the catalog, so check each UID.
-local function chapter_cache_lookup(host,book,downloaded_count)
+local function chapter_cache_lookup(host,book,downloaded_count,verify_source)
     local claims=require('weread.lib.chapter_cache_claim')
     local identity=require('weread.lib.reader_context')
     local cache=downloaded_count~=1 and {} or nil
@@ -2605,23 +2605,26 @@ local function chapter_cache_lookup(host,book,downloaded_count)
     end
     local combined=full and file_exists(full) and claims.combined(book,full,cache)
     return function(uid)
-        local cached=ReadAccess.cached_chapter(book.cached_chapters,uid)
-        if cached and file_exists(cached) and claims.usable(book,cached,uid,cache) then return true end
+        local cached,alternate
+        if verify_source then cached,alternate=ReadAccess.cached_chapter_candidates(book.cached_chapters,uid)
+        else cached=ReadAccess.cached_chapter(book.cached_chapters,uid) end
+        if cached and file_exists(cached) and claims.usable(book,cached,uid,cache,verify_source) then return true,cached end
+        if alternate and file_exists(alternate) and claims.usable(book,alternate,uid,cache,true) then return true,alternate end
         local ok,id=pcall(identity.identifier,uid,true)
         return ok and combined and combined.items['chapter_'..id]==true or false
     end, combined, combined and full
 end
 
-local function saved_chapter_rows(host, book, book_id, unavailable_chapter, current)
+local function saved_chapter_rows(host, book, book_id, unavailable_chapter, current, include_paths)
     local identity = require('weread.lib.reader_context')
-    local is_cached, combined, full_path = chapter_cache_lookup(host, book)
+    local is_cached, combined, full_path = chapter_cache_lookup(host, book, nil, true)
     local rows, missing_titles = {}, {}
-    local available, ids, spine = {}, {}, {}
+    local available, paths, ids, spine = {}, {}, {}, {}
     local function remember(uid)
         local ok,id=pcall(identity.identifier,uid,true)
         if not ok or id==unavailable_chapter then return nil end
         if available[id]==nil then
-            available[id]=is_cached(id)
+            available[id],paths[id]=is_cached(id)
             if available[id] then ids[#ids+1]=id end
         end
         if available[id] then return id end
@@ -2648,7 +2651,8 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
             missing_titles[#missing_titles+1]=id
             title=T(_('Chapter ID %1'),id)
         end
-        rows[#rows + 1] = { chapterUid = id, position = position, title = title, checkpoint = checkpoint_title~=nil or nil }
+        rows[#rows + 1] = { chapterUid = id, position = position, title = title, checkpoint = checkpoint_title~=nil or nil,
+            cached_path = include_paths and not checkpoint_title and paths[id] or nil }
     end
 
     local db=host.library_db
@@ -2893,12 +2897,7 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
         local book=source.load_book()
         if not book then return {missing=true} end
         local rows,missing_titles,full_path=saved_chapter_rows(self,book,book_id,
-            reader and reader.unavailable_chapter,request_current)
-        if not reader then
-            for _,row in ipairs(rows) do
-                if not row.checkpoint then row.cached_path=ReadAccess.cached_chapter(book.cached_chapters,row.chapterUid) end
-            end
-        end
+            reader and reader.unavailable_chapter,request_current,not reader)
         if #missing_titles>0 then
             local loaded,titles=pcall(require('weread.lib.chapter_cache_claim').saved_titles,
                 book,full_path,missing_titles,source.current)

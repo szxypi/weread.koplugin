@@ -24,25 +24,37 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
             and (not sync or sync.generation==generation and sync.chapter_navigation_generation==nav)
     end
     if not current() then return true end
-    local request={book_id=tostring(book_id),file=viewport.file,direction=direction}
-    if expected and expected.from_viewport then request.viewport_path=Chapters.combined_viewport_path(viewport) end
+    local request={book_id=tostring(book_id),file=viewport.file,direction=direction,
+        viewport_path=Chapters.combined_viewport_path(viewport)}
     Open.start(host,viewport.ui,current,function()
         return Chapters.prepare_adjacent(host,request,expected,Open.stamp)
     end,function(result)
         if type(result)~='table' or not result.status then return on_unavailable('changed') end
         local book=ReadAccess.load_cached_book(host.settings,request.book_id)
         if not Chapters.same_book_identity(book,result.identity) then return on_unavailable('changed') end
-        if result.status=='order_unavailable' then return on_unavailable(result.status,current) end
+        local function combined_current()
+            return Claims.document_matches(result.proof,viewport.document,request.book_id)
+                and Chapters.combined_main_flow(viewport.document)
+        end
+        local function order_unavailable()
+            local uid=result.file_uid
+            if uid then
+                local matches=result.proof and combined_current()
+                    or not result.proof and Claims.document_single(viewport.document,request.book_id,uid)
+                if not matches then uid=nil end
+            end
+            return on_unavailable('order_unavailable',current,uid)
+        end
+        if result.status=='order_unavailable' then return order_unavailable() end
         local function catalog_current()
             return Catalog.current(host,book,result.catalog,Open.stamp)
         end
         if not catalog_current() then return on_unavailable('changed') end
         local from_download=result.catalog.kind=='download'
         if from_download and not Catalog.matches_document(viewport.document,request.book_id,result.catalog.version) then
-            return on_unavailable('order_unavailable',current)
+            return order_unavailable()
         end
-        if result.proof and (not Claims.document_matches(result.proof,viewport.document,request.book_id)
-            or not Chapters.combined_main_flow(viewport.document))
+        if result.proof and not combined_current()
             or result.retained and not Claims.document_single(viewport.document,request.book_id,result.retained) then
             return on_unavailable('changed')
         end
@@ -53,7 +65,7 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
             end
         end
         if result.status~='target' then
-            if not result.proof and not verified_origin() then return on_unavailable('order_unavailable',current) end
+            if not result.proof and not verified_origin() then return order_unavailable() end
             return on_unavailable(result.status)
         end
         local chapter=result.chapter

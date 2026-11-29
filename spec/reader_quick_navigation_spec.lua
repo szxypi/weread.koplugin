@@ -97,12 +97,12 @@ do
     local live=true
     function host:startReaderAdjacent(id,expected,direction,current,unavailable)
         assert(id=='123' and expected.current=='2' and direction==1 and current())
-        unavailable('order_unavailable',function() return live end)
+        unavailable('order_unavailable',function() return live end,'2')
         return true
     end
     saved_picker=nil;menu().on_next()
-    assert(saved_picker and saved_picker.subtitle=='Chapter order is unavailable offline' and saved_picker.is_current(),
-        'a missing offline order did not open the saved picker')
+    assert(saved_picker and saved_picker.subtitle=='Chapter order is unavailable offline' and saved_picker.is_current()
+        and saved_picker.current_chapter=='2','a missing offline order lost the current chapter or the saved picker')
     live=false;assert(not saved_picker.is_current(),'fallback accepted a stale viewport')
     host.startReaderAdjacent=Navigation.startReaderAdjacent
     live=true

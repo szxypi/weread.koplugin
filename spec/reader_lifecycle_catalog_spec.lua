@@ -173,13 +173,13 @@ do
     host.library_db.getChapters=function() end
     expect(host:handleEndOfBook({}) and not next_open and lookup==4 and menu==3 and open_downloads,
         "automatic advance with no catalog did not offer locally saved chapters")
-    local fallback,live=nil,function() return true end
+    local fallback,anchor,live=nil,nil,function() return true end
     host.startReaderAdjacent=function(_self,id,_expected,direction,_,done)
-        assert(id=='book' and direction==1);done('order_unavailable',live);return true
+        assert(id=='book' and direction==1);done('order_unavailable',live,'2');return true
     end
-    host.showSavedChapterOrder=function(_self,id,guard) assert(id=='book');fallback=guard end
-    expect(host:handleEndOfBook({}) and fallback==live and not next_open and lookup==4,
-        'automatic advance with unverified order did not retain the fallback viewport')
+    host.showSavedChapterOrder=function(_self,id,guard,uid) assert(id=='book');fallback,anchor=guard,uid end
+    expect(host:handleEndOfBook({}) and fallback==live and anchor=='2' and not next_open and lookup==4,
+        'automatic advance with unverified order did not retain the fallback viewport and chapter')
     host.startReaderAdjacent,host.showSavedChapterOrder=nil,nil
     G_reader_settings=prior
 end

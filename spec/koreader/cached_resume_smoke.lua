@@ -309,6 +309,8 @@ local function check_saved_chapter_picker(reader, with_standalone)
         assert(Reader.instance==reader and reader.document.file==open_path and reader:getCurrentPage()==end_page
             and menu.subtitle==tr('Chapter order is unavailable offline') and #menu.item_table==2,
             'unverified chapter order changed the open file, page, or list')
+        assert(menu:getFocusItem().entry.chapter_id=='2' and menu.item_table[2].text:find(tr('Current chapter'),1,true)==1,
+            'an incomplete catalog lost the verified current chapter')
         clean(reader)
         local link_available=current.isNetworkLinkAvailable
         current.isNetworkLinkAvailable=function() return true end
@@ -319,6 +321,7 @@ local function check_saved_chapter_picker(reader, with_standalone)
         assert(Reader.instance==reader and reader.document.file==open_path and reader:getCurrentPage()==end_page
             and menu.subtitle==tr('Could not verify the saved chapter order') and #menu.item_table==2,
             'a connected link changed the open file, page, or saved list')
+        assert(menu:getFocusItem().entry.chapter_id=='2','a connected link lost the verified current chapter')
         assert(current.library_db:putChapters(id,{assert(open_chapter)}))
         local show_info,notice=current.showInfo
         current.showInfo=function(_,message) notice=message end
@@ -336,6 +339,14 @@ local function check_saved_chapter_picker(reader, with_standalone)
         pump(function() return menu.item_table[1].text=='合成重复章节' end)
         assert(#menu.item_table==1 and menu.item_table[1].chapter_id=='2',
             'catalog-free single EPUB did not restore its own title')
+        patch(current,{cached_chapters={['5']=open_path,['4']=standalone_next}})
+        turn_past_end('next_file')
+        pump(function() return not current._cached_chapter_open and not current._saved_chapter_load end)
+        menu=assert(current._saved_chapter_menu)
+        assert(#menu.item_table==1 and menu.item_table[1].chapter_id=='4'
+            and not menu.item_table[1].text:find(tr('Current chapter'),1,true)
+            and Reader.instance==reader and reader:getCurrentPage()==end_page,
+            'an invalid current-file mapping marked another chapter or moved the reader')
         patch(current,{cached_chapters={['2']=reader.document.file,['4']=standalone_next}})
         clean(reader);assert(current:onShowWeReadQuickMenu())
         pump(function() return not current._cached_chapter_open end)
@@ -351,6 +362,7 @@ local function check_saved_chapter_picker(reader, with_standalone)
         menu=assert(current._saved_chapter_menu,'automatic advance did not show the offline chapter picker')
         assert(Reader.instance==reader and UI:getTopmostVisibleWidget()==menu and #menu.item_table==2,
             'automatic advance left the current reader or missed the other saved chapter')
+        assert(menu:getFocusItem().entry.chapter_id=='2','catalog-free automatic advance lost the current chapter')
         local chosen=menu.item_table[2]
         assert(chosen.chapter_id=='4')
         menu:onMenuSelect(chosen)
@@ -381,6 +393,15 @@ local function check_saved_chapter_picker(reader, with_standalone)
         assert(labels==menu.perpage and labels<#menu.item_table,
             'opening downloaded chapters formatted labels outside its visible page')
     else
+        turn_past_end('next_file')
+        local end_page=reader:getCurrentPage()
+        pump(function() return not current._cached_chapter_open and not current._saved_chapter_load end)
+        local automatic=assert(current._saved_chapter_menu)
+        assert(automatic.page==automatic:getPageNumber(6) and automatic.page>1
+            and automatic:getFocusItem().entry.chapter_id=='6'
+            and automatic.item_table[6].text:find(tr('Current chapter'),1,true)==1
+            and Reader.instance==reader and reader:getCurrentPage()==end_page,
+            'automatic advance lost the combined EPUB chapter or moved the reader')
         turn_past_end('pop-up')
         pump(function() return not current._cached_chapter_open end)
         local quick=assert(UI:getTopmostVisibleWidget())

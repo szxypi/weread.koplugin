@@ -97,7 +97,9 @@ do
     assert(target_result.chapter.title==catalog[3].title and target_result.chapter.chapterIdx==3
         and target_result.chapter.tar==catalog[3].tar and not target_result.chapters,'worker lost chapter download metadata')
     catalog={{chapterUid='1'},{chapterUid='3'}}
-    assert(offline().status=='order_unavailable' and not offline(expected),'missing position was treated as the last chapter')
+    local missing=assert(offline())
+    assert(missing.status=='order_unavailable' and missing.file_uid=='2' and not offline(expected),
+        'missing position was treated as the last chapter or lost the current file chapter')
     catalog={{chapterUid='2'},{chapterUid='3'},{chapterUid='3'}}
     assert(offline().status=='order_unavailable','an ambiguous successor was treated as a terminal boundary')
     catalog={{chapterUid='1'},{chapterUid='2'}}
@@ -107,6 +109,14 @@ do
     catalog[3]={chapterUid='1'}
     assert(offline().status=='order_unavailable','duplicate origin was accepted as the first chapter')
     catalog={}
-    assert(offline(expected).status=='order_unavailable','a missing catalog suppressed the safe picker')
+    missing=assert(offline(expected))
+    assert(missing.status=='order_unavailable' and missing.file_uid=='1','a missing catalog suppressed the safe picker')
+    host.getChapterFileEvidence=function() return {combined=true,proof=proof} end
+    proof.viewport_member='chapter_4'
+    missing=assert(offline())
+    assert(missing.status=='order_unavailable' and missing.file_uid=='4' and missing.proof.opf_hash==proof.opf_hash,
+        'a missing catalog hid the combined file chapter or discarded its evidence')
+    proof.viewport_member='chapter_3'
+    assert(not offline().file_uid,'a manifest entry outside the spine was accepted as the current chapter')
 end
 print('reader_progress_chapter_spec: independent catalog and mapping checks passed')

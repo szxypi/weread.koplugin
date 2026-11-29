@@ -93,6 +93,14 @@ function M.combined_viewport_path(viewport)
     return member and member.render_path
 end
 
+-- Identify the visible chapter independently of the catalog's ordering.
+function M.file_chapter_uid(evidence)
+    if not evidence.combined then return evidence.uid end
+    local proof=evidence.proof
+    local member=proof and proof.viewport_member
+    if member and proof.items[member] then return member:match('^chapter_(.+)$') end
+end
+
 -- Authenticate the opened document before applying the saved spine order.
 local function combined_index(book,document,proof,viewport)
     if not proof then return nil end
@@ -156,20 +164,20 @@ function M.prepare_adjacent(host,request,expected,stamp)
     if not book or expected and not M.same_book_identity(book,expected.book) then return nil end
     local catalog,source=Catalog.navigation(host,book,stamp)
     if source==false then return nil end
-    local result={identity=M.book_identity(book),catalog=source}
+    local evidence=host:getChapterFileEvidence(book,request.file,request.viewport_path)
+    local proof=evidence.combined and evidence.proof
+    local result={identity=M.book_identity(book),catalog=source,file_uid=M.file_chapter_uid(evidence)}
+    if proof then result.proof={kind=proof.kind,file_id=proof.file_id,opf_hash=proof.opf_hash} end
     if type(catalog)~='table' or #catalog==0 then
         result.status='order_unavailable';return result
     end
     if not source then return nil end
     book.chapters=catalog
-    local evidence=host:getChapterFileEvidence(book,request.file,request.viewport_path)
     local index
     if evidence.combined then
-        local proof=evidence.proof
         if expected and (not proof or not expected.combined_file or expected.combined_file~=proof.file_id
             or expected.combined_opf~=proof.opf_hash) then return nil end
         if proof then
-            result.proof={kind=proof.kind,file_id=proof.file_id,opf_hash=proof.opf_hash}
             if require('weread.lib.chapter_cache_claim').complete(proof,catalog) then
                 if not expected then result.status='last';return result end
                 return nil

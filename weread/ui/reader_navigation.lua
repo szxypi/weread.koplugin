@@ -112,11 +112,12 @@ function M:openReaderChapter(book, chapter, options)
     })
 end
 
-function M:showSavedChapterOrder(book_id,is_current)
+function M:showSavedChapterOrder(book_id,is_current,current_uid)
     local offline=self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
     return self:showEndOfBookDialog(book_id,nil,{
         subtitle=_(offline and 'Chapter order is unavailable offline' or 'Could not verify the saved chapter order'),
         is_current=is_current,
+        current_chapter=current_uid,
     })
 end
 
@@ -309,8 +310,8 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     end
     local function move_adjacent(expected,direction,current,changed)
         if not current() then return end
-        if self:startReaderAdjacent(book_id,expected,direction,current,function(status,picker_current)
-            if status=='order_unavailable' then return self:showSavedChapterOrder(book_id,picker_current) end
+        if self:startReaderAdjacent(book_id,expected,direction,current,function(status,picker_current,current_uid)
+            if status=='order_unavailable' then return self:showSavedChapterOrder(book_id,picker_current,current_uid) end
             return changed()
         end) then return end
         local ok,fresh,target=pcall(Chapters.resolve,self,expected,direction)

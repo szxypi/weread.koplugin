@@ -105,9 +105,9 @@ function M:handleEndOfBook(status_self)
     end
 
     if action == "next_file" then
-        if self.startReaderAdjacent and self:startReaderAdjacent(book_id,nil,1,nil,function(status,current)
+        if self.startReaderAdjacent and self:startReaderAdjacent(book_id,nil,1,nil,function(status,current,current_uid)
             if status=='order_unavailable' then
-                self:showSavedChapterOrder(book_id,current)
+                self:showSavedChapterOrder(book_id,current,current_uid)
             elseif status=='last' then
                 self:showInfo(_("You have reached the last chapter."))
             else
