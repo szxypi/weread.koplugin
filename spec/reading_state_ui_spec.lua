@@ -32,7 +32,8 @@ local function fixture()
     local state={account=string.rep('a',20),notices={},offline=0,online=true}
     local host={settings={auth_scope_matches=function(_self,scope) return scope.vid==selected.scope.vid and scope.epoch==selected.scope.epoch end},client={},_reader_session_gen=1,discovery_epoch=1,ui={document={}},
         _book_detail_view={},_shelf_state_menu={},library_db={state=state,accountKey=function() return state.account end},
-        isNetworkOnline=function() return state.online end,
+        isNetworkLinkAvailable=function() return state.online end,
+        isNetworkOnline=function() error('started-reading action probed Internet reachability') end,
         showOffline=function() state.offline=state.offline+1 end,
         showInfo=function(_self,message) state.notices[#state.notices+1]=message end,
         showBusy=function(self,_text,cancel) self.busy_message={cancel=cancel} end,
@@ -54,14 +55,24 @@ host,state=fixture();job=open(host);job.done({kind='missing'})
 assert(state.notices[1]=='WeRead did not provide a started-reading status for this book.' and state.saved=='missing')
 host,state=fixture();job=open(host);job.done({kind='known',started='false'})
 assert(state.notices[1]=='Could not check started-reading status.')
-for _,change in ipairs({'account','epoch','session','document','parent','menu','access'}) do
+host,state=fixture();state.cache={started=false,checked_at=1234};job=open(host)
+state.cache={started=true,checked_at=5678};job.done({kind='temporary'})
+assert(#state.notices==1 and state.notices[1]:find('was marked as started',1,true)
+    and state.notices[1]:find('out of date',1,true) and not state.saved,'temporary failure did not show latest verified cache')
+host,state=fixture();job=open(host);job.done({kind='temporary'})
+assert(state.notices[1]=='Could not check started-reading status.' and not state.saved)
+host,state=fixture();state.cache={started=true,checked_at=1234};job=open(host);job.done({kind='unavailable'})
+assert(state.notices[1]=='Could not check started-reading status.' and not state.saved,'invalid response used the cached status')
+for _,change in ipairs({'account','epoch','session','document','file','parent','menu','access','suspend'}) do
     host,state=fixture();access_ok=true;job=open(host)
     if change=='account' then state.account='foreign'
     elseif change=='epoch' then host.discovery_epoch=2
     elseif change=='session' then host._reader_session_gen=2
     elseif change=='document' then host.ui.document={}
+    elseif change=='file' then host.ui.document.file='other.epub'
     elseif change=='parent' then host._book_detail_view={}
     elseif change=='menu' then host._shelf_state_menu={}
+    elseif change=='suspend' then host._weread_suspended=true
     else access_ok=false end
     job.done({kind='known',started=true})
     assert(#state.notices==0 and state.saved==nil and not host._reading_state_ui and not host.busy_message,change..' exposed stale result')
@@ -83,6 +94,21 @@ host,state=fixture();state.online=false;state.cache={started=false,checked_at=12
 assert(Reading.open(host,'42',host._shelf_state_menu) and state.notices[1]:find('not marked as started',1,true))
 host,state=fixture();state.online=false;state.cache={started='missing',checked_at=1234}
 assert(Reading.open(host,'42',host._shelf_state_menu) and state.notices[1]:find('did not provide',1,true))
+host,state=fixture();state.cache={started=true,checked_at=1234};job=open(host);state.online=false
+Reading.network_disconnected(host)
+assert(job.cancelled and not host._reading_state_ui and not state.saved and #state.notices==1
+    and state.notices[1]:find('out of date',1,true),'link loss did not fall back while the reading-state request was active')
+job.done({kind='known',started=false});Reading.network_disconnected(host)
+assert(not state.saved and #state.notices==1,'late network callback changed the saved result')
+host,state=fixture();job=open(host);state.online=false
+Reading.network_disconnected(host)
+assert(job.cancelled and state.offline==1 and #state.notices==0,'disconnect without a snapshot did not show the offline notice')
+host,state=fixture();state.cache={started=true,checked_at=1234};job=open(host);state.online=false;state.account='other'
+Reading.network_disconnected(host)
+assert(job.cancelled and not state.saved and #state.notices==0 and state.offline==0,'disconnect after account change exposed status')
+host,state=fixture();job=open(host);state.online=false;local unrelated={}
+host.busy_message=unrelated;Reading.network_disconnected(host)
+assert(job.cancelled and host.busy_message==unrelated and state.offline==0,'disconnect dismissed another operation')
 host,state=fixture();host._reading_state_change_ui={}
 assert(not Reading.open(host,'42',host._shelf_state_menu) and state.notices[1]:find('Wait',1,true))
 host,state=fixture();state.account='foreign'

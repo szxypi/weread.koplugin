@@ -1,7 +1,8 @@
 package.path='./?.lua;'..package.path
 local calls,answer,current=0,nil,true
 package.loaded['weread.lib.native_read_access']={matches=function() return current end}
-package.loaded['weread.lib.native_authorization']={new=function(_self,_client,options)
+local Auth=require('weread.lib.native_authorization')
+function Auth.new(_self,_client,options)
     return {_request=function(_auth,stage,url,body,credentials)
         calls=calls+1
         assert(stage=='reading_state' and body==nil and credentials.accessToken=='private')
@@ -11,7 +12,7 @@ package.loaded['weread.lib.native_authorization']={new=function(_self,_client,op
         if type(answer)=='function' then return answer() end
         return answer
     end,cancel=function() end}
-end}
+end
 local Data=require('weread.lib.reading_state')
 local function expect(value,message) assert(value,message) end
 local owner,id='900001','CB_abc'
@@ -42,7 +43,13 @@ answer='native_auth/reading_state/http_401';expect(Data.read({}, {}, selected,id
 expect(Data.read({}, {}, selected,id,{recover_auth=true}).kind=='native_expired','401 did not request recovery')
 answer='native_auth/reading_state/http_403';expect(Data.read({}, {}, selected,id,{recover_auth=true}).kind=='unavailable','403 triggered recovery')
 answer='native_auth/reading_state/http_429';expect(Data.read({}, {}, selected,id,{recover_auth=true}).kind=='unavailable','429 triggered recovery')
-answer='native_auth/reading_state/timeout';expect(Data.read({}, {}, selected,id).kind=='unavailable','timeout was misclassified')
+for _,kind in ipairs({'timeout','transport','http_500','http_502','http_503','http_504'}) do
+    answer='native_auth/reading_state/'..kind
+    expect(Data.read({}, {}, selected,id).kind=='temporary',kind..' did not allow using the saved status')
+end
+answer='native_auth/shelf/timeout';expect(Data.read({}, {}, selected,id).kind=='unavailable','unrelated stage allowed fallback')
+answer={book={bookId='CB_other',isStartReading=0}}
+expect(Data.read({}, {}, selected,id).kind=='unavailable','wrong book allowed fallback')
 answer=function() current=false;return {book={isStartReading=1}} end
 expect(Data.read({}, {}, selected,id).kind=='stale','changed credentials delivered status')
 local before=calls

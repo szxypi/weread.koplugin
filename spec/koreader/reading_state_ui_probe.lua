@@ -65,6 +65,7 @@ local ok,reason=pcall(function()
     local FM=require('apps/filemanager/filemanager');FM:showFiles(home);local plugin=assert(FM.instance.weread)
     local renewal=plugin.native_renewal;plugin.native_renewal=nil
     plugin.isNetworkOnline=function() return true end
+    plugin.isNetworkLinkAvailable=plugin.isNetworkOnline
     local notices={};local old_info=plugin.showInfo
     function plugin:showInfo(text) notices[#notices+1]=text;return old_info(self,text) end
     local tr=require('weread.lib.plugin_util').tr

@@ -35,6 +35,7 @@ local ok,result=pcall(function()
     end
     local plugin=dofile(source..'/main.lua'):new{ui={menu={registerToMainMenu=function() end}}}
     plugin.isNetworkOnline=function() return true end
+    plugin.isNetworkLinkAvailable=plugin.isNetworkOnline
     local notices={};local show=plugin.showInfo
     function plugin:showInfo(text) notices[#notices+1]=text;return show(self,text) end
     local UI=require('ui/uimanager');UI:setRunForeverMode();UI:setInputTimeout(0)
@@ -58,6 +59,7 @@ local ok,result=pcall(function()
     local saved=assert(cache:read(id));assert(saved.started==expected)
     local top=UI:getTopmostVisibleWidget();if top then UI:close(top) end
     plugin.isNetworkOnline=function() return false end
+    plugin.isNetworkLinkAvailable=plugin.isNetworkOnline
     menu:onMenuSelect(action)
     local cached=expected and 'Saved on %1: this book was marked as started. This saved status may be out of date.'
         or 'Saved on %1: this book was not marked as started. This saved status may be out of date.'

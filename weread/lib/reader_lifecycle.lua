@@ -929,6 +929,8 @@ function M:onNetworkDisconnected()
     M.cancelOfflineShelfChecks(self)
     if self.downloader and self.downloader.networkDisconnected then self.downloader:networkDisconnected() end
     local book_search=package.loaded['weread.ui.book_search'];if book_search then book_search.network_disconnected(self) end
+    local reading_state=package.loaded['weread.ui.reading_state']
+    if reading_state then reading_state.network_disconnected(self) end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.disconnected(self) end
     local image_refresh=package.loaded['weread.ui.native_direct_image_refresh'];if image_refresh then image_refresh.cancel(self) end
     local auto_time=package.loaded['weread.lib.native_direct_time_auto'];if auto_time then auto_time.cancel(self) end

@@ -39,7 +39,7 @@ def main():
                        EMULATE_BW_SCREEN='1', EMULATE_BB_TYPE='BB8', EMULATE_READER_W=str(args.width),
                        EMULATE_READER_H=str(args.height), EMULATE_READER_DPI=str(args.dpi))
             report['stages'] = []
-            for phase in ('online', 'offline'):
+            for phase in ('online', 'unstable', 'offline'):
                 env['WEREAD_CACHE_PHASE'] = phase
                 code, out, repaint = run_child([str(args.koreader.resolve() / 'luajit'),
                     str(repo / 'spec/koreader/reading_state_cache_ui_probe.lua')], env, b'', args.koreader.resolve(), timeout=150)

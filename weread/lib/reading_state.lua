@@ -47,9 +47,11 @@ function M.read(client,settings,selected,id,options)
     auth:cancel()
     if not current() then return {kind='stale'} end
     if not ok then
-        if raw=='native_auth/reading_state/http_401' then
+        local failure=Auth.read_error(raw,'reading_state')
+        if failure=='login' then
             return {kind=options.recover_auth and 'native_expired' or 'login'}
         end
+        if failure=='temporary' then return {kind='temporary'} end
         return {kind='unavailable'}
     end
     local value,reason=M.project(raw,id,selected.scope.vid)
