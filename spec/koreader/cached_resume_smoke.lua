@@ -837,8 +837,9 @@ if os.getenv('WEREAD_TEST_NUMERIC_CACHE_KEYS')=='1' then
     end
     assert(book(host).cached_chapters[4]==second,'fixture did not retain numeric cache keys')
     press(view,'Read cached copy')
-    host.settings.get_book=original_get_book
+    -- Keep the legacy snapshot in place for the worker's final recheck.
     pump(function() return Reader.instance and Reader.instance.document and Reader.instance.document.file==second end)
+    host.settings.get_book=original_get_book
     assert(book(Reader.instance.weread).pending_upload_position.chapter_uid==4,
         'opening the exact cached chapter changed the pending position')
     print('\nWEREAD_NUMERIC_CACHE_RESUME='..json.encode({result='PASS',exact_chapter=true,pending_preserved=true}))
