@@ -829,6 +829,33 @@ else
             select_standard();pump(function() return message end)
             assert(message==tr('No cached file.') and picker()==menu and host.shelf_view==view and not Reader.instance)
             assert(os.rename(input.standard..'.moved',input.standard))
+            local Archive=require('weread.lib.source_archive')
+            local ffi,lfs=require('ffi'),require('libs/libkoreader-lfs')
+            local readable,pid=Archive.epub_container_readable,tonumber(ffi.C.getpid())
+            local reached=home..'/standard-fallback-verification-reached'
+            Archive.epub_container_readable=function(path)
+                if path==input.standard then
+                    assert(tonumber(ffi.C.getpid())~=pid,'standard copy verification blocked the interface')
+                    assert(assert(io.open(reached,'wb')):close())
+                    socket.sleep(8)
+                end
+                return readable(path)
+            end
+            standard_action()()
+            pump(function() return host._cached_chapter_open and host._cached_chapter_open.busy
+                and lfs.attributes(reached) end)
+            local job=host._cached_chapter_open
+            assert(job.owner==view and host.shelf_view==view and not Reader.instance and not picker())
+            job.busy:onTapClose()
+            assert(not host._cached_chapter_open and not host.busy_message and UI:getTopmostVisibleWidget()==view
+                and not Reader.instance,'cancelling standard-copy verification lost the opening page')
+            local saved=assert(host.settings:get_book(id)).native_home_resume
+            assert(saved.entry.file_id==standard_record.native.entry.file_id,'cancelling changed the E-Ink resume record')
+            Archive.epub_container_readable=readable
+            view.on_select(selected,'books')
+            pump(function() return picker() end)
+            menu=assert(picker())
+            assert(#menu.item_table==1)
             standard_action()()
             pump(function() return Reader.instance and Reader.instance.document.file==input.standard end)
             assert(Reader.instance.document:isXPointerInCurrentPage(standard_record.anchor),
@@ -851,6 +878,8 @@ else
                     and not host._native_direct_reading,'cancelling changed the previous resume or allowed the old button')
             else
                 dialog.ok_callback()
+                assert(host._cached_chapter_open and host._cached_chapter_open.owner==(host._book_detail_view or view)
+                    and not Reader.instance,'confirming the standard copy skipped background verification')
                 pump(function() return Reader.instance and Reader.instance.document.file==input.standard end)
                 assert(Reader.instance.document:isXPointerInCurrentPage(standard_record.anchor),
                     'standard download lost its own saved reading position')

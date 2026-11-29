@@ -197,6 +197,7 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
 
 
 def run(runtime, read_entries_only=False, offline_fallback_only=False):
+    standard_modes = ('standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads')
     fallback_modes = ('fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
                       'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
                       'fallback_eink_catalog_badges', 'fallback_eink_catalog_badges_invalid',
@@ -249,15 +250,14 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
                     standard_path = root/'standard.epub'
                     standard_bytes = build_reading()
                     standard_path.write_bytes(standard_bytes)
-                    modes = ('record', 'record_standard') if offline_fallback_only else (
+                    modes = ('record', 'record_standard', *standard_modes) if offline_fallback_only else (
                         'downloads_inventory', 'record_alternative', 'record_suspended', 'close_home', 'quick_home',
                         'quick_shelf', 'quick_store', 'shelf_close', 'shelf_close_prior', 'reopen', 'invalid_resume',
                         'detail', 'shelf_detail', 'detail_closed', 'downloads', 'damage', 'shelf_damage', 'no_alternative',
                         'detail_damage', 'downloads_choose', 'quick_choose', 'downloads_repair',
                         'downloads_repair_unwritable', 'downloads_missing_all', 'downloads_pending', 'downloads_discard',
                         'record_standard', 'select_standard_detail', 'select_standard_downloads', 'select_native_downloads',
-                        'select_removed_downloads', 'standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf',
-                        'standard_downloads')
+                        'select_removed_downloads', *standard_modes)
                     for mode in (*modes, *fallback_modes, 'switch'):
                         standard = mode.startswith('standard_')
                         fallback = mode in fallback_modes
@@ -310,6 +310,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
                     assert standard_path.read_bytes() == standard_bytes
                     assert server.chapters == ['37', '38'] and server.valid and not server.leaked
         if not read_entries_only:
+            print('PASS: E-Ink recovery offers a checked standard download, cancels a slow check and reopens its saved page at both sizes')
             print('PASS: missing or damaged standard downloads offer saved E-Ink chapters offline at both sizes')
             print('PASS: the offline standard catalog offers only matching saved E-Ink copies at both sizes')
             print('PASS: long offline catalogs show checked E-Ink badges with regional redraws at both sizes')

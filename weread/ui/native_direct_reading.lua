@@ -354,7 +354,8 @@ function M.start(host,book,view,options)
             and host:bookRecordHasDownload(record) then return record end
     end
     local function open_cached_standard(record)
-        return host:readCachedCopy(record,not from_shelf and view or nil)
+        local origin=from_shelf and {owner=view,current=origin_current} or nil
+        return host:readCachedCopy(record,not from_shelf and view or nil,origin)
     end
     local function fail(message,close_catalog,try_standard)
         if host._native_direct_reading~=ctx then return end
@@ -465,7 +466,7 @@ function M.start(host,book,view,options)
             end})
         if not started then unavailable() end
     end
-    show_chapter_menu=function(rows,picker,saved_catalog,cloud_chapter)
+    show_chapter_menu=function(rows,picker,saved_catalog,cloud_chapter,standard_available)
         if #rows==0 then
             if catalog_uid then
                 if reader_fallback and type(options.on_saved_unavailable)=='function' then
@@ -475,7 +476,7 @@ function M.start(host,book,view,options)
                 end
                 fail('This chapter is not saved on this device. Connect to download it.');return
             end
-            if cached_standard_copy() then
+            if standard_available then
                 confirm_alternative(_('The last E-Ink chapter is unavailable.'),
                     _('Open the standard downloaded copy at its saved reading position?'),_('Read cached copy'),
                     cached_standard_copy,open_cached_standard)
@@ -574,7 +575,6 @@ function M.start(host,book,view,options)
         end
         local menu_title=picker and picker.title or _(catalog_uid and 'Choose a saved chapter copy'
             or offline and 'Saved E-Ink chapters' or 'E-Ink chapters')
-        local standard_available=cached_standard_copy()~=nil
         local show_actions=sections or standard_available
         menu=host:showList(menu_title,items(),nil,
             {subtitle=subtitle,left_icon=show_actions and 'appbar.menu' or 'appbar.search',on_choice=function(item)
@@ -890,7 +890,8 @@ function M.start(host,book,view,options)
                         if ok and snapshot and snapshot.schema==2 then catalog=snapshot end
                     end
                 end
-                return rows and {rows=rows,catalog=catalog} or {error='storage'}
+                return rows and {rows=rows,catalog=catalog,standard_available=cached_standard_copy()~=nil}
+                    or {error='storage'}
             elseif phase=='offline_open' then
                 local result=open_saved(saved_entry,worker_current)
                 return result or {error='damaged'}
@@ -1017,7 +1018,7 @@ function M.start(host,book,view,options)
                         if row.key==failed_copy.key and row.copy==failed_copy.copy then table.remove(rows,index);break end
                     end
                 end
-                show_chapter_menu(rows,nil,result.catalog);return
+                show_chapter_menu(rows,nil,result.catalog,nil,result.standard_available==true);return
             end
             if phase=='catalog' then
                 local checked=type(result)=='table' and project({book_id=result.book_id,version=result.version,
