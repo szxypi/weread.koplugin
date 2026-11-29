@@ -168,6 +168,42 @@ elseif input.mode=='record_standard' then
     assert(file:write(json.encode(proof)));assert(file:close())
 else
     FM:showFiles(home);local host=assert(FM.instance.weread)
+    if input.mode=='fallback_eink_web_unavailable' then
+        assert(host.settings:patch_reading_state(id,{native_home_resume=false}))
+        host.settings:set('prefer_eink_chapters',false);assert(host.settings:flush())
+        assert(require('weread.lib.shelf_source').web_access(host.settings))
+        host.isNetworkConnected=function() return true end
+        host.isNetworkLinkAvailable=host.isNetworkConnected
+        local request_log=home..'/standard-read-outage'
+        local reader_url=require('weread.lib.protocol').reader_url(id)
+        host.client.request=function(_,request)
+            assert(request.method=='GET' and request.url==reader_url
+                and request.diagnostic_api=='reader_context' and request.sensitive)
+            local log=assert(io.open(request_log,'a'));assert(log:write('503\n'));assert(log:close())
+            return nil,503
+        end
+        local detail=assert(host:showBookMenu(assert(host.settings:get_book(id))))
+        local read=assert(detail._footer_actions[3])
+        assert(read.text==require('weread.lib.plugin_util').tr('▤ Read'))
+        UI:forceRePaint();read:onTapFooterAction()
+        assert((host.book_reading_context or host._cached_chapter_open) and not Reader.instance,
+            'Read did not start ordinary reading preparation')
+        pump(function()
+            local saved=host._native_direct_reading
+            return saved and saved.menu or not saved and not host.book_reading_context and not host._cached_chapter_open
+        end)
+        local top=UI:getTopmostVisibleWidget()
+        local saved=assert(host._native_direct_reading,top and top.text or 'no alternate chapter list')
+        assert(saved.offline and #saved.menu.item_table==2 and not host.book_reading_context
+            and host._book_detail_view==detail and not Reader.instance,
+            'the failed standard request did not preserve the detail and show locally saved chapters')
+        saved.menu:onMenuSelect(saved.menu.item_table[1])
+        pump(function() return Reader.instance and Reader.instance.document.file==input.path end)
+        local log=assert(io.open(request_log,'r'));assert(log:read('*a')=='503\n');assert(log:close())
+        Reader.instance:onClose(false)
+        print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
+        return
+    end
     if input.mode=='fallback_eink_reader' then
         dofile(arg[1]..'/spec/koreader/standard_reader_eink_fallback_case.lua')(input,id,host,home,pump)
         print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})

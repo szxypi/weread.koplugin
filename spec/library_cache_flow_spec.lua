@@ -639,8 +639,8 @@ expect(host:fetchMPArticles(mp_book) and catalog_book==mp_book,'MP catalog did n
 host:cancelMPArticleCatalog();expect(catalog_cancelled,'MP catalog cancellation not delegated')
 
 local preparation
-require('weread.ui.book_reading').start=function(_self, selected, view)
-    preparation = { book = selected, view = view }; return true
+require('weread.ui.book_reading').start=function(_self, selected, view, _origin, cached_fallback)
+    preparation = { book = selected, view = view, cached_fallback=cached_fallback }; return true
 end
 host.settings.get_book = function(_self, id) return books[id] end
 books["42"] = partial
@@ -718,9 +718,11 @@ do
     local module='weread.ui.native_direct_reading'
     local previous=package.loaded[module]
     local shelf={};local function current() return true end
+    local read_owner=shelf
     local choice
     package.loaded[module]={start=function(_,book,owner,options)
-        expect(book==uncached and owner==shelf and options.shelf_current==current,'reading lost the shelf owner')
+        expect(book==uncached and owner==read_owner and options.shelf_current==(owner==shelf and current or nil),
+            'reading lost the entry that opened it')
         choice=options;return true
     end}
     host.shelf_view=shelf
@@ -760,6 +762,19 @@ do
     expect(host:readFromBookList(uncached,shelf,current) and preparation and not choice,
         'an unavailable native authorization blocked regular reading')
     prefer_eink=false
+    host.nativeChapterCachePresent=function(_,id) return id==uncached.book_id end
+    read_owner=view;choice,preparation=nil,nil
+    expect(host:startBookReading(uncached,view) and preparation and preparation.cached_fallback and not choice,
+        'ordinary reading from details did not keep a saved E-Ink fallback')
+    local recover=preparation.cached_fallback
+    expect(recover() and choice.cached and not choice.cloud_chapter,
+        'unavailable ordinary reading did not show saved E-Ink chapters')
+    host._book_detail_view={};choice=nil
+    expect(not recover() and not choice,'failed reading opened saved chapters after leaving details')
+    host._book_detail_view=view
+    authenticated=false;choice,preparation=nil,nil
+    expect(host:startBookReading(uncached,view) and choice.cached and not preparation,
+        'missing Web access prevented reading saved E-Ink chapters from details')
     host.shelf_view=nil;host.nativeChapterCachePresent=nil;host.bookRecordHasDownload=nil
     package.loaded[module]=previous;access.capture=capture
     source.web_access=old_web_access;host.isNetworkConnected=nil

@@ -198,7 +198,7 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
 
 def run(runtime, read_entries_only=False, offline_fallback_only=False):
     standard_modes = ('standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads')
-    fallback_modes = ('fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
+    fallback_modes = ('fallback_eink_web_unavailable', 'fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
                       'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
                       'fallback_eink_catalog_badges', 'fallback_eink_catalog_badges_invalid',
                       'fallback_eink_catalog_badges_standard', 'fallback_eink_reader')
@@ -262,7 +262,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
                         standard = mode.startswith('standard_')
                         fallback = mode in fallback_modes
                         damaged_standard = fallback and mode not in (
-                            'fallback_eink_missing_home', 'fallback_eink_catalog_badges_standard')
+                            'fallback_eink_web_unavailable', 'fallback_eink_missing_home', 'fallback_eink_catalog_badges_standard')
                         if damaged_standard:
                             standard_path.write_bytes(b'damaged EPUB fixture')
                         invalid_badge = mode == 'fallback_eink_catalog_badges_invalid'
@@ -271,6 +271,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
                             'damage', 'detail_damage', 'no_alternative') else None
                         repair = mode in ('downloads_repair', 'downloads_repair_unwritable', 'downloads_missing_all')
                         missing = []
+                        if mode == 'fallback_eink_web_unavailable':
+                            missing.append(standard_path)
                         if mode in ('shelf_damage', 'downloads_missing_all'):
                             missing.append(path)
                         if (standard and mode != 'standard_menu') or mode == 'no_alternative' or repair:
@@ -311,7 +313,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
                     assert server.chapters == ['37', '38'] and server.valid and not server.leaked
         if not read_entries_only:
             print('PASS: E-Ink recovery offers a checked standard download, cancels a slow check and reopens its saved page at both sizes')
-            print('PASS: missing or damaged standard downloads offer saved E-Ink chapters offline at both sizes')
+            print('PASS: standard reading outages and missing or damaged downloads offer saved E-Ink chapters at both sizes')
             print('PASS: the offline standard catalog offers only matching saved E-Ink copies at both sizes')
             print('PASS: long offline catalogs show checked E-Ink badges with regional redraws at both sizes')
             print('PASS: long offline catalogs check ordinary EPUBs in a worker and keep ordinary and E-Ink status in search results')
