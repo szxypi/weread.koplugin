@@ -273,6 +273,31 @@ local atomic_write
 local DOWNLOAD_WORKSPACES = ".weread-download-resume"
 local DOWNLOAD_CATALOG_LIMIT = 32 * 1024 * 1024
 
+local function parent_dir(path)
+    return path:match("^(.*)/[^/]+$")
+end
+
+local function sync_directory(path)
+    local called, synced = pcall(require('ffi/util').fsyncDirectory, path)
+    if called and synced == true then return true end
+    return nil, "could not synchronize download directory"
+end
+
+local function sync_open_file(file)
+    local called, synced = pcall(require('ffi/util').fsyncOpenedFile, file, true)
+    if called and synced == true then return true end
+    return nil, "could not synchronize download file"
+end
+
+local function sync_file(path)
+    local file, err = io.open(path, 'rb')
+    if not file then return nil, err end
+    local synced, sync_err = sync_open_file(file)
+    local closed, close_err = file:close()
+    if synced and closed then return true end
+    return nil, sync_err or close_err
+end
+
 local function scoped_workspace(path)
     local parent, slot, tail = path:match("(.*%/%.weread%-download%-resume)/([0-9a-f]+)(.*)$")
     if slot and #slot == 64 and (tail == "" or tail == "/rendered-text" or tail == "/package-images") then
@@ -423,6 +448,7 @@ function Content.open_full_download_workspace(settings, book, selection, reset_s
     return {
         path = workspace,
         slot = slot,
+        selection = not not selection,
         incoming_dir = incoming_dir,
         asset_dir = asset_dir,
         text_dir = text_dir,
@@ -442,15 +468,15 @@ function Content.download_catalog_path(workspace)
 end
 
 function Content.save_download_catalog(workspace, chapters, complete)
+    local path = Content.download_catalog_path(workspace)
     if not complete then
         local _, saved_complete = Content.load_download_catalog(workspace)
-        if saved_complete then return true end
+        if saved_complete then return sync_file(path) and sync_directory(workspace.path) end
     end
-    local path = Content.download_catalog_path(workspace)
     local mode = require("libs/libkoreader-lfs").symlinkattributes(path .. ".part", "mode")
     if mode and mode ~= "file" then return false end
     local ok, encoded = pcall(require("json").encode, {chapters=chapters, complete=complete==true})
-    return ok and type(encoded) == "string" and #encoded <= DOWNLOAD_CATALOG_LIMIT and atomic_write(path, encoded)
+    return ok and type(encoded) == "string" and #encoded <= DOWNLOAD_CATALOG_LIMIT and atomic_write(path, encoded, true)
 end
 
 function Content.load_download_catalog(workspace)
@@ -806,30 +832,42 @@ function Content.load_full_download_chapter(workspace, chapter, chapter_index)
     return read_chapter_text(Content.full_download_chapter_path(workspace, chapter, chapter_index))
 end
 
-atomic_write = function(path, data)
+atomic_write = function(path, data, durable)
     local tmp_path = path .. ".part"
     local file, err = io.open(tmp_path, "wb")
     if not file then return nil, err end
     local ok, write_err = file:write(data)
+    local synced, sync_err = true, nil
+    if ok and durable then
+        synced, sync_err = file:flush()
+        if synced then synced, sync_err = sync_open_file(file) end
+    end
     local closed, close_err = file:close()
-    if not ok or not closed then
+    if not ok or not synced or not closed then
         pcall(os.remove, tmp_path)
-        return nil, write_err or close_err
+        return nil, write_err or sync_err or close_err
     end
     local renamed, rename_err = os.rename(tmp_path, path)
     if not renamed then
         pcall(os.remove, tmp_path)
         return nil, rename_err
     end
+    if durable then return sync_directory(parent_dir(path)) end
     return true
 end
 
 -- A receipt names the committed slot. Write the other slot first and leave
--- the previous one intact until the new receipt is published by rename.
+-- the previous one intact until the new receipt's rename is on disk.
 local function publish_checkpoint_payload(path, bytes, receipt_path, receipt, previous_path)
-    local ok, err = atomic_write(path, bytes)
+    if previous_path then
+        -- A previous attempt may have renamed the receipt but failed to sync
+        -- its directory. Make that choice durable before reusing either slot.
+        local ok, err = sync_directory(parent_dir(receipt_path))
+        if not ok then return nil, err end
+    end
+    local ok, err = atomic_write(path, bytes, true)
     if not ok then return nil, err end
-    ok, err = atomic_write(receipt_path, receipt)
+    ok, err = atomic_write(receipt_path, receipt, true)
     if ok and previous_path then os.remove(previous_path) end
     return ok, err
 end
@@ -948,16 +986,67 @@ local function full_download_chapter_xhtml(chapter, chapter_index, xhtml, style)
 </html>]]
 end
 
+local function sync_checkpoint_dependencies(workspace, files)
+    if workspace.slot then files[#files+1]=Content.download_catalog_path(workspace) end
+    if workspace.selection then files[#files+1]=workspace.path..'/selection' end
+    local directories={}
+    for _,file in ipairs(files) do
+        local ok,err=sync_file(file)
+        if not ok then return nil,err end
+        local directory=parent_dir(file)
+        if directory~=workspace.path then directories[directory]=true end
+    end
+    for directory in pairs(directories) do
+        local ok,err=sync_directory(directory)
+        if not ok then return nil,err end
+    end
+    -- Persist the workspace and its ancestors through the book cache root,
+    -- including the extra parent used for account-scoped download slots.
+    local directory=workspace.path
+    for _=1,workspace.slot and 4 or 3 do
+        if not directory or directory=='' then break end
+        local ok,err=sync_directory(directory)
+        if not ok then return nil,err end
+        directory=parent_dir(directory)
+    end
+    return true
+end
+
 function Content.save_full_download_chapter(workspace, chapter, chapter_index, xhtml, source_version, position_receipt, style, assets, web_images)
     local base_path = workspace_chapter_path(workspace, chapter_index)
     local checkpoint_path = Content.full_download_checkpoint_path(workspace, chapter, chapter_index)
     if not base_path or not checkpoint_path then return nil, "missing full-book workspace" end
     if position_receipt and (type(position_receipt) ~= "string" or #position_receipt ~= 64
         or not position_receipt:match("^[0-9a-f]+$")) then position_error(false) end
-    if (style~=nil)~=(assets~=nil) or style and (not workspace.native_owner or not position_receipt or not full_style_valid(workspace,style)
-        or not full_assets_valid(workspace,assets)) then error('invalid chapter resources',0) end
-    if web_images and (style or not workspace.native_owner
-        or not require('weread.lib.web_image_receipt').verify(workspace,web_images)) then error('invalid web chapter images',0) end
+    if (style~=nil)~=(assets~=nil) then error('invalid chapter resources',0) end
+    local files,image_names={}
+    if style then
+        if not workspace.native_owner or not position_receipt or not full_style_valid(workspace,style) then
+            error('invalid chapter resources',0)
+        end
+        local valid
+        valid,image_names=full_assets_valid(workspace,assets)
+        if not valid then error('invalid chapter resources',0) end
+        files[#files+1]=full_style_path(workspace,style)
+        files[#files+1]=full_asset_receipt_path(workspace,assets)
+    elseif web_images then
+        if not workspace.native_owner then error('invalid web chapter images',0) end
+        local valid,receipt_path
+        valid,image_names,receipt_path=require('weread.lib.web_image_receipt').verify(workspace,web_images)
+        if not valid then error('invalid web chapter images',0) end
+        files[#files+1]=receipt_path
+    end
+    if style and web_images then error('invalid web chapter images',0) end
+    for _,name in ipairs(image_names or {}) do files[#files+1]=workspace.asset_dir..'/'..name end
+    if position_receipt then
+        local source,_,receipt_path=PositionSource.resolve({workspace=workspace,receipt=position_receipt},
+            workspace.book_id,chapter.chapterUid or chapter.chapterId)
+        if not source then position_error(true) end
+        files[#files+1]=source.path
+        files[#files+1]=receipt_path
+    end
+    local synced,sync_err=sync_checkpoint_dependencies(workspace,files)
+    if not synced then error(sync_err or 'could not synchronize chapter dependencies',0) end
     local chapter_xhtml = full_download_chapter_xhtml(chapter, chapter_index, xhtml, style)
     local previous={read_full_download_checkpoint(checkpoint_path)}
     local alternate=previous[1]~=nil and not previous[13]
@@ -1037,8 +1126,14 @@ function Content.save_full_download_css(workspace, css)
     local scope = workspace.checkpoint_scope
     local receipt=Crypto.sha256_hex(css).."\n"..(scope and scope.."\n" or "")..(alternate and "style_slot=1\n" or "")
     if unchanged then
-        if file_matches(receipt_path,receipt) then return true end
-        local ok,err=atomic_write(receipt_path,receipt)
+        local ok,err=sync_file(old_path)
+        if not ok then error(err or "could not synchronize stylesheet",0) end
+        if file_matches(receipt_path,receipt) then
+            ok,err=sync_file(receipt_path)
+            if ok then ok,err=sync_directory(workspace.path) end
+        else
+            ok,err=atomic_write(receipt_path,receipt,true)
+        end
         if not ok then error(err or "could not checkpoint stylesheet digest") end
     else
         local ok,err=publish_checkpoint_payload(checkpoint_payload_path(base_path,alternate),css,receipt_path,receipt,previous and old_path)

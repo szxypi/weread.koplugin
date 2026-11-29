@@ -121,7 +121,7 @@ local function records(workspace,digest)
     end
     local lines=0;for _ in raw:gmatch('\n') do lines=lines+1 end
     if lines~=#entries or #raw>0 and raw:sub(-1)~='\n' then return nil end
-    return entries
+    return entries,path
 end
 
 -- Read authenticated names without trusting the continued existence of old
@@ -135,7 +135,7 @@ function M.names(workspace,digest)
 end
 
 local function verify(workspace,digest,inspect)
-    local entries=records(workspace,digest)
+    local entries,path=records(workspace,digest)
     if not entries then return false end
     local names={}
     for _,entry in ipairs(entries) do
@@ -143,7 +143,7 @@ local function verify(workspace,digest,inspect)
         if not actual_size or tostring(actual_size)~=entry.size or actual~=entry.digest then return false end
         names[#names+1]=entry.name
     end
-    return true,names
+    return true,names,path
 end
 
 function M.verify(workspace,digest)

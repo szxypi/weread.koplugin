@@ -995,9 +995,12 @@ function Downloader:start(book, chapters, suffix, options)
                 if dl.workspace_slot and not dl.workspace then error("download workspace is unavailable", 0) end
                 if not dl.workspace then return end
                 local download_catalog=options.download_catalog or chapters
-                if dl.workspace_slot and not dl.local_only
-                    and not Content.save_download_catalog(dl.workspace,download_catalog,full or options.download_catalog~=nil) then
-                    error("could not save download catalog", 0)
+                if dl.workspace_slot and not dl.local_only then
+                    local saved=self:_runInterruptible(dl,function()
+                        return Content.save_download_catalog(dl.workspace,download_catalog,full or options.download_catalog~=nil)
+                    end)
+                    if dl.cancelled then return end
+                    if not saved then error("could not save download catalog",0) end
                 end
                 dl.workspace.checkpoint_scope = dl.checkpoint_scope
                 if dl.local_only then dl.workspace.offline_version = dl.source_identity.book_version end

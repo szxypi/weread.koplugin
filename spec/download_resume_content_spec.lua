@@ -10,6 +10,7 @@ local function expect(condition, message)
 end
 
 local archive_calls = {}
+local sync_directory_hook,sync_file_hook
 package.preload["logger"] = function()
     return { info = function() end, warn = function() end, err = function() end }
 end
@@ -22,6 +23,14 @@ package.preload["ffi/util"] = function()
     return {
         purgeDir = function(path)
             return os.execute("rm -rf " .. string.format("%q", path))
+        end,
+        fsyncOpenedFile = function(file)
+            if sync_file_hook then return sync_file_hook(file) end
+            return true
+        end,
+        fsyncDirectory = function(path)
+            if sync_directory_hook then return sync_directory_hook(path) end
+            return true
         end,
     }
 end
@@ -178,7 +187,44 @@ io.open = function(path, mode)
     local file, err = real_open(path, mode)
     if not file or path:sub(-17) ~= "style.sha256.part" or mode ~= "wb" then return file, err end
     return {write = function(_self, data) return file:write(data) end,
+        flush = function() return file:flush() end,
         close = function() file:close(); return nil, "No space left on device" end}
+end
+
+do
+    local function saved_bytes(path)
+        local file=assert(io.open(path,'rb'));local bytes=assert(file:read('*a'));assert(file:close());return bytes
+    end
+    local chapter=chapters[1]
+    local receipt=Content.full_download_checkpoint_path(workspace,chapter,1)
+    local old_path=Content.full_download_chapter_path(workspace,chapter,1)
+    local old_body,old_receipt=saved_bytes(old_path),saved_bytes(receipt)
+    sync_directory_hook=function(path) return path~=workspace.text_dir end
+    local saved=pcall(Content.save_full_download_chapter,workspace,chapter,1,"<p>Unsynced payload</p>",8)
+    expect(not saved and saved_bytes(receipt)==old_receipt and saved_bytes(old_path)==old_body,
+        "the receipt changed before the payload name was synchronized")
+
+    local checkpoint_syncs=0
+    sync_directory_hook=function(path)
+        if path~=workspace.checkpoint_dir then return true end
+        checkpoint_syncs=checkpoint_syncs+1
+        return checkpoint_syncs==1
+    end
+    saved=pcall(Content.save_full_download_chapter,workspace,chapter,1,"<p>Renamed receipt</p>",8)
+    local new_path=Content.full_download_chapter_path(workspace,chapter,1)
+    expect(not saved and checkpoint_syncs==2 and new_path~=old_path
+        and Content.full_download_chapter_exists(workspace,chapter,1,8) and saved_bytes(old_path)==old_body,
+        "a failed receipt directory sync discarded the old payload")
+
+    sync_directory_hook=function(path) return path~=workspace.checkpoint_dir end
+    saved=pcall(Content.save_full_download_chapter,workspace,chapter,1,"<p>Unsafe retry</p>",9)
+    expect(not saved and saved_bytes(old_path)==old_body and Content.full_download_chapter_exists(workspace,chapter,1,8),
+        "retry reused a slot before the existing receipt was synchronized")
+    -- Simulate the directory rolling back to its old entry after a restart.
+    local out=assert(io.open(receipt,'wb'));assert(out:write(old_receipt));assert(out:close())
+    expect(Content.full_download_chapter_exists(workspace,chapter,1),"directory rollback lost the old chapter")
+    sync_directory_hook=nil
+    assert(Content.save_full_download_chapter(workspace,chapter,1,"<p>first</p>"))
 end
 local style_ok = pcall(Content.save_full_download_css, workspace, "body{color:gray}")
 io.open = real_open
@@ -262,6 +308,7 @@ io.open = function(path, mode)
     end
     return {
         write = function(_self, data) return file:write(data) end,
+        flush = function() return file:flush() end,
         close = function()
             file:close()
             return nil, "No space left on device"
@@ -313,6 +360,26 @@ expect(not Source.resolve(reference, "wrong-book", 11), "receipt crossed books")
 expect(not Source.resolve(reference, book.book_id, 22), "receipt crossed chapters")
 Content.save_full_download_chapter(workspace, chapters[1], 1, "<p>first</p>", 7, receipt)
 expect(Content.full_download_chapter_exists(workspace, chapters[1], 1, 7), "valid source-bound checkpoint rejected")
+do
+    local resources,raw_syncs={},0
+    local open=io.open
+    -- luacheck: push ignore 122
+    io.open=function(path,mode)
+        local file,err=open(path,mode)
+        if file and path==resolved.path and mode=='rb' then resources[file]=true end
+        return file,err
+    end
+    sync_file_hook=function(file)
+        if not resources[file] then return true end
+        raw_syncs=raw_syncs+1;return false
+    end
+    local saved=pcall(Content.save_full_download_chapter,workspace,chapters[1],1,"<p>Unsynced source</p>",8,receipt)
+    io.open=open
+    -- luacheck: pop
+    sync_file_hook=nil
+    expect(not saved and raw_syncs==1 and Content.full_download_chapter_exists(workspace,chapters[1],1,7),
+        "the receipt changed before its original source was synchronized")
+end
 local next_source = assert(Source.capture(book, chapters[1], raw .. " ", "web_xhtml"))
 local next_receipt = assert(Content.store_position_source(workspace, book, chapters[1], next_source))
 expect(next_receipt ~= receipt and Content.full_download_chapter_exists(workspace, chapters[1], 1, 7),

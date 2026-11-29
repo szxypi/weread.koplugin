@@ -106,6 +106,7 @@ local function read_file(path, maximum)
     return raw
 end
 local function write_file(path, raw)
+    if read_file(path,#raw)==raw then return true end
     local file = io.open(path .. ".part", "wb")
     if not file then return false end
     local wrote, closed
@@ -149,7 +150,8 @@ function M.resolve(reference, book_id, uid, retain_data)
     end
     local root = directory(reference.workspace)
     if not root or not hash(reference.receipt) then return nil, "position_source/invalid" end
-    local parsed = decode_receipt(read_file(root .. "/receipt-" .. reference.receipt .. ".txt", M.MAX_META_BYTES))
+    local receipt_path=root .. "/receipt-" .. reference.receipt .. ".txt"
+    local parsed = decode_receipt(read_file(receipt_path, M.MAX_META_BYTES))
     if not parsed or parsed.capture_id ~= reference.receipt or parsed.book_id ~= tostring(book_id)
         or parsed.chapter_uid ~= tostring(uid) then return nil, "position_source/invalid" end
     local path = root .. "/raw-" .. parsed.raw_sha256 .. ".txt"
@@ -159,7 +161,7 @@ function M.resolve(reference, book_id, uid, retain_data)
     end
     parsed.path = path
     if retain_data then parsed.data = raw end
-    return parsed
+    return parsed,nil,receipt_path
 end
 
 local function render_path(path)
