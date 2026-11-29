@@ -31,7 +31,7 @@ def main():
             report['finish_store_verified']=True
             code,out,repaint=run_child([str(args.koreader.resolve()/'luajit'),str(repo/'spec/koreader/finish_queue_store_smoke.lua'),
                 str(profile/'plugins/weread.koplugin'),str(Path(temporary)/'queue-smoke')],env,b'',args.koreader.resolve(),timeout=60)
-            if code or repaint or b'PASS: offline finished-mark queue SQLite' not in out:raise ValueError('queue_store')
+            if code or repaint or b'PASS: offline shelf queue SQLite' not in out:raise ValueError('queue_store')
             report['queue_store_verified']=True
             code,out,repaint=run_child([str(args.koreader.resolve()/'luajit'),str(repo/'spec/koreader/membership_queue_store_smoke.lua'),
                 str(profile/'plugins/weread.koplugin'),str(Path(temporary)/'membership-queue-smoke')],env,b'',args.koreader.resolve(),timeout=60)
@@ -56,6 +56,7 @@ def main():
                 if mode=='reopen' and (stage.get('local_storage_retry_verified') is not True
                         or stage.get('dialog_retry_verified') is not True
                         or stage.get('paused_preflight_verified') is not True
+                        or stage.get('reconnect_lock_and_dialog_verified') is not True
                         or stage.get('sleep_reconnect_verified') is not True):
                     raise ValueError('local_storage_retry')
                 if mode=='offline_reopen' and stage.get('idle_queue_wake_verified') is not True:

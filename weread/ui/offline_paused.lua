@@ -3,6 +3,52 @@
 local UI=require('ui/uimanager')
 local M={}
 local names={finish='weread.ui.finish_offline',membership='weread.ui.membership_offline'}
+local queue_read_delays={.25,1}
+
+function M.dialog_open(host)
+    return host._finish_change_ui or host._shelf_flag_change_ui or host._shelf_membership_ui
+        or host._reading_state_change_ui or host._finish_offline_dialog or host._membership_offline_dialog
+end
+
+function M.cancel_queue_check(host)
+    local job=host._offline_queue_check
+    if not job then return end
+    host._offline_queue_check=nil
+    UI:unschedule(job.resume)
+end
+
+-- Recover the lifecycle check itself. Dispatch still goes through the current
+-- queue and its existing durable claims and network backoff.
+function M.check_queues(host)
+    local library=host.library_db
+    if host._offline_queue_check or host._weread_suspended or not library or not library.queuedOfflineShelfChanges
+        or not host:isNetworkConnected() then return end
+    local scope=host.settings:get_auth_scope()
+    if not scope then return end
+    local job={retries=0}
+    host._offline_queue_check=job
+    local function check()
+        local finish,membership,reason=library:queuedOfflineShelfChanges()
+        if reason=='busy' and queue_read_delays[job.retries+1] then
+            job.retries=job.retries+1
+            UI:scheduleIn(queue_read_delays[job.retries],job.resume)
+        elseif (finish or membership) and M.dialog_open(host) then
+            job.waiting_dialog=true
+        else
+            M.cancel_queue_check(host)
+            if finish then require(names.finish).pump(host) end
+            if membership then require(names.membership).pump(host) end
+        end
+    end
+    job.resume=function()
+        if host._offline_queue_check~=job then return end
+        if host._weread_suspended or host.library_db~=library or not host:isNetworkConnected()
+            or not host.settings:auth_scope_matches(scope) then return M.cancel_queue_check(host) end
+        check()
+    end
+    check()
+end
+
 local function markers(host)
     host._offline_paused=host._offline_paused or {}
     return host._offline_paused
@@ -40,6 +86,11 @@ function M.wake(host)
                 module.pump(host)
             end)
         end
+    end
+    local job=host._offline_queue_check
+    if job and job.waiting_dialog and not M.dialog_open(host) then
+        job.waiting_dialog=nil
+        UI:nextTick(job.resume)
     end
 end
 return M

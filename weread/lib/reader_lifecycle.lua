@@ -520,12 +520,7 @@ function M:onShowingReader()
 end
 
 local function pump_offline_shelf_changes(host)
-    local library = host.library_db
-    if not library or not library.queuedOfflineShelfChanges or host._weread_suspended
-        or not host:isNetworkConnected() then return end
-    local finish, membership = library:queuedOfflineShelfChanges()
-    if finish then require('weread.ui.finish_offline').pump(host) end
-    if membership then require('weread.ui.membership_offline').pump(host) end
+    require('weread.ui.offline_paused').check_queues(host)
 end
 
 function M:scheduleStartupShelfSync()
@@ -552,10 +547,16 @@ function M:cancelStartupShelfSync()
     self._startup_shelf_sync_wrapper = nil
 end
 
+function M:cancelOfflineShelfChecks()
+    M.cancelStartupShelfSync(self)
+    local paused=package.loaded['weread.ui.offline_paused']
+    if paused then paused.cancel_queue_check(self) end
+end
+
 function M:onCloseWidget()
     if self.closeCacheManagement then self:closeCacheManagement() end
     if self.cancelBookCacheCleanup then self:cancelBookCacheCleanup() end
-    M.cancelStartupShelfSync(self)
+    M.cancelOfflineShelfChecks(self)
     if self._native_account_location then require('weread.lib.native_account_location').cancel_checkpoint(self) end
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
     local shelf_open=package.loaded['weread.ui.saved_shelf_open'];if shelf_open then shelf_open.cancel(self) end
@@ -780,7 +781,7 @@ function M:onSuspend()
     if self.closeCacheManagement then self:closeCacheManagement() end
     if self.cancelBookCacheStatus then self:cancelBookCacheStatus() end
     if self.cancelBookCacheCleanup then self:cancelBookCacheCleanup() end
-    M.cancelStartupShelfSync(self)
+    M.cancelOfflineShelfChecks(self)
     if self._native_account_location then require('weread.lib.native_account_location').cancel_checkpoint(self) end
     local chapter_search=package.loaded['weread.ui.chapter_search'];if chapter_search then chapter_search.cancel(self) end
     local shelf_open=package.loaded['weread.ui.saved_shelf_open'];if shelf_open then shelf_open.cancel(self) end
@@ -920,7 +921,7 @@ function M:onNetworkConnected()
 end
 
 function M:onNetworkDisconnected()
-    M.cancelStartupShelfSync(self)
+    M.cancelOfflineShelfChecks(self)
     if self.downloader and self.downloader.networkDisconnected then self.downloader:networkDisconnected() end
     local book_search=package.loaded['weread.ui.book_search'];if book_search then book_search.network_disconnected(self) end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.disconnected(self) end

@@ -91,9 +91,7 @@ function M.refresh_view(host,id)
     M.flush_view(host)
 end
 local function ui_blocked(host)
-    return host._finish_change_ui or host._shelf_flag_change_ui or host._shelf_membership_ui or host._reading_state_change_ui
-        or host._finish_offline_dialog or host._membership_offline_dialog
-        or (host._membership_offline_sync and host._membership_offline_sync.job)
+    return Paused.dialog_open(host) or (host._membership_offline_sync and host._membership_offline_sync.job)
 end
 local retry=Retry:new{
     key='_finish_offline_retry',get=M.get,blocked=ui_blocked,

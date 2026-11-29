@@ -380,7 +380,7 @@ function M:closeWeReadUI()
 end
 
 function M:onWeReadAccountChanged()
-    if self.cancelStartupShelfSync then self:cancelStartupShelfSync() end
+    if self.cancelOfflineShelfChecks then self:cancelOfflineShelfChecks() end
     if self._native_account_location then require('weread.lib.native_account_location').cancel_checkpoint(self) end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.cancel(self) end
     local covers=package.loaded['weread.lib.shelf_cover_bitmap_cache'];if covers then covers.clear() end

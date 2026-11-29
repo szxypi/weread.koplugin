@@ -1,6 +1,7 @@
 package.path='./?.lua;'..package.path
-local UI={tasks={}}
+local UI={tasks={},timers={}}
 function UI:nextTick(fn) self.tasks[#self.tasks+1]=fn end
+function UI:scheduleIn(delay,fn) self.timers[#self.timers+1]={delay=delay,run=fn} end
 function UI:drain() while #self.tasks>0 do table.remove(self.tasks,1)() end end
 function UI:show(widget) self.top=widget end
 function UI:close(widget) if widget.onCloseWidget then widget:onCloseWidget() end end
@@ -25,6 +26,7 @@ package.loaded['weread.lib.membership_queue_sync']={new=function(_,options)
 end}
 local Finish=require('weread.ui.finish_offline')
 local Member=require('weread.ui.membership_offline')
+local Paused=require('weread.ui.offline_paused')
 local checks=0;local function expect(v,label) checks=checks+1;assert(v,label) end
 local function fixture(kind,claimed)
     UI.tasks={};last_finish,last_member,pump_result=nil,nil,true
@@ -46,6 +48,58 @@ local function fixture(kind,claimed)
         host._membership_offline_queue=store;host._membership_offline_sync=sync;host._membership_offline_account='one'
     end
     return host,s
+end
+local function queue_check(kind)
+    local host,s=fixture(kind)
+    host._finish_offline_sync,host._membership_offline_sync=nil,nil
+    UI.timers={}
+    s.reads=0;s.epoch=1;s.queued=true
+    host.settings={get_auth_scope=function() return {vid=s.account,epoch=s.epoch} end,
+        auth_scope_matches=function(_,scope) return scope.vid==s.account and scope.epoch==s.epoch end}
+    function host.library_db:queuedOfflineShelfChanges()
+        s.reads=s.reads+1
+        if s.failure then return false,false,s.failure end
+        return s.queued and kind=='finish',s.queued and kind=='membership'
+    end
+    return host,s
+end
+for _,kind in ipairs({'finish','membership'}) do
+    local host,s=queue_check(kind)
+    host._finish_offline_dialog={}
+    Paused.check_queues(host);Paused.check_queues(host);Paused.wake(host);UI:drain()
+    expect(s.reads==1 and not last_finish and not last_member,'first reconnect did not wait for the dialog')
+    host._finish_offline_dialog=nil
+    Paused.wake(host);Paused.wake(host);UI:drain()
+    local active=kind=='finish' and last_finish or last_member
+    expect(s.reads==2 and active and active.pumps==1 and not host._offline_queue_check,'dialog close lost or repeated the reconnect')
+end
+for _,change in ipairs({'account','authorization','removed','disconnected','cancelled'}) do
+    local host,s=queue_check('finish')
+    host._shelf_membership_ui={};Paused.check_queues(host)
+    host._shelf_membership_ui=nil;Paused.wake(host)
+    if change=='account' then s.account='other'
+    elseif change=='authorization' then s.epoch=2
+    elseif change=='removed' then s.queued=false
+    elseif change=='disconnected' then s.online=false
+    else Paused.cancel_queue_check(host) end
+    UI:drain()
+    expect(s.reads==(change=='removed' and 2 or 1) and not last_finish and not host._offline_queue_check,
+        'stale deferred reconnect started a queue: '..change)
+end
+do
+    local host,s=queue_check('membership');s.failure='busy'
+    Paused.check_queues(host);Paused.check_queues(host)
+    expect(s.reads==1 and #UI.timers==1 and UI.timers[1].delay==.25 and not last_member,'locked read did not yield')
+    UI.timers[1].run()
+    expect(s.reads==2 and #UI.timers==2 and UI.timers[2].delay==1 and not last_member,'locked read retry was not bounded')
+    s.failure=nil;UI.timers[2].run()
+    expect(s.reads==3 and last_member and last_member.pumps==1 and not host._offline_queue_check,'unlock did not resume the queue')
+    host,s=queue_check('membership');s.failure='busy'
+    Paused.check_queues(host);UI.timers[1].run();UI.timers[2].run()
+    expect(s.reads==3 and #UI.timers==2 and not last_member and not host._offline_queue_check,'persistent lock kept polling')
+    host,s=queue_check('finish');s.failure='storage'
+    Paused.check_queues(host)
+    expect(s.reads==1 and #UI.timers==0 and not last_finish and not host._offline_queue_check,'failed read was retried as a lock')
 end
 do
     local host=fixture('finish');host._finish_offline_sync=nil

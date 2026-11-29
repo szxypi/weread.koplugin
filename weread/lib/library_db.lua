@@ -219,7 +219,10 @@ function LibraryDB:queuedOfflineShelfChanges()
                 "SELECT 1 FROM membership_offline_queue WHERE phase='queued' LIMIT 1") ~= nil
     end)
     pcall(db.close, db)
-    if not ok then return false, false end
+    if not ok then
+        local code = type(finish) == 'string' and finish:match('ljsqlite3%[([a-z]+)%]')
+        return false, false, (code == 'busy' or code == 'locked') and 'busy' or 'storage'
+    end
     return finish, membership
 end
 

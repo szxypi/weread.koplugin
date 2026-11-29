@@ -37,9 +37,7 @@ function M.cancel_dialog(host)
     end
 end
 local function ui_blocked(host)
-    return host._finish_change_ui or host._shelf_flag_change_ui or host._shelf_membership_ui or host._reading_state_change_ui
-        or host._finish_offline_dialog or host._membership_offline_dialog
-        or (host._finish_offline_sync and host._finish_offline_sync.job)
+    return Paused.dialog_open(host) or (host._finish_offline_sync and host._finish_offline_sync.job)
 end
 local retry=Retry:new{
     key='_membership_offline_retry',get=M.get,blocked=ui_blocked,

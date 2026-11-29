@@ -385,7 +385,8 @@ local ok,reason=pcall(function()
             elseif overlay=='status' then
                 plugin:showShelfState('41');detail=assert(plugin._shelf_state_menu)
             end
-            if read_failure then fault(read_failure=='temporary' and 'preflight_503_once' or 'preflight_429_once') end
+            if read_failure=='temporary' then fault('preflight_503_once')
+            elseif read_failure=='rate_limited' or read_failure=='pause_preflight' then fault('preflight_429_once') end
             local posts_before=state().posts
             if read_failure=='pause_preflight' then
                 local requests_before=state().requests
@@ -396,7 +397,28 @@ local ok,reason=pcall(function()
                 expect(queue:get('41').phase=='queued' and not plugin._finish_offline_sync)
                 plugin:onResume();report.sleep_reconnect_verified=true
             end
-            plugin.isNetworkConnected=function() return true end;plugin:onNetworkConnected()
+            if read_failure=='locked_and_dialog' then
+                expect(require('weread.ui.finish_offline').open(plugin,'41'))
+                local dialog=assert(plugin._finish_offline_dialog)
+                local lock=SQ3.open(plugin.library_db:databasePath())
+                expect(lock:rowexec('PRAGMA journal_mode=DELETE')=='delete')
+                lock:exec('BEGIN EXCLUSIVE')
+                local requests=state().requests
+                plugin.isNetworkConnected=function() return true end
+                plugin:onNetworkConnected();plugin:onNetworkConnected()
+                local check=assert(plugin._offline_queue_check,'a locked wake was never scheduled for retry')
+                expect(check.retries==1 and not check.waiting_dialog)
+                local heartbeat=false;UI:nextTick(function() heartbeat=true end)
+                wait(function() return heartbeat end)
+                expect(state().requests==requests and plugin._finish_offline_dialog==dialog)
+                lock:exec('ROLLBACK');lock:close()
+                wait(function() return check.waiting_dialog end)
+                expect(plugin._offline_queue_check==check and queue:get('41').phase=='queued' and state().requests==requests)
+                dialog.cancel_callback()
+                report.reconnect_lock_and_dialog_verified=true
+            else
+                plugin.isNetworkConnected=function() return true end;plugin:onNetworkConnected()
+            end
             if read_failure=='pause_preflight' then
                 local sync=assert(plugin._finish_offline_sync)
                 expect(sync.job and not sync.job.claim and queue:get('41').phase=='queued')
@@ -459,7 +481,7 @@ local ok,reason=pcall(function()
         report.phase='offline-unmark';queue_offline(true);expect(state().posts==9);reconnect(10,false,'detail','rate_limited')
         report.phase='offline-already-applied';queue_offline(true)
         change(function(v) v.shelf.books[1].finishReading=1 end)
-        reconnect(10,true,'status')
+        reconnect(10,true,'status','locked_and_dialog')
         do
             local before=assert(plugin.shelf_view)
             local metadata={};plugin.book_metadata_context=metadata
