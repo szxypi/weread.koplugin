@@ -4,6 +4,42 @@ return function(host)
     local tr=require('weread.lib.plugin_util').tr
     local socket,ffi=require('socket'),require('ffi')
     local parent=tonumber(ffi.C.getpid())
+    local SnapshotJSON=require('weread.lib.shelf_snapshot_json')
+    local legacy_reads=0
+    local decode=SnapshotJSON.decoder({json_decode=function(_,data)
+        legacy_reads=legacy_reads+1
+        return host.client:json_decode(data)
+    end})
+    local function same(left,right)
+        assert(type(left)==type(right),'local JSON changed a value type')
+        if type(left)~='table' then
+            if type(left)=='number' and left~=left then assert(right~=right);return end
+            assert(left==right and (left~=0 or 1/left==1/right),'local JSON changed a scalar')
+            return
+        end
+        assert(getmetatable(left)==getmetatable(right),'local JSON changed an array or object type')
+        for key,value in pairs(left) do same(value,right[key]) end
+        for key in pairs(right) do assert(left[key]~=nil,'local JSON gained an extra field') end
+    end
+    local scalar_record=[=[{"bookId":"9007199254740993","title":"书目 📖","n":17,"a":[null,{},[],false],"t":"a\u0000\ud83d\udcd6"}]=]
+    local baseline_reads=legacy_reads
+    same(host.client:json_decode(scalar_record),decode(scalar_record,true))
+    local available,native_json=pcall(require,'rapidjson')
+    if available and type(native_json.decode)=='function' then
+        assert(legacy_reads==baseline_reads,'plain shelf JSON missed the installed native decoder')
+    end
+    for _,record in ipairs({
+        [=[{"rating":8.800000000000001,"fraction":6e-16,"n":-0}]=],
+        [=[{"sign":-0}]=],
+        [=[{"value":9007199254740993,"key":"\\uD83D\\uDE00"}]=],
+        [=[{"bookId":"CB_Synthetic","key":"\\ud83d\\udcd6","details":{"items":[]}}]=],
+        [=[{"legacy":NaN}]=],
+    }) do
+        local accepted,expected=pcall(host.client.json_decode,host.client,record)
+        local matched,actual=pcall(decode,record,accepted and SnapshotJSON.eligible(expected))
+        assert(accepted==matched,'local JSON changed legacy acceptance')
+        if accepted then same(expected,actual) end
+    end
     local function pump(predicate)
         local deadline=socket.gettime()+15
         while not predicate() do
@@ -27,6 +63,9 @@ return function(host)
         books[index]={bookId=id,title=('合成离线书架 %04d'):format(index),readUpdateTime=2000000000-index,intro=intro..id}
         if index<=40 then members[index]=id end
     end
+    books[1499].newRating=8.75
+    books[1499].extras=host.client:json_decode('[[],null,{"text":"图书📖"}]')
+    books[1498].extras=books[1499].extras
     books[1500]={bookId='MP_WXS_OFFLINE',title='合成公众号',readUpdateTime=2000000002}
     assert((#books-1)*#intro>8*1024*1024)
     assert(db:cacheShelf(books,{{archiveId=30,name='合成缓存分组',bookIds=members}}))
@@ -87,13 +126,13 @@ return function(host)
         assert(not native.decode('bad Zstd frame',Blocks.SIZE+1),'native decoder accepted an oversized buffer')
     end
     local write=Transfer.write
-    Transfer.write=function(codec,snapshot,send,compression)
+    Transfer.write=function(codec,snapshot,send,compression,native_decode)
         local first_block=true
         return write(codec,snapshot,function(bytes)
             local sent=send(bytes)
             if first_block and sent and #bytes>2 then first_block=false;socket.sleep(.65) end
             return sent
-        end,compression)
+        end,compression,native_decode)
     end
     open_from(second,'Bookshelf')
     local transfer=assert(host._saved_shelf_open)
@@ -124,6 +163,9 @@ return function(host)
         'opening the saved shelf lost group, filter, or focused book')
     assert(#host.shelf_regular==1499 and host.shelf_regular[1499].intro==intro..'711499'
         and #host.shelf_mp==1,'large shelf transfer lost books or metadata')
+    assert(host.shelf_regular[1499].newRating==8.75,'shelf transfer changed the legacy numeric record')
+    same(host.shelf_regular[1498].extras,books[1498].extras)
+    same(host.shelf_regular[1499].extras,books[1499].extras)
 
     local show_info,message=host.showInfo,nil
     host.showInfo=function(_,value) message=value end

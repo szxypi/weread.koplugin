@@ -18,9 +18,9 @@ end
 local input={account='fixture', books={{bookId='9007199254740993'}, {bookId='CB_Saved'}},
     archives={false,{archiveId='2',bookIds={'9007199254740993'}}}, recent={},
     recent_limit=24, preferences={account='fixture',values={home_browse_v1={anchor=2}}}}
-local function encode(snapshot, compression)
+local function encode(snapshot, compression, native_decode)
     local blocks={}
-    assert(Transfer.write(codec,snapshot,function(bytes) blocks[#blocks+1]=bytes;return true end,compression))
+    assert(Transfer.write(codec,snapshot,function(bytes) blocks[#blocks+1]=bytes;return true end,compression,native_decode))
     return table.concat(blocks)
 end
 local function drain(result)
@@ -90,4 +90,9 @@ wire=encode(compressible,raw_only)
 assert(trials==1 and wire:sub(1,2)=='r\n','low compression gain did not keep the raw stream')
 receive,finish=Transfer.reader(codec,'fixture')
 assert(receive(wire) and #finish(true).books==22)
+wire=encode({account='fixture',books={{n=1},{n=1.25},{n=-0.0}}},nil,true)
+assert(wire:match('^r\nH%d+\nB%d+\nb%d+\nb%d+\nend\n$'),
+    'sender did not distinguish exact-integer records from legacy values')
+receive,finish=Transfer.reader(codec,'fixture')
+assert(receive(wire) and #finish(true).books==3)
 print('PASS: shelf snapshot framing, bounded decoding, raw fallback and account scope')
