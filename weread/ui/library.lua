@@ -2605,7 +2605,7 @@ local function show_saved_chapter_list(self, source, rows)
     local unfiltered_position, matches, counts, full_counts
     local subtitle = reader and reader.subtitle or ''
     if not reader then
-        for _,row in ipairs(rows) do
+        for _i,row in ipairs(rows) do
             if row.cached_path then
                 subtitle = _('Hold a separately downloaded chapter to remove its copy')
                 break

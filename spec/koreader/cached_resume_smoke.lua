@@ -169,6 +169,12 @@ local function check_saved_chapter_picker(reader, with_standalone)
         pump(function() return not current._saved_chapter_load end)
         local menu=assert(current._saved_chapter_menu)
         assert(menu.title==tr('Downloaded chapters'))
+        local has_separate_copy=false
+        for _,item in ipairs(menu.item_table) do
+            if item.chapter and item.chapter.cached_path then has_separate_copy=true;break end
+        end
+        assert((menu.subtitle==tr('Hold a separately downloaded chapter to remove its copy'))==has_separate_copy,
+            'saved chapter details did not show the appropriate local removal hint')
         return menu
     end
     -- Keep long legacy titles off the first page. The actual pipe must carry
