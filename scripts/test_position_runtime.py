@@ -243,9 +243,9 @@ def main():
         parser.error('--cached-incomplete requires --cached-full')
     if args.cached_damaged and (not args.cached_full or args.cached_incomplete or args.cached_dual or args.cached_long_full):
         parser.error('--cached-damaged requires the dedicated whole-book fixture')
-    if args.cached_legacy_copies and (args.cached_full or args.cached_no_catalog or args.cached_limit
+    if args.cached_legacy_copies and (args.cached_full or args.cached_limit or args.cached_restore_catalog
                                       or args.cached_large_uid or args.search_long_catalog):
-        parser.error('--cached-legacy-copies requires the ordinary per-chapter fixture')
+        parser.error('--cached-legacy-copies requires the per-chapter fixture without catalog restoration')
     if args.cached_dual and not args.cached_full:
         parser.error('--cached-dual requires --cached-full')
     if (args.cb_sync_noack or args.cb_sync_cloud or args.cb_sync_timer or args.cb_sync_timer_unknown or args.cb_sync_close or args.cb_sync_time) and args.probe!='cb-sync':parser.error('CB sync option requires cb-sync')
@@ -533,7 +533,7 @@ def main():
                 assert raw.count(marker)==1, 'missing cached search result'
                 value=json.loads(raw.split(marker,1)[1].splitlines()[0])
                 unavailable = 0 if args.cached_no_catalog or args.cached_long_full else LONG_CATALOG_SIZE-2 if args.search_long_catalog else 1
-                if args.cached_damaged == 'body':
+                if args.cached_damaged == 'body' or args.cached_legacy_copies:
                     unavailable = 1
                 assert value==dict(result='PASS',results=1 if args.cached_incomplete else 2,unavailable=unavailable,
                                    navigation=True,cancel_resume=True,signed_out=args.cached_signed_out,
@@ -547,7 +547,8 @@ def main():
                     marker=b'\nWEREAD_CACHED_SEARCH_REOPEN='
                     assert reopened.count(marker)==1 and b'[WeRead] forceRePaint failed:' not in reopened
                     value=json.loads(reopened.split(marker,1)[1].splitlines()[0])
-                    assert value==dict(result='PASS',file_position=True,pending_preserved=True), 'offline reopen result mismatch'
+                    assert value==dict(result='PASS',file_position=True,pending_preserved=True,
+                                       legacy_copy=args.cached_legacy_copies), 'offline reopen result mismatch'
                     if not (args.cached_long_full or args.cached_damaged):
                         stale=(root/'evidence/stale.log').read_bytes();marker=b'\nWEREAD_CACHED_SEARCH_STALE='
                         assert stale.count(marker)==1 and b'[WeRead] forceRePaint failed:' not in stale

@@ -3536,11 +3536,11 @@ local function resolve_cached_read(host,book,options,stamp)
             end
         end
         if type(chapters)~='table' or #chapters==0 then
-            local mapped=ReadAccess.cached_chapter(cached_chapters,hint.chapter_uid)
+            local mapped,alternate=ReadAccess.cached_chapter_candidates(cached_chapters,hint.chapter_uid)
+            local additional_full=full_path~=mapped and full_path~=alternate and full_path
             local paths={}
-            if readable(mapped) and body_readable(mapped,hint.chapter_uid) then paths[#paths+1]=selected(mapped) end
-            if full_path~=mapped and readable(full_path) and body_readable(full_path,hint.chapter_uid) then
-                paths[#paths+1]=selected(full_path)
+            for _,path in ipairs({mapped or false,alternate or false,additional_full or false}) do
+                if readable(path) and body_readable(path,hint.chapter_uid) then paths[#paths+1]=selected(path) end
             end
             if #paths>0 then
                 return {hint_field=cloud_hint and 'cb_cloud_view_resume' or 'unindexed_resume',copies=paths}
@@ -3616,8 +3616,7 @@ local function resolve_cached_read(host,book,options,stamp)
         local function cached_at(index)
             local chapter = chapters[index]
             local uid = tostring(chapter.chapterUid or chapter.chapterId or index)
-            local path = ReadAccess.cached_chapter(cached_chapters,uid)
-            if usable(uid,path) then return path end
+            return exact_chapter_path(uid)
         end
         if length>0 then
             target_index=math.min(target_index or 1,length)

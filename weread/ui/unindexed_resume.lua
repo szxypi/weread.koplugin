@@ -20,6 +20,10 @@ local function same(a,b)
     end
     return true
 end
+local function mapped_paths(book,uid)
+    local preferred,alternate=Access.cached_chapter_candidates(book.cached_chapters,uid)
+    return type(preferred)=='string' and preferred or false,type(alternate)=='string' and alternate or false
+end
 -- These are the inputs that can change which old cache is considered a full book.
 -- The worker resolves the role; the UI only compares these inputs and file stamps.
 local function full_claim(book)
@@ -55,7 +59,7 @@ function M.start(host,book,hint,paths,options)
     local cloud=type(options)=='table' and options.cloud_view==true and id:sub(1,3)=='CB_'
     local field=cloud and 'cb_cloud_view_resume' or 'unindexed_resume'
     local owner=account(host);local auth_epoch=epoch(host)
-    if not Hint.valid(hint,id,owner,auth_epoch) or type(paths)~='table' or #paths<1 or #paths>2 then return false end
+    if not Hint.valid(hint,id,owner,auth_epoch) or type(paths)~='table' or #paths<1 or #paths>3 then return false end
     local candidates={}
     for _i,path in ipairs(paths) do
         if type(path)~='string' or path=='' or #path>4096 or path:find('[%z%c]') then return false end
@@ -92,8 +96,9 @@ function M.start(host,book,hint,paths,options)
     local function current(receipt)
         if host._unindexed_resume_job~=job or not job.origin_current() then return false end
         local latest=host.settings:get_book(id)
-        if not latest or not Hint.valid(latest[field],id,owner,auth_epoch) or not same(latest[field],hint)
-            or (Access.cached_chapter(latest.cached_chapters,hint.chapter_uid) or false)~=receipt.mapped
+        if not latest or not Hint.valid(latest[field],id,owner,auth_epoch) or not same(latest[field],hint) then return false end
+        local mapped,alternate=mapped_paths(latest,hint.chapter_uid)
+        if mapped~=receipt.mapped or alternate~=receipt.alternate
             or receipt.full and not same_claim(latest,receipt.full)
             or not cloud and not Catalog.current(host,latest,receipt.catalog,Open.stamp) then return false end
         return latest
@@ -106,7 +111,8 @@ function M.start(host,book,hint,paths,options)
     host:showBusy(_('Checking downloaded chapter…'),function() if host._unindexed_resume_job==job then M.cancel(host) end end)
     job.busy=host.busy_message
     local started,accepted=pcall(worker.start,worker,function()
-        local receipt={mapped=Access.cached_chapter(book.cached_chapters,hint.chapter_uid) or false}
+        local mapped,alternate=mapped_paths(book,hint.chapter_uid)
+        local receipt={mapped=mapped,alternate=alternate}
         if not cloud then
             local rows,catalog=Catalog.read(host,book,Open.stamp,true)
             if rows or not catalog then return end
@@ -114,7 +120,7 @@ function M.start(host,book,hint,paths,options)
         end
         local full
         for _,path in ipairs(candidates) do
-            if path~=receipt.mapped then
+            if path~=mapped and path~=alternate then
                 if path~=book.cached_full_book and path~=book.cached_file then return end
                 if not receipt.full then
                     receipt.full=full_claim(book)

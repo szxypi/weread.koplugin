@@ -158,6 +158,17 @@ for _,change in ipairs({'catalog-file','catalog-revision','full-book','legacy-ma
     expect(not host.opened and not host._unindexed_resume_job,change..' let the stale receipt open a book')
     catalog_inode,revision,book.cached_full_book,book.cached_chapters['3']=1,'legacy',nil,'/full.epub'
 end
+local all_copies={'/chapter.epub','/older.epub','/full.epub'}
+book.cached_chapters[2]='/older.epub';valid_path='/older.epub'
+expect(M.start(host,book,hint,all_copies),'verification did not accept all three cache choices')
+read_in_worker=true;matched=worker.task();read_in_worker=false
+worker.callback(matched)
+expect(host.opened=='/older.epub','a different preferred chapter hid the exact legacy copy')
+host.opened=nil
+expect(M.start(host,book,hint,all_copies),'changed alternate verification did not start')
+read_in_worker=true;matched=worker.task();read_in_worker=false
+book.cached_chapters[2]='/new-older.epub';worker.callback(matched)
+expect(not host.opened and not host._unindexed_resume_job,'an unlisted legacy copy opened after its mapping changed')
 M.cancel(host);valid_path=nil;read_in_worker=nil
 -- A cloud view is scoped to imported books, and remains usable with a catalog.
 local imported='CB_SyntheticResume'

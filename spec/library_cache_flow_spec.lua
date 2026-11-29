@@ -392,6 +392,10 @@ do
     expect(host:openBookForReading(many) and opened_path==many.cached_chapters['36']
         and not path_probes[many.cached_chapters['38']],
         'a missing target did not try the preceding cached chapter first')
+    many.cached_chapters[37]='/cache/older-37.epub'
+    existing_paths[many.cached_chapters[37]]=true
+    expect(host:openBookForReading(many) and opened_path==many.cached_chapters[37],
+        'a healthy same-chapter copy was skipped for a nearby chapter')
     books['74']=nil
 end
 
@@ -557,6 +561,12 @@ expect(host:openBookForReading(partial,true,{prefer_exact=true}) and pending_hin
     'catalog-free hint did not select its verified chapter before another cached file')
 expect(#pending_hint.paths==2 and pending_hint.paths[2]==partial.full_path,
     'both single-chapter and full-book caches were not offered for identity verification')
+local legacy_hint_path='/cache/older-4.epub'
+partial.cached_chapters[4]=legacy_hint_path;existing_paths[legacy_hint_path]=true
+expect(host:openBookForReading(partial,true,{prefer_exact=true}) and #pending_hint.paths==3
+    and pending_hint.paths[2]==legacy_hint_path and pending_hint.paths[3]==partial.full_path,
+    'the legacy copy was not offered between the preferred chapter and the full book')
+partial.cached_chapters[4]=nil
 pending_hint=nil;current_owner=string.rep('d',20);opened_path=nil
 host:openBookForReading(partial)
 expect(not pending_hint and opened_path==partial.full_path,'foreign account used a local-only chapter hint')

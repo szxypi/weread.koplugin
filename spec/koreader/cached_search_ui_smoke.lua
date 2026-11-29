@@ -44,6 +44,21 @@ local Identity=require('weread.lib.book_file_identity')
 local Settings=require('weread.lib.settings')
 local settings=Settings:new()
 assert(settings.mock_endpoint and settings.data_dir:match('/weread%-mock$'))
+local function load_legacy_chapter_map(path,previous)
+    local damaged_path=path..'.damaged.epub'
+    local load=Settings.get_book
+    function Settings:get_book(id,...)
+        local record,reason=load(self,id,...)
+        if record and tostring(id)==book_id then
+            -- JSON normalizes object keys. Simulate the mixed legacy map at
+            -- the settings boundary, including in a fresh reader process.
+            record.cached_chapters={['1']=previous,[second_uid]=damaged_path,
+                [tonumber(second_uid)]=path,['3']='/invalid\ncache.epub'}
+        end
+        return record,reason
+    end
+    return damaged_path
+end
 if signed_out then
     -- Mock settings inject a synthetic login on each construction. Preserve
     -- the explicit logout across reader and process reopening without changing
@@ -70,6 +85,7 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
     local stale=os.getenv('WEREAD_TEST_CACHED_STALE')=='1'
     local persisted=assert(settings:get_book(book_id))
     local path=assert(full and persisted.cached_full_book or persisted.cached_chapters[second_uid])
+    if legacy_copies then load_legacy_chapter_map(path,persisted.cached_chapters['1']) end
     if stale then
         assert(persisted.unindexed_resume.raw_sha256~=string.rep('f',64))
         persisted.unindexed_resume.raw_sha256=string.rep('f',64)
@@ -87,6 +103,10 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
     local socket=require('socket');local FM=require('apps/filemanager/filemanager')
     FM:showFiles(home);UI:shiftScheduledTasksBy(-1e9);UI:handleInput()
     local host=assert(FM.instance.weread)
+    local view=legacy_copies and assert(host:showBookMenu(persisted)) or nil
+    local function start_reading()
+        assert(host:startBookReading(assert(host.settings:get_book(book_id)),view))
+    end
     local foreground=tonumber(ffi.C.getpid())
     local full_path,load_catalog,load_rows=host.getFullBookCachePath,Content.load_catalog_cache,host.library_db.getChapters
     local function guard_lookup()
@@ -125,13 +145,13 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
         local notice
         local show=host.showInfo
         host.showInfo=function(_,message) notice=message end
-        assert(host:startBookReading(persisted))
+        start_reading()
         wait(function() return lfs.attributes(reached)~=nil end)
         host:onSuspend()
         assert(host._weread_suspended and not host._unindexed_resume_job and not host.busy_message and not Reader.instance)
         host:onResume()
         assert(os.remove(reached))
-        assert(host:startBookReading(persisted))
+        start_reading()
         wait(function() return lfs.attributes(reached)~=nil end)
         local original=path..'.original'
         assert(os.rename(path,original))
@@ -146,7 +166,7 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
         assert(os.rename(original,path))
         Cache.snapshot=scan;host.showInfo=show
     end
-    assert(host:startBookReading(persisted))
+    start_reading()
     local deadline=socket.gettime()+45
     if stale then
         local label=require('weread.lib.i18n').tr('Could not verify the saved chapter. Open a cached copy instead?')
@@ -160,7 +180,7 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
         end
         local dialog=confirmation();assert(not Reader.instance);dialog.cancel_callback()
         assert(not Reader.instance and not host._unindexed_resume_job)
-        assert(host:startBookReading(assert(host.settings:get_book(book_id))))
+        start_reading()
         dialog=confirmation();assert(not Reader.instance);dialog.ok_callback()
         local previous=assert(full and persisted.cached_full_book or persisted.cached_chapters['1'])
         while not (Reader.instance and Reader.instance.document and Reader.instance.document.file==previous) do
@@ -195,9 +215,10 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
         local picker=plugin._saved_chapter_menu
         local selected
         for _,item in ipairs(picker.item_table) do if item.chapter_id==second_uid then selected=item end end
-        assert(#picker.item_table==2 and selected and selected.text=='合成第二章',
-            'saved chapter picker lost the other downloaded chapter or its archived title')
-        local target_path=assert(full and saved.cached_full_book or saved.cached_chapters[second_uid])
+        assert(#picker.item_table==2 and selected and selected.chapter.title=='合成第二章',
+            ('saved chapter picker lost the archived title (%d rows, chapter title %s)')
+                :format(#picker.item_table,tostring(selected and selected.chapter.title)))
+        local target_path=path
         local target
         if full then
             local proof=assert(require('weread.lib.chapter_cache_claim').combined(saved,target_path))
@@ -233,7 +254,8 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
     saved=assert(settings:get_book(book_id))
     assert(saved.pending_upload_position.chapter_uid=='1' and saved.pending_upload_reason=='synthetic_pending')
     assert(requests[0]==0,'offline reopen attempted a network request')
-    print('\nWEREAD_CACHED_SEARCH_REOPEN='..require('json').encode({result='PASS',file_position=true,pending_preserved=true}))
+    print('\nWEREAD_CACHED_SEARCH_REOPEN='..require('json').encode({result='PASS',file_position=true,
+        pending_preserved=true,legacy_copy=legacy_copies}))
     os.exit(0)
 end
 if not signed_out then
@@ -329,20 +351,9 @@ local damaged_preferred
 if legacy_copies then
     local valid=assert(book.cached_chapters[second_uid])
     local snapshot=assert(require('weread.lib.cached_book_search').snapshot(valid,book_id,second_uid))
-    damaged_preferred=valid..'.damaged.epub'
+    damaged_preferred=load_legacy_chapter_map(valid,book.cached_chapters['1'])
     local fixture=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))..'epub_member_damage.lua'
     dofile(fixture)(valid,damaged_preferred,snapshot.record.render_path,false)
-    local load=Settings.get_book
-    function Settings:get_book(id,...)
-        local record,reason=load(self,id,...)
-        if record and tostring(id)==book_id then
-            -- JSON normalizes object keys. Keep the mixed legacy keys at the
-            -- actual settings boundary for the search and final jump checks.
-            record.cached_chapters={['1']=book.cached_chapters['1'],[second_uid]=damaged_preferred,
-                [tonumber(second_uid)]=valid,['3']='/invalid\ncache.epub'}
-        end
-        return record,reason
-    end
 end
 if long_full then
     for uid in pairs(bodies) do bodies[uid],sources[uid]=nil,nil end
@@ -492,6 +503,7 @@ owner.menu.switchItemTable=switch_items
 local count=incomplete and 1 or 2
 local unavailable=(no_catalog or long_full) and 0 or #chapters-2
 local checked=long_full or (limit_test and 1 or count)
+if legacy_copies then unavailable=1 end
 if damage=='body' then unavailable,checked=1,3 end
 assert(#owner.value==count and owner.checked==checked and owner.missing==unavailable,
     'downloaded search lost healthy results or misreported coverage')
