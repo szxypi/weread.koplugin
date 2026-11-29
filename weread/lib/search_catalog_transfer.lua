@@ -18,7 +18,8 @@ function M.write(codec,result,send)
     local function record(tag,value) return append(tag..codec:json_encode(value)..'\n') end
     local chapters,entries=result.chapters,result.queue
     if not record('h',{chapters=chapters and #chapters,entries=entries and #entries,
-        full=result.full,missing=result.missing,total=result.total}) then return false end
+        full=result.full,missing=result.missing,total=result.total,
+        catalog_from_download=result.catalog_from_download}) then return false end
     local index_by_uid={}
     for index,chapter in ipairs(chapters or {}) do
         if not record('c',chapter) then return false end
@@ -52,10 +53,12 @@ function M.reader(codec)
         if not result and tag=='h' then
             chapters,entries=value.chapters,value.entries
             if chapters~=nil and not count(chapters) or entries~=nil and not count(entries) then return false end
+            if value.catalog_from_download~=nil
+                and (value.catalog_from_download~=true or not chapters or chapters==0) then return false end
             if entries and (not count(value.missing) or not count(value.total) or value.missing+entries~=value.total
                 or value.full~=nil and type(value.full)~='string') then return false end
             result={chapters=chapters and {},queue=entries and {},titles=entries and {},full=value.full,
-                missing=value.missing,total=value.total}
+                missing=value.missing,total=value.total,catalog_from_download=value.catalog_from_download}
         elseif result and tag=='c' and chapters and #result.chapters<chapters then
             if type(value.chapterUid)~='string' or type(value.title)~='string' then return false end
             result.chapters[#result.chapters+1]=value

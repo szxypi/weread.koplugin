@@ -387,6 +387,10 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 local origin=read_saved(2)
                 local from_path=origin.document.file
                 local reader_host=origin.weread
+                local cached=book(reader_host)
+                local shared_catalog=assert(Content.catalog_cache_path(reader_host.settings,cached))
+                assert(reader_host.library_db:putChapters(id,{}) and not reader_host.library_db:getChapters(id))
+                assert(os.remove(shared_catalog) and not reader_host:ensureChaptersLoaded(cached,true))
                 local target_uid=tostring(job.chapters[3].chapterUid)
                 local keyword='这是第'..target_uid..'章的第12段'
                 choose('search_cached')
@@ -398,14 +402,25 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 search.input:setInputText(keyword)
                 search.input.buttons[1][2].callback()
                 pump(function() return search.finished and not search.job end)
+                assert(search.catalog_from_download and not search.catalog_missing
+                    and search.total==6 and search.missing==3 and search.checked==3,
+                    'the search lost the coverage from the full saved catalog')
+                assert(not reader_host.library_db:getChapters(id) and not lfs.symlinkattributes(shared_catalog),
+                    'browsing search results changed the shared catalog')
                 local hit=assert(search.value[1],'no match in saved chapter')
                 assert(#search.value==1 and hit.chapter_uid==target_uid and hit.checkpoint
                     and hit.checkpoint.revision==plan.revision,'search did not bind the saved source')
                 assert(not book(reader_host).cached_chapters[target_uid],'search generated an EPUB before selection')
                 local item
                 local label=search.titles[target_uid]..' · '..hit.context
-                for _,row in ipairs(search.menu.item_table) do if row.text==label then item=row;break end end
-                assert(item and item.select_enabled~=false)
+                local fetch,source_note
+                for _,row in ipairs(search.menu.item_table) do
+                    assert(row.text~=tr('Download full book and search again'),'search could download from a saved catalog')
+                    if row.text==label then item=row end
+                    if row.text==tr('Fetch chapter list for this search') then fetch=row end
+                    if row.text==tr('Chapter list from saved download') then source_note=row end
+                end
+                assert(item and item.select_enabled~=false and fetch and source_note)
                 local target_path=Content.full_download_chapter_path(job.workspace,job.chapters[3],3)
                 local original=read(target_path)
                 write(target_path,original..'<!-- changed after search -->')

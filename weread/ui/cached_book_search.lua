@@ -53,6 +53,19 @@ local function nonempty_path(value)
     return type(value)=='string' and value~='' and value or nil
 end
 
+local function catalog_covers_downloads(chapters,book,checkpoints)
+    if not chapters then return false end
+    local known={}
+    for _,chapter in ipairs(chapters) do known[chapter.chapterUid]=true end
+    for _,source in ipairs({checkpoints,type(book.cached_chapters)=='table' and book.cached_chapters or {}}) do
+        for key in pairs(source) do
+            local uid=Access.book_id(key)
+            if uid and not known[uid] then return false end
+        end
+    end
+    return true
+end
+
 local function queue(book,chapters,file,full,checkpoints)
     checkpoints=checkpoints or {}
     local catalog_missing=not chapters
@@ -170,18 +183,22 @@ render=function(host,owner)
         if owner.catalog_missing then
             items[#items+1]={text=_(owner.discovered and 'Chapter list unavailable; only indexed downloads were searched.'
                 or 'Chapter list unavailable; only mapped downloads were searched.'),select_enabled=false}
+        elseif owner.catalog_from_download then
+            items[#items+1]={text=_('Chapter list from saved download'),select_enabled=false}
         end
         if owner.discovery_incomplete then
             items[#items+1]={text=_('Some chapters in the downloaded book could not be indexed.'),select_enabled=false}
         end
-        if (owner.finished or owner.limit) and owner.missing>0 and owner.catalog and not owner.download then
+        if (owner.finished or owner.limit) and owner.missing>0 and owner.catalog
+            and not owner.catalog_from_download and not owner.download then
             items[#items+1]={text=_('Download full book and search again'),callback=function()
                 if current(host,owner) and not owner.job and not owner.navigation and not owner.download then
                     download_missing(host,owner)
                 end
             end}
         end
-        if (owner.finished or owner.limit) and owner.catalog_missing and not owner.job and not owner.download then
+        if (owner.finished or owner.limit) and (owner.catalog_missing or owner.catalog_from_download and owner.missing>0)
+            and not owner.job and not owner.download then
             items[#items+1]={text=_('Fetch chapter list for this search'),callback=function()
                 if current(host,owner) and not owner.job and not owner.navigation and not owner.download then
                     fetch_catalog(host,owner)
@@ -301,7 +318,9 @@ local function prepare_plan(host,owner,job)
         owner.queue,owner.titles,owner.catalog=result.queue,result.titles,result.chapters
         owner.full,owner.missing,owner.total=result.full,result.missing,result.total
         owner.catalog_missing=not owner.catalog
-        owner.discovery_pending=owner.full~=nil and (owner.catalog_missing or #owner.queue>M.MAX_SCANS_PER_WORKER)
+        owner.catalog_from_download=result.catalog_from_download
+        owner.discovery_pending=owner.full~=nil and (owner.catalog_missing or owner.catalog_from_download
+            or #owner.queue>M.MAX_SCANS_PER_WORKER)
         owner.initial_catalog=nil
         start(host,owner,job)
     end
@@ -318,10 +337,18 @@ local function prepare_plan(host,owner,job)
         end
         -- The scan verifies the checkpoint and source bytes. Planning only
         -- needs to know if a completed chapter receipt is present.
-        local checkpoints=owner.scope and require('weread.ui.checkpoint_reading').available(host,owner.id,book,
-            function() return current(host,owner) end,nil,{probe_receipts=true}) or {}
+        local checkpoints,saved_catalog={},nil
+        if owner.scope then
+            checkpoints,saved_catalog=require('weread.ui.checkpoint_reading').available(host,owner.id,book,
+                function() return current(host,owner) end,nil,{probe_receipts=true,include_catalog=not chapters})
+        end
+        local from_download=not chapters and catalog_covers_downloads(saved_catalog,book,checkpoints)
+        if from_download then chapters=saved_catalog end
         local entries,missing,total=queue(book,chapters,owner.file,full,checkpoints)
-        if entries then Transfer.write(host.client,{chapters=chapters,queue=entries,full=full,missing=missing,total=total},send) end
+        if entries then
+            Transfer.write(host.client,{chapters=chapters,queue=entries,full=full,missing=missing,total=total,
+                catalog_from_download=from_download or nil},send)
+        end
     end,receive,complete)
     if not called or not started then complete(false);return false end
     return true
@@ -376,7 +403,23 @@ start=function(host,owner,job)
                 if valid and owner.catalog then
                     local indexed={}
                     for _i,row in ipairs(result.entries) do indexed[row.uid]=row end
-                    for _i,chapter in ipairs(owner.queue) do chapter.archive=indexed[chapter.uid] end
+                    for _i,chapter in ipairs(owner.queue) do
+                        chapter.archive=indexed[chapter.uid]
+                        indexed[chapter.uid]=nil
+                    end
+                    if owner.catalog_from_download then
+                        owner.discovery_incomplete=result.incomplete
+                        local paths={owner.full}
+                        for _,row in ipairs(result.entries) do
+                            if indexed[row.uid] then
+                                if #owner.queue>=Catalog.MAX_CHAPTERS then owner.discovery_incomplete=true;break end
+                                local title=T(_('Downloaded chapter %1'),row.index)
+                                owner.queue[#owner.queue+1]={uid=row.uid,title=title,paths=paths,archive=row}
+                                owner.titles[row.uid]=title
+                                owner.total=owner.total+1
+                            end
+                        end
+                    end
                 elseif valid then
                     local mapped,merged={},{}
                     local full_path,chapter_label={owner.full},_('Downloaded chapter %1')
@@ -393,7 +436,7 @@ start=function(host,owner,job)
                         owner.queue=merged;owner.total=#merged;owner.discovered=#result.entries>0
                         owner.discovery_incomplete=result.incomplete
                     else owner.discovery_incomplete=true end
-                elseif owner.catalog_missing then owner.discovery_incomplete=true end
+                elseif owner.catalog_missing or owner.catalog_from_download then owner.discovery_incomplete=true end
                 owner.discovery_pending=false
                 later()
             end)
@@ -474,7 +517,8 @@ start=function(host,owner,job)
 end
 
 fetch_catalog=function(host,owner)
-    if not current(host,owner) or not owner.catalog_missing or owner.job or owner.navigation or owner.download then return end
+    if not current(host,owner) or not (owner.catalog_missing or owner.catalog_from_download)
+        or owner.job or owner.navigation or owner.download then return end
     if not host:isNetworkOnline() then host:showOffline(_('Loading chapter list...'));return end
     if not host:requireLogin(true,false) or not current(host,owner) then return end
     local WorkerSettings=require('weread.lib.worker_settings')
@@ -522,7 +566,7 @@ fetch_catalog=function(host,owner)
             stop(host,owner);render(host,owner);host:showInfo(_("Could not load this book's chapter list."));return
         end
         stop(host,owner)
-        owner.catalog,owner.catalog_missing=chapters,false
+        owner.catalog,owner.catalog_missing,owner.catalog_from_download=chapters,false,nil
         owner.discovery_pending=owner.full~=nil and #entries>M.MAX_SCANS_PER_WORKER
         owner.discovery_incomplete,owner.discovered=false,false
         owner.queue,owner.missing,owner.total=entries,missing,total
@@ -555,7 +599,7 @@ local function safe_destination(path,opened)
 end
 
 download_missing=function(host,owner)
-    if not current(host,owner) or not owner.catalog or owner.download then return end
+    if not current(host,owner) or not owner.catalog or owner.catalog_from_download or owner.download then return end
     if not host:isNetworkOnline() then host:showOffline(_('Download full book'));return end
     local download={};owner.download=download
     local confirm
