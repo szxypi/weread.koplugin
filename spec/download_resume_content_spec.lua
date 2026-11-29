@@ -700,7 +700,7 @@ Content.cleanup_download_workspace(scoped)
 package.preload["json"] = function()
     return {
         encode = function(rows) return string.format('[%d]', rows[1].chapterUid) end,
-        decode = function(bytes) return {{chapterUid=tonumber(assert(bytes:match('^%[(%d+)%]$')))}} end,
+        decode = function(serialized) return {{chapterUid=tonumber(assert(serialized:match('^%[(%d+)%]$')))}} end,
     }
 end
 local isolated_book={book_id="88",title="Different selections"}
