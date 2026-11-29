@@ -96,7 +96,6 @@ return function(home,scope,settings,pump,finish)
         pump(function() return message~=nil end)
         assert(probes==before,'offline completion probed the network')
     end
-    local incomplete_message=tr('Some chapters are missing or unusable. Read saved chapters or reconnect to finish the download.')
     if finish then
         local second=assert(Cache.open(settings,scope.vid,id,seed[2],current)).path
         local function change_header(replacement)
@@ -107,7 +106,8 @@ return function(home,scope,settings,pump,finish)
         end
         local original=change_header('X')
         finish_task()
-        assert(message==incomplete_message and store:read(id,current).revision==record.revision,
+        assert(message==T(tr('Could not verify chapter %1. Read other saved chapters or reconnect to download it.'),2)
+            and store:read(id,current).revision==record.revision,
             'an EPUB with modified bytes closed the task')
         change_header(original)
         message=nil
@@ -146,9 +146,13 @@ return function(home,scope,settings,pump,finish)
         return
     end
 
+    local open=Cache.open
+    Cache.open=function() error('a missing chapter should stop verification before reading an EPUB') end
     finish_task()
-    assert(message==incomplete_message and store:read(id,current).revision==record.revision,
-        'an incomplete range closed the task')
+    Cache.open=open
+    local missing_message=T(tr('At least %1 chapters need a usable saved copy. Read saved chapters or reconnect to continue.'),1)
+    assert(message==missing_message and store:read(id,current).revision==record.revision,
+        'a missing chapter triggered unnecessary EPUB reads or closed the task')
     message=nil
     local function saved_menu()
         local before=task_action('Saved E-Ink chapters')

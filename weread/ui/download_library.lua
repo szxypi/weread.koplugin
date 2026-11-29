@@ -425,7 +425,6 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
             buttons[#buttons+1]={{text=_('Finish offline'),callback=action(function()
                 local total=select(2,entry.record.downloadable:gsub('1',''))
                 local messages={
-                    incomplete='Some chapters are missing or unusable. Read saved chapters or reconnect to finish the download.',
                     busy='This download is in use. Try again after the other task finishes.',
                     verification='The saved download needs verification. Connect to continue.',
                 }
@@ -439,6 +438,12 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
                     if result and result.ok then
                         changed(entry,view,menu)
                         host:showInfo(_('Saved E-Ink chapters verified. Download completed.'))
+                    elseif result and result.error=='missing' then
+                        host:showInfo(T(_('At least %1 chapters need a usable saved copy. Read saved chapters or reconnect to continue.'),
+                            result.missing))
+                    elseif result and result.error=='incomplete' then
+                        host:showInfo(T(_('Could not verify chapter %1. Read other saved chapters or reconnect to download it.'),
+                            result.chapter))
                     else
                         host:showInfo(_(result and messages[result.error]
                             or 'Could not finish this download. Refresh the list and try again.'))

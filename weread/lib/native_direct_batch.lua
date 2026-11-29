@@ -47,8 +47,12 @@ function M.finish_offline(settings,account,store,record,current,progress)
     local latest=store:read(id,current)
     if not latest or latest.revision~=record.revision then return {error='changed'} end
     if not latest.downloadable then return {error='verification'} end
+    local total=select(2,latest.downloadable:gsub('1',''))
     local lease,reason=Cache.acquire(settings,account,id)
-    if not lease then return {error=reason=='absent' and 'incomplete' or reason=='busy' and 'busy' or 'storage'} end
+    if not lease then
+        if reason=='absent' then return {error='missing',missing=total} end
+        return {error=reason=='busy' and 'busy' or 'storage'}
+    end
     local function working() return current() and lease:owns() end
     local function required(order)
         local offset=order-latest.first+1
@@ -59,17 +63,26 @@ function M.finish_offline(settings,account,store,record,current,progress)
             return Plan.matches_saved_chapter(latest,entry) and required(entry.catalog_order)
         end)
         if not rows then return {error='storage'} end
-        local copies={}
+        local copies,available={},0
         for _,entry in ipairs(rows) do
             local order=entry.catalog_order
-            local group=copies[order] or {}
+            local group=copies[order]
+            if not group then
+                group={}
+                copies[order]=group
+                available=available+1
+            end
             group[#group+1]=entry
-            copies[order]=group
         end
+        -- The inventory already checks for matching receipts and file sizes.
+        -- Skip ZIP and digest reads if any required chapter lacks a candidate.
+        if available<total then return {error='missing',missing=total-available} end
         local checked=0
         for order=latest.first,latest.last do
             if required(order) then
-                if not best_saved(settings,account,id,copies[order],working) then return {error='incomplete'} end
+                if not best_saved(settings,account,id,copies[order],working) then
+                    return {error='incomplete',chapter=order}
+                end
                 checked=checked+1
                 if progress then progress(checked) end
             end

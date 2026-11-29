@@ -95,19 +95,37 @@ do
         return Batch.finish_offline({},'123',store,record or plan,function() return live end,
             function(count) checked[#checked+1]=count end)
     end
-    expect(finish().error=='incomplete' and removed==0 and releases==1 and table.concat(checked,',')=='1',
-        'missing chapter retired the download or was counted as checked')
+    local missing=finish()
+    expect(missing.error=='missing' and missing.missing==1 and removed==0 and releases==1 and #opened_copies==0 and #checked==0,
+        'missing chapter retired the task or triggered unnecessary EPUB reads')
     rows[2]={book_id='42',chapter_uid='3',book_version=2,catalog_sha256='digest',catalog_order=3,catalog_count=3,missing_images=0}
     usable['3']=true
-    expect(finish().error=='incomplete' and removed==0,'a different edition completed the download')
+    expect(finish().error=='missing' and removed==0 and #opened_copies==0,'a different edition satisfied the inventory check')
     rows[2].book_version=1;rows[2].damaged=true
-    expect(finish().error=='incomplete' and removed==0,'an unusable copy completed the download')
+    local damaged=finish()
+    expect(damaged.error=='incomplete' and damaged.chapter==3 and removed==0,'failed EPUB verification did not identify the chapter')
     rows[2].damaged=false
     expect(finish({book_id='42',revision='old'}).error=='changed' and removed==0,'a stale confirmation retired the download')
     expect(finish().ok and removed==1 and releases==4 and #downloads==0 and table.concat(checked,',')=='1,2',
         'one inaccessible chapter prevented the completion of otherwise fully saved chapters')
     plan.downloadable=nil
     expect(finish().error=='verification' and removed==1,'legacy download was closed without online availability evidence')
+end
+do
+    setup()
+    local count=1500
+    rows={}
+    for order=1,count-1 do
+        rows[order]={book_id='42',chapter_uid=tostring(order),book_version=1,catalog_sha256='digest',
+            catalog_order=order,catalog_count=count,missing_images=0}
+        usable[tostring(order)]=true
+    end
+    rows[count]=rows[1]
+    local plan={book_id='42',version=1,digest='digest',count=count,first=1,last=count,
+        downloadable=string.rep('1',count),revision='current'}
+    local result=Batch.finish_offline({},'123',{read=function() return plan end},plan,function() return true end)
+    expect(result.error=='missing' and result.missing==1 and #opened_copies==0 and releases==1,
+        'a long batch read its EPUBs before detecting the missing final chapter, or counted duplicate copies as chapters')
 end
 setup();local result=run()
 expect(result.ok and result.saved==1 and result.downloaded==1 and result.unavailable==1 and result.missing==1,
