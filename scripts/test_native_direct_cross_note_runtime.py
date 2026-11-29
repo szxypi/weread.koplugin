@@ -68,6 +68,13 @@ def run(runtime, only_cancel=False, plain_text=False):
                             if not offline and kind=='mark':
                                 assert any(path=='/book/chapterdownload' for _,_,path in server.calls)
                             if offline: assert not server.calls
+                    if not only_cancel:
+                        payload.update(offline=True,kind='mark',expect_failure=True,replace_target=True);server.calls=[]
+                        child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cross_note_probe.lua')],
+                            input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
+                        assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,offline=True,kind='mark',failed_safely=True)
+                        assert not server.calls
+                        payload.pop('expect_failure');payload.pop('replace_target')
                     for mode in ('callback','gesture'):
                         payload.update(offline=False,kind='mark',expect_cancel=True,cancel_mode=mode);server.calls=[]
                         child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cross_note_probe.lua')],

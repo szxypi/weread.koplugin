@@ -16,16 +16,19 @@ local function same_source(a,b)
     return true
 end
 
-function M.prepare(client,settings,library,pinned,path,row,online,local_source_sha,active)
-    if not pinned or not Path.contains(settings,path) or not active() then return nil end
+function M.prepare(client,settings,library,pinned,opened,row,online,local_source_sha,active)
+    local path=opened and opened.path
+    local scope=settings:get_auth_scope()
+    if not pinned or not scope or not Path.contains(settings,path) or opened.file_id~=pinned.file_id
+        or not active() or not Cache.open_current(settings,scope.vid,pinned,opened) then return nil end
     local metadata=pinned.file_id..pinned.source_sha256..pinned.key
     local ok,value=pcall(Task.prepare_direct,client,settings,library,path,pinned,metadata,{row},online,local_source_sha)
     local item=ok and type(value)=='table' and value.metadata==metadata and type(value.rows)=='table'
         and #value.rows==1 and value.rows[1]
     if type(item)~='table' or item.bookmarkId~=row.bookmarkId
         or item.reference_hash~=Contract.row_hash(row) or item.bookmark~=(row.type==0 and true or nil)
-        or not active() then return nil end
-    return {path=path,entry=pinned}
+        or not active() or not Cache.open_current(settings,scope.vid,pinned,opened) then return nil end
+    return {path=path,entry=pinned,file=opened}
 end
 
 function M.resolve(client,settings,library,source,file,book,row,online,current,local_source_sha)
@@ -35,7 +38,8 @@ function M.resolve(client,settings,library,source,file,book,row,online,current,l
         or not current() or not Cache.valid_entry(source,source and source.book_id,scope.vid)
         or type(book)~='table' or book.book_id~=source.book_id or type(row)~='table'
         or type(row.chapterUid)~='number' or not uid
-        or uid==source.chapter_uid or type(online)~='boolean' or local_source_sha and online then return nil,'invalid' end
+        or uid==source.chapter_uid or type(online)~='boolean' and type(online)~='function'
+        or local_source_sha and online~=false then return nil,'invalid' end
     local function active() return current() and settings:auth_scope_matches(scope) end
     local initial=Cache.identify(settings,scope.vid,file,active)
     if not initial or not same_source(source,initial) then return nil,'source_changed' end
@@ -48,9 +52,9 @@ function M.resolve(client,settings,library,source,file,book,row,online,current,l
             and candidate.catalog_sha256==source.catalog_sha256 and candidate.catalog_count==source.catalog_count
             and (not local_source_sha or candidate.source_sha256==local_source_sha)
     end
-    local function prepare(pinned,path)
+    local function prepare(pinned,opened,allow_online)
         if not matches(pinned) then return nil end
-        return M.prepare(client,settings,library,pinned,path,row,online,local_source_sha,active)
+        return M.prepare(client,settings,library,pinned,opened,row,allow_online,local_source_sha,active)
     end
     local rows=Cache.list(settings,scope.vid,source.book_id,active,uid)
     if not rows then return nil,'storage' end
@@ -61,17 +65,26 @@ function M.resolve(client,settings,library,source,file,book,row,online,current,l
             digest=candidate.source_sha256;choices[#choices+1]=candidate
         end
     end
-    if ambiguous and not online then return nil,'ambiguous' end
     -- Conflicting local editions cannot identify the current source. Online,
     -- bypass them and rebuild from the verified catalog and current source.
+    local checked={}
     if not ambiguous then
         for _,candidate in ipairs(choices) do
             local opened,pinned=Cache.open(settings,scope.vid,source.book_id,candidate,active,true)
-            local result=opened and prepare(pinned,opened.path)
-            if result then return result end
+            if opened and pinned then
+                local result=prepare(pinned,opened,false)
+                if result then return result end
+                checked[#checked+1]={opened=opened,pinned=pinned}
+            end
         end
     end
-    if not online then return nil,'not_saved' end
+    if not active() then return nil,'session_changed' end
+    local available=type(online)=='function' and online()==true or online==true
+    if not available then return nil,ambiguous and 'ambiguous' or 'not_saved' end
+    for _,candidate in ipairs(checked) do
+        local result=prepare(candidate.pinned,candidate.opened,true)
+        if result then return result end
+    end
     local Access=require('weread.lib.native_read_access')
     local native=Access.capture(settings)
     if not native or native.renewal_pending or not native.scope or native.scope.vid~=scope.vid
@@ -92,7 +105,7 @@ function M.resolve(client,settings,library,source,file,book,row,online,current,l
         local built,why=require('weread.lib.native_direct_reader').build(client,settings,book,chapter,expected,
             {is_current=online_active,allow_missing_images=true})
         if not built or not Path.contains(settings,built.path) or not online_active() then return {error=why or 'unavailable'} end
-        local prepared=prepare(built.saved_entry,built.path)
+        local prepared=prepare(built.saved_entry,built,true)
         return prepared or {error='target_unavailable'}
     end)
     auth:cancel()

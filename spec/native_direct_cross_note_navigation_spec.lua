@@ -8,11 +8,15 @@ local source={book_id='41',chapter_uid='2',book_version=3,file_id=string.rep('a'
     source_sha256='source',catalog_sha256='catalog',catalog_order=1,catalog_count=2}
 local target={book_id='41',chapter_uid='3',book_version=3,file_id=string.rep('b',64),key='t',copy=0,
     source_sha256='target',catalog_sha256='catalog',catalog_order=2,catalog_count=2}
+local function proof(path,entry) return {path=path,file_id=entry.file_id} end
 package.loaded['weread.lib.native_direct_cache']={valid_entry=function(entry,book,vid)
     return type(entry)=='table' and entry.book_id==book and vid=='7' end,
     identify=function(_,_,file,current)
         if not current() then return nil end
-        return file==state.source_file and source or file==state.target_file and target or nil
+        local entry=file==state.source_file and source or file==state.target_file and target or nil
+        if entry then return entry,proof(file,entry) end
+    end,open_current=function(_,vid,entry,opened)
+        return vid=='7' and opened.file_id==entry.file_id and state.replaced~=entry
     end}
 package.loaded['weread.lib.native_direct_path']={contains=function(_,file) return file==state.source_file or file==state.target_file end}
 package.loaded['weread.lib.book_file_identity']={read_document=function(doc)
@@ -25,15 +29,16 @@ local Contract=require('weread.lib.mark_edit_contract')
 target.source_sha256=string.rep('d',64)
 package.loaded['weread.lib.mark_draft']={source_file=function(_,value,row)
     assert(value==scope and row.source.raw_sha256==target.source_sha256)
-    return state.target_file,target
+    return state.target_file,target,proof(state.target_file,target)
 end}
 package.loaded['weread.lib.native_direct_note_target']={resolve=function(_,_,_,entry,file,book,row,online,current)
-    assert(entry==source and file==state.source_file and book.book_id=='41' and row.chapterUid==3 and online and current())
-    return state.bad_target and {path=state.target_file,entry=source} or {path=state.target_file,entry=target}
-end,prepare=function(_,_,_,entry,file,row,online,local_sha,current)
-    assert(entry==target and file==state.target_file and row.chapterUid==3 and not online
+    assert(entry==source and file==state.source_file and book.book_id=='41' and row.chapterUid==3
+        and type(online)=='function' and current())
+    return {path=state.target_file,entry=state.bad_target and source or target,file=proof(state.target_file,target)}
+end,prepare=function(_,_,_,entry,opened,row,online,local_sha,current)
+    assert(entry==target and opened.path==state.target_file and row.chapterUid==3 and not online
         and local_sha==target.source_sha256 and current())
-    if not state.bad_target then return {path=file,entry=entry} end
+    if not state.bad_target then return {path=opened.path,entry=entry,file=opened} end
 end}
 package.loaded['weread.lib.personal_mark_task']={MAX_NATIVE_BYTES=4096,prepare_direct=function(_,_,_,file,entry,metadata,rows)
     assert(file==state.target_file and entry==target)
@@ -109,6 +114,13 @@ for _,kind in ipairs({'mark','thought','bookmark'}) do
     expect(state.moved=='target' and not receive())
 end
 do local _,_,start,finish=fixture('mark');state.bad_target=true;expect(start());finish();finish();expect(not state.opened and state.message) end
+for _,draft in ipairs({false,true}) do
+    local _,_,start,finish=fixture('mark',draft or nil);expect(start())
+    if not draft then finish() end
+    local job=table.remove(jobs,1);local result=job.fn()
+    state.replaced=target;job.callback(result)
+    expect(not state.opened and state.message and not state.moved)
+end
 do local _,next_host,start,finish,tick,receive=fixture('mark');expect(start());finish();finish();expect(receive());next_host.ui.document.page=2;tick();expect(not state.moved and #jobs==0) end
 do local _,_,start,finish,_,receive=fixture('mark');expect(start());finish();finish();state.account='b';expect(not receive() and not state.moved) end
 do local _,_,start,finish,_,receive=fixture('mark');expect(start());finish();finish();state.valid=false;expect(not receive() and not state.moved) end

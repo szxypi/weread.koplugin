@@ -129,7 +129,9 @@ local function open_bound(host,owner,job,result,current)
     end
 end
 local function open_direct_target(host,owner,job,result,current,local_source_sha)
-    if not current() then return end
+    if not current() or type(result.file)~='table' or result.file.path~=result.path
+        or not require('weread.lib.native_direct_cache').open_current(
+        host.settings,owner.scope.vid,result.entry,result.file) then return false end
     local Identity=require('weread.lib.book_file_identity')
     local document=host.ui.document
     local account,session=owner.account,host._reader_session_gen or 0
@@ -173,6 +175,7 @@ local function open_direct_target(host,owner,job,result,current,local_source_sha
     end
     owner.navigation=nil;close_busy(host,job)
     host:openFile(destination,receive)
+    return true
 end
 
 function M.start(host,owner,row,is_current,local_source_sha,local_direct)
@@ -235,10 +238,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
         job.busy=host.busy_message
     end
     local launch,handle
-    local function connected()
-        if owner.search_results then return NetworkLink.available(host) end
-        return host:isNetworkOnline()
-    end
+    local function connected() return NetworkLink.available(host) end
     local function run(task,done)
         local called,started=pcall(worker.start,worker,task,function(result)
             if not current() then if owner.navigation==job then M.cancel(host,owner) end;return end
@@ -379,8 +379,11 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
             local identity=Identity.read_document(document,entry.book_id)
             return identity.book_id==entry.book_id and identity.file_id==entry.file_id and identity.book_version==entry.book_version
         end
-        local function move(entry,xpointer)
-            if not file_current(entry) or type(xpointer)~='string' or type(document.isXPointerInDocument)~='function'
+        local function verified_current(entry,opened)
+            return file_current(entry) and Cache.open_current(host.settings,owner.scope.vid,entry,opened)
+        end
+        local function move(entry,opened,xpointer)
+            if not verified_current(entry,opened) or type(xpointer)~='string' or type(document.isXPointerInDocument)~='function'
                 or not host.ui.rolling
                 or type(host.ui.rolling.onGotoXPointer)~='function' then fail();return end
             local checked,exists=pcall(document.isXPointerInDocument,document,xpointer)
@@ -395,17 +398,17 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
             local moved_ok,moved=pcall(host.ui.rolling.onGotoXPointer,host.ui.rolling,xpointer)
             if not moved_ok or moved==false then host:showInfo(_(job.failed_label)) end
         end
-        local function prepare(entry)
-            if not file_current(entry) then fail();return end
+        local function prepare(entry,opened)
+            if not verified_current(entry,opened) then fail();return end
             local mark=owner.thoughts and {bookmarkId='\1'..job.row.reviewId,type=1,chapterUid=job.row.chapterUid,
                 markText=job.row.abstract,range=job.row.range} or job.row
             local metadata=entry.file_id..entry.source_sha256..entry.key
             local hash=Contract.row_hash(mark);local point=mark.type==0
-            local online=not local_source_sha and host.isNetworkOnline and host:isNetworkOnline() or false
+            local online=not local_source_sha and connected or false
             run(function()
                 return Task.prepare_direct(host.client,host.settings,host.library_db,file,entry,metadata,{mark},online,local_source_sha)
             end,function(value)
-                if not file_current(entry) or type(value)~='table' or value.metadata~=metadata
+                if not verified_current(entry,opened) or type(value)~='table' or value.metadata~=metadata
                     or value.format~='web_xhtml' and value.format~='web_txt'
                     or type(value.rows)~='table' or #value.rows~=1 then fail();return end
                 local projected=value.rows[1]
@@ -438,17 +441,17 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
                     if not advanced then fail();return end
                     if coroutine.status(thread)~='dead' then job.task=advance;UI:scheduleIn(.1,advance);return end
                     if type(located)~='table' or type(located.xpointer)~='string' then fail();return end
-                    if point then move(entry,located.xpointer);return end
+                    if point then move(entry,opened,located.xpointer);return end
                     run(function() return Task.verify({{bookmarkId=mark.bookmarkId,text=located.text,
                         normalized_sha256=projected.normalized_sha256}}) end,function(ids)
                         if type(ids)~='table' or #ids~=1 or ids[1]~=mark.bookmarkId then fail();return end
-                        move(entry,located.xpointer)
+                        move(entry,opened,located.xpointer)
                     end)
                 end
                 job.task=advance;UI:scheduleIn(.1,advance)
             end)
         end
-        local function other_chapter(entry)
+        local function other_chapter(entry,opened)
             local mark=owner.thoughts and {bookmarkId='\1'..job.row.reviewId,type=1,chapterUid=job.row.chapterUid,
                 markText=job.row.abstract,range=job.row.range} or {bookmarkId=job.row.bookmarkId,type=job.row.type,
                 chapterUid=job.row.chapterUid,markText=job.row.markText,range=job.row.range}
@@ -463,14 +466,13 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
                     local candidates=check_saved and entry.book_version>0 and find_checkpoints()
                     -- Resolve the native cache first and permit online work
                     -- only once the local copies have been tried.
-                    local online=not candidates and not local_source_sha
-                        and host.isNetworkOnline and host:isNetworkOnline() or false
+                    local online=not candidates and not local_source_sha and connected or false
                     local resolved,why=Resolver.resolve(host.client,host.settings,
                         host.library_db,entry,file,target_book,mark,online,function() return scope_current(host,owner) end,
                         local_source_sha)
                     return resolved or {error=why or 'unavailable',checkpoints=why=='not_saved' and candidates or nil}
                 end,function(result)
-                    if not file_current(entry) then fail();return end
+                    if not verified_current(entry,opened) then fail();return end
                     local target=type(result)=='table' and result.entry
                     if not target or not Cache.valid_entry(target,owner.id,owner.scope.vid)
                         or target.chapter_uid~=tostring(mark.chapterUid) or target.book_version~=entry.book_version
@@ -479,7 +481,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
                         local reason=type(result)=='table' and result.error
                         if reason=='not_saved' and result.checkpoints and not job.checkpoint_owner then
                             return open_checkpoint(result.checkpoints,function()
-                                if file_current(entry) then busy();resolve(false) else M.cancel(host,owner) end
+                                if verified_current(entry,opened) then busy();resolve(false) else M.cancel(host,owner) end
                             end,entry.book_version)
                         end
                         fail(reason=='not_saved' and 'The target chapter or its verified source is unavailable offline. Connect and try again.'
@@ -490,7 +492,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
                             or reason=='rate_limited' and 'WeRead is limiting requests. Please try again later.'
                             or reason=='auth_expired' and 'E-Ink authorization expired. Please authorize again.' or nil);return
                     end
-                    open_direct_target(host,owner,job,result,current,local_source_sha)
+                    if not open_direct_target(host,owner,job,result,current,local_source_sha) then fail() end
                 end)
             end
             resolve(true)
@@ -500,13 +502,13 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
             return run(function()
                 local function active() return host.settings:auth_scope_matches(owner.scope) end
                 if direct then
-                    local entry=Cache.identify(host.settings,owner.scope.vid,file,active)
+                    local entry,opened=Cache.identify(host.settings,owner.scope.vid,file,active,true)
                     if entry and entry.book_id==owner.id and entry.chapter_uid==tostring(job.row.chapterUid)
-                        and entry.source_sha256==local_source_sha then return {path=file,entry=entry} end
+                        and entry.source_sha256==local_source_sha then return {path=file,entry=entry,file=opened} end
                 end
-                local path,entry=require('weread.lib.mark_draft').source_file(host.settings,owner.scope,row)
+                local _,entry,opened=require('weread.lib.mark_draft').source_file(host.settings,owner.scope,row)
                 return require('weread.lib.native_direct_note_target').prepare(host.client,host.settings,host.library_db,
-                    entry,path,job.row,false,local_source_sha,active)
+                    entry,opened,job.row,false,local_source_sha,active)
             end,function(result)
                 local target=type(result)=='table' and result.entry
                 if not target or not Cache.valid_entry(target,owner.id,owner.scope.vid)
@@ -514,19 +516,22 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
                     or not require('weread.lib.native_direct_path').contains(host.settings,result.path) then
                     fail('The selected source is unavailable or changed. Your local draft is kept.');return
                 end
-                if result.path==file then prepare(target)
-                else open_direct_target(host,owner,job,result,current,local_source_sha) end
+                if result.path==file then prepare(target,result.file)
+                elseif not open_direct_target(host,owner,job,result,current,local_source_sha) then
+                    fail('The selected source is unavailable or changed. Your local draft is kept.')
+                end
             end)
         end
         return run(function()
-            return {entry=Cache.identify(host.settings,owner.scope.vid,file,function()
-                return host.settings:auth_scope_matches(owner.scope) end)}
+            local entry,opened=Cache.identify(host.settings,owner.scope.vid,file,function()
+                return host.settings:auth_scope_matches(owner.scope) end,true)
+            return {entry=entry,file=opened}
         end,function(value)
             local entry=type(value)=='table' and value.entry
             if not entry or not Cache.valid_entry(entry,entry.book_id,owner.scope.vid) or not file_current(entry) then fail();return end
             if entry.book_id~=owner.id then launch()
-            elseif entry.chapter_uid~=tostring(job.row.chapterUid) then other_chapter(entry)
-            else prepare(entry) end
+            elseif entry.chapter_uid~=tostring(job.row.chapterUid) then other_chapter(entry,value.file)
+            else prepare(entry,value.file) end
         end)
     end
     busy();return launch()

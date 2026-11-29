@@ -19,15 +19,19 @@ function cache.list(_,owner,book,current,uid)
 end
 function cache.open(_,_,_,entry,current,with_entry)
     assert(with_entry)
-    if current() and not state.damaged and entry==state.target then return {path='/native/target'},state.target end
+    if current() and not state.damaged then return {path='/native/target',file_id=entry.file_id},entry end
+end
+function cache.open_current(_,vid,entry,opened)
+    return vid==scope.vid and opened.file_id==entry.file_id and not state.replaced
 end
 package.loaded['weread.lib.native_direct_cache']=cache
 package.loaded['weread.lib.native_direct_path']={contains=function(_,path) return path=='/native/target' end}
 package.loaded['weread.lib.mark_edit_contract']={row_hash=function(r) return r.bookmarkId..':'..r.range end}
 package.loaded['weread.lib.personal_mark_task']={prepare_direct=function(_,_,_,path,entry,metadata,rows,online)
-    assert(path=='/native/target' and entry==state.target and online==state.online)
+    assert(path=='/native/target' and type(online)=='boolean')
     state.prepared=state.prepared+1
-    if state.bad_quote then return {metadata=metadata,rows={}} end
+    if state.replace_after_prepare then state.replaced=true end
+    if state.bad_quote or (state.need_online or entry==state.without_source) and not online then return {metadata=metadata,rows={}} end
     return {metadata=metadata,rows={{bookmarkId=rows[1].bookmarkId,reference_hash=rows[1].bookmarkId..':'..rows[1].range}}}
 end}
 package.loaded['weread.lib.native_read_access']={capture=function() return state.access end,
@@ -37,7 +41,7 @@ package.loaded['weread.lib.native_book_catalog']={read=function() if state.http_
 package.loaded['weread.ui.native_direct_reading']={project=function() return state.catalog end}
 package.loaded['weread.lib.native_direct_reader']={build=function(_,_,_,chapter,expected,options)
     assert(chapter.chapterUid=='3' and expected.chapter_uid=='3' and options.is_current())
-    state.built=state.built+1;return {path='/native/target',saved_entry=state.published}
+    state.built=state.built+1;return {path='/native/target',saved_entry=state.published,file_id=state.published.file_id}
 end}
 local Target=require('weread.lib.native_direct_note_target')
 local settings={get_auth_scope=function() return scope end,auth_scope_matches=function(_,v) return state.valid and v==scope end}
@@ -52,10 +56,19 @@ end
 local checks=0
 local function expect(value) checks=checks+1;assert(value,'check '..checks) end
 fixture(false);local result=resolve();expect(result and result.path=='/native/target' and state.prepared==1
-    and state.built==0 and state.target_identifications==0)
+    and result.file.file_id==target.file_id and state.built==0 and state.target_identifications==0)
+fixture(function() error('checked the link before all saved copies') end)
+state.without_source={};for key,value in pairs(target) do state.without_source[key]=value end
+state.without_source.copy=1
+state.rows={state.without_source,target}
+result=resolve();expect(result and result.entry==target and state.prepared==2 and state.built==0)
+local probed=0
+fixture(function() probed=probed+1;return true end);state.need_online=true
+result=resolve();expect(result and state.prepared==2 and probed==1 and state.built==0)
 fixture(false);state.rows={};local _,why=resolve();expect(why=='not_saved' and state.built==0)
 fixture(false);state.bad_quote=true;result,why=resolve();expect(not result and why=='not_saved')
 fixture(false);state.damaged=true;result,why=resolve();expect(not result and why=='not_saved' and state.prepared==0)
+fixture(false);state.replace_after_prepare=true;result,why=resolve();expect(not result and why=='not_saved' and state.prepared==1)
 fixture(false);state.source={};result,why=resolve();expect(not result and why=='source_changed')
 fixture(false);state.valid=false;result,why=resolve();expect(not result and why=='invalid')
 fixture(false);state.rows={target,{book_id='41',chapter_uid='3',book_version=3,catalog_sha256='catalog',catalog_count=2,source_sha256='different'}}

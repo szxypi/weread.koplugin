@@ -186,7 +186,8 @@ expect(not missing_start() and missing_f.starts==0 and not missing_owner.navigat
 local native_entry={book_id='41',chapter_uid='1',book_version=7,file_id='native-origin'}
 package.loaded['weread.lib.native_direct_path']={contains=function() return true end}
 package.loaded['weread.lib.native_direct_cache']={
-    identify=function() return native_entry end,valid_entry=function(value) return value==native_entry end,
+    identify=function() return native_entry,{} end,valid_entry=function(value) return value==native_entry end,
+    open_current=function() return true end,
 }
 package.loaded['weread.lib.book_file_identity']={read_document=function() return native_entry end}
 package.loaded['weread.lib.personal_mark_task']={}
@@ -227,7 +228,8 @@ for _,version in ipairs({7,6}) do
     else
         expect(not f.opened,'a different checkpoint edition was accepted')
         complete()
-        expect(transport[2]==true and not f.opened and not owner.navigation,'native fallback did not keep its original behavior')
+        expect(type(transport[2])=='function' and transport[2]() and not f.opened and not owner.navigation,
+            'native fallback did not keep its original behavior')
     end
 end
 host,owner,f,start,complete=fixture(false)

@@ -7,7 +7,11 @@ local scope={vid='123',epoch=1};local entry={book_id='41',chapter_uid='2',file_i
     source_sha256=string.rep('b',64),key=string.rep('c',64)}
 local state
 package.preload['weread.lib.native_direct_cache']=function() return {
-    identify=function(_,vid,file,current) assert(vid=='123' and file==state.file and current());return state.entry and entry or nil end,
+    identify=function(_,vid,file,current)
+        assert(vid=='123' and file==state.file and current())
+        if state.entry then return entry,{path=file} end
+    end,
+    open_current=function(_,vid,value,opened) return vid=='123' and value==entry and opened.path==state.file and not state.replaced end,
     valid_entry=function(value,book,vid) return value==entry and book=='41' and vid=='123' end} end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function()
     return {book_id='41',file_id=state.identity and entry.file_id or string.rep('d',64),book_version=7} end} end
@@ -17,7 +21,7 @@ package.preload['weread.lib.source_context']=function() return {
 local Contract=require('weread.lib.mark_edit_contract')
 package.preload['weread.lib.personal_mark_task']=function() return {MAX_NATIVE_BYTES=4096,
     prepare_direct=function(_,_,_,file,value,metadata,rows,online)
-        assert(file==state.file and value==entry and online==state.online and #rows==1)
+        assert(file==state.file and value==entry and type(online)=='function' and #rows==1)
         state.prepares=state.prepares+1;local row=rows[1]
         if state.missing then return {metadata=metadata,format='web_xhtml',rows={}} end
         return {metadata=metadata,format='web_xhtml',rows={{bookmarkId=row.bookmarkId,reference_hash=state.bad_hash and 'wrong' or Contract.row_hash(row),
@@ -43,7 +47,7 @@ local checks=0
 local function expect(value,message) checks=checks+1;assert(value,message or ('check '..checks)) end
 local function fixture(kind)
     timers={};state={file='/direct/native-reader-v1/book.epub',account='a',valid=true,identity=true,entry=true,
-        online=false,page=1,prepares=0,fallback=0,jobs={}}
+        online=false,page=1,prepares=0,fallback=0,jobs={},link_checks=0}
     local row=kind=='thought' and {type=1,chapterUid=2,reviewId='thought',abstract='Unique quotation',range='15-31'}
         or {type=kind=='bookmark' and 0 or 1,chapterUid=2,bookmarkId='mark',markText='Unique quotation',range=kind=='bookmark' and '15' or '15-31'}
     local owner={id='41',account='a',scope=scope,value={},thoughts=kind=='thought'}
@@ -51,7 +55,9 @@ local function fixture(kind)
     local host={ui={document=doc,view={view_mode='page'},rolling={onGotoXPointer=function(_,xp) state.moved=xp end}},
         client={},_reader_session_gen=1,settings={data_dir='/direct',get_book=function() return nil end,
             auth_scope_matches=function(_,v) return state.valid and v==scope end},
-        library_db={accountKey=function() return state.account end},isNetworkOnline=function() return state.online end,
+        library_db={accountKey=function() return state.account end},
+        isNetworkOnline=function() error('locating a saved note performed a reachability probe') end,
+        isNetworkConnected=function() state.link_checks=state.link_checks+1;return state.online end,
         detectWeReadBook=function() return nil end,
         showBusy=function(self,_,cancel) self.busy_message={cancel=cancel} end,closeBusy=function(self) self.busy_message=nil end,
         showInfo=function(_,message) state.message=message end}
@@ -67,8 +73,14 @@ end
 for _,kind in ipairs({'mark','thought','bookmark'}) do
     local _,owner,start,finish,tick=fixture(kind);expect(start());finish();finish();tick()
     if kind~='bookmark' then finish() end
-    expect(state.moved=='target' and state.closed and not owner.navigation and state.prepares==1,'direct '..kind..' did not navigate offline')
+    expect(state.moved=='target' and state.closed and not owner.navigation and state.prepares==1
+        and state.link_checks==0,'direct '..kind..' did not navigate offline from local source')
 end
+local _,stale_owner,start_stale,finish_stale,tick_stale=fixture('mark')
+expect(start_stale());finish_stale();finish_stale();tick_stale()
+state.replaced=true;finish_stale()
+expect(not state.moved and not state.closed and state.message and not stale_owner.navigation,
+    'a replaced same-chapter copy navigated after verifying the quote')
 for _,kind in ipairs({'mark','bookmark'}) do
     local _,_,start,finish,tick=fixture(kind);state.diverge=true;expect(start());finish();finish();tick()
     if kind=='mark' then finish() end

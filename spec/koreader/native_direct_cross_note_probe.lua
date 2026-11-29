@@ -67,11 +67,46 @@ local owner=host._my_marks_owner;local row
 for _,item in ipairs(owner.menu.item_table) do if item.my_note_id==selected[2] then row=item end end
 assert(row,'cross chapter note missing');row.callback();UI:forceRePaint()
 local popup=assert(owner.menu._shelf_popup)
+if input.offline and (not input.expect_failure or input.replace_target) then
+    local old_link,old_online=host.isNetworkConnected,host.isNetworkOnline
+    host.isNetworkConnected=function(self)
+        return owner.navigation~=nil or old_link(self)
+    end
+    host.isNetworkOnline=function(self)
+        assert(not owner.navigation,'navigation probed reachability before using the saved note')
+        return old_online(self)
+    end
+end
+local replaced=false
+if input.replace_target then
+    local Worker=require('weread.lib.memory_worker')
+    local start=Worker.start
+    Worker.start=function(worker,task,callback,...)
+        if not owner.navigation or owner.navigation.worker~=worker then return start(worker,task,callback,...) end
+        return start(worker,task,function(value)
+            if type(value)=='table' and value.path and value.entry and value.entry.chapter_uid=='38' then
+                assert(value.file and value.file.open_snapshot)
+                local path=value.path
+                local original=assert(io.open(path,'rb'))
+                local bytes=assert(original:read('*a'));assert(original:close())
+                local replacement=assert(io.open(path..'.replacement','wb'))
+                assert(replacement:write(bytes));assert(replacement:close())
+                assert(os.rename(path..'.replacement',path))
+                replaced=true;Worker.start=start
+            end
+            callback(value)
+        end,...)
+    end
+end
 assert(popup.button_table:getButtonById(selected[3])):onTapSelectButton()
 wait(function() return Reader.instance~=first or host.test_message~=nil end)
 if input.expect_failure then
     assert(host.test_message and Reader.instance==first and first.document:getCurrentPage()==before,
         'damaged target changed the original reader')
+    if input.replace_target then
+        assert(replaced and host._my_marks_owner==owner and not owner.navigation,
+            'replacing the verified target changed the saved note list')
+    end
     print('WEREAD_CROSS_NOTE='..json.encode{ok=true,kind=input.kind,offline=input.offline==true,failed_safely=true})
     return
 end
