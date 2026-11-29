@@ -402,9 +402,12 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 search.input:setInputText(keyword)
                 search.input.buttons[1][2].callback()
                 pump(function() return search.finished and not search.job end)
+                -- The initial reader fixture also downloaded chapter 4.
                 assert(search.catalog_from_download and not search.catalog_missing
-                    and search.total==6 and search.missing==3 and search.checked==3,
-                    'the search lost the coverage from the full saved catalog')
+                    and search.total==6 and search.missing==2 and search.checked==4,
+                    ('saved catalog: %s, missing catalog: %s, total: %s, unavailable: %s, scanned: %s, full EPUB: %s')
+                        :format(tostring(search.catalog_from_download),tostring(search.catalog_missing),
+                            tostring(search.total),tostring(search.missing),tostring(search.checked),tostring(search.full~=nil)))
                 assert(not reader_host.library_db:getChapters(id) and not lfs.symlinkattributes(shared_catalog),
                     'browsing search results changed the shared catalog')
                 local hit=assert(search.value[1],'no match in saved chapter')
