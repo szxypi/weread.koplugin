@@ -252,4 +252,23 @@ assert(#tasks==0 and renewals==0 and not host._full_download_recovery)
 state.epoch=2
 assert(not Recovery.cachedTargets(host,{kind='standard',book=entry.book,record={revision=string.rep('b',32)}},current))
 
+require('weread.lib.shelf_source').web_access=function() return true end
+local scoped=Plan:new(host.library_db,scope,'standard'):catalogSlot(catalog)
+saved.slot=scoped
+host.library_db.getProfileState=function(_,key)
+    assert(key=='standard_full_v1:900001:'..scoped)
+    return saved
+end
+local unknown={book_id='900001',title='Saved book',bookVersion=0}
+assert(Recovery.canResume(host,unknown,chapters,saved), 'catalog missing its version blocked reader verification')
+assert(Recovery.start(host,unknown,chapters,'full',{resume_plan=saved}))
+state.job.book.bookVersion=7
+local checkpoint_scope,workspace=state.job.options.on_start()
+assert(checkpoint_scope==scoped and workspace==scoped, 'verified reader version did not retain the saved workspace')
+Recovery.cancel(host)
+unknown.bookVersion=0
+assert(Recovery.start(host,unknown,chapters,'full',{resume_plan=saved}))
+assert(not state.job.options.on_start() and not host._full_download_recovery,
+    'an unverified reader version could reuse a known-version workspace')
+
 print('download_recovery_spec: scoped manual-download renewal and offline build passed')

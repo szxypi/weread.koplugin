@@ -15,7 +15,6 @@ local Plan=require('weread.lib.native_direct_batch_plan')
 
 local function matches_plan(store,plan,catalog,current)
     if not store or not catalog or not store:range(plan,catalog) or plan.saved_only then return false end
-    if plan.slot and plan.version~=catalog.version then return false end
     local latest=store:read(catalog.book_id,current,plan.slot)
     return latest and not latest.saved_only and latest.revision==plan.revision and store:range(latest,catalog)~=nil
 end
@@ -351,6 +350,13 @@ function M.start(host,book,chapters,suffix,options)
                     return
                 end
                 identity.version=FileIdentity.version(download_book.bookVersion)
+                -- The catalog endpoint can omit a version that the reader
+                -- subsequently supplies. Verify before reusing staged bytes.
+                if resume and resume.slot and resume.version~=identity.version then
+                    host.downloader:cancelRequest(ctx.complete,'catalog_changed')
+                    finish(false,'catalog_changed',resume_message)
+                    return
+                end
                 if ctx.plan and ctx.plan.slot and not resume and ctx.plan.version~=identity.version then
                     ctx.plan=nil
                 end
