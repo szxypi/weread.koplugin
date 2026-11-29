@@ -551,8 +551,10 @@ function Downloader:_applyPrefetchResult(dl, result)
         self:_finishJob(dl)
         return
     end
+    local value=type(result)=='table' and result.value
+    local already_saved=type(value)=='table' and value.already_saved==true and dl.saved_chapter_check~=nil
     if type(result) ~= "table" or result.ok ~= true
-        or type(result.value) ~= "table" or not file_exists(result.value.path) then
+        or type(value) ~= "table" or not already_saved and not file_exists(value.path) then
         local reason = type(result) == "table" and result.error or "worker_no_result"
         if type(reason)=='string' and (reason=='book_reading/web_expired' or reason:match('^book_reading/web_expired[\r\n]')) then
             reason='web_expired'
@@ -570,7 +572,6 @@ function Downloader:_applyPrefetchResult(dl, result)
         return
     end
 
-    local value = result.value
     local book_id = tostring(dl.book.book_id or dl.book.bookId or "")
     local chapter = dl.chapters[1] or {}
     local uid = tostring(chapter.chapterUid or chapter.chapterId or "1")
@@ -580,6 +581,18 @@ function Downloader:_applyPrefetchResult(dl, result)
         or not ReadAccess.cached_book({[book_id]=dl.book},book_id) then
         self:_notifyCompletion(dl,false,'book_identity_conflict')
         self:_finishJob(dl)
+        return
+    end
+    if already_saved then
+        if dl.promoted and promotion_current(dl) then
+            -- A foreground selection may have arrived during the cache check.
+            dl.saved_chapter_check=nil
+            self:_ensureProgressDialog(dl)
+            self:_startPrefetchWorker(dl)
+        else
+            self:_notifyCompletion(dl,false,'next_chapter_cached')
+            self:_finishJob(dl)
+        end
         return
     end
     local saved, reason = self:_recordDownload(dl, book_id, {
@@ -614,6 +627,7 @@ function Downloader:_startPrefetchWorker(dl)
         return false
     end
     local ChapterWorker = require("weread.lib.chapter_prefetch_worker")
+    local saved_check=not (dl.promoted and promotion_current(dl)) and dl.saved_chapter_check or nil
     local ok, handle = worker:start {
         kind = "chapter",
         queue = true,
@@ -622,7 +636,7 @@ function Downloader:_startPrefetchWorker(dl)
         task = function(context)
             return ChapterWorker.run(self.settings, self.client, dl.book,
                 dl.chapters[1], context, dl.auth_scope, dl.auth_fingerprint,
-                dl.native_chapter_resources and dl.native_selected.fingerprint or nil)
+                dl.native_chapter_resources and dl.native_selected.fingerprint or nil,saved_check)
         end,
         on_launch = function(pid, available_kb)
             if self._active_job ~= dl then return end
@@ -632,7 +646,12 @@ function Downloader:_startPrefetchWorker(dl)
                 "available_kb=", tostring(available_kb or "unknown"))
         end,
         on_progress = function(state)
-            if self._active_job == dl then self:_prefetchStage(dl, state) end
+            if self._active_job ~= dl then return end
+            -- The worker only emits progress after the local cache check.
+            if dl.notify_prefetch_start then
+                dl.notify_prefetch_start()
+            end
+            self:_prefetchStage(dl, state)
         end,
         on_done = function(result)
             self:_applyPrefetchResult(dl, result)
@@ -905,7 +924,14 @@ function Downloader:start(book, chapters, suffix, options)
         end
     end
     if dl.prefetch then
-        notifyStart()
+        local function combined_candidate(path) return type(path)=='string' and path~=options.prefetch_source end
+        if combined_candidate(book.cached_full_book) or combined_candidate(book.cached_file)
+            or dl.auth_scope and require('weread.lib.native_direct_cache').book_directory(self.settings,dl.auth_scope.vid,dl.prefetch_book_id) then
+            dl.saved_chapter_check={source_file=options.prefetch_source}
+            dl.notify_prefetch_start=notifyStart
+        else
+            notifyStart()
+        end
         UIManager:scheduleIn(math.max(0.1, dl.start_delay), function()
             if self._active_job ~= dl then return end
             if dl.cancelled then

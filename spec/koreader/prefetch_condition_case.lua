@@ -36,6 +36,73 @@ return function(reader,host,book,id,evidence)
     local renewals=count('/web/login/renewal')
     local notice,old_info=nil,host.showInfo
     host.showInfo=function(self,text,...) notice=text;return old_info(self,text,...) end
+    if kind=='saved-copies' then
+        local Identity=require('weread.lib.book_file_identity')
+        local Content=require('weread.lib.content')
+        local Cache=require('weread.lib.native_direct_cache')
+        local digest=require('weread.lib.crypto').sha256_hex
+        local chapters=assert(host:ensureChaptersLoaded(book,true))
+        local uid=tostring(chapters[3].chapterUid)
+        assert(uid=='3' and not book.cached_chapters[uid])
+        local scope=assert(settings:get_auth_scope())
+        local html='<p>Cached E-Ink chapter 3.</p>'
+        local version=Identity.version(book.bookVersion)
+        local native=assert(Cache.publish(settings,scope.vid,{book_id=id,title=book.title,author='Fixture'},
+            {chapterUid=uid,chapterIdx=3,title=chapters[3].title},{book_id=id,chapter_uid=uid,book_version=version,
+                catalog_sha256=digest('cached prefetch catalog'),reading_catalog_sha256=digest('cached prefetch catalog'),
+                source_sha256=digest(html),source_channel='eink',coordinate_source_authoritative=false,
+                missing_images=0,xhtml=html,css='',assets={}},function() return settings:auth_scope_matches(scope) end)).path
+        local old_notice=host.showPrefetchNotice
+        local notices,hits=0,0
+        host.showPrefetchNotice=function() notices=notices+1 end
+        local apply=host.downloader._applyPrefetchResult
+        local late_selection=false
+        host.downloader._applyPrefetchResult=function(self,job,result)
+            if result.ok and result.value.already_saved then
+                hits=hits+1
+                if late_selection then assert(self:promotePrefetch(book,chapters[3],function() return Reader.instance==reader end)) end
+            end
+            return apply(self,job,result)
+        end
+        cache.show_prefetch_notifications=true;settings:set('cache',cache);settings:flush()
+        request('/__control',{match='/web/book/chapter/e_0',times=-1,status=503,delay=0})
+        local function prefetch()
+            assert(host:maybePrefetchNextChapter(id),'the local prefetch check did not start')
+            pump(function() return not host.downloader._active_job end)
+        end
+        prefetch();assert(hits==1 and notices==0 and count('/web/book/chapter/e_0')==shards)
+        assert(not settings:get_book(id).cached_chapters[uid],'isolated E-Ink cache was recorded as a standard download')
+        assert(os.rename(native,native..'.hidden'))
+        local combined=assert(Content.save_book_epub(settings,book,{chapters[3],chapters[4]},
+            {['3']='<p>Combined cached chapter 3.</p>'},'prefetch-local',{},'',nil,Identity.capture(book)))
+        local books=settings:get('books',{});books[id].cached_full_book=combined;settings:set('books',books);settings:flush()
+        prefetch();assert(hits==2 and notices==0 and count('/web/book/chapter/e_0')==shards)
+        books=settings:get('books',{});books[id].cached_full_book=nil;settings:set('books',books);settings:flush()
+        assert(os.rename(native..'.hidden',native))
+        local receipt=native:match('^(.*)/[^/]+$')..'/receipt.txt'
+        assert(os.rename(receipt,receipt..'.held'))
+        request('/__control',{match='/web/book/chapter/e_0',times=-1,status=429,delay=0})
+        prefetch();assert(hits==2 and notices>0 and count('/web/book/chapter/e_0')-shards==1)
+        assert(os.rename(receipt..'.held',receipt))
+        request('/__control',{match='',times=0,delay=0})
+        late_selection=true
+        assert(host:maybePrefetchNextChapter(id))
+        cache.auto_prefetch_next_chapter=false;settings:set('cache',cache);settings:flush()
+        pump(function() return Reader.instance and Reader.instance~=reader end)
+        local opened=Reader.instance
+        assert(hits==3 and count('/web/book/chapter/e_0')-shards==2 and count('/web/login/renewal')==renewals)
+        local recorded=assert(opened.weread.settings:get_book(id))
+        assert(recorded.cached_chapters[uid]==opened.document.file and opened.document.file~=native and io.open(native,'rb'):close())
+        host.showPrefetchNotice=old_notice;host.showInfo=old_info;host.downloader._applyPrefetchResult=apply
+        opened.weread:openChapter(recorded,chapters[2])
+        pump(function() return Reader.instance and Reader.instance~=opened and Reader.instance.document.file==first end)
+        -- Keep the following offline-resume cases limited to their original downloads.
+        assert(os.remove(native));assert(os.remove(combined))
+        local file=assert(io.open(evidence..'/prefetch-condition.json','wb'))
+        assert(file:write(Json.encode{result='PASS',scenario=kind,cached_chapter_requests=0,damaged_chapter_requests=1,
+            late_selection_requests=1,prefetch_notice_suppressed=true}));file:close()
+        return Reader.instance,Reader.instance.weread
+    end
     if kind=='identity-change' then
         request('/__control',{match='/web/book/chapter/e_0',times=0,delay=.7})
         local apply=host.downloader._applyPrefetchResult

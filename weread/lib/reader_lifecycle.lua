@@ -666,6 +666,7 @@ function M:maybePrefetchNextChapter(book_id, recovered)
         single_chapter = true,
         include_annotations = false,
         prefetch = true,
+        prefetch_source = file,
         start_delay = cache.show_prefetch_notifications == false and 0.1 or 0.7,
         silent_completion = true,
         offer_read = false,

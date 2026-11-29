@@ -43,6 +43,7 @@ package.preload["weread.ui.download_dialog"] = function()
     return {
         new = function(_self, options)
             options.show = function() end
+            options.setTitle = function() end
             options.reportProgress = function() end
             options.close = function() end
             return options
@@ -303,6 +304,34 @@ for _,change in ipairs({'book','chapter','worker_book','worker_chapter','missing
     local ok=pcall(instance._applyPrefetchResult,instance,job,{ok=true,value=result})
     expect(ok and reason=='book_identity_conflict' and not instance._active_job and not book.cached_chapters
         and next(settings:get('books',{}))==nil,'stale prefetch result was linked after '..change..' changed')
+end
+for _,promoted in ipairs({false,true}) do
+    local settings,local_worker=fake_settings(),fake_worker()
+    local notice,opened,completions_count,reason=0,0,0,nil
+    local instance=Downloader:new{settings=settings,client={},background_worker=local_worker,
+        is_connected=function() return true end,refresh_shelf=function() end,refresh_ui=function() end,
+        open_file=function(path) assert(path==temp_path);opened=opened+1 end}
+    local book={book_id='42',cached_full_book='/tmp/full-cache.epub'}
+    expect(instance:start(book,{chapter_2},'chapter',{prefetch=true,single_chapter=true,
+        on_start=function() notice=notice+1 end,
+        on_complete=function(_,value) completions_count=completions_count+1;reason=value end}), 'saved lookup did not start')
+    run_scheduled()
+    expect(#local_worker.starts==1 and notice==0,'checking local copies displayed a network start notice')
+    if promoted then assert(instance:promotePrefetch(book,chapter_2,function() return true end)) end
+    local_worker.starts[1].options.on_done{ok=true,value={already_saved=true,book_id='42',chapter_uid='2'}}
+    if promoted then
+        expect(#local_worker.starts==2 and completions_count==0 and not book.cached_chapters,
+            'late selection lost its original download or recorded an unverified path')
+        local_worker.starts[2].options.on_progress{stage='source'}
+        local_worker.starts[2].options.on_progress{stage='epub'}
+        local_worker.starts[2].options.on_done{ok=true,value={path=temp_path,book_id='42',chapter_uid='2'}}
+        expect(notice==1 and opened==1 and completions_count==1 and book.cached_chapters['2']==temp_path,
+            'explicit selection after cache lookup did not start and open the standard download exactly once')
+    else
+        expect(#local_worker.starts==1 and completions_count==1 and reason=='next_chapter_cached'
+            and opened==0 and notice==0 and not book.cached_chapters and next(settings:get('books',{}))==nil,
+            'existing local cache was opened, recorded, or downloaded by an automatic job')
+    end
 end
 os.remove(temp_path)
 for _,case in ipairs({{'book_reading/web_expired\nstack traceback:','web_expired'},

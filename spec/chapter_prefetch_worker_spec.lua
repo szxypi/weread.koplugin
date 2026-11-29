@@ -172,4 +172,34 @@ native_current=true;selected.fingerprint='different';before=native_calls
 ok,err=pcall(native_run)
 assert(not ok and tostring(err):find('chapter_prefetch/session_changed',1,true) and native_calls==before)
 
+do
+    local entry={book_version=7,missing_images=0}
+    local opens,readers=0,0
+    local readable=true
+    package.loaded['weread.lib.native_direct_cache']={
+        list=function(_,vid,id,current,uid)
+            assert(vid=='900000' and id=='42' and uid=='2' and current())
+            return {entry}
+        end,
+        open=function(_,vid,id,chosen,current)
+            assert(vid=='900000' and id=='42' and chosen==entry and current())
+            opens=opens+1
+            return readable and {path='/saved-native.epub'} or nil
+        end,
+    }
+    content.ensure_reader_state=function() readers=readers+1;error('download required',0) end
+    local function check()
+        return Worker.run(settings,{}, {book_id='42',bookVersion=7}, {chapterUid='2'},context,nil,nil,nil,{})
+    end
+    local local_copy=check()
+    assert(local_copy.already_saved and local_copy.book_id=='42' and local_copy.chapter_uid=='2'
+        and not local_copy.path and opens==1 and readers==0,'verified E-Ink copy did not suppress the request')
+    entry.book_version=8
+    assert(not pcall(check) and opens==1 and readers==1,'conflicting edition suppressed prefetch')
+    entry.book_version,entry.missing_images=7,1
+    assert(not pcall(check) and opens==1 and readers==2,'incomplete image copy suppressed prefetch')
+    entry.missing_images,readable=0,false
+    assert(not pcall(check) and opens==2 and readers==3,'damaged EPUB suppressed prefetch')
+end
+
 print("chapter_prefetch_worker_spec: isolated settings and complete pipeline passed")

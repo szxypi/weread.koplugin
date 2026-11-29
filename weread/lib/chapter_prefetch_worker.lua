@@ -11,7 +11,33 @@ local function empty_footnote_stats()
         backlinks = 0, removed_note_blocks = 0, unresolved = 0, fallback = 0 }
 end
 
-function M.run(settings, client, book, chapter, context, expected_scope, expected_fingerprint, expected_native_fingerprint)
+local function has_saved_chapter(settings,book,chapter,scope,check,current)
+    local book_id=tostring(book.book_id or book.bookId or '')
+    local uid=tostring(chapter.chapterUid or chapter.chapterId or '')
+    if book_id=='' or uid=='' then return false end
+    local version=FileIdentity.version(book.bookVersion)
+    local function compatible(candidate)
+        return version==0 or candidate==0 or version==candidate
+    end
+    local paths={book.cached_full_book or false,book.cached_file or false}
+    for index,path in ipairs(paths) do
+        if type(path)=='string' and path~=check.source_file and (index==1 or path~=paths[1]) and current() then
+            local saved=require('weread.lib.chapter_link_worker').read_combined({book_id=book_id},path,uid)
+            if saved and compatible(saved.identity.book_version) then return true end
+        end
+    end
+    if scope then
+        local cache=require('weread.lib.native_direct_cache')
+        for _,entry in ipairs(cache.list(settings,scope.vid,book_id,current,uid) or {}) do
+            if entry.missing_images==0 and compatible(entry.book_version) and cache.open(settings,scope.vid,book_id,entry,current) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function M.run(settings, client, book, chapter, context, expected_scope, expected_fingerprint, expected_native_fingerprint, saved_check)
     local auth_result = WorkerSettings.capture(settings)
     local scope=expected_scope or settings.get_auth_scope and settings:get_auth_scope()
     local native_selected
@@ -30,6 +56,11 @@ function M.run(settings, client, book, chapter, context, expected_scope, expecte
         check_current()
         if expected_fingerprint and WorkerSettings.fingerprint(settings)~=expected_fingerprint then
             error('chapter_prefetch/session_changed',0)
+        end
+        if saved_check and has_saved_chapter(settings,book,chapter,scope,saved_check,check_current) then
+            check_current()
+            return {already_saved=true,book_id=tostring(book.book_id or book.bookId),
+                chapter_uid=tostring(chapter.chapterUid or chapter.chapterId)}
         end
         if expected_native_fingerprint then
             native_selected=require('weread.lib.native_read_access').capture(settings)

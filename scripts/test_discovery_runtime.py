@@ -78,7 +78,7 @@ def main():
     parser.add_argument('--download-auth-renewal',choices=('reader','chapter','repeat401'),help='Renew an expired full-book download once')
     parser.add_argument('--catalog-auth-recovery',choices=('reader','catalog','repeat401','limited','refresh'),help='Renew an expired catalog before full download')
     parser.add_argument('--manual-auth-recovery',choices=('single','single-reader','single-repeat','selected'),help='Renew an expired selected chapter download')
-    parser.add_argument('--prefetch-condition',choices=('expired','promoted-expired','promoted-recovery','promoted-success','large-id','identity-conflict','identity-change','rate','stale','account','auth-race','before-commit','suspend','auto-renew','auto-reader','auto-style','auto-txt','auto-repeat','auto-cancel','auto-manual','auto-changed','auto-catalog-cancel'),help='Check background chapter failure and selection ownership')
+    parser.add_argument('--prefetch-condition',choices=('expired','promoted-expired','promoted-recovery','promoted-success','large-id','identity-conflict','identity-change','rate','stale','account','auth-race','before-commit','suspend','auto-renew','auto-reader','auto-style','auto-txt','auto-repeat','auto-cancel','auto-manual','auto-changed','auto-catalog-cancel','saved-copies'),help='Check background chapter failure and selection ownership')
     parser.add_argument('--content-format',choices=('epub','txt'),default='epub')
     parser.add_argument('--resume-handoff',action='store_true',help='Check exact reading transfer from a chapter to the full EPUB')
     parser.add_argument('--process-loss', choices=('before-state-commit','before-dispatch','after-apply','before-readback'),
@@ -330,6 +330,10 @@ def main():
                 assert observed.get('scenario')=='large-id' and observed.get('result')=='PASS'
                 assert observed.get('promoted_opened') and observed.get('reader_exact_book_id')
                 assert observed.get('shadow_foreign_preserved') and observed.get('reader_annotation_not_bound')
+            if args.prefetch_condition=='saved-copies' and result.returncode==0:
+                observed=json.loads((root/'evidence/prefetch-condition.json').read_text())
+                assert observed==dict(result='PASS',scenario='saved-copies',cached_chapter_requests=0,
+                    damaged_chapter_requests=1,late_selection_requests=1,prefetch_notice_suppressed=True)
             if args.cached_resume_numeric_keys and result.returncode==0:
                 log.flush(); raw=(root/'evidence/runtime.log').read_bytes(); marker=b'\nWEREAD_NUMERIC_CACHE_RESUME='
                 assert raw.count(marker)==1, 'numeric-cache resume fixture did not run'
