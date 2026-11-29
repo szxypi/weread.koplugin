@@ -122,6 +122,7 @@ if no_login_fallback then
     assert(not plugin.settings:get_auth_scope() and not plugin.library_db:accountKey())
     local before=tonumber(network[0])
     assert(plugin:showEndOfBookDialog(book_id))
+    wait(function() return not plugin._cached_chapter_open end)
     local dialog=assert(UI:getTopmostVisibleWidget());local selected
     for _i,row in ipairs(dialog.buttons) do for _j,item in ipairs(row) do
         if item.text==require('weread.lib.i18n').tr('Search entire book') then selected=item end
@@ -268,6 +269,8 @@ for _i,row in ipairs(quick.buttons) do for _j,item in ipairs(row) do
 end end
 assert(button and button.enabled~=false);button.callback()
 wait(function() return plugin._book_search_owner and plugin._book_search_owner.input end)
+assert(type(plugin._book_search_owner.chapters)=='function' and not plugin._book_search_owner.job,
+    'online search loaded the local catalog before accepting a query')
 local Search=require('weread.lib.book_search')
 -- A cancelled first request must not dispatch after the busy indicator closes.
 local original_fetch=Search.fetch
@@ -314,8 +317,9 @@ if cancel_resume then
     owner=assert(plugin._book_search_owner);owner.input:setInputText('amberneedle');owner.input.buttons[1][2].callback()
 else
     local retry
+    local retry_label=owner.state and 'Load more results' or 'Retry search'
     for _i,item in ipairs(owner.menu.item_table) do
-        if item.text==require('weread.lib.i18n').tr(catalog_missing and 'Retry search' or 'Load more results') then retry=item end
+        if item.text==require('weread.lib.i18n').tr(retry_label) then retry=item end
     end
     assert(retry,'cancelled search could not be retried');owner.menu:onMenuSelect(retry)
 end

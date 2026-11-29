@@ -4,6 +4,7 @@ local Access=require('weread.lib.read_access')
 local Catalog=require('weread.lib.chapter_catalog')
 local Search=require('weread.lib.cached_book_search')
 local Target=require('weread.lib.cached_search_target')
+local Transfer=require('weread.lib.search_catalog_transfer')
 local Navigation=require('weread.ui.my_mark_navigation')
 local Popup=require('weread.ui.shelf_popup')
 local Reading=require('weread.ui.book_reading')
@@ -94,6 +95,16 @@ render=function(host,owner)
     if not current(host,owner) or not owner.menu then return end
     Popup.redraw(owner.menu,function()
         if not current(host,owner) then return end
+        if not owner.queue then
+            local item={text=_('Loading chapter list...'),select_enabled=false}
+            if not owner.job then
+                item={text=_('Continue searching downloaded chapters'),callback=function()
+                    if current(host,owner) then start(host,owner) end
+                end}
+            end
+            owner.menu:switchItemTable(nil,{item})
+            return
+        end
         local items={}
         if not owner.show_previous and not owner.finished and not owner.job and not owner.limit and not owner.download then
             items[#items+1]={text=_('Continue searching downloaded chapters'),callback=function()
@@ -255,18 +266,65 @@ local function accept_scan(owner,result,request)
     return true
 end
 
-start=function(host,owner)
-    if not current(host,owner) or owner.job or owner.navigation or owner.download or owner.finished or owner.limit or owner.show_previous then return false end
+local function prepare_plan(host,owner,job)
+    local ok,worker=pcall(function()
+        return owner.catalog_worker or require('weread.lib.memory_worker'):new{
+            scheduler=UI,codec=host.client,max_bytes=8*1024*1024,fast_start=true}
+    end)
+    if not ok or not worker then
+        stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.'));return false
+    end
+    owner.catalog_worker=worker
+    local receive,finish=Transfer.reader(host.client)
+    local function complete(success)
+        if owner.job~=job then return end
+        if not current(host,owner) then M.cancel(host);return end
+        local result=finish(success)
+        if not result or not result.queue then
+            stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.'));return
+        end
+        owner.queue,owner.titles,owner.catalog=result.queue,result.titles,result.chapters
+        owner.full,owner.missing,owner.total=result.full,result.missing,result.total
+        owner.catalog_missing=not owner.catalog
+        owner.discovery_pending=owner.full~=nil and (owner.catalog_missing or #owner.queue>M.MAX_SCANS_PER_WORKER)
+        owner.initial_catalog=nil
+        start(host,owner,job)
+    end
+    local called,started=pcall(worker.start_stream,worker,function(send)
+        local book=Access.load_cached_book(host.settings,owner.id)
+        if not book then return end
+        local chapters=owner.initial_catalog
+        if type(chapters)=='function' then chapters=chapters(book) end
+        chapters=Reading.catalog(chapters)
+        local full
+        if type(host.getFullBookCachePath)=='function' then
+            local checked,value=pcall(host.getFullBookCachePath,host,book)
+            if checked then full=nonempty_path(value) end
+        end
+        local entries,missing,total=queue(book,chapters,owner.file,full)
+        if entries then Transfer.write(host.client,{chapters=chapters,queue=entries,full=full,missing=missing,total=total},send) end
+    end,receive,complete)
+    if not called or not started then complete(false);return false end
+    return true
+end
+
+start=function(host,owner,job)
+    if not current(host,owner) or owner.job~=job or owner.navigation or owner.download or owner.finished or owner.limit or owner.show_previous then return false end
+    if not job then
+        job={};owner.job=job
+        host:showBusy(_('Searching downloaded chapters…\nTap or press a key to stop.'),function()
+            if owner.job==job then stop(host,owner);render(host,owner) end
+        end)
+        job.busy=host.busy_message
+    end
+    if not owner.queue then return prepare_plan(host,owner,job) end
     local ok,worker=pcall(function()
         return owner.worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=4*1024*1024}
     end)
-    if not ok or not worker then host:showInfo(_('Could not search downloaded chapters.'));return false end
+    if not ok or not worker then
+        stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.'));return false
+    end
     owner.worker=worker
-    local job={};owner.job=job
-    host:showBusy(_('Searching downloaded chapters…\nTap or press a key to stop.'),function()
-        if owner.job==job then stop(host,owner);render(host,owner) end
-    end)
-    job.busy=host.busy_message
     local step
     step=function()
         owner.task=nil
@@ -534,23 +592,15 @@ function M.open(host,id,chapters,initial_keyword)
     if not document or not document.file or not host.library_db then return false end
     local scope=host.settings:get_auth_scope()
     if scope and not host.settings:auth_scope_matches(scope) then return false end
-    local book=host.settings:get_book(id)
-    if type(book)~='table' then return false end
-    local full
-    if type(host.getFullBookCachePath)=='function' then
-        local ok,value=pcall(host.getFullBookCachePath,host,book);if ok then full=value end
-    end
-    full=nonempty_path(full)
-    chapters=Reading.catalog(chapters)
-    local entries,missing,total,catalog_missing=queue(book,chapters,document.file,full)
-    if not entries then host:showInfo(_('Could not search downloaded chapters.'));return false end
+    local indexes=host.settings.get_book_indexes and host.settings:get_book_indexes()
+    if indexes then
+        if not Access.cached_book(indexes,id) then return false end
+    elseif type(host.settings:get_book(id))~='table' then return false end
     if host.cancelBookSearch then host:cancelBookSearch() else M.cancel(host) end
     local owner={id=id,scope=scope,auth_epoch=host.settings:get('auth_epoch',0),account=host.library_db:accountKey(),
         document=document,file=document.file,session=host._reader_session_gen or 0,local_search=true,search_results=true,
-        queue=entries,missing=missing,total=total,catalog_missing=catalog_missing,catalog=chapters,
-        full=full,discovery_pending=full~=nil and (catalog_missing or #entries>M.MAX_SCANS_PER_WORKER),
+        initial_catalog=chapters,
         checked=0,index=1,from=1,unresolved=0,value={},titles={},page=1}
-    for _i,entry in ipairs(entries) do owner.titles[entry.uid]=entry.title end
     host._cached_book_search_owner=owner
     local Input=require('ui/widget/inputdialog');local input
     local function search(ignore_ascii_case)
@@ -568,7 +618,7 @@ function M.open(host,id,chapters,initial_keyword)
                 if host._cached_book_search_owner==owner then owner.menu=nil;M.cancel(host) end
                 if closed then return closed(instance,...) end
             end
-            render(host,owner);start(host,owner)
+            start(host,owner)
         end
     end
     input=Input:new{title=_('Search downloaded chapters (ignores spaces)'),input=initial_keyword or '',buttons={{

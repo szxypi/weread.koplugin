@@ -63,9 +63,23 @@ package.preload['weread.ui.my_mark_navigation']=function() return {
     cancel=function(_host,owner) owner.navigation=nil end,
 } end
 local worker,starts=nil,0
+local encoded_rows={}
+local defer_plan,plan_task
 package.preload['weread.lib.memory_worker']=function() return {new=function()
     local instance={}
     function instance:start(task,callback) self.task,self.callback=task,callback;worker=self;starts=starts+1;return true end
+    function instance:start_stream(produce,receive,complete)
+        local function run()
+            local sent=produce(function(bytes)
+                local accepted=receive(bytes)
+                while type(accepted)=='function' do accepted=accepted() end
+                return accepted==true
+            end)
+            complete(sent~=false)
+        end
+        if defer_plan then plan_task=run else run() end
+        return true
+    end
     function instance:cancel() self.cancelled=true end
     function instance:complete() self.callback(self.task()) end
     return instance
@@ -77,7 +91,10 @@ local checks=0
 local function expect(value,label) checks=checks+1;if not value then error(label) end end
 local account,scope,epoch='account',{vid='123',epoch=1},1
 local book={book_id='CB_Synthetic',cached_chapters={['1']='/one.epub',['2']='/two.epub'}}
-local host={ui={document={file='/one.epub'}},_reader_session_gen=1,client={},
+local host={ui={document={file='/one.epub'}},_reader_session_gen=1,client={
+    json_encode=function(_,row) encoded_rows[#encoded_rows+1]=row;return tostring(#encoded_rows) end,
+    json_decode=function(_,value) return encoded_rows[tonumber(value)] end,
+    },
     settings={get_auth_scope=function() return scope end,auth_scope_matches=function(_self,value) return value==scope end,
         get=function(_self,key,default) if key=='auth_epoch' then return epoch end;return default end,
         get_book=function() return book end},library_db={accountKey=function() return account end,
@@ -117,6 +134,21 @@ local function hit_item(owner,index)
     local hit=owner.value[index]
     return assert(find_item(owner.menu,owner.titles[hit.chapter_uid]..' · '..hit.context))
 end
+do
+    defer_plan=true
+    local loads=0
+    local function catalog() loads=loads+1;return chapters end
+    local pending=open(catalog)
+    expect(loads==0 and not pending.queue and pending.job,'reading the search catalog blocked input or submission')
+    local old_result=assert(plan_task)
+    host.busy_message.cancel();old_result()
+    expect(not pending.queue and not pending.job and pending.menu.items[1].text=='Continue searching downloaded chapters',
+        'cancelled search preparation installed a late plan')
+    pending.menu.items[1].callback();assert(plan_task)()
+    expect(pending.queue and pending.total==3 and pending.job and loads==2,'resuming did not prepare the pending query')
+    Cached.cancel(host)
+    defer_plan=false
+end
 local owner=open(chapters)
 expect(owner.job and owner.total==3 and owner.missing==1,'offline search did not begin with partial coverage')
 worker:complete();expect(#owner.value==1 and owner.checked==1 and scheduled and last_case==false,'first downloaded chapter did not advance')
@@ -129,13 +161,13 @@ expect(navigations==1 and owner.navigation.row.chapterUid==2,'cached result did 
 Cached.cancel(host)
 
 host.getFullBookCachePath=function() return '/full.epub' end
-expect(Cached.open(host,'CB_Synthetic',{chapters[1]}),'single-chapter search did not open')
-expect(table.concat(host._cached_book_search_owner.queue[1].paths,',')=='/one.epub,/full.epub',
+owner=open({chapters[1]})
+expect(table.concat(owner.queue[1].paths,',')=='/one.epub,/full.epub',
     'mapped chapter and full book were reordered or duplicated')
 Cached.cancel(host)
 host.ui.document.file='/full.epub'
-expect(Cached.open(host,'CB_Synthetic',{chapters[1]}),'full book search did not open')
-expect(table.concat(host._cached_book_search_owner.queue[1].paths,',')=='/full.epub,/one.epub',
+owner=open({chapters[1]})
+expect(table.concat(owner.queue[1].paths,',')=='/full.epub,/one.epub',
     'the open full book was not preferred')
 Cached.cancel(host)
 host.getFullBookCachePath=nil;host.ui.document.file='/one.epub'

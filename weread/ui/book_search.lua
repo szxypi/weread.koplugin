@@ -2,6 +2,7 @@
 -- the existing source-navigation worker verifies the selected original text.
 local Search=require('weread.lib.book_search')
 local Target=require('weread.lib.book_search_target')
+local Transfer=require('weread.lib.search_catalog_transfer')
 local Access=require('weread.lib.read_access')
 local Protocol=require('weread.lib.protocol')
 local Reading=require('weread.ui.book_reading')
@@ -274,7 +275,7 @@ choose_chapter=function(host,owner)
     return Popup.show(owner.menu,dialog)
 end
 
-local function begin_work(host,owner,task,done)
+local function begin_work(host,owner,task,done,stream_catalog)
     if not current(host,owner) or owner.job or owner.recovery or owner.navigation then return false end
     local job={};owner.job=job
     host:showBusy(_('Searching this book…\nTap or press a key to cancel.'),function()
@@ -286,11 +287,20 @@ local function begin_work(host,owner,task,done)
     end)
     if not ok or not worker then stop_work(host,owner);return false end
     owner.worker=worker
-    local called,started=pcall(worker.start,worker,task,function(value)
+    local function complete(value)
         if owner.job~=job then return end
         if not current(host,owner) then M.cancel(host);return end
         stop_work(host,owner);done(value)
-    end)
+    end
+    local called,started
+    if stream_catalog then
+        local receive,finish=Transfer.reader(host.client)
+        called,started=pcall(worker.start_stream,worker,function(send)
+            Transfer.write(host.client,task(),send)
+        end,receive,function(ok_stream) complete(finish(ok_stream)) end)
+    else
+        called,started=pcall(worker.start,worker,task,complete)
+    end
     if not called or not started then stop_work(host,owner);return false end
     return true
 end
@@ -404,10 +414,22 @@ end
 
 local function prepare_catalog(host,owner,chapters)
     owner.retry=function() prepare_catalog(host,owner,chapters) end
-    local prepared=Reading.catalog(chapters)
-    if prepared then begin_search(host,owner,prepared);return end
+    if type(chapters)=='table' then
+        local prepared=Reading.catalog(chapters)
+        if prepared then begin_search(host,owner,prepared);return end
+    end
     if not NetworkLink.available(host) then
         offline_search(host,owner);return
+    end
+    if type(chapters)=='function' then
+        local started=begin_work(host,owner,function()
+            return {chapters=Reading.catalog(chapters())}
+        end,function(result)
+            if result and result.chapters then begin_search(host,owner,result.chapters)
+            else prepare_catalog(host,owner,nil) end
+        end,true)
+        if not started then owner.local_available=true;render(host,owner);host:showInfo(_('Could not load this book\'s chapter list.')) end
+        return
     end
     local WorkerSettings=require('weread.lib.worker_settings')
     local fingerprint=WorkerSettings.fingerprint(host.settings)

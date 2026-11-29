@@ -200,9 +200,11 @@ for i=1,2 do
 end
 if long_catalog then
     local last=chapters[2]
+    -- The separate-download fixture exceeds the single worker message limit.
+    local long_title=long_full and '' or string.rep('长目录标题',36)
     for i=2,long_catalog-1 do
         local uid=tostring(i)
-        local chapter={chapterUid=uid,chapterIdx=i,title='合成章节 '..i,wordCount=1000}
+        local chapter={chapterUid=uid,chapterIdx=i,title='合成章节 '..i..long_title,wordCount=1000}
         chapters[i]=chapter
         if long_full then
             local raw='<html><body><p>Ordinary synthetic chapter '..uid..'</p></body></html>'
@@ -322,6 +324,18 @@ local quick=assert(UI:getTopmostVisibleWidget());local button
 for _i,row in ipairs(quick.buttons) do for _j,item in ipairs(row) do
     if item.text==require('weread.lib.i18n').tr('Search downloaded chapters') then button=item end
 end end
+local pid=tonumber(require('ffi').C.getpid())
+local ensure,full_path=plugin.ensureChaptersLoaded,plugin.getFullBookCachePath
+local slow_plan=true
+function plugin:ensureChaptersLoaded(...)
+    assert(tonumber(require('ffi').C.getpid())~=pid,'search input read the full catalog on the interface')
+    if slow_plan then socket.sleep(.8) end
+    return ensure(self,...)
+end
+function plugin:getFullBookCachePath(...)
+    assert(tonumber(require('ffi').C.getpid())~=pid,'search input inspected the EPUB on the interface')
+    return full_path(self,...)
+end
 assert(button and button.enabled~=false);button.callback()
 wait(function() return plugin._cached_book_search_owner and plugin._cached_book_search_owner.input end)
 local Search=require('weread.lib.cached_book_search');local original=Search.scan;local original_discover=Search.discover
@@ -338,11 +352,24 @@ end
 local keyword=canonical_case=='source' and 'ÉCLAIR'
     or canonical_case=='query' and ('E'..string.char(204,129)..'CLAIR')
     or unicode_case and 'STRASSE' or ignore_case and 'AmBeRnEeDlE' or 'amberneedle'
+assert(not owner.queue and not owner.catalog_worker,'search read the catalog before accepting a query')
 owner.input:setInputText(keyword)
 if ignore_case then owner.input.buttons[2][1].callback() else owner.input.buttons[1][2].callback() end
+local tick=false;UI:nextTick(function() tick=true end)
+wait(function() return tick and owner.catalog_worker and owner.catalog_worker.job end)
+assert(not owner.queue and plugin.busy_message)
+local planning=owner.catalog_worker.job.pid
+plugin.busy_message:onTapClose()
+wait(function() return require('ffi/util').isSubProcessDone(planning) end)
+assert(not owner.queue and not owner.job and #owner.value==0,'cancelled catalog loading published a plan')
+slow_plan=false
+owner.menu:onMenuSelect(owner.menu.item_table[1])
+local resumed_busy=assert(plugin.busy_message)
 wait(function() return owner.worker and owner.worker.job end)
-local pid=owner.worker.job.pid;assert(plugin.busy_message);plugin.busy_message:onTapClose()
-wait(function() return require('ffi/util').isSubProcessDone(pid) end)
+assert(plugin.busy_message==resumed_busy,'preparation and scanning repainted the waiting dialog')
+plugin.ensureChaptersLoaded,plugin.getFullBookCachePath=ensure,full_path
+local scan_pid=owner.worker.job.pid;assert(plugin.busy_message);plugin.busy_message:onTapClose()
+wait(function() return require('ffi/util').isSubProcessDone(scan_pid) end)
 assert(not owner.job and #owner.value==0);Search.scan=original;Search.discover=original_discover
 if damaged then
     Search.scan=function(input,read_archive)

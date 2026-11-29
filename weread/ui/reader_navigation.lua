@@ -223,10 +223,9 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     end
     local has_catalog=chapters~=nil or projection and projection.has_catalog
     local downloaded_only=not has_catalog and has_saved_chapters
-    local function catalog_for_action()
-        if not projection or not projection.has_catalog then return chapters,book end
-        local fresh=read_current_book()
-        if fresh then return self:ensureChaptersLoaded(fresh,true),fresh end
+    local function search_catalog(book_record)
+        local fresh=book_record or ReadAccess.load_cached_book(self.settings,book_id)
+        if matching_book(fresh) then return self:ensureChaptersLoaded(fresh,true) end
     end
     local function chapter_id(ch) return ch and tostring(ch.chapterUid or ch.chapterId or '') or nil end
     local current_id,previous_id,next_id=chapter_id(current_chapter),chapter_id(previous_chapter),chapter_id(next_chapter)
@@ -375,7 +374,6 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
                         end
                     end
                 end
-                local search_catalog=catalog_for_action()
                 require('weread.ui.book_search').open(self,tostring(book_id),search_catalog,uid)
             end
         end,
@@ -386,7 +384,6 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             if self.ui == reader_ui and reader_ui.document == document and document.file == file_path
                 and (self._reader_session_gen or 0)==reader_session and same_scope
                 and self.settings:get('auth_epoch',0)==search_epoch then
-                local search_catalog=catalog_for_action()
                 require('weread.ui.cached_book_search').open(self,tostring(book_id),search_catalog)
             end
         end,
