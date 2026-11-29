@@ -288,6 +288,7 @@ else
         return
     end
     local standard_record
+    local fallback_to_eink=input.mode:match('^fallback_eink_')
     if input.standard then
         local file=assert(io.open(home..'/standard-record','rb'))
         standard_record=json.decode(assert(file:read('*a')));file:close()
@@ -296,7 +297,9 @@ else
         book.cached_full_book=input.standard
         book._library_account_key=host.library_db:accountKey()
         host.settings:set('books',books);host.settings:flush()
-        assert(host.settings:patch_reading_state(id,{native_home_resume=standard_record.native,
+        local pointer=standard_record.native
+        if fallback_to_eink then pointer=false end
+        assert(host.settings:patch_reading_state(id,{native_home_resume=pointer,
             home_recent_at=standard_record.native.at,home_recent_account=book._library_account_key}))
     end
     local original_resume_file_id
@@ -423,6 +426,47 @@ else
         assert(selected and type(saved.title)=='string' and saved.title~='' and selected.title==saved.title,
             'native search book not listed on home')
     else assert(selected and selected.title=='Synthetic book','native chapter not listed on home') end
+    if fallback_to_eink then
+        require('ui/network/manager').isConnected=function() return false end
+        local file=assert(io.open(input.standard,'rb'));local original=assert(file:read('*a'));file:close()
+        local missing=input.mode=='fallback_eink_missing_home'
+        local cancel=input.mode=='fallback_eink_downloads_cancel'
+        if missing then assert(os.rename(input.standard,input.standard..'.moved')) end
+        if input.mode:match('^fallback_eink_downloads') then
+            require('weread.ui.download_library').show(host)
+            pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
+            view=assert(host.shelf_view)
+            local row=assert(view.books[1]);assert(#view.books==1 and row._download_standard and row._download_eink)
+            view.on_hold(row)
+            local action=assert(view._shelf_popup).buttons[1][1]
+            assert(action.text==require('weread.lib.plugin_util').tr('Continue reading'));action.callback()
+        else
+            assert(selected._cached,'the recent book had no download badge')
+            view.on_select(selected)
+        end
+        pump(function() return host._native_direct_reading and host._native_direct_reading.menu end)
+        local ctx=assert(host._native_direct_reading)
+        local menu=assert(ctx.menu);assert(ctx.offline and not Reader.instance and #menu.item_table==2)
+        assert(menu.subtitle==require('weread.lib.plugin_util').tr('The standard download is unavailable. Choose a saved E-Ink chapter.'))
+        if cancel then
+            UI:close(menu)
+            assert(not Reader.instance and not host._native_direct_reading and host.shelf_view==view)
+            local saved=assert(host.settings:get_book(id))
+            assert(saved.cached_full_book==input.standard and not saved.native_home_resume)
+        else
+            menu:onMenuSelect(menu.item_table[1]);pump(function() return Reader.instance end)
+            local document=Reader.instance.document
+            local saved=assert(io.open(home..'/anchor','rb'));local anchor=assert(saved:read('*a'));saved:close()
+            assert(document.file==input.path and document:isXPointerInCurrentPage(anchor),'E-Ink copy lost its own reading position')
+        end
+        if missing then
+            assert(not io.open(input.standard,'rb'),'missing EPUB was replaced')
+            assert(os.rename(input.standard..'.moved',input.standard))
+        end
+        file=assert(io.open(input.standard,'rb'));assert(file:read('*a')==original);file:close()
+        print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
+        os.exit(0)
+    end
     if input.mode:match('^select_') then
         assert(standard_record)
         require('ui/network/manager').isConnected=function() return false end

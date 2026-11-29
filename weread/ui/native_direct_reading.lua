@@ -194,7 +194,7 @@ function M.start(host,book,view,options)
     local id=Protocol.id(book.book_id or book.bookId)
     if not id then return false end
     local cached=type(options)=='table' and options.cached==true
-    local offline_notice=cached and from_reader and options.offline_notice
+    local offline_notice=cached and options.offline_notice
     local offline=cached or not connected(host)
     local repair_images=type(options)=='table' and options.repair_images==true
     local batch=repair_images or type(options)=='table' and options.batch==true
@@ -450,7 +450,7 @@ function M.start(host,book,view,options)
                     cached_standard_copy,open_cached_standard)
                 return
             end
-            fail(offline_notice or fallback_reason or 'No usable saved E-Ink chapters for this book and account. Existing files are kept.',
+            fail(from_reader and offline_notice or fallback_reason or 'No usable saved E-Ink chapters for this book and account. Existing files are kept.',
                 nil,offer_standard);return
         end
         close_busy()

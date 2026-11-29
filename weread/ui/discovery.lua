@@ -177,9 +177,13 @@ function M:showDiscoveryPage(tab, books, options)
                     if resume.can_resume(self,stored,id) then resume.open(self,stored,id,view,current)
                     else self:showBookRecord(book) end
                 elseif stored then
-                    local origin={owner=view,current=current}
+                    local origin={owner=view,current=current,saved_eink_fallback=book._cached==true}
                     if book._cached and self:bookRecordHasDownload(stored) then
                         self:startBookReading(stored,nil,origin,{record=stored,standard=true})
+                    elseif book._cached and (stored.cached_full_book or stored.cached_file
+                        or type(stored.cached_chapters)=='table' and next(stored.cached_chapters))
+                        and not self:isNetworkConnected() then
+                        self:readCachedCopy(stored,nil,origin)
                     else
                         local function details() if current() then self:showBookRecord(book) end end
                         if not require('weread.ui.checkpoint_reading').resume(self,stored,nil,nil,origin,details) then details() end

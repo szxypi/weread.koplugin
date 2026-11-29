@@ -196,7 +196,9 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
             assert server.chapters == chapter_requests
 
 
-def run(runtime, read_entries_only=False):
+def run(runtime, read_entries_only=False, offline_fallback_only=False):
+    fallback_modes = ('fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
+                      'fallback_eink_downloads_cancel')
     server = ThreadingHTTPServer(('127.0.0.1', 0), ResumeHandler)
     server.cloud_chapter = None
     server.txt_chapter = False
@@ -210,11 +212,12 @@ def run(runtime, read_entries_only=False):
             subprocess.run(['bash', str(REPO/'scripts/package_release.sh'), str(candidate)], cwd=REPO,
                            check=True, capture_output=True)
             for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
-                for entry in ('details_txt_start', 'shelf_txt_start', 'details_txt_exact', 'shelf_txt_exact', 'shelf_txt_missing', 'details_txt_wrong',
-                              'details_txt', 'shelf_txt', 'details_preferred', 'shelf_preferred', 'details', 'details_exact',
-                              'details_new', 'catalog', 'catalog_pending', 'shelf', 'shelf_new', 'shelf_partial',
-                              'shelf_partial_offline', 'shelf_legacy'):
-                    check_read_entry(runtime, candidate, server, width, height, dpi, entry)
+                if not offline_fallback_only:
+                    for entry in ('details_txt_start', 'shelf_txt_start', 'details_txt_exact', 'shelf_txt_exact',
+                                  'shelf_txt_missing', 'details_txt_wrong', 'details_txt', 'shelf_txt', 'details_preferred',
+                                  'shelf_preferred', 'details', 'details_exact', 'details_new', 'catalog', 'catalog_pending',
+                                  'shelf', 'shelf_new', 'shelf_partial', 'shelf_partial_offline', 'shelf_legacy'):
+                        check_read_entry(runtime, candidate, server, width, height, dpi, entry)
                 server.cloud_chapter = None
                 if read_entries_only:
                     continue
@@ -244,15 +247,21 @@ def run(runtime, read_entries_only=False):
                     standard_path = root/'standard.epub'
                     standard_bytes = build_reading()
                     standard_path.write_bytes(standard_bytes)
-                    for mode in ('downloads_inventory', 'record_alternative', 'record_suspended', 'close_home', 'quick_home', 'quick_shelf', 'quick_store',
-                                 'shelf_close', 'shelf_close_prior', 'reopen', 'invalid_resume', 'detail', 'shelf_detail',
-                                 'detail_closed', 'downloads', 'damage', 'shelf_damage', 'no_alternative',
-                                 'detail_damage', 'downloads_choose', 'quick_choose',
-                                 'downloads_repair', 'downloads_repair_unwritable', 'downloads_missing_all',
-                                 'downloads_pending', 'downloads_discard', 'record_standard', 'select_standard_detail',
-                                 'select_standard_downloads', 'select_native_downloads', 'select_removed_downloads',
-                                 'standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads', 'switch'):
+                    modes = ('record', 'record_standard') if offline_fallback_only else (
+                        'downloads_inventory', 'record_alternative', 'record_suspended', 'close_home', 'quick_home',
+                        'quick_shelf', 'quick_store', 'shelf_close', 'shelf_close_prior', 'reopen', 'invalid_resume',
+                        'detail', 'shelf_detail', 'detail_closed', 'downloads', 'damage', 'shelf_damage', 'no_alternative',
+                        'detail_damage', 'downloads_choose', 'quick_choose', 'downloads_repair',
+                        'downloads_repair_unwritable', 'downloads_missing_all', 'downloads_pending', 'downloads_discard',
+                        'record_standard', 'select_standard_detail', 'select_standard_downloads', 'select_native_downloads',
+                        'select_removed_downloads', 'standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf',
+                        'standard_downloads')
+                    for mode in (*modes, *fallback_modes, 'switch'):
                         standard = mode.startswith('standard_')
+                        fallback = mode in fallback_modes
+                        damaged_standard = fallback and mode != 'fallback_eink_missing_home'
+                        if damaged_standard:
+                            standard_path.write_bytes(b'damaged EPUB fixture')
                         receipt = path.parent/'receipt.txt'
                         original = receipt.read_bytes() if standard or mode in ('damage', 'detail_damage', 'no_alternative') else None
                         repair = mode in ('downloads_repair', 'downloads_repair_unwritable', 'downloads_missing_all')
@@ -273,13 +282,16 @@ def run(runtime, read_entries_only=False):
                                     alternative=str(alternative))
                         if mode == 'record_standard':
                             case['path'] = str(standard_path)
-                        if standard or mode.startswith('select_'):
+                        if standard or fallback or mode.startswith('select_'):
                             case['standard'] = str(standard_path)
                         child = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_home_resume_probe.lua'),
                                                 str(REPO)], input=json.dumps(case), text=True,
                                                env=env, cwd=runtime, capture_output=True, timeout=150)
                         assert frame(child, 'WEREAD_NATIVE_HOME=', f'{width}x{height} {mode}') == dict(
                             ok=True, mode=mode, network_blocked=True)
+                        if damaged_standard:
+                            assert standard_path.read_bytes() == b'damaged EPUB fixture'
+                            standard_path.write_bytes(standard_bytes)
                         if original is not None:
                             assert receipt.read_bytes() == original+b'corrupt'
                             receipt.write_bytes(original)
@@ -292,6 +304,10 @@ def run(runtime, read_entries_only=False):
                             assert marker.read_text() == expected
                     assert standard_path.read_bytes() == standard_bytes
                     assert server.chapters == ['37', '38'] and server.valid and not server.leaked
+        if not read_entries_only:
+            print('PASS: missing or damaged standard downloads offer saved E-Ink chapters offline at both sizes')
+        if offline_fallback_only:
+            return
         print('PASS: native-only reading and catalogs from details and bookshelf, and offline details reopening at both sizes')
         print('PASS: preferred E-Ink reading with both authorizations from bookstore details and bookshelf at both sizes')
         print('PASS: partial downloads keep cloud chapter selection online and are selectable offline at both sizes')
@@ -317,6 +333,8 @@ def run(runtime, read_entries_only=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--koreader', type=Path, required=True)
-    parser.add_argument('--read-entries-only', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--read-entries-only', action='store_true')
+    modes.add_argument('--offline-fallback-only', action='store_true')
     args=parser.parse_args()
-    run(args.koreader.resolve(), args.read_entries_only)
+    run(args.koreader.resolve(), args.read_entries_only, args.offline_fallback_only)
