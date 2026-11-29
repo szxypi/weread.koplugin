@@ -210,7 +210,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                       'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
                       'fallback_eink_catalog_online', 'fallback_eink_catalog_unavailable', 'fallback_eink_catalog_limited',
                       'fallback_eink_catalog_badges', 'fallback_eink_catalog_badges_invalid',
-                      'fallback_eink_catalog_badges_standard', 'fallback_eink_reader')
+                      'fallback_eink_catalog_badges_standard', 'fallback_eink_reader', 'fallback_eink_checkpoint_adjacent')
     server = ThreadingHTTPServer(('127.0.0.1', 0), ResumeHandler)
     server.cloud_chapter = None
     server.txt_chapter = False
@@ -274,7 +274,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                         cases = ('record', 'record_standard', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
                                  'fallback_eink_catalog_online', 'fallback_eink_catalog_unavailable', 'fallback_eink_catalog_limited')
                     if mixed_navigation_only:
-                        cases = ('record', 'fallback_eink_reader')
+                        cases = ('record', 'fallback_eink_checkpoint_adjacent')
                     for mode in cases:
                         standard = mode.startswith('standard_')
                         fallback = mode in fallback_modes
@@ -308,9 +308,13 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                             case['path'] = str(standard_path)
                         if standard or fallback or mode.startswith('select_'):
                             case['standard'] = str(standard_path)
-                        child = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_home_resume_probe.lua'),
-                                                str(REPO)], input=json.dumps(case), text=True,
-                                               env=env, cwd=runtime, capture_output=True, timeout=150)
+                        try:
+                            child = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_home_resume_probe.lua'),
+                                                    str(REPO)], input=json.dumps(case), text=True,
+                                                   env=env, cwd=runtime, capture_output=True, timeout=150)
+                        except subprocess.TimeoutExpired as error:
+                            trace = (error.stdout or b'')[-6000:] + (error.stderr or b'')[-6000:]
+                            raise AssertionError(f'{width}x{height} {mode} timed out\n{trace.decode(errors="replace")}') from None
                         assert frame(child, 'WEREAD_NATIVE_HOME=', f'{width}x{height} {mode}') == dict(
                             ok=True, mode=mode, network_blocked=True)
                         if mode == 'reopen_outage':
@@ -340,7 +344,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
             print('PASS: missing ordinary catalog falls back to saved E-Ink chapters after HTTP 503 or 429 at both sizes')
             return
         if mixed_navigation_only:
-            print('PASS: mixed-format adjacent navigation and paused-download chapter recovery at both sizes')
+            print('PASS: E-Ink reader opened adjacent chapters from paused full and selected downloads at both sizes')
             return
         if not read_entries_only:
             print('PASS: E-Ink recovery offers a checked standard download, cancels a slow check and reopens its saved page at both sizes')

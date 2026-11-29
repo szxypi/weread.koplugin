@@ -323,7 +323,7 @@ else
         print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
         return
     end
-    if input.mode=='fallback_eink_reader' then
+    if input.mode=='fallback_eink_reader' or input.mode=='fallback_eink_checkpoint_adjacent' then
         dofile(arg[1]..'/spec/koreader/standard_reader_eink_fallback_case.lua')(input,id,host,home,pump)
         print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
         return
