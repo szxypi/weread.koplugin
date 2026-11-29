@@ -2,11 +2,12 @@
 local Cache=require('weread.lib.cached_book_search')
 local Open=require('weread.ui.cached_chapter_open')
 local Access=require('weread.lib.read_access')
+local Catalog=require('weread.lib.cached_catalog_snapshot')
+local Claims=require('weread.lib.chapter_cache_claim')
 local Context=require('weread.lib.source_context')
 local Hint=require('weread.lib.unindexed_resume')
 local Scope=require('weread.ui.page_scope')
 local Source=require('weread.lib.position_source')
-local Content=require('weread.lib.content')
 local UI=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
 local M={}
@@ -19,13 +20,20 @@ local function same(a,b)
     end
     return true
 end
-local function no_catalog(host,book)
-    if type(book.chapters)=='table' and #book.chapters>0 then return false end
-    local id=book.book_id or book.bookId
-    local rows=host.library_db and host.library_db:getChapters(id)
-    if type(rows)=='table' and #rows>0 then return false end
-    rows=Content.load_catalog_cache(host.client,host.settings,book)
-    return type(rows)~='table' or #rows==0
+-- These are the inputs that can change which old cache is considered a full book.
+-- The worker resolves the role; the UI only compares these inputs and file stamps.
+local function full_claim(book)
+    local full=type(book.cached_full_book)=='string' and book.cached_full_book or false
+    local legacy=type(book.cached_file)=='string' and book.cached_file or false
+    local shared,mapped=Claims.shared(book,legacy)
+    return {full=full,full_stamp=Open.stamp(full) or false,full_shared=Claims.shared(book,full),
+        legacy=legacy,legacy_stamp=Open.stamp(legacy) or false,legacy_shared=shared,legacy_mapped=mapped,
+        legacy_retained=Claims.retained_single(book,legacy) or false,chapters_type=type(book.cached_chapters)}
+end
+local function same_claim(book,claim)
+    local latest=full_claim(book)
+    for key,value in pairs(latest) do if claim[key]~=value then return false end end
+    return true
 end
 function M.cancel(host)
     local job=host._unindexed_resume_job;host._unindexed_resume_job=nil
@@ -81,19 +89,14 @@ function M.start(host,book,hint,paths,options)
             and (not document or document.file==file)
             and (not point or Context.same_location(point,location()))
     end
-    local function current()
+    local function current(receipt)
         if host._unindexed_resume_job~=job or not job.origin_current() then return false end
         local latest=host.settings:get_book(id)
-        local mapped=type(latest)=='table' and Access.cached_chapter(latest.cached_chapters,hint.chapter_uid)
-        local full
-        for _i,path in ipairs(candidates) do
-            if path~=mapped then
-                full=full or type(latest)=='table' and host.getFullBookCachePath and host:getFullBookCachePath(latest)
-                if path~=full then return false end
-            end
-        end
-        return latest and Hint.valid(latest[field],id,owner,auth_epoch)
-            and same(latest[field],hint) and (cloud or no_catalog(host,latest))
+        if not latest or not Hint.valid(latest[field],id,owner,auth_epoch) or not same(latest[field],hint)
+            or (Access.cached_chapter(latest.cached_chapters,hint.chapter_uid) or false)~=receipt.mapped
+            or receipt.full and not same_claim(latest,receipt.full)
+            or not cloud and not Catalog.current(host,latest,receipt.catalog,Open.stamp) then return false end
+        return latest
     end
     local ok,worker=pcall(function()
         return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=65536}
@@ -103,18 +106,42 @@ function M.start(host,book,hint,paths,options)
     host:showBusy(_('Checking downloaded chapter…'),function() if host._unindexed_resume_job==job then M.cancel(host) end end)
     job.busy=host.busy_message
     local started,accepted=pcall(worker.start,worker,function()
+        local receipt={mapped=Access.cached_chapter(book.cached_chapters,hint.chapter_uid) or false}
+        if not cloud then
+            local rows,catalog=Catalog.read(host,book,Open.stamp,true)
+            if rows or not catalog then return end
+            receipt.catalog=catalog
+        end
+        local full
+        for _,path in ipairs(candidates) do
+            if path~=receipt.mapped then
+                if path~=book.cached_full_book and path~=book.cached_file then return end
+                if not receipt.full then
+                    receipt.full=full_claim(book)
+                    full=host:getFullBookCachePath(book)
+                    if not same_claim(book,receipt.full) then return end
+                end
+                if path~=full then return end
+            end
+        end
         for _i,path in ipairs(candidates) do
             local stamp=Open.stamp(path)
             local snapshot=stamp and Cache.snapshot(path,id,hint.chapter_uid)
             if snapshot and snapshot.identity.file_id==hint.file_id and snapshot.record.raw_sha256==hint.raw_sha256
                 and Source.coordinate_basis(snapshot.record.format)==hint.basis then
-                if Open.stamp(path)~=stamp then return {changed=true} end
-                return {valid=true,path=path,stamp=stamp}
+                if Open.stamp(path)~=stamp then return {changed=true,receipt=receipt} end
+                return {valid=true,path=path,stamp=stamp,receipt=receipt}
             end
         end
-        return {valid=false}
+        return {valid=false,receipt=receipt}
     end,function(result)
-        if not current() then if host._unindexed_resume_job==job then M.cancel(host) end;return end
+        local receipt=type(result)=='table' and result.receipt
+        if type(receipt)~='table' or not current(receipt) then
+            local live=host._unindexed_resume_job==job and job.origin_current()
+            if host._unindexed_resume_job==job then M.cancel(host) end
+            if live then host:showInfo(_('Reading position or cache changed. Please try again.')) end
+            return
+        end
         local path=type(result)=='table' and result.path
         local candidate=false;for _i,value in ipairs(candidates) do if value==path then candidate=true end end
         if type(result)=='table' and (result.changed or result.valid==true and candidate
@@ -131,15 +158,19 @@ function M.start(host,book,hint,paths,options)
                 text=_('Could not verify the saved chapter. Open a cached copy instead?'),
                 ok_text=_('Open cached copy'),cancel_text=_('Cancel'),
                 ok_callback=function()
-                    if not current() or job.confirm~=dialog then return end
-                    local latest=host.settings:get_book(id);local view=host._book_detail_view
+                    if job.confirm~=dialog then return end
+                    local latest=current(receipt)
+                    if not latest then return end
+                    local view=host._book_detail_view
+                    local origin=job.shelf_owner and {owner=job.shelf_owner,current=job.origin_current} or nil
                     M.cancel(host)
-                    local opened,reason,uid=host:openBookForReading(latest,true,{prefer_exact=true,skip_unindexed_resume=true})
-                    if not opened and reason=='resume_not_cached' then
-                        require('weread.ui.missing_resume').show(host,id,view,uid)
-                    elseif not opened then host:showInfo(_('No cached file.')) end
+                    host:openCachedReading(latest,view,origin,{prefer_exact=true,skip_unindexed_resume=true},function(reason,uid)
+                        if reason=='resume_not_cached' then return require('weread.ui.missing_resume').show(host,id,view,uid,origin) end
+                        host:showInfo(_('No cached file.'))
+                        return false
+                    end)
                 end,
-                cancel_callback=function() if current() and job.confirm==dialog then M.cancel(host) end end,
+                cancel_callback=function() if job.confirm==dialog then M.cancel(host) end end,
             }
             local closed=dialog.onCloseWidget
             dialog.onCloseWidget=function(instance,...)

@@ -86,6 +86,15 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
     local socket=require('socket');local FM=require('apps/filemanager/filemanager')
     FM:showFiles(home);UI:shiftScheduledTasksBy(-1e9);UI:handleInput()
     local host=assert(FM.instance.weread)
+    local foreground=tonumber(ffi.C.getpid())
+    local full_path,load_catalog,load_rows=host.getFullBookCachePath,Content.load_catalog_cache,host.library_db.getChapters
+    local function guard_lookup()
+        assert(not host._unindexed_resume_job or tonumber(ffi.C.getpid())~=foreground,
+            'catalog-free resume repeated a full cache read on the interface')
+    end
+    host.getFullBookCachePath=function(...) guard_lookup();return full_path(...) end
+    Content.load_catalog_cache=function(...) guard_lookup();return load_catalog(...) end
+    host.library_db.getChapters=function(...) guard_lookup();return load_rows(...) end
     local Reader=require('apps/reader/readerui')
     if not stale then
         local Cache=require('weread.lib.cached_book_search')

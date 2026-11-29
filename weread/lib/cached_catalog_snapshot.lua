@@ -1,7 +1,7 @@
 -- Read cached chapter order and optionally bind it to a cheap freshness check.
 local M={}
 
-function M.read(host,book,stamp)
+function M.read(host,book,stamp,allow_missing)
     local catalog=book.chapters
     if type(catalog)=='table' and #catalog>0 then
         if not stamp then return catalog end
@@ -17,12 +17,16 @@ function M.read(host,book,stamp)
         return catalog,stamp and {kind='file',path=path,stamp=file_stamp} or nil
     end
     local db=host.library_db
-    if not db or type(db.getChapters)~='function' then return nil end
-    local book_id=book.book_id or book.bookId
-    if not stamp then return db:getChapters(book_id) end
-    local chapters,revision=db:getChapters(book_id,true)
-    if not revision then return nil end
-    return chapters,{kind='sqlite',path=path,stamp=file_stamp,revision=revision}
+    local chapters,revision
+    if db and type(db.getChapters)=='function' then
+        local book_id=book.book_id or book.bookId
+        if not stamp then return db:getChapters(book_id) end
+        chapters,revision=db:getChapters(book_id,true)
+    end
+    -- Catalog-free reading also needs to detect a catalog created after the
+    -- check, including when the database did not exist or the reader was signed out.
+    if not revision and not (stamp and allow_missing) then return nil end
+    return chapters,{kind='sqlite',path=path,stamp=file_stamp,revision=revision or false}
 end
 
 function M.navigation(host,book,stamp)
@@ -54,8 +58,8 @@ function M.current(host,book,source,stamp)
     local path=require('weread.lib.content').catalog_cache_path(host.settings,book)
     if path~=source.path or stamp(path)~=source.stamp then return false end
     if source.kind=='file' then return source.stamp~=nil end
-    return source.kind=='sqlite' and host.library_db
-        and host.library_db:getChapterCatalogRevision(book.book_id or book.bookId)==source.revision
+    local db=host.library_db
+    return source.kind=='sqlite' and (db and db:getChapterCatalogRevision(book.book_id or book.bookId) or false)==source.revision
 end
 
 return M
