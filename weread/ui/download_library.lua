@@ -171,30 +171,53 @@ local function show_actions(host, book, view, current, reload)
     Popup.show(view, dialog)
 end
 
-local function confirm_remove_plan(host, entry, view, menu, current, removed)
+local function plan_action(entry)
+    if entry.kind=='eink' then return 'Remove resume record' end
+    return entry.record.saved_only and 'Return to the download queue' or 'Move out of the download queue'
+end
+
+local function confirm_plan_action(host, entry, view, menu, current, changed)
+    local eink=entry.kind=='eink'
+    local saved_only=entry.record.saved_only
+    local title=_(plan_action(entry))
+    local prompt=eink and 'Remove this resume record? Downloaded chapters will still be available.'
+        or saved_only and 'Return this task to Unfinished downloads? You can resume it when connected.'
+        or 'Move this task out of the queue? You can still read its available chapters under Saved partial downloads.'
     local dialog
     dialog=require('ui/widget/confirmbox'):new{
-        text=_('Remove this resume record? Downloaded chapters will still be available.'),
-        ok_text=_('Remove resume record'),cancel_text=_('Cancel'),keep_dialog_open=true,
+        text=_(prompt),
+        ok_text=title,cancel_text=_('Cancel'),keep_dialog_open=true,
         ok_callback=function()
             if not current() or not Popup.current(view,menu) or not Popup.current(menu,dialog) then return end
             Popup.close(menu)
-            run(host,current,_('Removing resume record…'),function()
+            run(host,current,title,function()
                 local scope=host.settings:get_auth_scope()
-                if not scope then return {removed=false} end
+                if not scope then return {ok=false} end
                 local store=Plan:new(host.library_db,scope,entry.kind)
-                return {removed=store:remove(entry.book.bookId,entry.record,current)}
+                local id=entry.book.bookId
+                if eink then return {ok=store:remove(id,entry.record,current)} end
+                local book,conflict=ReadAccess.load_cached_book(host.settings,id)
+                if conflict then return {ok=false} end
+                local root=require('weread.lib.content').book_resolved_dir(host.settings,id,book or entry.book)
+                local lease,reason=require('weread.lib.book_operation').open(root,true)
+                if not lease and reason~='absent' then return {ok=false} end
+                local updated=store:setSavedOnly(id,entry.record,not saved_only,function()
+                    return current() and host.settings:auth_scope_matches(scope) and (not lease or lease:owns())
+                end)
+                if lease then lease:release() end
+                return {ok=updated}
             end,function(result)
                 if not Popup.current(view,menu) then return end
-                if result and result.removed==true then removed(entry,view,menu)
-                else host:showInfo(_('Could not remove this resume record. Refresh the list and try again.')) end
+                if result and result.ok==true then changed(entry,view,menu)
+                else host:showInfo(_(eink and 'Could not remove this resume record. Refresh the list and try again.'
+                    or 'Could not move this download. Refresh the list and try again.')) end
             end)
         end,
     }
     Popup.show(menu,dialog)
 end
 
-local function show_plan_actions(host, entry, view, menu, current, removed, reload)
+local function show_plan_actions(host, entry, view, menu, current, changed, reload)
     if menu._shelf_popup then return end
     local dialog
     local function action(callback)
@@ -214,8 +237,35 @@ local function show_plan_actions(host, entry, view, menu, current, removed, relo
             if detail then require('weread.ui.native_direct_reading').start(host,entry.book,detail,options) end
         end
     end
+    local function read_saved()
+        local reading=require('weread.ui.checkpoint_reading')
+        local function plan_current() return current() and Popup.current(view,menu) end
+        run(host,plan_current,_('Checking saved chapters…'),function()
+            return reading.list(host,entry,plan_current)
+        end,function(result)
+            if not result or not result.rows then
+                host:showInfo(_('The saved download needs verification. Connect to continue.'))
+                return
+            end
+            local picker
+            local rows=result.rows
+            for i,row in ipairs(rows) do row.row=i end
+            picker=host:showList(_('Read saved chapters'),rows,
+                _('No verified chapters are available to read offline.'),{on_choice=function(item)
+                    local function choice_current()
+                        return plan_current() and Popup.current(menu,picker)
+                    end
+                    if not choice_current() or type(item)~='table' or rows[item.row]~=item then return end
+                    reading.open(host,entry.book,item.uid,
+                        {{kind=entry.kind,revision=entry.record.revision,index=item.index}},choice_current,{owner=picker})
+                end})
+            if picker then Popup.show(menu,picker,function() end) end
+        end,true)
+    end
     local buttons
-    if entry.kind~='eink' then
+    if entry.record.saved_only then
+        buttons={{{text=_('Read saved chapters'),callback=action(read_saved)}}}
+    elseif entry.kind~='eink' then
         local function finished(ok)
             if ok and current() then reload(view:getBrowsePosition()) end
         end
@@ -239,31 +289,6 @@ local function show_plan_actions(host, entry, view, menu, current, removed, relo
                 })
             end,true)
         end
-        local function read_saved()
-            local reading=require('weread.ui.checkpoint_reading')
-            local function plan_current() return current() and Popup.current(view,menu) end
-            run(host,plan_current,_('Checking saved chapters…'),function()
-                return reading.list(host,entry,plan_current)
-            end,function(result)
-                if not result or not result.rows then
-                    host:showInfo(_('The saved download needs verification. Connect to continue.'))
-                    return
-                end
-                local picker
-                local rows=result.rows
-                for i,row in ipairs(rows) do row.row=i end
-                picker=host:showList(_('Read saved chapters'),rows,
-                    _('No verified chapters are available to read offline.'),{on_choice=function(item)
-                        local function choice_current()
-                            return plan_current() and Popup.current(menu,picker)
-                        end
-                        if not choice_current() or type(item)~='table' or rows[item.row]~=item then return end
-                        reading.open(host,entry.book,item.uid,
-                            {{kind=entry.kind,revision=entry.record.revision,index=item.index}},choice_current,{owner=picker})
-                    end})
-                if picker then Popup.show(menu,picker,function() end) end
-            end,true)
-        end
         buttons={
             {{text=_('Continue download'),callback=action(function()
                 Popup.close(view)
@@ -279,30 +304,30 @@ local function show_plan_actions(host, entry, view, menu, current, removed, relo
             {{text=_('Saved E-Ink chapters'),callback=action(open({cached=true}))}},
         }
     end
-    buttons[#buttons+1]={{text=_('Remove resume record'),callback=action(function()
-        confirm_remove_plan(host,entry,view,menu,current,removed)
-    end)}}
+    buttons[#buttons+1]={{text=_(plan_action(entry)),
+        callback=action(function() confirm_plan_action(host,entry,view,menu,current,changed) end)}}
     buttons[#buttons+1]={{text=_('Cancel'),callback=action()}}
     dialog=require('ui/widget/buttondialog'):new{title=entry.book.title,buttons=buttons}
     Popup.show(menu,dialog)
 end
 
-local function show_plans(host,plans,removed,reload,page)
+local function show_plans(host,plans,changed,reload,page,saved_only)
     local view=host.shelf_view
     if not view or view._shelf_popup then return end
     local page_current=Scope.capture(host,view)
     local function current() return not host._weread_suspended and page_current() end
     local items,menu={}
     for index,entry in ipairs(plans) do
-        local text=entry.kind=='standard' and T(_('Full EPUB · %1 chapters'),entry.record.count)
+        local text=saved_only and _(entry.kind=='standard' and 'Full EPUB' or 'Selected EPUBs')
+            or entry.kind=='standard' and T(_('Full EPUB · %1 chapters'),entry.record.count)
             or entry.kind=='selected' and T(_('Selected EPUBs · %1 chapters'),entry.record.count)
             or T(_('Chapters %1–%2'),entry.record.first,entry.record.last)
         items[index]={text=text..' · '..entry.book.title,index=index}
     end
-    menu=host:showList(_('Unfinished downloads'),items,nil,{on_choice=function(item)
+    menu=host:showList(_(saved_only and 'Saved partial downloads' or 'Unfinished downloads'),items,nil,{on_choice=function(item)
         if type(item)~='table' or not item.index or items[item.index]~=item or not current()
             or not Popup.current(view,menu) then return end
-        show_plan_actions(host,plans[item.index],view,menu,current,removed,reload)
+        show_plan_actions(host,plans[item.index],view,menu,current,changed,reload)
     end})
     if not menu then return end
     local closed=menu.onCloseWidget
@@ -334,18 +359,36 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
         return browse
     end
     local function reload(next_position) load(host, at(next_position)) end
+    local unfinished,saved_plans={},{}
+    for _,entry in ipairs(plans) do
+        local list=entry.record.saved_only and saved_plans or unfinished
+        list[#list+1]=entry
+    end
+    local function plan_changed(entry,view,menu)
+        local browse_position=view:getBrowsePosition()
+        if entry.kind~='eink' then
+            Popup.close(view)
+            reload(browse_position)
+            return
+        end
+        local remaining={}
+        for _,candidate in ipairs(plans) do
+            if candidate~=entry then remaining[#remaining+1]=candidate end
+        end
+        local previous_page=menu.page
+        Popup.close(view)
+        render(host,rows,remaining,at(browse_position),matches,previous_page,normalize)
+    end
     local function open_plans()
         cancel_search(host)
-        show_plans(host,plans,function(entry,view,menu)
-            local remaining={}
-            for _,candidate in ipairs(plans) do
-                if candidate~=entry then remaining[#remaining+1]=candidate end
-            end
-            local previous_page=menu.page
-            Popup.close(view)
-            render(host,rows,remaining,at(view:getBrowsePosition()),matches,previous_page,normalize)
-        end,reload,plan_page)
+        show_plans(host,unfinished,plan_changed,reload,plan_page)
     end
+    local actions={}
+    if #unfinished>0 then actions[#actions+1]={text=T(_('Unfinished downloads · %1'),#unfinished),callback=open_plans} end
+    if #saved_plans>0 then actions[#actions+1]={text=T(_('Saved partial downloads · %1'),#saved_plans),callback=function()
+        cancel_search(host)
+        show_plans(host,saved_plans,plan_changed,reload,nil,true)
+    end} end
     local anchor = position and position.anchor
     if position and position.book_id then
         anchor = require('weread.ui.library_view').bookIndex(books,position.book_id) or anchor
@@ -379,7 +422,7 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
             local ok,written=pcall(db.putProfileState,db,Browse.KEY,snapshot)
             if ok and written==true then remembered.saved=snapshot end
         end,
-        actions = #plans>0 and {{text=T(_('Unfinished downloads · %1'),#plans),callback=open_plans}} or nil,
+        actions = actions,
         empty_text = query ~= '' and _('No matching books.')
             or key ~= 'all' and _('No downloads match this filter.') or _('No downloaded books for this account.'),
         on_refresh = reload,
@@ -466,7 +509,7 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
             show_actions(host, book, view, current, reload)
         end,
     })
-    if plan_page and #plans>0 then open_plans() end
+    if plan_page and #unfinished>0 then open_plans() end
 end
 
 function M.cancel(host)

@@ -19,7 +19,8 @@ return function(host,book,pump,tick,close_reader,evidence)
     local store=require('weread.lib.native_direct_batch_plan'):new(host.library_db,scope,
         fixture.selected and 'selected' or 'standard')
     local function current() return true end
-    assert(assert(store:read(id,current)).revision==fixture.revision)
+    local saved=assert(store:read(id,current))
+    assert(saved.revision==fixture.revision and saved.saved_only)
     assert(Resume.same_position(expected,Resume.from_book(book(host),host.library_db:accountKey())))
     assert(not lfs.symlinkattributes(fixture.path),'the original package is still available')
     local receipt=read(fixture.target_receipt)
@@ -67,7 +68,7 @@ return function(host,book,pump,tick,close_reader,evidence)
         and assert(store:read(id,current)).revision==fixture.revision)
     close_reader()
     write(evidence..'/checkpoint-restart-result.json',Json.encode({
-        result='PASS',fresh_process=true,exact_source_offset=true,task_preserved=true,
+        result='PASS',fresh_process=true,exact_source_offset=true,task_preserved=true,saved_outside_queue=true,
         no_neighbor_available=not fixture.selected,damaged_target_preserved=fixture.selected,
     }))
 end

@@ -101,7 +101,8 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         else
             assert(plan.first==1 and plan.last==plan.count,'resume scope did not cover the full book')
         end
-        local function actions()
+        local tr=require('weread.lib.i18n').tr
+        local function actions(saved_only)
             host:closeWeReadUI()
             require('weread.ui.download_library').show(host)
             pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
@@ -110,6 +111,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             UI:forceRePaint();queue:onTapSelectButton()
             pump(function() return downloads._shelf_popup and downloads._shelf_popup.item_table end)
             local menu=downloads._shelf_popup
+            assert(menu.title==tr(saved_only and 'Saved partial downloads' or 'Unfinished downloads'))
             local row=assert(menu.item_table[1]);assert(#menu.item_table==1 and row.text:find('EPUB',1,true))
             menu:onMenuSelect(row)
             return assert(menu._shelf_popup),menu
@@ -130,7 +132,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             local receipt_path=Content.full_download_checkpoint_path(job.workspace,job.chapters[1],1)
             local receipt=read(receipt_path)
             local function open_picker()
-                local dialog,menu=actions()
+                local dialog,menu=actions(restart)
                 for _,row in ipairs(dialog.buttons) do
                     if row[1].text==require('weread.lib.i18n').tr('Read saved chapters') then
                         row[1].callback()
@@ -142,6 +144,21 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             end
             local body_path=Content.full_download_chapter_path(job.workspace,job.chapters[1],1)
             local body=read(body_path)
+            local function move_plan(save_only)
+                local dialog,menu=actions(not save_only)
+                local button=dialog.buttons[save_only and 4 or 2][1]
+                assert(button.text==tr(save_only and 'Move out of the download queue' or 'Return to the download queue'))
+                button.callback()
+                tick()
+                local confirm=assert(menu._shelf_popup)
+                assert(confirm.ok_text==button.text)
+                local previous_view=host.shelf_view
+                local revision=plan.revision
+                confirm.ok_callback()
+                pump(function() return host.shelf_view~=previous_view and host.shelf_view._discovery_tab=='downloads' end)
+                plan=assert(store:read(id,current))
+                assert(plan.revision~=revision and (plan.saved_only==true)==save_only)
+            end
             if restart then
                 local saved_book=book(host)
                 local catalog_path=assert(Content.catalog_cache_path(host.settings,saved_book))
@@ -162,6 +179,15 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                     and assert(store:read(id,current)).revision==plan.revision,
                     'clearing offline cache removed or changed a paused download')
                 assert(server_requests()==original_requests,'offline cache cleanup contacted the server')
+                move_plan(true)
+                move_plan(false)
+                move_plan(true)
+                assert(read(body_path)==body and read(receipt_path)==receipt and read(catalog_path)==catalog)
+                assert(server_requests()==original_requests,'moving the paused download contacted the server')
+            elseif interruption=='selection' then
+                move_plan(true)
+                move_plan(false)
+                assert(read(body_path)==body and read(receipt_path)==receipt)
             end
             local stale_parent=open_picker()
             pump(function() return stale_parent._shelf_popup and stale_parent._shelf_popup.item_table end)

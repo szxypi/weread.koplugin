@@ -26,7 +26,8 @@ local function valid(record,id,account,kind)
         or not Protocol.integer(record.first,1,record.count)
         or not Protocol.integer(record.last,record.first,record.count) then return false end
     for field in pairs(record) do
-        if not fields[field] and (kind~='selected' or field~='selection') then return false end
+        if not fields[field] and (kind~='selected' or field~='selection')
+            and (kind=='eink' or field~='saved_only' or record.saved_only~=true) then return false end
     end
     if kind=='selected' then
         if type(record.selection)~='string' or #record.selection>MAX_SELECTION_BYTES
@@ -95,7 +96,7 @@ function M:list(guard)
                 local decoded,record=pcall(json.decode,row[2])
                 if decoded and self:verified(record,id) then
                     result[#result+1]=self.kind=='selected'
-                        and {book_id=id,count=record.count,revision=record.revision} or record
+                        and {book_id=id,count=record.count,revision=record.revision,saved_only=record.saved_only} or record
                 end
             end
         end
@@ -165,6 +166,22 @@ function M:begin(catalog,range,expected,guard)
     if not self:verified(record,id) or expected and expected.revision==record.revision then return end
     local ok,saved=pcall(self.library.compareProfileState,self.library,name,expected,record)
     if ok and saved==true and self:_current(guard) then return record end
+end
+
+-- Moving a paused EPUB out of the queue keeps its account-bound chapter
+-- index. A new revision invalidates confirmations captured in the old queue.
+function M:setSavedOnly(id,reference,saved_only,guard)
+    if self.kind=='eink' or type(reference)~='table'
+        or type(saved_only)~='boolean' or type(self.library.compareProfileState)~='function' then return false end
+    local latest=self:read(id,guard)
+    if not latest or (latest.saved_only==true)==saved_only or latest.revision~=reference.revision then return false end
+    local saved={}
+    for field,value in pairs(latest) do saved[field]=value end
+    saved.saved_only=saved_only or nil
+    saved.revision=revision()
+    if not self:verified(saved,id) or saved.revision==latest.revision or not self:_current(guard) then return false end
+    local ok,written=pcall(self.library.compareProfileState,self.library,key(self.kind,id),latest,saved)
+    return ok and written==true and self:_current(guard)
 end
 
 function M:remove(id,record,guard)

@@ -14,9 +14,9 @@ local selection_changed='The saved selection or its catalog changed. Choose the 
 local Plan=require('weread.lib.native_direct_batch_plan')
 
 local function matches_plan(store,plan,catalog,current)
-    if not store or not catalog or not store:range(plan,catalog) then return false end
+    if not store or not catalog or not store:range(plan,catalog) or plan.saved_only then return false end
     local latest=store:read(catalog.book_id,current)
-    return latest and latest.revision==plan.revision and store:range(latest,catalog)~=nil
+    return latest and not latest.saved_only and latest.revision==plan.revision and store:range(latest,catalog)~=nil
 end
 
 function M.canResume(host,book,chapters,plan)
@@ -37,7 +37,7 @@ function M.resumeSelection(host,book,chapters,reference,current)
         local selected,record=plan:selectChapters(id,FileIdentity.version(book.bookVersion),catalog,reference,function()
             return current() and host.settings:auth_scope_matches(scope)
         end)
-        if selected then return selected,record end
+        if selected and not record.saved_only then return selected,record end
     end
     if current() then host:showInfo(_(selection_changed)) end
 end

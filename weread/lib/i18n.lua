@@ -1842,6 +1842,17 @@ local zh = {
     ["Clear standard download cache"] = "清理普通下载缓存",
     ["Unfinished downloads"] = "未完成的下载",
     ["Unfinished downloads · %1"] = "未完成的下载 · %1",
+    ["Saved partial downloads"] = "已保留的未完成下载",
+    ["Saved partial downloads · %1"] = "已保留的未完成下载 · %1",
+    ["Full EPUB"] = "整书 EPUB",
+    ["Selected EPUBs"] = "选章 EPUB",
+    ["Move out of the download queue"] = "移出续传队列",
+    ["Return to the download queue"] = "移回续传队列",
+    ["Move this task out of the queue? You can still read its available chapters under Saved partial downloads."] =
+        "移出续传队列？可在「已保留的未完成下载」中继续离线阅读已保存的章节。",
+    ["Return this task to Unfinished downloads? You can resume it when connected."] =
+        "移回「未完成的下载」？联网后可继续下载。",
+    ["Could not move this download. Refresh the list and try again."] = "无法移动此下载。请刷新列表后重试。",
     ["Full EPUB · %1 chapters"] = "整书 EPUB · %1 章",
     ["Selected EPUBs · %1 chapters"] = "选章 EPUB · %1 章",
     ["Continue downloading %1 selected chapters as separate EPUBs?"] = "继续将所选 %1 章分别下载为 EPUB？",
