@@ -198,7 +198,8 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
 
 def run(runtime, read_entries_only=False, offline_fallback_only=False):
     fallback_modes = ('fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
-                      'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed')
+                      'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
+                      'fallback_eink_catalog_badges', 'fallback_eink_catalog_badges_invalid')
     server = ThreadingHTTPServer(('127.0.0.1', 0), ResumeHandler)
     server.cloud_chapter = None
     server.txt_chapter = False
@@ -262,8 +263,10 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
                         damaged_standard = fallback and mode != 'fallback_eink_missing_home'
                         if damaged_standard:
                             standard_path.write_bytes(b'damaged EPUB fixture')
-                        receipt = path.parent/'receipt.txt'
-                        original = receipt.read_bytes() if standard or mode in ('damage', 'detail_damage', 'no_alternative') else None
+                        invalid_badge = mode == 'fallback_eink_catalog_badges_invalid'
+                        receipt = (alternative if invalid_badge else path).parent/'receipt.txt'
+                        original = receipt.read_bytes() if standard or invalid_badge or mode in (
+                            'damage', 'detail_damage', 'no_alternative') else None
                         repair = mode in ('downloads_repair', 'downloads_repair_unwritable', 'downloads_missing_all')
                         missing = []
                         if mode in ('shelf_damage', 'downloads_missing_all'):
@@ -307,6 +310,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
         if not read_entries_only:
             print('PASS: missing or damaged standard downloads offer saved E-Ink chapters offline at both sizes')
             print('PASS: the offline standard catalog offers only matching saved E-Ink copies at both sizes')
+            print('PASS: long offline catalogs show checked E-Ink badges with regional redraws at both sizes')
         if offline_fallback_only:
             return
         print('PASS: native-only reading and catalogs from details and bookshelf, and offline details reopening at both sizes')

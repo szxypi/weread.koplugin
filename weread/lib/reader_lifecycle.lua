@@ -377,6 +377,8 @@ function M:onCloseDocument()
     if self.cancelSavedChapterLoad then self:cancelSavedChapterLoad() end
     local cached_chapter=package.loaded['weread.ui.cached_chapter_open']
     if cached_chapter then cached_chapter.cancel(self) end
+    local catalog_eink=package.loaded['weread.ui.catalog_eink_status']
+    if catalog_eink then catalog_eink.cancel(self) end
     local home_resume=package.loaded['weread.ui.native_home_resume']
     if home_resume then
         pcall(home_resume.record_closed,self)
@@ -774,6 +776,8 @@ function M:onSuspend()
     local cached_chapter=package.loaded['weread.ui.cached_chapter_open']
     if cached_chapter then cached_chapter.cancel(self) end
     local downloads=package.loaded['weread.ui.download_library'];if downloads then downloads.cancel(self) end
+    local catalog_eink=package.loaded['weread.ui.catalog_eink_status']
+    if catalog_eink then catalog_eink.cancel(self) end
     local native_direct=package.loaded['weread.ui.native_direct_reading'];if native_direct then native_direct.cancel(self) end
     local direct_navigation=package.loaded['weread.ui.native_direct_navigation'];if direct_navigation then direct_navigation.cancel(self) end
     local native_cleanup=package.loaded['weread.ui.native_direct_cleanup'];if native_cleanup then native_cleanup.cancel(self) end
@@ -851,6 +855,8 @@ end
 function M:onResume()
     M.cancelStartupShelfSync(self)
     self._weread_suspended=nil
+    local catalog=self._chapter_list_view
+    if catalog and catalog._refresh_eink_status then catalog._refresh_eink_status() end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.connected(self) end
     local home_resume=package.loaded['weread.ui.native_home_resume'];if home_resume then home_resume.resume(self) end
     local pending=self._resume_chapter_prefetch;self._resume_chapter_prefetch=nil

@@ -497,6 +497,35 @@ function M.book_metadata(settings,account,entry,current)
     return {bookId=entry.book_id,title=display_field(opf,'title'),author=display_field(opf,'creator')}
 end
 
+local function scan_list_entries(lfs,book_dir,account,book_id,current,selected_file,chapter_set,visit)
+    if type(current)~='function' or current()~=true then return false end
+    local count=0
+    for name in lfs.dir(book_dir) do
+        if name~='.' and name~='..' and name~=OPERATION then
+            count=count+1
+            if count>M.MAX_ENTRIES or count%32==0 and current()~=true then return false end
+            local entry,dir=read_list_entry(lfs,book_dir,name,book_id,account,selected_file,chapter_set)
+            if entry then visit(entry,dir) end
+        end
+    end
+    return current()==true
+end
+
+-- Catalog badges only need chapter IDs and a matching receipt and file size.
+-- Do not load outline data, change the presence marker or open EPUB content.
+function M.saved_chapter_ids(settings,account,book_id,current)
+    local lfs,book_dir=existing_book_dir(settings,account,book_id)
+    if not lfs then return {} end
+    local ids,seen={},{}
+    local ok,complete=pcall(scan_list_entries,lfs,book_dir,account,book_id,current,nil,nil,function(entry)
+        local uid=entry.chapter_uid
+        if not seen[uid] and candidate_present(lfs,book_dir,entry) then
+            seen[uid]=true;ids[#ids+1]=uid
+        end
+    end)
+    return ok and complete and ids or nil
+end
+
 -- List bounded metadata only; a selected file is fully checked by open(). A
 -- full listing also returns whether it found a copy, even if its marker failed to save.
 -- Missing/corrupt sidecars and old pre-index files are left untouched.
@@ -511,21 +540,14 @@ function M.list(settings,account,book_id,current,selection)
     if not lfs then return {} end
     local selected_file=chapter_uid and '/'..filename(book_id,chapter_uid)
     local ok,result,available=pcall(function()
-        if type(current)~='function' or current()~=true then return nil end
-        local rows,count={},0
-        for name in lfs.dir(book_dir) do
-            if name~='.' and name~='..' and name~=OPERATION then
-                count=count+1;if count>M.MAX_ENTRIES then return nil end
-                -- Metadata reads are local; recheck the live grant in bounded
-                -- groups and before delivering any rows to the caller.
-                if count%32==0 and current()~=true then return nil end
-                local entry,dir=read_list_entry(lfs,book_dir,name,book_id,account,selected_file,chapter_set)
-                if entry and (not chapter_uid or entry.chapter_uid==chapter_uid) then
-                    local file=mode(lfs,dir..(selected_file or '/'..filename(book_id,entry.chapter_uid)))
-                    if is_chapter_file(file) then rows[#rows+1]=attach_ref(entry,read_ref(lfs,dir,entry)) end
-                end
+        local rows={}
+        local complete=scan_list_entries(lfs,book_dir,account,book_id,current,selected_file,chapter_set,function(entry,dir)
+            if not chapter_uid or entry.chapter_uid==chapter_uid then
+                local file=mode(lfs,dir..(selected_file or '/'..filename(book_id,entry.chapter_uid)))
+                if is_chapter_file(file) then rows[#rows+1]=attach_ref(entry,read_ref(lfs,dir,entry)) end
             end
-        end
+        end)
+        if not complete then return nil end
         table.sort(rows,function(a,b)
             if a.chapter_idx~=b.chapter_idx then return (a.chapter_idx or 1000001)<(b.chapter_idx or 1000001) end
             if a.title~=b.title then return a.title<b.title end

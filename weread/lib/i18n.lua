@@ -1915,6 +1915,7 @@ local zh = {
     ["No downloaded chapters found."] = "没有找到已下载的章节。",
     ["This chapter is not saved on this device. Connect to download it."] = "本机尚未保存此章。联网后可下载。",
     ["Saved text"] = "已存正文",
+    ["E-Ink saved"] = "已存墨水屏",
     ["This chapter is saved in an unfinished download."] = "此章正文保存在未完成的下载中。",
     ["Chapter unavailable offline"] = "该章节暂不能离线阅读",
     ["Could not connect to WeRead."] = "暂时无法连接微信读书。",

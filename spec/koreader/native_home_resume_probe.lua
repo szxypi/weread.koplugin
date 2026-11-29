@@ -290,12 +290,15 @@ else
     local standard_record
     local fallback_to_eink=input.mode:match('^fallback_eink_')
     local fallback_catalog=input.mode:match('^fallback_eink_catalog')
+    local catalog_badges=input.mode:match('^fallback_eink_catalog_badges')
     if input.standard then
         local file=assert(io.open(home..'/standard-record','rb'))
         standard_record=json.decode(assert(file:read('*a')));file:close()
         local books=host.settings:get('books',{})
         local book=assert(books[id])
-        if fallback_catalog then
+        if catalog_badges then
+            book.cached_file,book.cached_full_book,book.cached_chapters=nil,nil,{}
+        elseif fallback_catalog then
             book.cached_full_book=nil
             book.cached_chapters={['37']=input.standard}
         else book.cached_full_book=input.standard end
@@ -436,11 +439,62 @@ else
         local book=assert(host.settings:get_book(id))
         book.chapters={{chapterUid=37,title='Same title'},{chapterUid='38',title='Same title'},
             {chapterUid='39',title='Unavailable'}}
+        local cache,scan
+        if catalog_badges then
+            for index=4,2200 do book.chapters[index]={chapterUid=index+1000,title='Chapter '..index} end
+            book.chapters[2200],book.chapters[2]=book.chapters[2],book.chapters[2200]
+            cache=require('weread.lib.native_direct_cache');scan=cache.saved_chapter_ids
+            local ffi=require('ffi');local parent=tonumber(ffi.C.getpid())
+            cache.saved_chapter_ids=function(...)
+                assert(tonumber(ffi.C.getpid())~=parent,'E-Ink badges scanned on the UI')
+                socket.sleep(.65)
+                return scan(...)
+            end
+        end
         local detail=assert(host:showBookMenu(book))
         local action
         for _,button in ipairs(detail._footer_actions) do if button.text==tr('☷ Chapter list') then action=button end end
         UI:forceRePaint();assert(action):onTapFooterAction()
         local catalog=assert(host._chapter_list_view)
+        if catalog_badges then
+            assert(#catalog.chapters==2200)
+            local before=assert(host._catalog_eink_status)
+            local heartbeat=false;UI:scheduleIn(.1,function() heartbeat=true end)
+            pump(function() return heartbeat end)
+            local label=tr('E-Ink saved')
+            assert(host._catalog_eink_status==before and catalog.chapters[1].status~=label)
+            if input.mode=='fallback_eink_catalog_badges' then
+                host:onSuspend()
+                assert(not host._catalog_eink_status and not before.worker.job)
+                host:onResume()
+                assert(host._catalog_eink_status and host._catalog_eink_status~=before)
+            end
+            local scroll=catalog._nav_scroll
+            local offset=scroll:getScrolledOffset().y
+            local focus=catalog:getFocusItem()
+            local set_dirty=UI.setDirty
+            local region,count
+            UI.setDirty=function(self,widget,kind,rect,...)
+                if widget==catalog and kind=='ui' and rect then region,count=rect,(count or 0)+1 end
+                return set_dirty(self,widget,kind,rect,...)
+            end
+            pump(function() return not host._catalog_eink_status end)
+            UI.setDirty=set_dirty;cache.saved_chapter_ids=scan
+            assert(host._chapter_list_view==catalog and catalog.chapters[1].status==label
+                and catalog.chapters[3].status~=label and catalog:getFocusItem()==focus and scroll:getScrolledOffset().y==offset)
+            assert(count==1 and region.h==catalog._chapter_rows[1].dimen.h,'badge refresh redrew more than the visible row')
+            local other_saved=input.mode~='fallback_eink_catalog_badges_invalid'
+            assert((catalog.chapters[2200].status==label)==other_saved and not catalog._chapter_rows[2200].frame)
+            catalog.on_search()
+            local search=assert(catalog._shelf_popup)
+            search:setInputText('Same title');search.buttons[1][2].callback()
+            pump(function() return host._chapter_list_view~=catalog end)
+            local filtered=assert(host._chapter_list_view)
+            assert(#filtered.chapters==2 and filtered.chapters[1].status==label
+                and (filtered.chapters[2].status==label)==other_saved and not host._catalog_eink_status)
+            print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
+            os.exit(0)
+        end
         assert(#catalog.chapters==3)
         local notice
         host.showInfo=function(_,text) notice=text end

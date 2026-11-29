@@ -278,16 +278,16 @@ function ChapterListView:content()
     return group
 end
 
-function ChapterListView:markChaptersCached(changed)
-    local cached = _("Cached")
+function ChapterListView:markChaptersCached(changed, label)
+    label = label or _("Cached")
     local indices = {}
     for index, chapter in ipairs(self.chapters or {}) do
-        if changed[chapter.source] and chapter.status ~= cached then indices[#indices + 1] = index end
+        if changed[chapter.source] and chapter.status ~= label then indices[#indices + 1] = index end
     end
     if #indices == 0 then return true end
 
     local face = Font:getFace("cfont", 20)
-    local status_meter = TextWidget:new{ text = cached, face = face }
+    local status_meter = TextWidget:new{ text = label, face = face }
     local status_width = status_meter:getWidth()
     status_meter:free()
     local title_meter = TextWidget:new{ text = "", face = face }
@@ -310,8 +310,8 @@ function ChapterListView:markChaptersCached(changed)
         local row = self._chapter_rows[index]
         local chapter = self.chapters[index]
         invalidate_width(self.chapter_layout, chapter.catalog_index)
-        chapter.status = cached
-        row.status = cached
+        chapter.status = label
+        row.status = label
         row:dropFrame()
         local y = area.y + row._focus_content_top - offset
         local top = math.max(area.y, y)

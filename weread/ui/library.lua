@@ -278,6 +278,8 @@ function M:closeWeReadUI()
     self:cancelSavedChapterLoad()
     local chapter_open=package.loaded['weread.ui.cached_chapter_open']
     if chapter_open then chapter_open.cancel(self) end
+    local catalog_eink=package.loaded['weread.ui.catalog_eink_status']
+    if catalog_eink then catalog_eink.cancel(self) end
     local mark_navigation=package.loaded['weread.ui.my_mark_navigation']
     if mark_navigation and mark_navigation.cancel_incoming then mark_navigation.cancel_incoming(self) end
     local thought_replies = package.loaded['weread.ui.thought_replies']
@@ -2861,6 +2863,9 @@ function M:showChapterList(book, on_close)
     local ChapterListView = require("weread.ui.chapter_list_view")
     local ChapterSearch = require("weread.ui.chapter_search")
     local Popup = require("weread.ui.shelf_popup")
+    local EInkStatus = require('weread.ui.catalog_eink_status')
+    local native_uid = require('weread.lib.native_position_protocol').id
+    local cached_label, text_label, eink_label = _('Cached'), _('Saved text'), _('E-Ink saved')
     local search = ""
     local unfiltered_position
     local function reloadBookCache()
@@ -2880,8 +2885,8 @@ function M:showChapterList(book, on_close)
             local chapter_uid = chapter.chapterUid or chapter.chapterId
             rows[#rows + 1] = {
                 title = chapter.title or T(_("Chapter %1"), tostring(chapter_uid)),
-                status = is_cached(chapter_uid) and _("Cached")
-                    or saved_text and saved_text[chapter_uid] and _("Saved text")
+                status = is_cached(chapter_uid) and cached_label
+                    or saved_text and saved_text[chapter_uid] and text_label
                     or T(_("%1 words"), tostring(chapter.wordCount or 0)),
                 source = chapter,
                 catalog_index = index,
@@ -2909,6 +2914,21 @@ function M:showChapterList(book, on_close)
         end
         local view
         local function current() return view and self._chapter_list_view == view and not view._catalog_closed end
+        local function mark_cached(changed, label)
+            if not next(changed) then return end
+            local updated = view:markChaptersCached(changed, label)
+            -- Duplicate search results may use presentation rows distinct
+            -- from the full catalog. Keep their source rows up to date too.
+            if not updated or visible ~= rows then
+                for _i, row in ipairs(rows) do
+                    if changed[row.source] and row.status ~= label then
+                        ChapterListView.invalidate_width(catalog.layout, row.catalog_index)
+                        row.status = label
+                    end
+                end
+            end
+            if not updated then return showCatalog(chapters, view, catalog, view:browsingPosition()) end
+        end
         local function mark_downloaded(targets)
             if not current() then return end
             reloadBookCache()
@@ -2917,18 +2937,19 @@ function M:showChapterList(book, on_close)
             for _, chapter in ipairs(targets) do
                 if is_cached(chapter.chapterUid or chapter.chapterId) then changed[chapter] = true end
             end
-            local updated = view:markChaptersCached(changed)
-            -- Duplicate search results may use presentation rows distinct
-            -- from the full catalog. Keep their source rows up to date too.
-            if not updated or visible ~= rows then
-                for _i, row in ipairs(rows) do
-                    if changed[row.source] and row.status ~= _("Cached") then
-                        ChapterListView.invalidate_width(catalog.layout, row.catalog_index)
-                        row.status = _("Cached")
-                    end
-                end
+            return mark_cached(changed,cached_label)
+        end
+        local function mark_eink(ids)
+            if not current() then return end
+            catalog.eink_checked=true
+            if not next(ids) then return end
+            local changed={}
+            for _,row in ipairs(rows) do
+                local chapter=row.source
+                if row.status~=cached_label and row.status~=text_label
+                    and ids[native_uid(chapter.chapterUid or chapter.chapterId)] then changed[chapter]=true end
             end
-            if not updated then return showCatalog(chapters, view, catalog, view:browsingPosition()) end
+            mark_cached(changed,eink_label)
         end
         view = ChapterListView.show({
             title = book.title or _("Chapter list"),
@@ -3011,11 +3032,20 @@ function M:showChapterList(book, on_close)
             if chapter_open then chapter_open.cancel(self,widget) end
             local direct=package.loaded['weread.ui.native_direct_reading']
             if direct then direct.cancel(self,widget) end
+            EInkStatus.cancel(self,widget)
             Popup.close(widget)
             require('weread.ui.catalog_request').cancel(self,widget)
             require('weread.ui.download_recovery').cancel(self,false,widget)
             if on_close_widget then return on_close_widget(widget,...) end
         end
+        view._refresh_eink_status=function()
+            local pending=self._catalog_eink_status
+            if current() and not catalog.eink_checked and (not pending or pending.view~=view) then
+                local id=ShelfSnapshot.persisted_id(book)
+                if id then EInkStatus.start(self,view,id,mark_eink) end
+            end
+        end
+        view._refresh_eink_status()
         return view
     end
     self:loadChapters(book, function(chapters,_,saved_text)
