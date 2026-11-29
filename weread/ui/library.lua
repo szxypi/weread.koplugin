@@ -3487,7 +3487,7 @@ function M:startBookReading(book, view, origin, options)
         end
     end
     if reason=='resume_not_cached' and not exact then
-        return require('weread.ui.missing_resume').show(self,id,view,uid)
+        return require('weread.ui.missing_resume').show(self,id,view,uid,origin)
     end
     if reason=='ambiguous_cache' and not exact then
         self:showInfo(_('No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'));return false
@@ -3495,7 +3495,13 @@ function M:startBookReading(book, view, origin, options)
     if reason=='damaged_cache' and not online then
         self:showInfo(_(unreadable_epub_message));return false
     end
-    return require("weread.ui.book_reading").start(self, latest, view, origin)
+    local cached_fallback
+    if reason=='resume_not_cached' then
+        cached_fallback=function()
+            return require('weread.ui.missing_resume').show(self,id,view,uid,origin)
+        end
+    end
+    return require("weread.ui.book_reading").start(self, latest, view, origin, cached_fallback)
 end
 
 function M:cancelBookReading()

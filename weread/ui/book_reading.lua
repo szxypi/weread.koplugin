@@ -144,7 +144,7 @@ function M.cancel(host)
     if context.pending_shelf_redraw then require('weread.ui.shelf_popup').resumeMetadata(host,context) end
 end
 
-function M.start(host, book, view, origin)
+function M.start(host, book, view, origin, cached_fallback)
     if view and host._book_detail_view ~= view then return false end
     if origin and not origin.current() then return false end
     -- CB_ catalog/content queries were verified independently before opening
@@ -153,7 +153,10 @@ function M.start(host, book, view, origin)
     if not id then return false end
     local online
     if host.isNetworkConnected then online = host:isNetworkConnected() else online = host:isNetworkOnline() end
-    if not online then host:showOffline(_("Read")); return false end
+    if not online then
+        if cached_fallback and cached_fallback() then return true end
+        host:showOffline(_("Read"));return false
+    end
     local continuation
     if (view or origin) and host.library_db and not host.library_db:accountKey()
         and host.settings.get_auth_scope and not host.settings:get_auth_scope() then
@@ -199,10 +202,11 @@ function M.start(host, book, view, origin)
             and now_document==context.document and (not now_document or now_document.file==context.file)
             and host._reader_session_gen==context.session
     end
-    local function fail(message)
+    local function fail(message,use_cache)
         if host.book_reading_context ~= context then return end
         if not current() then M.cancel(host); return end
         M.cancel(host)
+        if use_cache and cached_fallback and cached_fallback() then return end
         host:showInfo(_(message or "Could not prepare this book for reading. Check your connection and login, then try again."))
     end
     host:showBusy(_("Preparing book for reading..."), function() M.cancel(host) end)
@@ -256,7 +260,7 @@ function M.start(host, book, view, origin)
             local good,value=pcall(function()
                 local auth_result=WorkerSettings.capture(host.settings)
                 local copy={book_id=id,title=book.title,author=book.author,reader_url=book.reader_url}
-                local client=require('weread.lib.book_reading_client').wrap(host.client,copy)
+                local client=require('weread.lib.book_reading_client').wrap(host.client,copy,nil,cached_fallback~=nil)
                 local state=Content.ensure_reader_state(client,copy)
                 local progress,chapter=state.progress or {},state.current_chapter or {}
                 local chapters,version=Content.fetch_catalog(client,copy)
@@ -266,7 +270,8 @@ function M.start(host, book, view, origin)
             end)
             if good then return value end
             return {error=value=='book_reading/web_expired' and 'web_expired'
-                or value=='download_read/rate_limited' and 'rate_limited' or 'unavailable'}
+                or value=='download_read/rate_limited' and 'rate_limited'
+                or value=='book_reading/unavailable' and 'reading_unavailable' or 'failed'}
         end,function(result)
             if host.book_reading_context~=context or generation~=context.generation then return end
             if not current() or WorkerSettings.fingerprint(host.settings)~=context.fingerprint then M.cancel(host);return end
@@ -274,6 +279,7 @@ function M.start(host, book, view, origin)
             if type(result)=='table' and result.error=='rate_limited' then
                 fail('WeRead is limiting requests. Download stopped. Please try again later.');return
             end
+            if type(result)=='table' and result.error=='reading_unavailable' then fail(nil,true);return end
             local chapters=type(result)=='table' and result.book_id==id and M.catalog(result.chapters)
             if not chapters or type(result.source_version)~='number' or result.source_version%1~=0
                 or result.source_version<0 or result.source_version>2147483647 then fail();return end
@@ -299,6 +305,7 @@ function M.start(host, book, view, origin)
                     if path=='web_expired' then
                         context.recovery_schedule=function() if host.book_reading_context==context then recover() end end
                         UIManager:scheduleIn(0.1,context.recovery_schedule)
+                    elseif path=='reading_unavailable' then fail(nil,true)
                     else M.cancel(host) end
                     return
                 end
@@ -314,7 +321,7 @@ function M.start(host, book, view, origin)
             if reader then reader.fingerprint=context.fingerprint end
             local launched,accepted=pcall(host.downloader.start,host.downloader,download_book,{target},'chapter',{
                 single_chapter=true,offer_read=false,silent_completion=true,on_complete=context.complete,reading_auth_recovery=true,
-                prepared_reader=reader,
+                prepared_reader=reader,reading_cached_fallback=cached_fallback~=nil,
                 on_reading_auth_updated=function(before,after)
                     if current() and context.fingerprint==before and Source.web_access(host.settings) then
                         context.fingerprint=after

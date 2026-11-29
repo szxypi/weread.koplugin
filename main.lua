@@ -111,8 +111,8 @@ function WeReadPlugin:init()
         open_file       = function(path, book) self:openFile(path,nil,book) end,
         safe_callback   = function(label, fn) return self:safeCallback(label, fn) end,
         require_login   = function(cookie, api_key) return self:requireLogin(cookie, api_key) end,
-        run_online_task = function(label, fn)
-            return self:runOnlineTask(label, fn)
+        run_online_task = function(label, fn, options)
+            return self:runOnlineTask(label, fn, nil, options)
         end,
         is_connected = function()
             return self:isNetworkConnected()

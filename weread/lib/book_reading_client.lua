@@ -1,11 +1,12 @@
--- Detect a definite 401 only on the selected book's read-only preparation and
+-- Classify failures only on the selected book's read-only preparation and
 -- chapter requests. The ordinary client and unrelated calls are untouched.
 local Protocol = require('weread.lib.protocol')
 local Context = require('weread.lib.reader_context')
 local Cookie = require('weread.lib.cookie')
 local M = {}
+local unavailable_status = {[408]=true,[500]=true,[502]=true,[503]=true,[504]=true}
 
-function M.wrap(client, book, chapter)
+function M.wrap(client, book, chapter, report_unavailable)
     local id = Context.book_id(book)
     local reader = Context.url(book)
     local root = Protocol.reader_url(id)
@@ -33,7 +34,16 @@ function M.wrap(client, book, chapter)
             request={};for key,value in pairs(options) do request[key]=value end
             request.persist_response_cookies=false
         end
-        local value,code,headers,status=client:request(request)
+        local value,code,headers,status
+        if scoped and report_unavailable then
+            request.sensitive=true
+            local ok
+            ok,value,code,headers,status=pcall(client.request,client,request)
+            if not ok and value~='sensitive_request_failed' then error(value,0) end
+            if not code or unavailable_status[code] then error('book_reading/unavailable',0) end
+        else
+            value,code,headers,status=client:request(request)
+        end
         if scoped and code==401 then error('book_reading/web_expired',0) end
         if scoped and code and code>=200 and code<300 and not options.skip_cookie
             and options.persist_response_cookies~=false and type(headers)=='table'

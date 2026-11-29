@@ -235,6 +235,14 @@ function Downloader:_finishJob(dl)
     end
 end
 
+function Downloader:_stopReadingUnavailable(dl)
+    self:_releaseStandby(dl)
+    self:_cleanupWorkspace(dl)
+    if dl.progress_dialog then dl.progress_dialog:close();dl.progress_dialog=nil end
+    self:_finishJob(dl)
+    self:_notifyCompletion(dl,false,'reading_unavailable')
+end
+
 function Downloader:_cancelScheduledPrefetch(reason)
     local scheduled = self._scheduled_start
     local pending = scheduled and scheduled.pending
@@ -618,7 +626,8 @@ function Downloader:_runInterruptible(dl, task)
     if dl.cancelled then return nil end
     local function scoped_client()
         if dl.detect_expired_login or dl.reading_auth_recovery then
-            return require('weread.lib.book_reading_client').wrap(self.client,dl.book,dl.chapters[dl.index or 1])
+            return require('weread.lib.book_reading_client').wrap(self.client,dl.book,dl.chapters[dl.index or 1],
+                dl.reading_cached_fallback)
         end
         return self.client
     end
@@ -816,6 +825,8 @@ function Downloader:start(book, chapters, suffix, options)
             and self.settings.get_auth_scope and self.settings:get_auth_scope() or nil,
         full_auth_scope = full_auth_scope,
         reading_auth_recovery = options.reading_auth_recovery == true and options.single_chapter == true,
+        reading_cached_fallback = options.reading_cached_fallback == true and options.reading_auth_recovery == true
+            and options.single_chapter == true,
         full_auth_recovery = options.full_auth_recovery == true and resumable,
         manual_auth_recovery = options.manual_auth_recovery == true and options.prefetch ~= true,
         detect_expired_login = options.prefetch ~= true and not local_only,
@@ -851,7 +862,8 @@ function Downloader:start(book, chapters, suffix, options)
     local task_label = options.single_chapter and _("Download chapter and read")
         or options.separate_chapters and _("Download selected chapters") or _("Download full book")
     local task_runner = function(callback)
-        return self.run_online_task(task_label, callback)
+        return self.run_online_task(task_label, callback,
+            dl.reading_cached_fallback and {link_only=true,silent_offline=true} or nil)
     end
     local function notifyStart()
         if dl.start_notified or type(dl.on_start) ~= "function" then return end
@@ -997,6 +1009,7 @@ function Downloader:start(book, chapters, suffix, options)
     end
     local started = task_runner(initialize)
     if started == false then
+        if dl.reading_cached_fallback then self:_stopReadingUnavailable(dl);return false end
         if dl.progress_dialog then
             dl.progress_dialog:close()
             dl.progress_dialog = nil
@@ -1089,6 +1102,11 @@ function Downloader:_rateLimit(dl)
 end
 
 function Downloader:_retryChapterSource(dl, err)
+    if dl.reading_cached_fallback and type(err)=='string'
+        and (err=='book_reading/unavailable' or err:match('^book_reading/unavailable[\r\n]')) then
+        self:_stopReadingUnavailable(dl)
+        return false
+    end
     if (dl.detect_expired_login or dl.reading_auth_recovery) and type(err)=='string' and
         (err=='book_reading/web_expired' or err:match('^book_reading/web_expired[\r\n]')) then
         if dl.separate_chapters and dl.completed_count>0 and dl.workspace and dl.auth_scope

@@ -714,6 +714,90 @@ omit_target()
 host,view=detail();press(view,'Read cached copy');fallback_warning(true)
 pump(function() return Reader.instance and Reader.instance.document and Reader.instance.document.file==first end)
 report.explicit_cached_copy=true;close_reader()
+do
+    local HTTP,LTN=require('socket.http'),require('ltn12')
+    local function mock(path,data)
+        local endpoint=assert(host.settings.mock_endpoint)
+        local chunks,raw={},data and json.encode(data)
+        local _,code=HTTP.request{url=endpoint..path,proxy=endpoint,method=raw and 'POST' or 'GET',
+            source=raw and LTN.source.string(raw),sink=LTN.sink.table(chunks),
+            headers=raw and {['Content-Type']='application/json',['Content-Length']=tostring(#raw)} or {}}
+        assert(code==200);return json.decode(table.concat(chunks))
+    end
+    local catalog_path,body_path,renewal_path='/web/book/chapterInfos','/web/book/chapter/','/web/login/renewal'
+    local function count(rows,prefix)
+        local total=0
+        for _,row in ipairs(rows) do
+            if row.path:sub(1,#prefix)==prefix then total=total+row.count end
+        end
+        return total
+    end
+    for _,path in ipairs({catalog_path,body_path}) do
+        omit_target()
+        host,view=detail()
+        assert(not offline)
+        local shelf,selected
+        if path==catalog_path then
+            UI:close(view)
+            shelf=assert(host.shelf_view)
+            for _,row in ipairs(shelf:getVisibleBooks()) do
+                if tostring(row.bookId or row.book_id)==id then selected=row;break end
+            end
+            assert(selected and not host._book_detail_view)
+        end
+        local before=mock('/__state').totals
+        mock('/__control',{match=path,times=-1,status=503})
+        local dns_checks=0
+        local online_check=Common.isNetworkOnline
+        Common.isNetworkOnline=function(...) dns_checks=dns_checks+1;return online_check(...) end
+        if shelf then
+            local shelf_options=host.settings:get('shelf')
+            local tap_to_read=shelf_options.tap_to_read
+            shelf_options.tap_to_read=true;host.settings:set('shelf',shelf_options)
+            shelf.on_select(selected,'books')
+            shelf_options.tap_to_read=tap_to_read;host.settings:set('shelf',shelf_options)
+        else
+            press(view,'▤ Read')
+        end
+        assert(host.book_reading_context)
+        pump(function() return not host.book_reading_context end)
+        Common.isNetworkOnline=online_check
+        assert(not Reader.instance and not host.downloader._active_job and host._missing_resume_confirmation,
+            'connected but unavailable service did not offer the downloaded chapter')
+        assert(dns_checks==0,'retrying the reading chapter performed a UI network probe')
+        local after=mock('/__state').totals
+        assert(count(after,path)==count(before,path)+1,'unavailable service was retried')
+        assert(count(after,renewal_path)==count(before,renewal_path),'unavailable service triggered authorization renewal')
+        mock('/__control',{match='',times=0})
+        fallback_warning(path==body_path)
+        if path==body_path then
+            pump(function() return Reader.instance and Reader.instance.document.file==first end)
+            close_reader()
+        else
+            local kept=book(host)
+            assert(not Reader.instance and kept.pending_upload_position.chapter_uid==4
+                and kept.last_local_position.chapter_uid==last_local.chapter_uid)
+        end
+    end
+    omit_target()
+    host,view=detail()
+    local launch_download=host.downloader.run_online_task
+    host.downloader.run_online_task=function(...)
+        offline=true
+        return launch_download(...)
+    end
+    local prior_body=count(mock('/__state').totals,body_path)
+    press(view,'▤ Read')
+    pump(function() return not host.book_reading_context end)
+    host.downloader.run_online_task=launch_download
+    assert(offline and not Reader.instance and not host.downloader._active_job and host._missing_resume_confirmation,
+        'disconnecting before chapter download did not offer the downloaded chapter')
+    fallback_warning(false)
+    assert(book(host).pending_upload_position.chapter_uid==4)
+    assert(count(mock('/__state').totals,body_path)==prior_body,'disconnect attempted a chapter request')
+    offline=false
+    report.unavailable_online_resume_fallback=true
+end
 omit_target()
 host,view=detail();offline=true;press(view,'▤ Read');fallback_warning(false)
 local after_cancel=book(host)

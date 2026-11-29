@@ -2249,7 +2249,8 @@ function Content.ensure_reader_state(client, book)
         sensitive = true, diagnostic_api = "reader_context", rate_limit_signal = true })
     if not loaded then
         if reader_html == "download_read/rate_limited"
-            or client.book_reading_auth_classification and reader_html == "book_reading/web_expired" then
+            or client.book_reading_auth_classification
+                and (reader_html == "book_reading/web_expired" or reader_html == "book_reading/unavailable") then
             error(reader_html, 0)
         end
         reader_context_error(true)
@@ -2281,7 +2282,8 @@ function Content.fetch_catalog(client, book)
     }, { referer = reader_url, sensitive = true, diagnostic_api = "chapter_catalog", rate_limit_signal = true })
     if not loaded then
         if catalog == "download_read/rate_limited"
-            or client.book_reading_auth_classification and catalog == "book_reading/web_expired" then error(catalog, 0) end
+            or client.book_reading_auth_classification
+                and (catalog == "book_reading/web_expired" or catalog == "book_reading/unavailable") then error(catalog, 0) end
         error(require("weread.lib.i18n").tr("Could not load this book’s chapter list. Check your connection and login, then try again."), 0)
     end
     local chapters = Content.readable_chapters(Content.normalize_chapters(catalog, book_id))

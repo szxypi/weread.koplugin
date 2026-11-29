@@ -15,16 +15,18 @@ function M.cancel(host)
     else UI:close(state.dialog) end
 end
 
-function M.show(host,book_id,view,expected_uid)
-    M.cancel(host)
+function M.show(host,book_id,view,expected_uid,origin)
     local owner=host.shelf_view
-    if view and host._book_detail_view~=view then return false end
+    if host._weread_suspended or view and host._book_detail_view~=view
+        or origin and not origin.current() then return false end
+    M.cancel(host)
     local scope=Scope.capture(host,owner)
     local state={owner=owner};host._missing_resume_confirmation=state
     local dialog
     local function current()
-        return host._missing_resume_confirmation==state and scope()
+        return not host._weread_suspended and host._missing_resume_confirmation==state and scope()
             and (not view or host._book_detail_view==view)
+            and (not origin or origin.current())
             and (not owner or Popup.current(owner,dialog))
     end
     dialog=ConfirmBox:new{

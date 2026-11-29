@@ -38,6 +38,27 @@ assert(not second_ok and second_error=='book_reading/web_expired','current chapt
 check({url='https://weread.qq.com/web/book/read',body='{}'},false)
 check({url='https://weread.qq.com/web/book/chapter/e_0',body=string.rep('x',16385)},false)
 for _,status in ipairs({200,403,429,500}) do code=status;check({url=Protocol.reader_url(book.book_id)},false) end
+local fallback=Model.wrap(client,book,chapter,true)
+local reader={url=Protocol.reader_url(book.book_id)}
+for _,status in ipairs({408,500,502,503,504}) do
+    code=status
+    local ok,reason=pcall(fallback.request,fallback,reader)
+    assert(not ok and reason=='book_reading/unavailable')
+    assert(fallback:request({url=Protocol.reader_url('900002')})=='private-body')
+end
+code=nil
+local transport_ok,transport_reason=pcall(fallback.request,fallback,reader)
+assert(not transport_ok and transport_reason=='book_reading/unavailable','missing transport status did not offer recovery')
+for _,status in ipairs({403,404,429}) do
+    code=status
+    local body,received=fallback:request(reader)
+    assert(body=='private-body' and received==status,'permission, absence or rate limit was treated as weak connectivity')
+end
+local original_request=client.request
+client.request=function() error('sensitive_request_failed',0) end
+transport_ok,transport_reason=pcall(fallback.request,fallback,reader)
+assert(not transport_ok and transport_reason=='book_reading/unavailable','transport exception did not offer recovery')
+client.request=original_request
 code=401;response_headers={['Set-Cookie']='synthetic=new'}
 local options={url=Protocol.reader_url(book.book_id)}
 check(options,true)
@@ -58,4 +79,4 @@ response_headers={['Set-Cookie']='synthetic=new'}
 client.settings.mock_endpoint='http://127.0.0.1:1';options.persist_response_cookies=nil;check(options,false)
 assert(merged==1,'mock response cookies escaped the mock boundary')
 assert(client.book_reading_auth_classification==nil and scoped.book_reading_auth_classification)
-print('book_reading_client_spec: scoped 401 classification passed')
+print('book_reading_client_spec: scoped authentication and availability classification passed')
