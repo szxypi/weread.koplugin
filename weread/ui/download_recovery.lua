@@ -337,6 +337,7 @@ function M.start(host,book,chapters,suffix,options)
         copy.download_catalog=complete and same_selection(catalog,complete) and complete or nil
         copy.full_auth_recovery=full and not local_only
         copy.manual_auth_recovery=not full and not local_only
+        copy.verify_resume_version=resume and resume.slot~=nil and resume.version>0
         copy.on_complete=ctx.complete
         if plan_store then
             copy.bind_checkpoint_scope=true

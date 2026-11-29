@@ -948,7 +948,10 @@ function Downloader:start(book, chapters, suffix, options)
             elseif not dl.local_only then
                 self:_setStage(dl, _("Connecting to WeRead..."))
                 local updated = self:_runInterruptible(dl, function(client)
-                    Content.ensure_reader_state(client, book)
+                    local state = Content.ensure_reader_state(client, book)
+                    if options.verify_resume_version and FileIdentity.version(book.bookVersion)==0 and state then
+                        book.bookVersion=state.book_version or book.bookVersion
+                    end
                     return reader_book(book)
                 end)
                 if dl.cancelled then return end

@@ -34,6 +34,13 @@ expect(Context.url({book_id='900001',reader_url=root:gsub('https://weread.qq.com
 local function project() return Context.project(book,html,function() return initial end) end
 local state=project()
 expect(state.pclts==0 and state.book_id=='900001' and state.progress.progress==10,'valid zero/session/position lost')
+initial.reader.bookInfo.bookVersion=7
+expect(project().book_version==7,'same-book reader version was discarded')
+for _,version in ipairs({0,-1,1.5,2147483648,'unknown',false}) do
+    initial.reader.bookInfo.bookVersion=version
+    expect(project().book_version==nil,'invalid reader version was used as evidence')
+end
+fixture()
 initial.reader.bookInfo.bookId='900002';rejected('book_mismatch',project);fixture()
 initial.reader.currentChapter.bookId='900002';rejected('book_mismatch',project);fixture()
 initial.reader.progress.book.bookId='900002';rejected('book_mismatch',project);fixture()

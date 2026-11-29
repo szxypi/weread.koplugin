@@ -76,6 +76,8 @@ function M.project(book,html,decode)
     end
     local out={book_id=id,psvts=session(reader.psvts,true),pclts=session(reader.pclts,false,true),
         token=session(reader.token),current_chapter=chapter,progress=progress}
+    local version=require('weread.lib.book_file_identity').version(nullable(info.bookVersion))
+    if version>0 then out.book_version=version end
     if type(info.title)=='string' then out.title=info.title end
     if type(info.author)=='string' then out.author=info.author end
     return out
