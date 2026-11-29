@@ -54,6 +54,19 @@ expect(result.kind=='needs_download' and result.target_uid=='192' and result.anc
 local bound=assert(Worker.bind_target(result,'/target.epub',read))
 expect(bound.anchor_verified and bound.target_path=='/target.epub' and not result.anchor_verified,
     'staged chapter provided separate archive proof without changing the source plan')
+local native={path='/native.epub',file_id=string.rep('a',64),book_version=7}
+local rendered='<aside id="n&#111;te">墨水屏原文</aside>'
+local native_bound=assert(Worker.bind_saved(result,native,rendered))
+expect(native_bound.anchor_verified and native_bound.target_path==native.path and native_bound.target_file_id==native.file_id
+    and native_bound.target_sha256==Crypto.sha256_hex(rendered) and not native_bound.html,
+    'saved native chapter binds its literal anchor, verified identity and render digest')
+local _,native_problem=Worker.bind_saved(result,native,rendered..rendered)
+expect(native_problem=='anchor_ambiguous','saved native chapter cannot authorize an ambiguous anchor')
+_,native_problem=Worker.bind_saved(result,native,'<p>无锚点</p>')
+expect(native_problem=='anchor_missing','saved native chapter cannot authorize a missing anchor')
+native.book_version=8
+_,native_problem=Worker.bind_saved(result,native,rendered)
+expect(native_problem=='version_mismatch','saved native chapter must match the known source version')
 local function staged_archive(uid,html,version)
     return function() return package_for(uid,html,version) end
 end

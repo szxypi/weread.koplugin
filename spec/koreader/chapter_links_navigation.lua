@@ -66,6 +66,7 @@ local history_count
 local receipts={}
 local checkpoint_kind=os.getenv('WEREAD_TEST_CHAPTER_LINK_CHECKPOINT') or 'standard'
 local checkpoint,receipt_path,checkpoint_bytes,checkpoint_copy
+local native_path,native_bytes
 local offline=true
 local network=require('ui/network/manager')
 local connected=network.isConnected
@@ -93,6 +94,18 @@ local function checkpoint_store(host)
     return require('weread.lib.native_direct_batch_plan'):new(host.library_db,host.settings:get_auth_scope(),checkpoint_kind)
 end
 local function live() return true end
+local function save_native_link_target(host,version,html)
+    local digest=require('weread.lib.crypto').sha256_hex
+    local catalog=digest('synthetic native link catalog')
+    local uid=tostring(chapters[4].chapterUid)
+    local native_book={book_id=book.bookId,title=book.title,author='Fixture'}
+    local chapter={chapterUid=uid,chapterIdx=4,title=chapters[4].title}
+    local prepared={book_id=book.bookId,chapter_uid=uid,book_version=version,catalog_sha256=catalog,
+        reading_catalog_sha256=catalog,source_sha256=digest(html),source_channel='eink',
+        coordinate_source_authoritative=false,missing_images=0,xhtml=html,css='',assets={}}
+    return assert(require('weread.lib.native_direct_cache').publish(host.settings,host.settings:get_auth_scope().vid,
+        native_book,chapter,prepared,live)).path
+end
 local function save_link_checkpoint(host,html)
     local Plan=require('weread.lib.native_direct_batch_plan')
     local store=checkpoint_store(host)
@@ -423,6 +436,74 @@ end,function()
     host.settings:flush()
     assert(checkpoint_store(host):remove(book.bookId,checkpoint,live))
     assert(os.remove(checkpoint_copy))
+    save_native_link_target(host,book.bookVersion+1,'<p id="note1">不同版本的锚点</p>')
+    save_native_link_target(host,book.bookVersion,'<p id="note1">重复一</p><p id="note1">重复二</p>')
+    save_native_link_target(host,book.bookVersion,'<p id="different">另一版本的排版</p>')
+    missing=false
+    local show=host.showTransientInfo
+    function host:showTransientInfo(message,...)
+        if message==tr('The linked chapter is unavailable offline. Connect to download it.') then missing=true end
+        return show(self,message,...)
+    end
+    tap(4)
+end,function()
+    local host=reader.weread
+    if host._chapter_link_job then return false end
+    assert(missing and reader.document.file==path and reader.rolling.xpointer==origin)
+    receipts.native_link_requires_matching_version_and_unique_anchor=true
+    while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
+    native_path=save_native_link_target(host,book.bookVersion,string.rep('<p>离线缓存原文。</p>',100)
+        ..'<p id="note1">墨水屏缓存中的注释原文</p>')
+    native_bytes=bytes(native_path)
+    local client,decode=host.client,host.client.json_decode
+    function client:json_decode(payload)
+        local value=decode(self,payload)
+        if type(value)=='table' and value.native and value.target_path==native_path then
+            restore(native_path,native_bytes..'replaced')
+            receipts.native_target_changed=true
+            self.json_decode=decode
+        end
+        return value
+    end
+    tap(4)
+end,function()
+    if reader.weread._chapter_link_job then return false end
+    assert(receipts.native_target_changed and reader.document.file==path and reader.rolling.xpointer==origin,
+        'replaced native copy opened or moved the source')
+    receipts.replaced_native_link_target_keeps_source=true
+    restore(native_path,native_bytes)
+    while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
+    tap(4)
+end,function()
+    if not arrived(native_path) then return false end
+    local host=reader.weread
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ note1' and reader:getCurrentPage()>1
+        and not host._current_weread_book_id and not host.progress_sync.verified
+        and not host.settings:get_book(book.bookId).cached_chapters['4'])
+    receipts.native_link_reaches_exact_anchor_offline=true
+    backward()
+end,function()
+    if not arrived(path) then return false end
+    assert(reader.rolling.xpointer==origin)
+    restore(native_path,native_bytes..'replaced before forward')
+    history_count=#reader.link.forward_location_stack
+    assert(reader.link:onGoForwardLink())
+end,function()
+    if reader.weread._chapter_link_job then return false end
+    assert(reader.document.file==path and reader.rolling.xpointer==origin and #reader.link.forward_location_stack==history_count,
+        'replaced native copy consumed the Forward history or opened a file')
+    receipts.changed_native_forward_keeps_history=true
+    restore(native_path,native_bytes)
+    while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
+    assert(reader.link:onGoForwardLink())
+end,function()
+    if not arrived(native_path) then return false end
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ note1')
+    backward()
+end,function()
+    if not arrived(path) then return false end
+    assert(reader.rolling.xpointer==origin)
+    receipts.native_link_history_exact=true
     offline=false
     local position,_,context=reader.weread.progress_sync:capture_local()
     assert(position and #context.chapters==4 and not reader.weread.progress_sync.document_context.compact,

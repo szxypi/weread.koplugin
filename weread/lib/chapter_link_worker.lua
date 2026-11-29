@@ -36,7 +36,8 @@ local function bind(link,path,target)
         local count=Footnotes.count_link_anchor(target.html,link.anchor)
         if count~=1 then return nil,count==0 and 'anchor_missing' or 'anchor_ambiguous' end
     end
-    return {target_path=path,target_file_id=target.identity.file_id,target_sha256=target.sha256,anchor_verified=true}
+    return {target_path=path,target_file_id=target.identity.file_id,
+        target_sha256=target.sha256 or Crypto.sha256_hex(target.html),anchor_verified=true}
 end
 
 -- A target produced from a paused download must pass the same archive and
@@ -45,6 +46,12 @@ function M.bind_target(link,path,reader)
     local target,reason=read(path,link.book_id,link.target_uid,nil,reader)
     if not target then return nil,reason end
     return bind(link,path,target)
+end
+
+-- The native cache has already verified the account, chapter and archive.
+function M.bind_saved(link,opened,html)
+    return bind(link,opened.path,{identity={file_id=opened.file_id,book_version=opened.book_version},
+        html=html})
 end
 
 function M.prepare(input,reader)
