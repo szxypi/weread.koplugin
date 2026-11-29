@@ -37,11 +37,13 @@ local ok,reason=pcall(function()
     local parent=tonumber(ffi.C.getpid());local base='https://i.weread.qq.com'
     local Client=require('weread.lib.client');local Contract=require('weread.lib.finish_change_contract')
     function Client:request(options)
-        local writing=options.url==base..'/book/markstatus';local h=options.headers or {}
+        local writing=options.url==base..'/book/markstatus'
+        local adding=options.url==base..'/shelf/add'
+        local h=options.headers or {}
         local kind=options.url==base..'/shelf/sync' and 'shelf' or options.url==base..'/book/getProgress?bookId=41' and 'progress'
-            or options.url==base..'/book/info?bookId=41' and 'metadata' or writing and 'write'
-        local body=writing and json.decode(options.body)
-        local allowed=kind and options.method==(writing and 'POST' or 'GET') and tonumber(ffi.C.getpid())~=parent
+            or options.url==base..'/book/info?bookId=41' and 'metadata' or writing and 'write' or adding and 'add'
+        local body=(writing or adding) and json.decode(options.body)
+        local allowed=kind and options.method==((writing or adding) and 'POST' or 'GET') and tonumber(ffi.C.getpid())~=parent
             and options.skip_cookie and options.persist_response_cookies==false and options.sensitive
             and h.vid=='900000' and h.accessToken=='synthetic-finish-access' and not h.Cookie and not h.Authorization
         local rejection=not allowed and 'transport_guard' or nil
@@ -59,6 +61,13 @@ local ok,reason=pcall(function()
             local count=0;for _i in pairs(body) do count=count+1 end
             if count~=5 then rejection='request_fields' end
             allowed=allowed and count==5
+        elseif adding then
+            local pending=plugin.shelf_membership:pending()
+            local entry=require('weread.ui.membership_offline').get(plugin,'43')
+            allowed=allowed and mode=='retry_reopen' and pending and pending.book_id=='43'
+                and entry and entry.phase=='dispatching' and type(body.bookIds)=='table'
+                and #body.bookIds==1 and body.bookIds[1]=='43'
+            if not allowed then rejection='membership_request' end
         end
         local result=remote(function(db)
             db:exec('BEGIN IMMEDIATE');local value=load(db);value.requests=value.requests+1
@@ -71,6 +80,9 @@ local ok,reason=pcall(function()
                 value.posts=value.posts+1
                 if value.fault~='no_change' then value.shelf.books[1].finishReading=body.isCancel==0 and 1 or 0 end
                 if value.fault=='unrelated' then value.shelf.books[2].secret=1 end
+            elseif adding then
+                value.membership_posts=(value.membership_posts or 0)+1
+                value.shelf.books[#value.shelf.books+1]={bookId='43',title='合成待加入书籍',finishReading=0,secret=0}
             end
             save(db,value);db:exec('COMMIT');return value
         end)
@@ -80,7 +92,8 @@ local ok,reason=pcall(function()
         if writing and result.fault=='lost_ack' then error('synthetic timeout',0) end
         if kind=='progress' and result.fault=='no_position' then return json.encode({errcode=-10102}),200 end
         return json.encode(kind=='shelf' and result.shelf or kind=='progress' and result.progress
-            or kind=='metadata' and {bookId='41',title='合成测试书籍：读完标记',version=77} or {status=1}),200
+            or kind=='metadata' and {bookId='41',title='合成测试书籍：读完标记',version=77}
+            or adding and {succ=1} or {status=1}),200
     end
     local Settings=require('weread.lib.settings');local settings_new=Settings.new
     function Settings:new()
@@ -183,6 +196,11 @@ local ok,reason=pcall(function()
     end
     local Loader=require('pluginloader');Loader.enabled_plugins,Loader.disabled_plugins,Loader.loaded_plugins={},{},{}
     for _i,entry in ipairs(Loader:_discover()) do if entry.name=='weread' then Loader:_load{entry} end end;expect(#Loader.enabled_plugins==1)
+    if mode=='offline_reopen' or mode=='retry_reopen' then
+        -- NetworkManager may already have announced Wi-Fi to an earlier host.
+        require('ui/network/manager')
+        UI:_checkTasks()
+    end
     local FM=require('apps/filemanager/filemanager');FM:showFiles(home);plugin=assert(FM.instance.weread)
     plugin.isNetworkOnline=function() return true end;plugin.isNetworkConnected=plugin.isNetworkOnline
     if mode=='live' then expect(plugin.library_db:cacheShelf(shelf().books,{})) end
@@ -452,8 +470,9 @@ local ok,reason=pcall(function()
         report.phase='offline-reopen-no-retry'
         local queue=require('weread.lib.finish_queue_store'):new(plugin.library_db)
         expect(state().posts==12 and queue:get('41').phase=='dispatching' and journal:read().phase=='pending')
-        plugin:onNetworkConnected();local until_=socket.gettime()+.5;while socket.gettime()<until_ do tick() end
-        expect(state().posts==12 and queue:get('41').phase=='dispatching')
+        local requests=state().requests
+        local until_=socket.gettime()+.5;while socket.gettime()<until_ do tick() end
+        expect(state().requests==requests and state().posts==12 and queue:get('41').phase=='dispatching')
         accept();expect(state().posts==12 and journal:read().phase=='idle');saved(true)
         report.phase='offline-review';expect(require('weread.ui.finish_offline').open(plugin,'41'))
         local dialog=assert(plugin._finish_offline_dialog)
@@ -470,15 +489,29 @@ local ok,reason=pcall(function()
         fault('preflight_503_once');plugin.isNetworkConnected=function() return true end;plugin:onNetworkConnected()
         wait(function() return plugin._finish_offline_retry and plugin._finish_offline_retry.timer end)
         expect(queue:get('41').phase=='queued' and journal:read().phase=='idle' and state().posts==12)
+        plugin.isNetworkConnected=function() return false end
+        expect(require('weread.ui.membership_offline').open(plugin,'43','合成待加入书籍'))
+        assert(plugin._membership_offline_dialog).ok_callback()
+        expect(require('weread.ui.membership_offline').get(plugin,'43').phase=='queued' and not state().membership_posts)
         report.queued_restart_prepared=true
     else
         report.phase='retry-after-restart'
         local queue=require('weread.lib.finish_queue_store'):new(plugin.library_db)
+        local membership=require('weread.lib.membership_queue_store'):new(plugin.library_db)
         expect(state().posts==12 and queue:get('41').phase=='queued' and journal:read().phase=='idle')
-        expect(not plugin._finish_offline_retry);plugin:onNetworkConnected()
-        wait(function() local entry,err=queue:get('41');return not err and not entry end)
+        expect(membership:get('43').phase=='queued' and not state().membership_posts)
+        expect(not plugin._finish_offline_retry)
+        plugin.onNetworkConnected=function() error('unexpected connectivity event during online startup') end
+        wait(function()
+            local finished,finish_error=queue:get('41')
+            local member,membership_error=membership:get('43')
+            return not (finished or finish_error or member or membership_error)
+        end)
         expect(state().posts==13 and journal:read().phase=='idle');saved(false)
+        expect(state().membership_posts==1 and not plugin.shelf_membership:pending()
+            and plugin.library_db:getShelfStatus('43').present==true)
         report.queued_restart_verified=true
+        report.membership_restart_verified=true
     end
     plugin:closeWeReadUI();for _i,worker in ipairs(workers) do wait(function() return worker.runner.done(worker.pid) end) end
     report.workers_reaped=true;local value=state();report.requests,report.posts,report.forbidden=value.requests,value.posts,value.forbidden
@@ -507,7 +540,8 @@ if state_reader then
         report.requests,report.posts,report.forbidden=value.requests,value.posts,value.forbidden
         if value.forbidden>0 then
             report.trace_rejection=({transport_guard=true,journal_storage=true,journal_unavailable=true,
-                journal_not_pending=true,request_hash=true,request_fields=true})[value.rejection] and value.rejection or 'unknown'
+                journal_not_pending=true,request_hash=true,request_fields=true,
+                membership_request=true})[value.rejection] and value.rejection or 'unknown'
         end
     end
 end

@@ -149,6 +149,7 @@ package.preload["weread.ui.progress_sync_dialog"] = function()
 end
 package.preload["weread.lib.reader_lifecycle"] = function()
     return {
+        scheduleStartupShelfSync = function() end,
         inherited_feature = function()
             return "reader_lifecycle"
         end,

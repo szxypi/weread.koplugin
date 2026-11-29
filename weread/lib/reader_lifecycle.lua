@@ -504,7 +504,35 @@ function M:onShowingReader()
     require('weread.ui.mp_reader_open').cancel(self)
 end
 
+function M:scheduleStartupShelfSync()
+    local scope = self.settings:get_auth_scope()
+    if not scope then return end
+    local function sync()
+        if self._startup_shelf_sync ~= sync then return end
+        self._startup_shelf_sync = nil
+        self._startup_shelf_sync_wrapper = nil
+        if self._weread_suspended or not self:isNetworkConnected() then return end
+        local current = self.settings:get_auth_scope()
+        if not current or current.vid ~= scope.vid or current.epoch ~= scope.epoch then return end
+        local finish, membership = self.library_db:queuedOfflineShelfChanges()
+        if finish then require('weread.ui.finish_offline').pump(self) end
+        if membership then require('weread.ui.membership_offline').pump(self) end
+    end
+    self._startup_shelf_sync = sync
+    self._startup_shelf_sync_wrapper = UIManager:tickAfterNext(sync)
+end
+
+function M:cancelStartupShelfSync()
+    if self._startup_shelf_sync then
+        UIManager:unschedule(self._startup_shelf_sync_wrapper)
+        UIManager:unschedule(self._startup_shelf_sync)
+        self._startup_shelf_sync = nil
+    end
+    self._startup_shelf_sync_wrapper = nil
+end
+
 function M:onCloseWidget()
+    M.cancelStartupShelfSync(self)
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
     local shelf_open=package.loaded['weread.ui.saved_shelf_open'];if shelf_open then shelf_open.cancel(self) end
     local changes=package.loaded['weread.ui.offline_changes'];if changes then changes.cancel(self) end
@@ -719,6 +747,7 @@ function M:onSuspend()
     if self._weread_suspended then return end
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
     self._weread_suspended=true
+    M.cancelStartupShelfSync(self)
     local chapter_search=package.loaded['weread.ui.chapter_search'];if chapter_search then chapter_search.cancel(self) end
     local shelf_open=package.loaded['weread.ui.saved_shelf_open'];if shelf_open then shelf_open.cancel(self) end
     local changes=package.loaded['weread.ui.offline_changes'];if changes then changes.cancel(self) end
@@ -801,6 +830,7 @@ function M:onSuspend()
 end
 
 function M:onResume()
+    M.cancelStartupShelfSync(self)
     self._weread_suspended=nil
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.connected(self) end
     local home_resume=package.loaded['weread.ui.native_home_resume'];if home_resume then home_resume.resume(self) end
@@ -841,6 +871,7 @@ function M:onReadingResumed()
 end
 
 function M:onNetworkConnected()
+    M.cancelStartupShelfSync(self)
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.connected(self) end
     personal_action(self,'network_connected')
     if self.progress_sync then self.progress_sync:on_network_connected() end
@@ -851,6 +882,7 @@ function M:onNetworkConnected()
 end
 
 function M:onNetworkDisconnected()
+    M.cancelStartupShelfSync(self)
     local book_search=package.loaded['weread.ui.book_search'];if book_search then book_search.network_disconnected(self) end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.disconnected(self) end
     local image_refresh=package.loaded['weread.ui.native_direct_image_refresh'];if image_refresh then image_refresh.cancel(self) end

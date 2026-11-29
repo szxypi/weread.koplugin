@@ -364,6 +364,7 @@ function WeReadPlugin:init()
         self.read_report:maybe_start("plugin_start")
     end
     self._reader_session_gen = 0
+    self:scheduleStartupShelfSync()
     self.updater:schedule_auto_check()
     require('weread.ui.mp_file_open').attach(self)
     require('weread.ui.mp_reader_open').attach(self)

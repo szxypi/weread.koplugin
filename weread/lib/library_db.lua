@@ -203,6 +203,26 @@ function LibraryDB:openRead()
     return ok and db or nil
 end
 
+-- Skip queue setup and journal reads on startup when there is nothing to send.
+function LibraryDB:queuedOfflineShelfChanges()
+    local db = self:openRead()
+    if not db then return false, false end
+    local ok, finish, membership = pcall(function()
+        db:set_busy_timeout(0)
+        local finish_table, membership_table = db:rowexec([[
+            SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='finish_offline_queue'),
+                   EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='membership_offline_queue')
+        ]])
+        return tonumber(finish_table) == 1 and db:rowexec(
+            "SELECT 1 FROM finish_offline_queue WHERE phase='queued' LIMIT 1") ~= nil,
+            tonumber(membership_table) == 1 and db:rowexec(
+                "SELECT 1 FROM membership_offline_queue WHERE phase='queued' LIMIT 1") ~= nil
+    end)
+    pcall(db.close, db)
+    if not ok then return false, false end
+    return finish, membership
+end
+
 function LibraryDB:cacheShelf(books, archives)
     local snapshot = ShelfSnapshot.metadata(books, os.time())
     if not snapshot then return false end

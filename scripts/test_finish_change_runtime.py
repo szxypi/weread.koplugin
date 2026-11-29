@@ -59,7 +59,8 @@ def main():
                         or stage.get('sleep_reconnect_verified') is not True):
                     raise ValueError('local_storage_retry')
                 if mode=='retry_reopen' and (stage.get('trace_commit')!='confirmed'
-                        or stage.get('trace_attempted') is not True or stage.get('trace_finished') is not True):
+                        or stage.get('trace_attempted') is not True or stage.get('trace_finished') is not True
+                        or stage.get('queued_restart_verified') is not True or stage.get('membership_restart_verified') is not True):
                     raise ValueError('restart_confirmation')
             with zipfile.ZipFile(candidate) as archive:
                 for item in archive.infolist():
