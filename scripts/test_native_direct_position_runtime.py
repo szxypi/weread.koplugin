@@ -86,7 +86,8 @@ class Handler(BaseHTTPRequestHandler):
                         style=request['style'],createTime=1700000000)
                     if not is_bookmark:server.mark['colorStyle']=request['colorStyle']
             else:
-                server.valid &= request.get('chapterUid')=='37' and request.get('abstract')==quote and request.get('isPrivate')==1 and server.review is None
+                server.valid &= (request.get('chapterUid')=='37' and request.get('abstract')==quote
+                                 and request.get('isPrivate')==1 and 'chapterIdx' not in request and server.review is None)
                 if not server.mode.endswith('_no_effect'):
                     server.review=dict(reviewId='synthetic-direct-thought',bookId='42',userVid='12345678',chapterUid=37,type=1,
                         range=request['range'],abstract=quote,content=request['content'],isPrivate=1,createTime=1700000000)
@@ -160,15 +161,16 @@ class Handler(BaseHTTPRequestHandler):
                 and chapters in (('37','38') if plain_text else ('0,37','0,38'))
                 and query.get('bookType')==(['txt'] if plain_text else ['epub']))
             uid=chapters.split(',')[-1];raw=BODY if uid=='37' else BODY2
-            if server.mode in ('selection_direct_mark_changed','selection_direct_thought_changed','selection_direct_bookmark_changed') and sum(path=='/book/chapterdownload' for _,_,path in server.calls)>=2:
+            replace_source=(server.mode in ('selection_direct_mark_changed','selection_direct_thought_changed','selection_direct_bookmark_changed')
+                            and sum(path=='/book/chapterdownload' for _,_,path in server.calls)>=2)
+            if replace_source:
                 raw=raw.replace('Unique paragraph 0001','Changed paragraph 0001')
             if server.mode in ('selection_direct_auth_expired','selection_direct_limited','selection_direct_service_unavailable'):
                 code={'selection_direct_auth_expired':401,'selection_direct_limited':429,'selection_direct_service_unavailable':503}[server.mode]
                 data=b''
             elif plain_text:
                 text=TXT if uid=='37' else TXT2
-                if server.mode.endswith('_changed') and server.mode.startswith('selection_direct_') \
-                        and sum(path=='/book/chapterdownload' for _,_,path in server.calls)>=2:
+                if replace_source:
                     text=text.replace('Unique paragraph 0002','Changed paragraph 0002')
                 manifest=json.dumps(dict(bookId='42',chapters=[dict(chapterUid=int(uid))])).encode()
                 data=plain_tar([('info.txt',manifest),('chapter-body',text.encode())])
@@ -195,7 +197,11 @@ class Handler(BaseHTTPRequestHandler):
         elif target.hostname=='weread.qq.com' and target.path=='/web/book/chapterInfos' and self.command=='POST':
             request=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             server.valid &= request==dict(bookIds=['42'])
-            data=json.dumps(dict(data=[dict(bookId='42',updated=[dict(chapterUid=37,chapterIdx=1),dict(chapterUid=38,chapterIdx=2)])])).encode()
+            index=1
+            if (server.mode=='selection_direct_thought_web_index_changed'
+                    and sum(path=='/web/book/chapterInfos' for _,_,path in server.calls)>=4):
+                index=3
+            data=json.dumps(dict(data=[dict(bookId='42',updated=[dict(chapterUid=37,chapterIdx=index),dict(chapterUid=38,chapterIdx=2)])])).encode()
         elif target.hostname=='weread.qq.com' and target.path.startswith('/web/reader/') and self.command=='GET':
             reader_path='/web/reader/'+weread_e('42')
             uid='37' if target.path==reader_path else next((uid for uid in ('37','38')

@@ -119,6 +119,7 @@ if input.mode:find('^selection_direct_notebook_draft') then
     if input.mode~='selection_direct_notebook_draft_missing' then
         local editor=assert(owner.editor)
         assert(editor.input:getInputText()==original.content and editor.source_file==input.path)
+        if input.unindexed then assert(editor.reference.chapterIdx==nil and editor.reference.source.chapter_idx==nil) end
         assert(editor.source_lease and editor.source_lease:owns())
         assert(not require('weread.lib.native_direct_cache').acquire(host.settings,scope.vid,owner.id))
     else
@@ -236,7 +237,9 @@ if input.mode:find('^selection_direct') then
                 or input.mode=='selection_direct_offline_missing' and 'The offline chapter source is unavailable. Reconnect and select this text again.'
             if message then assert(host.checked_message==require('weread.lib.plugin_util').tr(message),'wrong source error') end
         else
-            assert(owner.reference and require(bookmark and 'weread.lib.bookmark_reference' or 'weread.lib.selection_reference').valid(owner.reference,'42'))
+            assert(owner.reference and require(bookmark and 'weread.lib.bookmark_reference' or 'weread.lib.selection_reference')
+                .valid(owner.reference,'42',input.unindexed==true))
+            if input.unindexed then assert(owner.reference.chapterIdx==nil and owner.reference.source.chapter_idx==nil) end
             if input.offline and not input.link_up then
                 assert(owner.offline_source)
                 for _,item in ipairs(owner.menu.item_table) do

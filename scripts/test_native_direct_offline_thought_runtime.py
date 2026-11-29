@@ -7,9 +7,10 @@ from run_persistent_ui_probe import extract_candidate
 from test_native_direct_position_runtime import BODY,TXT,CLOUD_OFFSET,Handler,REPO,frame
 
 
-def run(runtime,plain_text=False):
+def run(runtime,plain_text=False,unindexed=False):
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
     server.plain_text=plain_text
+    server.unindexed_native_catalog=unindexed
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     try:
         with tempfile.TemporaryDirectory(prefix='direct-offline-thought-package-',dir='/dev/shm') as package:
@@ -24,7 +25,7 @@ def run(runtime,plain_text=False):
                         EMULATE_READER_W=str(width),EMULATE_READER_H=str(height),EMULATE_READER_DPI=str(dpi),WEREAD_SYNTHETIC='1')
                     creds=dict(vid='12345678',accessToken='synthetic-access',refreshToken='synthetic-refresh',deviceId='eink334691225'+'0'*19)
                     payload=dict(credentials=creds,mock_endpoint='http://127.0.0.1:'+str(server.server_port),
-                                 mode='match',plain_text=plain_text)
+                                 mode='match',plain_text=plain_text,unindexed=unindexed)
                     server.mode='match';server.calls=[];server.leaked=False;server.valid=True;server.mark=None;server.review=None
                     server.cloud_offset=CLOUD_OFFSET;server.cloud_summary='Synthetic cloud point'
                     child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_position_prepare.lua'),str(REPO)],
@@ -44,6 +45,30 @@ def run(runtime,plain_text=False):
                         if offline or credential_state:assert not server.calls,'local draft requested network'
                         assert server.valid and not server.leaked
                         return list(server.calls)
+                    if unindexed:
+                        reader('selection_direct_thought_offline_draft',True,credential_state='missing_native')
+                        reader('selection_direct_notebook_draft',True,credential_state='missing_native')
+                        db_path,=(root/'weread').glob('library-*.db')
+                        def drafts():
+                            with sqlite3.connect(db_path) as db:
+                                return db.execute('SELECT reference_id,base_hash,content FROM thought_drafts').fetchall()
+                        original=drafts();assert len(original)==1
+                        native_source.write_bytes(b'tampered')
+                        reader('selection_direct_notebook_draft_missing',True)
+                        assert drafts()==original
+                        native_source.write_bytes(native_raw)
+                        calls=reader('selection_direct_thought_web_index_changed',False)
+                        assert sum(path=='/web/book/chapterInfos' for _,_,path in calls)==4
+                        assert not any(path=='/review/add' for _,_,path in calls) and drafts()==original
+                        calls=reader('selection_direct_thought_offline_submit',False)
+                        assert sum(path=='/review/add' for _,_,path in calls)==1 and server.review is not None and not drafts()
+                        server.review=None
+                        reader('selection_direct_thought_offline_draft',True)
+                        calls=reader('selection_direct_notebook_draft_submit',False)
+                        assert sum(path=='/review/add' for _,_,path in calls)==1 and server.review is not None and not drafts()
+                        print(json.dumps(dict(result='PASS',width=width,height=height,unindexed=True,
+                                              offline_requests=0,synthetic_only=True)),flush=True)
+                        continue
                     native_source.unlink()
                     reader('selection_direct_offline_missing',True)
                     calls=reader('selection_direct_auth_expired',False,expect_source_missing=True)
@@ -94,5 +119,6 @@ def run(runtime,plain_text=False):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--koreader',type=Path,required=True)
-    parser.add_argument('--txt',action='store_true');args=parser.parse_args()
-    run(args.koreader.resolve(),args.txt)
+    parser.add_argument('--txt',action='store_true')
+    parser.add_argument('--unindexed',action='store_true');args=parser.parse_args()
+    run(args.koreader.resolve(),args.txt,args.unindexed)

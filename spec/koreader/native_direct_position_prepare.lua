@@ -16,7 +16,8 @@ local selected=assert(Access.capture(settings));local client=require('weread.lib
 local auth=require('weread.lib.native_authorization'):new(client,{expected_vid=scope.vid,
     is_current=function() return Access.matches(settings,selected) end})
 local catalog=require('weread.lib.native_book_catalog').read(auth,input.credentials,'42','native_catalog');auth:cancel()
-local row=assert(catalog.reading_chapters[1]);assert(row.chapterUid=='37' and row.chapterIdx==1)
+local row=assert(catalog.reading_chapters[1])
+assert(row.chapterUid=='37' and (input.unindexed and row.chapterIdx==nil or not input.unindexed and row.chapterIdx==1))
 row.catalog_order=1;row.catalog_count=#catalog.reading_chapters;row.catalog_next=catalog.reading_chapters[2] and catalog.reading_chapters[2].chapterUid
 local expected={book_id='42',chapter_uid='37',book_version=catalog.version,
     reading_catalog_sha256=catalog.reading_digest,access_fingerprint=selected.fingerprint}

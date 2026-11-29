@@ -7,8 +7,10 @@ local Store=require('weread.lib.thought_edit_store')
 local NetworkLink=require('weread.lib.network_link')
 local _=require('weread.lib.plugin_util').tr
 local M={}
-function M.can_create(row)
-    if type(row)=='table' and row.selection then return require('weread.lib.selection_reference').valid(row,row.source and row.source.book_id) end
+function M.can_create(row,local_draft)
+    if type(row)=='table' and row.selection then
+        return require('weread.lib.selection_reference').valid(row,row.source and row.source.book_id,local_draft)
+    end
     return type(row)=='table' and require('weread.lib.my_mark_target').can_locate(row)
         and type(row.markText)=='string' and #row.markText<=4096
 end
@@ -156,14 +158,16 @@ local function new_context(host,owner,current,redraw)
     owner.editor=ctx;return ctx
 end
 function M.start(host,owner,operation,reference,current,redraw,restore,source)
-    if not current(host,owner) or operation=='create' and not M.can_create(reference)
+    if not current(host,owner) then return false end
+    local source_file=type(reference)=='table' and reference.selection
+        and (source and source.path or owner.source_file or host.ui and host.ui.document and host.ui.document.file) or nil
+    local direct=source_file and require('weread.lib.native_direct_path').contains(host.settings,source_file)
+    if operation=='create' and not M.can_create(reference,direct)
         or operation~='create' and (operation~='edit' and operation~='delete' or not M.can_edit(reference))
         or not require('weread.lib.my_cloud_marks').id(owner.id) and operation~='create' and reference.isPrivate~=1 then return false end
     local ctx=new_context(host,owner,current,redraw)
     ctx.operation,ctx.reference=operation,reference
-    if reference.selection then
-        ctx.source_file=source and source.path or owner.source_file or host.ui and host.ui.document and host.ui.document.file
-    end
+    ctx.source_file=source_file
     ctx.reference_id=operation=='create' and reference.bookmarkId or reference.reviewId
     ctx.base_hash=Contract.reference_hash(operation,reference)
     local function open_editor()
@@ -198,7 +202,6 @@ function M.start(host,owner,operation,reference,current,redraw,restore,source)
         end}}}}
     show(ctx,dialog,true)
     end
-    local direct=reference.selection and require('weread.lib.native_direct_path').contains(host.settings,ctx.source_file)
     local expected_file=source and source.file_id or not source and owner.direct_entry and owner.direct_entry.file_id
     if source and source.file_id and (not direct or not Contract.hash(source.file_id)) then
         message(ctx,'The selected source is unavailable or changed. Your local draft is kept.');return false

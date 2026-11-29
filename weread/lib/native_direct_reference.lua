@@ -79,7 +79,7 @@ end
 function M.restore_cached(settings,library,entry,file,key,scope)
     local raw,why,format=cached(settings,library,entry,file,scope)
     if not raw then return nil,why end
-    local row,reason=Reference.restore_direct(entry,file,key,raw,format)
+    local row,reason=Reference.restore_direct(entry,file,key,raw,format,true)
     if not settings:auth_scope_matches(scope) then return nil,'session_changed' end
     return row,reason
 end
@@ -96,7 +96,7 @@ function M.restore_downloaded(settings,library,scope,book_id,key)
             local opened,pinned=Cache.open(settings,scope.vid,book_id,entry,live,true)
             if opened and pinned then
                 local raw,_,format=cached_source(library,pinned,opened.path,live)
-                local row=raw and Reference.restore_direct(pinned,opened.path,key,raw,format)
+                local row=raw and Reference.restore_direct(pinned,opened.path,key,raw,format,true)
                 if row and live() then return row,{path=opened.path,file_id=pinned.file_id} end
             end
         end
@@ -123,9 +123,9 @@ function M.verify(client,settings,native,row,file,current,bookmark,draft,library
 end
 function M.restore(client,settings,entry,file,key,native,web,current,library)
     if type(current)~='function' or not Path.contains(settings,file) or not active(settings,native,web,current) then return nil,'invalid' end
-    local raw,why,format=verified(client,settings,entry,file,native,web,current)
+    local raw,why,format=verified(client,settings,entry,file,native,web,current,type(entry)=='table' and entry.chapter_idx==nil)
     if not raw then return nil,why end
-    local row,reason=Reference.restore_direct(entry,file,key,raw,format)
+    local row,reason=Reference.restore_direct(entry,file,key,raw,format,true)
     if not active(settings,native,web,current) then return nil,'session_changed' end
     if row then remember(library,entry,raw,format) end
     if not active(settings,native,web,current) then return nil,'session_changed' end

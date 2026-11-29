@@ -72,7 +72,7 @@ render=function(host,owner)
             if current(host,owner) then Popup.show(owner.menu,require('weread.ui.thought_text').viewer{
                 title=_(owner.bookmarks and 'Bookmark source preview' or 'Quoted text'),text=owner.reference.markText,add_default_buttons=true}) end
         end}
-        if not owner.bookmarks and owner.reference.chapterIdx~=nil then items[#items+1]={text=_('Write private thought'),callback=function()
+        if not owner.bookmarks then items[#items+1]={text=_('Write private thought'),callback=function()
             if current(host,owner) then Editor.start(host,owner,'create',owner.reference,current,render) end
         end} end
         if not owner.bookmarks then

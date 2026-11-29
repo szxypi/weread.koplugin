@@ -185,16 +185,16 @@ function M.verify_direct(row,entry,file,raw,format,draft_index)
         return saved
     end)
 end
-function M.restore_direct(entry,file,key,raw,format)
+function M.restore_direct(entry,file,key,raw,format,local_draft)
     return guarded(function()
-        direct_source(entry,file,raw)
+        direct_source(entry,file,raw,local_draft)
         local parsed=M.parse(key)
         if not parsed or parsed.chapter_uid~=entry.chapter_uid or parsed.raw_sha256~=entry.source_sha256 then fail('source_changed') end
         local quote=direct_quote(raw,parsed.range,format)
         if not quote then fail('source_changed') end
         quote=trim(quote)
         return reference(entry.book_id,entry.chapter_uid,entry.chapter_idx,
-            {range=parsed.range,abstract=quote,raw_sha256=entry.source_sha256,raw_bytes=#raw})
+            {range=parsed.range,abstract=quote,raw_sha256=entry.source_sha256,raw_bytes=#raw},local_draft)
     end)
 end
 local function restore(book,current_file,key,read)

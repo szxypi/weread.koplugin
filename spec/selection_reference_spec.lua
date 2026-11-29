@@ -53,6 +53,17 @@ expect(Ref.same(direct,row) and Ref.same(assert(Ref.verify_direct(direct,direct_
     'direct chapter selection differed from independently cached source')
 expect(Ref.same(assert(Ref.restore_direct(direct_entry,'/cached.epub',direct.bookmarkId,raw)),direct),
     'direct chapter draft did not restore its exact quote')
+local unindexed_entry=F.clone(direct_entry);unindexed_entry.chapter_idx=nil
+local unindexed=assert(Ref.capture_direct(direct_input,unindexed_entry,'/cached.epub',raw,'web_xhtml',true))
+expect(unindexed.chapterIdx==nil and Ref.valid(unindexed,book.book_id,true) and not Ref.valid(unindexed,book.book_id),
+    'a local selection required or guessed a cloud index')
+expect(Ref.same(unindexed,assert(Ref.restore_direct(unindexed_entry,'/cached.epub',unindexed.bookmarkId,raw,'web_xhtml',true)))
+    and not Ref.restore_direct(unindexed_entry,'/cached.epub',unindexed.bookmarkId,raw,'web_xhtml'),
+    'strict and local draft restoration were not distinguished')
+local resolved=assert(Ref.verify_direct(unindexed,unindexed_entry,'/cached.epub',raw,'web_xhtml',3))
+expect(not Ref.verify_direct(unindexed,unindexed_entry,'/cached.epub',raw,'web_xhtml')
+    and Ref.same(resolved,direct) and Contract.reference_hash('create',unindexed)==Contract.reference_hash('create',resolved),
+    'a verified index changed the draft identity or an unresolved selection could be submitted')
 expect(not Ref.restore_direct(direct_entry,'/cached.epub',direct.bookmarkId,raw..'changed'),'changed direct draft source was accepted')
 expect(not Ref.capture_direct(direct_input,direct_entry,'/cached.epub',raw..'changed'),'changed direct source was accepted')
 local foreign=F.clone(direct_input);foreign.last.identity.file_id=string.rep('e',64)

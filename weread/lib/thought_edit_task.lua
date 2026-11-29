@@ -15,29 +15,31 @@ end
 function M.preview(client,settings,selected,input,library)
     local snapshot=M.observe(client,settings,selected,input.book_id)
     local marks,metadata,direct_version,source_format
+    local reference=input.reference
     if input.operation=='create' then
         local auth=Auth:new(client,{expected_vid=selected.scope.vid,is_current=function() return current(settings,selected) end})
         local ok,result=pcall(function()
-            if input.reference.selection then
+            if reference.selection then
                 if require('weread.lib.native_direct_path').contains(settings,input.source_file) then
-                    local reference,why,version,format=require('weread.lib.native_direct_reference').verify(client,settings,selected,input.reference,
-                        input.source_file,function() return current(settings,selected) end,nil,nil,library)
-                    if not reference then error(why=='auth_expired' and 'native_direct/auth_expired'
+                    local checked,why,version,format=require('weread.lib.native_direct_reference').verify(client,settings,selected,reference,
+                        input.source_file,function() return current(settings,selected) end,nil,input.draft~=nil,library)
+                    if not checked then error(why=='auth_expired' and 'native_direct/auth_expired'
                         or why=='web_expired' and 'source_currentness/web_expired' or 'thought_edit/source',0) end
                     if not require('weread.lib.native_position_protocol').integer(version,0,2147483647) then error('thought_edit/source',0) end
+                    reference=checked
                     direct_version,source_format=version,format
                 else
                     local book=settings:get_book(input.book_id)
                     if not book then error('thought_edit/source',0) end
                     book.chapters=require('weread.lib.library_db'):new(settings):getChapters(input.book_id)
-                    local reference,format=require('weread.lib.selection_reference').verify(input.reference,book,input.source_file)
-                    if not reference or format~='web_xhtml' and format~='web_txt' then error('thought_edit/source',0) end
+                    local checked,format=require('weread.lib.selection_reference').verify(reference,book,input.source_file)
+                    if not checked or format~='web_xhtml' and format~='web_txt' then error('thought_edit/source',0) end
                     local source=require('weread.lib.source_currentness')
                     local access=source.capture(settings)
                     if not access or not access.web or access.web.cookies.wr_vid~=selected.scope.vid then error('thought_edit/source_access',0) end
-                    if require('weread.lib.my_cloud_marks').id(input.book_id) then source.fetch(client,reference.source,access,format)
-                    elseif format=='web_txt' then source.fetch_cb_txt(client,reference.source,access)
-                    else source.fetch_cb(client,reference.source,access) end
+                    if require('weread.lib.my_cloud_marks').id(input.book_id) then source.fetch(client,checked.source,access,format)
+                    elseif format=='web_txt' then source.fetch_cb_txt(client,checked.source,access)
+                    else source.fetch_cb(client,checked.source,access) end
                 end
             else marks=auth:read_my_cloud_marks(selected.credentials,input.book_id) end
             metadata=auth:read_book_metadata(selected.credentials,input.book_id)
@@ -54,7 +56,7 @@ function M.preview(client,settings,selected,input,library)
         end)
         auth:cancel();if not ok then error(result,0) end
     end
-    local plan=Contract.make(client,snapshot,input.operation,input.reference,input.content,marks,metadata,selected.scope.vid,source_format)
+    local plan=Contract.make(client,snapshot,input.operation,reference,input.content,marks,metadata,selected.scope.vid,source_format)
     plan.source_format=source_format
     return plan
 end
