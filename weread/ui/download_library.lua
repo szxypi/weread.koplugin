@@ -384,7 +384,7 @@ local function show_plans(host,plans,changed,reload,page,saved_only,sizes)
     local page_current=Scope.capture(host,view)
     local function current() return not host._weread_suspended and page_current() end
     if not sizes then
-        for _,entry in ipairs(plans) do
+        for _index,entry in ipairs(plans) do
             if scoped_epub(entry) then
                 return run(host,current,_('Checking temporary download sizes…'),function()
                     local recovery=require('weread.ui.download_recovery')
