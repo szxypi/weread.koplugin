@@ -109,15 +109,17 @@ function M.open(host,path,book,dispatch,is_target_current,recreated_position)
     if not id or not owner or not auth or not host.settings:auth_scope_matches(auth) then dispatch();return true end
     local document=host.ui and host.ui.document
     if document and document.file==path then dispatch();return true end
+    local parent_sync=host.progress_sync
     local token={document=document,location=document and Context.location(document,mode(host)),marker=marker(host),
         owner=owner,auth=auth,session=host._reader_session_gen or 0,started=now(),path=path,
-        navigation=host.progress_sync and host.progress_sync.navigation_generation}
+        navigation=parent_sync and parent_sync.chapter_navigation_generation}
     host._read_resume_token=token
     local function valid_parent(closed)
         local elapsed=now()-token.started
         if host._read_resume_token~=token or elapsed<0 or elapsed>120 or account(host)~=owner
             or not host.settings:auth_scope_matches(auth)
-            or token.navigation~=nil and host.progress_sync.navigation_generation~=token.navigation then return false end
+            or host.progress_sync~=parent_sync
+            or parent_sync and parent_sync.chapter_navigation_generation~=token.navigation then return false end
         if closed then return (host._reader_session_gen or 0)==token.session+(document and 1 or 0) end
         return (host.ui and host.ui.document)==document and (host._reader_session_gen or 0)==token.session
             and (not document or (marker(host)==token.marker and Context.same_location(token.location,Context.location(document,mode(host)))))
@@ -139,7 +141,7 @@ function M.open(host,path,book,dispatch,is_target_current,recreated_position)
             local paused=pcall(sync.begin_file_resume_departure,sync)
             -- This transition advances navigation itself. Recheck the file
             -- independently of the caller's original navigation generation.
-            token.navigation=sync.navigation_generation
+            token.navigation=sync.chapter_navigation_generation
             if not ready(false) then return end
             if not paused then position=nil end
         end
@@ -157,7 +159,7 @@ function M.open(host,path,book,dispatch,is_target_current,recreated_position)
             if not valid or not next_host or not sync or next_host==host or not doc or not next_host.ui
                 or doc~=next_host.ui.document or doc.file~=path
                 or account(next_host)~=owner or not next_host.settings:auth_scope_matches(auth)
-                or tostring(next_host:detectWeReadBook() or '')~=id or sync.navigation_generation~=0
+                or tostring(next_host:detectWeReadBook() or '')~=id or sync.chapter_navigation_generation~=0
                 or sync.pending_jump or sync.verified or next_host.cloud_source_request then return false end
             local viewport=view and sync._viewport and sync:_viewport(doc)
             local target,reason=M.bind(doc,position,view,owner,viewport,recreated_position~=nil)

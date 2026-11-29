@@ -3579,7 +3579,7 @@ end
 function M:openCachedReading(book,view,origin,options,on_miss)
     local owner=view or origin and origin.owner
     local has_claim=book.cached_full_book or book.cached_file or type(book.cached_chapters)=='table' and next(book.cached_chapters)
-    if has_claim and self.client and owner and self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable() then
+    if has_claim and self.client and owner then
         local Open=require('weread.ui.cached_book_open')
         return Open.start(self,book,view,origin,function(stamp)
             return resolve_cached_read(self,book,options,stamp)

@@ -845,15 +845,31 @@ if not cb_resume then
     assert(book(host).pending_upload_position.chapter_uid==4)
     UI:close(notice)
     assert(os.rename(original_path,second))
+    local transport=Client.request
+    Client.request=function()
+        touch(home..'/cached-book-switch-request')
+        error('unexpected request while opening the saved copy',0)
+    end
+    offline=false
+    host.isNetworkLinkAvailable=function() return not offline end
+    local complete=hold_check('online-disconnect')
+    local online_heartbeat=false
+    UI:scheduleIn(.05,function() online_heartbeat=true end)
+    pump(function() return online_heartbeat end)
+    offline=true
+    host:onNetworkDisconnected()
+    touch(complete)
     Archive.epub_container_readable=original
-    press(view,'▤ Read')
     pump(function() return Reader.instance and Reader.instance.document.file==second end)
     assert(Reader.instance:getCurrentPage()==second_checkpoint.page
         and Reader.instance.document:isXPointerInCurrentPage(second_checkpoint.xpointer))
+    assert(not lfs.attributes(home..'/cached-book-switch-request'),'opening the saved book used the network')
+    Client.request=transport
     close_reader();offline=false
     report.offline_cached_check_responsive=true
     report.offline_cached_check_cancelled=true
     report.offline_cached_check_replaced_refused=true
+    report.cached_book_open_after_disconnect=true
     print('PASS: offline EPUB checks kept the UI responsive, cancelled safely and refused a changed file')
 end
 local function omit_target()
@@ -911,6 +927,7 @@ do
         else
             press(view,'▤ Read')
         end
+        pump(function() return not host._cached_chapter_open end)
         assert(host.book_reading_context)
         pump(function() return not host.book_reading_context end)
         Common.isNetworkOnline=online_check
@@ -940,7 +957,7 @@ do
     end
     local prior_body=count(mock('/__state').totals,body_path)
     press(view,'▤ Read')
-    pump(function() return not host.book_reading_context end)
+    pump(function() return not host._cached_chapter_open and not host.book_reading_context end)
     host.downloader.run_online_task=launch_download
     assert(offline and not Reader.instance and not host.downloader._active_job and host._missing_resume_confirmation,
         'disconnecting before chapter download did not offer the downloaded chapter')
@@ -1174,14 +1191,23 @@ if handoff_position then
     local live_expected=assert(live_index:capture(location.xpointer)).co
     assert(not current.source_position:current())
     clean(reader)
+    Task.capture=function(input) socket.sleep(.8);return capture(input) end
     assert(current:openFile(first,nil,book(current),function() return UI:getTopmostVisibleWidget()==reader end))
     assert(Reader.instance==reader and current._read_resume_token and not current._read_resume_token.dispatched)
+    local was_offline=offline
+    offline=true
+    local navigation=current.progress_sync.navigation_generation
+    current:onNetworkDisconnected()
+    assert(current.progress_sync.navigation_generation==navigation+1,'network event did not invalidate cloud navigation')
+    Task.capture=capture
     pump(function() return Reader.instance and Reader.instance.document.file==first
         and Reader.instance.weread.progress_sync:current_source_target()~=nil end)
+    offline=was_offline
     current=Reader.instance.weread
     local retained=assert(current.progress_sync:current_source_target())
     assert(retained.chapter_uid=='2' and retained.chapter_offset==live_expected and retained.file_id==handoff_position.file_id)
     report.full_to_single_handoff=true;report.live_source_preparation=true
+    report.live_source_preparation_after_disconnect=true
     current:showBookMenu(book(current))
     pump(function() return current._book_detail_view and not current.book_metadata_context end)
     press(current._book_detail_view,'▤ Read')

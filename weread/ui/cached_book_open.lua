@@ -41,7 +41,7 @@ function M.start(host,book,view,origin,resolve,open,on_miss)
     local account=host.library_db and host.library_db:accountKey()
     local document=host.ui and host.ui.document
     local sync=host.progress_sync
-    local navigation=sync and sync.navigation_generation
+    local generation,navigation=sync and sync.generation,sync and sync.chapter_navigation_generation
     local function location()
         return Context.location(document,host.ui.view and host.ui.view.view_mode)
     end
@@ -52,7 +52,8 @@ function M.start(host,book,view,origin,resolve,open,on_miss)
         return (top==owner or job and job.owner==owner and job.busy and top==job.busy)
             and not host._weread_suspended and (not view or not view._detail_closed)
             and (not origin or origin.current()) and scope() and host.settings:get('auth_epoch',0)==epoch
-            and host.progress_sync==sync and (not sync or sync.navigation_generation==navigation)
+            and host.progress_sync==sync
+            and (not sync or sync.generation==generation and sync.chapter_navigation_generation==navigation)
             and (not point or Context.same_location(point,location()))
     end
     local function changed()

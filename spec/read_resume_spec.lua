@@ -103,7 +103,7 @@ local function hosts(live,selected_book)
         get_book=function() return copy(selected_book or book) end}
     local parent={settings=settings,library_db={accountKey=function() return state.owner end},ui={},_reader_session_gen=0}
     local child={settings=settings,library_db=parent.library_db,ui={document=doc},_reader_session_gen=1,source_navigation={job={}}}
-    child.progress_sync={navigation_generation=0,verified=false,begin_file_resume=function()
+    child.progress_sync={navigation_generation=0,chapter_navigation_generation=0,verified=false,begin_file_resume=function()
         state.started=state.started+1;return state
     end,finish_file_resume=function(_self,frame,applied)
         expect(frame==state,'wrong transition frame finished');state.finished=state.finished+1;state.applied=applied;return true
@@ -116,7 +116,8 @@ local function hosts(live,selected_book)
         local old_doc=select(2,fixture('web_xhtml',7,'old'));old_doc.file='/old.epub'
         parent.ui={document=old_doc,view={view_mode='page'},rolling={xpointer='old-marker'}};parent._reader_session_gen=1
         function parent:detectWeReadBook() return id end
-        parent.progress_sync={navigation_generation=0,checkpoint_local=function() state.checkpoints=state.checkpoints+1 end,
+        parent.progress_sync={navigation_generation=0,chapter_navigation_generation=0,
+            checkpoint_local=function() state.checkpoints=state.checkpoints+1 end,
             begin_file_resume_departure=function() state.departures=state.departures+1 end}
         parent.source_position={current=function() return nil end,check=function(_self,callback) state.prepared=callback;return true end}
     end
@@ -137,7 +138,7 @@ for _i,change in ipairs({'account','epoch','path','book','remote_intent','verifi
     elseif change=='book' then child.detectWeReadBook=function() return '900002' end
     elseif change=='remote_intent' then child.progress_sync.pending_jump={}
     elseif change=='verified' then child.progress_sync.verified=true
-    elseif change=='generation' then child.progress_sync.navigation_generation=1
+    elseif change=='generation' then child.progress_sync.chapter_navigation_generation=1
     elseif change=='bad_reader' then reader=true
     elseif change=='expired' then parent._read_resume_token.started=os.time()-121
     elseif change=='superseded' then Resume.open(parent,'/new.epub',book,dispatch)
@@ -154,15 +155,18 @@ for _i,change in ipairs({'page','marker','account','close','cancel','session','n
     elseif change=='account' then state.owner='other'
     elseif change=='close' then Resume.on_close(parent)
     elseif change=='cancel' then Resume.cancel(parent)
-    elseif change=='new_sync' then parent.progress_sync.navigation_generation=1
+    elseif change=='new_sync' then parent.progress_sync.chapter_navigation_generation=1
     else parent._reader_session_gen=2 end
     state.prepared(copy(original))
     expect(state.opens==0,'cancelled live preparation opened a file: '..change)
 end
 parent,child,state,dispatch,reader=hosts(true);Resume.open(parent,'/new.epub',book,dispatch)
+parent.progress_sync.navigation_generation=1 -- NetworkDisconnected invalidates cloud work only.
 state.prepared(copy(original));expect(state.opens==1 and state.checkpoints==1 and state.departures==1,'live point was not checkpointed before opening')
 Resume.on_close(parent);parent._reader_session_gen=2
-expect(state.callback(reader),'expected old-reader close invalidated its own file handoff')
+parent.progress_sync.navigation_generation=2
+child.progress_sync.navigation_generation=1
+expect(state.callback(reader),'reader close or network loss invalidated the local file handoff')
 Resume.navigation_cancelled(child,child.source_navigation.job)
 expect(state.finished==1 and state.applied==false and not child._read_resume_active,'cancelled source navigation left transition pending')
 local guarded_parent, _, guarded_state, guarded_dispatch=hosts(true)
@@ -182,7 +186,7 @@ for _,failure in ipairs({'source_check','checkpoint','departure'}) do
         parent.progress_sync.checkpoint_local=function() file_stamp=2 end
     else
         parent.progress_sync.begin_file_resume_departure=function(sync)
-            sync.navigation_generation=sync.navigation_generation+1
+            sync.chapter_navigation_generation=sync.chapter_navigation_generation+1
             file_stamp=2
         end
     end
@@ -196,13 +200,13 @@ do
     local data={hosts(true)};parent,state,dispatch=data[1],data[3],data[4]
     local sync=parent.progress_sync
     function parent:showTransientInfo() error('immediate handoff displayed a preparation notice') end
-    sync.begin_file_resume_departure=function() sync.navigation_generation=sync.navigation_generation+1 end
+    sync.begin_file_resume_departure=function() sync.chapter_navigation_generation=sync.chapter_navigation_generation+1 end
     parent.source_position.check=function(_,callback)
         callback(copy(original))
         callback(copy(original))
         error('source preparation failed after delivering')
     end
-    Resume.open(parent,'/new.epub',book,dispatch,function() return sync.navigation_generation==0 end)
+    Resume.open(parent,'/new.epub',book,dispatch,function() return sync.chapter_navigation_generation==0 end)
     expect(state.opens==1 and state.callback and state.checkpoints==1
         and parent._read_resume_token and parent._read_resume_token.dispatched,
         'repeated delivery or source failure dispatched a second open')

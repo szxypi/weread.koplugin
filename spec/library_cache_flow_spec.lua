@@ -131,6 +131,19 @@ for key, value in pairs(Library) do
     if host[key] == nil then host[key] = value end
 end
 
+local UI=require('ui/uimanager')
+local visible_widget
+function UI:getTopmostVisibleWidget() return visible_widget end
+local CacheWorker=require('weread.ui.cached_chapter_open')
+function CacheWorker.stamp(path) if existing_paths[path] then return 'saved:'..path end end
+function CacheWorker.start(_host,owner,current,task,done)
+    visible_widget=owner
+    if not current() then return false end
+    local value=task()
+    if current() then return done(value) end
+    return false
+end
+
 local notices={}
 host.showInfo=function(_,message) notices[#notices+1]=message end
 local conflict={book_id='wrong',cached_file='/cache/foreign.epub'}
@@ -447,21 +460,21 @@ do
     local function current() return true end
     opened_path=nil
     expect(host:readFromBookList(row,scope,current) and opened_path=='/cache/76-1.epub'
-        and reads==1 and download_probes==0,
+        and reads==2 and download_probes==0,
         'direct shelf reading should reuse the legacy record and skip the download badge check')
     opened_path=nil
     expect(host:readFromBookList(row,scope,current,true) and opened_path=='/cache/76-1.epub'
-        and reads==2 and download_probes==1,'opening a downloaded copy read the verified record twice')
+        and reads==4 and download_probes==1,'opening a downloaded copy did not recheck the selected record once')
     cached.chapter_uid=2;opened_path=nil
-    expect(host:readFromBookList(row,scope,current,true) and reads==3 and not opened_path,
+    expect(host:readFromBookList(row,scope,current,true) and reads==6 and not opened_path,
         'a missing chapter skipped the fallback confirmation')
     local before=path_probes['/cache/76-1.epub']
     local consent=last_dialog.ok_callback
     consent();consent()
-    expect(reads==4 and opened_path=='/cache/76-1.epub' and path_probes['/cache/76-1.epub']==before+1,
+    expect(reads==8 and opened_path=='/cache/76-1.epub' and path_probes['/cache/76-1.epub']==before+1,
         'fallback confirmation did not select the legacy cache with a single probe')
     cached.book_id='77';opened_path=nil
-    expect(not host:readFromBookList(row,scope,current) and not opened_path and reads==5,
+    expect(not host:readFromBookList(row,scope,current) and not opened_path and reads==9,
         'a conflicting cached record was opened from the shelf')
     host.settings.get_book,host.bookRecordHasDownload=prior_get,prior_download
     host.shelf_view=nil
