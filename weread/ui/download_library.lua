@@ -165,7 +165,8 @@ local function show_actions(host, book, view, current, reload)
     if both then
         buttons[#buttons+1]={{text=_('Read standard download'),callback=action(function()
             local latest,conflict=ReadAccess.load_cached_book(host.settings,book.bookId)
-            if not conflict and host:bookRecordHasDownload(latest) then host:readCachedCopy(latest)
+            if not conflict and host:bookRecordHasDownload(latest) then
+                host:readCachedCopy(latest,nil,{owner=view,current=current})
             else host:showInfo(_('No cached file.')) end
         end)}}
         buttons[#buttons+1]={{text=_('Read saved E-Ink chapter'),callback=action(function()

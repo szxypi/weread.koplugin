@@ -508,6 +508,13 @@ partial.pending_upload_account='account-a'
 opened_path=nil
 expect(host:openBookForReading(partial,true,{prefer_exact=true}) and opened_path=='/cache/4.epub',
     'exact numeric-key cache was reported missing or opened another chapter')
+partial.chapters=nil
+local read_catalog=host.library_db.getChapters
+host.library_db.getChapters=function() error('an exact saved chapter UID should skip the full catalog',0) end
+opened_path=nil
+expect(host:openBookForReading(partial,true,{prefer_exact=true}) and opened_path=='/cache/4.epub',
+    'reading a known saved chapter depended on loading the catalog')
+host.library_db.getChapters=read_catalog
 partial.chapters={{chapterUid=2,chapterIdx=2}}
 opened_path=nil
 expect(host:openBookForReading(partial,true,{prefer_exact=true}) and opened_path=='/cache/4.epub',

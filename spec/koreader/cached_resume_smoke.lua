@@ -729,6 +729,71 @@ if os.getenv('WEREAD_TEST_NUMERIC_CACHE_KEYS')=='1' then
     close_reader();host=assert(FM.instance.weread)
     patch(host,{cached_chapters={['2']=first,['4']=second}})
 end
+if not cb_resume then
+    host,view=detail()
+    patch(host,{chapter_uid=4,chapter_idx=4,pending_upload_position={book_id=id,chapter_uid=4,chapter_idx=4,percent=70},
+        pending_upload_account=saved.pending_upload_account,cached_chapters={['2']=first,['4']=second}})
+    offline=true
+    local Archive=require('weread.lib.source_archive')
+    local lfs,ffi=require('libs/libkoreader-lfs'),require('ffi')
+    local pid=tonumber(ffi.C.getpid())
+    local original=Archive.epub_container_readable
+    local function touch(path) assert(assert(io.open(path,'wb')):close()) end
+    local function hold_check(label)
+        local reached,release=home..'/resume-'..label..'-reached',home..'/resume-'..label..'-release'
+        Archive.epub_container_readable=function(path)
+            if path~=second then return original(path) end
+            assert(tonumber(ffi.C.getpid())~=pid,'offline EPUB verification ran on the interface')
+            local readable=original(path)
+            touch(reached)
+            local deadline=socket.gettime()+10
+            while not lfs.attributes(release) do
+                assert(socket.gettime()<deadline,'offline EPUB worker was not released');socket.sleep(.01)
+            end
+            return readable
+        end
+        press(view,'▤ Read')
+        assert(host._cached_chapter_open and not Reader.instance,'offline Read did not dispatch a worker')
+        pump(function() return lfs.attributes(reached)~=nil end)
+        return release
+    end
+    hold_check('cancel')
+    local heartbeat=false
+    UI:scheduleIn(.05,function() heartbeat=true end)
+    pump(function() return heartbeat and host.busy_message~=nil end)
+    assert(host._cached_chapter_open and not Reader.instance and book(host).pending_upload_position.chapter_uid==4)
+    host.busy_message:onTapClose()
+    assert(not host._cached_chapter_open and UI:getTopmostVisibleWidget()==view)
+    hold_check('close')
+    UI:close(view)
+    assert(not host._cached_chapter_open and not host._book_detail_view and not Reader.instance)
+    host,view=detail()
+    local release=hold_check('replace')
+    local original_path=second..'.original'
+    assert(os.rename(second,original_path))
+    local input=assert(io.open(original_path,'rb'))
+    local output=assert(io.open(second,'wb'))
+    assert(output:write(assert(input:read('*a'))));assert(output:close());assert(input:close())
+    touch(release)
+    pump(function() return not host._cached_chapter_open end)
+    local notice=UI:getTopmostVisibleWidget()
+    assert(not Reader.instance and notice and notice~=view
+        and notice.text==tr('Reading position or cache changed. Please try again.'),
+        'a replaced EPUB was dispatched after verification')
+    assert(book(host).pending_upload_position.chapter_uid==4)
+    UI:close(notice)
+    assert(os.rename(original_path,second))
+    Archive.epub_container_readable=original
+    press(view,'▤ Read')
+    pump(function() return Reader.instance and Reader.instance.document.file==second end)
+    assert(Reader.instance:getCurrentPage()==second_checkpoint.page
+        and Reader.instance.document:isXPointerInCurrentPage(second_checkpoint.xpointer))
+    close_reader();offline=false
+    report.offline_cached_check_responsive=true
+    report.offline_cached_check_cancelled=true
+    report.offline_cached_check_replaced_refused=true
+    print('PASS: offline EPUB checks kept the UI responsive, cancelled safely and refused a changed file')
+end
 local function omit_target()
     patch(assert(FM.instance.weread),{chapters=false,chapter_uid=4,chapter_idx=4,
         pending_upload_position={book_id=id,chapter_uid=4,chapter_idx=4,percent=70},

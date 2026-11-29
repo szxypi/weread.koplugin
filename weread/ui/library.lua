@@ -2082,6 +2082,8 @@ function M:showBookMenu(book, options)
         end),
         on_close = function()
             CacheStatus.cancel(self,view)
+            local chapter_open=package.loaded['weread.ui.cached_chapter_open']
+            if chapter_open then chapter_open.cancel(self,view) end
             if self._book_detail_view == view then
                 local cleanup=self.book_cache_cleanup_job
                 if cleanup and cleanup.owner.detail==view then self:cancelBookCacheCleanup() end
@@ -3339,21 +3341,29 @@ end
 -- Read offline from the best available cache. A complete EPUB wins. Otherwise
 -- choose the cached chapter nearest to the last known chapter/progress, with a
 -- slight preference for the preceding chapter when distances are equal.
-function M:openBookForReading(book, quiet, options)
+local function resolve_cached_read(host,book,options,stamp)
     local claim_cache={}
     local damaged, checked, checked_bodies = false, {}, {}
+    local stamps={}
+    local function remember(path)
+        if stamp and type(path)=='string' and stamps[path]==nil then stamps[path]=stamp(path) or false end
+    end
     local function readable(path, known_present)
         if type(path) ~= 'string' then return false end
         if checked[path] == nil then
             checked[path] = false
             if known_present or file_exists(path) then
+                remember(path)
                 checked[path] = cached_epub_readable(path)
                 damaged = damaged or not checked[path]
             end
         end
         return checked[path]
     end
-    local full_path = self:getFullBookCachePath(book,readable,claim_cache)
+    -- Shared legacy full-book claims can inspect the archive before readable().
+    remember(book.cached_full_book)
+    remember(book.cached_file)
+    local full_path = host:getFullBookCachePath(book,readable,claim_cache)
     local cached_chapters=book.cached_chapters
     local book_id = book.book_id or book.bookId
     -- A confirmation permits falling back from only the chapter it showed.
@@ -3378,17 +3388,18 @@ function M:openBookForReading(book, quiet, options)
     end
     local function usable(uid,path,skip_probe)
         if checked[path]==false or not file_exists(path) then return false end
+        remember(path)
         local valid=claims.usable(book,path,uid,claim_cache)
         if not valid and claims.shared(book,path,claim_cache) then unusable_shared=true end
         return valid and (skip_probe or readable(path,true) and body_readable(path,uid))
     end
     local function unavailable()
-        if not quiet then self:showInfo(_(unusable_shared
-            and 'No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'
-            or damaged and unreadable_epub_message or 'No cached file.')) end
-        if unusable_shared then return false,'ambiguous_cache' end
-        if damaged then return false,'damaged_cache' end
-        return false
+        if unusable_shared then return {reason='ambiguous_cache'} end
+        if damaged then return {reason='damaged_cache'} end
+        return {}
+    end
+    local function selected(path)
+        return {path=path,stamp=stamps[path]}
     end
     local function exact_chapter_path(uid)
         for _,path in ipairs({ReadAccess.cached_chapter_candidates(cached_chapters,uid)}) do
@@ -3397,41 +3408,38 @@ function M:openBookForReading(book, quiet, options)
     end
     local cloud_hint=type(book_id)=='string' and book_id:sub(1,3)=='CB_' and book.cb_cloud_view_resume
     local hint=cloud_hint or book.unindexed_resume
-    local account=self.library_db and self.library_db.accountKey and self.library_db:accountKey()
-    if account==nil and self.progress_sync and self.progress_sync._account_key then account=self.progress_sync:_account_key() end
+    local account=host.library_db and host.library_db.accountKey and host.library_db:accountKey()
+    if account==nil and host.progress_sync and host.progress_sync._account_key then account=host.progress_sync:_account_key() end
     local Hint=require('weread.lib.unindexed_resume')
-    if cloud_hint and (not self.settings or not Hint.valid(cloud_hint,tostring(book_id),account,self.settings:get('auth_epoch',0))) then
+    if cloud_hint and (not host.settings or not Hint.valid(cloud_hint,tostring(book_id),account,host.settings:get('auth_epoch',0))) then
         cloud_hint=nil;hint=book.unindexed_resume
     end
-    local hint_valid=not (options and options.skip_unindexed_resume) and hint and self.settings
-        and Hint.valid(hint,tostring(book_id),account,self.settings:get('auth_epoch',0))
+    local hint_valid=not (options and options.skip_unindexed_resume) and hint and host.settings
+        and Hint.valid(hint,tostring(book_id),account,host.settings:get('auth_epoch',0))
     if hint_valid then
         local chapters
         -- The verified imported-book hint already identifies its chapter.
         if not cloud_hint then
             chapters=book.chapters
             if type(chapters)~='table' or #chapters==0 then
-                chapters=self.library_db and self.library_db:getChapters(book_id)
+                chapters=host.library_db and host.library_db:getChapters(book_id)
             end
             if type(chapters)~='table' or #chapters==0 then
-                chapters=Content.load_catalog_cache(self.client,self.settings,book)
+                chapters=Content.load_catalog_cache(host.client,host.settings,book)
             end
         end
         if type(chapters)~='table' or #chapters==0 then
             local mapped=ReadAccess.cached_chapter(cached_chapters,hint.chapter_uid)
             local paths={}
-            if readable(mapped) and body_readable(mapped,hint.chapter_uid) then paths[#paths+1]=mapped end
+            if readable(mapped) and body_readable(mapped,hint.chapter_uid) then paths[#paths+1]=selected(mapped) end
             if full_path~=mapped and readable(full_path) and body_readable(full_path,hint.chapter_uid) then
-                paths[#paths+1]=full_path
+                paths[#paths+1]=selected(full_path)
             end
             if #paths>0 then
-                if options and options.check_only then return true end
-                if require('weread.ui.unindexed_resume').start(self,book,hint,paths,{cloud_view=cloud_hint~=nil}) then return true end
-                self:showInfo(_('Could not verify the saved chapter. Search downloaded chapters again or choose another chapter.'))
-                return true
+                return {hint_field=cloud_hint and 'cb_cloud_view_resume' or 'unindexed_resume',copies=paths}
             end
             if options and options.prefer_exact and hint.chapter_uid~=confirmed_missing_uid then
-                return false,'resume_not_cached',hint.chapter_uid
+                return {reason='resume_not_cached',uid=hint.chapter_uid}
             end
         end
     end
@@ -3439,26 +3447,22 @@ function M:openBookForReading(book, quiet, options)
     if full_readable then
         if options and options.prefer_exact then
             local uid=Reading.resume_uid(book.chapters,book,account,function()
-                local catalog=self.library_db and self.library_db:getChapters(book_id)
+                local catalog=host.library_db and host.library_db:getChapters(book_id)
                 if type(catalog)=='table' and #catalog>0 then return catalog end
-                return Content.load_catalog_cache(self.client,self.settings,book)
+                return Content.load_catalog_cache(host.client,host.settings,book)
             end)
             local combined=uid and claims.combined(book,full_path,claim_cache)
             if combined and not combined.items['chapter_'..uid] then
                 local target=exact_chapter_path(uid)
-                if target then
-                    if not options.check_only then self:openFile(target,nil,book) end
-                    return true
-                end
-                if uid~=confirmed_missing_uid then return false,'resume_not_cached',uid end
+                if target then return selected(target) end
+                if uid~=confirmed_missing_uid then return {reason='resume_not_cached',uid=uid} end
             elseif combined then
                 full_readable=body_readable(full_path,uid,combined)
             end
         end
     end
     if full_readable then
-        if not (options and options.check_only) then self:openFile(full_path,nil,book) end
-        return true
+        return selected(full_path)
     end
 
     -- An ordinary catalog only helps choose between mapped downloads.
@@ -3466,30 +3470,32 @@ function M:openBookForReading(book, quiet, options)
         return unavailable()
     end
 
-    local chapters = book.chapters
-    if type(chapters) ~= "table" and self.library_db then
-        chapters = self.library_db:getChapters(book_id)
-        if chapters then book.chapters = chapters end
-    end
-    if type(chapters) ~= "table" then
-        chapters = Content.load_catalog_cache(self.client, self.settings, book)
+    local chapters=book.chapters
+    local catalog_checked=false
+    local function load_chapters()
+        if catalog_checked then return chapters end
+        catalog_checked=true
+        if type(chapters)~='table' and host.library_db then
+            chapters=host.library_db:getChapters(book_id)
+            if chapters and not stamp then book.chapters=chapters end
+        end
+        if type(chapters)~='table' then chapters=Content.load_catalog_cache(host.client,host.settings,book) end
+        return chapters
     end
 
     if options and options.prefer_exact then
-        local uid=Reading.resume_uid(chapters,book,account)
+        local uid=Reading.resume_uid(chapters,book,account,load_chapters)
         local target=uid and exact_chapter_path(uid)
-        if target then
-            if not options.check_only then self:openFile(target,nil,book) end
-            return true
-        end
+        if target then return selected(target) end
         if uid and uid~=confirmed_missing_uid then
             local ambiguous_target=unusable_shared
             for _id,path in pairs(cached_chapters) do
-                if usable(_id,path) then return false,'resume_not_cached',uid end
+                if usable(_id,path) then return {reason='resume_not_cached',uid=uid} end
             end
-            if ambiguous_target then return false,'ambiguous_cache',uid end
+            if ambiguous_target then return {reason='ambiguous_cache',uid=uid} end
         end
     end
+    chapters=load_chapters()
     if type(chapters) == "table" then
         local target_index=Reading.resume_index(chapters,book,nil,account)
         if not target_index and tonumber(book.progress) then
@@ -3515,10 +3521,7 @@ function M:openBookForReading(book, quiet, options)
                 if before>=1 then path=cached_at(before) end
                 if not path and after<=length then path=cached_at(after) end
             end
-            if path then
-                if not (options and options.check_only) then self:openFile(path,nil,book) end
-                return true
-            end
+            if path then return selected(path) end
         end
     end
 
@@ -3536,11 +3539,49 @@ function M:openBookForReading(book, quiet, options)
             end
         end
     end
-    if fallback then
-        if not (options and options.check_only) then self:openFile(fallback.path,nil,book) end
-        return true
-    end
+    if fallback then return selected(fallback.path) end
     return unavailable()
+end
+
+local function apply_cached_read(host,book,result,current)
+    if result.path then
+        host:openFile(result.path,nil,book,current)
+    else
+        local paths={}
+        for i,copy in ipairs(result.copies) do paths[i]=copy.path end
+        if not require('weread.ui.unindexed_resume').start(host,book,book[result.hint_field],paths,
+            {cloud_view=result.hint_field=='cb_cloud_view_resume'}) then
+            host:showInfo(_('Could not verify the saved chapter. Search downloaded chapters again or choose another chapter.'))
+        end
+    end
+    return true
+end
+
+function M:openBookForReading(book, quiet, options)
+    local result=resolve_cached_read(self,book,options)
+    if result.path or result.copies then
+        if options and options.check_only then return true end
+        return apply_cached_read(self,book,result)
+    end
+    if not quiet and not result.uid then
+        self:showInfo(_(result.reason=='ambiguous_cache'
+            and 'No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'
+            or result.reason=='damaged_cache' and unreadable_epub_message or 'No cached file.'))
+    end
+    return false,result.reason,result.uid
+end
+
+function M:openCachedReading(book,view,origin,options,on_miss)
+    local owner=view or origin and origin.owner
+    local has_claim=book.cached_full_book or book.cached_file or type(book.cached_chapters)=='table' and next(book.cached_chapters)
+    if has_claim and self.client and owner and self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable() then
+        local Open=require('weread.ui.cached_book_open')
+        return Open.start(self,book,view,origin,function(stamp)
+            return resolve_cached_read(self,book,options,stamp)
+        end,apply_cached_read,on_miss)
+    end
+    local opened,reason,uid=self:openBookForReading(book,true,options)
+    return opened or on_miss(reason,uid)
 end
 
 local function choose_paused_chapter(host,book,view,origin)
@@ -3566,19 +3607,19 @@ end
 function M:readCachedCopy(record,view,origin)
     if view and self._book_detail_view~=view then return false end
     local id=record.book_id or record.bookId
-    local opened,reason,uid=self:openBookForReading(record,true,{prefer_exact=true})
-    if opened then return true end
-    local function unavailable()
-        if choose_paused_chapter(self,record,view,origin) then return true end
-        if choose_saved_eink(self,record,origin) then return true end
-        if reason=='resume_not_cached' then return require('weread.ui.missing_resume').show(self,id,view,uid,origin) end
-        if reason=='ambiguous_cache' then
-            self:showInfo(_('No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'))
-        else self:showInfo(_(reason=='damaged_cache' and unreadable_epub_message or 'No cached file.')) end
-        return false
-    end
-    if require('weread.ui.checkpoint_reading').resume(self,record,uid,view,origin,unavailable) then return true end
-    return unavailable()
+    return self:openCachedReading(record,view,origin,{prefer_exact=true},function(reason,uid)
+        local function unavailable()
+            if choose_paused_chapter(self,record,view,origin) then return true end
+            if choose_saved_eink(self,record,origin) then return true end
+            if reason=='resume_not_cached' then return require('weread.ui.missing_resume').show(self,id,view,uid,origin) end
+            if reason=='ambiguous_cache' then
+                self:showInfo(_('No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'))
+            else self:showInfo(_(reason=='damaged_cache' and unreadable_epub_message or 'No cached file.')) end
+            return false
+        end
+        if require('weread.ui.checkpoint_reading').resume(self,record,uid,view,origin,unavailable) then return true end
+        return unavailable()
+    end)
 end
 
 function M:readFromBookList(book, view, current, cached_only, native_cached)
@@ -3619,9 +3660,7 @@ function M:startBookReading(book, view, origin, options)
     local stored=options.record
     if stored==nil then stored=self.settings:get_book(id) end
     local latest = stored or book
-    local opened,reason,uid=self:openBookForReading(latest,true,{prefer_exact=true})
-    if opened then return true end
-    local function fallback()
+    local function fallback(reason,uid)
         local online=book_link_connected(self)
         local exact=online and require('weread.lib.shelf_source').web_access(self.settings)~=nil
         local shelf_view=origin and origin.owner
@@ -3680,8 +3719,11 @@ function M:startBookReading(book, view, origin, options)
         end
         return require("weread.ui.book_reading").start(self, latest, view, origin, cached_fallback)
     end
-    if require('weread.ui.checkpoint_reading').resume(self,latest,uid,view,origin,fallback) then return true end
-    return fallback()
+    return self:openCachedReading(latest,view,origin,{prefer_exact=true},function(reason,uid)
+        local function on_unavailable() return fallback(reason,uid) end
+        if require('weread.ui.checkpoint_reading').resume(self,latest,uid,view,origin,on_unavailable) then return true end
+        return on_unavailable()
+    end)
 end
 
 function M:cancelBookReading()

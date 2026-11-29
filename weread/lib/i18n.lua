@@ -631,6 +631,7 @@ local zh = {
     ["Loading saved E-Ink chapters..."] = "正在查找已保存的墨水屏章节…",
     ["Checking saved E-Ink chapter..."] = "正在检查已保存的墨水屏章节…",
     ["Checking downloaded chapter…\nTap or press a key to cancel."] = "正在检查已下载章节…\n轻触屏幕或按键取消。",
+    ["Checking downloaded copy…\nTap or press a key to cancel."] = "正在检查已下载副本…\n轻触屏幕或按键取消。",
     ["Loading chapter shortcuts…\nTap or press a key to cancel."] = "正在读取章节快捷操作…\n轻触屏幕或按键取消。",
     ["Preparing reading progress…\nTap or press a key to cancel."] = "正在准备阅读进度…\n轻触屏幕或按键取消。",
     ["Checking chapter order…\nTap or press a key to cancel."] = "正在核对章节顺序…\n轻触屏幕或按键取消。",

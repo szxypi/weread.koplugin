@@ -37,9 +37,10 @@ function M.show(host,book_id,view,expected_uid,origin)
             M.cancel(host)
             local latest=ReadAccess.load_cached_book(host.settings,book_id)
             if not latest then return end
-            if not host:openBookForReading(latest,true,{prefer_exact=true,confirmed_missing_uid=expected_uid}) then
+            host:openCachedReading(latest,view,origin,{prefer_exact=true,confirmed_missing_uid=expected_uid},function()
                 host:showInfo(_('Reading position or cache changed. Please try again.'))
-            end
+                return false
+            end)
         end,
         cancel_callback=function() if current() then M.cancel(host) end end,
     }
