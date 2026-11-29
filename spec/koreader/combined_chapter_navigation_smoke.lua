@@ -78,6 +78,7 @@ return function(reader,host,book,id,pump,clean,set_offline)
         press_key('Press')
     else host:showChapterDownloadSelection(latest,chapters) end
     local menu=assert(UI:getTopmostVisibleWidget())
+    pump(function() return not host._catalog_download_status end)
     local row_index=0
     for _,item in ipairs(menu.item_table) do
         if not item.separator then

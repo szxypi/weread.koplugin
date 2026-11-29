@@ -32,6 +32,7 @@ return function(input,host,reader,pump)
     for uid in pairs(expected) do assert(seen[uid],'full-book chapter absent from catalog') end
     host:showChapterDownloadSelection(book,chapters)
     local menu=assert(UI:getTopmostVisibleWidget())
+    pump(function() return not host._catalog_download_status end)
     local index,verified=0,0
     for _,item in ipairs(menu.item_table) do
         if not item.separator then

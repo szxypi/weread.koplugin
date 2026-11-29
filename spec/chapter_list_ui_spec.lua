@@ -55,6 +55,21 @@ package.preload["weread.lib.protocol"] = empty_module
 
 local closed = 0
 local existing_files = {}
+local damaged_files = {}
+package.preload['weread.lib.chapter_cache_claim']=function()
+    return {
+        combined=function() end,
+        usable=function(_,_,_,_,verify_source)
+            assert(verify_source,'catalog status did not check chapter ownership')
+            return true
+        end,
+        inspect=function() return {kind='single'} end,
+        chapter_readable=function(_,path) return not damaged_files[path] end,
+    }
+end
+package.preload['weread.lib.source_archive']=function()
+    return {epub_container_readable=function(path) return existing_files[path] end}
+end
 package.preload["ui/uimanager"] = function()
     return {
         scheduleIn = function(_self, _delay, callback) callback() end,
@@ -267,6 +282,9 @@ existing_files['/cache/full.epub']=true
 existing_files['/cache/numeric.epub']=true
 existing_files['/cache/wrong.epub']=true
 local mappings={[2]='/cache/numeric.epub',['4']='/cache/missing.epub',['5']='/cache/wrong.epub'}
+existing_files['/cache/broken.epub']=true
+damaged_files['/cache/broken.epub']=true
+mappings['6']='/cache/broken.epub'
 book.cached_chapters=mappings
 persisted_books['book-1']={cached_chapters=mappings,cached_full_book='/cache/full.epub'}
 host:showChapterList(book)
@@ -275,13 +293,15 @@ expect(catalog_view_data.chapters[1].status=='Cached' and catalog_view_data.chap
 expect(catalog_view_data.chapters[2].status=='Cached','numeric single-chapter key was not marked cached')
 expect(catalog_view_data.chapters[4].status=='400 words' and catalog_view_data.chapters[5].status=='500 words',
     'missing or unverified cache was shown as available')
+expect(catalog_view_data.chapters[6].status=='600 words','damaged chapter was marked cached')
 expect(mappings['4']=='/cache/missing.epub','display removed the stale cache mapping')
 host:showChapterDownloadSelection(book,chapters)
 local status_menu=shown[#shown]
 expect(chapter_item(status_menu,1).mandatory=='Cached' and chapter_item(status_menu,3).mandatory=='Cached',
     'combined-book status was missing from download selection')
 expect(chapter_item(status_menu,2).mandatory=='Cached' and chapter_item(status_menu,4).mandatory=='400 words'
-    and chapter_item(status_menu,5).mandatory=='500 words','download selection used incorrect cache status')
+    and chapter_item(status_menu,5).mandatory=='500 words' and chapter_item(status_menu,6).mandatory=='600 words',
+    'download selection used incorrect cache status')
 claims.combined,claims.usable=old_combined,old_usable
 host.getFullBookCachePath=nil
 

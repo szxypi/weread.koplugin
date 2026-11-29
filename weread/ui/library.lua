@@ -367,6 +367,7 @@ function M:closeWeReadUI()
         "_read_stats_view",
         "_profile_view",
         "_saved_chapter_menu",
+        "_chapter_download_selection",
         "_chapter_list_view",
         "_book_detail_view",
         "shelf_view",
@@ -2591,33 +2592,60 @@ function M:loadChapters(book, callback, force_refresh, read_only_cache, request_
     fetch_chapter_list(self,book,callback,force_refresh,request_current,on_unavailable)
 end
 
+local function cached_epub_readable(path)
+    return path:sub(-5):lower() ~= '.epub'
+        or require('weread.lib.source_archive').epub_container_readable(path) ~= false
+end
+
+local function cached_chapter_readable(book,path,uid,cache,proof)
+    return path:sub(-5):lower() ~= '.epub'
+        or require('weread.lib.chapter_cache_claim').chapter_readable(book,path,uid,cache,proof)
+end
+
 -- Match the chapter-opening rules when presenting offline availability.
 -- A combined EPUB may contain only part of the catalog, so check each UID.
-local function chapter_cache_lookup(host,book,downloaded_count,verify_source)
+local function chapter_cache_lookup(host,book,verify_body)
     local claims=require('weread.lib.chapter_cache_claim')
     local identity=require('weread.lib.reader_context')
-    local cache=downloaded_count~=1 and {} or nil
-    local full
-    -- During a download refresh the changed records are the individual files.
-    -- The existing combined chapter statuses are already in the catalog.
-    if not downloaded_count then
-        full=host.getFullBookCachePath and host:getFullBookCachePath(book,nil,cache) or book.cached_full_book
+    local cache,containers={},{}
+    local full=host.getFullBookCachePath and host:getFullBookCachePath(book,nil,cache) or book.cached_full_book
+    local function check_container(path)
+        if containers[path]==nil then containers[path]=cached_epub_readable(path) end
+        return containers[path]
     end
     local combined=full and file_exists(full) and claims.combined(book,full,cache)
+    if combined and verify_body and not check_container(full) then combined=nil end
     return function(uid)
-        local cached,alternate
-        if verify_source then cached,alternate=ReadAccess.cached_chapter_candidates(book.cached_chapters,uid)
-        else cached=ReadAccess.cached_chapter(book.cached_chapters,uid) end
-        if cached and file_exists(cached) and claims.usable(book,cached,uid,cache,verify_source) then return true,cached end
-        if alternate and file_exists(alternate) and claims.usable(book,alternate,uid,cache,true) then return true,alternate end
+        for _,path in ipairs({ReadAccess.cached_chapter_candidates(book.cached_chapters,uid)}) do
+            if file_exists(path) and claims.usable(book,path,uid,cache,true) then
+                -- Opening a combined chapter checks its own member. Listing a large
+                -- book can reuse one container and spine check for all its rows.
+                if not verify_body or check_container(path) and (claims.inspect(book,path,cache,true).kind=='combined'
+                    or cached_chapter_readable(book,path,uid,cache)) then return true,path end
+            end
+        end
         local ok,id=pcall(identity.identifier,uid,true)
         return ok and combined and combined.items['chapter_'..id]==true or false
     end, combined, combined and full
 end
 
+local function scan_chapter_downloads(host,book,chapters)
+    if not book.cached_full_book and not book.cached_file
+        and not (type(book.cached_chapters)=='table' and next(book.cached_chapters)) then return nil end
+    return function(current)
+        local is_cached=chapter_cache_lookup(host,book,true)
+        local flags={}
+        for index,chapter in ipairs(chapters) do
+            if index%128==0 and not current() then return end
+            flags[index]=is_cached(chapter.chapterUid or chapter.chapterId) and '1' or '0'
+        end
+        return table.concat(flags)
+    end
+end
+
 local function saved_chapter_rows(host, book, book_id, unavailable_chapter, current, include_paths)
     local identity = require('weread.lib.reader_context')
-    local is_cached, combined, full_path = chapter_cache_lookup(host, book, nil, true)
+    local is_cached, combined, full_path = chapter_cache_lookup(host, book)
     local rows, missing_titles = {}, {}
     local available, paths, ids, spine = {}, {}, {}, {}
     local function remember(uid)
@@ -2940,37 +2968,26 @@ function M:showChapterList(book, on_close, on_unavailable)
         local latest = book_id and ReadAccess.load_cached_book(self.settings,book_id)
         if type(latest) ~= "table" then return end
         for field in pairs(local_cache_fields) do
-            if latest[field] ~= nil then book[field] = latest[field] end
+            book[field] = latest[field]
         end
     end
     local function project(chapters,saved_text)
         reloadBookCache()
         local rows = {}
-        local scan_standard
-        if book.cached_full_book or book.cached_file
-            or type(book.cached_chapters)=='table' and next(book.cached_chapters) then
-            scan_standard=function(current)
-                local is_cached=chapter_cache_lookup(self,book)
-                local availability={}
-                for index,chapter in ipairs(chapters) do
-                    if index%128==0 and not current() then return end
-                    availability[index]=is_cached(chapter.chapterUid or chapter.chapterId) and '1' or '0'
-                end
-                return table.concat(availability)
-            end
-        end
         for index, chapter in ipairs(chapters) do
             local chapter_uid = chapter.chapterUid or chapter.chapterId
+            local status = saved_text and saved_text[chapter_uid] and text_label
+                or T(_("%1 words"), tostring(chapter.wordCount or 0))
             rows[#rows + 1] = {
                 title = chapter.title or T(_("Chapter %1"), tostring(chapter_uid)),
-                status = saved_text and saved_text[chapter_uid] and text_label
-                    or T(_("%1 words"), tostring(chapter.wordCount or 0)),
+                status = status,
+                base_status = status,
                 source = chapter,
                 catalog_index = index,
             }
         end
         return {rows = rows, filter = ChapterSearch.title_filter(rows), layout = {}, recovered = saved_text~=nil,
-            scan_standard=scan_standard}
+            scan_standard=scan_chapter_downloads(self,book,chapters)}
     end
     local function showCatalog(chapters, old_view, catalog, position)
         if old_view and (self._chapter_list_view ~= old_view or old_view._catalog_closed) then return end
@@ -3009,26 +3026,24 @@ function M:showChapterList(book, on_close, on_unavailable)
             local updated=view:updateChapterStatuses(changed,complete)
             if updated~=nil then return complete(updated) end
         end
-        local function mark_downloaded(targets)
+        local function mark_downloaded()
             if not current() then return end
             reloadBookCache()
-            local is_cached = chapter_cache_lookup(self,book,#targets)
-            local changed = {}
-            for _, chapter in ipairs(targets) do
-                if is_cached(chapter.chapterUid or chapter.chapterId) then changed[chapter] = cached_label end
-            end
-            return mark_cached(changed)
+            catalog.scan_standard=scan_chapter_downloads(self,book,chapters)
+            catalog.status_checked=false
+            DownloadStatus.cancel(self,view)
+            view._refresh_download_status()
         end
         local function mark_downloads(flags,ids)
             if not current() then return end
             catalog.status_checked=true
-            if not flags and not next(ids) then return end
             local changed={}
             for index,row in ipairs(rows) do
                 local chapter=row.source
-                if flags and flags:sub(index,index)=='1' then changed[chapter]=cached_label
-                elseif row.status~=cached_label and row.status~=text_label
-                    and ids[native_uid(chapter.chapterUid or chapter.chapterId)] then changed[chapter]=eink_label end
+                local label=row.base_status
+                if flags and flags:sub(index,index)=='1' then label=cached_label
+                elseif label~=text_label and ids[native_uid(chapter.chapterUid or chapter.chapterId)] then label=eink_label end
+                if row.status~=label then changed[chapter]=label end
             end
             mark_cached(changed)
         end
@@ -3103,7 +3118,7 @@ function M:showChapterList(book, on_close, on_unavailable)
                 end
                 self:openChapter(book, chapter, function(_, refresh_catalog)
                     UIManager:scheduleIn(0.1, function()
-                        refresh_catalog(function() return mark_downloaded({ chapter }) end)
+                        refresh_catalog(mark_downloaded)
                     end)
                 end,local_first and {background=true,owner=view,cached_only=cached_only,
                     try_cached_alternative=has_eink and function(on_miss) return try_saved_eink(on_miss,true) end,
@@ -3137,7 +3152,8 @@ function M:showChapterList(book, on_close, on_unavailable)
             local pending=self._catalog_download_status
             if current() and not catalog.status_checked and (not pending or pending.view~=view) then
                 local id=ShelfSnapshot.persisted_id(book)
-                if id then DownloadStatus.start(self,view,id,#rows,catalog.scan_standard,mark_downloads) end
+                if id and not DownloadStatus.start(self,view,id,#rows,catalog.scan_standard,mark_downloads)
+                    and not catalog.scan_standard then mark_downloads(nil,{}) end
             end
         end
         view._refresh_download_status()
@@ -3151,15 +3167,18 @@ end
 function M:showChapterDownloadSelection(book, chapters, on_downloaded)
     local ChapterSearch = require("weread.ui.chapter_search")
     local Popup = require("weread.ui.shelf_popup")
+    local DownloadStatus = require('weread.ui.catalog_download_status')
     local selected, selected_count = {}, 0
     local menu, current_items
     local search = ""
     local unfiltered_position
     local selecting_range, range_start
     local chapter_view=self._chapter_list_view
+    local flags
     local page_current=require('weread.ui.page_scope').capture(self,self.shelf_view)
     local function current()
-        return menu and not menu._weread_closed and page_current()
+        return menu and self._chapter_download_selection==menu and not menu._weread_closed
+            and not self._weread_suspended and page_current()
             and (not chapter_view or self._chapter_list_view == chapter_view and not chapter_view._catalog_closed)
     end
     local function selectedChapters()
@@ -3179,7 +3198,6 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
         return true
     end
 
-    local is_chapter_cached=chapter_cache_lookup(self,book)
     local perpage = list_items_per_page()
     local rows = {}
     for index, chapter in ipairs(chapters) do
@@ -3196,8 +3214,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
             if key == "text" then return (checked and "[✓] " or "[  ] ") .. item.label end
             if item.chapter_index == range_start then return _("Range start") end
             if checked then return _("Selected") end
-            if row.cached == nil then row.cached = is_chapter_cached(row.uid) end
-            return row.cached and _("Cached")
+            return flags and flags:sub(item.chapter_index,item.chapter_index)=='1' and _("Cached")
                 or T(_("%1 words"), tostring(chapters[item.chapter_index].wordCount or 0))
         end
     end }
@@ -3337,6 +3354,21 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
     menu = self:showList(_("Select chapters to download"), buildItems(),
         _("No chapters."), { items_per_page = perpage, left_icon = "appbar.search", subtitle = "", on_choice = choose })
     if menu then
+        local old_menu=self._chapter_download_selection
+        self._chapter_download_selection=menu
+        if old_menu then UIManager:close(old_menu) end
+        if chapter_view then DownloadStatus.cancel(self,chapter_view) end
+        local id=ShelfSnapshot.persisted_id(book)
+        local scan=scan_chapter_downloads(self,book,chapters)
+        menu._refresh_download_status=function()
+            local job=self._catalog_download_status
+            if not flags and scan and id and current() and (not job or job.view~=menu) then
+                return DownloadStatus.start(self,menu,id,#chapters,scan,function(result)
+                    flags=result
+                    update_visible_items()
+                end,current)
+            end
+        end
         menu.onLeftButtonTap = function()
             ChapterSearch.prompt(self, menu, search, current, filter_titles, function(query, indices, title_counts)
                 if search == "" then
@@ -3359,10 +3391,15 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
         menu.onCloseWidget=function(widget,...)
             ChapterSearch.cancel(self, widget)
             widget._weread_closed=true
+            DownloadStatus.cancel(self,widget)
+            if self._chapter_download_selection==widget then self._chapter_download_selection=nil end
             Popup.close(widget)
             require('weread.ui.download_recovery').cancel(self,false,widget)
+            if not self._chapter_download_selection and self._chapter_list_view==chapter_view
+                and chapter_view and chapter_view._refresh_download_status then chapter_view._refresh_download_status() end
             if on_close_widget then return on_close_widget(widget,...) end
         end
+        menu._refresh_download_status()
     end
 end
 
@@ -3388,16 +3425,6 @@ function M:openCachedBook(book)
 end
 
 local unreadable_epub_message = 'The downloaded EPUB is unreadable. The file and your reading position are kept.'
-
-local function cached_epub_readable(path)
-    return path:sub(-5):lower() ~= '.epub'
-        or require('weread.lib.source_archive').epub_container_readable(path) ~= false
-end
-
-local function cached_chapter_readable(book,path,uid,cache,proof)
-    return path:sub(-5):lower() ~= '.epub'
-        or require('weread.lib.chapter_cache_claim').chapter_readable(book,path,uid,cache,proof)
-end
 
 -- Read offline from the best available cache. A complete EPUB wins. Otherwise
 -- choose the cached chapter nearest to the last known chapter/progress, with a

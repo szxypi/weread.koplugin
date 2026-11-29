@@ -9,8 +9,12 @@ function M.cancel(host,view)
     job.worker:cancel()
 end
 
-function M.start(host,view,book_id,count,scan_standard,apply)
-    if not view or host._weread_suspended or host._chapter_list_view~=view or view._catalog_closed or not host.client
+function M.start(host,view,book_id,count,scan_standard,apply,selection_current)
+    local function view_current()
+        if selection_current then return selection_current() end
+        return host._chapter_list_view==view and not view._catalog_closed
+    end
+    if not view or host._weread_suspended or not view_current() or not host.client
         or not Protocol.integer(count,1,require('weread.lib.chapter_catalog').MAX_CHAPTERS) then return false end
     local settings=host.settings
     local auth=settings.get_auth_scope and settings:get_auth_scope()
@@ -20,7 +24,7 @@ function M.start(host,view,book_id,count,scan_standard,apply)
     end
     if not authorized() then return false end
     local Cache
-    if auth and Protocol.id(book_id)==book_id then
+    if not selection_current and auth and Protocol.id(book_id)==book_id then
         Cache=require('weread.lib.native_direct_cache')
         if not Cache.book_directory(settings,auth.vid,book_id) then Cache=nil end
     end
@@ -33,7 +37,7 @@ function M.start(host,view,book_id,count,scan_standard,apply)
     local job={worker=worker,view=view,epoch=host.discovery_epoch,session=host._reader_session_gen}
     host._catalog_download_status=job
     local function current()
-        return host._catalog_download_status==job and host._chapter_list_view==view and not view._catalog_closed
+        return host._catalog_download_status==job and view_current()
             and not host._weread_suspended and host.discovery_epoch==job.epoch and host._reader_session_gen==job.session
             and authorized()
     end

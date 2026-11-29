@@ -882,7 +882,7 @@ function M:onResume()
     self._weread_suspended=nil
     local detail=self._book_detail_view
     if detail and detail._refresh_book_cache_status then detail._refresh_book_cache_status() end
-    local catalog=self._chapter_list_view
+    local catalog=self._chapter_download_selection or self._chapter_list_view
     if catalog and catalog._refresh_download_status then catalog._refresh_download_status() end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.resume(self) end
     local home_resume=package.loaded['weread.ui.native_home_resume'];if home_resume then home_resume.resume(self) end

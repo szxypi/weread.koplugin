@@ -694,6 +694,66 @@ if manual_case and manual_kind~='selected' then manual_case.check_single() end
 local second=reader.document.file
 if os.getenv('WEREAD_TEST_DUPLICATE_CHAPTER_TITLES')=='1' then
     assert(first~=second and Source.read_document(reader.document,id,4),'duplicate-title chapters shared a file or source')
+    local saved=book(current)
+    local member='OEBPS/text/chapter.xhtml'
+    local damaged=second..'.repair-test.epub'
+    local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+    dofile(fixtures..'epub_member_damage.lua')(second,damaged,member,false)
+    local Archive=require('weread.lib.source_archive')
+    assert(Archive.epub_container_readable(damaged) and Archive.epub_chapter_readable(damaged,member)==false)
+    patch(current,{cached_chapters={['2']=first,['4']=damaged}})
+    clean(reader);current:showChapterList(book(current))
+    pump(function() return current._chapter_list_view and not current._catalog_download_status end)
+    local catalog=assert(current._chapter_list_view)
+    assert(catalog.chapters[2].status==tr('Cached') and catalog.chapters[4].status~=tr('Cached'),
+        'a broken chapter body was shown as cached in the catalog')
+    local ffi=require('ffi')
+    local pid=tonumber(ffi.C.getpid())
+    local check_body=Archive.epub_chapter_readable
+    Archive.epub_chapter_readable=function(path,...)
+        if path==damaged then
+            assert(tonumber(ffi.C.getpid())~=pid,'the selection checked a chapter on the interface')
+            socket.sleep(.4)
+        end
+        return check_body(path,...)
+    end
+    catalog.on_select_download()
+    local selection=assert(current._chapter_download_selection)
+    local heartbeat=false
+    UI:scheduleIn(.1,function() heartbeat=true end)
+    pump(function() return heartbeat end)
+    assert(current._catalog_download_status and UI:getTopmostVisibleWidget()==selection,
+        'opening download selection did not leave the interface available during the EPUB check')
+    pump(function() return not current._catalog_download_status end)
+    Archive.epub_chapter_readable=check_body
+    local rows={}
+    for _,row in ipairs(selection.item_table) do if row.chapter_index then rows[row.chapter_index]=row end end
+    assert(rows[2].mandatory==tr('Cached') and rows[4].mandatory~=tr('Cached'),
+        'a broken chapter body was shown as cached while selecting chapters')
+    selection:onGotoPage(selection:getPageNumber(rows[4].idx))
+    selection:onMenuSelect(rows[4])
+    accept_read_prompt=false
+    selection:onMenuSelect(selection.item_table[selection:getFirstVisibleItemIndex()])
+    pump(function()
+        local completion=UI:getTopmostVisibleWidget()
+        return not current._chapter_download_selection and not current._catalog_download_status
+            and completion and completion.ok_text==tr('Read now') and catalog.chapters[4].status==tr('Cached')
+    end)
+    accept_read_prompt=true
+    local repaired=assert(book(current).cached_chapters['4'])
+    assert(repaired~=second and Archive.epub_chapter_readable(repaired,member))
+    UI:close(UI:getTopmostVisibleWidget())
+    offline=true
+    catalog._chapter_rows[4].callback()
+    pump(function() return Reader.instance and Reader.instance.document.file==repaired end)
+    reader,current=Reader.instance,Reader.instance.weread
+    assert(Source.read_document(reader.document,id,4),'repaired chapter could not be opened offline')
+    patch(current,{cached_chapters=saved.cached_chapters,cached_file=saved.cached_file or false})
+    current:openFile(second,nil,book(current))
+    pump(function() return Reader.instance and Reader.instance.document.file==second end)
+    reader,current=Reader.instance,Reader.instance.weread
+    offline=false
+    print('PASS: both chapter lists rejected a damaged EPUB body; selected repair restored its offline chapter')
 end
 local second_checkpoint={page=reader:getCurrentPage(),xpointer=reader.document:getXPointer()}
 if os.getenv('WEREAD_TEST_READER_PROGRESS')=='1' then
