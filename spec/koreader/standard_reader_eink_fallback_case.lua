@@ -6,7 +6,21 @@ return function(input,id,host,home,pump)
     local Identity=require('weread.lib.book_file_identity')
     local Source=require('weread.lib.position_source')
     local tr=require('weread.lib.plugin_util').tr
-    require('ui/network/manager').isConnected=function() return false end
+    local link_connected=false
+    require('ui/network/manager').isConnected=function() return link_connected end
+    local Client=require('weread.lib.client')
+    local request=Client.request
+    local attempts=home..'/chapter-service-attempts'
+    function Client:request(...)
+        if not link_connected then return request(self,...) end
+        local log=assert(io.open(attempts,'ab'));assert(log:write('attempt\n'));log:close()
+        return nil,503,{}
+    end
+    local function expect_local_handoff()
+        assert(link_connected and not require('libs/libkoreader-lfs').attributes(attempts),
+            'connected reader used the unavailable service for a downloaded chapter')
+    end
+    local cache=host.settings:get('cache');cache.auto_prefetch_next_chapter=false;host.settings:set('cache',cache)
     -- Keep the selected native copy's original page from the preceding process.
     local file=assert(io.open(home..'/anchor','rb'))
     local anchor=assert(file:read('*a'));assert(file:close())
@@ -88,12 +102,18 @@ return function(input,id,host,home,pump)
     reader.rolling:onGotoPage(standard_page==1 and 2 or 1)
     assert(not active._native_direct_reading and Reader.instance==reader,
         'a page turn retained the E-Ink chapter chooser')
+    link_connected=true
     quick(active,'next_chapter');expect_eink(choose(reader,active))
+    expect_local_handoff()
+    link_connected=false
 
     reader,active=open_standard('38')
+    link_connected=true
     quick(active,'reader_progress')
     pump(function() return active._weread_reader_progress and active._weread_reader_progress.dialog end)
     press('progress_previous_chapter');expect_eink(choose(reader,active))
+    expect_local_handoff()
+    link_connected=false
 
     reader,active=open_standard('35')
     quick(active,'previous_chapter')
@@ -101,6 +121,19 @@ return function(input,id,host,home,pump)
     assert(Reader.instance==reader and not active._native_direct_reading
         and active._saved_chapter_menu.subtitle==tr('Chapter unavailable offline'),
         'a different E-Ink chapter replaced the unavailable target')
+    UI:close(active._saved_chapter_menu)
+    local fallback=0
+    link_connected=true
+    function active:downloadChapterAndRead(candidate,chapter,_complete,current)
+        assert(tostring(candidate.book_id or candidate.bookId)==id and tostring(chapter.chapterUid)=='34' and current())
+        fallback=fallback+1
+    end
+    quick(active,'previous_chapter')
+    pump(function() return fallback>0 end)
+    assert(fallback==1 and Reader.instance==reader and not active._native_direct_reading,
+        'a genuine connected cache miss lost or repeated the download continuation')
+    expect_local_handoff()
+    link_connected=false
 
     reader,active=open_standard('36')
     G_reader_settings:saveSetting('end_document_action','next_file')
@@ -131,6 +164,7 @@ return function(input,id,host,home,pump)
         end
         return probe(path)
     end
+    link_connected=true
     quick(active,'next_chapter')
     pump(function() return active._cached_chapter_open~=nil end)
     reader.rolling:onGotoPage(source_page==1 and 2 or 1)
@@ -143,17 +177,22 @@ return function(input,id,host,home,pump)
     press('progress_next_chapter')
     pump(function() return Reader.instance and Reader.instance.document.file==paths['39'] end)
     assert(Reader.instance:getCurrentPage()==saved_page,'the regular chapter lost its saved page after the round trip')
+    expect_local_handoff()
+    link_connected=false
 
     reader=Reader.instance;active=reader.weread
     forget_standard(active,'39')
     quick(active,'previous_chapter');expect_eink(choose(reader,active),input.alternative)
     reader=Reader.instance
+    link_connected=true
     reader.rolling:onGotoPage(reader.document:getPageCount())
     reader.rolling:onGotoViewRel(1)
     pump(function() return Reader.instance and Reader.instance.document.file==combined end)
     local Dom=require('weread.lib.source_dom')
     local target=assert(Dom.chapter_start(Reader.instance.document,id,'39'))
     pump(function() return Reader.instance.document:isXPointerInCurrentPage(target) end)
+    expect_local_handoff()
+    link_connected=false
 
     -- Search from each kind of reader using actual EPUB source records.
     local mixed=Reader.instance.weread
@@ -217,4 +256,5 @@ return function(input,id,host,home,pump)
     local anchor_record=assert(found.weread.progress_sync.source_anchor)
     assert(found.document:isXPointerInCurrentPage(anchor_record.xpointer)
         and found.document:getCurrentPage()>2,'mixed result missed the regular chapter text')
+    Client.request=request
 end

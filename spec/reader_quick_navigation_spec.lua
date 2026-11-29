@@ -62,6 +62,23 @@ local c=menu();c.on_next()
 assert(opened and opened.book==fresh and opened.chapter==catalog[3] and opened.options.background
     and not opened.options.cached_only,
     'online next used a stale book, wrong chapter or restricted download')
+do
+    local eink,continued
+    local previous=package.loaded['weread.ui.native_direct_reading']
+    package.loaded['weread.ui.native_direct_reading']={start=function(owner,book,view,opts)
+        assert(owner==host and book==fresh and view==host.ui and opts.reader_current())
+        assert(opts.cached and opts.from_reader and opts.saved_chapter_uid=='3')
+        eink=opts
+        return true
+    end}
+    host.client={}
+    function host:detectWeReadBook() return '123' end
+    assert(opened.options.try_cached_alternative(function() continued=true end) and eink and not continued)
+    eink.on_saved_unavailable()
+    assert(continued and not opened.options.try_cached_alternative(function() error('duplicate cache probe') end))
+    host.client=nil
+    package.loaded['weread.ui.native_direct_reading']=previous
+end
 assert(opened.options.on_network_unavailable() and saved_picker.unavailable_chapter=='3'
     and saved_picker.current_chapter=='2','unavailable service did not offer saved chapters from the current page')
 saved_picker=nil

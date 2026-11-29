@@ -3863,6 +3863,18 @@ function M:openChapter(book, chapter, on_downloaded, options)
         self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
         return false
     end
+    local function after_cache_miss(result)
+        if not current() then return false end
+        if cached_only then
+            return unavailable(options.on_cache_miss)
+        elseif network_unavailable and self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable() then
+            return network_unavailable()
+        elseif result.ambiguous then
+            return download(_('This cached file cannot be confirmed as the selected chapter. Download it again? The old file and notes are kept.'))
+        elseif not self.downloader:promotePrefetch(book, chapter, current, network_unavailable) then
+            return download()
+        end
+    end
     local function finish(result)
         if type(result)~='table' or result.error or result.changed
             or background and result.path and (not result.stamp or loader.stamp(result.path)~=result.stamp) then
@@ -3886,15 +3898,10 @@ function M:openChapter(book, chapter, on_downloaded, options)
                 owner=options.owner,preserve_catalog=options.preserve_catalog,
                 on_unavailable=function() return finish(result) end,
             })
-        elseif cached_only then
-            return unavailable(options.on_cache_miss)
-        elseif network_unavailable and self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable() then
-            return network_unavailable()
-        elseif result.ambiguous then
-            download(_('This cached file cannot be confirmed as the selected chapter. Download it again? The old file and notes are kept.'))
-        elseif not self.downloader:promotePrefetch(book, chapter, current, network_unavailable) then
-            download()
         end
+        if not cached_only and options and options.try_cached_alternative
+            and options.try_cached_alternative(function() return after_cache_miss(result) end) then return true end
+        return after_cache_miss(result)
     end
     if background then
         if self._read_resume_token then require('weread.ui.read_resume').cancel(self) end

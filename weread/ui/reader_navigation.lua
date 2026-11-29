@@ -81,16 +81,23 @@ function M:openReaderChapter(book, chapter, options)
             is_current = picker_current,
         })
     end
-    local function show_available()
+    local tested_eink
+    local function try_saved_eink(on_unavailable)
         if not chapter_current() then return false end
+        if tested_eink then return false end
+        tested_eink=true
         local id=ReadAccess.book_id(book.book_id or book.bookId)
         local uid=ReadAccess.book_id(chapter_uid)
-        if self.client and id and uid and tostring(self:detectWeReadBook() or '')==id
-            and require('weread.ui.native_direct_reading').start(self,book,self.ui,{
+        if self.client and id and uid and tostring(self:detectWeReadBook() or '')==id then
+            return require('weread.ui.native_direct_reading').start(self,book,self.ui,{
                 cached=true,from_reader=true,saved_chapter_uid=uid,reader_current=chapter_current,
-                on_saved_unavailable=show_downloads,
-            }) then return true end
-        return show_downloads()
+                on_saved_unavailable=on_unavailable,
+            })
+        end
+        return false
+    end
+    local function show_available()
+        return try_saved_eink(show_downloads) or show_downloads()
     end
     return self:openChapter(book, chapter, nil, {
         cached_only = cached_only,
@@ -100,6 +107,7 @@ function M:openReaderChapter(book, chapter, options)
         on_cache_miss = show_available,
         on_cache_invalid = show_available,
         on_network_unavailable = show_available,
+        try_cached_alternative = try_saved_eink,
     })
 end
 

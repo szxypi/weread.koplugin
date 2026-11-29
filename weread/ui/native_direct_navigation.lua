@@ -220,16 +220,17 @@ function M.start(host,direction,notes)
             close_busy()
             local reason=type(value)=='table' and value.error
             if reason=='not_saved' or reason=='copy_changed' then
-                if not connected(host) then
-                    local function unavailable()
+                local function unavailable()
+                    if not current() or not page_current() then M.cancel(host);return end
+                    if not connected(host) then
                         choose_saved('Chapter unavailable offline',value.failed_copy)
+                        return
                     end
-                    if not try_standard(unavailable) then unavailable() end
-                    return
+                    local target={uid=uid,from_uid=entry.chapter_uid,catalog_sha256=entry.catalog_sha256,
+                        book_version=entry.book_version,count=entry.catalog_count,order=entry.catalog_order+which,direction=which}
+                    choose_chapter({anchor=entry,target=target,failed_copy=value.failed_copy})
                 end
-                local target={uid=uid,from_uid=entry.chapter_uid,catalog_sha256=entry.catalog_sha256,
-                    book_version=entry.book_version,count=entry.catalog_count,order=entry.catalog_order+which,direction=which}
-                choose_chapter({anchor=entry,target=target,failed_copy=value.failed_copy})
+                if not try_standard(unavailable) then unavailable() end
                 return
             end
             if type(value)=='table' and type(value.choices)=='table' then

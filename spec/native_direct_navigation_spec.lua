@@ -237,9 +237,10 @@ do
         stamp=function() return stamp end,cancel=function() end,
     }
     local cached
-    local function setup(owner)
+    local function setup(owner,online)
         local target,state=fixture()
         cached=nil
+        state.online=online==true
         target.settings.get_book=function(_,id)
             return {book_id=id,_library_account_key=owner,cached_chapters={['38']='/tmp/ordinary.epub'}}
         end
@@ -260,6 +261,11 @@ do
     cached.on_cache_miss()
     expect(auto_target and auto_target.options.cached and not fallback_host._native_direct_navigation,
         'missing ordinary copy did not offer the original saved E-Ink list')
+    fallback_host=setup('owner',true)
+    expect(cached and not auto_target and cached.is_current(),'online navigation skipped the cached ordinary EPUB')
+    cached.on_cache_miss()
+    expect(auto_target and auto_target.options.target.uid=='38' and not fallback_host._native_direct_navigation,
+        'online navigation did not continue to the existing download after a cache miss')
     fallback_host=setup('owner');cached.on_cache_cancel()
     expect(not fallback_host._native_direct_navigation and not auto_target,'cancelled lookup displayed other copies')
     setup('other')
