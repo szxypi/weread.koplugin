@@ -278,23 +278,29 @@ function ChapterListView:content()
     return group
 end
 
-function ChapterListView:markChaptersCached(changed, label)
-    label = label or _("Cached")
+function ChapterListView:updateChapterStatuses(changed)
     local indices = {}
     for index, chapter in ipairs(self.chapters or {}) do
-        if changed[chapter.source] and chapter.status ~= label then indices[#indices + 1] = index end
+        local label = changed[chapter.source]
+        if label and chapter.status ~= label then indices[#indices + 1] = index end
     end
     if #indices == 0 then return true end
 
     local face = Font:getFace("cfont", 20)
-    local status_meter = TextWidget:new{ text = label, face = face }
-    local status_width = status_meter:getWidth()
-    status_meter:free()
     local title_meter = TextWidget:new{ text = "", face = face }
+    local status_widths = {}
     -- A change to the measured width can affect the scrollbars and mirrored
     -- alignment. Let the catalog rebuild its layout in that case.
     for _, index in ipairs(indices) do
         local row = self._chapter_rows[index]
+        local label = changed[self.chapters[index].source]
+        local status_width = status_widths[label]
+        if not status_width then
+            local status_meter = TextWidget:new{ text = label, face = face }
+            status_width = status_meter:getWidth()
+            status_meter:free()
+            status_widths[label] = status_width
+        end
         if row_width(title_meter, row.text, self.list_width, Size.padding.large, status_width) ~= row.dimen.w then
             title_meter:free()
             return false
@@ -309,6 +315,7 @@ function ChapterListView:markChaptersCached(changed, label)
     for _, index in ipairs(indices) do
         local row = self._chapter_rows[index]
         local chapter = self.chapters[index]
+        local label = changed[chapter.source]
         invalidate_width(self.chapter_layout, chapter.catalog_index)
         chapter.status = label
         row.status = label

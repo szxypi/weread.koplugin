@@ -199,7 +199,8 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
 def run(runtime, read_entries_only=False, offline_fallback_only=False):
     fallback_modes = ('fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
                       'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
-                      'fallback_eink_catalog_badges', 'fallback_eink_catalog_badges_invalid')
+                      'fallback_eink_catalog_badges', 'fallback_eink_catalog_badges_invalid',
+                      'fallback_eink_catalog_badges_standard')
     server = ThreadingHTTPServer(('127.0.0.1', 0), ResumeHandler)
     server.cloud_chapter = None
     server.txt_chapter = False
@@ -260,7 +261,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
                     for mode in (*modes, *fallback_modes, 'switch'):
                         standard = mode.startswith('standard_')
                         fallback = mode in fallback_modes
-                        damaged_standard = fallback and mode != 'fallback_eink_missing_home'
+                        damaged_standard = fallback and mode not in (
+                            'fallback_eink_missing_home', 'fallback_eink_catalog_badges_standard')
                         if damaged_standard:
                             standard_path.write_bytes(b'damaged EPUB fixture')
                         invalid_badge = mode == 'fallback_eink_catalog_badges_invalid'
@@ -311,6 +313,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
             print('PASS: missing or damaged standard downloads offer saved E-Ink chapters offline at both sizes')
             print('PASS: the offline standard catalog offers only matching saved E-Ink copies at both sizes')
             print('PASS: long offline catalogs show checked E-Ink badges with regional redraws at both sizes')
+            print('PASS: long offline catalogs check ordinary EPUBs in a worker and keep ordinary and E-Ink status in search results')
         if offline_fallback_only:
             return
         print('PASS: native-only reading and catalogs from details and bookshelf, and offline details reopening at both sizes')

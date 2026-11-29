@@ -106,7 +106,7 @@ local function check_filter_yield(chapter_count)
         local layout=restored.chapter_layout
         assert(layout.widths[middle] and layout.widths[1] and layout.numbered_widths[chapter_count],
             'catalog did not retain both numbered and unnumbered widths')
-        assert(restored:markChaptersCached({[chapters[chapter_count]]=true}))
+        assert(restored:updateChapterStatuses({[chapters[chapter_count]]=require('weread.lib.i18n').tr('Cached')}))
         assert(layout.widths[middle] and not layout.widths[chapter_count] and not layout.numbered_widths[chapter_count],
             'status change did not invalidate both forms of the affected chapter')
         submit(restored,'EXACT duplicate');wait_filter()
@@ -411,7 +411,7 @@ local ok,reason=pcall(function()
         FocusNav.scrollFocusedToTop(view);UI:forceRePaint()
         local row,chapter=rows[last],chapters[last]
         local old_status=chapters[1].status
-        assert(not view:markChaptersCached({[chapters[1].source]=true,[chapters[middle].source]=true})
+        assert(not view:updateChapterStatuses({[chapters[1].source]=tr('Cached'),[chapters[middle].source]=tr('Cached')})
             and chapters[1].status==old_status,'an unsupported width change partially applied a batch')
         local set_dirty=UI.setDirty
         local region,dirty_count
@@ -427,7 +427,7 @@ local ok,reason=pcall(function()
             return set_text(self,...)
         end
         local cpu=os.clock()
-        assert(view:markChaptersCached({[chapter.source]=true,[chapters[1].source]=true}))
+        assert(view:updateChapterStatuses({[chapter.source]=tr('Cached'),[chapters[1].source]=tr('Cached')}))
         assert(region and dirty_count==1 and region.h==row.dimen.h and margin:contains(region),
             'a status update refreshed more than the visible chapter row')
         UI.setDirty=set_dirty

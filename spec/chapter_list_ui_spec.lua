@@ -13,9 +13,9 @@ package.preload["weread.ui.chapter_list_view"] = function()
             catalog_view_data = data
             catalog_view_callbacks = callbacks
             return {position=data.browsing_position,browsingPosition=function(view) return view.position end,
-                markChaptersCached=function(_,changed)
+                updateChapterStatuses=function(_,changed)
                 for _,row in ipairs(data.chapters) do
-                    if changed[row.source] then row.status='Cached' end
+                    if changed[row.source] then row.status=changed[row.source] end
                 end
                 return true
             end}
@@ -26,6 +26,14 @@ package.preload["weread.lib.book_reviews"] = function()
     return { format_date = function() return "" end }
 end
 package.preload["weread.ui.book_reviews_view"] = empty_module
+package.preload["weread.ui.catalog_download_status"] = function()
+    return {
+        start=function(_host,_view,_id,_count,scan,apply)
+            if scan then apply(scan(function() return true end),{}) end
+        end,
+        cancel=function() end,
+    }
+end
 package.preload["ui/widget/buttondialog"] = function() return {new=function(_, options) return options end} end
 package.preload["ui/widget/confirmbox"] = empty_module
 package.preload["weread.lib.content"] = empty_module
