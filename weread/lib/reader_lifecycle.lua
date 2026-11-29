@@ -680,7 +680,7 @@ function M:maybePrefetchNextChapter(book_id, recovered)
                 self:showPrefetchNotice(T(_("Next chapter prefetched: %1"), title))
                 return
             end
-            local retry_requested, retry_current = self.downloader:isPromotedPrefetch(
+            local retry_requested, retry_current, show_cached = self.downloader:isPromotedPrefetch(
                 book, next_chapter)
             if value == "cancelled" or value == "document_closed"
                 or value == "replaced" or value == "manual_download"
@@ -699,6 +699,10 @@ function M:maybePrefetchNextChapter(book_id, recovered)
                 self:showInfo(_('WeRead is limiting requests. Download stopped. Please try again later.'))
                 return
             end
+            if show_cached and (value=='reading_unavailable' or value=='offline' or value=='worker_timeout') then
+                show_cached()
+                return
+            end
             if value=='book_identity_conflict' or value=='download_cache_unavailable' then
                 local message=value=='book_identity_conflict' and book_identity_message()
                     or _("Could not save book information. Check storage and try again.")
@@ -708,6 +712,7 @@ function M:maybePrefetchNextChapter(book_id, recovered)
             if value=='web_expired' and not retry_requested
                 and require('weread.ui.prefetch_auth_recovery').start(self,book,next_chapter) then return end
             local reason = value == "offline" and _("Network is not connected")
+                or value == 'reading_unavailable' and _('Could not connect to WeRead.')
                 or value == 'web_expired' and _('WeRead login expired. Please sign in again and retry.')
                 or value == 'native_auth_expired' and _('E-Ink authorization expired. Sign in again or turn off experimental E-Ink resources.')
                 or value == 'native_resource_failed' and _('Experimental E-Ink resources could not be downloaded. Try again later or turn them off.')
@@ -734,7 +739,7 @@ function M:maybePrefetchNextChapter(book_id, recovered)
                 UIManager:scheduleIn(retry_delay, function()
                     if self.ui.document and self.ui.document.file == source_file
                         and (not retry_current or retry_current()) then
-                        self:downloadChapterAndRead(book, next_chapter, nil, retry_current)
+                        self:downloadChapterAndRead(book, next_chapter, nil, retry_current, nil, show_cached)
                     end
                 end)
             end

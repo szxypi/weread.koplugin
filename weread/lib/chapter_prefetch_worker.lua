@@ -2,6 +2,7 @@ local Content = require("weread.lib.content")
 local FileIdentity = require("weread.lib.book_file_identity")
 local Footnotes = require("weread.lib.footnotes")
 local WorkerSettings = require("weread.lib.worker_settings")
+local ReadingClient = require('weread.lib.book_reading_client')
 
 local M = {}
 
@@ -37,7 +38,7 @@ function M.run(settings, client, book, chapter, context, expected_scope, expecte
                 error('chapter_prefetch/session_changed',0)
             end
         end
-        client = require('weread.lib.book_reading_client').wrap(client, book, chapter)
+        client = ReadingClient.wrap(client, book, chapter, true)
         context.emit { stage = "reader" }
         Content.ensure_reader_state(client, book)
         local source_identity = FileIdentity.capture(book)
@@ -57,6 +58,7 @@ function M.run(settings, client, book, chapter, context, expected_scope, expecte
                 client, settings, book, chapter, state)
             FileIdentity.check(source_identity, book)
             if fetched then xhtml, position_source = value, source; break end
+            if ReadingClient.is_unavailable(value) then error(value,0) end
             if type(value) == "string" and (value == "download_read/rate_limited"
                 or value:match("^download_read/rate_limited[\r\n]")
                 or value == "book_reading/web_expired"

@@ -59,8 +59,12 @@ local function menu(at_end,open_downloads)
     return callbacks
 end
 local c=menu();c.on_next()
-assert(opened and opened.book==fresh and opened.chapter==catalog[3] and not opened.options,
+assert(opened and opened.book==fresh and opened.chapter==catalog[3] and opened.options.background
+    and not opened.options.cached_only,
     'online next used a stale book, wrong chapter or restricted download')
+assert(opened.options.on_network_unavailable() and saved_picker.unavailable_chapter=='3'
+    and saved_picker.current_chapter=='2','unavailable service did not offer saved chapters from the current page')
+saved_picker=nil
 c.on_previous()
 assert(options.show_previous_chapter and options.enable_previous_chapter and opened.chapter==catalog[1],
     'quick menu did not open the previous standalone chapter')

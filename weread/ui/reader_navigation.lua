@@ -60,23 +60,29 @@ function M:onShowWeReadSearch()
 end
 
 function M:openReaderChapter(book, chapter, offline_current, fallback)
-    if not offline_current and (not self.isNetworkLinkAvailable or self:isNetworkLinkAvailable()) then
-        return self:openChapter(book, chapter)
+    local cached_only=offline_current~=nil or self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
+    local Scope=require('weread.lib.reader_progress_context')
+    local viewport=Scope.capture(self)
+    local function picker_current()
+        return not self._weread_suspended and (not viewport or Scope.current(self,viewport))
+            and (not fallback or not fallback.is_current or fallback.is_current())
     end
     local function show_available()
+        if not picker_current() then return false end
         return self:showEndOfBookDialog(book.book_id or book.bookId, nil, {
             subtitle = _('Chapter unavailable offline'),
             unavailable_chapter = tostring(chapter.chapterUid or chapter.chapterId),
-            current_chapter = fallback and fallback.get_current_chapter(),
-            is_current = fallback and fallback.is_current,
+            current_chapter = fallback and fallback.get_current_chapter and fallback.get_current_chapter(),
+            is_current = picker_current,
         })
     end
     return self:openChapter(book, chapter, nil, {
-        cached_only = true,
+        cached_only = cached_only,
         background = true,
-        is_current = offline_current,
+        is_current = offline_current or picker_current,
         on_cache_miss = show_available,
         on_cache_invalid = show_available,
+        on_network_unavailable = show_available,
     })
 end
 
@@ -274,7 +280,10 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         end) then return end
         local ok,fresh,target=pcall(Chapters.resolve,self,expected,direction)
         if current() then
-            if ok and fresh and target then return self:openReaderChapter(fresh,target) end
+            if ok and fresh and target then
+                return self:openReaderChapter(fresh,target,nil,{is_current=current,
+                    get_current_chapter=function() return expected.current end})
+            end
             return changed()
         end
     end

@@ -6,6 +6,11 @@ local Cookie = require('weread.lib.cookie')
 local M = {}
 local unavailable_status = {[408]=true,[500]=true,[502]=true,[503]=true,[504]=true}
 
+function M.is_unavailable(error_value)
+    return type(error_value)=='string' and (error_value=='book_reading/unavailable'
+        or error_value:match('^book_reading/unavailable[\r\n]')~=nil)
+end
+
 function M.wrap(client, book, chapter, report_unavailable)
     local id = Context.book_id(book)
     local reader = Context.url(book)

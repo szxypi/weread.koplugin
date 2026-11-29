@@ -324,7 +324,7 @@ local function promotion_current(job)
     return job~=nil and chapter_open_current(job.promotion_current)
 end
 
-function Downloader:promotePrefetch(book, chapter, is_current)
+function Downloader:promotePrefetch(book, chapter, is_current, on_unavailable)
     local job = self:getActivePrefetch()
     local target = job and job.chapters and job.chapters[1]
     local job_book_id = job and job.book and (job.book.book_id or job.book.bookId)
@@ -338,6 +338,7 @@ function Downloader:promotePrefetch(book, chapter, is_current)
     job.open_on_complete = true
     job.promoted = true
     job.promotion_current = is_current
+    job.promotion_unavailable = on_unavailable
     self:_ensureProgressDialog(job)
     return true
 end
@@ -345,7 +346,7 @@ end
 function Downloader:isPromotedPrefetch(book, chapter)
     local job=self._active_job
     if self:isPrefetching(book, chapter) and job.promoted==true and promotion_current(job) then
-        return true,job.promotion_current
+        return true,job.promotion_current,job.promotion_unavailable
     end
     return false
 end
@@ -532,6 +533,7 @@ function Downloader:_applyPrefetchResult(dl, result)
         local reason = type(result) == "table" and result.error or "worker_no_result"
         if type(reason)=='string' and (reason=='book_reading/web_expired' or reason:match('^book_reading/web_expired[\r\n]')) then
             reason='web_expired'
+        elseif require('weread.lib.book_reading_client').is_unavailable(reason) then reason='reading_unavailable'
         elseif rate_limited(reason) then reason='rate_limited'
         elseif type(reason)=='string' and (reason=='chapter_prefetch/session_changed'
             or reason:match('^chapter_prefetch/session_changed[\r\n]')
@@ -825,8 +827,7 @@ function Downloader:start(book, chapters, suffix, options)
             and self.settings.get_auth_scope and self.settings:get_auth_scope() or nil,
         full_auth_scope = full_auth_scope,
         reading_auth_recovery = options.reading_auth_recovery == true and options.single_chapter == true,
-        reading_cached_fallback = options.reading_cached_fallback == true and options.reading_auth_recovery == true
-            and options.single_chapter == true,
+        reading_cached_fallback = options.reading_cached_fallback == true and options.single_chapter == true,
         full_auth_recovery = options.full_auth_recovery == true and resumable,
         manual_auth_recovery = options.manual_auth_recovery == true and options.prefetch ~= true,
         detect_expired_login = options.prefetch ~= true and not local_only,
@@ -960,6 +961,9 @@ function Downloader:start(book, chapters, suffix, options)
             dl.workspace_verified=true
         end
         if not ok_init then
+            if dl.reading_cached_fallback and require('weread.lib.book_reading_client').is_unavailable(err_init) then
+                self:_stopReadingUnavailable(dl);return
+            end
             logger.err("initialize book download failed:", log_error(err_init))
             if not dl.selection_checkpoint then self:_cleanupWorkspace(dl) end
             if dl.progress_dialog then
@@ -1102,8 +1106,7 @@ function Downloader:_rateLimit(dl)
 end
 
 function Downloader:_retryChapterSource(dl, err)
-    if dl.reading_cached_fallback and type(err)=='string'
-        and (err=='book_reading/unavailable' or err:match('^book_reading/unavailable[\r\n]')) then
+    if dl.reading_cached_fallback and require('weread.lib.book_reading_client').is_unavailable(err) then
         self:_stopReadingUnavailable(dl)
         return false
     end

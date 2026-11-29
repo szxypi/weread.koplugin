@@ -3616,6 +3616,12 @@ function M:openChapter(book, chapter, on_downloaded, options)
             or not Context.same_location(location,Context.location(document,self.ui.view and self.ui.view.view_mode))) then return false end
         return true
     end
+    local network_unavailable
+    if options and options.on_network_unavailable then
+        network_unavailable=function()
+            if current() then return options.on_network_unavailable() end
+        end
+    end
     local function download(confirmation_text)
         local complete
         if on_downloaded then
@@ -3627,7 +3633,7 @@ function M:openChapter(book, chapter, on_downloaded, options)
                 end)
             end
         end
-        self:downloadChapterAndRead(book,chapter,complete,current,confirmation_text)
+        self:downloadChapterAndRead(book,chapter,complete,current,confirmation_text,network_unavailable)
     end
     local cached_only=options and options.cached_only
     local function unavailable(callback)
@@ -3653,9 +3659,11 @@ function M:openChapter(book, chapter, on_downloaded, options)
             return true
         elseif cached_only then
             return unavailable(options.on_cache_miss)
+        elseif network_unavailable and self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable() then
+            return network_unavailable()
         elseif result.ambiguous then
             download(_('This cached file cannot be confirmed as the selected chapter. Download it again? The old file and notes are kept.'))
-        elseif not self.downloader:promotePrefetch(book, chapter, current) then
+        elseif not self.downloader:promotePrefetch(book, chapter, current, network_unavailable) then
             download()
         end
     end
@@ -3737,14 +3745,16 @@ function M:openProgressTargetChapter(book, chapter)
     return true
 end
 
-function M:downloadChapterAndRead(book, chapter, on_downloaded, current, confirmation_text)
+function M:downloadChapterAndRead(book, chapter, on_downloaded, current, confirmation_text, on_unavailable)
     self:confirmAndDownloadChapters(book, { chapter }, "chapter", {
         single_chapter = true,
         confirmation_text = confirmation_text,
         recovery_current = current,
         read_current = current,
+        reading_cached_fallback = on_unavailable~=nil,
         on_complete = function(ok, path)
             if ok and on_downloaded and (not current or current()) then on_downloaded(path) end
+            if not ok and path=='reading_unavailable' and on_unavailable then on_unavailable() end
         end,
     })
 end

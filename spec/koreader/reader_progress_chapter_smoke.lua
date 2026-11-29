@@ -98,6 +98,87 @@ return function(reader,host,pump,clean,book_id,inspect_previous,set_offline)
         assert(reader.document:isXPointerInCurrentPage(original_point),'offline return lost the chapter page')
         set_offline(false)
         assert(os.remove(damaged))
+        do
+            local Json,HTTP,LTN=require('json'),require('socket.http'),require('ltn12')
+            local tr=require('weread.lib.plugin_util').tr
+            local function mock(path,data)
+                local endpoint=assert(host.settings.mock_endpoint)
+                local chunks,raw={},data and Json.encode(data)
+                local _,code=HTTP.request{url=endpoint..path,proxy=endpoint,method=raw and 'POST' or 'GET',
+                    source=raw and LTN.source.string(raw),sink=LTN.sink.table(chunks),
+                    headers=raw and {['Content-Type']='application/json',['Content-Length']=tostring(#raw)} or {}}
+                assert(code==200);return Json.decode(table.concat(chunks))
+            end
+            local function count(prefix)
+                local total=0
+                for _,row in ipairs(mock('/__state').totals) do
+                    if row.path:sub(1,#prefix)==prefix then total=total+row.count end
+                end
+                return total
+            end
+            local body_path,reader_path='/web/book/chapter/','/web/reader/'
+            local ReadAccess=require('weread.lib.read_access')
+            local target=ReadAccess.cached_chapter(host.settings:get_book(book_id).cached_chapters,'3')
+            local parked=target and require('libs/libkoreader-lfs').attributes(target,'mode')=='file' and target..'.unavailable'
+            if parked then assert(os.rename(target,parked)) end
+            for _,scenario in ipairs({'progress','chapter-end','prefetch'}) do
+                local page
+                local cache=host.settings:get('cache')
+                local match=scenario=='chapter-end' and reader_path or body_path
+                local before=count(match)
+                mock('/__control',{match=match,times=-1,status=503,delay=scenario=='prefetch' and 1.7 or 0})
+                if scenario=='progress' then
+                    page=reader.document:getCurrentPage()
+                    navigate(host,'progress_next_chapter')
+                elseif scenario=='chapter-end' then
+                    local action=G_reader_settings:readSetting('end_document_action')
+                    G_reader_settings:saveSetting('end_document_action','next_file')
+                    reader.rolling:onGotoPage(reader.document:getPageCount())
+                    reader.rolling:onGotoViewRel(1)
+                    if action then G_reader_settings:saveSetting('end_document_action',action)
+                    else G_reader_settings:delSetting('end_document_action') end
+                    page=reader.document:getCurrentPage()
+                else
+                    page=reader.document:getCurrentPage()
+                    cache.auto_prefetch_next_chapter=true
+                    cache.show_prefetch_notifications=false
+                    host.settings:set('cache',cache);host.settings:flush()
+                    assert(host:maybePrefetchNextChapter(book_id))
+                    local prefetch=assert(host.downloader:getActivePrefetch())
+                    press_quick(host,'next_chapter')
+                    pump(function() return prefetch.promoted or host._saved_chapter_menu end)
+                    assert(prefetch.promoted,'the weak connection check did not promote the active prefetch')
+                end
+                pump(function() return Reader.instance~=reader or host._saved_chapter_menu and not host.downloader._active_job end)
+                local picker=assert(host._saved_chapter_menu,'weak-network '..scenario..' did not open downloaded chapters')
+                assert(Reader.instance==reader and reader.document.file==original_path
+                    and reader.document:getCurrentPage()==page and picker.subtitle==tr('Chapter unavailable offline'),
+                    'failed chapter advance moved the reader or omitted the downloaded picker')
+                assert(count(match)==before+1,'failed chapter advance retried the same request')
+                mock('/__control',{match='',times=0,delay=0})
+                if scenario=='progress' then
+                    local chosen
+                    for _,entry in ipairs(picker.item_table) do
+                        assert(entry.chapter_id~='3','the failed download was offered as a saved chapter')
+                        if entry.chapter_id=='1' then chosen=entry end
+                    end
+                    picker:onMenuSelect(assert(chosen))
+                    pump(function() return Reader.instance and Reader.instance.document.file==previous_path end)
+                    local saved=assert(Reader.instance)
+                    press_quick(saved.weread,'next_chapter')
+                    pump(function() return Reader.instance and Reader.instance.document.file==original_path end)
+                    reader,host=Reader.instance,Reader.instance.weread
+                    pump(function() return host.progress_sync.current_book_id==book_id end)
+                else
+                    cache.auto_prefetch_next_chapter=false
+                    host.settings:set('cache',cache);host.settings:flush()
+                    clean(reader)
+                end
+                reader.rolling:onGotoXPointer(original_point)
+            end
+            if parked then assert(os.rename(parked,target)) end
+            print('PASS: weak-network progress, chapter-end and promoted-prefetch recovery')
+        end
     end
     if os.getenv('WEREAD_TEST_DUPLICATE_CHAPTER_TITLES')=='1' then
         local tr=require('weread.lib.plugin_util').tr

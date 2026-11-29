@@ -306,6 +306,7 @@ for _,change in ipairs({'book','chapter','worker_book','worker_chapter','missing
 end
 os.remove(temp_path)
 for _,case in ipairs({{'book_reading/web_expired\nstack traceback:','web_expired'},
+    {'book_reading/unavailable\nstack traceback:','reading_unavailable'},
     {'download_read/rate_limited\nstack traceback:','rate_limited'},
     {'native_candidate/auth_expired\nstack traceback:','native_auth_expired'},
     {'native_candidate/service_rejected\nstack traceback:','native_resource_failed'},
