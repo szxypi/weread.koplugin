@@ -168,10 +168,15 @@ local function cancel_shelf_open(host)
     if loader then loader.cancel(host) end
 end
 
-function M:openCachedBookshelf(restore_browse_position)
+function M:openCachedBookshelf(restore_browse_position, return_position, before_open)
     if self._weread_suspended then return false end
     local account=group_owner(self)
     local function open(snapshot)
+        if return_position then
+            if return_position.account~=group_owner(self) or before_open and not before_open() then return false end
+            self:showBookshelf(false,return_position,snapshot)
+            return true
+        end
         local unavailable=not account or snapshot
             and (type(snapshot.books)~='table' or #snapshot.books==0 and snapshot.archives==nil)
         if unavailable and not require('weread.lib.network_link').available(self) then

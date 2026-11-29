@@ -19,6 +19,11 @@ local function cancel_store_restore(host)
     if controller then controller.cancel_restore(host) end
 end
 
+local function cancel_saved_shelf(host)
+    local loader=package.loaded['weread.ui.saved_shelf_open']
+    if loader then loader.cancel(host) end
+end
+
 local function remember_home(host, view, account)
     if #view.books == 0 then return end
     local position = view_position(view)
@@ -329,11 +334,12 @@ function M:recordRecentReading(book_id)
     })
 end
 
-function M:openCachedHome()
+function M:openCachedHome(before_open)
     if self._weread_suspended then return false end
     local db=self.library_db
     local account=db and db:accountKey()
     local function open(snapshot)
+        if before_open and not before_open() then return false end
         self:closeWeReadUI()
         return self:showHome(nil,nil,snapshot)
     end
@@ -356,8 +362,7 @@ function M:openCachedHome()
 end
 
 function M:showHome(refresh_progress, refreshed_shelf, saved_snapshot)
-    local loader=package.loaded['weread.ui.saved_shelf_open']
-    if loader then loader.cancel(self) end
+    cancel_saved_shelf(self)
     if self._profile_view then self:closeWeReadUI() end
     local account=self.library_db and self.library_db:accountKey()
     local position=self._home_browse_position
@@ -418,6 +423,7 @@ function M:showDiscoverySearch(initial_keyword)
     if not owner or owner._shelf_closed then return end
     local current = Scope.capture(self, owner)
     if not current() then return end
+    cancel_saved_shelf(self)
     cancel_store_restore(self)
     local state=self.discovery_state
     local account=self.library_db and self.library_db:accountKey()
@@ -674,6 +680,7 @@ function M:showDiscoveryCategoryPicker(data)
 end
 
 function M:showDiscoveryCategories(refresh)
+    cancel_saved_shelf(self)
     cancel_store_restore(self)
     return require("weread.ui.category_catalog").open(self,refresh)
 end
@@ -778,6 +785,7 @@ function M:cancelDiscoveryRequest()
 end
 
 function M:loadDiscoveryBatch(kind, keyword, cursor, previous, refresh, context, batch_direction)
+    cancel_saved_shelf(self)
     if kind=='search' and cursor==0 and not previous and not refresh then
         pcall(function()
             require('weread.lib.recent_searches').record(self,keyword,type(context)=='table' and context.public_search==true or false)

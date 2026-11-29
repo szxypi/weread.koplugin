@@ -379,6 +379,39 @@ do
         press(plugin._book_detail_view, 'Similar books');flush_tasks()
         assert(plugin.discovery_state.kind == 'similar' and not plugin._book_detail_view)
     end
+    local function cancel_pending_return(open_search)
+        local view,state=plugin.shelf_view,plugin.discovery_state
+        local page,focus=view.page,view:getFocusedBookId()
+        local inspect=db.getShelfSnapshot
+        local socket,ffi=require('socket'),require('ffi')
+        local parent=tonumber(ffi.C.getpid())
+        function db:getShelfSnapshot(...)
+            assert(tonumber(ffi.C.getpid())~=parent,'return read the shelf on the UI thread')
+            socket.sleep(.8)
+            return inspect(self,...)
+        end
+        assert(view:onClose())
+        local job=assert(plugin._saved_shelf_open,'return did not start an offline shelf reader')
+        assert(job.worker.job.pid~=parent and plugin.shelf_view==view and plugin.discovery_state==state)
+        local heartbeat=false
+        UIManager:nextTick(function() heartbeat=true end)
+        local deadline=socket.gettime()+6
+        while not heartbeat or not job.busy do
+            assert(socket.gettime()<deadline,'the return blocked events or skipped its cancel prompt')
+            UIManager:setInputTimeout(0);UIManager:handleInput();socket.sleep(.01)
+        end
+        if open_search then
+            plugin:showDiscoverySearch()
+            assert(view._shelf_popup,'a new search could not interrupt the return')
+            require('weread.ui.shelf_popup').close(view)
+        else
+            job.busy:onTapClose()
+        end
+        assert(not plugin._saved_shelf_open and not job.worker.job and plugin.shelf_view==view
+            and plugin.discovery_state==state and view.page==page and view:getFocusedBookId()==focus,
+            'cancelled return lost the related view, history, or focus')
+        db.getShelfSnapshot=inspect
+    end
 
     plugin:showHome();flush_tasks()
     if plugin.shelf_view.page_count > 1 then plugin.shelf_view.on_page_changed(2);flush_tasks() end
@@ -392,6 +425,7 @@ do
     end
     for _, online in ipairs({true,false}) do
         open_related(home_seed, online)
+        if not online then cancel_pending_return() end
         plugin.shelf_view._header_buttons[1].callback();flush_tasks()
         home_view = assert(plugin.shelf_view, 'return from related books closed the home page')
         assert(home_view._discovery_tab == 'home' and home_view.page == home_page
@@ -423,6 +457,7 @@ do
     assert(db:cacheShelf(updated,{group}))
     plugin.shelf_group_key = nil
     plugin.isNetworkConnected = function() return false end
+    cancel_pending_return(true)
     plugin.shelf_view._header_buttons[1].callback();flush_tasks()
     shelf = assert(plugin.shelf_view)
     assert(shelf.group_key == 'archive:71' and shelf.keyword == '合成读物' and not shelf.paged

@@ -63,21 +63,24 @@ function M.back(host, state)
     local parents = history(host, state)
     if not parents or host.discovery_state ~= state then return false end
     host:cancelDiscoveryRequest()
-    local target = table.remove(parents)
-    local prior = target.state
-    -- Saving the related list can replace the persisted bookstore position.
-    if prior then prior._browse_saved = nil end
-    host._bookstore_history = prior and #parents > 0 and { state = prior, parents = parents } or nil
-    host.discovery_state = prior
+    local target = parents[#parents]
+    local function restore()
+        if host.discovery_state~=state or history(host,state)~=parents or parents[#parents]~=target then return false end
+        table.remove(parents)
+        local prior=target.state
+        -- Saving the related list can replace the persisted bookstore position.
+        if prior then prior._browse_saved=nil end
+        host._bookstore_history=prior and #parents>0 and {state=prior,parents=parents} or nil
+        host.discovery_state=prior
+        if target.home then host._home_browse_position=target.home end
+        return true
+    end
     if target.home then
-        host._home_browse_position = target.home
-        host:openCachedHome()
+        host:openCachedHome(restore)
     elseif target.shelf then
-        host:showBookshelf(false, target.shelf)
-    elseif target.downloads then
-        target.downloads()
-    else
-        host:showBookstore()
+        host:openCachedBookshelf(false,target.shelf,restore)
+    elseif restore() then
+        if target.downloads then target.downloads() else host:showBookstore() end
     end
     return true
 end

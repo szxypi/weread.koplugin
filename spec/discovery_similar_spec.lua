@@ -167,22 +167,36 @@ Navigation.show(plugin,separate)
 expect(not Navigation.back(plugin,separate),'a different search retained the related-book history')
 
 do
-    local shown_home, shown_shelf
-    plugin.openCachedHome=function(self) shown_home=self._home_browse_position end
-    plugin.showBookshelf=function(_,_,position) shown_shelf=position end
+    local shown_home, shown_shelf, open_parent
+    plugin.openCachedHome=function(self,before_open)
+        open_parent=function() if before_open() then shown_home=self._home_browse_position end end
+    end
+    plugin.openCachedBookshelf=function(_,restore,position,before_open)
+        expect(restore==false,'return did not use the captured shelf position')
+        open_parent=function() if before_open() then shown_shelf=position end end
+    end
     plugin.discovery_state=nil
     plugin.shelf_view={_discovery_tab='home',_browse_account='a',page=2,page_size=6,
         getFocusedBookId=function() return '900001' end}
     local related={kind='similar',account='a',book_id='900002'}
     Navigation.show(plugin,related,plugin.shelf_view)
-    expect(Navigation.back(plugin,related) and not plugin.discovery_state and shown_home.anchor==7
+    expect(Navigation.back(plugin,related) and plugin.discovery_state==related and not shown_home,
+        'pending home read consumed the related-book state')
+    open_parent()
+    expect(not plugin.discovery_state and shown_home.anchor==7
         and shown_home.focus=='900001' and shown_home.book_id=='900002',
         'home return required an existing bookstore query or lost its book')
     local position={account='a',group_key='archive:7',group_keys={},keyword='Test',scroll_offset={y=480}}
     plugin.discovery_state=separate
     plugin.shelf_view={_shelf_return_position=function() return position end}
     Navigation.show(plugin,related,plugin.shelf_view)
-    expect(Navigation.back(plugin,related) and plugin.discovery_state==separate and shown_shelf==position,
+    expect(Navigation.back(plugin,related) and plugin.discovery_state==related and not shown_shelf,
+        'pending shelf read consumed the related-book state')
+    account='b';open_parent();account='a'
+    expect(plugin.discovery_state==related and not shown_shelf,'stale shelf return crossed accounts')
+    expect(Navigation.back(plugin,related),'cancelled shelf return could not be retried')
+    open_parent()
+    expect(plugin.discovery_state==separate and shown_shelf==position,
         'shelf return lost its browsing position or the independent bookstore query')
 
     local restored_downloads=0
