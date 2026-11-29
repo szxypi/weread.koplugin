@@ -4,6 +4,7 @@ local Flags=require('weread.lib.shelf_flags')
 local ShelfSnapshot=require('weread.lib.shelf_snapshot')
 local Util=require('weread.lib.plugin_util')
 local Paused=require('weread.ui.offline_paused')
+local Retry=require('weread.ui.offline_shelf_retry')
 local _,T=Util.tr,Util.T
 local M={}
 local function queue(host)
@@ -89,57 +90,29 @@ function M.refresh_view(host,id)
     view._finish_dirty=view._finish_dirty or {};view._finish_dirty[id]=true
     M.flush_view(host)
 end
-local function clear_retry(host)
-    local retry=host._finish_offline_retry;host._finish_offline_retry=nil
-    if retry and retry.timer then UI:unschedule(retry.timer) end
-end
-function M.cancel_sync(host,preserve_retry)
-    local sync,account=host._finish_offline_sync,host._finish_offline_account
-    local job=sync and sync.job
-    if not preserve_retry then clear_retry(host) end
-    if not preserve_retry then Paused.clear(host,'finish') end
-    if sync then sync:cancel() end
-    host._finish_offline_sync=nil;host._finish_offline_account=nil
-    if preserve_retry then Paused.capture(host,'finish',account,job) end
-end
 local function ui_blocked(host)
     return host._finish_change_ui or host._shelf_flag_change_ui or host._shelf_membership_ui or host._reading_state_change_ui
         or host._finish_offline_dialog or host._membership_offline_dialog
         or (host._membership_offline_sync and host._membership_offline_sync.job)
 end
-local function retry_later(host,account,entry)
-    if type(entry)~='table' or entry.phase~='queued' or type(entry.id)~='string' then return end
-    local retry=host._finish_offline_retry
-    if not retry or retry.account~=account or retry.id~=entry.id or retry.book_id~=entry.book_id then
-        clear_retry(host)
-        retry={account=account,id=entry.id,book_id=entry.book_id,attempts=0}
-        host._finish_offline_retry=retry
+local retry=Retry:new{
+    key='_finish_offline_retry',get=M.get,blocked=ui_blocked,
+    pump=function(host) return M.pump(host) end,
+    exhausted=function(host)
+        host:showTransientInfo(_('Offline finished mark could not sync. Refresh the bookshelf to try again.'),5)
+    end,
+}
+function M.resume_retry(host) retry:resume(host) end
+function M.cancel_sync(host,preserve_retry)
+    local sync,account=host._finish_offline_sync,host._finish_offline_account
+    local job=sync and sync.job
+    if not preserve_retry then
+        retry:clear(host)
+        Paused.clear(host,'finish')
     end
-    if retry.timer then return end
-    if retry.attempts>=2 then
-        if not retry.notified and host.showTransientInfo then
-            retry.notified=true;host:showTransientInfo(_('Offline finished mark could not sync. Refresh the bookshelf to try again.'),5)
-        end
-        return
-    end
-    retry.attempts=retry.attempts+1
-    local timer
-    timer=function()
-        if host._finish_offline_retry~=retry or retry.timer~=timer then return end
-        retry.timer=nil
-        if host.library_db:accountKey()~=account then clear_retry(host);return end
-        local current,err=queue(host):get(entry.book_id)
-        if err or not current or current.id~=entry.id or current.phase~='queued' then
-            clear_retry(host)
-            if not err then M.pump(host) end
-            return
-        end
-        if not M.pump(host) and ui_blocked(host) and host._finish_offline_retry==retry then
-            retry.waiting_ui=true
-        end
-    end
-    retry.timer=timer
-    UI:scheduleIn(retry.attempts==1 and 30 or 60,timer)
+    if sync then sync:cancel() end
+    host._finish_offline_sync=nil;host._finish_offline_account=nil
+    if preserve_retry then Paused.capture(host,'finish',account,job) end
 end
 local function allowed(host,account)
     if host._weread_suspended or not account or host.library_db:accountKey()~=account or not host:isNetworkConnected()
@@ -155,21 +128,15 @@ local function allowed(host,account)
     return true
 end
 function M.can_resume_paused(host,account)
-    local retry=host._finish_offline_retry
     return host.client and host.library_db and host.library_db.open and allowed(host,account)
-        and not (retry and retry.timer) and not (host._finish_offline_sync and host._finish_offline_sync.job)
+        and not retry:scheduled(host) and not (host._finish_offline_sync and host._finish_offline_sync.job)
 end
 function M.pump(host,force)
     if not host.library_db or not host.library_db.open or not host.client then return false end
     local account=host.library_db:accountKey()
     if host._finish_offline_sync and host._finish_offline_account~=account then M.cancel_sync(host) end
     if not allowed(host,account) then return false end
-    local retry=host._finish_offline_retry
-    if retry and retry.timer then
-        if force~=true then return false end
-        UI:unschedule(retry.timer);retry.timer=nil
-    end
-    if retry then retry.waiting_ui=nil end
+    if not retry:begin_pump(host,force) then return false end
     Paused.clear(host,'finish')
     if not host._finish_offline_sync then
         host._finish_offline_account=account
@@ -178,7 +145,7 @@ function M.pump(host,force)
             allowed=function() return allowed(host,account) end,
             notify=function(phase,entry)
                 if host._finish_offline_account~=account then return end
-                if phase=='confirmed' or phase=='unconfirmed' then clear_retry(host) end
+                if phase=='confirmed' or phase=='unconfirmed' then retry:clear(host) end
                 if (phase=='confirmed' or phase=='unconfirmed') and entry then M.refresh_view(host,entry.book_id) end
                 if phase=='confirmed' then
                     if host.showTransientInfo then host:showTransientInfo(_('Offline finished mark synced.'),3) end
@@ -186,7 +153,7 @@ function M.pump(host,force)
                 elseif phase=='unconfirmed' and host.showTransientInfo then
                     host:showTransientInfo(_('An offline finished mark needs review. It will not be sent again.'),5)
                 elseif phase=='retryable' then
-                    retry_later(host,account,entry)
+                    retry:schedule(host,account,entry)
                     Paused.wake(host)
                 elseif phase=='login' and host.showTransientInfo then
                     host:showTransientInfo(_('Offline finished mark needs E-Ink authorization. Renew it, then refresh the bookshelf.'),5)
@@ -197,21 +164,6 @@ function M.pump(host,force)
         }
     end
     return host._finish_offline_sync:pump()
-end
--- A timer which became due while a conflicting dialog was open is resumed
--- only when that dialog closes, with the original account and queue token.
-function M.resume_retry(host)
-    local retry=host._finish_offline_retry
-    if not retry or not retry.waiting_ui or retry.wake_scheduled then return end
-    retry.wake_scheduled=true
-    UI:nextTick(function()
-        retry.wake_scheduled=nil
-        if host._finish_offline_retry~=retry or not retry.waiting_ui then return end
-        if not host.library_db or host.library_db:accountKey()~=retry.account then clear_retry(host);return end
-        local entry,err=queue(host):get(retry.book_id)
-        if err or not entry or entry.id~=retry.id or entry.phase~='queued' then clear_retry(host);return end
-        M.pump(host)
-    end)
 end
 local function context(host)
     return {account=host.library_db:accountKey(),epoch=host.discovery_epoch or 0,session=host._reader_session_gen,

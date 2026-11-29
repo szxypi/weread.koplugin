@@ -504,6 +504,15 @@ function M:onShowingReader()
     require('weread.ui.mp_reader_open').cancel(self)
 end
 
+local function pump_offline_shelf_changes(host)
+    local library = host.library_db
+    if not library or not library.queuedOfflineShelfChanges or host._weread_suspended
+        or not host:isNetworkConnected() then return end
+    local finish, membership = library:queuedOfflineShelfChanges()
+    if finish then require('weread.ui.finish_offline').pump(host) end
+    if membership then require('weread.ui.membership_offline').pump(host) end
+end
+
 function M:scheduleStartupShelfSync()
     local scope = self.settings:get_auth_scope()
     if not scope then return end
@@ -511,12 +520,9 @@ function M:scheduleStartupShelfSync()
         if self._startup_shelf_sync ~= sync then return end
         self._startup_shelf_sync = nil
         self._startup_shelf_sync_wrapper = nil
-        if self._weread_suspended or not self:isNetworkConnected() then return end
         local current = self.settings:get_auth_scope()
         if not current or current.vid ~= scope.vid or current.epoch ~= scope.epoch then return end
-        local finish, membership = self.library_db:queuedOfflineShelfChanges()
-        if finish then require('weread.ui.finish_offline').pump(self) end
-        if membership then require('weread.ui.membership_offline').pump(self) end
+        pump_offline_shelf_changes(self)
     end
     self._startup_shelf_sync = sync
     self._startup_shelf_sync_wrapper = UIManager:tickAfterNext(sync)
@@ -854,8 +860,7 @@ function M:onResume()
         auto_time=require('weread.lib.native_direct_time_auto')
     end
     if auto_time then auto_time.start(self) end
-    require('weread.ui.finish_offline').pump(self)
-    require('weread.ui.membership_offline').pump(self)
+    pump_offline_shelf_changes(self)
     if self.startHomeStatusTimer and self.shelf_view and self.shelf_view.home_layout then
         self:startHomeStatusTimer(self.shelf_view)
     end
@@ -877,8 +882,7 @@ function M:onNetworkConnected()
     if self.progress_sync then self.progress_sync:on_network_connected() end
     if self.offline_time then self.offline_time:update("network_connected", true) end
     local auto_time=package.loaded['weread.lib.native_direct_time_auto'];if auto_time then auto_time.start(self) end
-    require('weread.ui.finish_offline').pump(self)
-    require('weread.ui.membership_offline').pump(self)
+    pump_offline_shelf_changes(self)
 end
 
 function M:onNetworkDisconnected()

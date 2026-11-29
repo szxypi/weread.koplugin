@@ -1,6 +1,8 @@
 -- A durable claim precedes the online single-write transaction. An interrupted
 -- claim is never replayed: its request may already have reached the server.
 local M={};M.__index=M
+local PREVIEW_FAILURE={native_expired='login',temporary='retryable',rate_limited='rate_limited'}
+local UNSENT_FAILURE={login='login',temporary='retryable',rate_limited='rate_limited'}
 function M:new(options)
     return setmetatable({queue=assert(options.queue),service=assert(options.service),
         allowed=assert(options.allowed),cache=assert(options.cache),notify=options.notify},self)
@@ -27,7 +29,7 @@ function M:pump()
     local started,start_reason=self.service:prepare(entry.book_id,current,function(plan,why)
         if not current() then self:cancel();return end
         if not plan then
-            self.job=nil;notify(why=='native_expired' and 'login' or 'unavailable');return
+            self.job=nil;notify(PREVIEW_FAILURE[why] or 'unavailable');return
         end
         if plan.book_id~=entry.book_id or type(plan.before)~='boolean'
             or not self.service:preview_current(plan) then self:cancel();return end
@@ -52,7 +54,7 @@ function M:pump()
                 if self.cache(result.snapshot) and self.queue:remove(claim) then phase='confirmed' end
             elseif finished and type(result)=='table' and result.attempted==false then
                 local released=self.queue:release_unsent(claim)
-                if released then claim=released;phase=result.kind=='login' and 'login' or 'deferred' end
+                if released then claim=released;phase=UNSENT_FAILURE[result.kind] or 'deferred' end
             end
             notify(phase,claim)
         end)

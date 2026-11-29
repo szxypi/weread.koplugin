@@ -18,6 +18,28 @@ local function fail(stage, kind)
     error("native_auth/" .. stage .. "/" .. kind, 0)
 end
 
+local read_failures = {
+    http_401 = "login",
+    http_429 = "rate_limited",
+    transport = "temporary",
+    timeout = "temporary",
+    http_500 = "temporary",
+    http_502 = "temporary",
+    http_503 = "temporary",
+    http_504 = "temporary",
+}
+
+-- Classify errors emitted by the selected read-only stages. Write and worker
+-- failures do not establish whether a request reached the service.
+function Auth.read_error(reason, expected_stage, other_stage)
+    if type(reason) ~= "string" then return "unavailable" end
+    local stage, kind = reason:match("^native_auth/([%w_]+)/([%w_]+)$")
+    if stage and (stage == expected_stage or stage == other_stage) then
+        return read_failures[kind] or "unavailable"
+    end
+    return "unavailable"
+end
+
 local function text(value, maximum)
     return type(value) == "string" and #value > 0 and #value <= maximum and not value:find("[%z%c]")
 end

@@ -203,7 +203,7 @@ function LibraryDB:openRead()
     return ok and db or nil
 end
 
--- Skip queue setup and journal reads on startup when there is nothing to send.
+-- Skip queue setup and journal reads when there is nothing to send.
 function LibraryDB:queuedOfflineShelfChanges()
     local db = self:openRead()
     if not db then return false, false end

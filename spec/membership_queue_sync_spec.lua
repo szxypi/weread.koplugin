@@ -52,6 +52,16 @@ sync,s=fixture();s.error='storage';expect(not sync:pump(),'invalid journal ignor
 sync,s=fixture();s.entry.phase='dispatching';expect(not sync:pump(),'interrupted request replayed')
 sync,s=fixture();s.commit_fail=true;sync:pump();s.prepared(false)
 expect(s.entry.phase=='dispatching' and s.notices[1]=='unconfirmed','failed startup released uncertain claim')
-sync,s=fixture();sync:pump();s.preview(nil,'native_expired')
-expect(s.entry.phase=='queued' and s.notices[1]=='login','expired login lost intent')
+for _,failure in ipairs({
+    {preview='native_expired', commit='login', notice='login'},
+    {preview='temporary', commit='temporary', notice='retryable'},
+    {preview='rate_limited', commit='rate_limited', notice='rate_limited'},
+}) do
+    sync,s=fixture();sync:pump();s.preview(nil,failure.preview)
+    expect(s.entry.phase=='queued' and not s.count and s.notices[1]==failure.notice,'failed read lost unsent intent')
+    sync,s=fixture();sync:pump();s.prepared(false);s.commit({kind=failure.commit,attempted=false},true)
+    expect(s.entry.phase=='queued' and s.entry.id=='one' and s.notices[1]==failure.notice,'verified unsent commit did not release its claim')
+    sync,s=fixture();sync:pump();s.prepared(false);s.commit({kind=failure.commit,attempted=false},false)
+    expect(s.entry.phase=='dispatching' and s.notices[1]=='unconfirmed','unresolved journal released its queue claim')
+end
 print('membership_queue_sync_spec: '..checks..' checks')

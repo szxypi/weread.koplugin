@@ -41,12 +41,16 @@ function M:prepare(book_id,guard,callback,resolve)
     local called,started=pcall(self._worker,self,function() return Task.preview(self.client,self.settings,selected) end,function(result)
         if not self:current(job) then if self.job==job then self:cancel();callback(nil,'session_changed') end;return end
         self.job=nil
-        if type(result)=='table' and result.native_expired==true and not result.snapshot then
-            callback(nil,'native_expired',selected);return
-        end
         local snapshot=type(result)=='table' and result.snapshot
         local members=Task.members(snapshot)
-        if not members then callback(nil,'unavailable');return end
+        if not members then
+            local failure=type(result)=='table' and result.read_error
+            if snapshot then callback(nil,'unavailable')
+            elseif failure=='login' then callback(nil,'native_expired',selected)
+            elseif failure=='temporary' or failure=='rate_limited' then callback(nil,failure)
+            else callback(nil,'unavailable') end
+            return
+        end
         local plan={snapshot=snapshot,book_id=book_id,before=Task.contains(snapshot,book_id),resolving=resolve==true}
         plan.operation=plan.before and 'remove' or 'add'
         job.input={book_id=book_id,before=plan.before,operation=plan.operation,members=members,members_digest=Task.digest(members)}
@@ -96,7 +100,8 @@ function M:commit(plan,callback)
             and Task.contains(result.snapshot,input.book_id)==(input.operation=='add')
             and Task.digest(observed_members)==Task.expected(input)
             and (not Task.is_account(input.book_id) or Task.protected(result.snapshot,input.book_id)==input.protected_digest)
-        local unsent=valid and result.attempted==false and ({noop=true,changed=true,unavailable=true,login=true})[result.kind]
+        local unsent=valid and result.attempted==false
+            and ({noop=true,changed=true,unavailable=true,login=true,temporary=true,rate_limited=true})[result.kind]
         local finished=(confirmed or unsent) and journal:finish(selected.scope,record)
         callback(valid and result or {kind='unconfirmed',attempted=true},finished==true,selected)
     end)

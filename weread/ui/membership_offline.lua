@@ -3,6 +3,7 @@
 local UI=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
 local Paused=require('weread.ui.offline_paused')
+local Retry=require('weread.ui.offline_shelf_retry')
 local _=Util.tr
 local M={}
 local function queue(host)
@@ -35,19 +36,33 @@ function M.cancel_dialog(host)
         Paused.wake(host)
     end
 end
+local function ui_blocked(host)
+    return host._finish_change_ui or host._shelf_flag_change_ui or host._shelf_membership_ui or host._reading_state_change_ui
+        or host._finish_offline_dialog or host._membership_offline_dialog
+        or (host._finish_offline_sync and host._finish_offline_sync.job)
+end
+local retry=Retry:new{
+    key='_membership_offline_retry',get=M.get,blocked=ui_blocked,
+    pump=function(host) return M.pump(host) end,
+    exhausted=function(host)
+        host:showTransientInfo(_('Offline bookshelf change could not sync. Refresh the bookshelf to try again.'),5)
+    end,
+}
+function M.resume_retry(host) retry:resume(host) end
 function M.cancel_sync(host,preserve_sync)
     local sync,account=host._membership_offline_sync,host._membership_offline_account
     local job=sync and sync.job
-    if not preserve_sync then Paused.clear(host,'membership') end
+    if not preserve_sync then
+        retry:clear(host)
+        Paused.clear(host,'membership')
+    end
     if sync then sync:cancel() end
     host._membership_offline_sync=nil;host._membership_offline_account=nil
     if preserve_sync then Paused.capture(host,'membership',account,job) end
 end
 local function allowed(host,account)
     if host._weread_suspended or not account or host.library_db:accountKey()~=account or not host:isNetworkConnected()
-        or host._finish_change_ui or host._shelf_flag_change_ui or host._shelf_membership_ui or host._reading_state_change_ui
-        or host._finish_offline_dialog or host._membership_offline_dialog then return false end
-    if host._finish_offline_sync and host._finish_offline_sync.job then return false end
+        or ui_blocked(host) then return false end
     local a,ae=require('weread.ui.finish_change').pending(host)
     local b,be=require('weread.ui.shelf_flag_change').pending(host)
     local c,ce=require('weread.ui.reading_state_change').pending(host)
@@ -55,13 +70,14 @@ local function allowed(host,account)
 end
 function M.can_resume_paused(host,account)
     return host.client and host.library_db and host.library_db.open and host.shelf_membership and allowed(host,account)
-        and not (host._membership_offline_sync and host._membership_offline_sync.job)
+        and not retry:scheduled(host) and not (host._membership_offline_sync and host._membership_offline_sync.job)
 end
-function M.pump(host)
+function M.pump(host,force)
     if not host.library_db or not host.library_db.open or not host.client or not host.shelf_membership then return false end
     local account=host.library_db:accountKey()
     if host._membership_offline_sync and host._membership_offline_account~=account then M.cancel_sync(host) end
     if not allowed(host,account) then return false end
+    if not retry:begin_pump(host,force) then return false end
     Paused.clear(host,'membership')
     if not host._membership_offline_sync then
         host._membership_offline_account=account
@@ -88,8 +104,9 @@ function M.pump(host)
                 end
                 return true
             end,
-            notify=function(phase)
+            notify=function(phase,entry)
                 if host._membership_offline_account~=account then return end
+                if phase=='confirmed' or phase=='unconfirmed' then retry:clear(host) end
                 if phase=='confirmed' then
                     if host.showTransientInfo then host:showTransientInfo(_('Offline bookshelf change synced.'),3) end
                     UI:nextTick(function()
@@ -100,8 +117,13 @@ function M.pump(host)
                     end)
                 elseif phase=='unconfirmed' and host.showTransientInfo then
                     host:showTransientInfo(_('An offline bookshelf change needs review. It will not be sent again.'),5)
+                elseif phase=='retryable' then
+                    retry:schedule(host,account,entry)
+                    Paused.wake(host)
                 elseif phase=='login' and host.showTransientInfo then
                     host:showTransientInfo(_('Offline bookshelf change needs E-Ink authorization. Renew it, then refresh the bookshelf.'),5)
+                elseif phase=='rate_limited' and host.showTransientInfo then
+                    host:showTransientInfo(_('WeRead is limiting requests. Refresh the bookshelf later to retry the offline change.'),5)
                 elseif host.showTransientInfo then
                     host:showTransientInfo(_('Offline bookshelf change could not sync. Refresh the bookshelf to try again.'),5)
                 end

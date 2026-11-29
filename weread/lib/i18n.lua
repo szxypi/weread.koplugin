@@ -729,6 +729,7 @@ local zh = {
     ["Offline finished mark could not sync. Refresh the bookshelf to try again."] = "离线读完标记暂未同步，请刷新书架重试。",
     ["Offline finished mark needs E-Ink authorization. Renew it, then refresh the bookshelf."] = "离线读完标记需要墨水屏授权，请续期后刷新书架。",
     ["WeRead is limiting requests. Refresh the bookshelf later to retry the offline mark."] = "微信读书暂时限制请求，请稍后刷新书架重试离线标记。",
+    ["WeRead is limiting requests. Refresh the bookshelf later to retry the offline change."] = "微信读书暂时限制请求，请稍后刷新书架重试离线书架修改。",
     ["An offline finished mark needs review. It will not be sent again."] = "离线读完标记需要核对，不会自动重新发送。",
     ["Could not read offline finished marks."] = "无法读取离线读完标记。",
     ["The saved bookshelf has no verified finished mark for this book. Refresh it online first."] = "本机书架没有此书可核对的读完状态，请先联网刷新书架。",

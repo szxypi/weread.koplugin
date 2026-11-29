@@ -33,17 +33,10 @@ function M.preview(client,settings,selected,id,desired)
     local plan=Contract.make(observed.raw,observed.progress,id,desired);plan.observed=observed
     return plan
 end
-function M.expired(reason) return reason=='native_auth/shelf/http_401' or reason=='native_auth/finish_progress/http_401' end
 -- Only explicit failures of the read-only preflight qualify for retry. Never
 -- infer retryability from a write response or an arbitrary worker failure.
 function M.read_error(reason)
-    if M.expired(reason) then return 'login' end
-    if type(reason)~='string' then return 'unavailable' end
-    local stage,kind=reason:match('^native_auth/([%w_]+)/([%w_]+)$')
-    if stage~='shelf' and stage~='finish_progress' then return 'unavailable' end
-    if kind=='http_429' then return 'rate_limited' end
-    if ({transport=true,timeout=true,http_500=true,http_502=true,http_503=true,http_504=true})[kind] then return 'temporary' end
-    return 'unavailable'
+    return Auth.read_error(reason,'shelf','finish_progress')
 end
 function M.run(client,settings,selected,input,record,store,options)
     options=options or {};local out={kind='unconfirmed',attempted=false,book_id=input.book_id}

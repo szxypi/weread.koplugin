@@ -36,6 +36,17 @@ local ok,reason=pcall(function()
     local function fault(value) change(function(v) v.fault=value end) end
     local parent=tonumber(ffi.C.getpid());local base='https://i.weread.qq.com'
     local Client=require('weread.lib.client');local Contract=require('weread.lib.finish_change_contract')
+    local membership_preflight=false
+    if mode=='retry_reopen' then
+        local MembershipTask=require('weread.lib.shelf_membership_write')
+        local preview=MembershipTask.preview
+        function MembershipTask.preview(...)
+            membership_preflight=true
+            local result=preview(...)
+            membership_preflight=false
+            return result
+        end
+    end
     function Client:request(options)
         local writing=options.url==base..'/book/markstatus'
         local adding=options.url==base..'/shelf/add'
@@ -69,9 +80,18 @@ local ok,reason=pcall(function()
                 and #body.bookIds==1 and body.bookIds[1]=='43'
             if not allowed then rejection='membership_request' end
         end
+        local membership_fault
+        if kind=='shelf' and membership_preflight then
+            local pending=plugin.shelf_membership:pending()
+            membership_fault=pending and 'membership_commit_fault' or 'membership_prepare_fault'
+        end
         local result=remote(function(db)
             db:exec('BEGIN IMMEDIATE');local value=load(db);value.requests=value.requests+1
             if not allowed then value.forbidden=value.forbidden+1;value.rejection=rejection or 'unknown';save(db,value);db:exec('COMMIT');return {reject=true} end
+            if membership_fault and not value[membership_fault] then
+                value[membership_fault]=true
+                save(db,value);db:exec('COMMIT');return {injected_status=503}
+            end
             if kind=='shelf' and (value.fault=='preflight_503_once' or value.fault=='preflight_429_once') then
                 local status=value.fault=='preflight_503_once' and 503 or 429
                 value.fault='normal';save(db,value);db:exec('COMMIT');return {injected_status=status}
@@ -473,6 +493,9 @@ local ok,reason=pcall(function()
         local requests=state().requests
         local until_=socket.gettime()+.5;while socket.gettime()<until_ do tick() end
         expect(state().requests==requests and state().posts==12 and queue:get('41').phase=='dispatching')
+        plugin:onResume();plugin:onNetworkConnected()
+        expect(not plugin._finish_offline_sync and not plugin._membership_offline_sync and state().requests==requests)
+        report.idle_queue_wake_verified=true
         accept();expect(state().posts==12 and journal:read().phase=='idle');saved(true)
         report.phase='offline-review';expect(require('weread.ui.finish_offline').open(plugin,'41'))
         local dialog=assert(plugin._finish_offline_dialog)
@@ -502,6 +525,19 @@ local ok,reason=pcall(function()
         expect(membership:get('43').phase=='queued' and not state().membership_posts)
         expect(not plugin._finish_offline_retry)
         plugin.onNetworkConnected=function() error('unexpected connectivity event during online startup') end
+        for attempt=1,2 do
+            wait(function()
+                local retry=plugin._membership_offline_retry
+                return retry and retry.attempts==attempt and retry.timer~=nil
+            end)
+            local retry=plugin._membership_offline_retry
+            expect(membership:get('43').phase=='queued' and not plugin.shelf_membership:pending() and not state().membership_posts)
+            local timer=retry.timer
+            expect(not require('weread.ui.membership_offline').pump(plugin) and retry.timer==timer)
+            UI:unschedule(timer);timer()
+        end
+        expect(state().membership_prepare_fault and state().membership_commit_fault)
+        report.membership_retry_verified=true
         wait(function()
             local finished,finish_error=queue:get('41')
             local member,membership_error=membership:get('43')

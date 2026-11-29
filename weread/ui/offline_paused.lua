@@ -18,9 +18,9 @@ function M.capture(host,kind,account,job)
     M.wake(host)
 end
 function M.wake(host)
-    local finish=package.loaded[names.finish]
-    if finish and finish.resume_retry then finish.resume_retry(host) end
     for kind,name in pairs(names) do
+        local loaded=package.loaded[name]
+        if loaded and loaded.resume_retry then loaded.resume_retry(host) end
         local key,module_name=kind,name
         local marker=host._offline_paused and host._offline_paused[kind]
         if marker and not marker.scheduled then

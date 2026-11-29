@@ -638,7 +638,7 @@ function M:refreshBookshelf(old_view, view_options)
         if snapshot_saved then UIManager:nextTick(function()
             if still_current() then
                 require('weread.ui.finish_offline').pump(self,true)
-                require('weread.ui.membership_offline').pump(self)
+                require('weread.ui.membership_offline').pump(self,true)
             end
         end) end
         self.shelf_active_source = type(result) == "table" and result._shelf_source or "gateway"
