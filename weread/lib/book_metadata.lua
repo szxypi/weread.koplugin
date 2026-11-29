@@ -95,6 +95,7 @@ function M.fetch(client, book_id, selected, options)
         auth:cancel(); current()
         if ok then return { metadata = M.normalize_native(value, book_id), source = "native" } end
         local reason = tostring(value)
+        if reason == "native_auth/metadata/http_429" then fail("rate_limited") end
         if reason == "native_auth/metadata/http_401" and options.recover_auth and not selected.native.renewal_pending then
             fail("native_expired")
         end
@@ -110,6 +111,8 @@ function M.fetch(client, book_id, selected, options)
             if ok then
                 local normalized, metadata = pcall(M.normalize, value, book_id)
                 if normalized then return { metadata = metadata, source = access.kind } end
+            elseif value == "book_metadata/rate_limited" then
+                fail("rate_limited")
             elseif access.kind == "web" and value == "book_metadata/web_expired" and options.recover_web then
                 fail("web_expired")
             end

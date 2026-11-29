@@ -426,7 +426,7 @@ expect(not pcall(public_client.get_public_book_metadata,public_client,'900001') 
     'public metadata response limit did not stop the sink')
 logs={};responses[#responses+1]={body='private-public-metadata-body',code=429}
 local meta_ok,meta_error=pcall(public_client.get_public_book_metadata,public_client,'900001')
-expect(not meta_ok and meta_error=='book_metadata/unavailable' and not table.concat(logs,'\n'):find('private-',1,true),
+expect(not meta_ok and meta_error=='book_metadata/rate_limited' and not table.concat(logs,'\n'):find('private-',1,true),
     'public metadata failure exposed response contents')
 responses[#responses + 1] = { body = "categories", code = 200 }
 expect(public_client:get_store_categories().payload == "categories", "categories JSON not decoded")
@@ -652,7 +652,8 @@ expect(metadata_request.method=='GET' and metadata_request.url=='https://weread.
 metadata_response.bookId='900001'
 for _,case in ipairs({{kind='web',code=401,expected='book_metadata/web_expired'},
     {kind='gateway',code=401,expected='book_metadata/unavailable'},
-    {kind='web',code=429,expected='book_metadata/unavailable'},
+    {kind='web',code=429,expected='book_metadata/rate_limited'},
+    {kind='gateway',code=429,expected='book_metadata/rate_limited'},
     {kind='web',code=401,body=string.rep('x',4*1024*1024+1),expected='book_metadata/unavailable'}}) do
     responses[#responses+1]={code=case.code,body=case.body or 'private-metadata'}
     local captured=case.kind=='web' and {kind='web',cookies={}} or {kind='gateway',api_key='synthetic-key'}

@@ -58,10 +58,16 @@ function M.refresh(host, book, old_view, options)
     if not access and not guest then
         if options.automatic then
             host:showBookMenu(book)
-            if not (host.library_db and host.library_db:accountKey()) then return false end
+            return false
         end
+        local epoch,auth_epoch=host.discovery_epoch,host.settings:get('auth_epoch',0)
+        local detail,shelf=host._book_detail_view,host.shelf_view
         host:showTransientInfo(_("Please scan the QR code to log in first."), 2)
-        UIManager:scheduleIn(0.2, function() host.qr_login:start() end)
+        UIManager:scheduleIn(0.2, function()
+            if not host._weread_suspended and host.discovery_epoch==epoch
+                and host.settings:get('auth_epoch',0)==auth_epoch
+                and host._book_detail_view==detail and host.shelf_view==shelf then host.qr_login:start() end
+        end)
         return false
     end
     local context = { epoch = host.discovery_epoch or 0,auth_epoch=guest and host.settings:get('auth_epoch',0),
@@ -111,9 +117,11 @@ function M.refresh(host, book, old_view, options)
         close_busy(host, context)
         resume_shelf(host, context)
     end
-    local function failed()
+    local function failed(rate_limited)
         if options.automatic then show_details(book) end
-        host:showTransientInfo(_("Book information could not be updated. Showing cached details."), 3)
+        local message=rate_limited and "WeRead is limiting requests. Please try again later."
+            or "Book information could not be updated. Showing cached details."
+        host:showTransientInfo(_(message), 3)
     end
     host:showBusy(_("Loading book info..."), function() M.cancel(host) end)
     context.busy = host.busy_message
@@ -184,6 +192,7 @@ function M.refresh(host, book, old_view, options)
         end
         if not guest and type(result) == 'table' and result.web_expired then recover_web(); return end
         finish()
+        if type(result) == 'table' and result.rate_limited then failed(true); return end
         local valid, metadata = pcall(Metadata.normalize, type(result) == "table" and result.metadata, id)
         local source_ok=type(result)=='table' and ((guest or public_fallback) and result.source=='public'
             or not guest and (result.source=='gateway' or result.source=='web' or result.source=='native'))
@@ -235,7 +244,7 @@ function M.refresh(host, book, old_view, options)
                 recover_web=true,web_only=web_only,public_fallback=public_fallback,
             }) end
             return valid and result or { native_expired = result == "book_metadata/native_expired",
-                web_expired = result == 'book_metadata/web_expired' }
+                web_expired = result == 'book_metadata/web_expired', rate_limited = result == 'book_metadata/rate_limited' }
         end, complete)
         if not ok or not started then
             if host.book_metadata_context == context then M.cancel(host); failed() end

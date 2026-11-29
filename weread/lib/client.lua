@@ -770,6 +770,7 @@ function Client:get_public_book_metadata(book_id)
             chunks[#chunks+1]=chunk;return 1
         end,
     }
+    if tonumber(code)==429 then error('book_metadata/rate_limited',0) end
     if exceeded or code~=200 then error('book_metadata/unavailable',0) end
     return self:decode_http_json(table.concat(chunks),{sensitive=true,api_name='public_book_metadata',code=code,headers=headers})
 end
@@ -977,6 +978,7 @@ function Client:get_display_book_metadata(book_id, access)
         options.headers.Authorization = "Bearer " .. access.api_key
     else error("book_metadata/access_required", 0) end
     local _, code, headers = self:request(options)
+    if tonumber(code) == 429 then error("book_metadata/rate_limited", 0) end
     if not exceeded and code == 401 and access.kind == "web" then error("book_metadata/web_expired", 0) end
     if exceeded or code ~= 200 then error("book_metadata/unavailable", 0) end
     local text = table.concat(chunks)

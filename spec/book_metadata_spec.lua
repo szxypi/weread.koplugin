@@ -42,6 +42,17 @@ end}
 expect(Metadata.fetch(client,"900001").source=="web" and #routes==1,"keyless metadata contacted another source")
 key="synthetic-api-key";routes={}
 expect(Metadata.fetch(client,"900001").source=="web" and table.concat(routes,",")=="gateway,web","metadata fallback repeated or skipped Web")
+local get_display=client.get_display_book_metadata
+routes={}
+client.get_display_book_metadata=function(_self,_id,access)
+    routes[#routes+1]=access.kind
+    if access.kind=='gateway' then error('book_metadata/rate_limited',0) end
+    return source
+end
+local limited,limit_error=pcall(Metadata.fetch,client,'900001')
+expect(not limited and limit_error=='book_metadata/rate_limited' and table.concat(routes,',')=='gateway',
+    'limited detail request retried through Web')
+client.get_display_book_metadata=get_display
 client.get_display_book_metadata=function() cookies={} return source end
 local ok,err=pcall(Metadata.fetch,client,"900001")
 expect(not ok and err=="book_metadata/session_changed","changed access retained metadata")
@@ -208,9 +219,24 @@ expect(not UI.refresh(host,{book_id="900001"},nil,{automatic=true}),"offline met
 local task,_,offline_book,_,_,_,qr=state()
 expect(task==nil and offline_book.book_id=="900001" and qr==0,"offline cache prompted a login")
 host,state=fixture();valid=false
-UI.refresh(host,{book_id="900001"},nil,{automatic=true})
-local _,_,_,_,_,_,qr_count=state()
-expect(qr_count==1,"unverified account did not request login")
+local fallback={book_id='900001',title='Saved title'}
+UI.refresh(host,fallback,nil,{automatic=true})
+local _,_,shown_without_access,_,_,_,qr_count=state()
+expect(shown_without_access==fallback and qr_count==0,'opening saved details prompted for optional login')
+UI.refresh(host,fallback,nil)
+expect(select(7,state())==1,'explicit refresh without access did not request login')
+do
+    local ui=require('ui/uimanager')
+    local schedule=ui.scheduleIn
+    local pending
+    ui.scheduleIn=function(_,_,callback) pending=callback end
+    local detail={};host._book_detail_view=detail
+    UI.refresh(host,fallback,detail)
+    host._book_detail_view={}
+    assert(pending)()
+    expect(select(7,state())==1,'leaving details did not cancel its pending login prompt')
+    ui.scheduleIn=schedule
+end
 host,state,alter=fixture();alter{signed_out=true};valid=false
 expect(UI.refresh(host,{book_id="900001",title="Public title"},nil,{automatic=true}),
     "guest public metadata did not start")

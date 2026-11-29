@@ -133,6 +133,42 @@ return function(plugin,count,flush_tasks,home,pump_until)
     refresh();wait()
     assert(cached().detail_source=="web" and count("/api/agent/gateway","/book/info")==metadata_calls+1,
         "metadata gateway failure did not fall back once")
+    local reader_path=assert(require('weread.lib.protocol').reader_url(id):match('^https://weread%.qq%.com(/.*)$'))
+    local readers=count(reader_path)
+    local limited_view,limited_updated=plugin._book_detail_view,cached().detail_updated_at
+    local transient,message=plugin.showTransientInfo
+    plugin.showTransientInfo=function(_,text) message=text end
+    control{match='/book/info',times=1,status=429,delay=0}
+    refresh();wait()
+    local tr=require('weread.lib.plugin_util').tr
+    assert(plugin._book_detail_view==limited_view and cached().detail_updated_at==limited_updated
+        and count('/api/agent/gateway','/book/info')==metadata_calls+2 and count(reader_path)==readers
+        and message==tr('WeRead is limiting requests. Please try again later.'),
+        'rate-limited metadata switched sources or replaced saved details')
+    plugin.showTransientInfo=transient
+
+    local downloaded=cached()
+    local uid=tostring(downloaded.chapter_uid)
+    local content=require('weread.lib.content')
+    local path=assert(content.save_chapter_epub(settings,downloaded,{chapterUid=uid,title='Saved chapter'},
+        '<p>'..string.rep('Synthetic offline text. ',160)..'</p>',{},'',
+        require('weread.lib.book_file_identity').capture(downloaded)))
+    downloaded.cached_chapters={[uid]=path}
+    books=settings:get('books',{});books[id]=downloaded;settings:set('books',books);settings:flush()
+    local open_file,opened=plugin.openFile,false
+    plugin.openFile=function(_,candidate,_,_,still_current)
+        assert(candidate==path and (not still_current or still_current()),'details did not choose the verified local copy')
+        local document=assert(require('document/documentregistry'):openDocument(candidate))
+        assert(document:loadDocument());document:render()
+        assert(document:getPageCount()>0);document:close();opened=true
+    end
+    local connected=plugin.isNetworkConnected
+    plugin.isNetworkConnected=function() return false end
+    UIManager:forceRePaint();limited_view._footer_actions[3]:onTapFooterAction()
+    pump_until(function() return opened or not plugin._cached_chapter_open end)
+    assert(opened and count(reader_path)==readers,'the cached detail could not hand off its download offline')
+    plugin.openFile,plugin.isNetworkConnected=open_file,connected
+
     control{match="",times=0,delay=0,web_renewal_mode='plain'}
     refresh();wait()
     assert(cached().detail_source=="gateway","configured metadata did not prefer gateway")
@@ -141,9 +177,8 @@ return function(plugin,count,flush_tasks,home,pump_until)
     local updated=cached().detail_updated_at
     refresh();wait()
     assert(cached().detail_updated_at==updated and plugin._book_detail_view,"failure erased cached details")
-    local reader_path=assert(require('weread.lib.protocol').reader_url(id):match('^https://weread%.qq%.com(/.*)$'))
     local renewal=count('/web/login/renewal')
-    local readers=count(reader_path)
+    readers=count(reader_path)
     books=settings:get('books',{});books[id].detail_updated_at=1000;settings:set('books',books);settings:flush()
     control{match='/web/reader/',times=1,status=401,delay=0,web_renewal_mode='rotate'}
     refresh();wait()

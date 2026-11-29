@@ -66,7 +66,8 @@ expect(Metadata.fetch(f.client,"900001",f.capture()).source=="web" and #f.routes
 for _,code in ipairs({429,404,302}) do
     f=fixture();f.change{code=code}
     local ok,err=pcall(Metadata.fetch,f.client,"900001",f.capture())
-    expect(not ok and err=="book_metadata/unavailable" and #f.routes==0,"native refusal cannot fan out or expose raw error")
+    local expected=code==429 and 'book_metadata/rate_limited' or 'book_metadata/unavailable'
+    expect(not ok and err==expected and #f.routes==0,"native refusal cannot fan out or expose raw error")
 end
 f=fixture();f.source.bookId="900002"
 expect(not pcall(Metadata.fetch,f.client,"900001",f.capture()) and #f.routes==0,"wrong native book cannot overwrite selected metadata")
