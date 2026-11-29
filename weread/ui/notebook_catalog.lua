@@ -61,6 +61,7 @@ local function search_dialog(host,menu,view,is_current,submit)
     dialog=require('ui/widget/inputdialog'):new{title=_('Search notebooks'),input=view.search or '',input_type='text',buttons={{
         {text=_('Clear'),callback=function() apply('') end},
         {text=_('Search'),is_enter_default=true,callback=function() apply(dialog:getInputText()) end},
+        {text=_('Cancel'),id='close',callback=function() if Popup.current(menu,dialog) then Popup.close(menu) end end},
     }}}
     Popup.show(menu,dialog,function(widget) host:showInputDialog(widget) end)
 end

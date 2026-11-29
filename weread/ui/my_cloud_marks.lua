@@ -104,6 +104,7 @@ local function search_dialog(host,owner)
     dialog=InputDialog:new{title=_('Search saved notes'),input=owner.search or '',input_type='text',buttons={{
         {text=_('Clear'),callback=function() apply('') end},
         {text=_('Search'),is_enter_default=true,callback=function() apply(dialog:getInputText()) end},
+        {text=_('Cancel'),id='close',callback=function() if Popup.current(owner.menu,dialog) then Popup.close(owner.menu) end end},
     }}}
     Popup.show(owner.menu,dialog,function(widget) host:showInputDialog(widget) end)
 end

@@ -389,7 +389,29 @@ local ok,reason=pcall(function()
     for _i,row in ipairs(entries) do
         local requests_before=tonumber(counters[0]);local uid=tostring(row.chapterUid)
         local old_copy=checkpoint and assert(plugin.settings:get_book(id)).cached_chapters[uid]
-        if not reader then
+        if not reader and no_catalog then
+            assert(require('weread.ui.notebook_catalog').show(plugin))
+            local notebook=assert(plugin._notebook_owner)
+            wait(function() return not notebook.context end)
+            local search_action
+            for _,item in ipairs(notebook.menu.item_table) do
+                if item.text==tr('Search all saved notes') then search_action=item;break end
+            end
+            notebook.menu:onMenuSelect(assert(search_action))
+            local input_dialog=assert(notebook.menu._shelf_popup)
+            input_dialog:setInputText(require('weread.lib.protocol').utf8_substr(thoughts and row.content or row.markText,14))
+            input_dialog.buttons[1][2].callback()
+            wait(function() return not notebook.note_search_job end)
+            local results=assert(notebook.menu._shelf_popup)
+            local match
+            for _,item in ipairs(results.item_table) do
+                if item.saved_note_id==note_id(row) and item.saved_book_id==id then match=item;break end
+            end
+            results:onMenuSelect(assert(match,'saved note was missing from the notebook search'))
+            wait(function() return not results.saved_note_open end)
+            assert(results._shelf_popup==plugin._my_marks_menu and counters[0]==requests_before,
+                'opening the saved notebook result fetched data or replaced its source')
+        elseif not reader then
             plugin:showBookMenu(book)
             local detail=assert(plugin._book_detail_view);local entry
             for _j,button in ipairs(detail._action_buttons) do if button.text==tr(thoughts and 'My cloud thoughts' or bookmarks and 'My cloud bookmarks' or 'My cloud highlights') then entry=button end end
@@ -399,7 +421,11 @@ local ok,reason=pcall(function()
         local owner=assert(plugin._my_marks_owner);assert(not owner.context)
         local menu=owner.menu;local index
         for at,item in ipairs(menu.item_table) do if item.my_note_id==note_id(row) then index=at end end
-        assert(index);menu:onGotoPage(menu:getPageNumber(index));menu:onMenuSelect(menu.item_table[index]);UI:forceRePaint()
+        assert(index)
+        if not menu._shelf_popup then
+            menu:onGotoPage(menu:getPageNumber(index));menu:onMenuSelect(menu.item_table[index])
+        end
+        UI:forceRePaint()
         local popup=assert(menu._shelf_popup);local button=assert(popup.button_table:getButtonById(thoughts and 'open_thought_quote' or bookmarks and 'open_bookmark' or 'open_highlight'))
         if _i==1 then shot('highlight') end
         if checkpoint and mode=='live' and _i==1 then

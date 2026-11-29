@@ -61,7 +61,10 @@ local function show(host,owner,current,catalog,result,paging)
     end
     if #result.items==0 then rows[#rows+1]={text=_('No matching saved notes.'),select_enabled=false} end
     local menu
-    local function valid() return current(host,owner) and owner.value==catalog and Popup.current(owner.menu,menu) end
+    local function valid()
+        return menu and current(host,owner) and owner.value==catalog
+            and Popup.current(owner.menu,menu) and not menu._shelf_popup
+    end
     local function move(page,cursor)
         if not valid() then return end
         Popup.close(owner.menu)
@@ -80,8 +83,14 @@ local function show(host,owner,current,catalog,result,paging)
             mandatory=_(record.kind=='thoughts' and 'Thought' or 'Cloud mark')..' · '..title(record.book_id),callback=function()
             require('weread.ui.my_cloud_marks').open_saved(host,record.book_id,record.kind,record.item_id,menu,valid,function(opened)
                 if opened then
-                    owner.child=host._my_marks_owner
-                    Popup.close(owner.menu)
+                    local child=host._my_marks_owner
+                    owner.child=child
+                    local on_close=child.menu.onCloseWidget
+                    child.menu.onCloseWidget=function(widget,...)
+                        if owner.child==child then owner.child=nil end
+                        if on_close then return on_close(widget,...) end
+                    end
+                    Popup.show(menu,child.menu,function() end)
                 else host:showInfo(_('This saved note is no longer available. Search again.')) end
             end)
         end}
@@ -90,7 +99,9 @@ local function show(host,owner,current,catalog,result,paging)
     if not menu then return end
     local on_close=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
+        widget._shelf_closed=true
         require('weread.ui.my_cloud_marks').cancel_saved(host,widget)
+        Popup.close(widget)
         if on_close then return on_close(widget,...) end
     end
     Popup.show(owner.menu,menu,function() end)
@@ -130,7 +141,7 @@ function M.prompt(host,owner,current)
     if owner.context or owner.note_search_job then host:showInfo(_('Wait for the current operation to finish.'));return false end
     local dialog
     dialog=require('ui/widget/inputdialog'):new{title=_('Search all saved notes'),input='',input_type='text',buttons={{
-        {text=_('Cancel'),callback=function() if Popup.current(owner.menu,dialog) then Popup.close(owner.menu) end end},
+        {text=_('Cancel'),id='close',callback=function() if Popup.current(owner.menu,dialog) then Popup.close(owner.menu) end end},
         {text=_('Search'),is_enter_default=true,callback=function()
             if not current(host,owner) or not Popup.current(owner.menu,dialog) then return end
             local query=Query.trim(dialog:getInputText())

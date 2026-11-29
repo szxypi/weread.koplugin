@@ -317,6 +317,19 @@ local ok,reason=pcall(function()
         end
     end
     local before_search=counters[0]
+    local Event,Key=require('ui/event'),require('device/key')
+    local function press_key(key)
+        UI:forceRePaint();UI:sendEvent(Event:new('KeyPress',Key:new(key,{})))
+    end
+    if synthetic and Device:hasKeys() then
+        for _,label in ipairs({'Search notebooks','Search all saved notes'}) do
+            menu:onMenuSelect(item(label))
+            assert(menu._shelf_popup):setInputText('Unsubmitted search')
+            press_key('Back')
+            assert(not menu._shelf_popup and not owner.note_search_job and counters[0]==before_search,
+                'Back did not cancel '..label)
+        end
+    end
     menu:onMenuSelect(item('Search all saved notes'));input_dialog=assert(menu._shelf_popup)
     input_dialog:setInputText('synthetic needle');input_dialog.buttons[1][2].callback()
     wait(function() return not owner.note_search_job end)
@@ -393,6 +406,8 @@ local ok,reason=pcall(function()
         plugin:cancelMyCloudMarks();assert(not plugin._my_marks_owner)
         assert(not plugin._excerpt_card_editor and not plugin._excerpt_share and share.server.stopped,
             'closing notebook left its phone transfer open')
+        assert(menu._shelf_popup==results and not results._shelf_popup,'return from a thought discarded its results')
+        UI:close(results)
         transfer.start=transfer_start
         local Search=require('weread.lib.shelf_search')
         local find=Search.find
@@ -414,6 +429,34 @@ local ok,reason=pcall(function()
         assert(result_row('Previous results') and not result_row('More results'))
         local ids={};for _,row in ipairs(results.item_table) do if row.saved_note_id then ids[#ids+1]=row.saved_note_id end end
         assert(#ids==5 and ids[1]=='page-note-201' and ids[5]=='page-note-205')
+        local selected_index
+        for index,row in ipairs(results.item_table) do
+            if row.saved_note_id=='page-note-205' then selected_index=index;break end
+        end
+        local result_row_item=assert(results.item_table[assert(selected_index)])
+        results.itemnumber=selected_index
+        results:onGotoPage(results:getPageNumber(selected_index))
+        local result_page=results.page
+        if Device:hasDPad() then
+            assert(results:getFocusItem().entry==result_row_item)
+            press_key('Press')
+        else results:onMenuSelect(result_row_item) end
+        wait(function() return not results.saved_note_open end)
+        local note_list=assert(plugin._my_marks_menu)
+        assert(results._shelf_popup==note_list and note_list._shelf_popup.text:find('Pagination token 205',1,true))
+        if Device:hasKeys() then
+            press_key('Back');assert(UI:getTopmostVisibleWidget()==note_list)
+            for _,row in ipairs(note_list.item_table) do
+                if row.text==tr('Search saved notes') then note_list:onMenuSelect(row);break end
+            end
+            assert(note_list._shelf_popup):setInputText('Unsubmitted book search')
+            press_key('Back');assert(UI:getTopmostVisibleWidget()==note_list and not note_list._shelf_popup)
+            press_key('Back')
+        else plugin:cancelMyCloudMarks() end
+        assert(UI:getTopmostVisibleWidget()==results and results.page==result_page and menu._shelf_popup==results
+            and not results._shelf_popup and not owner.note_search_job and counters[84]==5,
+            'returning to a result reloaded its batch or lost its page')
+        if Device:hasDPad() then assert(results:getFocusItem().entry==result_row_item) end
         results:onMenuSelect(result_row('Previous results'));wait(function() return not owner.note_search_job end)
         Search.find=find
         results=assert(menu._shelf_popup);assert(result_row('More results'))
@@ -445,6 +488,7 @@ local ok,reason=pcall(function()
             assert(child_menu._shelf_popup.text:find(target_text,1,true))
             if sample.kind=='thoughts' then assert(child.thoughts) else assert(not child.thoughts) end
             plugin:cancelMyCloudMarks();assert(not plugin._my_marks_owner)
+            assert(menu._shelf_popup==results);UI:close(results)
         end
     else
         if not bulk_notes then

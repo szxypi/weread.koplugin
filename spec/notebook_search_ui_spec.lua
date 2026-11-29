@@ -44,7 +44,8 @@ local function setup()
         local snapshot=snapshots[kind][id]
         for _,row in ipairs(snapshot and (snapshot.updated or snapshot.reviews) or {}) do
             if (row.bookmarkId or row.reviewId)==note then
-                state.opened=id;state.opened_note=note;self._my_marks_owner={}
+                state.opened=id;state.opened_note=note
+                self._my_marks_owner={menu={onCloseWidget=function() self._my_marks_owner=nil end}}
                 return true
             end
         end
@@ -67,8 +68,18 @@ assert(#menu.item_table==5 and menu.item_table[1].select_enabled==false and menu
 assert(menu.item_table[4].text=='Needle in original' and menu.item_table[4].mandatory:find('First book',1,true)
     and menu.item_table[5].text=='Another needle' and menu.item_table[5].mandatory:find('Second book',1,true))
 assert(state.online_calls==0 and owner.menu._shelf_popup==menu)
-menu.item_table[5].callback();assert(state.opened=='2' and state.opened_note=='t2' and owner.child==host._my_marks_owner)
-menu.item_table[4].callback();assert(state.opened=='2','closed results callback opened stale note')
+menu.item_table[5].callback()
+local child=assert(host._my_marks_owner)
+assert(state.opened=='2' and state.opened_note=='t2' and owner.menu._shelf_popup==menu
+    and menu._shelf_popup==child.menu and owner.child==child,'opening a saved note discarded the search results or book context')
+menu.item_table[4].callback();assert(state.opened=='2','a result opened over the current note')
+UI:close(child.menu)
+assert(owner.menu._shelf_popup==menu and not menu._shelf_popup and not owner.child,
+    'closing the note did not return to the same results or retained the closed note')
+menu.item_table[4].callback();assert(state.opened=='1' and state.opened_note=='m1')
+UI:close(menu)
+assert(not owner.menu._shelf_popup and not host._my_marks_owner and not owner.child,'closing results left an orphaned note')
+menu.item_table[5].callback();assert(state.opened=='1','closed results callback opened a stale note')
 host,owner,state,current=setup();menu=start(host,owner,state,current,'needle')
 snapshots.marks['1']=nil;menu.item_table[4].callback()
 assert(not state.opened and #state.notices==1 and owner.menu._shelf_popup==menu,'removed cache replaced the results or triggered a stale open')
