@@ -250,7 +250,8 @@ function M.open(host,metadata,uid,candidates,current,options)
         cleanup()
         if options.on_ready then return options.on_ready(path,result.bound) end
         return host:openFile(path,nil,saved or metadata,current)
-    end,{max_bytes=65536,message=_('Opening saved chapter…'),cleanup=cleanup,on_cancel=options.on_cancel})
+    end,{max_bytes=65536,message=_('Opening saved chapter…'),cleanup=cleanup,
+        on_cancel=options.on_cancel,on_stale=options.on_stale})
 end
 -- Recover the exact chapter before offering another cached chapter or an
 -- online download. Seeking is enabled only for a matching local text point.

@@ -39,14 +39,13 @@ end
 function M.start(host,owner,current,task,done,options)
     M.cancel(host)
     local cleanup=options and options.cleanup
+    local function deliver(result)
+        if current() then return done(result) end
+        if options and options.on_stale then return options.on_stale() end
+    end
     local function finish(result)
-        if not cleanup then
-            if current() then return done(result) end
-            return
-        end
-        local ok,value=pcall(function()
-            if current() then return done(result) end
-        end)
+        if not cleanup then return deliver(result) end
+        local ok,value=pcall(deliver,result)
         cleanup()
         if not ok then error(value,0) end
         return value

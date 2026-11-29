@@ -28,6 +28,25 @@ local function read(path,book_id,chapter_uid,expected,reader)
     if count~=1 or identifier~='weread-' .. book_id .. '-' .. chapter_uid then return nil,'chapter_mismatch' end
     return {identity=identity,html=members[M.RENDER_PATH],sha256=Crypto.sha256_hex(members[M.RENDER_PATH])}
 end
+
+local function bind(link,path,target)
+    if link.source_version>0 and target.identity.book_version>0
+        and link.source_version~=target.identity.book_version then return nil,'version_mismatch' end
+    if link.anchor and link.anchor~='' then
+        local count=Footnotes.count_link_anchor(target.html,link.anchor)
+        if count~=1 then return nil,count==0 and 'anchor_missing' or 'anchor_ambiguous' end
+    end
+    return {target_path=path,target_file_id=target.identity.file_id,target_sha256=target.sha256,anchor_verified=true}
+end
+
+-- A target produced from a paused download must pass the same archive and
+-- literal anchor checks as one that was already mapped to the book.
+function M.bind_target(link,path,reader)
+    local target,reason=read(path,link.book_id,link.target_uid,nil,reader)
+    if not target then return nil,reason end
+    return bind(link,path,target)
+end
+
 function M.prepare(input,reader)
     if type(input)~='table' or not text(input.book_id,256) or not text(input.chapter_uid,256)
         or not text(input.file,4096) or not hash(input.file_id) or not text(input.native_uri,8192)
@@ -67,20 +86,16 @@ function M.prepare(input,reader)
     end
     if not planned then return failure('link_unavailable') end
     local result={kind='needs_download',book_id=input.book_id,source_uid=input.chapter_uid,
-        source_file_id=source.identity.file_id,source_sha256=source.sha256,
+        source_file_id=source.identity.file_id,source_sha256=source.sha256,source_version=source.identity.book_version,
         target_uid=planned.uid,anchor=planned.anchor,anchor_verified=false}
     local path=Access.cached_chapter(input.cached_chapters,planned.uid)
     if not text(path,4096) then return result end
     local target,target_reason=read(path,input.book_id,planned.uid,nil,reader)
     if not target then result.reason=target_reason;return result end
-    if source.identity.book_version>0 and target.identity.book_version>0
-        and source.identity.book_version~=target.identity.book_version then return failure('version_mismatch') end
-    if planned.anchor and planned.anchor~='' then
-        local count=Footnotes.count_link_anchor(target.html,planned.anchor)
-        if count~=1 then return failure(count==0 and 'anchor_missing' or 'anchor_ambiguous') end
-    end
-    result.kind,result.target_path,result.target_file_id='ready',path,target.identity.file_id
-    result.target_sha256,result.anchor_verified=target.sha256,true
+    local bound,bind_reason=bind(result,path,target)
+    if not bound then return failure(bind_reason) end
+    result.kind='ready'
+    for key,value in pairs(bound) do result[key]=value end
     return result
 end
 M.read=read

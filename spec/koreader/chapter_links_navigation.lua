@@ -64,6 +64,8 @@ local saved_source,saved_target=bytes(path),bytes(target_path)
 local reader,origin,first_target,downloaded_path
 local history_count
 local receipts={}
+local checkpoint_kind=os.getenv('WEREAD_TEST_CHAPTER_LINK_CHECKPOINT') or 'standard'
+local checkpoint,receipt_path,checkpoint_bytes,checkpoint_copy
 local offline=true
 local network=require('ui/network/manager')
 local connected=network.isConnected
@@ -87,6 +89,29 @@ local function tap(index)
     assert(reader.link:getLinkFromGes(gesture));reader.link:onTap(nil,gesture)
 end
 local function backward() assert(reader.link:onGoBackLink(true)) end
+local function checkpoint_store(host)
+    return require('weread.lib.native_direct_batch_plan'):new(host.library_db,host.settings:get_auth_scope(),checkpoint_kind)
+end
+local function live() return true end
+local function save_link_checkpoint(host,html)
+    local Plan=require('weread.lib.native_direct_batch_plan')
+    local store=checkpoint_store(host)
+    local catalog=assert(require('weread.ui.book_reading').catalog(chapters))
+    local selected=checkpoint_kind=='selected'
+    local selected_chapters=selected and {catalog[4]} or catalog
+    local candidate=assert(Plan.standard_catalog(book.bookId,book.bookVersion,selected_chapters))
+    local lease=assert(require('weread.lib.book_operation').prepare(book.cache_dir))
+    checkpoint=checkpoint or assert(store:begin(candidate,nil,nil,live))
+    local selection=selected and require('weread.lib.crypto').sha256_hex(store.account..':'..candidate.reading_digest)
+    local workspace=assert(Content.open_full_download_workspace(host.settings,book,selection))
+    workspace.checkpoint_scope=assert(store:checkpointScope(checkpoint))
+    assert(Content.save_full_download_css(workspace,''))
+    local index=selected and 1 or 4
+    assert(Content.save_full_download_chapter(workspace,catalog[4],index,html,book.bookVersion))
+    receipt_path=assert(Content.full_download_checkpoint_path(workspace,catalog[4],index))
+    checkpoint_bytes=bytes(receipt_path)
+    lease:release()
+end
 local Library=require('weread.lib.library_db')
 local ffi,socket=require('ffi'),require('socket')
 local pid=tonumber(ffi.C.getpid())
@@ -326,6 +351,78 @@ end,function()
     assert(reader.weread.library_db:putChapters(book.bookId,chapters))
     assert(os.rename(cache_file..'.short',cache_file))
     while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
+    missing=false
+    save_link_checkpoint(reader.weread,'<aside id="different">锚点不存在</aside>')
+    tap(4)
+end,function()
+    local host=reader.weread
+    if host._chapter_link_job then return false end
+    local saved=assert(host.settings:get_book(book.bookId))
+    assert(missing and reader.document.file==path and reader.rolling.xpointer==origin and not saved.cached_chapters['4'],
+        'a paused chapter without the requested anchor was opened or published')
+    assert(bytes(receipt_path)==checkpoint_bytes and assert(checkpoint_store(host):read(book.bookId,live)).revision==checkpoint.revision)
+    receipts.invalid_checkpoint_anchor_keeps_source=true
+    save_link_checkpoint(host,'<aside id="note1">中断下载保存的注释原文</aside>')
+    local client,decode=host.client,host.client.json_decode
+    function client:json_decode(payload)
+        local value=decode(self,payload)
+        if type(value)=='table' and value.copy and value.bound and value.bound.anchor_verified then
+            local changed={unpack(chapters)}
+            changed[4]={chapterUid=4,chapterIdx=4,title='变更的目标',files={'Text/renamed.xhtml'},wordCount=2000}
+            assert(host.library_db:putChapters(book.bookId,changed))
+            assert(Content.save_catalog_cache(host.client,host.settings,book,changed))
+            receipts.checkpoint_catalog_changed=true
+            self.json_decode=decode
+        end
+        return value
+    end
+    tap(4)
+end,function()
+    if not current() then return false end
+    local host=reader.weread
+    if host._chapter_link_job then return false end
+    assert(receipts.checkpoint_catalog_changed and not host._cached_chapter_open and reader.document.file==path
+        and reader.rolling.xpointer==origin and not host.settings:get_book(book.bookId).cached_chapters['4'])
+    assert(host.library_db:putChapters(book.bookId,chapters))
+    assert(Content.save_catalog_cache(host.client,host.settings,book,chapters))
+    receipts.stale_checkpoint_not_published=true
+    function host.downloader:start() error('the saved link tried to download again') end
+    offline=checkpoint_kind=='standard'
+    tap(4)
+end,function()
+    if not current() then return false end
+    local host=reader.weread
+    local file=host.settings:get_book(book.bookId).cached_chapters['4']
+    if not file or not arrived(file) then return false end
+    checkpoint_copy=file
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ note1' and bytes(receipt_path)==checkpoint_bytes
+        and assert(checkpoint_store(host):read(book.bookId,live)).revision==checkpoint.revision
+        and not host.progress_sync.verified,'staged target did not preserve its exact anchor, plan or sync state')
+    receipts.checkpoint_link=checkpoint_kind
+    receipts.checkpoint_connected=not offline
+    offline=true
+    backward()
+end,function()
+    if not arrived(path) then return false end
+    assert(reader.rolling.xpointer==origin)
+    assert(reader.link:onGoForwardLink())
+end,function()
+    if not arrived(checkpoint_copy) then return false end
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ note1')
+    backward()
+end,function()
+    if not arrived(path) then return false end
+    assert(reader.rolling.xpointer==origin)
+    receipts.checkpoint_history_exact=true
+    local host=reader.weread
+    -- Remove the synthetic result so the original online download test still
+    -- exercises a genuinely missing chapter.
+    local books=host.settings:get('books',{})
+    books[book.bookId].cached_chapters['4']=nil
+    host.settings:set('books',books)
+    host.settings:flush()
+    assert(checkpoint_store(host):remove(book.bookId,checkpoint,live))
+    assert(os.remove(checkpoint_copy))
     offline=false
     local position,_,context=reader.weread.progress_sync:capture_local()
     assert(position and #context.chapters==4 and not reader.weread.progress_sync.document_context.compact,
@@ -426,4 +523,4 @@ network.isConnected=connected
 receipts.result='PASS';receipts.synthetic_only=true;receipts.account_data_posts=0
 local file=assert(io.open(evidence .. '/chapter-links-navigation-result.json','wb'))
 assert(file:write(json.encode(receipts)));file:close()
-print('PASS: standalone cached/downloaded chapter links, literal anchors, native Back/Forward and cancellation')
+print('PASS: standalone cached, paused and downloaded chapter links, literal anchors and native history')

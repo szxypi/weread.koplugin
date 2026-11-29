@@ -114,7 +114,7 @@ local function describe(host,expected)
     current.uid,current.chapters,current.catalog=uid,chapters,digest
     return current,book
 end
-local function offline_book(host,job,path,uid,file_id,file_stamp,opened)
+local function offline_book(host,job,path,uid,file_id,file_stamp,opened,cache_committed)
     local current=describe_reader(host,job)
     if not current or current.path~=path or current.file_id~=file_id or not file_stamp then return end
     if opened then
@@ -123,8 +123,9 @@ local function offline_book(host,job,path,uid,file_id,file_stamp,opened)
     local book=ReadAccess.load_cached_book(host.settings,job.book_id)
     if not book or ReadAccess.cached_chapter(book.cached_chapters,uid)~=path then return end
     if Catalog.current(host,book,job.snapshot,Open.stamp) then return book end
-    -- Plugin initialization can migrate the inline catalog during handoff.
-    if opened and job.snapshot.kind=='inline' then
+    -- Opening the reader can migrate an inline catalog. Publishing the
+    -- saved chapter can also change the inline metadata's file stamp.
+    if (opened or cache_committed) and job.snapshot.kind=='inline' then
         local chapters=Catalog.read(host,book)
         if dense(chapters,Task.MAX_CATALOG) then
             local _,digest=capture_catalog(host,chapters)
@@ -154,16 +155,17 @@ function M.cancel(host)
     if not job then return end
     job.cancelled=true
     if job.worker then job.worker:cancel() end
+    Open.cancel(host,job)
     if job.download_callback then host.downloader:cancelRequest(job.download_callback,'chapter_link_cancelled') end
     dismiss(host,job)
 end
 local function cancel_if_current(host,job)
     if host._chapter_link_job==job then M.cancel(host) end
 end
-local function current_book(host,job)
+local function current_book(host,job,cache_committed)
     if live(job) and same_view(host,job) then
         if job.offline then
-            local book=offline_book(host,job,job.path,job.uid,job.file_id,job.source_stamp)
+            local book=offline_book(host,job,job.path,job.uid,job.file_id,job.source_stamp,false,cache_committed)
             if book then return book end
         else
             local current,book=describe(host,job)
@@ -303,15 +305,68 @@ local function download(host,job,result,book)
         single_chapter=true,silent_completion=true,offer_read=false,on_complete=callback})
     if not ok or not started then fail(host,job) end
 end
+
+local function find_saved_target(host,job,result,source_stamp)
+    if result.kind~='needs_download' or job.tried_checkpoint or not source_stamp
+        or Open.stamp(job.path)~=source_stamp then return result end
+    result.checkpoints=require('weread.ui.checkpoint_reading').find(host,job.book_id,result.target_uid,job.auth,
+        function() return host.settings:auth_scope_matches(job.auth) end)
+    if result.checkpoints then result.source_stamp=source_stamp end
+    return result
+end
+
+local function follow(host,job,result,book)
+    if result.kind=='ready' then return open(host,job,result,book) end
+    local function unavailable(latest)
+        if job.offline or host.isNetworkLinkAvailable and not host:isNetworkLinkAvailable() then
+            return fail(host,job,_('The linked chapter is unavailable offline. Connect to download it.'))
+        end
+        if latest then return download(host,job,result,latest) end
+    end
+    if not result.checkpoints then return unavailable(book) end
+    job.tried_checkpoint=true
+    dismiss(host,job)
+    local function current()
+        return live(job) and same_view(host,job) and account(host)==job.owner
+            and host.settings:auth_scope_matches(job.auth) and Open.stamp(job.path)==result.source_stamp
+            and (not job.offline or Catalog.current(host,book,job.snapshot,Open.stamp))
+    end
+    local function cancel() cancel_if_current(host,job) end
+    if not current() then return cancel() end
+    local started=require('weread.ui.checkpoint_reading').open(host,book,result.target_uid,result.checkpoints,current,{
+        owner=job,
+        on_cancel=cancel,
+        on_stale=cancel,
+        on_unavailable=function() return unavailable(current_book(host,job)) end,
+        bind=function(path)
+            local stamp=Open.stamp(path)
+            local bound=stamp and Task.bind_target(result,path)
+            if bound and Open.stamp(path)==stamp then bound.target_stamp=stamp;return bound end
+        end,
+        on_ready=function(path,bound)
+            local latest=current_book(host,job,true)
+            if not latest then return end
+            local stamp=Open.stamp(path)
+            if not stamp or not Open.matches_opened_file(path,bound.target_stamp) then return fail(host,job) end
+            for key,value in pairs(bound) do result[key]=value end
+            result.target_path,result.target_stamp=path,stamp
+            return open(host,job,result,latest)
+        end,
+    })
+    if started==false then cancel() end
+    return started
+end
+
 local function link_input(job,book,chapters,uid)
     return {book_id=job.book_id,chapter_uid=uid,file=job.path,file_id=job.file_id,
         native_uri=job.native_uri,chapters=chapters,cached_chapters=book.cached_chapters or {}}
 end
 prepare=function(host,job,book)
     local input=link_input(job,book,job.chapters,job.uid)
-    return work(host,job,function() return Task.prepare(input) end,function(result,checked)
-        if result.kind=='ready' then open(host,job,result,checked) else download(host,job,result,checked) end
-    end)
+    return work(host,job,function()
+        local stamp=Open.stamp(job.path)
+        return find_saved_target(host,job,Task.prepare(input),stamp)
+    end,function(result,checked) return follow(host,job,result,checked) end)
 end
 local function prepare_history(job,uid,archive)
     local target=job.destination
@@ -351,6 +406,7 @@ local function prepare_offline(host,job)
         result=prepare_history(job,uid,archive)
     else
         result=Task.prepare(link_input(job,book,chapters,uid),archive)
+        find_saved_target(host,job,result,job.source_stamp)
     end
     result.uid,result.catalog,result.snapshot=uid,digest,snapshot
     result.target_stamp=stamps[result.target_path]
@@ -380,10 +436,8 @@ local function start_offline(host,current)
     current.source_stamp=Open.stamp(current.path)
     local job=start(host,current)
     if not job.source_stamp then fail(host,job);return true end
-    work(host,job,function() return prepare_offline(host,job) end,function(result,book)
-        if result.kind=='ready' then open(host,job,result,book)
-        else fail(host,job,_('The linked chapter is unavailable offline. Connect to download it.')) end
-    end)
+    work(host,job,function() return prepare_offline(host,job) end,
+        function(result,book) return follow(host,job,result,book) end)
     return true
 end
 local function go_history(host,direction)

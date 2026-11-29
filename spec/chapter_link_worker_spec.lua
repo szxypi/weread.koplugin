@@ -51,6 +51,18 @@ input,read,reads=fresh();input.cached_chapters['192']=nil
 result=Worker.prepare(input,read)
 expect(result.kind=='needs_download' and result.target_uid=='192' and result.anchor_verified==false and #reads==1,
     'uncached catalog plan is not anchor proof')
+local bound=assert(Worker.bind_target(result,'/target.epub',read))
+expect(bound.anchor_verified and bound.target_path=='/target.epub' and not result.anchor_verified,
+    'staged chapter provided separate archive proof without changing the source plan')
+local function staged_archive(uid,html,version)
+    return function() return package_for(uid,html,version) end
+end
+local _,problem=Worker.bind_target(result,'/stage.epub',staged_archive('192','<p id="note">甲</p><p id="note">乙</p>',7))
+expect(problem=='anchor_ambiguous','staged archive cannot publish duplicate anchors')
+_,problem=Worker.bind_target(result,'/stage.epub',staged_archive('191','<p id="note">别章</p>',7))
+expect(problem=='chapter_mismatch','staged archive must belong to the exact target chapter')
+_,problem=Worker.bind_target(result,'/stage.epub',staged_archive('192','<p id="note">新版</p>',8))
+expect(problem=='version_mismatch','staged archive must match the source chapter version when known')
 input,archives,read=setup();archives['/target.epub']=nil
 expect(Worker.prepare(input,read).kind=='needs_download','missing cached file requests a fresh download plan')
 input,read=fresh();input.file_id=string.rep('b',64)
