@@ -130,7 +130,9 @@ expect(Worker.prepare(input,read).kind=='ready','real identifier is found withou
 input,archives,read=setup();archives['/target.epub']=package_for('192','<p id="note">其他账号书籍</p>',7,'different-book')
 expect(Worker.prepare(input,read).kind=='needs_download','foreign archive identity not accepted')
 input,archives,read=setup();archives['/target.epub']=package_for('192','<p id="note">新版</p>',8)
-expect(Worker.prepare(input,read).reason=='version_mismatch','conflicting observed book versions rejected')
+local conflicting=Worker.prepare(input,read)
+expect(conflicting.kind=='unavailable' and conflicting.reason=='version_mismatch' and conflicting.target_uid=='192'
+    and not conflicting.anchor_verified,'conflicting observed version leaves only the verified route for alternate local copies')
 input,archives,read=setup();archives['/target.epub']=package_for('192','<p id="note">旧缓存</p>',0)
 expect(Worker.prepare(input,read).kind=='ready','unknown version remains local reading only')
 input,read=fresh(nil,'<p id="another">没有目标</p>')

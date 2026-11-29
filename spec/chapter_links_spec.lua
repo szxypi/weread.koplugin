@@ -1,14 +1,44 @@
 -- luacheck: ignore 311
 package.path='./?.lua;' .. package.path
 local queue,workers={},{}
-package.preload['ui/uimanager']=function() return {scheduleIn=function(_self,delay,fn) assert(delay>=0.1);queue[#queue+1]=fn end} end
+local fixture
+package.preload['ui/uimanager']=function() return {
+    scheduleIn=function(_self,delay,fn) assert(delay>=0.1);queue[#queue+1]=fn end,
+    unschedule=function(_self,fn) for index,task in ipairs(queue) do if task==fn then table.remove(queue,index);return end end end,
+} end
+package.preload['weread.ui.cached_chapter_open']=function() return {
+    stamp=function(path) return fixture.stamp(path) end,
+    matches_opened_file=function(path,stamp) return fixture.stamp(path)==stamp end,
+    cancel=function() end,
+} end
+package.preload['weread.lib.cached_catalog_snapshot']=function() return {
+    read=function(_host,book)
+        fixture.state.catalog_reads=fixture.state.catalog_reads+1
+        return book.chapters,fixture.snapshot()
+    end,
+    current=function(_host,_book,snapshot)
+        return snapshot and snapshot.revision==fixture.snapshot().revision
+    end,
+} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function(doc) return doc.identity end} end
 package.preload['weread.lib.source_context']=function() return {
     location=function(doc) return {page=doc.page} end,same_location=function(a,b) return a and b and a.page==b.page end} end
 package.preload['weread.lib.memory_worker']=function() return {new=function()
     local worker={cancel=function(self) self.cancelled=true end,start=function(self,task,callback)
-        self.task,self.callback=task,callback;return true end}
+        local snapshot,uid=fixture.snapshot(),fixture.source_uid
+        self.task=task
+        self.deliver=callback
+        self.callback=function(result)
+            if result.kind then
+                result.snapshot,result.uid,result.catalog=snapshot,uid,snapshot.revision
+                if result.target_path then result.target_stamp=fixture.stamp(result.target_path) end
+                if result.kind=='needs_download' then result.download_chapter={chapterUid=2,title='Note'} end
+            end
+            return callback(result)
+        end
+        return true
+    end}
     workers[#workers+1]=worker;return worker
 end} end
 local M=require('weread.ui.chapter_links')
@@ -24,12 +54,22 @@ local function setup()
     local files={['/a.epub']={uid='1',id=string.rep('a',64)},['/b.epub']={uid='2',id=string.rep('b',64)}}
     local book={bookId='900001',chapters={{chapterUid=1,files={'body.xhtml'}},{chapterUid=2,files={'notes.xhtml'}}},
         cached_chapters={['1']='/a.epub',['2']='/b.epub'}}
+    local function encode(item)
+        if type(item)~='table' then return type(item)..':'..tostring(item) end
+        local out={}
+        for key,child in pairs(item) do out[#out+1]=encode(key)..'='..encode(child) end
+        table.sort(out)
+        return table.concat(out,'|')
+    end
+    fixture={state=state,stamp=function(path) return files[path] and files[path].id end,snapshot=function()
+        local rows={}
+        for index,chapter in pairs(book.chapters) do
+            rows[index]={uid=chapter.chapterUid or chapter.uid,idx=chapter.chapterIdx,href=chapter.href,files=chapter.files or {}}
+        end
+        return {kind='file',revision=encode(rows)}
+    end}
     local client={json_encode=function(_self,value)
         state.hashes=state.hashes+1
-        local function encode(item)
-            if type(item)~='table' then return tostring(item) end
-            local out={};for _i,child in ipairs(item) do out[#out+1]=encode(child) end;return table.concat(out,'|')
-        end
         return encode(value)
     end}
     local settings={get_book=function(_, id, legacy)
@@ -56,16 +96,13 @@ local function setup()
         host.progress_sync={navigation_generation=0,checkpoint_local=function() state.checkpoints=(state.checkpoints or 0)+1 end,
             begin_file_resume_departure=function() end,begin_file_resume=function(self) self.navigation_generation=1;return {} end,
             finish_file_resume=function(_self,_frame,applied) state.applied=applied end}
-        function host:getChapterInfoFromFile(_book,file)
-            for index,chapter in ipairs(book.chapters) do
-                if Access.cached_chapter(book.cached_chapters,tostring(chapter.chapterUid))==file then return index,chapter,false end
+        function host:getChapterFileEvidence(_book,file)
+            for _,chapter in ipairs(book.chapters) do
+                if Access.cached_chapter(book.cached_chapters,tostring(chapter.chapterUid))==file then return {uid=chapter.chapterUid} end
             end
+            return {}
         end
-        function host:ensureChaptersLoaded(target,read_only)
-            assert(read_only,'cross-chapter link rewrote the catalog')
-            state.catalog_reads=state.catalog_reads+1
-            return target.chapters
-        end
+        function host:isNetworkLinkAvailable() return not state.disconnected end
         function host:showBusy(_text,cancel) self.busy_message={};state.cancel=cancel end
         function host:closeBusy() self.busy_message=nil end
         function host:showTransientInfo() state.messages=state.messages+1 end
@@ -78,12 +115,13 @@ local function setup()
         function host:openFile(target,callback)
             state.opens=state.opens+1;M.detach(self);self._reader_session_gen=self._reader_session_gen+1
             local child=make(target);state.child=child;M.attach(child)
+            fixture.source_uid=files[target].uid
             if state.before_handoff then state.before_handoff(child) end
             callback({weread=child,document=child.ui.document,rolling=child.ui.rolling,link=child.ui.link})
         end
         return host
     end
-    local host=make('/a.epub');expect(M.attach(host),'standalone hooks missing')
+    local host=make('/a.epub');fixture.source_uid='1';expect(M.attach(host),'standalone hooks missing')
     expect(state.book_reads==0 and state.catalog_reads==0 and state.auth_reads==0 and state.hashes==0,
         'installing chapter hooks prepared an unused catalog')
     local function click() return host.ui.link:onGotoLink({xpointer='OEBPS/text/notes.xhtml#note',from_xpointer='/body/link'}) end
@@ -96,29 +134,31 @@ end
 local host,state,book,click,ready=setup()
 expect(click()==true and state.opens==0,'link did not await worker')
 for _=1,5 do M.view_changed(host) end
-expect(state.book_reads==1 and state.catalog_reads==1 and state.hashes==1 and state.auth_reads==1,
-    'launch or an unchanged viewport reloaded the selected book')
+expect(state.book_reads==0 and state.catalog_reads==0 and state.hashes==0 and state.auth_reads==1,
+    'launch or an unchanged viewport reloaded the selected book on the interface')
 workers[1].callback(ready())
 expect(state.opens==1 and state.child.ui.rolling.xpointer=='#_doc_fragment_0_ literal%2A','literal target not applied')
-expect(state.book_reads==3 and state.catalog_reads==3 and state.hashes==1,
-    'completion and handoff should re-read the catalog without hashing it again')
+expect(state.book_reads==2 and state.catalog_reads==0 and state.hashes==0,
+    'completion and handoff should check the snapshot without reloading the catalog')
 expect(state.applied and state.child.progress_sync.verified~=true,'local link must not grant cloud verification')
 local target,index=History.candidate(state.child.ui.link,'back')
 expect(target and index==1 and target.location.xpointer=='/body/start','source return frame lost')
 expect(target.sha256==string.rep('c',64) and target.location.marker_xpointer=='/body/link','source receipt/marker missing')
 local child=state.child
 book.chapters[2].href='replacement.xhtml'
-expect(child.ui.link:onGoBackLink()==true and #workers==1 and #child.ui.link.location_stack==1,
-    'Back used history after the catalog changed')
+expect(child.ui.link:onGoBackLink()==true and #workers==2 and #child.ui.link.location_stack==1,
+    'Back changed history before checking a stale catalog')
+workers[2].deliver(workers[2].task())
+expect(state.opens==1 and not child._chapter_link_job,'Back used history after the catalog changed')
 book.chapters[2].href=nil
 child.ui.link:onGoBackLink()
 expect(state.opens==1 and #child.ui.link.location_stack==1,'Back mutated stacks before validation')
-workers[2].callback({kind='ready',source_sha256=string.rep('d',64),target_uid='1',target_path='/a.epub',target_file_id=string.rep('a',64)})
+workers[3].callback({kind='ready',source_sha256=string.rep('d',64),target_uid='1',target_path='/a.epub',target_file_id=string.rep('a',64)})
 expect(state.opens==2 and state.child.ui.rolling.xpointer=='/body/start','Back exact native location failed')
-expect(state.hashes==3,'each Back attempt should hash only its initial catalog')
+expect(state.catalog_reads==1,'unchanged history reloaded the catalog')
 expect(History.candidate(state.child.ui.link,'forward').path=='/b.epub','reverse boundary missing')
 state.child.ui.link:onGoForwardLink()
-workers[3].callback(ready())
+workers[4].callback(ready())
 expect(state.opens==3 and state.child.ui.rolling.xpointer=='#_doc_fragment_0_ literal%2A','Forward lost exact target')
 
 host,state,book,click,ready=setup();click();local stale=workers[1];click();stale.callback(ready())
@@ -153,7 +193,7 @@ for _,change in ipairs({
     click()
     change(book.chapters)
     workers[1].callback(ready())
-    expect(state.opens==0 and not host._chapter_link_job and state.catalog_reads==2 and state.hashes==1,
+    expect(state.opens==0 and not host._chapter_link_job and state.catalog_reads==0 and state.hashes==0,
         'changed routing metadata passed the worker boundary')
 end
 host,state,book,click,ready=setup()
@@ -162,24 +202,24 @@ click()
 book.chapters[1].files={}
 book.chapters[2].title='Updated display title'
 workers[1].callback(ready())
-expect(state.opens==1 and state.applied and state.hashes==1,
-    'equivalent empty files or display-only metadata invalidated the link')
+expect(state.opens==1 and state.applied and state.hashes==0,
+    'equivalent cached routing snapshot invalidated the link')
 host,state,book,click,ready=setup();click();host.ui.document.page=2;M.view_changed(host)
 expect(workers[1].cancelled and not host._chapter_link_job,'movement did not cancel own worker')
-host,state,book,click,ready=setup();click();state.cancel();workers[1].callback(ready())
+host,state,book,click,ready=setup();click();pump();state.cancel();workers[1].callback(ready())
 expect(state.opens==0 and not host._chapter_link_job,'explicit cancel opened target')
 host,state,book,click,ready=setup();click();workers[1].callback({kind='unavailable'})
 expect(state.opens==0 and state.messages==1,'unverified target opened')
 host,state,book,click,ready=setup();book.cached_chapters['2']=nil;click()
 workers[1].callback({kind='needs_download',target_uid='2'})
-expect(state.downloads==1 and state.opens==0 and state.book_reads==2 and state.catalog_reads==2,
-    'missing target failed to reuse the worker completion catalog')
+expect(state.downloads==1 and state.opens==0 and state.book_reads==1 and state.catalog_reads==0,
+    'missing target reloaded the catalog to start a download')
 book.cached_chapters['2']='/b.epub';state.download_callback(true);pump()
-expect(#workers==1 and workers[1].task and state.opens==0 and state.catalog_reads==3,
-    'download completion did not reload exactly one catalog')
+expect(#workers==1 and workers[1].task and state.opens==0 and state.catalog_reads==0,
+    'download completion bypassed the worker')
 workers[1].callback(ready())
-expect(state.opens==1 and state.book_reads==5 and state.catalog_reads==5 and state.hashes==1,
-    'downloaded chapter should re-read once per stage and hash only at launch')
+expect(state.opens==1 and state.book_reads==4 and state.catalog_reads==0 and state.hashes==0,
+    'downloaded chapter reloaded the catalog on the interface')
 host,state,book,click,ready=setup();click();workers[1].callback({kind='needs_download',target_uid='2'})
 book.chapters[2].files={'replacement.xhtml'};state.download_callback(true);pump()
 expect(not host._chapter_link_job and workers[1].cancelled and state.opens==0,
@@ -204,6 +244,8 @@ expect(state.opens==0 and not host._chapter_link_job,'busy downloader left navig
 host,state,book,click,ready=setup();click();workers[1].callback({kind='needs_download',target_uid='2'});state.download_callback(true);pump()
 workers[1].callback({kind='needs_download',target_uid='2'})
 expect(state.downloads==1 and state.messages==1,'unverified download was blindly retried')
+host,state,book,click=setup();click();state.disconnected=true;workers[1].callback({kind='needs_download',target_uid='2'})
+expect(state.downloads==0 and state.messages==1 and not host._chapter_link_job,'lost Wi-Fi started a download')
 host,state,book,click,ready=setup()
 expect(host.ui.link:onGotoLink({xpointer='https://example.org/book'})=='native','external URL claimed')
 expect(host.ui.link:onGotoLink({xpointer='#_doc_fragment_0_ local'})=='native','local native link claimed')
@@ -214,9 +256,11 @@ local wrapper=host.ui.link.onGotoLink;local later=function() end;host.ui.link.on
 expect(host.ui.link.onGotoLink==later,'detach removed later third party handler')
 expect(wrapper(host.ui.link,{xpointer='OEBPS/text/notes.xhtml#note'})=='native','detached stale handler retained ownership')
 host,state,book,click,ready=setup();book.chapters[4]={chapterUid=4,files={'notes.xhtml'}}
-expect(click()=='native' and not host._chapter_link_job,'sparse source catalog was silently projected')
+click();workers[1].deliver(workers[1].task())
+expect(state.opens==0 and not host._chapter_link_job,'sparse source catalog was silently projected')
 host,state,book,click,ready=setup();book.chapters[2].files={[2]='notes.xhtml'}
-expect(click()=='native' and not host._chapter_link_job,'sparse source paths were silently projected')
+click();workers[1].deliver(workers[1].task())
+expect(state.opens==0 and not host._chapter_link_job,'sparse source paths were silently projected')
 host,state,book,click,ready=setup();state.owner=nil
 expect(click()=='native' and not host._chapter_link_job and state.book_reads==0,
     'signed-out chapter link prepared a catalog or claimed native fallback')
@@ -224,7 +268,8 @@ state.owner='owner';book.cached_chapters={[1]='/a.epub',[2]='/b.epub'}
 expect(click()==true and host._chapter_link_job,'current auth or legacy cache keys were rejected after open')
 workers[1].callback(ready());expect(state.opens==1,'verified numeric chapter mapping did not open the target')
 host,state,book,click=setup();book.bookId='990900'
-expect(click()=='native' and not host._chapter_link_job and state.catalog_reads==0,
+click();workers[1].deliver(workers[1].task())
+expect(state.opens==0 and not host._chapter_link_job and state.catalog_reads==0,
     'conflicting cached book was used for chapter navigation')
 host,state,book,click,ready=setup();click();local detached=workers[1];M.detach(host);detached.callback(ready())
 expect(state.opens==0 and detached.cancelled,'closed source accepted a late worker result')

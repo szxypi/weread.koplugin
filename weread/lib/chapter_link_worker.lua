@@ -144,7 +144,10 @@ function M.prepare(input,reader,read_saved_source)
     local target,target_reason=read(path,input.book_id,planned.uid,nil,reader)
     if not target then result.reason=target_reason;return result end
     local bound,bind_reason=bind(result,path,target)
-    if not bound then return failure(bind_reason) end
+    if not bound then
+        result.kind,result.reason='unavailable',bind_reason
+        return result
+    end
     result.kind='ready'
     for key,value in pairs(bound) do result[key]=value end
     return result

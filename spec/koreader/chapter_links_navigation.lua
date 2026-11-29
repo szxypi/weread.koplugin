@@ -75,6 +75,19 @@ local offline=true
 local network=require('ui/network/manager')
 local connected=network.isConnected
 function network:isConnected() return not offline end
+local Client=require('weread.lib.client')
+local request=Client.request
+local service_available=true
+local failed_requests=evidence .. '/unavailable-link-requests'
+function Client:request(...)
+    if service_available then return request(self,...) end
+    local file=assert(io.open(failed_requests,'ab'));assert(file:write('attempt\n'));file:close()
+    return nil,503,{}
+end
+local function assert_local_link()
+    assert(network:isConnected() and not service_available and not require('libs/libkoreader-lfs').attributes(failed_requests),
+        'the reader contacted an unavailable service while following a saved link')
+end
 local function current()
     reader=ReaderUI.instance
     return reader and reader.document and reader.weread and reader.weread._chapter_links
@@ -521,9 +534,30 @@ end,function()
     assert(reader.rolling.xpointer==origin)
     receipts.native_link_history_exact=true
     local host=reader.weread
+    local stale_book={bookId=book.bookId,title=book.title,bookVersion=8,cache_dir=evidence .. '/stale-link'}
+    local stale=assert(Content.save_chapter_epub(host.settings,stale_book,chapters[4],'<p id="note1">版本不同</p>',
+        {},'',Identity.capture(stale_book)))
+    local books=host.settings:get('books',{})
+    books[book.bookId].cached_chapters['4']=stale
+    host.settings:set('books',books);host.settings:flush()
+    offline,service_available=false,false
+    tap(4)
+end,function()
+    if not arrived(native_path) then return false end
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ note1')
+    assert_local_link()
+    receipts.connected_service_failure_uses_eink_cache=true
+    backward()
+end,function()
+    if not arrived(path) then return false end
+    assert(reader.rolling.xpointer==origin)
+    assert_local_link()
+    offline,service_available=true,true
+    local host=reader.weread
     native_reference=save_native_link_target(host,3,book.bookVersion,'<p id="资料">墨水屏资料独立副本</p>')
     local books=host.settings:get('books',{})
     books[book.bookId].cached_chapters['3']=nil
+    books[book.bookId].cached_chapters['4']=nil
     host.settings:set('books',books);host.settings:flush()
     -- Open the saved chapter independently, without a chapter-link handoff.
     host:openFile(native_path)
@@ -622,6 +656,7 @@ end,function()
     assert(position and #context.chapters==4 and not reader.weread.progress_sync.document_context.compact,
         'online sync did not restore the full catalog context')
     receipts.full_context_restored_online=true
+    assert(os.rename(native_path,native_path..'.held'))
     tap(4)
 end,function()
     if not current() then return false end
@@ -629,6 +664,7 @@ end,function()
     downloaded_path=saved and saved.cached_chapters and saved.cached_chapters['4']
     if not downloaded_path or not arrived(downloaded_path) then return false end
     assert(reader.rolling.xpointer=='#_doc_fragment_0_ note1','downloaded actual anchor not opened')
+    assert(os.rename(native_path..'.held',native_path))
     receipts.missing_chapter_real_downloader=true
     receipts.download_reverified_before_open=true;backward()
 end,function()
@@ -752,6 +788,19 @@ end,function()
 end,function()
     if not arrived(path) then return false end
     assert(reader.rolling.xpointer==origin)
+    offline,service_available=false,false
+    tap(1)
+end,function()
+    if not arrived(full_path) then return false end
+    assert(reader.rolling.xpointer=='#_doc_fragment_2_ 中')
+    assert_local_link()
+    receipts.connected_service_failure_uses_combined_cache=true
+    backward()
+end,function()
+    if not arrived(path) then return false end
+    assert(reader.rolling.xpointer==origin)
+    assert_local_link()
+    offline,service_available=true,true
     local host=reader.weread
     local books=host.settings:get('books',{})
     books[book.bookId].cached_full_book=nil
@@ -797,16 +846,21 @@ end,function()
 end,function()
     if not arrived(outbound_path) then return false end
     assert(reader.rolling.xpointer==outbound_position and reader.weread.progress_sync.file_resume.preserve_only)
+    offline,service_available=false,false
     tap(2)
 end,function()
     if not arrived(native_path) then return false end
     assert(reader.rolling.xpointer=='#_doc_fragment_0_ note1' and reader.document:isXPointerInCurrentPage(reader.rolling.xpointer)
         and not reader.weread._current_weread_book_id and not reader.weread.progress_sync.verified)
+    assert_local_link()
+    receipts.connected_service_failure_works_from_combined=true
     receipts.combined_source_links_to_eink_offline=true
     backward()
 end,function()
     if not arrived(outbound_path) then return false end
     assert(reader.rolling.xpointer==outbound_position and reader.document:isXPointerInCurrentPage(outbound_position))
+    assert_local_link()
+    offline,service_available=true,true
     receipts.combined_source_return_exact=true
     local host=reader.weread
     local books=host.settings:get('books',{})
@@ -869,6 +923,7 @@ end
 advance();UIManager:run();assert(not failure,failure)
 assert(index>#steps,'standalone navigation stopped early')
 network.isConnected=connected
+Client.request=request
 receipts.result='PASS';receipts.synthetic_only=true;receipts.account_data_posts=0
 local file=assert(io.open(evidence .. '/chapter-links-navigation-result.json','wb'))
 assert(file:write(json.encode(receipts)));file:close()
