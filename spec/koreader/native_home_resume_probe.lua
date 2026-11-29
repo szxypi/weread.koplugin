@@ -713,15 +713,42 @@ else
             os.exit(0)
         end
         assert(#catalog.chapters==3)
-        local notice
+        local online=input.mode=='fallback_eink_catalog_online'
+        local notice,requested
         host.showInfo=function(_,text) notice=text end
+        local request_log=home..'/catalog-unexpected-request'
+        if online then
+            host.isNetworkLinkAvailable=function() return true end
+            host.isNetworkConnected=host.isNetworkLinkAvailable
+            host.client.request=function()
+                assert(io.open(request_log,'w')):close()
+                error('saved chapter selection attempted a network request')
+            end
+            local download=host.downloadChapterAndRead
+            host.downloadChapterAndRead=function(self,target,chapter,...)
+                requested=chapter
+                return download(self,target,chapter,...)
+            end
+        end
+        local function cancel_download(chapter)
+            pump(function() return requested or notice end)
+            local confirmation=UI:getTopmostVisibleWidget()
+            assert(requested==chapter and not notice and confirmation.ok_text==tr('Download'),
+                'the catalog did not offer the ordinary chapter download')
+            UI:close(confirmation)
+            requested=nil
+        end
         catalog.on_select(catalog.chapters[3].source)
-        pump(function() return notice end)
-        assert(notice==tr('This chapter is not saved on this device. Connect to download it.')
-            and not host._native_direct_reading and host._chapter_list_view==catalog and not Reader.instance)
+        if online then cancel_download(catalog.chapters[3].source)
+        else
+            pump(function() return notice end)
+            assert(notice==tr('This chapter is not saved on this device. Connect to download it.'))
+        end
+        assert(not host._native_direct_reading and host._chapter_list_view==catalog and not Reader.instance)
         local function choose_saved()
             catalog.on_select(catalog.chapters[1].source)
-            pump(function() return host._native_direct_reading and host._native_direct_reading.menu end)
+            pump(function() return requested or host._native_direct_reading and host._native_direct_reading.menu end)
+            assert(not requested,'the catalog offered a download before checking the matching E-Ink copy')
             local ctx=assert(host._native_direct_reading)
             assert(ctx.offline and ctx.catalog_owner==catalog and #ctx.menu.item_table==1 and not Reader.instance)
             assert(ctx.menu.title==tr('Choose a saved chapter copy'))
@@ -729,6 +756,15 @@ else
         end
         UI:close(choose_saved())
         assert(host._chapter_list_view==catalog and not host._native_direct_reading and not Reader.instance)
+        if online then
+            local saved=choose_saved()
+            saved:onLeftButtonTap()
+            local actions=assert(saved._shelf_popup)
+            assert(actions.buttons[2][1].text==tr('Download chapter and read'))
+            actions.buttons[2][1].callback()
+            cancel_download(catalog.chapters[1].source)
+            assert(host._chapter_list_view==catalog and not host._native_direct_reading and not Reader.instance)
+        end
         local menu=choose_saved()
         if input.mode=='fallback_eink_catalog_closed' then
             UI:close(catalog)
@@ -740,6 +776,7 @@ else
             local file=assert(io.open(home..'/anchor','rb'));local anchor=assert(file:read('*a'));file:close()
             assert(document.file==input.path and document:isXPointerInCurrentPage(anchor),'the wrong chapter or page opened')
         end
+        assert(not require('libs/libkoreader-lfs').attributes(request_log),'saved chapter selection used the network')
         print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
         os.exit(0)
     end

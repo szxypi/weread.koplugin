@@ -195,6 +195,7 @@ function M.start(host,book,view,options)
     local reader_current=from_reader and type(options.reader_current)=='function' and options.reader_current
     local reader_fallback=catalog_uid and type(reader_current)=='function'
     if requested_uid and (not catalog_uid or not cached or from_shelf or from_reader and not reader_fallback) then return false end
+    local saved_fallback=catalog_uid~=nil and type(options.on_saved_unavailable)=='function'
     local catalog_owner=catalog_uid and not from_reader and view or nil
     local owner_key=from_reader and 'ui' or from_shelf and 'shelf_view'
         or catalog_uid and '_chapter_list_view' or '_book_detail_view'
@@ -283,6 +284,10 @@ function M.start(host,book,view,options)
     end
     local function view_current()
         return worker_view_current() and (not reader_current or reader_current())
+    end
+    local function saved_unavailable()
+        M.cancel(host)
+        if origin_current() and (not reader_current or reader_current()) then options.on_saved_unavailable() end
     end
     if reader_current then ctx.reader_current=view_current end
     local current,worker_current=view_current,worker_view_current
@@ -381,7 +386,7 @@ function M.start(host,book,view,options)
     if not host._native_direct_worker then
         local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{
             scheduler=UIManager,codec=host.client,max_bytes=8*1024*1024,timeout=180} end)
-        if not ok then fail();return reader_fallback==true end
+        if not ok then fail();return reader_fallback==true or saved_fallback end
         host._native_direct_worker=worker
     end
     local launch
@@ -474,10 +479,8 @@ function M.start(host,book,view,options)
     show_chapter_menu=function(rows,picker,saved_catalog,cloud_chapter,standard_available)
         if #rows==0 then
             if catalog_uid then
-                if reader_fallback and type(options.on_saved_unavailable)=='function' then
-                    M.cancel(host)
-                    if origin_current() and reader_current() then options.on_saved_unavailable() end
-                    return
+                if saved_fallback then
+                    return saved_unavailable()
                 end
                 fail('This chapter is not saved on this device. Connect to download it.');return
             end
@@ -580,7 +583,8 @@ function M.start(host,book,view,options)
         end
         local menu_title=picker and picker.title or _(catalog_uid and 'Choose a saved chapter copy'
             or offline and 'Saved E-Ink chapters' or 'E-Ink chapters')
-        local show_actions=sections or standard_available
+        local offer_download=catalog_owner and saved_fallback and options.offer_standard_download
+        local show_actions=sections or standard_available or offer_download
         menu=host:showList(menu_title,items(),nil,
             {subtitle=subtitle,left_icon=show_actions and 'appbar.menu' or 'appbar.search',on_choice=function(item)
                 local index=type(item)=='table' and item.chapter_index
@@ -684,6 +688,14 @@ function M.start(host,book,view,options)
                     if not record then host:showInfo(_('No cached file.'));return end
                     M.cancel(host)
                     if origin_current() then open_cached_standard(record) end
+                end)}}
+            end
+            if offer_download then
+                buttons[#buttons+1]={{text=_('Download chapter and read'),callback=action(function()
+                    if not require('weread.lib.network_link').available(host) then
+                        host:showOffline(_('Download chapter and read'));return
+                    end
+                    saved_unavailable()
                 end)}}
             end
             buttons[#buttons+1]={{text=_('Cancel'),callback=action()}}
@@ -1147,6 +1159,6 @@ function M.start(host,book,view,options)
         if not ok or not started then fail() end
     end
     load_chapters(offline and 'offline_list' or 'catalog')
-    return reader_fallback or host._native_direct_reading==ctx
+    return reader_fallback or saved_fallback or host._native_direct_reading==ctx
 end
 return M

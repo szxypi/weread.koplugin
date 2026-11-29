@@ -3041,26 +3041,39 @@ function M:showChapterList(book, on_close)
                 ChapterSearch.cancel(self, view)
                 local direct=package.loaded['weread.ui.native_direct_reading']
                 if direct then direct.cancel(self,view) end
-                local offline=self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
-                local function unavailable(reason)
-                    if not current() then return end
-                    local link_down=self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
-                    local uid=require('weread.lib.native_position_protocol').id(chapter.chapterUid or chapter.chapterId)
-                    if link_down and uid and require('weread.ui.native_direct_reading').start(self,book,view,{
-                        cached=true,saved_chapter_uid=uid,
-                    }) then return true end
-                    self:showInfo(_(reason=='rate_limited' and 'WeRead is limiting requests. Please try again later.'
-                        or reason==true and 'The downloaded chapter is unavailable or could not be verified.'
-                        or catalog.recovered and not link_down and 'Refresh the chapter list to download this chapter.'
-                        or 'This chapter is not saved on this device. Connect to download it.'))
+                local NetworkLink=require('weread.lib.network_link')
+                local cached_only=catalog.recovered or not NetworkLink.available(self)
+                local uid=native_uid(chapter.chapterUid or chapter.chapterId)
+                local id=native_uid(book.book_id or book.bookId)
+                local scope=not cached_only and uid and id and self.settings.get_auth_scope and self.settings:get_auth_scope()
+                local has_eink=scope and require('weread.lib.native_direct_cache').book_directory(self.settings,scope.vid,id)
+                local local_first=cached_only or has_eink or require('weread.ui.checkpoint_reading').has_plan(self,book)
+                local tested_eink=false
+                local function try_saved_eink(on_unavailable,offer_download)
+                    if not current() or tested_eink or not uid then return false end
+                    tested_eink=true
+                    return require('weread.ui.native_direct_reading').start(self,book,view,{
+                        cached=true,saved_chapter_uid=uid,on_saved_unavailable=on_unavailable,
+                        offer_standard_download=offer_download,
+                    })
                 end
-                local cached_only=offline or catalog.recovered
-                local local_first=cached_only or require('weread.ui.checkpoint_reading').has_plan(self,book)
+                local function unavailable(reason)
+                    local function show_notice()
+                        if not current() then return end
+                        self:showInfo(_(reason=='rate_limited' and 'WeRead is limiting requests. Please try again later.'
+                            or reason==true and 'The downloaded chapter is unavailable or could not be verified.'
+                            or catalog.recovered and NetworkLink.available(self) and 'Refresh the chapter list to download this chapter.'
+                            or 'This chapter is not saved on this device. Connect to download it.'))
+                    end
+                    if not current() then return end
+                    if not try_saved_eink(show_notice) then show_notice() end
+                end
                 self:openChapter(book, chapter, function(_, refresh_catalog)
                     UIManager:scheduleIn(0.1, function()
                         refresh_catalog(function() return mark_downloaded({ chapter }) end)
                     end)
                 end,local_first and {background=true,owner=view,cached_only=cached_only,
+                    try_cached_alternative=has_eink and function(on_miss) return try_saved_eink(on_miss,true) end,
                     on_cache_miss=unavailable,on_network_unavailable=unavailable,
                     on_cache_invalid=function() return unavailable(true) end})
             end,
