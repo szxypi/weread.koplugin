@@ -183,8 +183,8 @@ end
 local style_ok = pcall(Content.save_full_download_css, workspace, "body{color:gray}")
 io.open = real_open
 -- luacheck: pop
-expect(not style_ok and Content.load_full_download_css(workspace) == nil,
-    "interrupted stylesheet digest publication was accepted")
+expect(not style_ok and Content.load_full_download_css(workspace) == "body{color:black}",
+    "a failed stylesheet publication hid the previous verified stylesheet")
 expect(Content.full_download_chapter_exists(workspace, chapters[1], 1)
     and Content.full_download_chapter_exists(workspace, chapters[2], 2),
     "stylesheet publication failure damaged the chapter checkpoints")
@@ -197,6 +197,34 @@ Content.save_full_download_chapter(workspace, chapters[1], 1, "<p>first</p>", 7)
 Content.save_full_download_chapter(workspace, chapters[2], 2, "<p>second</p>", 7)
 expect(Content.full_download_chapter_exists(workspace, chapters[1], 1, 7), "same-version checkpoint not reusable")
 expect(not Content.full_download_chapter_exists(workspace, chapters[1], 1, 8), "old-version chapter reused for a newer download")
+
+do
+    local chapter=chapters[1]
+    local receipt=Content.full_download_checkpoint_path(workspace,chapter,1)
+    local previous=assert(Content.load_full_download_chapter(workspace,chapter,1))
+    local previous_path=Content.full_download_chapter_path(workspace,chapter,1)
+    local rename=os.rename
+    -- luacheck: push ignore 122
+    os.rename=function(from,to)
+        if to==receipt then return nil,"No space left on device" end
+        return rename(from,to)
+    end
+    local updated=pcall(Content.save_full_download_chapter,workspace,chapter,1,"<p>uncommitted chapter</p>",8)
+    os.rename=rename
+    -- luacheck: pop
+    expect(not updated and Content.full_download_chapter_exists(workspace,chapter,1,7)
+        and not Content.full_download_chapter_exists(workspace,chapter,1,8)
+        and Content.load_full_download_chapter(workspace,chapter,1)==previous,
+        "a failed receipt publication invalidated the previous chapter")
+    local new=assert(Content.save_full_download_chapter(workspace,chapter,1,"<p>committed chapter</p>",8))
+    expect(Content.full_download_chapter_exists(workspace,chapter,1,8)
+        and Content.full_download_chapter_path(workspace,chapter,1)==new
+        and new~=previous_path and not io.open(previous_path,'rb')
+        and Content.load_full_download_chapter(workspace,chapter,1):find("committed chapter",1,true),
+        "successful retry did not publish the replacement chapter")
+    expect(Content.save_full_download_chapter(workspace,chapter,1,"<p>first</p>",7)==previous_path
+        and not io.open(new,'rb'), "subsequent publication did not reuse the previous slot")
+end
 
 Content.save_full_download_rendered_chapter(workspace, chapters[1], 1, "<p>rendered</p>")
 local rendered = assert(Content.load_full_download_chapter(workspace, chapters[1], 1))

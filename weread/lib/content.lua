@@ -481,8 +481,8 @@ local function workspace_chapter_path(workspace, chapter_index)
     return workspace.text_dir .. "/" .. workspace_chapter_name(chapter_index)
 end
 
-function Content.full_download_chapter_path(workspace, _chapter, chapter_index)
-    return workspace_chapter_path(workspace, chapter_index)
+local function checkpoint_payload_path(path, alternate)
+    return path and alternate and path .. ".alternate" or path
 end
 
 function Content.full_download_checkpoint_path(workspace, _chapter, chapter_index)
@@ -673,7 +673,7 @@ read_full_download_checkpoint = function(path)
     local digest = data:match("\nsha256=([0-9a-f]+)\n")
     if not uid or not length or not digest then return nil end
     local receipt, receipt_count, style, style_count, assets, assets_count, owner, owner_count
-    local web_images,web_count,web_owner,web_owner_count,scope,scope_count
+    local web_images,web_count,web_owner,web_owner_count,scope,scope_count,alternate
     receipt_count,style_count,assets_count,owner_count,web_count,web_owner_count,scope_count = 0,0,0,0,0,0,0
     for line in data:gmatch("([^\n]*)\n") do
         local value = line:match("^position_receipt=(.*)$")
@@ -690,6 +690,11 @@ read_full_download_checkpoint = function(path)
         if web_owner_value then web_owner,web_owner_count=web_owner_value,web_owner_count+1 end
         local scope_value=line:match('^download_scope=(.*)$')
         if scope_value then scope,scope_count=scope_value,scope_count+1 end
+        local slot=line:match('^body_slot=(.*)$')
+        if slot then
+            if alternate or slot~='1' then return nil end
+            alternate=true
+        end
     end
     if receipt_count > 1 or (data:find("position_receipt", 1, true)
         and (receipt_count ~= 1 or #receipt ~= 64 or not receipt:match("^[0-9a-f]+$"))) then return nil end
@@ -708,7 +713,12 @@ read_full_download_checkpoint = function(path)
         or (web_images~=nil)~=(web_owner~=nil) or web_images and style then return nil end
     if scope_count>1 or scope and (#scope~=64 or not scope:match('^[0-9a-f]+$')) then return nil end
     return uid, length, digest, tonumber(data:match("\nsource_version=(%d+)\n")), data:match("\nsource_book=([^\n]*)\n"),
-        receipt, style, assets, owner, web_images, web_owner, scope
+        receipt, style, assets, owner, web_images, web_owner, scope, alternate
+end
+
+function Content.full_download_chapter_path(workspace, chapter, chapter_index)
+    local checkpoint={read_full_download_checkpoint(Content.full_download_checkpoint_path(workspace,chapter,chapter_index))}
+    return checkpoint_payload_path(workspace_chapter_path(workspace,chapter_index),checkpoint[13])
 end
 
 local function matching_download_checkpoint(workspace, chapter, path, expected_version, require_web_images)
@@ -728,7 +738,7 @@ local function verified_download_chapter(workspace, chapter, chapter_index, expe
         Content.full_download_checkpoint_path(workspace,chapter,chapter_index),expected_version,require_web_images)
     if not checkpoint then return end
     local length,digest,receipt,style=checkpoint[2],checkpoint[3],checkpoint[6],checkpoint[7]
-    local path = Content.full_download_chapter_path(workspace, chapter, chapter_index)
+    local path = checkpoint_payload_path(workspace_chapter_path(workspace,chapter_index),checkpoint[13])
     local file = path and io.open(path, "rb")
     if not file then return end
     local xhtml,err = file:read("*a")
@@ -752,14 +762,14 @@ end
 -- Repair is permitted only for resources named by this chapter's intact,
 -- version-matching native checkpoint and its content-addressed receipt.
 local function full_native_checkpoint(workspace,chapter,chapter_index,expected_version)
-    local uid,length,digest,version,source_book,receipt,style,assets,owner=read_full_download_checkpoint(
-        Content.full_download_checkpoint_path(workspace,chapter,chapter_index))
+    local checkpoint={read_full_download_checkpoint(Content.full_download_checkpoint_path(workspace,chapter,chapter_index))}
+    local uid,length,digest,version,source_book,receipt,style,assets,owner=unpack(checkpoint,1,9)
     if uid~=basename_safe(chapter and chapter.chapterUid or 'unknown') or not style or not assets
         or not workspace.native_owner or owner~=workspace.native_owner
         or source_book~=workspace.book_id or expected_version and expected_version~=0 and version~=expected_version
         or not receipt or not PositionSource.resolve({workspace=workspace,receipt=receipt},
             workspace.book_id,chapter.chapterUid or chapter.chapterId) then return nil end
-    local path=Content.full_download_chapter_path(workspace,chapter,chapter_index)
+    local path=checkpoint_payload_path(workspace_chapter_path(workspace,chapter_index),checkpoint[13])
     local file=path and io.open(path,'rb');if not file then return nil end
     local xhtml=file:read('*a');local closed=file:close()
     if not closed or not xhtml or #xhtml~=length or Crypto.sha256_hex(xhtml)~=digest
@@ -812,6 +822,16 @@ atomic_write = function(path, data)
         return nil, rename_err
     end
     return true
+end
+
+-- A receipt names the committed slot. Write the other slot first and leave
+-- the previous one intact until the new receipt is published by rename.
+local function publish_checkpoint_payload(path, bytes, receipt_path, receipt, previous_path)
+    local ok, err = atomic_write(path, bytes)
+    if not ok then return nil, err end
+    ok, err = atomic_write(receipt_path, receipt)
+    if ok and previous_path then os.remove(previous_path) end
+    return ok, err
 end
 
 function Content.stage_download_chapter_text(workspace, chapter_index, xhtml)
@@ -929,9 +949,9 @@ local function full_download_chapter_xhtml(chapter, chapter_index, xhtml, style)
 end
 
 function Content.save_full_download_chapter(workspace, chapter, chapter_index, xhtml, source_version, position_receipt, style, assets, web_images)
-    local path = Content.full_download_chapter_path(workspace, chapter, chapter_index)
+    local base_path = workspace_chapter_path(workspace, chapter_index)
     local checkpoint_path = Content.full_download_checkpoint_path(workspace, chapter, chapter_index)
-    if not path or not checkpoint_path then return nil, "missing full-book workspace" end
+    if not base_path or not checkpoint_path then return nil, "missing full-book workspace" end
     if position_receipt and (type(position_receipt) ~= "string" or #position_receipt ~= 64
         or not position_receipt:match("^[0-9a-f]+$")) then position_error(false) end
     if (style~=nil)~=(assets~=nil) or style and (not workspace.native_owner or not position_receipt or not full_style_valid(workspace,style)
@@ -939,8 +959,9 @@ function Content.save_full_download_chapter(workspace, chapter, chapter_index, x
     if web_images and (style or not workspace.native_owner
         or not require('weread.lib.web_image_receipt').verify(workspace,web_images)) then error('invalid web chapter images',0) end
     local chapter_xhtml = full_download_chapter_xhtml(chapter, chapter_index, xhtml, style)
-    local ok, err = atomic_write(path, chapter_xhtml)
-    if not ok then error(err or "could not checkpoint chapter") end
+    local previous={read_full_download_checkpoint(checkpoint_path)}
+    local alternate=previous[1]~=nil and not previous[13]
+    local path=checkpoint_payload_path(base_path,alternate)
     local checkpoint = table.concat({
         "uid=" .. basename_safe(chapter and chapter.chapterUid or "unknown"),
         "length=" .. tostring(#chapter_xhtml),
@@ -953,8 +974,10 @@ function Content.save_full_download_chapter(workspace, chapter, chapter_index, x
         .. (style and 'native_owner_sha256='..workspace.native_owner..'\n' or '')
         .. (web_images and 'web_images_digest='..web_images..'\nweb_owner_sha256='..workspace.native_owner..'\n' or '')
         .. (workspace.checkpoint_scope and 'download_scope='..workspace.checkpoint_scope..'\n' or '')
-    ok, err = atomic_write(checkpoint_path, checkpoint)
-    if not ok then error(err or "could not checkpoint chapter metadata") end
+        .. (alternate and 'body_slot=1\n' or '')
+    local old_path=previous[1] and checkpoint_payload_path(base_path,previous[13])
+    local ok, err = publish_checkpoint_payload(path, chapter_xhtml, checkpoint_path, checkpoint, old_path)
+    if not ok then error(err or "could not checkpoint chapter") end
     return path
 end
 
@@ -991,44 +1014,46 @@ local function file_matches(path, expected)
     return file:close() and not err and (bytes or "")==expected
 end
 
+local function full_download_css_receipt(path)
+    local record=read_bounded_resource(path,143)
+    if not record then return nil end
+    local body,slot=record:gsub('\nstyle_slot=1\n$','\n')
+    local digest,scope=body:match('^([0-9a-f]+)\n([0-9a-f]+)\n$')
+    digest=digest or body:match('^([0-9a-f]+)\n$')
+    if digest and #digest==64 and (not scope or #scope==64) then return digest,scope,slot==1 end
+end
+
 function Content.save_full_download_css(workspace, css)
     if not workspace or not workspace.path then return nil end
     css = css or ""
     if type(css) ~= "string" or #css > MAX_FULL_STYLE_BYTES then error("invalid book stylesheet") end
-    local path=workspace.path.."/style.css"
-    if not file_matches(path,css) then
-        local ok,err=atomic_write(path,css)
-        if not ok then error(err or "could not checkpoint stylesheet") end
-    end
-    local scope = workspace.checkpoint_scope
-    local receipt=Crypto.sha256_hex(css).."\n"..(scope and scope.."\n" or "")
+    local base_path=workspace.path.."/style.css"
     local receipt_path=workspace.path.."/style.sha256"
-    if not file_matches(receipt_path,receipt) then
+    local previous,_,old_slot=full_download_css_receipt(receipt_path)
+    local old_path=checkpoint_payload_path(base_path,old_slot)
+    local unchanged=file_matches(old_path,css)
+    local alternate=old_slot
+    if not unchanged then alternate=previous~=nil and not old_slot end
+    local scope = workspace.checkpoint_scope
+    local receipt=Crypto.sha256_hex(css).."\n"..(scope and scope.."\n" or "")..(alternate and "style_slot=1\n" or "")
+    if unchanged then
+        if file_matches(receipt_path,receipt) then return true end
         local ok,err=atomic_write(receipt_path,receipt)
         if not ok then error(err or "could not checkpoint stylesheet digest") end
+    else
+        local ok,err=publish_checkpoint_payload(checkpoint_payload_path(base_path,alternate),css,receipt_path,receipt,previous and old_path)
+        if not ok then error(err or "could not checkpoint stylesheet") end
     end
     return true
 end
 
 function Content.load_full_download_css(workspace)
     local path = workspace and workspace.path
-    local receipt = path and io.open(path .. "/style.sha256", "rb")
-    if not receipt then return nil end
-    local record, receipt_err = receipt:read(131)
-    local receipt_closed = receipt:close()
-    if receipt_err or not receipt_closed or not record then return nil end
-    local digest, scope = record:match("^([0-9a-f]+)\n([0-9a-f]+)\n$")
-    digest = digest or record:match("^([0-9a-f]+)\n$")
-    if not digest or #digest ~= 64 or scope and #scope ~= 64
-        or workspace.offline_version ~= nil and (not scope or scope ~= workspace.checkpoint_scope) then return nil end
-    local file = io.open(path .. "/style.css", "rb")
-    if not file then return nil end
-    local css, read_err = file:read(MAX_FULL_STYLE_BYTES + 1)
-    local closed = file:close()
-    css = css or ""
-    if read_err or not closed or #css > MAX_FULL_STYLE_BYTES
-        or Crypto.sha256_hex(css) ~= digest then return nil end
-    return css
+    if not path then return nil end
+    local digest,scope,alternate=full_download_css_receipt(path .. "/style.sha256")
+    if not digest or workspace.offline_version ~= nil and (not scope or scope ~= workspace.checkpoint_scope) then return nil end
+    local css=read_bounded_resource(checkpoint_payload_path(path .. "/style.css",alternate),MAX_FULL_STYLE_BYTES)
+    if css and Crypto.sha256_hex(css)==digest then return css end
 end
 
 function Content.full_download_completed_chapters(workspace, chapters, expected_version, require_web_images, require_styles, skip_uids, current)
@@ -1061,7 +1086,7 @@ function Content.preview_download_chapters(workspace, chapters, skip_uids, curre
             local receipt=Content.full_download_checkpoint_path(workspace,chapter,index)
             local checkpoint=fs.symlinkattributes(receipt,'mode')=='file'
                 and matching_download_checkpoint(workspace,chapter,receipt)
-            local body=checkpoint and fs.symlinkattributes(Content.full_download_chapter_path(workspace,chapter,index))
+            local body=checkpoint and fs.symlinkattributes(checkpoint_payload_path(workspace_chapter_path(workspace,index),checkpoint[13]))
             if body and body.mode=='file' and body.size==checkpoint[2] and #checkpoint[3]==64
                 and (not checkpoint[9] or checkpoint[9]==workspace.native_owner)
                 and (not checkpoint[11] or checkpoint[11]==workspace.native_owner) then

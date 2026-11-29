@@ -23,6 +23,14 @@ return function(host,book,pump,tick,close_reader,evidence)
     assert(saved.revision==fixture.revision and saved.saved_only)
     assert(Resume.same_position(expected,Resume.from_book(book(host),host.library_db:accountKey())))
     assert(not lfs.symlinkattributes(fixture.path),'the original package is still available')
+    local interrupted=fixture.interrupted_publish
+    if interrupted then
+        local Crypto=require('weread.lib.crypto')
+        local style=assert(require('weread.lib.content').load_full_download_css({path=interrupted.workspace,
+            offline_version=saved.version,checkpoint_scope=fixture.slot}))
+        assert(Crypto.sha256_hex(style)==interrupted.style_hash and Crypto.sha256_hex(read(fixture.body))==interrupted.chapter_hash,
+            'a fresh process lost the content saved before the interruption')
+    end
     local receipt=read(fixture.target_receipt)
     local checked_order=false
     local checked_full_catalog=false
@@ -209,5 +217,6 @@ return function(host,book,pump,tick,close_reader,evidence)
         partial_inventory_verified=not fixture.selected,
         saved_catalog_order=checked_order,
         ordinary_catalog_offline=checked_full_catalog,
+        interrupted_publish_preserved=interrupted~=nil,
     }))
 end

@@ -483,6 +483,50 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 assert(assert(store:read(id,current,slot)).revision==plan.revision,'reading changed the saved plan')
             end
             if restart then
+                local interrupted_publish
+                if not isolation then
+                    local util=require('ffi/util')
+                    local ffi=require('ffi')
+                    local Crypto=require('weread.lib.crypto')
+                    local Operation=require('weread.lib.book_operation')
+                    local directory=Content.book_resolved_dir(host.settings,id,job.book)
+                    local function interrupt_publish(commit_path,save)
+                        assert(not lfs.symlinkattributes(commit_path..'.part'))
+                        local original_receipt=read(commit_path)
+                        local child=assert(util.runInSubProcess(function()
+                            local lease=assert(Operation.open(directory,false))
+                            assert(lease:owns())
+                            local rename=os.rename
+                            -- luacheck: push ignore 122
+                            os.rename=function(from,to)
+                                if to==commit_path then ffi.C._exit(86) end
+                                return rename(from,to)
+                            end
+                            -- luacheck: pop
+                            save()
+                        end))
+                        pump(function() return util.isSubProcessDone(child) end)
+                        assert(lfs.symlinkattributes(commit_path..'.part','mode')=='file',
+                            'the writer did not reach receipt publication')
+                        assert(read(commit_path)==original_receipt,'the interrupted writer published a receipt')
+                    end
+                    local chapter=job.chapters[3]
+                    local old_body=assert(Content.load_full_download_chapter(job.workspace,chapter,3))
+                    local old_css=assert(Content.load_full_download_css(job.workspace))
+                    interrupt_publish(job.workspace.path..'/style.sha256',function()
+                        Content.save_full_download_css(job.workspace,old_css..'\np{color:gray}')
+                    end)
+                    interrupt_publish(Content.full_download_checkpoint_path(job.workspace,chapter,3),function()
+                        Content.save_full_download_chapter(job.workspace,chapter,3,
+                            '<p>Uncommitted replacement body.</p>',plan.version)
+                    end)
+                    assert(Content.load_full_download_css(job.workspace)==old_css
+                        and Content.load_full_download_chapter(job.workspace,chapter,3)==old_body
+                        and Content.full_download_chapter_exists(job.workspace,chapter,3,plan.version),
+                        'the interrupted writer hid previously saved chapter content')
+                    interrupted_publish={workspace=job.workspace.path,style_hash=Crypto.sha256_hex(old_css),
+                        chapter_hash=Crypto.sha256_hex(old_body)}
+                end
                 if selected then
                     local first=read_saved(1)
                     assert(require('weread.lib.position_source').read_document(first.document,id,job.chapters[1].chapterUid))
@@ -575,6 +619,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 write(assert(os.getenv('WEREAD_EVIDENCE'))..'/checkpoint-restart-input.json',
                     Json.encode({position=saved_position,path=filename,book_id=id,selected=selected,revision=plan.revision,slot=slot,
                         kept_download=kept_download,bodies=bodies,catalog_positions=catalog_positions,
+                        interrupted_publish=interrupted_publish,
                         target_receipt=Content.full_download_checkpoint_path(job.workspace,job.chapters[3],3),
                         body=Content.full_download_chapter_path(job.workspace,job.chapters[3],3)}))
                 os.exit(0)
