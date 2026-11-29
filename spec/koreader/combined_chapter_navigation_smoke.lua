@@ -57,7 +57,9 @@ return function(reader,host,book,id,pump,clean,set_offline)
     assert(host.library_db:putChapters(id,chapters));latest.chapters=chapters
     -- Only chapters actually present in the partial EPUB are available.
     clean(reader);host:showChapterList(latest)
-    pump(function() return host._chapter_list_view~=nil end)
+    pump(function()
+        return host._chapter_list_view~=nil and not host._catalog_download_status
+    end)
     local catalog_view=assert(host._chapter_list_view)
     local cached=require('weread.lib.plugin_util').tr('Cached')
     for index,item in ipairs(catalog_view.chapters) do
