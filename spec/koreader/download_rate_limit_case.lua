@@ -130,7 +130,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 if item.text:find('EPUB',1,true) and (not description or item.text:find(description,1,true)) then row=item;break end
             end
             menu:onMenuSelect(assert(row))
-            return assert(menu._shelf_popup),menu
+            return assert(menu._shelf_popup),menu,row
         end
         if interruption then
             local function server_requests()

@@ -586,9 +586,17 @@ function M:showCacheManagement()
     })
     table.insert(items, {
         text = T(_("[Cleanup] Clear all cache (%1)"), total_str),
-        separator = true,
         callback = self:safeCallback(_("Clear all cache"), function()
             self:confirmClearSelectedCaches(false)
+        end),
+    })
+    table.insert(items, {
+        text = _("Manage unfinished downloads"),
+        post_text = _("Unfinished EPUB downloads are kept during cache cleanup."),
+        separator = true,
+        callback = self:safeCallback(_("Manage unfinished downloads"), function()
+            if self.cache_menu then UIManager:close(self.cache_menu); self.cache_menu = nil end
+            require('weread.ui.download_library').show(self)
         end),
     })
 

@@ -121,9 +121,7 @@ function M.checkpointWorkspace(host,entry,target)
 end
 
 -- Only scoped EPUB workspaces have a path bound to one account and plan.
--- Keep the plan until all its working files are gone so a retry can finish
--- an interrupted cleanup, including an interruption before the database write.
-function M.discard(host,entry,page_current)
+local function with_workspace(host,entry,page_current,create,action)
     local scope=host.settings:get_auth_scope()
     local id=Access.display_book_id(entry.book.bookId)
     local reference=entry.record
@@ -134,12 +132,12 @@ function M.discard(host,entry,page_current)
     if conflict then return false end
     local root=Content.book_resolved_dir(host.settings,id,book or entry.book):gsub('/+$','')
     if root:match('/([^/]+)$')~=id then return false end
-    local lease,reason=require('weread.lib.book_operation').open(root,true)
+    local lease,reason=require('weread.lib.book_operation').open(root,create)
     if not lease then return false,reason end
     local function current()
         return page_current() and host.settings:auth_scope_matches(scope) and lease:owns()
     end
-    local ok,removed,failure=pcall(function()
+    local ok,result,failure=pcall(function()
         local store=Plan:new(host.library_db,scope,entry.kind)
         local latest=store:read(id,current,reference.slot)
         if not latest or latest.revision~=reference.revision or store:checkpointScope(latest)~=reference.slot then
@@ -153,14 +151,48 @@ function M.discard(host,entry,page_current)
         mode,_,errno=fs.symlinkattributes(path,'mode')
         if mode~='directory' and errno~=ENOENT then return false end
         if not current() then return false end
+        return action(fs,path,mode,store,latest,current)
+    end)
+    lease:release()
+    if ok then return result,failure end
+    return false
+end
+
+function M.workspace_bytes(host,entry,page_current)
+    return with_workspace(host,entry,page_current,false,function(fs,path,mode,_,_,current)
+        if not mode then return 0 end
+        local entries=0
+        local function size(dir,depth)
+            if depth>16 then error('workspace depth') end
+            local bytes=0
+            for name in fs.dir(dir) do
+                if name~='.' and name~='..' then
+                    entries=entries+1
+                    if entries>200000 or entries%256==0 and not current() then error('workspace scan stopped') end
+                    local child=dir..'/'..name
+                    local info=fs.symlinkattributes(child)
+                    if info and info.mode=='directory' then bytes=bytes+size(child,depth+1)
+                    elseif info and info.mode=='file' then bytes=bytes+info.size
+                    else error('workspace entry unavailable') end
+                end
+            end
+            return bytes
+        end
+        local bytes=size(path,0)
+        if current() then return bytes end
+        return false
+    end)
+end
+
+-- Keep the plan until all its working files are gone so a retry can finish
+-- an interrupted cleanup, including an interruption before the database write.
+function M.discard(host,entry,page_current)
+    return with_workspace(host,entry,page_current,true,function(fs,path,mode,store,latest,current)
         if mode and not Content.cleanup_download_workspace(path) then return false,'files' end
         local remaining,_,stat_error=fs.symlinkattributes(path,'mode')
         if remaining or stat_error~=ENOENT then return false,'files' end
-        return store:remove(id,latest,current)
+        return store:remove(latest.book_id,latest,current)
     end)
-    lease:release()
-    if ok then return removed,failure end
-    return false
 end
 
 local function same_catalog(left,right)

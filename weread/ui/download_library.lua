@@ -200,6 +200,10 @@ local function plan_action(entry)
     return entry.record.saved_only and 'Return to the download queue' or 'Move out of the download queue'
 end
 
+local function scoped_epub(entry)
+    return entry.kind~='eink' and entry.record.slot~=nil
+end
+
 local function confirm_plan_action(host, entry, view, menu, current, changed)
     local eink=entry.kind=='eink'
     local saved_only=entry.record.saved_only
@@ -241,14 +245,18 @@ local function confirm_plan_action(host, entry, view, menu, current, changed)
     Popup.show(menu,dialog)
 end
 
-local function confirm_discard(host,entry,view,menu,current,changed)
+local function confirm_discard(host,entry,view,menu,current,changed,bytes)
     local dialog
     local title=_('Delete unfinished download')
     local function active()
         return current() and Popup.current(view,menu)
     end
+    local text=_('Delete this task’s temporary chapters, images, catalog, and resume record? Finished EPUB files and their reading positions and notes are kept.')
+    if type(bytes)=='number' then
+        text=text..'\n\n'..T(_('Temporary files: about %1'),require('util').getFriendlySize(bytes))
+    end
     dialog=require('ui/widget/confirmbox'):new{
-        text=_('Delete this task’s temporary chapters, images, catalog, and resume record? Finished EPUB files and their reading positions and notes are kept.'),
+        text=text,
         ok_text=title,cancel_text=_('Cancel'),keep_dialog_open=true,
         ok_callback=function()
             if not active() or not Popup.current(menu,dialog) then return end
@@ -268,7 +276,7 @@ local function confirm_discard(host,entry,view,menu,current,changed)
     Popup.show(menu,dialog)
 end
 
-local function show_plan_actions(host, entry, view, menu, current, changed, reload)
+local function show_plan_actions(host, entry, view, menu, current, changed, reload, bytes)
     if menu._shelf_popup then return end
     local dialog
     local function action(callback)
@@ -361,20 +369,37 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
     end
     buttons[#buttons+1]={{text=_(plan_action(entry)),
         callback=action(function() confirm_plan_action(host,entry,view,menu,current,changed) end)}}
-    if entry.kind~='eink' and entry.record.slot then
+    if scoped_epub(entry) then
         buttons[#buttons+1]={{text=_('Delete unfinished download'),
-            callback=action(function() confirm_discard(host,entry,view,menu,current,changed) end)}}
+            callback=action(function() confirm_discard(host,entry,view,menu,current,changed,bytes) end)}}
     end
     buttons[#buttons+1]={{text=_('Cancel'),callback=action()}}
     dialog=require('ui/widget/buttondialog'):new{title=entry.book.title,buttons=buttons}
     Popup.show(menu,dialog)
 end
 
-local function show_plans(host,plans,changed,reload,page,saved_only)
+local function show_plans(host,plans,changed,reload,page,saved_only,sizes)
     local view=host.shelf_view
     if not view or view._shelf_popup then return end
     local page_current=Scope.capture(host,view)
     local function current() return not host._weread_suspended and page_current() end
+    if not sizes then
+        for _,entry in ipairs(plans) do
+            if scoped_epub(entry) then
+                return run(host,current,_('Checking temporary download sizes…'),function()
+                    local recovery=require('weread.ui.download_recovery')
+                    local measured={}
+                    for index,plan in ipairs(plans) do
+                        measured[index]=scoped_epub(plan) and recovery.workspace_bytes(host,plan,current) or false
+                    end
+                    return {sizes=measured}
+                end,function(result)
+                    show_plans(host,plans,changed,reload,page,saved_only,result and result.sizes or {})
+                end,true,true)
+            end
+        end
+    end
+    sizes=sizes or {}
     local items,menu={}
     for index,entry in ipairs(plans) do
         local text=saved_only and _(entry.kind=='standard' and 'Full EPUB' or 'Selected EPUBs')
@@ -382,12 +407,15 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
             or entry.kind=='selected' and T(_('Selected EPUBs · %1 chapters'),entry.record.count)
             or T(_('Chapters %1–%2'),entry.record.first,entry.record.last)
         local label=entry.record.chapter_label
-        items[index]={text=text..' · '..entry.book.title..(label and ' · '..label or ''),index=index}
+        local bytes=sizes[index]
+        local size=scoped_epub(entry) and (type(bytes)=='number' and require('util').getFriendlySize(bytes)
+            or _('Size unavailable')) or nil
+        items[index]={text=text..' · '..entry.book.title..(label and ' · '..label or ''),index=index,mandatory=size}
     end
     menu=host:showList(_(saved_only and 'Saved partial downloads' or 'Unfinished downloads'),items,nil,{on_choice=function(item)
         if type(item)~='table' or not item.index or items[item.index]~=item or not current()
             or not Popup.current(view,menu) then return end
-        show_plan_actions(host,plans[item.index],view,menu,current,changed,reload)
+        show_plan_actions(host,plans[item.index],view,menu,current,changed,reload,sizes[item.index])
     end})
     if not menu then return end
     local closed=menu.onCloseWidget

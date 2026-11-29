@@ -16,13 +16,24 @@ return function(host,book,pump,tick,close_reader,actions,job,plan,store,saved_on
     local stage=job.workspace.path
     local chapter=Content.full_download_chapter_path(job.workspace,job.chapters[1],1)
     local source=read(chapter)
+    local function workspace_size(path)
+        local bytes=0
+        for name in FS.dir(path) do
+            if name~='.' and name~='..' then
+                local child=path..'/'..name
+                local stat=assert(FS.symlinkattributes(child))
+                bytes=bytes+(stat.mode=='directory' and workspace_size(child) or stat.size)
+            end
+        end
+        return bytes
+    end
     local function action(label)
-        local dialog,menu=actions(saved_only,saved_only and 2 or 1,plan.chapter_label,host)
+        local dialog,menu,item=actions(saved_only,saved_only and 2 or 1,plan.chapter_label,host)
         for _,row in ipairs(dialog.buttons) do
             if row[1].text==tr(label) then
                 row[1].callback()
                 pump(function() return menu._shelf_popup and menu._shelf_popup~=dialog end)
-                return menu._shelf_popup
+                return menu._shelf_popup,item
             end
         end
         error('missing download task action')
@@ -46,9 +57,26 @@ return function(host,book,pump,tick,close_reader,actions,job,plan,store,saved_on
     close_reader()
     host=assert(require('apps/filemanager/filemanager').instance.weread)
     local before=book(host)
-    local function confirm()
-        local dialog=action('Delete unfinished download')
+    host:showCacheManagement()
+    local cache_menu=assert(host.cache_menu)
+    local manage
+    for _,item in ipairs(cache_menu.item_table) do
+        if item.text==tr('Manage unfinished downloads') then manage=item;break end
+    end
+    assert(manage and manage.post_text==tr('Unfinished EPUB downloads are kept during cache cleanup.'))
+    manage.callback()
+    pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
+    assert(not host.cache_menu)
+    local function confirm(unknown)
+        local dialog,row=action('Delete unfinished download')
         assert(dialog.ok_text==tr('Delete unfinished download') and dialog.text:find('EPUB',1,true))
+        if unknown then
+            assert(row.mandatory==tr('Size unavailable') and not dialog.text:find(tr('Temporary files: about %1'):match('^[^%%]*'),1,true))
+        else
+            local size=require('util').getFriendlySize(workspace_size(stage))
+            assert(row.mandatory==size and dialog.text:find(size,1,true),
+                'the queue and confirmation did not show the selected workspace size')
+        end
         return dialog
     end
     local function still_present()
@@ -56,18 +84,18 @@ return function(host,book,pump,tick,close_reader,actions,job,plan,store,saved_on
     end
     confirm():onClose()
     tick();still_present()
-    local function failure(label)
+    local function failure(label,unknown)
         local original=host.showInfo
         local notice
         host.showInfo=function(_,value) notice=value end
-        confirm().ok_callback()
+        confirm(unknown).ok_callback()
         pump(function() return notice~=nil end)
         host.showInfo=original
         assert(notice==tr(label),'wrong cleanup failure feedback')
         still_present()
     end
     local lease=assert(require('weread.lib.book_operation').open(Content.book_resolved_dir(host.settings,id,before),false))
-    failure('This download is in use. Try again after the other task finishes.')
+    failure('This download is in use. Try again after the other task finishes.',true)
     lease:release()
     local extra=stage..'/synthetic-discard-check.tmp'
     local file=assert(io.open(extra,'wb'));assert(file:write('temporary discard fixture'));assert(file:close())
@@ -80,6 +108,10 @@ return function(host,book,pump,tick,close_reader,actions,job,plan,store,saved_on
     failure('Some temporary files could not be removed. The task is kept so you can retry.')
     Content.cleanup_download_workspace=original_cleanup
     assert(not FS.symlinkattributes(extra))
+    local link=stage..'/synthetic-ignore-link'
+    assert(FS.link(chapter,link,true))
+    confirm(true):onClose()
+    assert(os.remove(link))
     local confirmation=confirm()
     local old_view=host.shelf_view
     confirmation.ok_callback()
