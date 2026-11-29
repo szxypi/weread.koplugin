@@ -125,6 +125,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             local original_requests=server_requests()
             set_offline(true)
             local Reader=require('apps/reader/readerui')
+            local lfs=require('libs/libkoreader-lfs')
             local uid=tostring(job.chapters[1].chapterUid)
             local receipt_path=Content.full_download_checkpoint_path(job.workspace,job.chapters[1],1)
             local receipt=read(receipt_path)
@@ -141,6 +142,27 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             end
             local body_path=Content.full_download_chapter_path(job.workspace,job.chapters[1],1)
             local body=read(body_path)
+            if restart then
+                local saved_book=book(host)
+                local catalog_path=assert(Content.catalog_cache_path(host.settings,saved_book))
+                local catalog=read(catalog_path)
+                local scratch=Content.book_resolved_dir(host.settings,id,saved_book)..'/synthetic-cache-to-clear.bin'
+                write(scratch,'Removable test cache')
+                assert(host.library_db:putChapters(id,{}) and not host.library_db:getChapters(id))
+                host:closeWeReadUI()
+                local cleared=false
+                host:confirmClearBookCache(id,saved_book.title,function() cleared=true end)
+                local cleanup=assert(host.book_cache_cleanup_job)
+                assert(cleanup.items[1].preview.resume_downloads and cleanup.dialog.text:find(
+                    require('weread.lib.i18n').tr('Unfinished EPUB downloads keep their saved chapters and catalog.'),1,true))
+                cleanup.dialog.ok_callback()
+                pump(function() return not host.book_cache_cleanup_job end)
+                assert(cleared and not lfs.symlinkattributes(scratch) and read(catalog_path)==catalog
+                    and read(body_path)==body and read(receipt_path)==receipt
+                    and assert(store:read(id,current)).revision==plan.revision,
+                    'clearing offline cache removed or changed a paused download')
+                assert(server_requests()==original_requests,'offline cache cleanup contacted the server')
+            end
             local stale_parent=open_picker()
             pump(function() return stale_parent._shelf_popup and stale_parent._shelf_popup.item_table end)
             local stale=stale_parent._shelf_popup
@@ -152,7 +174,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             pump(function() return info~=nil end)
             assert(info==require('weread.lib.i18n').tr(
                 'This saved chapter could not be opened. Check storage or reconnect to continue the download.'))
-            assert(not Reader.instance and not book(host).cached_chapters[uid],'corrupt chapter was published')
+            assert(not Reader.instance and not (book(host).cached_chapters or {})[uid],'corrupt chapter was published')
             host.showInfo=show
             write(body_path,body)
             local stray=job.workspace.asset_dir..'/unreferenced-image.part'
@@ -177,10 +199,17 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 assert(assert(store:read(id,current)).revision==plan.revision,'reading changed the saved plan')
             end
             if restart then
+                if selected then
+                    local first=read_saved(1)
+                    assert(require('weread.lib.position_source').read_document(first.document,id,job.chapters[1].chapterUid))
+                    close_saved()
+                end
                 local reader=read_saved(3)
                 local target_uid=tostring(job.chapters[3].chapterUid)
                 local filename=reader.document.file
                 local source=reader.weread.source_position
+                local sync=reader.weread.progress_sync
+                pump(function() return sync.local_position and not sync.offline_open end)
                 assert(reader.document:getPageCount()>2)
                 reader.rolling:onGotoPage(3)
                 source:on_view_changed(true)
@@ -297,7 +326,6 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                         return filename,stage
                     end
                     choose(direction)
-                    local lfs=require('libs/libkoreader-lfs')
                     local pending
                     pump(function()
                         for filename in lfs.dir(job.book.cache_dir) do

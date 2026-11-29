@@ -210,6 +210,12 @@ function M.show(host,ids,title,on_cleared,copy)
             job.files,size(job.bytes))
     end
     for _i,item in ipairs(job.items) do
+        if item.preview.resume_downloads then
+            text=text..'\n\n'.._('Unfinished EPUB downloads keep their saved chapters and catalog.')
+            break
+        end
+    end
+    for _i,item in ipairs(job.items) do
         if item.translation_token and item.translation_token.generation then
             text=text..'\n\n'.._('Interrupted translation downloads will also be removed.')
             break

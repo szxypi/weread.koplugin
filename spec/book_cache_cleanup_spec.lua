@@ -83,6 +83,20 @@ expect(ok and reason=='done' and job.files==5 and not files[root..'/full.epub'],
 expect(files[root..'/reading_state.json'].data=='opaque dispatch journal and pending positions'
     and files[root..'/reading_state.json.tmp'] and files[root..'/full.sdr/metadata.epub.lua'],'reading journal or native notes erased')
 expect(Model.scan(root,'900001').files==0,'record-only book counted as downloaded content')
+fixture()
+local full_resume=root..'/.weread-download-resume-full'
+local selected_resume=root..'/.weread-download-resume-selected'
+for _,workspace in ipairs({full_resume,selected_resume}) do
+    put(workspace,nil,'directory')
+    put(workspace..'/text',nil,'directory')
+    put(workspace..'/text/chapter.xhtml','saved chapter')
+end
+plan=Model.scan(root,'900001')
+expect(plan.files==4 and plan.resume_downloads,'cleanup preview included a paused EPUB download or its catalog')
+job=begin(plan);ok,reason=Model.step(job);job.lease:release()
+expect(ok and reason=='done' and not files[root..'/full.epub'] and files[root..'/catalog.json']
+    and files[full_resume..'/text/chapter.xhtml'] and files[selected_resume..'/text/chapter.xhtml'],
+    'cache cleanup removed paused chapters or their catalog')
 for _,change in ipairs({'id','conflict','paths','chapter_type','annotation_type','outside_annotation','root_name','link','pending','download','capacity'}) do
     fixture();local scanroot=root
     if change=='id' then tokens.valid.book_id='900002'

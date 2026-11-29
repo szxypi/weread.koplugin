@@ -1,5 +1,6 @@
 -- Delete download material while retaining reading journals and native notes.
 local Operation = require('weread.lib.book_operation')
+local Content = require('weread.lib.content')
 local M = { MAX_ENTRIES=16384, MAX_DEPTH=24, MAX_METADATA=2*1024*1024 }
 local function fs() return require('libs/libkoreader-lfs') end
 local function fail(reason) error('book_cleanup/'..reason,0) end
@@ -89,6 +90,17 @@ function M.scan(root,id,selected_path,chapter_uid)
         if not same(owner,fs().symlinkattributes(root)) then fail('changed') end
         return plan
     end
+    -- Staged EPUB chapters belong to download recovery. Their saved catalog
+    -- may be the only copy available when the database has no chapter list.
+    local resume_paths={}
+    for _,selected in ipairs({false,true}) do
+        local path=Content.full_download_workspace_dir(root,selected)
+        if fs().symlinkattributes(path,'mode')=='directory' then
+            resume_paths[path]=true
+            plan.resume_downloads=true
+        end
+    end
+    if plan.resume_downloads then resume_paths[root..'/catalog.json']=true end
     local count=0
     local function walk(path,depth)
         if depth>M.MAX_DEPTH then fail('capacity') end
@@ -104,7 +116,7 @@ function M.scan(root,id,selected_path,chapter_uid)
             local child=path..'/'..name;local info=fs().symlinkattributes(child)
             if not info or info.mode~='file' and info.mode~='directory' then fail('ownership') end
             if name:match('^%.mp%-pending%-') or name:match('^%.mp%-download%-') then fail('busy') end
-            if M.retained(name,info.mode=='directory') then plan.retained=plan.retained+1
+            if resume_paths[child] or M.retained(name,info.mode=='directory') then plan.retained=plan.retained+1
             elseif info.mode=='directory' then
                 plan.directories[child]=info
                 local preserved=plan.retained;walk(child,depth+1)
