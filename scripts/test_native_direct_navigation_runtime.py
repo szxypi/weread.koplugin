@@ -119,7 +119,7 @@ def run_cases(runtime,server,candidate,selected):
                     server.interrupt_catalog=Path(root)/'interrupt-catalog'
                     server.catalog_interruptions=0
                     server.hierarchical=mode in ('online','legacy','gap_online')
-                    installed = mode in ('full','adjacent_resume')
+                    installed = mode in ('full','adjacent_resume','bookmark_drafts')
                     payload=dict(credentials=credentials,mock_endpoint=endpoint,mode='full' if installed else mode,plugin_profile=installed)
                     if installed or mode in ('online','legacy','gap_online'):
                         (Path(root)/'settings').mkdir();(Path(root)/'plugins').mkdir()
@@ -128,6 +128,18 @@ def run_cases(runtime,server,candidate,selected):
                         input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=150)
                     saved=frame(child,'WEREAD_DIRECT_NAV_PREPARED=')
                     assert '37' in saved and (('38' in saved)==(installed or mode in ('two','copies'))) and (('39' in saved)==(mode in ('gap','gap_online')))
+                    if mode=='bookmark_drafts':
+                        command=[str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_bookmark_draft_probe.lua'),str(REPO)]
+                        options=dict(first=saved['37'],second=saved['38'])
+                        child=subprocess.run(command,input=json.dumps(dict(options,stage='save')),text=True,
+                                             env=env,cwd=runtime,capture_output=True,timeout=100)
+                        result=frame(child,'WEREAD_BOOKMARK_DRAFT=')
+                        assert result.get('ok') and result.get('anchor')
+                        child=subprocess.run(command,input=json.dumps(dict(options,stage='reopen',anchor=result['anchor'])),
+                                             text=True,env=env,cwd=runtime,capture_output=True,timeout=100)
+                        assert frame(child,'WEREAD_BOOKMARK_DRAFT=')==dict(ok=True,network_blocked=True,cross_chapter=True)
+                        assert server.chapters==['37','38'] and server.valid and not server.leaked
+                        continue
                     if mode=='adjacent_resume':
                         for stage,path in (('adjacent_close',saved['37']),('reopen',saved['38'])):
                             child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_home_resume_probe.lua'),str(REPO)],
@@ -177,5 +189,7 @@ if __name__=='__main__':
     group=parser.add_mutually_exclusive_group()
     group.add_argument('--full-only',action='store_true')
     group.add_argument('--adjacent-resume-only',action='store_true')
+    group.add_argument('--bookmark-drafts-only',action='store_true')
     args=parser.parse_args()
-    run(args.koreader.resolve(),('full',) if args.full_only else ('adjacent_resume',) if args.adjacent_resume_only else None)
+    run(args.koreader.resolve(),('full',) if args.full_only else ('adjacent_resume',) if args.adjacent_resume_only
+        else ('bookmark_drafts',) if args.bookmark_drafts_only else None)

@@ -148,6 +148,17 @@ local function mark_references(settings,owner,book)
                 end
             end
         end
+        local bookmarks=query('SELECT type FROM sqlite_master WHERE name=? COLLATE NOCASE','bookmark_drafts')
+        if #bookmarks>0 then
+            assert(#bookmarks==1 and bookmarks[1][1]=='table')
+            local rows=query('SELECT reference_id FROM bookmark_drafts WHERE book_id=? LIMIT 17',book)
+            assert(#rows<=16)
+            local Bookmark=require('weread.lib.bookmark_reference')
+            for _,row in ipairs(rows) do
+                local reference=Bookmark.parse(row[1])
+                if reference then value.chapters[reference.chapter_uid]=true else value.unverified=true end
+            end
+        end
         return value
     end)
     pcall(db.close,db)

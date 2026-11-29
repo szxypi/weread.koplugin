@@ -12,9 +12,10 @@ local function active(settings,native,web,current)
     local ok,value=pcall(current)
     return ok and value==true and Access.matches(settings,native) and Currentness.matches(settings,web)
 end
-local function verified(client,settings,entry,file,native,web,current)
-    local raw,why,_,_,format=Position.verified_source(client,settings,entry,file,native,web,current,{allow_txt=true})
-    return raw,why,format
+local function verified(client,settings,entry,file,native,web,current,resolve_index)
+    local raw,why,_,index,format=Position.verified_source(client,settings,entry,file,native,web,current,
+        {allow_txt=true,resolve_index=resolve_index})
+    return raw,why,format,index
 end
 function M.capture(client,settings,entry,file,input,native,web,current,bookmark,library)
     if type(current)~='function' or not Path.contains(settings,file) or not active(settings,native,web,current) then return nil,'invalid' end
@@ -53,10 +54,11 @@ local function cached(settings,library,entry,file,scope)
     end
     return cached_source(library,pinned,file,live)
 end
-function M.capture_cached(settings,library,entry,file,input,scope)
+function M.capture_cached(settings,library,entry,file,input,scope,bookmark)
     local raw,why,format=cached(settings,library,entry,file,scope)
     if not raw then return nil,why end
-    local row,reason=Reference.capture_direct(input,entry,file,raw,format)
+    local reference=bookmark and require('weread.lib.bookmark_reference') or Reference
+    local row,reason=reference.capture_direct(input,entry,file,raw,format,bookmark==true)
     if not settings:auth_scope_matches(scope) then return nil,'session_changed' end
     return row,reason
 end
@@ -86,7 +88,7 @@ function M.restore_downloaded(settings,library,scope,book_id,key)
         end
     end
 end
-function M.verify(client,settings,native,row,file,current,bookmark)
+function M.verify(client,settings,native,row,file,current,bookmark,draft)
     if type(current)~='function' or not Path.contains(settings,file) or type(native)~='table'
         or type(native.scope)~='table' or not Access.matches(settings,native) then return nil,'invalid' end
     local web=Currentness.capture(settings)
@@ -95,10 +97,11 @@ function M.verify(client,settings,native,row,file,current,bookmark)
     if not live() then return nil,'session_changed' end
     local entry=Cache.identify(settings,native.scope.vid,file,live)
     if not entry or not live() then return nil,'source_changed' end
-    local raw,why,format=verified(client,settings,entry,file,native,web,live)
+    local resolve_index=bookmark and draft and type(row)=='table' and row.chapterIdx==nil
+    local raw,why,format,index=verified(client,settings,entry,file,native,web,live,resolve_index)
     if not raw then return nil,why end
     local ref=bookmark and require('weread.lib.bookmark_reference') or Reference
-    local checked,reason=ref.verify_direct(row,entry,file,raw,format)
+    local checked,reason=ref.verify_direct(row,entry,file,raw,format,resolve_index and index or nil)
     if not live() then return nil,'session_changed' end
     return checked,reason,entry.book_version,format
 end

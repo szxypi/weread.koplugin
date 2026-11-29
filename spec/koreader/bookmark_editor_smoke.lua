@@ -32,13 +32,25 @@ return function(reader,plugin,pump,shot,clean_popups,row,tap,request,same)
         pump(function() return not owner.mark_editor end)
         local top=UI:getTopmostVisibleWidget();if top~=owner.menu then UI:close(top) end
     end
-    clean_popups(reader);open();row(owner,'Save cloud bookmark');wait_preview();shot('bookmark-native-confirmation')
+    clean_popups(reader)
+    local connectivity,network=plugin.isNetworkConnected,plugin.isNetworkOnline
+    plugin.isNetworkConnected=function() return false end
+    plugin.isNetworkOnline=plugin.isNetworkConnected
+    open();assert(owner.offline_source);row(owner,'Save bookmark locally')
+    assert(#assert(Journal:drafts())==1 and request('/__state').bookmark_posts==before.bookmark_posts)
+    Selection.cancel(plugin);clean_popups(reader)
+    open();row(owner,'Local bookmark drafts')
+    pump(function() local popup=owner.menu._shelf_popup;return popup and popup.item_table end)
+    assert(#owner.menu._shelf_popup.item_table==1);owner.menu._shelf_popup.item_table[1].callback()
+    plugin.isNetworkConnected,plugin.isNetworkOnline=connectivity,network
+    tap(owner,'submit_bookmark_draft');wait_preview();shot('bookmark-native-confirmation')
     assert(owner.mark_editor.service.preview.operation=='bookmark_create')
     request('/__control',{selection_thought_mode='empty'});tap(owner,'confirm_highlight_change');notice()
     request('/__control',{selection_thought_mode='plain'})
     local state=request('/__state');local id
     for key,value in pairs(state.selection_marks) do if not before.selection_marks[key] then assert(not id and value.type==0);id=key end end
     assert(id and state.bookmark_posts==1 and Journal:read().phase=='idle')
+    assert(#assert(Journal:drafts())==0,'confirmed bookmark left its submitted draft')
     plugin._bookmark_offline_fixture=Json.decode(Json.encode(state.selection_marks[id]))
     plugin._bookmark_offline_fixture.bookmarkId='synthetic-bookmark-offline'
     Selection.cancel(plugin);clean_popups(reader)

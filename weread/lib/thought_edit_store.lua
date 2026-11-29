@@ -24,7 +24,12 @@ function M:new(library,codec,options)
     options=options or {}
     assert(options.variant==nil or options.variant=='marks','invalid write journal')
     return setmetatable({library=library,codec=codec,nonce=options.nonce or nonce,contract=options.contract or Contract,
+        draft_table=options.variant=='marks' and 'bookmark_drafts' or 'thought_drafts',
         state_table=options.variant=='marks' and 'mark_write_state' or 'thought_write_state'},self)
+end
+local function draft_operation(self,operation)
+    if self.draft_table=='bookmark_drafts' then return operation=='bookmark_create' end
+    return operation=='create' or operation=='edit'
 end
 function M.draft_key(book,operation,reference) return Crypto.sha256_hex(book..'\0'..operation..'\0'..reference) end
 local function run(self,task,write)
@@ -36,7 +41,7 @@ local function run(self,task,write)
         db:exec([[CREATE TABLE IF NOT EXISTS ]]..self.state_table..[[ (
             id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL,payload TEXT NOT NULL
             CHECK(length(CAST(payload AS BLOB))<=8192))]])
-        db:exec([[CREATE TABLE IF NOT EXISTS thought_drafts (
+        db:exec([[CREATE TABLE IF NOT EXISTS ]]..self.draft_table..[[ (
             draft_key TEXT PRIMARY KEY,book_id TEXT NOT NULL,operation TEXT NOT NULL,reference_id TEXT NOT NULL,
             base_hash TEXT NOT NULL,content TEXT NOT NULL,token TEXT NOT NULL,serial INTEGER NOT NULL,
             CHECK(length(CAST(content AS BLOB))<=131072))]])
@@ -99,6 +104,14 @@ function M:begin(metadata,scope,revision,draft)
         if draft then
             key,version=draft.draft_key,draft.token
             if not Contract.hash(key) or not token(version) then error('thought_store/draft',0) end
+            if self.draft_table=='bookmark_drafts' then
+                if metadata.operation~='bookmark_create' or key~=M.draft_key(metadata.book_id,metadata.operation,metadata.target_id) then
+                    error('thought_store/draft_changed',0)
+                end
+                local stored=statement(db,'SELECT token FROM bookmark_drafts WHERE draft_key=? AND book_id=? AND operation=?',
+                    key,metadata.book_id,metadata.operation)
+                if not stored or stored[1]~=version then error('thought_store/draft_changed',0) end
+            end
         end
         return save(self,db,previous,{phase='prepared',id=id,epoch=scope.epoch,metadata=copy,draft_key=key,draft_token=version})
     end,true)
@@ -123,38 +136,38 @@ function M:finish(record,phase,keep_draft)
         if previous.phase~=phase or not matches(previous,record) then error('thought_store/replaced',0) end
         save(self,db,previous,{phase='idle'})
         if phase=='pending' and not keep_draft and previous.draft_key~='' then
-            statement(db,'DELETE FROM thought_drafts WHERE draft_key=? AND token=?',previous.draft_key,previous.draft_token)
+            statement(db,'DELETE FROM '..self.draft_table..' WHERE draft_key=? AND token=?',previous.draft_key,previous.draft_token)
         end
         return true
     end,true)==true
 end
 function M:save_draft(book,operation,reference,base_hash,content,expected)
-    if not require('weread.lib.my_cloud_marks').display_id(book) or operation~='create' and operation~='edit'
+    if not require('weread.lib.my_cloud_marks').display_id(book) or not draft_operation(self,operation)
         or not Contract.key(reference) or not Contract.hash(base_hash) or not Contract.valid_content(content)
         or expected~=nil and expected~=false and not token(expected) then return nil,'invalid' end
     local version=self.nonce();if not token(version) then return nil,'storage' end
     local key=M.draft_key(book,operation,reference)
     return run(self,function(db)
-        local count,bytes=db:rowexec('SELECT COUNT(*),COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM thought_drafts')
+        local count,bytes=db:rowexec('SELECT COUNT(*),COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM '..self.draft_table)
         count,bytes=tonumber(count),tonumber(bytes)
         if count>M.MAX_DRAFTS or bytes>M.MAX_DRAFT_BYTES then error('thought_store/quota',0) end
-        local previous=statement(db,'SELECT length(CAST(content AS BLOB)),token FROM thought_drafts WHERE draft_key=?',key)
+        local previous=statement(db,'SELECT length(CAST(content AS BLOB)),token FROM '..self.draft_table..' WHERE draft_key=?',key)
         if expected~=nil and (expected==false and previous or expected~=false and (not previous or previous[2]~=expected)) then
             error('thought_store/draft_changed',0)
         end
         if count+(previous and 0 or 1)>M.MAX_DRAFTS or bytes-(previous and previous[1] or 0)+#content>M.MAX_DRAFT_BYTES then error('thought_store/quota',0) end
-        local serial=tonumber(db:rowexec('SELECT COALESCE(MAX(serial),0)+1 FROM thought_drafts'));if not integer(serial) then error('thought_store/serial',0) end
-        statement(db,[[INSERT INTO thought_drafts(draft_key,book_id,operation,reference_id,base_hash,content,token,serial) VALUES(?,?,?,?,?,?,?,?)
+        local serial=tonumber(db:rowexec('SELECT COALESCE(MAX(serial),0)+1 FROM '..self.draft_table));if not integer(serial) then error('thought_store/serial',0) end
+        statement(db,[[INSERT INTO ]]..self.draft_table..[[(draft_key,book_id,operation,reference_id,base_hash,content,token,serial) VALUES(?,?,?,?,?,?,?,?)
             ON CONFLICT(draft_key) DO UPDATE SET base_hash=excluded.base_hash,content=excluded.content,token=excluded.token,serial=excluded.serial]],key,book,operation,reference,base_hash,content,version,serial)
         return {draft_key=key,book_id=book,operation=operation,reference_id=reference,base_hash=base_hash,content=content,token=version,serial=serial}
     end,true)
 end
 local DRAFT_SELECT=[[SELECT draft_key,book_id,operation,reference_id,base_hash,
-    CASE WHEN length(CAST(content AS BLOB))<=131072 THEN content ELSE NULL END,token,serial FROM thought_drafts]]
-local function decode_draft(row)
+    CASE WHEN length(CAST(content AS BLOB))<=131072 THEN content ELSE NULL END,token,serial FROM ]]
+local function decode_draft(self,row)
     local serial=tonumber(row[8])
     if not Contract.hash(row[1]) or not require('weread.lib.my_cloud_marks').display_id(row[2])
-        or row[3]~='create' and row[3]~='edit' or not Contract.key(row[4]) or not Contract.hash(row[5])
+        or not draft_operation(self,row[3]) or not Contract.key(row[4]) or not Contract.hash(row[5])
         or row[1]~=M.draft_key(row[2],row[3],row[4]) or not Contract.valid_content(row[6])
         or not token(row[7]) or not integer(serial) then error('thought_store/draft',0) end
     return {draft_key=row[1],book_id=row[2],operation=row[3],reference_id=row[4],base_hash=row[5],
@@ -179,7 +192,7 @@ local function read_drafts(self,task,empty)
     end
     local ok,value=pcall(function()
         if library:accountKey()~=account then error('thought_store/account',0) end
-        local schema=statement(db,"SELECT type FROM sqlite_master WHERE name='thought_drafts' COLLATE NOCASE")
+        local schema=statement(db,'SELECT type FROM sqlite_master WHERE name=? COLLATE NOCASE',self.draft_table)
         if not schema then return empty end
         if schema[1]~='table' then error('thought_store/schema',0) end
         return task(db)
@@ -190,12 +203,12 @@ local function read_drafts(self,task,empty)
 end
 local function list_drafts(self,project)
     return read_drafts(self,function(db)
-        local stmt=db:prepare(DRAFT_SELECT..' ORDER BY serial DESC LIMIT ?')
+        local stmt=db:prepare(DRAFT_SELECT..self.draft_table..' ORDER BY serial DESC LIMIT ?')
         local values={};local ok=pcall(function()
             local row=stmt:bind(M.MAX_DRAFTS+1):step()
             while row do
                 if #values>=M.MAX_DRAFTS then error('thought_store/draft',0) end
-                local draft=decode_draft(row)
+                local draft=decode_draft(self,row)
                 values[#values+1]=project and project(draft) or draft
                 row=stmt:step()
             end
@@ -214,12 +227,12 @@ end
 function M:draft(key)
     if not Contract.hash(key) then return nil end
     return read_drafts(self,function(db)
-        local stmt=db:prepare(DRAFT_SELECT..' WHERE draft_key=? LIMIT 2')
+        local stmt=db:prepare(DRAFT_SELECT..self.draft_table..' WHERE draft_key=? LIMIT 2')
         local ok,value=pcall(function()
             local row=stmt:bind(key):step()
             if not row then return nil end
             if row[1]~=key or stmt:step() then error('thought_store/draft_identity',0) end
-            return decode_draft(row)
+            return decode_draft(self,row)
         end)
         stmt:close()
         if not ok then error('thought_store/draft',0) end
@@ -228,10 +241,14 @@ function M:draft(key)
 end
 function M:delete_draft(draft)
     if type(draft)~='table' or not Contract.hash(draft.draft_key) or not token(draft.token) then return false end
-    return run(self,function(db)
-        local old=statement(db,'SELECT token FROM thought_drafts WHERE draft_key=?',draft.draft_key)
+    return run(self,function(db,account)
+        if self.draft_table=='bookmark_drafts' then
+            local record=read(self,db,account)
+            if record.draft_key==draft.draft_key and record.draft_token==draft.token then return false end
+        end
+        local old=statement(db,'SELECT token FROM '..self.draft_table..' WHERE draft_key=?',draft.draft_key)
         if not old or old[1]~=draft.token then return false end
-        statement(db,'DELETE FROM thought_drafts WHERE draft_key=? AND token=?',draft.draft_key,draft.token);return true
+        statement(db,'DELETE FROM '..self.draft_table..' WHERE draft_key=? AND token=?',draft.draft_key,draft.token);return true
     end,true)==true
 end
 return M

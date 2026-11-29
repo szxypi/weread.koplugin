@@ -41,6 +41,8 @@ local function stop(host,owner)
     if notes then notes.cancel_saved(host,owner.menu) end
     Editor.cancel(host,owner)
     require('weread.ui.mark_editor').cancel(host,owner)
+    local navigation=package.loaded['weread.ui.my_mark_navigation']
+    if navigation then navigation.cancel(host,owner) end
     if owner.task then UI:unschedule(owner.task);owner.task=nil end
     if owner.worker then owner.worker:cancel() end
 end
@@ -60,11 +62,18 @@ render=function(host,owner)
     if not current(host,owner) then return end
     local items={}
     if owner.reference then
-        if owner.offline_source then items[#items+1]={text=_('Offline draft uses cached chapter text. The source is checked again before submission.'),select_enabled=false} end
+        if owner.offline_source then items[#items+1]={text=_(owner.bookmarks
+            and 'Save the bookmark locally and submit it later when connected.'
+            or 'Offline draft uses cached chapter text. The source is checked again before submission.'),select_enabled=false} end
         if not owner.offline_source then
         items[#items+1]={text=_(owner.bookmarks and 'Save cloud bookmark' or 'Save highlight'),callback=function()
             if current(host,owner) then require('weread.ui.mark_editor').start(host,owner,owner.bookmarks and 'bookmark_create' or 'create',owner.reference,current,render) end
         end}
+        end
+        if owner.bookmarks then
+            items[#items+1]={text=_('Save bookmark locally'),callback=function()
+                require('weread.ui.mark_editor').save_bookmark_draft(host,owner,current)
+            end}
         end
         items[#items+1]={text=_(owner.bookmarks and 'Bookmark source preview' or 'Quoted text'),callback=function()
             if current(host,owner) then Popup.show(owner.menu,require('weread.ui.thought_text').viewer{
@@ -95,7 +104,13 @@ render=function(host,owner)
                 end}
             end
         end
-    else items[#items+1]={text=_(owner.bookmarks and 'Checking bookmark position…' or 'Checking selected text…'),select_enabled=false} end
+    else items[#items+1]={text=_(owner.error_message
+        or (owner.bookmarks and 'Checking bookmark position…' or 'Checking selected text…')),select_enabled=false} end
+    if owner.bookmarks then
+        items[#items+1]={text=_('Local bookmark drafts'),callback=function()
+            if current(host,owner) then require('weread.ui.mark_editor').bookmark_drafts(host,owner,current,render) end
+        end}
+    end
     if not owner.bookmarks then
     items[#items+1]={text=_('Local thought drafts'),callback=function()
         if current(host,owner) then Editor.drafts(host,owner,current,render) end
@@ -123,8 +138,7 @@ function M.open(host,selection,bookmark)
         ) or bookmark and host.ui.highlight and host.ui.highlight.selected_text
         or host._translation_mode and host._translation_mode~='original' then return false end
     if not bookmark and #selection.text>4096 then host:showInfo(_('Select less text to write a WeRead thought.'));return false end
-    local offline_source=direct and not NetworkLink.available(host)
-    if offline_source and bookmark then host:showOffline(_('Bookmark'));return false end
+    local offline_source=(direct or bookmark) and not NetworkLink.available(host)
     local mode=host.ui.view and host.ui.view.view_mode or 'page'
     local owner={id=id,document=document,source_file=document.file,mode=mode,location=Context.location(document,mode),
         viewport_height=mode=='scroll' and viewport_height(host) or nil,
@@ -136,7 +150,6 @@ function M.open(host,selection,bookmark)
         owner.native=NativeAccess.capture(host.settings);owner.web=Currentness.capture(host.settings)
         if not owner.native or owner.native.renewal_pending or not owner.web or not owner.web.web
             or not owner.web.web.cookies or owner.web.web.cookies.wr_vid~=owner.scope.vid then
-            if bookmark then host:showInfo(_('Sign in and authorize E-Ink access before checking this position.'));return false end
             owner.offline_source=true
         end
     end
@@ -159,7 +172,10 @@ function M.open(host,selection,bookmark)
             or direct and owner.error=='rate_limited' and 'WeRead is limiting requests. Please try again later.'
             or bookmark and 'This page could not be matched to a bookmark position in the original source. Try a text page or download this chapter again.'
             or 'This selection could not be matched to the original source. Try another passage or download this chapter again.'
-        M.cancel(host);host:showInfo(_(message))
+        if bookmark then
+            owner.error_message='This page could not be matched to a bookmark position in the original source. Try a text page or download this chapter again.'
+            render(host,owner)
+        else M.cancel(host);host:showInfo(_(message)) end
     end
     local function begin_capture()
     local function direct_metadata(doc,book,render_path)
@@ -206,12 +222,12 @@ function M.open(host,selection,bookmark)
                 local function active() return host.settings:auth_scope_matches(owner.scope) end
                 local refs=require('weread.lib.native_direct_reference')
                 if owner.offline_source then
-                    row,reason=refs.capture_cached(host.settings,host.library_db,owner.direct_entry,owner.source_file,input,owner.scope)
+                    row,reason=refs.capture_cached(host.settings,host.library_db,owner.direct_entry,owner.source_file,input,owner.scope,bookmark)
                 else
                     row,reason=refs.capture(host.client,host.settings,owner.direct_entry,
                         owner.source_file,input,owner.native,owner.web,active,bookmark,host.library_db)
-                    if not row and not bookmark and local_fallback[reason] then
-                        local draft=refs.capture_cached(host.settings,host.library_db,owner.direct_entry,owner.source_file,input,owner.scope)
+                    if not row and local_fallback[reason] then
+                        local draft=refs.capture_cached(host.settings,host.library_db,owner.direct_entry,owner.source_file,input,owner.scope,bookmark)
                         if draft then return {reference=draft,offline=true} end
                     end
                 end
@@ -224,8 +240,11 @@ function M.open(host,selection,bookmark)
                 return
             end
             local row=type(result)=='table' and result.reference
-            if not row or not (bookmark and Bookmark or Reference).valid(row,id) then unavailable(type(result)=='table' and result.reason);return end
-            owner.offline_source=owner.offline_source or result.offline==true
+            local local_source=owner.offline_source or type(result)=='table' and result.offline==true
+            if not row or not (bookmark and Bookmark or Reference).valid(row,id,direct and local_source==true) then
+                unavailable(type(result)=='table' and result.reason);return
+            end
+            owner.offline_source=local_source
             owner.reference=row;render(host,owner)
         end)
         if not started then unavailable() end
@@ -238,7 +257,8 @@ function M.open(host,selection,bookmark)
         local entry=require('weread.lib.native_direct_cache').identify(host.settings,owner.scope.vid,owner.source_file,function()
             return host.settings:auth_scope_matches(owner.scope)
         end)
-        return {entry=entry,offline=entry~=nil and (owner.offline_source or not host:isNetworkOnline())}
+        return {entry=entry,offline=entry~=nil and (owner.offline_source or not host:isNetworkOnline()
+            or bookmark==true and entry.chapter_idx==nil)}
     end,function(result)
         if not current(host,owner) then
             if host._selection_thought_owner==owner then M.cancel(host) end
@@ -247,7 +267,6 @@ function M.open(host,selection,bookmark)
         local e=type(result)=='table' and result.entry
         if not e or e.book_id~=id or not require('weread.lib.native_direct_cache').valid_entry(e,id,owner.scope.vid) then unavailable();return end
         owner.offline_source=result.offline==true
-        if owner.offline_source and bookmark then M.cancel(host);host:showOffline(_('Bookmark'));return end
         owner.direct_entry=e;begin_capture()
     end)
     if not started then unavailable();return false end

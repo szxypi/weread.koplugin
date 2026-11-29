@@ -10,8 +10,16 @@ local Crypto=require('weread.lib.crypto')
 local M={}
 local function fail(reason) error('bookmark_reference/'..reason,0) end
 local function key(uid,point,sha) return 'bookmark:'..uid..':'..point..':'..sha end
-function M.valid(row,book)
-    local source=type(row)=='table' and (Marks.id(book) and Currentness.expected(row.source) or Currentness.expected_cb(row.source))
+function M.parse(value)
+    if type(value)~='string' or #value>100 then return nil end
+    local uid,point,sha=value:match('^bookmark:([1-9]%d*):(%d+):([a-f0-9]+)$')
+    if not uid or #uid>10 or tonumber(uid)>2147483647 or not Point.point(point) or #sha~=64 then return nil end
+    return {chapter_uid=uid,raw_sha256=sha}
+end
+function M.valid(row,book,local_draft)
+    if type(row)~='table' then return false end
+    local source=Marks.id(book) and Currentness.expected(row.source) or Currentness.expected_cb(row.source)
+    if not source and local_draft==true and row.chapterIdx==nil then source=Currentness.unindexed_source(row.source) end
     return source~=nil and Marks.display_id(book)==book and source.book_id==book and row.bookmark==true and row.type==0
         and Point.can_locate(row) and tostring(row.chapterUid)==source.chapter_uid and row.chapterIdx==source.chapter_idx
         and row.bookmarkId==key(source.chapter_uid,row.range,source.raw_sha256)
@@ -41,11 +49,11 @@ local function guarded(task)
     if ok then return value end
     return nil,type(value)=='string' and value:match('^bookmark_reference/[a-z_]+$') and value or 'bookmark_reference/unavailable'
 end
-local function reference(book,uid,index,value)
-    if index==nil then fail('catalog') end
+local function reference(book,uid,index,value,local_draft)
+    if index==nil and not local_draft then fail('catalog') end
     local row={bookmark=true,type=0,bookmarkId=key(uid,value.range,value.raw_sha256),range=value.range,chapterUid=tonumber(uid),chapterIdx=index,
         markText=value.markText,source={book_id=book,chapter_uid=uid,chapter_idx=index,raw_sha256=value.raw_sha256,raw_bytes=value.raw_bytes}}
-    if not M.valid(row,book) then fail('reference') end;return row
+    if not M.valid(row,book,local_draft) then fail('reference') end;return row
 end
 function M.capture_native(input,read)
     return guarded(function()
@@ -59,17 +67,18 @@ function M.capture_native(input,read)
 end
 -- The caller verifies native and Web bytes and the account-bound cache entry
 -- before passing them here. Never infer a point from the preview alone.
-local function direct_source(entry,file,raw)
+local function direct_source(entry,file,raw,allow_missing_index)
     local function hash(value) return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$') end
     if type(entry)~='table' or not Marks.id(entry.book_id) or not Marks.id(entry.chapter_uid)
-        or type(entry.chapter_idx)~='number' or entry.chapter_idx<0 or entry.chapter_idx>1000000 or entry.chapter_idx%1~=0
+        or not (allow_missing_index and entry.chapter_idx==nil
+            or require('weread.lib.native_position_protocol').integer(entry.chapter_idx,0,1000000))
         or type(entry.book_version)~='number' or entry.book_version<0 or entry.book_version>2147483647 or entry.book_version%1~=0
         or not hash(entry.file_id) or not hash(entry.source_sha256) or type(file)~='string' or file==''
         or type(raw)~='string' or #raw<1 or #raw>Source.MAX_BYTES or Crypto.sha256_hex(raw)~=entry.source_sha256 then fail('source') end
 end
-function M.capture_direct(input,entry,file,raw,format)
+function M.capture_direct(input,entry,file,raw,format,local_draft)
     return guarded(function()
-        direct_source(entry,file,raw)
+        direct_source(entry,file,raw,local_draft)
         if type(input)~='table' or type(input.identity)~='table' or input.book_id~=entry.book_id
             or input.chapter_uid~=entry.chapter_uid or input.file~=file or input.metadata~=entry.file_id..entry.source_sha256
             or input.render_path~='OEBPS/text/chapter.xhtml' or input.identity.book_id~=entry.book_id
@@ -78,19 +87,20 @@ function M.capture_direct(input,entry,file,raw,format)
         local co=map and require('weread.lib.source_position_worker').locate_verified_map(map,input.text,input.point_offset)
         local value=co and Point.project(raw,co,format)
         if not value then fail('point') end
-        return reference(entry.book_id,entry.chapter_uid,entry.chapter_idx,value)
+        return reference(entry.book_id,entry.chapter_uid,entry.chapter_idx,value,local_draft)
     end)
 end
-function M.verify_direct(row,entry,file,raw,format)
+function M.verify_direct(row,entry,file,raw,format,draft_index)
     return guarded(function()
-        direct_source(entry,file,raw)
-        if not M.valid(row,entry.book_id) or tostring(row.chapterUid)~=entry.chapter_uid
-            or row.chapterIdx~=entry.chapter_idx or row.source.raw_sha256~=entry.source_sha256 or row.source.raw_bytes~=#raw then
+        direct_source(entry,file,raw,draft_index~=nil)
+        if not M.valid(row,entry.book_id,draft_index~=nil) or tostring(row.chapterUid)~=entry.chapter_uid
+            or row.chapterIdx~=entry.chapter_idx and not (draft_index~=nil and row.chapterIdx==nil)
+            or row.source.raw_sha256~=entry.source_sha256 or row.source.raw_bytes~=#raw then
             fail('source_changed')
         end
         local point=Point.from_mark(raw,entry.book_id,entry.chapter_uid,row,format)
         local value=point and Point.project(raw,point.chapter_offset,format)
-        local rebuilt=value and reference(entry.book_id,entry.chapter_uid,entry.chapter_idx,value)
+        local rebuilt=value and reference(entry.book_id,entry.chapter_uid,entry.chapter_idx or draft_index,value)
         if not rebuilt or rebuilt.bookmarkId~=row.bookmarkId or rebuilt.markText~=row.markText
             or rebuilt.range~=row.range then fail('source_changed') end
         return rebuilt

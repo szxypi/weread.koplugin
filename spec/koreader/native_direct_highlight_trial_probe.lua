@@ -7,6 +7,8 @@ local Device=require('device');require('document/canvascontext'):init(Device)
 local json=require('json');local size=assert(tonumber(io.stdin:read('*l')));assert(size>0 and size<=262144)
 local input=json.decode(assert(io.stdin:read(size)));local trial=assert(input.trial)
 local bookmark=trial.bookmark==true
+local local_draft=bookmark and type(input.mock_endpoint)=='string'
+local online=not local_draft
 local txt=input.plain_text==true
 assert(not txt or input.book_version==0)
 local cfg=not txt and assert(input.selection_preview)
@@ -36,6 +38,7 @@ local native='https://i.weread.qq.com';local web='https://weread.qq.com'
 local writes={[native..'/book/addBookmark']=bookmark and 'bookmark_create' or 'create',
     [native..'/book/removeBookmark']=bookmark and 'bookmark_delete' or 'delete'}
 client.request=function(self,options)
+    assert(online,'offline bookmark made a request')
     local url,headers=options.url,options.headers or {};assert(options.skip_cookie and options.persist_response_cookies==false and options.sensitive)
     local operation=writes[url]
     if operation then
@@ -80,7 +83,7 @@ local reader=Reader.instance;local library=require('weread.lib.library_db'):new(
 local entry=assert(require('weread.lib.native_direct_cache').identify(settings,scope.vid,input.path,function() return true end))
 assert(entry.book_id==input.book_id and entry.chapter_uid==input.uid and entry.source_sha256==input.source_sha256)
 local host={ui=reader,settings=settings,client=client,library_db=library,_reader_session_gen=1,
-    isNetworkConnected=function() return true end,isNetworkOnline=function() return true end,
+    isNetworkConnected=function() return online end,isNetworkOnline=function() return online end,
     showBusy=function(self,label,cancel) self.busy_message=require('ui/widget/infomessage'):new{text=label,callback=cancel};UI:show(self.busy_message) end,
     closeBusy=function(self) UI:close(self.busy_message);self.busy_message=nil end,
     showInputDialog=function(_,dialog) UI:show(dialog) end,showInfo=function(self,message) self.checked_message=message end,
@@ -89,6 +92,7 @@ local gatepath=assert(arg[3]);gate=dofile(gatepath):new({permit_writes=trial.arm
     bookmarks=bookmark,original_ids=trial.original_ids,create_body=trial.create_body,
     source_format=txt and 'web_txt' or nil},library,client,home)
 local Selection=require('weread.ui.selection_thought');assert(Selection.attach(host))
+host.closeWeReadUI=Selection.cancel
 if bookmark then
     reader.rolling:onGotoPage(1);reader.document:clearSelection();UI:forceRePaint()
     if txt then
@@ -135,11 +139,44 @@ local tr=require('weread.lib.plugin_util').tr
 local function tap(id)
     UI:forceRePaint();assert(owner.menu._shelf_popup.button_table:getButtonById(id)):onTapSelectButton()
 end
+local function choose(text)
+    for _,item in ipairs(owner.menu.item_table) do
+        if item.text==tr(text) then item.callback();return end
+    end
+    error('direct_selection_trial/missing_bookmark_action')
+end
+local Service=require('weread.lib.mark_edit_service');local journal=Service.new_journal(library,client)
+local function drafts()
+    choose('Local bookmark drafts')
+    wait(function() local popup=owner.menu._shelf_popup;return popup and popup.item_table end)
+    local items=owner.menu._shelf_popup.item_table
+    assert(#items==1)
+    items[1].callback()
+end
+if local_draft then
+    assert(owner.offline_source)
+    choose('Save bookmark locally');choose('Save bookmark locally')
+    assert(host.checked_message==tr('Bookmark draft saved on this device.') and #assert(journal:drafts())==1)
+    Selection.cancel(host)
+    reader:onClose(false);Reader:showReader(input.path)
+    wait(function() return Reader.instance and Reader.instance.document end)
+    reader=Reader.instance;host.ui=reader;host._reader_session_gen=2
+    assert(Selection.open_bookmark(host));owner=assert(host._selection_thought_owner)
+    wait(function() return owner.reference or owner.error end)
+    assert(owner.reference and owner.reference.bookmarkId==row.bookmarkId)
+    drafts();tap('open_local_bookmark')
+    wait(function() return not owner.navigation end)
+    assert(not host._selection_thought_owner,'local bookmark navigation did not finish')
+    assert(Selection.open_bookmark(host));owner=assert(host._selection_thought_owner)
+    wait(function() return owner.reference or owner.error end)
+    assert(owner.reference)
+    drafts();online=true
+end
 local function perform(kind,reference)
     host.checked_message=nil
     if kind=='create' then
-        local action;for _,item in ipairs(owner.menu.item_table) do if item.text==tr(bookmark and 'Save cloud bookmark' or 'Save highlight') then action=item.callback end end
-        assert(action);action()
+        if local_draft then tap('submit_bookmark_draft')
+        else choose(bookmark and 'Save cloud bookmark' or 'Save highlight') end
     else
         local editor=require('weread.ui.mark_editor')
         assert(editor.start(host,owner,kind,reference,function(h,o) return h._selection_thought_owner==o end))
@@ -149,7 +186,12 @@ local function perform(kind,reference)
     tap('confirm_highlight_change');wait(function() return not owner.mark_editor end)
 end
 perform('create',row)
-local Service=require('weread.lib.mark_edit_service');local journal=Service.new_journal(library,client)
+if local_draft then
+    local values=assert(journal:drafts())
+    if journal:read().phase=='pending' then
+        assert(#values==1 and not journal:delete_draft(values[1]),'pending draft was lost or removable')
+    else assert(#values==0,'confirmed draft was not removed') end
+end
 if not trial.armed then
     assert(gate:read().phase=='blocked' and journal:read().phase=='pending')
     print('WEREAD_NATIVE_THOUGHT_'..trial.rpc_token..'_RESULT='..json.encode{result='PASS',steps=0,posts=0,blocked=true});return

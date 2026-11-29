@@ -126,12 +126,13 @@ local function open_bound(host,owner,job,result,current)
         host:openFile(result.file,receive)
     end
 end
-function M.start(host,owner,row,is_current)
+function M.start(host,owner,row,is_current,local_bookmark_sha)
     M.cancel(host,owner)
     local Target=owner.local_search and require('weread.lib.cached_search_target')
         or owner.search_results and require('weread.lib.book_search_target')
         or owner.thoughts and ThoughtTarget or row.type==0 and BookmarkTarget or MarkTarget
-    if not Target.can_locate(row) then return false end
+    if not Target.can_locate(row) or local_bookmark_sha and (row.type~=0 or type(local_bookmark_sha)~='string'
+        or #local_bookmark_sha~=64 or not local_bookmark_sha:match('^[a-f0-9]+$')) then return false end
     if host.read_report and host.read_report.job then
         host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return false
     end
@@ -164,7 +165,8 @@ function M.start(host,owner,row,is_current)
     job.worker=worker
     local book=host.settings:get_book(owner.id) or {book_id=owner.id,title=''}
     local function busy()
-        host:showBusy(_(owner.search_results and 'Locating search result…' or owner.thoughts and 'Locating thought quote…'
+        host:showBusy(_(local_bookmark_sha and 'Locating local bookmark…'
+            or owner.search_results and 'Locating search result…' or owner.thoughts and 'Locating thought quote…'
             or row.type==0 and 'Locating cloud bookmark…' or 'Locating saved highlight…'),
             function() if owner.navigation==job then M.cancel(host,owner) end end)
         job.busy=host.busy_message
@@ -227,6 +229,7 @@ function M.start(host,owner,row,is_current)
     end
     handle=function(result)
         if type(result)~='table' or result.request_id~=job.request_id then fail();return end
+        if local_bookmark_sha and (not result.position or result.position.raw_sha256~=local_bookmark_sha) then fail();return end
         if result.position and result.identity and result.file then open_bound(host,owner,job,result,current);return end
         if owner.local_search then fail();return end
         if job.download_attempted or not host:isNetworkOnline() then fail();return end
@@ -290,9 +293,9 @@ function M.start(host,owner,row,is_current)
                 markText=job.row.abstract,range=job.row.range} or job.row
             local metadata=entry.file_id..entry.source_sha256..entry.key
             local hash=Contract.row_hash(mark);local point=mark.type==0
-            local online=host.isNetworkOnline and host:isNetworkOnline() or false
+            local online=not local_bookmark_sha and host.isNetworkOnline and host:isNetworkOnline() or false
             run(function()
-                return Task.prepare_direct(host.client,host.settings,host.library_db,file,entry,metadata,{mark},online)
+                return Task.prepare_direct(host.client,host.settings,host.library_db,file,entry,metadata,{mark},online,local_bookmark_sha)
             end,function(value)
                 if not file_current(entry) or type(value)~='table' or value.metadata~=metadata
                     or value.format~='web_xhtml' and value.format~='web_txt'
@@ -346,10 +349,11 @@ function M.start(host,owner,row,is_current)
                     and require('weread.lib.protocol').utf8_substr(value,#value)==value and value or ''
             end
             local target_book={book_id=owner.id,title=safe_text(book.title),author=safe_text(book.author)}
-            local online=host.isNetworkOnline and host:isNetworkOnline() or false
+            local online=not local_bookmark_sha and host.isNetworkOnline and host:isNetworkOnline() or false
             run(function()
                 local resolved,why=require('weread.lib.native_direct_note_target').resolve(host.client,host.settings,
-                    host.library_db,entry,file,target_book,mark,online,function() return host.settings:auth_scope_matches(owner.scope) end)
+                    host.library_db,entry,file,target_book,mark,online,function() return host.settings:auth_scope_matches(owner.scope) end,
+                    local_bookmark_sha)
                 return resolved or {error=why or 'unavailable'}
             end,function(result)
                 if not file_current(entry) then fail();return end
@@ -399,7 +403,7 @@ function M.start(host,owner,row,is_current)
                         pending.task=nil
                         if next_host._native_direct_note_incoming~=pending then return end
                         if not still_current() then M.cancel_incoming(next_host);return end
-                        if not M.start(next_host,incoming,job.row,still_current) then M.cancel_incoming(next_host) end
+                        if not M.start(next_host,incoming,job.row,still_current,local_bookmark_sha) then M.cancel_incoming(next_host) end
                     end
                     next_host._native_direct_note_incoming=pending;UI:scheduleIn(.1,pending.task)
                     return true

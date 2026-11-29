@@ -19,27 +19,29 @@ end
 function M.preview(client,settings,selected,input)
     local snapshot=M.observe(client,settings,selected,input.book_id)
     local metadata,direct_version,source_format
+    local reference=input.reference
     if input.operation=='create' or input.operation=='bookmark_create' then
         local bookmark=input.operation=='bookmark_create'
         if require('weread.lib.native_direct_path').contains(settings,input.source_file) then
-            local reference,why,version,format=require('weread.lib.native_direct_reference').verify(client,settings,selected,input.reference,
-                input.source_file,function() return current(settings,selected) end,bookmark)
-            if not reference then error(why=='auth_expired' and 'native_direct/auth_expired'
+            local checked,why,version,format=require('weread.lib.native_direct_reference').verify(client,settings,selected,reference,
+                input.source_file,function() return current(settings,selected) end,bookmark,input.draft~=nil)
+            if not checked then error(why=='auth_expired' and 'native_direct/auth_expired'
                 or why=='web_expired' and 'source_currentness/web_expired' or 'mark_edit/source',0) end
             if not require('weread.lib.native_position_protocol').integer(version,0,2147483647) then error('mark_edit/source',0) end
             direct_version,source_format=version,format
+            if bookmark then reference=checked end
         else
             local book=settings:get_book(input.book_id)
             if not book then error('mark_edit/source',0) end
             book.chapters=require('weread.lib.library_db'):new(settings):getChapters(input.book_id)
-            local reference,format=require(bookmark and 'weread.lib.bookmark_reference' or 'weread.lib.selection_reference')
-                .verify(input.reference,book,input.source_file)
-            if not reference or format~='web_xhtml' and format~='web_txt' then error('mark_edit/source',0) end
+            local checked,format=require(bookmark and 'weread.lib.bookmark_reference' or 'weread.lib.selection_reference')
+                .verify(reference,book,input.source_file)
+            if not checked or format~='web_xhtml' and format~='web_txt' then error('mark_edit/source',0) end
             local source=require('weread.lib.source_currentness');local access=source.capture(settings)
             if not access or not access.web or access.web.cookies.wr_vid~=selected.scope.vid then error('mark_edit/source_access',0) end
-            if Marks.id(input.book_id) then source.fetch(client,reference.source,access,format)
-            elseif format=='web_txt' then source.fetch_cb_txt(client,reference.source,access)
-            else source.fetch_cb(client,reference.source,access) end
+            if Marks.id(input.book_id) then source.fetch(client,checked.source,access,format)
+            elseif format=='web_txt' then source.fetch_cb_txt(client,checked.source,access)
+            else source.fetch_cb(client,checked.source,access) end
         end
         local auth=Auth:new(client,{expected_vid=selected.scope.vid,is_current=function() return current(settings,selected) end})
         local ok,value=pcall(auth.read_book_metadata,auth,selected.credentials,input.book_id);auth:cancel()
@@ -53,7 +55,7 @@ function M.preview(client,settings,selected,input)
         end
     end
     if not current(settings,selected) then error('mark_edit/login',0) end
-    local plan=Contract.make(client,snapshot,input.operation,input.reference,metadata,input.style,input.color,source_format)
+    local plan=Contract.make(client,snapshot,input.operation,reference,metadata,input.style,input.color,source_format)
     plan.source_format=source_format
     return plan
 end

@@ -147,8 +147,12 @@ class Handler(BaseHTTPRequestHandler):
         elif target.hostname=='i.weread.qq.com' and target.path=='/book/chapterInfos' and self.command=='POST':
             request=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             server.valid &= request==dict(bookIds=['42'],synckeys=[0],updateTimes=[0],maxfreeIdx=[0])
-            data=json.dumps(dict(data=[dict(bookId='42',updated=[dict(chapterUid=37,chapterIdx=1,title='Synthetic chapter',wordCount=500,price=0),
-                dict(chapterUid=38,chapterIdx=2,title='Next synthetic chapter',wordCount=500,price=1 if server.mode=='cross_denied' else 0)])])).encode()
+            rows=[dict(chapterUid=37,chapterIdx=1,title='Synthetic chapter',wordCount=500,price=0),
+                  dict(chapterUid=38,chapterIdx=2,title='Next synthetic chapter',wordCount=500,price=1 if server.mode=='cross_denied' else 0)]
+            if getattr(server,'unindexed_native_catalog',False):
+                for row in rows:
+                    del row['chapterIdx']
+            data=json.dumps(dict(data=[dict(bookId='42',updated=rows)])).encode()
         elif target.hostname=='i.weread.qq.com' and target.path=='/book/chapterdownload' and self.command=='GET':
             query=parse_qs(target.query,keep_blank_values=True)
             chapters=query.get('chapters',[''])[0]

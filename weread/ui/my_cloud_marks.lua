@@ -444,6 +444,13 @@ render=function(host,owner)
             if current(host,owner) then stop(host,owner);require('weread.ui.thought_editor').check(host,owner,current,render) end
         end} end
         if owner.mark_writable and not owner.thoughts then
+            if owner.bookmarks then
+                items[#items+1]={text=_('Local bookmark drafts'),callback=function()
+                    if current(host,owner) then
+                        stop(host,owner);require('weread.ui.mark_editor').bookmark_drafts(host,owner,current,render)
+                    end
+                end}
+            end
             items[#items+1]={text=_('Check last cloud mark change'),callback=function()
                 if current(host,owner) then stop(host,owner);require('weread.ui.mark_editor').check(host,owner,current,render) end
             end}

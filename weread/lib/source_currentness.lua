@@ -16,18 +16,20 @@ local function nullable(value)
     if type(json)=='table' and (value==json.null or type(json.util)=='table' and value==json.util.null) then return nil end
     return value
 end
-local function normalize_expected(value,cb)
+local function normalize_expected(value,cb,unindexed)
     if type(value)~='table' then return nil end
     local count=0;for _key in pairs(value) do count=count+1 end
     local book=cb and Access.display_book_id(value.book_id) or Access.book_id(value.book_id)
-    if count~=5 or book~=value.book_id or cb and (type(book)~='string' or book:sub(1,3)~='CB_')
-        or Access.book_id(value.chapter_uid)~=value.chapter_uid
-        or not integer(value.chapter_idx,1000000) or not hash(value.raw_sha256)
+    local uid=Access.book_id(value.chapter_uid)
+    if count~=(unindexed and 4 or 5) or not book or book~=value.book_id or cb and book:sub(1,3)~='CB_'
+        or not uid or uid~=value.chapter_uid
+        or (unindexed and value.chapter_idx~=nil or not unindexed and not integer(value.chapter_idx,1000000)) or not hash(value.raw_sha256)
         or not integer(value.raw_bytes,2*1024*1024) or value.raw_bytes<1 then return nil end
     local out={};for _i,key in ipairs(fields) do out[key]=value[key] end;return out
 end
 function M.expected(value) return normalize_expected(value,false) end
 function M.expected_cb(value) return normalize_expected(value,true) end
+function M.unindexed_source(value) return normalize_expected(value,false,true) end
 local function version(value)
     value=nullable(value)
     if value==nil then return '' end
@@ -198,15 +200,8 @@ local function fetch(client,expected_value,selected,format,options,cb,resolve_in
     if format~='web_xhtml' and format~='web_txt' then fail('format') end
     local expected
     if resolve_index then
-        if cb or type(expected_value)~='table' then fail('expected') end
-        local count,copy=0,{}
-        for key,value in pairs(expected_value) do
-            if key~='book_id' and key~='chapter_uid' and key~='raw_sha256' and key~='raw_bytes' then fail('expected') end
-            count=count+1;copy[key]=value
-        end
-        if count~=4 then fail('expected') end
-        copy.chapter_idx=0;expected=M.expected(copy)
-        if expected then expected.chapter_idx=nil end
+        if cb then fail('expected') end
+        expected=M.unindexed_source(expected_value)
     elseif cb then expected=M.expected_cb(expected_value) else expected=M.expected(expected_value) end
     local txt_guarded=options and options.cb_txt_guarded==true
         and (options.cb_initial~=nil)~=(options.cb_remote~=nil)

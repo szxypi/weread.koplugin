@@ -84,8 +84,10 @@ class Probe:
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--koreader',type=Path,required=True)
     group=parser.add_mutually_exclusive_group();group.add_argument('--cross-only',action='store_true')
-    group.add_argument('--cross-fail-only',action='store_true');group.add_argument('--txt',action='store_true');args=parser.parse_args()
+    group.add_argument('--cross-fail-only',action='store_true');group.add_argument('--txt',action='store_true')
+    group.add_argument('--unindexed-only',action='store_true');args=parser.parse_args()
     server=ThreadingHTTPServer(('127.0.0.1',0),TrialHandler);server.plain_text=args.txt
+    server.unindexed_native_catalog=args.unindexed_only
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     try:
         with tempfile.TemporaryDirectory(prefix='weread-direct-bookmark-test-',dir='/dev/shm') as directory:
@@ -93,7 +95,7 @@ def main():
             subprocess.run(['bash',str(REPO/'scripts/package_release.sh'),str(candidate)],cwd=REPO,check=True,capture_output=True)
             focused=args.cross_only or args.cross_fail_only
             for width,height,dpi in (((600,800,167),) if focused else ((600,800,167),(1264,1680,300))):
-                for armed,case in (((True,'normal'),) if focused else ((False,'normal'),(True,'normal'),(True,'lost_ack'),(True,'no_effect'))):
+                for armed,case in (((True,'normal'),) if focused or args.unindexed_only else ((False,'normal'),(True,'normal'),(True,'lost_ack'),(True,'no_effect'))):
                     server.case=case;server.mode='selection_direct_trial';server.calls=[];server.leaked=False;server.valid=True;server.mark=None;server.review=None
                     probe=Probe(server);store=BookmarkTrialStore(Backend(),native=True);report={}
                     source=dict(book_id='42',uid='37',book_version=0 if args.txt else 1,source_sha256=probe.source.payload['source_raw_sha256'],
@@ -103,7 +105,7 @@ def main():
                         '--candidate',str(candidate),'--width',str(width),'--height',str(height),'--dpi',str(dpi)]
                     credentials=probe.source.payload['selection_preview']['credentials']
                     cross=None
-                    if not args.txt and width==600 and armed and case=='normal':
+                    if not args.txt and not args.unindexed_only and width==600 and armed and case=='normal':
                         origin=dict(book_id='42',uid='37',book_version=1,source_sha256=source['source_sha256'],
                             origin_uid='38',origin_source_sha256=hashlib.sha256(BODY2.encode()).hexdigest())
                         cross_command=[sys.executable,str(REPO/'scripts/run_native_direct_personal_owner.py'),
@@ -128,7 +130,8 @@ def main():
                     assert posts==(['/book/addBookmark'] if case=='no_effect' else ['/book/addBookmark','/book/removeBookmark'] if armed else [])
                     assert server.valid and not server.leaked and server.mark is None
                     assert (store.read()[0] is None)==(case!='no_effect')
-        print('PASS: failed cross-chapter check still cleaned its synthetic bookmark' if args.cross_fail_only else
+        print('PASS: offline bookmarks used the verified Web index before submission at both sizes' if args.unindexed_only else
+            'PASS: failed cross-chapter check still cleaned its synthetic bookmark' if args.cross_fail_only else
             'PASS: supervised synthetic bookmark creation, cross-chapter verification and deletion at two sizes'
             if args.cross_only else 'PASS: two sizes; dry run, bookmark lifecycle, lost acknowledgements and replay blocking')
     finally:server.shutdown();server.server_close();thread.join()

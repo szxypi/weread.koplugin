@@ -150,6 +150,27 @@ expect(thought_store:read().phase=='idle','highlight intent replaced thought jou
 local mark_fresh=MS.new_journal(library,codec)
 expect(mark_fresh:owns(record,'pending') and not mark_fresh:claim(record),'fresh highlight process replayed')
 expect(mark_fresh:finish(record,'pending'),'highlight reconciliation failed')
+local bookmark=MF.reference()
+bookmark.selection=nil;bookmark.bookmark=true;bookmark.type=0;bookmark.range='200'
+bookmark.bookmarkId='bookmark:2:200:'..bookmark.source.raw_sha256
+local draft_adapter=require('weread.lib.bookmark_draft')
+expect(draft_adapter.save(mark_fresh,codec,'900001',bookmark,true),'bookmark draft save failed')
+local saved_bookmark=assert(mark_fresh:draft(Store.draft_key('900001','bookmark_create',bookmark.bookmarkId)))
+local snapshot=draft_adapter.decode(codec,saved_bookmark,'900001')
+expect(snapshot and snapshot.direct and snapshot.reference.bookmarkId==bookmark.bookmarkId,'bookmark draft lost its source')
+expect(draft_adapter.save(mark_fresh,codec,'900001',bookmark,true) and #mark_fresh:drafts()==1,'duplicate bookmark draft was written twice')
+local mark_meta=MC.make(codec,MF.snapshot(codec),'bookmark_create',bookmark,{bookId='900001',version=77}).metadata
+local other_mark={};for key,value in pairs(mark_meta) do other_mark[key]=value end;other_mark.target_id='other-bookmark'
+expect(not mark_fresh:begin(other_mark,scope,mark_fresh:read().revision,saved_bookmark),'a different bookmark could use this draft token')
+record=assert(mark_fresh:begin(mark_meta,scope,mark_fresh:read().revision,saved_bookmark))
+expect(mark_fresh:finish(record,'prepared') and mark_fresh:draft(saved_bookmark.draft_key),'unsent bookmark lost its draft')
+record=assert(mark_fresh:begin(mark_meta,scope,mark_fresh:read().revision,saved_bookmark))
+assert(mark_fresh:claim(record))
+expect(not mark_fresh:delete_draft(saved_bookmark) and #mark_fresh:drafts()==1,'unconfirmed bookmark draft was removed')
+expect(mark_fresh:finish(record,'pending',true) and #mark_fresh:drafts()==1,'accepting current state discarded bookmark draft')
+expect(mark_fresh:delete_draft(saved_bookmark)
+    and not mark_fresh:begin(mark_meta,scope,mark_fresh:read().revision,saved_bookmark),'removed bookmark draft could dispatch')
+account='900099';expect(#mark_fresh:drafts()==0,'bookmark draft leaked between accounts');account='900000'
 local mark_db=assert(library:open());local mark_raw=mark_db:rowexec('SELECT payload FROM mark_write_state');mark_db:close()
 expect(not mark_raw:find('合成新划线',1,true),'highlight intent retained quote')
 store=thought_store
