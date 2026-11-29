@@ -344,6 +344,13 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
     if menu._shelf_popup then return end
     local dialog
     local function plan_current() return current() and Popup.current(view,menu) end
+    local function ready() return plan_current() and Popup.current(menu,nil) end
+    local function finished(ok)
+        if not ok or not ready() then return end
+        local position=view:getBrowsePosition()
+        Popup.close(view)
+        reload(position)
+    end
     local function action(callback, needs_network)
         return function()
             UI:nextTick(function()
@@ -359,10 +366,9 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
     end
     local function open(options)
         return function()
-            Popup.close(view)
-            if not current() then return end
-            local detail=host:showBookMenu(entry.book,{read_saved_native=options.cached==true})
-            if detail then require('weread.ui.native_direct_reading').start(host,entry.book,detail,options) end
+            if not ready() then return end
+            options.shelf_current=ready
+            require('weread.ui.native_direct_reading').start(host,entry.book,view,options)
         end
     end
     local function read_saved()
@@ -372,15 +378,11 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
     if entry.record.saved_only then
         buttons={{{text=_('Read saved chapters'),callback=action(read_saved)}}}
     elseif entry.kind~='eink' then
-        local function finished(ok)
-            if ok and current() then reload(view:getBrowsePosition()) end
-        end
         local function build_offline()
             local recovery=require('weread.ui.download_recovery')
-            local function checking() return plan_current() and Popup.current(menu,nil) end
-            if not checking() then return end
-            run(host,checking,_('Checking saved chapters…'),function()
-                return recovery.offlineBuildTargets(host,entry,checking)
+            if not ready() then return end
+            run(host,ready,_('Checking saved chapters…'),function()
+                return recovery.offlineBuildTargets(host,entry,ready)
             end,function(result)
                 if result and result.incomplete then
                     host:showInfo(_('Some chapters are missing or unusable. Read saved chapters or reconnect to finish the download.'))
@@ -394,26 +396,24 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
                 local prompt=selected and _('Build separate EPUBs from the %1 saved chapters?')
                     or _('Build one EPUB from all %1 saved chapters?')
                 host:confirmAndDownloadChapters(result.book,result.chapters,selected and 'chapters' or 'full',{
-                    separate_chapters=selected,local_only=true,resume_plan=result.plan,
-                    on_complete=function(ok)
-                        if ok and plan_current() then Popup.close(view);finished(true) end
-                    end,
-                    confirmation_text=T(prompt,result.plan.count), recovery_current=checking,
+                    separate_chapters=selected,local_only=true,resume_plan=result.plan,on_complete=finished,
+                    confirmation_text=T(prompt,result.plan.count), recovery_current=ready,
                 })
             end,{cancellable=true})
         end
         buttons={
             {{text=_('Continue download'),callback=action(function()
-                Popup.close(view)
                 local resume=entry.kind=='selected' and host.confirmResumeSelectedChapters or host.confirmDownloadAllChapters
-                if current() then resume(host,entry.book,entry.record,finished) end
+                if ready() then resume(host,entry.book,entry.record,finished,ready) end
             end,true)}},
             {{text=_('Read saved chapters'),callback=action(read_saved)}},
             {{text=_('Build EPUB offline'),callback=action(build_offline)}},
         }
     else
         buttons={
-            {{text=_('Continue download'),callback=action(open({batch=true,resume_plan=entry.record}),true)}},
+            {{text=_('Continue download'),callback=action(open({
+                batch=true,resume_plan=entry.record,on_batch_complete=finished,
+            }),true)}},
             {{text=_('Saved E-Ink chapters'),callback=action(open({cached=true}))}},
         }
     end

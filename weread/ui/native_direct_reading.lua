@@ -1012,6 +1012,9 @@ function M.start(host,book,view,options)
                 if good then
                     host:showInfo(T(_('E-Ink chapters ready: %1 downloaded, %2 already saved, %3 unavailable. %4 chapters have missing images.'),
                         tostring(downloaded),tostring(saved),tostring(unavailable),tostring(missing)))
+                    if options and type(options.on_batch_complete)=='function' and origin_current() then
+                        options.on_batch_complete(true)
+                    end
                 else host:showInfo(_('The download stopped. Completed E-Ink chapters were kept; check the connection or storage and try again.')) end
                 return
             end

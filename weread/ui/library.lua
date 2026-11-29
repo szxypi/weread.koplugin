@@ -2460,7 +2460,8 @@ function M:cancelMPDownloadRecovery()
     return require('weread.ui.mp_download_recovery').cancel(self)
 end
 
-local function fetch_chapter_list(self, book, callback, force_refresh)
+local function fetch_chapter_list(self, book, callback, force_refresh, request_current)
+    if request_current and not request_current() then return end
     if not self:requireLogin(true, false) then
         return
     end
@@ -2470,7 +2471,9 @@ local function fetch_chapter_list(self, book, callback, force_refresh)
         self:showInfo(_("Could not load this book’s chapter list. Check your connection and login, then try again."))
         return
     end
-    local current = require('weread.ui.page_scope').capture(self,self.shelf_view)
+    local page_current = require('weread.ui.page_scope').capture(self,self.shelf_view)
+    local function current() return page_current() and (not request_current or request_current()) end
+    local link_only=request_current~=nil
     local chapter_view = force_refresh and self._chapter_list_view or nil
     self:runOnlineTask(_("Loading chapter list..."), function()
         local same_id,current_id=pcall(reader_context.book_id,book)
@@ -2505,11 +2508,11 @@ local function fetch_chapter_list(self, book, callback, force_refresh)
             book.cache_dir = target.cache_dir
             book.chapters = chapters
             callback(chapters,version)
-        end,{current=current,chapter_view=chapter_view})
-    end)
+        end,{current=current,chapter_view=chapter_view,link_only=link_only})
+    end,nil,link_only and {link_only=true} or nil)
 end
 
-function M:loadChapters(book, callback, force_refresh, read_only_cache)
+function M:loadChapters(book, callback, force_refresh, read_only_cache, request_current)
     if not force_refresh then
         local book_id = book.book_id or book.bookId
         local cached, source = book.chapters, "inline"
@@ -2552,7 +2555,7 @@ function M:loadChapters(book, callback, force_refresh, read_only_cache)
             return on_missing()
         end
     end
-    fetch_chapter_list(self,book,callback,force_refresh)
+    fetch_chapter_list(self,book,callback,force_refresh,request_current)
 end
 
 -- Match the chapter-opening rules when presenting offline availability.
@@ -4016,7 +4019,7 @@ function M:downloadChapterAndRead(book, chapter, on_downloaded, current, confirm
     })
 end
 
-function M:confirmDownloadAllChapters(book, resume_plan, on_complete)
+function M:confirmDownloadAllChapters(book, resume_plan, on_complete, resume_current)
     self:loadChapters(book, function(chapters,version)
         local target=book
         if version~=nil then
@@ -4028,12 +4031,13 @@ function M:confirmDownloadAllChapters(book, resume_plan, on_complete)
             or _('Download all %1 chapters as one EPUB?')
         self:confirmAndDownloadChapters(target, chapters, "full", {
             confirmation_text = T(prompt, tostring(#chapters)), resume_plan=resume_plan, on_complete=on_complete,
+            recovery_current=resume_current,
         })
-    end,resume_plan~=nil)
+    end,resume_plan~=nil,nil,resume_current)
 end
 
-function M:confirmResumeSelectedChapters(book, reference, on_complete)
-    local current=require('weread.ui.page_scope').capture(self,self.shelf_view)
+function M:confirmResumeSelectedChapters(book, reference, on_complete, resume_current)
+    local current=resume_current or require('weread.ui.page_scope').capture(self,self.shelf_view)
     self:loadChapters(book,function(chapters,version)
         if not current() then return end
         local target={}
@@ -4043,9 +4047,10 @@ function M:confirmResumeSelectedChapters(book, reference, on_complete)
         if not selected then return end
         self:confirmAndDownloadChapters(target,selected,"chapters",{
             separate_chapters=true,download_catalog=chapters,resume_plan=plan,on_complete=on_complete,
+            recovery_current=resume_current,
             confirmation_text=T(_('Continue downloading %1 selected chapters as separate EPUBs?'),tostring(#selected)),
         })
-    end,true)
+    end,true,nil,resume_current)
 end
 
 -- Annotation matching is a reading action, shared by all download forms.

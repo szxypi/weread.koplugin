@@ -143,7 +143,9 @@ function M.start(host,book,callback,options)
         ctx.attempted=true
         local Renewal=require('weread.ui.web_renewal')
         local called,started,request=pcall(Renewal.run,host,{is_current=function()
-            return current() and (not host.isNetworkOnline or host:isNetworkOnline())
+            if not current() then return false end
+            if options.link_only then return require('weread.lib.network_link').available(host) end
+            return not host.isNetworkOnline or host:isNetworkOnline()
         end},function(ok,receipt)
             if host._catalog_request~=ctx then return end
             ctx.request=nil

@@ -154,6 +154,43 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 end
                 return total
             end
+            if interruption=='service' or interruption=='selection' then
+                local original_info,original_online=host.showInfo,host.isNetworkOnline
+                local resume_notice
+                host.showInfo=function(_,text) resume_notice=text end
+                host.isNetworkOnline=function() error('resuming a saved task did an online probe in the interface') end
+                local catalog_path='/web/book/chapterInfos'
+                local catalogs,renewals,bodies=count(catalog_path),count('/web/login/renewal'),count(path)
+                request('/__control',{match=catalog_path,times=1,status=selected and 429 or 503})
+                local options,queue,task=actions()
+                local owner=host.shelf_view
+                assert(options.buttons[1][1].text==tr('Continue download'))
+                options.buttons[1][1].callback()
+                pump(function() return resume_notice or owner._shelf_popup~=queue end)
+                assert(resume_notice and host.shelf_view==owner and owner._shelf_popup==queue
+                    and not queue._shelf_popup and not host._catalog_request and not host.downloader._active_job)
+                assert(count(catalog_path)==catalogs+1 and count('/web/login/renewal')==renewals
+                    and count(path)==bodies and store:read(id,current,slot).revision==plan.revision)
+                local before_read=server_requests()
+                queue:onMenuSelect(task)
+                assert(queue._shelf_popup.buttons[2][1].text==tr('Read saved chapters'))
+                queue._shelf_popup.buttons[2][1].callback()
+                pump(function() return queue._shelf_popup and queue._shelf_popup.item_table end)
+                assert(#queue._shelf_popup.item_table==committed and server_requests()==before_read)
+                local Popup=require('weread.ui.shelf_popup')
+                Popup.close(queue)
+
+                request('/__control',{match=catalog_path,times=0,delay=.5})
+                queue:onMenuSelect(task)
+                queue._shelf_popup.buttons[1][1].callback()
+                pump(function() return host._catalog_request end)
+                Popup.close(owner)
+                pump(function() return not host._catalog_request end)
+                assert(not host.downloader._active_job and count(path)==bodies
+                    and store:read(id,current,slot).revision==plan.revision,'closed download queue accepted a later resume')
+                request('/__control',{match='',times=0,delay=0})
+                host.showInfo,host.isNetworkOnline=original_info,original_online
+            end
             local original_requests=server_requests()
             set_offline(true)
             if historical then

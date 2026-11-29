@@ -124,22 +124,37 @@ return function(host,evidence)
     Popup.close(view)
     assert(not closing.worker.job and not host._download_library_job)
 
+    local Access=require('weread.lib.native_read_access')
+    local Catalog=require('weread.lib.native_book_catalog')
+    local scope=assert(host.settings:get_auth_scope())
+    local batch_store=Plans:new(host.library_db,scope,'eink')
+    local catalog={book_id='42',version=7,reading_digest=string.rep('b',64),
+        reading_chapters={{chapterUid='1',title='First',downloadable=true},{chapterUid='2',title='Second',downloadable=true}}}
+    local function current() return true end
+    assert(batch_store:begin(require('weread.ui.native_direct_reading').project(catalog,'42'),
+        {first=1,last=2},nil,current))
     Plans.list=function(store)
-        return store.kind=='eink' and {{book_id='42',count=3,first=1,last=2}} or {}
+        return store.kind=='eink' and {store:read('42',current)} or {}
     end
-    local Native=require('weread.ui.native_direct_reading')
-    local original_start,original_detail,original_transient=Native.start,host.showBookMenu,host.showTransientInfo
-    local native_notice,opened
-    local detail={}
-    Native.start=function(_,book,owner,options)
-        assert(owner==detail and book.bookId=='42' and options.cached==true)
-        opened=true
+    local credentials={vid=scope.vid,accessToken='synthetic-access'}
+    local grant={read=function() return credentials,1 end}
+    local capture,catalog_read=Access.capture,Catalog.read
+    Access.capture=function(settings,store) return capture(settings,store or grant) end
+    Catalog.read=function()
+        assert(tonumber(ffi.C.getpid())~=parent)
+        error('native_auth/native_catalog_read/http_503',0)
     end
-    host.showBookMenu=function(_,book,options)
-        assert(book.bookId=='42' and options.read_saved_native==true)
-        return detail
+    local Cache=require('weread.lib.native_direct_cache')
+    local cache_list=Cache.list
+    Cache.list=function(_,vid,id)
+        assert(tonumber(ffi.C.getpid())~=parent and vid==scope.vid and id=='42')
+        return {}
     end
+    local original_detail,original_transient=host.showBookMenu,host.showTransientInfo
+    local native_notice
+    host.showBookMenu=function() error('queued E-Ink task opened an unrelated book detail') end
     host.showTransientInfo=function(_,text) native_notice=text end
+    host.showInfo=function(_,text) native_notice=text end
     Downloads.show(host)
     pump(function() return not host._download_library_job end)
     view=assert(host.shelf_view)
@@ -147,11 +162,44 @@ return function(host,evidence)
     actions=action(1,'Continue download')
     pump(function() return native_notice or view._shelf_popup~=menu end)
     assert(native_notice==tr('Connect to continue the download. You can still read saved chapters.')
-        and view._shelf_popup==menu and menu._shelf_popup==actions and not opened)
+        and view._shelf_popup==menu and menu._shelf_popup==actions and not host._native_direct_reading)
+    native_notice=nil
+    host.isNetworkConnected=function() return true end
+    actions.buttons[1][1].callback()
+    pump(function() return native_notice or view._shelf_popup~=menu end)
+    assert(native_notice==tr('Could not load the E-Ink chapter list. Check the connection and try again.')
+        and view._shelf_popup==menu and not menu._shelf_popup and not host._native_direct_reading)
+    native_notice=nil
+    menu:onMenuSelect(menu.item_table[1])
+    actions=assert(menu._shelf_popup)
     assert(actions.buttons[2][1].text==tr('Saved E-Ink chapters'))
     actions.buttons[2][1].callback()
-    pump(function() return opened end)
-    Native.start,host.showBookMenu,host.showTransientInfo=original_start,original_detail,original_transient
+    pump(function() return native_notice end)
+    assert(native_notice==tr('No usable saved E-Ink chapters for this book and account. Existing files are kept.')
+        and view._shelf_popup==menu and not menu._shelf_popup)
+
+    Catalog.read=function() return catalog end
+    local Batch=require('weread.lib.native_direct_batch')
+    local batch_run=Batch.run
+    Batch.run=function(_,_,book,_,_,live,_,range)
+        assert(tonumber(ffi.C.getpid())~=parent and book.book_id=='42' and live() and range.first==1 and range.last==2)
+        return {ok=true,downloaded=2,saved=0,unavailable=0,missing=0}
+    end
+    action(1,'Continue download')
+    pump(function() return host._native_direct_reading and host._native_direct_reading.confirm end)
+    local resume_dialog=host._native_direct_reading.confirm
+    assert(view._shelf_popup==menu and resume_dialog.choice1_text==tr('Continue download'))
+    resume_dialog.choice1_callback()
+    UI:close(resume_dialog)
+    pump(function() return host.shelf_view~=view and not host._download_library_job end)
+    assert(host.shelf_view and host.shelf_view._discovery_tab=='downloads'
+        and not host._native_direct_reading and not batch_store:read('42',current))
+    for _,button in ipairs(host.shelf_view._action_buttons or {}) do
+        assert(button.text~=Util.T(tr('Unfinished downloads · %1'),1))
+    end
+    Batch.run=batch_run
+    Access.capture,Catalog.read,Cache.list=capture,catalog_read,cache_list
+    host.showBookMenu,host.showTransientInfo,host.showInfo=original_detail,original_transient,original_info
 
     host:closeWeReadUI()
     host.isNetworkConnected,host.client.request=connected,request
