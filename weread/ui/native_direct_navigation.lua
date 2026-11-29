@@ -98,6 +98,7 @@ function M.start(host,direction,notes)
         if not current() or not page_current() then return end
         local book=active_book()
         options.from_reader=true
+        options.reader_current=ctx.step_current
         M.cancel(host)
         require('weread.ui.native_direct_reading').start(host,book,reader,options)
     end
@@ -127,6 +128,7 @@ function M.start(host,direction,notes)
     local function step(which)
         if not current() then M.cancel(host);return end
         local entry=ctx.entry
+        ctx.step_current=capture_step_page()
         if not entry.catalog_sha256 then
             if connected(host) then
                 choose_chapter({anchor=entry,adjacent_direction=which})
@@ -139,7 +141,6 @@ function M.start(host,direction,notes)
         if not uid then
             fail(which==1 and 'You have reached the last chapter.' or 'You have reached the first chapter.');return
         end
-        ctx.step_current=capture_step_page()
         local Open=ctx.step_current and host.openChapter and require('weread.ui.cached_chapter_open')
         local source_stamp=Open and Open.stamp(path)
         local cannot_verify='The saved chapter changed or could not be verified. Existing files were kept.'

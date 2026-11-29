@@ -5,7 +5,8 @@ local checks=0
 Access.matches=function() checks=checks+1;return valid end
 package.loaded['weread.lib.native_position_protocol']={credentials=function(c) return c.valid==true end,
     id=function(s) return type(s)=='string' and s:match('^[1-9]%d*$') and s or nil end}
-package.loaded['weread.lib.native_authorization']={new=function(_self,_client,options)
+local Auth=require('weread.lib.native_authorization')
+Auth.new=function(_self,_client,options)
     return {_request=function(_request_self,stage,url,body,credentials)
         assert(options.is_current() and credentials.vid=='123');calls[#calls+1]=stage
         if mode=='catalog429' then error('native_auth/chapter_info/http_429',0) end
@@ -19,10 +20,11 @@ package.loaded['weread.lib.native_authorization']={new=function(_self,_client,op
         assert(stage=='chapter_catalog' and url=='https://i.weread.qq.com/book/chapterInfos'
             and body.bookIds[1]=='456' and body.synckeys[1]==0)
         if mode=='catalog_timeout' then error('native_auth/chapter_catalog/timeout',0) end
+        if mode=='catalog_unavailable' then error('native_auth/chapter_catalog/http_503',0) end
         return {data={{bookId='456',updated={{chapterUid=7,wordCount=mode=='catalog_changed' and 101 or 100,price=mode=='paid' and 10 or 0,
             chapterIdx=mode=='bad_display' and 'invalid' or 1}}}}}
     end,cancel=function() closed=closed+1 end}
-end}
+end
 package.loaded['weread.lib.native_chapter_archive']={read=function(data,envelope,vid,options)
     calls[#calls+1]='decode'
     assert(data=='synthetic-archive' and envelope=='synthetic-envelope' and vid=='123' and options.chapter_uid=='7')
@@ -39,6 +41,8 @@ local client={request=function(_self,request)
     assert(request.url:find(chapter_fields,1,true))
     if mode=='429' then return nil,429,{} end
     if mode=='401' then return nil,401,{} end
+    if mode=='503' then return nil,503,{} end
+    if mode=='403' then return nil,403,{} end
     if mode=='download_transport' then return nil,nil,nil,'closed' end
     if mode=='download_thrown' then error('sensitive_request_failed',0) end
     if mode=='response_limit' then assert(not request.sink(string.rep('x',32*1024*1024+1)));return nil,nil end
@@ -66,6 +70,7 @@ assert(value.body=='body' and #calls==4,'invalid display metadata blocked an oth
 for _,case in ipairs({{'paid','not_entitled',2},{'429','rate_limited',3},{'401','auth_expired',3},
     {'catalog429','rate_limited',1},{'rejected','service_rejected',1},{'info_transport','transport',1},
     {'catalog_timeout','transport',2},{'download_transport','transport',3},{'download_thrown','transport',3},
+    {'catalog_unavailable','transport',2},{'503','transport',3},{'403','unavailable',3},
     {'response_limit','unavailable',3},
     {'header','unavailable',3},{'duplicate_header','unavailable',3},
     {'large','unavailable',3},{'decode_error','unavailable',4},{'changed','session_changed',3}}) do
@@ -75,7 +80,7 @@ calls={};valid=false;local result,reason=Source.fetch(client,{},selected,'456','
 assert(not result and reason=='session_changed' and #calls==0)
 valid=true;result,reason=Source.fetch(client,{},selected,'456','9007199254740992',options)
 assert(not result and reason=='invalid' and #calls==0)
-assert(closed==17,'authorization not closed')
+assert(closed==20,'authorization not closed')
 options.expected_catalog=expected
 for _,change in ipairs({'version_changed','catalog_changed'}) do
     result,reason=run(change)

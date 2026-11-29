@@ -417,6 +417,30 @@ host,s=reader_fixture();sample.reading_chapters[2].downloadable=true
 expect(UI.start(host,{book_id='456'},host.ui,adjacent),'adjacent download did not start from its reader');s.finish(1)
 expect(#s.jobs==2 and not s.items,'verified adjacent download did not begin automatically')
 s.finish(2);expect(s.opened==1 and expected_chapter.chapterUid=='2','verified adjacent download did not open')
+for _,phase in ipairs({'catalog','chapter','offline_list'}) do
+    host,s=reader_fixture()
+    local same_page=true
+    local in_worker=false
+    local guarded={from_reader=true,target=target,anchor=source,reader_current=function()
+        expect(not in_worker,'chapter worker attempted to read the live page')
+        return same_page
+    end}
+    if phase=='offline_list' then host.isNetworkConnected=function() return false end end
+    expect(UI.start(host,{book_id='456'},host.ui,guarded),'page-bound navigation did not start: '..phase)
+    if phase=='chapter' then s.finish(1) end
+    local job=s.jobs[#s.jobs]
+    in_worker=true
+    local receipt=job.task()
+    in_worker=false
+    same_page=false
+    if phase~='chapter' then
+        UI.view_changed(host)
+        expect(not host._native_direct_reading and not host.busy_message,'a page turn kept the old operation: '..phase)
+    end
+    job.callback(receipt)
+    expect(not host._native_direct_reading and not host.busy_message and s.opened==0 and not s.items and s.info==0,
+        'a late result changed the reader after a page turn: '..phase)
+end
 sample.reading_chapters[2].downloadable=false
 host,s=reader_fixture();UI.start(host,{book_id='456'},host.ui,adjacent);s.finish(1)
 expect(#s.jobs==1 and s.opened==0 and s.items[2].select_enabled==false

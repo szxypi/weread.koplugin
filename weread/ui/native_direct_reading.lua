@@ -182,7 +182,7 @@ end
 
 function M.view_changed(host)
     local ctx=host._native_direct_reading
-    if ctx and ctx.reader_fallback_current and not ctx.reader_fallback_current() then M.cancel(host) end
+    if ctx and ctx.reader_current and not ctx.reader_current() then M.cancel(host) end
 end
 
 function M.start(host,book,view,options)
@@ -192,8 +192,8 @@ function M.start(host,book,view,options)
     local requested_uid=type(options)=='table' and options.saved_chapter_uid or nil
     local catalog_uid=requested_uid and Protocol.id(requested_uid)
     local cached=type(options)=='table' and options.cached==true
-    local reader_current=from_reader and options.reader_current
-    local reader_fallback=from_reader and catalog_uid and type(reader_current)=='function'
+    local reader_current=from_reader and type(options.reader_current)=='function' and options.reader_current
+    local reader_fallback=catalog_uid and type(reader_current)=='function'
     if requested_uid and (not catalog_uid or not cached or from_shelf or from_reader and not reader_fallback) then return false end
     local catalog_owner=catalog_uid and not from_reader and view or nil
     local owner_key=from_reader and 'ui' or from_shelf and 'shelf_view'
@@ -282,10 +282,15 @@ function M.start(host,book,view,options)
         return host._native_direct_reading==ctx and origin_current()
     end
     local function view_current()
-        return worker_view_current() and (not reader_fallback or reader_current())
+        return worker_view_current() and (not reader_current or reader_current())
     end
-    if reader_fallback then ctx.reader_fallback_current=view_current end
-    local current=offline and view_current or Access.guard(host.settings,view_current,selected.native)
+    if reader_current then ctx.reader_current=view_current end
+    local current,worker_current=view_current,worker_view_current
+    local function select_access(native)
+        current=Access.guard(host.settings,view_current,native)
+        worker_current=Access.guard(host.settings,worker_view_current,native)
+    end
+    if not offline then select_access(selected.native) end
     local function phase_guard(phase)
         return (phase=='offline_open' or phase=='saved_matches') and view_current or current
     end
@@ -396,7 +401,7 @@ function M.start(host,book,view,options)
         offline_notice=notice or offline_notice
         offline,ctx.offline,ctx.selected=true,true,nil
         ctx.target,ctx.chapter,ctx.catalog=nil,nil,nil
-        current=view_current
+        current,worker_current=view_current,worker_view_current
         load_chapters('offline_list')
     end
     local function catalog_unavailable(message,try_standard)
@@ -461,7 +466,7 @@ function M.start(host,book,view,options)
             complete=function(ok,fresh)
                 ctx.selected=fresh
                 if not ok then unavailable();return end
-                current=Access.guard(host.settings,view_current,fresh.native)
+                select_access(fresh.native)
                 launch()
             end})
         if not started then unavailable() end
@@ -841,10 +846,10 @@ function M.start(host,book,view,options)
     local function confirm_first_chapter(result)
         if not ctx.auto_open or ctx.auto_open.unstarted~=true or not result.path then return result end
         local latest
-        if connected(host) and current() then
+        if connected(host) and worker_current() then
             local native=ctx.selected.native
             local auth=require('weread.lib.native_authorization'):new(host.client,{
-                expected_vid=native.scope.vid,is_current=current})
+                expected_vid=native.scope.vid,is_current=worker_current})
             latest=read_cloud(auth,native.credentials)
             auth:cancel()
         end
@@ -859,50 +864,50 @@ function M.start(host,book,view,options)
             return
         end
         -- Viewport and catalog checks use the live reader only in the parent.
-        local worker_current=reader_fallback and worker_view_current or is_current
+        local task_current=(phase=='offline_open' or phase=='saved_matches') and worker_view_current or worker_current
         ctx.generation=(ctx.generation or 0)+1
         local generation=ctx.generation
         local ok,started=pcall(host._native_direct_worker.start,host._native_direct_worker,function(progress)
             if phase=='batch' then
                 local worker=require('weread.lib.native_direct_batch')
                 if repair_images then
-                    return worker.repair(host.client,host.settings,ctx.book,ctx.catalog,ctx.selected.native,current,progress)
+                    return worker.repair(host.client,host.settings,ctx.book,ctx.catalog,ctx.selected.native,task_current,progress)
                 end
                 local store=ctx.batch_store
-                local record=store and store:begin(ctx.catalog,ctx.batch_range,ctx.batch_record,current)
+                local record=store and store:begin(ctx.catalog,ctx.batch_range,ctx.batch_record,task_current)
                 local result=worker.run(host.client,host.settings,ctx.book,ctx.catalog,
-                    ctx.selected.native,current,progress,ctx.batch_range)
+                    ctx.selected.native,task_current,progress,ctx.batch_range)
                 if record then
-                    if result.ok==true then store:remove(id,record,current) end
+                    if result.ok==true then store:remove(id,record,task_current) end
                     result.batch_record=record
                 end
                 return result
             end
             if phase=='offline_list' then
-                local rows=Cache.list(host.settings,scope.vid,id,worker_current,catalog_uid or nil)
+                local rows=Cache.list(host.settings,scope.vid,id,task_current,catalog_uid or nil)
                 local catalog
                 if rows and host.library_db then
-                    pcall(require('weread.lib.native_direct_pending').mark,host.library_db,host.settings,scope,id,rows,worker_current)
+                    pcall(require('weread.lib.native_direct_pending').mark,host.library_db,host.settings,scope,id,rows,task_current)
                     local entry=not catalog_uid and saved_catalog_entry(rows,anchor)
                     if entry then
                         local ok,snapshot=pcall(require('weread.lib.native_direct_catalog_store').read,
-                            host.library_db,host.settings,host.client,scope,entry,current)
+                            host.library_db,host.settings,host.client,scope,entry,task_current)
                         if ok and snapshot and snapshot.schema==2 then catalog=snapshot end
                     end
                 end
                 return rows and {rows=rows,catalog=catalog,standard_available=cached_standard_copy()~=nil}
                     or {error='storage'}
             elseif phase=='offline_open' then
-                local result=open_saved(saved_entry,worker_current)
+                local result=open_saved(saved_entry,task_current)
                 return result or {error='damaged'}
             elseif phase=='saved_matches' then
-                local saved,reason=lookup_saved(is_current,false)
+                local saved,reason=lookup_saved(task_current,false)
                 return saved and confirm_first_chapter(saved) or {error=reason}
             end
             if phase=='catalog' then
                 local native=ctx.selected.native
                 local auth=require('weread.lib.native_authorization'):new(host.client,{
-                    expected_vid=native.scope.vid,is_current=current})
+                    expected_vid=native.scope.vid,is_current=task_current})
                 local good,value=pcall(require('weread.lib.native_book_catalog').read,auth,
                     native.credentials,id,'native_catalog')
                 if not good then
@@ -917,21 +922,21 @@ function M.start(host,book,view,options)
                 auth:cancel()
                 if result and host.library_db then
                     pcall(require('weread.lib.native_direct_catalog_store').save,host.library_db,host.settings,host.client,
-                        scope,result,current)
+                        scope,result,task_current)
                 end
                 if result and not ctx.catalog and ctx.batch_store then
-                    result.batch_record=ctx.batch_store:read(id,current)
+                    result.batch_record=ctx.batch_store:read(id,task_current)
                 end
                 return result or {error='unavailable'}
             end
             if phase=='chapter' and (ctx.menu or ctx.auto_open) then
-                local saved=lookup_saved(current,true)
+                local saved=lookup_saved(task_current,true)
                 if saved then return confirm_first_chapter(saved) end
             end
             local expected={book_id=id,chapter_uid=ctx.chapter.chapterUid,book_version=ctx.catalog.version,
                 reading_catalog_sha256=ctx.catalog.reading_digest,access_fingerprint=ctx.selected.native.fingerprint}
             local result,why=require('weread.lib.native_direct_reader').build(host.client,host.settings,
-                ctx.book,ctx.chapter,expected,{is_current=current,allow_missing_images=true})
+                ctx.book,ctx.chapter,expected,{is_current=task_current,allow_missing_images=true})
             return result and confirm_first_chapter(result) or {error=why or 'unavailable'}
         end,function(result)
             if host._native_direct_reading~=ctx or ctx.generation~=generation then return end

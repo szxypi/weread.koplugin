@@ -75,9 +75,17 @@ local function saved_menu()
     return host._native_direct_reading and host._native_direct_reading.menu
 end
 if input.mode=='gap_online' then
-    local function set_marker(name)
+    local page=1
+    local document=host.ui.document
+    function document:getCurrentPage() return page end
+    function document:getCurrentPos() return page*100 end
+    function document:getPageXPointer(index) return '/fixture/page['..index..']' end
+    function document:getNormalizedXPointer(pointer) return pointer end
+    local function set_marker(name,value)
         local marker=home..'/'..name
-        assert(assert(io.open(marker,'wb')):close())
+        local file=assert(io.open(marker,'wb'))
+        assert(file:write(value or ''))
+        assert(file:close())
         return marker
     end
     local function fallback(marker,subtitle,offline)
@@ -97,6 +105,12 @@ if input.mode=='gap_online' then
     menu=fallback(set_marker('interrupt-catalog'),'The online catalog is unavailable. Showing saved chapters.',true)
     menu:onClose()
     assert(UI:getTopmostVisibleWidget()==base and host.ui.document.file==input.first)
+    fallback(set_marker('interrupt-download','503'),'Chapter unavailable offline',true)
+    page=2
+    require('weread.ui.native_direct_reading').view_changed(host)
+    assert(not saved_menu() and not host._native_direct_reading and not host.busy_message
+        and UI:getTopmostVisibleWidget()==base and host.ui.document==document and page==2,
+        'the saved chapter fallback covered a newly opened page')
     menu=fallback(set_marker('interrupt-download'),'Chapter unavailable offline',true)
     assert(menu.item_table[1].text:find(tr('Current chapter'),1,true)==1
         and menu.item_table[2].text:find('Chapter outside group',1,true))

@@ -295,6 +295,9 @@ host,s=fixture();s.online=true;Nav.start(host);s.finish(1);shown.callbacks.on_ne
 expect(s.opened==0 and not s.message and auto_target and auto_target.options.anchor==source
     and auto_target.options.from_reader and auto_target.options.adjacent_direction==1 and not auto_target.options.target,
     'online legacy navigation did not request explicit chapter selection')
+local from_page=auto_target.options.reader_current
+expect(type(from_page)=='function' and from_page(),'legacy navigation lost the original page during handoff')
+page=2;expect(not from_page(),'a flip did not invalidate the handed-off navigation')
 host,s=fixture();s.online=true;Nav.start(host);s.finish(1);shown.callbacks.on_reader_progress()
 expect(progress_options and #s.jobs==1 and not progress_options.estimate(50)
     and progress_options.previous_action and progress_options.next_action,'legacy progress panel could not navigate chapters')

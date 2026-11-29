@@ -11,10 +11,6 @@ local BASE='https://i.weread.qq.com'
 local HEADERS={baseapi='30',appver='2.1.2.10245900',basever='2.1.2.10245900',osver='11',channelId='900',
     Accept='application/json', ['User-Agent']='WeRead/2.1.2 WRBrand/Onyx wr_eink Dalvik/2.1.0 (Linux; U; Android 11; BOOX Build/onyx)'}
 local TRANSPORT_ERRORS={
-    ['native_auth/chapter_info/transport']=true,
-    ['native_auth/chapter_info/timeout']=true,
-    ['native_auth/chapter_catalog/transport']=true,
-    ['native_auth/chapter_catalog/timeout']=true,
     ['native_chapter/transport']=true,
     ['sensitive_request_failed']=true,
 }
@@ -95,6 +91,7 @@ function M.fetch(client,settings,selected,book_id,uid,options)
         code=tonumber(code)
         if code==429 then error('native_chapter/rate_limited',0) end
         if code==401 then error('native_chapter/auth_expired',0) end
+        if code==500 or code==502 or code==503 or code==504 then error('native_chapter/transport',0) end
         if not code and size<=M.MAX_BYTES and (type(raw_body)~='string' or #raw_body<=M.MAX_BYTES) then
             error('native_chapter/transport',0)
         end
@@ -130,7 +127,9 @@ function M.fetch(client,settings,selected,book_id,uid,options)
     auth:cancel()
     if not ok then
         if not owns() then return nil,'session_changed' end
-        if TRANSPORT_ERRORS[value] then return nil,'transport' end
+        if TRANSPORT_ERRORS[value] or Auth.read_error(value,'chapter_info','chapter_catalog')=='temporary' then
+            return nil,'transport'
+        end
         if value=='native_chapter/unsupported_format' then return nil,'unsupported_format' end
         if value=='native_chapter/catalog_changed' then return nil,'catalog_changed' end
         if value=='native_chapter/rate_limited' or value=='native_auth/chapter_info/http_429'

@@ -57,7 +57,10 @@ class Handler(fixture.Handler):
                 assert parse_qs(target.query).get('chapters') == [f'0,{chapter}']
                 self.server.chapters.append(chapter)
                 self.server.interruptions += 1
-                self.close_connection = True
+                if marker.read_text() == '503':
+                    self.send_error(503)
+                else:
+                    self.close_connection = True
                 return
         super().dispatch()
 
@@ -199,9 +202,9 @@ def run_cases(runtime,server,candidate,selected):
                             assert frame(child,'WEREAD_DIRECT_NAV_RESULT=')['path']==saved['38']
                             assert damaged.read_bytes()==original+b'corrupt'
                     expected={'copies':['37','38','38'],'online':['37','37','38','39','37'],
-                              'gap':['37','39'],'gap_online':['37','39','38']}.get(mode,['37','38'])
+                              'gap':['37','39'],'gap_online':['37','39','38','38']}.get(mode,['37','38'])
                     assert server.chapters==expected and server.valid and not server.leaked
-                    assert server.interruptions==int(mode in ('online','gap_online'))
+                    assert server.interruptions=={'gap_online':2,'online':1}.get(mode,0)
                     assert server.catalog_interruptions==int(mode in ('online','legacy','gap_online'))
 
 if __name__=='__main__':
