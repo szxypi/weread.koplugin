@@ -63,7 +63,7 @@ local ok,reason=pcall(function()
         while offset<#bytes do local n=tonumber(ffi.C.write(fd,ffi.cast('const char *',bytes)+offset,#bytes-offset));assert(n>0);offset=offset+n end
         return '/proc/self/fd/'..fd
     end
-    local cookies=latest_cookies or (checkpoint and {wr_vid=input.owner,wr_skey='synthetic-checkpoint-cookie'}) or {}
+    local cookies=latest_cookies or (checkpoint and {wr_vid = input.owner, wr_skey = 'XXXcheckpoint-cookie'}) or {}
     local auth={auth_schema_version=1,auth_epoch=1,account={user_vid=input.owner,name=''},cookies=cookies,api_key=''}
     local auth_path=anonymous(auth)
     local Settings=require('weread.lib.settings');local new=Settings.new
