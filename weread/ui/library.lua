@@ -272,6 +272,7 @@ function M:checkpointShelfBrowse()
 end
 
 function M:closeWeReadUI()
+    if self.closeCacheManagement then self:closeCacheManagement() end
     self:checkpointShelfBrowse()
     cancel_shelf_open(self)
     self:cancelSavedChapterLoad()

@@ -526,20 +526,19 @@ function M:shelfToolbarItems(with_filters, refresh)
     return items
 end
 
-function M:showCacheManagement()
-    local books = self.settings:get("books", {})
-    local items = {}
+local function scan_cache_inventory(host)
     local entries = {}
     local seen_dirs = {}
     local total_size = 0
     local mp_total_size = 0
+    local scan = require("weread.lib.book_cache_cleanup").scan
 
     local function add_cache_entry(book_id, title, book_dir)
         if seen_dirs[book_dir] then
             return
         end
         seen_dirs[book_dir] = true
-        local ok, plan = pcall(require("weread.lib.book_cache_cleanup").scan, book_dir, book_id)
+        local ok, plan = pcall(scan, book_dir, book_id)
         local size, file_count = ok and plan.bytes or 0, ok and plan.files or 0
         if file_count == 0 then
             return
@@ -561,8 +560,8 @@ function M:showCacheManagement()
     -- Only list plugin-owned entries tracked in the books table. Scanning the
     -- filesystem would list unrelated subfolders when cache_dir is a user-selected
     -- library directory, and deleting one would rm -rf a non-WeRead folder.
-    for book_id, book in pairs(books) do
-        add_cache_entry(book_id, book.title, Content.book_resolved_dir(self.settings, book_id, book))
+    for book_id, book in pairs(host.settings:get("books", {})) do
+        add_cache_entry(book_id, book.title, Content.book_resolved_dir(host.settings, book_id, book))
     end
 
     table.sort(entries, function(a, b)
@@ -571,57 +570,118 @@ function M:showCacheManagement()
         end
         return tostring(a.title):lower() < tostring(b.title):lower()
     end)
+    return {entries=entries, total_size=total_size, mp_total_size=mp_total_size}
+end
 
-    local total_str = total_size < 1024 * 1024
-        and string.format("%.0f KB", total_size / 1024)
-        or string.format("%.1f MB", total_size / 1024 / 1024)
-    local mp_total_str = mp_total_size < 1024 * 1024
-        and string.format("%.0f KB", mp_total_size / 1024)
-        or string.format("%.1f MB", mp_total_size / 1024 / 1024)
-    table.insert(items, {
-        text = T(_("[Cleanup] Clear all public account cache (%1)"), mp_total_str),
-        callback = self:safeCallback(_("Clear all public account cache"), function()
-            self:confirmClearSelectedCaches(true)
-        end),
-    })
-    table.insert(items, {
-        text = T(_("[Cleanup] Clear all cache (%1)"), total_str),
-        callback = self:safeCallback(_("Clear all cache"), function()
-            self:confirmClearSelectedCaches(false)
-        end),
-    })
-    table.insert(items, {
+local function format_cache_size(bytes)
+    return bytes < 1024 * 1024 and string.format("%.0f KB", bytes / 1024)
+        or string.format("%.1f MB", bytes / 1024 / 1024)
+end
+
+local function cancel_cache_inventory(host)
+    local worker=host._cache_inventory
+    if not worker then return end
+    host._cache_inventory=nil
+    worker:cancel()
+end
+
+function M:closeCacheManagement()
+    cancel_cache_inventory(self)
+    local menu=self.cache_menu
+    self.cache_menu=nil
+    if menu then UIManager:close(menu) end
+end
+
+function M:showCacheManagement()
+    self:closeCacheManagement()
+    local menu, in_scope
+    local cache_dir=self.settings.cache_dir
+    local function current()
+        return in_scope and in_scope() and not self._weread_suspended and self.settings.cache_dir==cache_dir
+    end
+    local function guarded(label,callback)
+        return self:safeCallback(label,function()
+            if current() then callback() end
+        end)
+    end
+    local manage={
         text = _("Manage unfinished downloads"),
         post_text = _("Unfinished EPUB downloads are kept during cache cleanup."),
-        separator = true,
-        callback = self:safeCallback(_("Manage unfinished downloads"), function()
-            if self.cache_menu then UIManager:close(self.cache_menu); self.cache_menu = nil end
+        callback = guarded(_("Manage unfinished downloads"), function()
+            self:closeCacheManagement()
             require('weread.ui.download_library').show(self)
         end),
-    })
-
-    for entry_index, entry in ipairs(entries) do
-        local size_str = entry.size < 1024 * 1024
-            and string.format("%.0f KB", entry.size / 1024)
-            or string.format("%.1f MB", entry.size / 1024 / 1024)
-        table.insert(items, {
-            text = entry.title,
-            post_text = T(_("%1 files, %2"), tostring(entry.file_count), size_str),
-            mandatory = entry.is_mp and _("Public Account") or "",
-            callback = self:safeCallback(entry.title, function()
-                self:confirmClearBookCache(entry.book_id, entry.title)
-            end),
-        })
+    }
+    local loading={manage,{text=_("Scanning local cache..."),select_enabled=false}}
+    local function display(result)
+        local items={manage,{
+            text = T(_("[Cleanup] Clear all public account cache (%1)"),format_cache_size(result.mp_total_size)),
+            callback = guarded(_("Clear all public account cache"),function() self:confirmClearSelectedCaches(true) end),
+        },{
+            text = T(_("[Cleanup] Clear all cache (%1)"),format_cache_size(result.total_size)),
+            separator = true,
+            callback = guarded(_("Clear all cache"),function() self:confirmClearSelectedCaches(false) end),
+        }}
+        for _index,entry in ipairs(result.entries) do
+            items[#items+1]={
+                text = entry.title,
+                post_text = T(_("%1 files, %2"),tostring(entry.file_count),format_cache_size(entry.size)),
+                mandatory = entry.is_mp and _("Public Account") or "",
+                callback = guarded(entry.title,function() self:confirmClearBookCache(entry.book_id,entry.title) end),
+            }
+        end
+        menu:switchItemTable(nil,items)
+    end
+    local function start()
+        if not current() or self._cache_inventory then return end
+        local function failed()
+            menu:switchItemTable(nil,{manage,{
+                text=_("Could not scan local cache. Tap to retry."),
+                callback=guarded(_("Scanning local cache..."),function()
+                    menu:switchItemTable(nil,loading)
+                    start()
+                end),
+            }})
+        end
+        local ok,worker=pcall(function()
+            return require('weread.lib.memory_worker'):new{
+                scheduler=UIManager,codec=self.client,max_bytes=8*1024*1024,fast_start=true,
+            }
+        end)
+        if not ok or not worker then failed();return end
+        self._cache_inventory=worker
+        local function complete(result)
+            if self._cache_inventory~=worker then return end
+            cancel_cache_inventory(self)
+            if not current() then
+                if self.cache_menu==menu then self:closeCacheManagement() end
+            elseif result then display(result)
+            else failed() end
+        end
+        local called,started=pcall(worker.start,worker,function() return scan_cache_inventory(self) end,complete)
+        if not called or not started then complete(nil) end
     end
 
-    self.cache_menu = self:showList(_("Cache management"), items, _("No cached items"))
+    menu=self:showList(_("Cache management"),loading)
+    if not menu then return end
+    self.cache_menu=menu
+    in_scope=require('weread.ui.page_scope').capture(self,menu,'cache_menu',{allow_shelf_snapshot_change=true})
+    local closed=menu.onCloseWidget
+    menu.onCloseWidget=function(widget,...)
+        widget._shelf_closed=true
+        if self.cache_menu==widget then
+            self.cache_menu=nil
+            cancel_cache_inventory(self)
+        end
+        local cleanup=self.book_cache_cleanup_job
+        if cleanup and cleanup.owner.menu==widget then self:cancelBookCacheCleanup() end
+        if closed then return closed(widget,...) end
+    end
+    start()
+    return menu
 end
 
 function M:refreshCacheManagement(message)
-    if self.cache_menu then
-        UIManager:close(self.cache_menu)
-        self.cache_menu = nil
-    end
     self:showCacheManagement()
     if message then
         self:showTransientInfo(message)

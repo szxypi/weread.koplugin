@@ -57,16 +57,8 @@ return function(host,book,pump,tick,close_reader,actions,job,plan,store,saved_on
     close_reader()
     host=assert(require('apps/filemanager/filemanager').instance.weread)
     local before=book(host)
-    host:showCacheManagement()
-    local cache_menu=assert(host.cache_menu)
-    local manage
-    for _,item in ipairs(cache_menu.item_table) do
-        if item.text==tr('Manage unfinished downloads') then manage=item;break end
-    end
-    assert(manage and manage.post_text==tr('Unfinished EPUB downloads are kept during cache cleanup.'))
-    manage.callback()
-    pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
-    assert(not host.cache_menu)
+    local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+    dofile(fixtures..'cache_inventory_case.lua')(host,id,pump)
     local function confirm(unknown)
         local dialog,row=action('Delete unfinished download')
         assert(dialog.ok_text==tr('Delete unfinished download') and dialog.text:find('EPUB',1,true))

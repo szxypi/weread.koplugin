@@ -2060,6 +2060,7 @@ local zh = {
     ["Moved %1 book(s). %2 skipped (target already exists), %3 failed. These stay in the old location."] = "已移动 %1 本书籍。%2 本已跳过（目标已存在），%3 本失败。这些仍保留在原位置。",
     ["Scan and match local books"] = "扫描并关联本地书籍",
     ["Scanning local cache..."] = "正在扫描本地缓存……",
+    ["Could not scan local cache. Tap to retry."] = "无法扫描本地缓存，点按重试。",
     ["Scan complete. %1 added, %2 updated."] = "扫描完成。新增 %1 项，更新 %2 项。",
     ["Scanning requires the official API key to match folders against your WeRead shelf."] = "扫描需要配置官方 API key，以便与微信读书书架匹配。",
     ["Found %1 new and %2 outdated item(s) in the new directory. Import them?"] = "在新目录中发现 %1 项新增内容、%2 项待更新内容。是否导入书库？",
