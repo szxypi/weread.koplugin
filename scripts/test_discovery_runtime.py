@@ -74,7 +74,8 @@ def main():
     parser.add_argument('--download-rate-limit',action='store_true',help='Pause a limited full-book download and resume completed chapters')
     parser.add_argument('--download-interruption',choices=('service','disconnect','selection','search','search-selection',
         'restart','restart-selection','resume-no-chapters','selection-isolation','previous-version','previous-version-selection',
-        'discard-selection','discard-archived-selection','offline-build','offline-build-selection','offline-build-storage'),
+        'discard-selection','discard-archived-selection','offline-build','offline-build-selection','offline-build-storage',
+        'offline-build-crash'),
                         help='Exercise an interrupted standard EPUB batch and saved checkpoints')
     parser.add_argument('--download-auth-expiry',action='store_true',help='Pause an expired full-book download and resume completed chapters')
     parser.add_argument('--download-auth-renewal',choices=('reader','chapter','repeat401'),help='Renew an expired full-book download once')
@@ -317,6 +318,9 @@ def main():
             if args.process_loss:
                 from process_loss_runtime import run_process_loss
                 result = run_process_loss(runtime, REPO / 'spec/koreader' / fixture, environment, log, server, root)
+            elif args.download_interruption == 'offline-build-crash':
+                from process_loss_runtime import run_download_cleanup_loss
+                result = run_download_cleanup_loss(runtime, REPO / 'spec/koreader' / fixture, environment, log, server, root)
             else:
                 result = subprocess.run(["./luajit", str(REPO / "spec/koreader" / fixture), *fixture_args],
                                         cwd=runtime, env=environment, stdout=log, stderr=subprocess.STDOUT,
@@ -354,7 +358,8 @@ def main():
                 result=subprocess.run(['./luajit',str(REPO/'spec/koreader'/fixture)],cwd=runtime,
                     env=dict(environment,WEREAD_READING_REOPEN='1'),stdout=log,stderr=subprocess.STDOUT,timeout=120)
                 assert server.request_totals==before,'guest offline reopen contacted the mock service'
-            if (args.reading_flow or args.cached_resume) and result.returncode == 0 and not args.process_loss:
+            if ((args.reading_flow or args.cached_resume) and result.returncode == 0 and not args.process_loss
+                    and args.download_interruption != 'offline-build-crash'):
                 if args.cached_resume:
                     assert server.request_totals[('/web/book/read','')]==0,'cached reading wrote progress/time'
                 before = server.request_totals.copy()

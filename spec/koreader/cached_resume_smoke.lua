@@ -520,6 +520,31 @@ end
 FM:showFiles(home)
 local host=assert(FM.instance.weread)
 local restart=os.getenv('WEREAD_TEST_DOWNLOAD_INTERRUPTION')
+if offline and restart=='offline-build-crash' then
+    local file=assert(io.open(evidence..'/download-cleanup-crash.json','rb'))
+    local expected=assert(json.decode(file:read('*a')));file:close()
+    local store=require('weread.lib.native_direct_batch_plan'):new(host.library_db,host.settings:get_auth_scope(),'standard')
+    local function current() return true end
+    local fs=require('libs/libkoreader-lfs')
+    assert(book(host).cached_full_book==expected.epub and fs.symlinkattributes(expected.workspace,'mode')=='directory')
+    assert(store:read(id,current,expected.slot).completed and #assert(store:list(current))==0)
+    require('weread.ui.download_library').show(host)
+    pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
+    assert(not fs.symlinkattributes(expected.workspace,'mode') and not store:read(id,current,expected.slot),
+        'opening Downloads did not finish the interrupted cleanup')
+    local available=false
+    for _,row in ipairs(host.shelf_view:getVisibleBooks()) do
+        if row.bookId==id then available=true end
+    end
+    assert(available,'the completed EPUB is missing from Downloads')
+    host:openFile(expected.epub,nil,book(host))
+    pump(function() return Reader.instance and Reader.instance.document.file==expected.epub end)
+    shot('download-cleanup-offline')
+    file=assert(io.open(evidence..'/download-cleanup-offline.json','wb'))
+    assert(file:write(json.encode({completed_epub_opened=true,temporary_workspace_removed=true,unfinished_tasks=0})))
+    assert(file:close())
+    os.exit(0)
+end
 if offline and (restart=='previous-version' or restart=='previous-version-selection') then
     local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
     dofile(fixtures..'checkpoint_previous_version_case.lua')(host,book,pump,tick,close_reader,evidence)

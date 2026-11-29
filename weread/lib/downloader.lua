@@ -864,6 +864,7 @@ function Downloader:start(book, chapters, suffix, options)
         start_delay = tonumber(options.start_delay) or 0,
         on_start = options.on_start,
         on_complete = options.on_complete,
+        finish_workspace = options.finish_workspace,
         started_at = time.now(),
         auth_fingerprint = WorkerSettings.fingerprint(self.settings),
         auth_scope = (options.prefetch or options.on_selected_expired)
@@ -1793,7 +1794,16 @@ function Downloader:_step(dl)
                 if not dl.prefetch then self.show_info(_("Could not save book information. Check storage and try again.")) end
                 return
             end
-            self:_cleanupWorkspace(dl)
+            if dl.finish_workspace then
+                local called, finished = pcall(dl.finish_workspace, dl.workspace)
+                if not called or not finished then
+                    self:_preserveWorkspace(dl, "download_completion_pending")
+                    self.show_info(_("The EPUB was saved, but the download task could not be closed. Open the book from Downloads or try again."))
+                    return
+                end
+            else
+                self:_cleanupWorkspace(dl)
+            end
         end
         if not ok then
             logger.err("save downloaded book failed:", log_error(path))

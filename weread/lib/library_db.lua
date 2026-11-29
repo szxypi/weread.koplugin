@@ -455,7 +455,7 @@ end
 -- Replace only the state the caller actually reviewed. A corrupt existing
 -- row is never treated as an absent row, and the account is checked again
 -- before commit. This is for local metadata, not cloud mutations.
-function LibraryDB:compareProfileState(name, expected, value)
+function LibraryDB:compareProfileState(name, expected, value, durable)
     if type(name)~='string' or name=='' or expected~=nil and type(expected)~='table' or type(value)~='table' then return false end
     local account=self:accountKey();local payload=encode(value)
     if not account or not payload then return false end
@@ -470,6 +470,7 @@ function LibraryDB:compareProfileState(name, expected, value)
     local stmt,transaction,changed
     local ok=pcall(function()
         assert(self:accountKey()==account)
+        if durable then db:exec('PRAGMA synchronous=FULL') end
         db:exec('BEGIN IMMEDIATE');transaction=true
         stmt=db:prepare('SELECT payload FROM profile_state WHERE name=?')
         local row=stmt:reset():bind(name):step();local previous=row and decode(row[1])

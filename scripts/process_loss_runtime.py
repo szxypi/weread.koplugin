@@ -163,6 +163,30 @@ def run_offline_checkpoint_loss(runtime, script, environment, log, server, root,
     return result
 
 
+def run_download_cleanup_loss(runtime, script, environment, log, server, root):
+    enable_subreaper()
+    command = [str(runtime / 'luajit'), str(script)]
+    marker = root / 'evidence/download-cleanup-crash.json'
+    child = subprocess.Popen(command, cwd=runtime, start_new_session=True,
+                             env=environment, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + 180
+        while not marker.is_file():
+            if child.poll() is not None or time.monotonic() >= deadline:
+                raise AssertionError('offline EPUB build did not reach its cleanup boundary')
+            time.sleep(.05)
+        assert json.loads(marker.read_text())['pid'] == child.pid
+    finally:
+        if child.poll() is None:
+            kill_reader_session(child)
+    assert child.returncode == -signal.SIGKILL
+    requests = server.request_totals.copy()
+    result = subprocess.run(command, cwd=runtime, env=dict(environment, WEREAD_READING_REOPEN='1'),
+                            stdout=log, stderr=subprocess.STDOUT, timeout=120)
+    assert server.request_totals == requests, 'download cleanup after a crash contacted WeRead'
+    return result
+
+
 def wait_boundary(process, root, server, timeout=120):
     deadline = time.monotonic() + timeout
     ready_path = root / 'evidence/process-loss-ready.json'

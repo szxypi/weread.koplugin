@@ -26,7 +26,8 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     local historical=interruption=='previous-version' or interruption=='previous-version-selection'
     local build_selection=interruption=='offline-build-selection'
     local build_storage_failure=interruption=='offline-build-storage'
-    local offline_build=interruption=='offline-build' or build_selection or build_storage_failure
+    local build_crash=interruption=='offline-build-crash'
+    local offline_build=interruption=='offline-build' or build_selection or build_storage_failure or build_crash
     local failed_resume=interruption=='resume-no-chapters'
     local failed_resume_requests=0
     local restart=interruption=='restart' or interruption=='restart-selection' or isolation
@@ -300,6 +301,21 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                         'a storage failure published the book, lost its task, or made a request')
                     local retained=Content.full_download_completed_chapters(job.workspace,job.chapters,job.source_identity.book_version)
                     for index=1,committed do assert(retained[index],'storage failure cleared a saved chapter') end
+                end
+                if build_crash then
+                    local cleanup=Content.cleanup_download_workspace
+                    Content.cleanup_download_workspace=function(workspace,durable)
+                        if not durable or workspace.path~=job.workspace.path then return cleanup(workspace,durable) end
+                        local row=assert(store:read(id,current,slot))
+                        local epub=assert(book(host).cached_full_book)
+                        assert(row.completed and require('weread.lib.source_archive').epub_container_readable(epub)
+                            and server_requests()==original_requests)
+                        local marker=assert(os.getenv('WEREAD_EVIDENCE'))..'/download-cleanup-crash.json'
+                        local ffi=require('ffi')
+                        write(marker..'.part',Json.encode({pid=tonumber(ffi.C.getpid()),slot=slot,workspace=workspace.path,epub=epub}))
+                        assert(os.rename(marker..'.part',marker))
+                        while true do require('socket').sleep(1) end
+                    end
                 end
                 begin_build()
                 pump(function()

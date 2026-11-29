@@ -52,7 +52,7 @@ function M.cachedTargets(host,entry,page_current,allow_previous_version,catalog_
     end
     local store=Plan:new(host.library_db,scope,entry.kind)
     local record=store:read(id,current,entry.record.slot)
-    if not record or record.revision~=entry.record.revision then return end
+    if not record or record.completed or record.revision~=entry.record.revision then return end
     local saved, conflict=Access.load_cached_book(host.settings,id)
     if conflict then return end
     saved=saved or {}
@@ -200,6 +200,21 @@ function M.workspace_bytes(host,entry,page_current)
     end)
 end
 
+local function cleanup_completed(store,record,current,workspace)
+    if Content.cleanup_download_workspace(workspace,true) then
+        return store:remove(record.book_id,record,current)
+    end
+    return false
+end
+
+function M.cleanupCompleted(host,kind,record,page_current)
+    if not record.completed then return false end
+    return with_workspace(host,{kind=kind,record=record,book={bookId=record.book_id}},page_current,false,
+        function(_,path,_,store,latest,current)
+            return latest.completed and cleanup_completed(store,latest,current,path)
+        end)
+end
+
 -- Keep the plan until all its working files are gone so a retry can finish
 -- an interrupted cleanup, including an interruption before the database write.
 function M.discard(host,entry,page_current)
@@ -300,7 +315,6 @@ function M.start(host,book,chapters,suffix,options)
     local function finish(ok,value,message)
         if host._full_download_recovery~=ctx then return end
         local valid=current()
-        if valid and ok and ctx.plan then plan_store:remove(id,ctx.plan,current) end
         M.cancel(host,not ctx.paused_selection)
         if valid and type(options.on_complete)=='function' then pcall(options.on_complete,ok,value) end
         if valid and message then host:showInfo(_(message)) end
@@ -451,6 +465,15 @@ function M.start(host,book,chapters,suffix,options)
         copy.on_complete=ctx.complete
         if plan_store then
             copy.bind_checkpoint_scope=true
+            copy.finish_workspace=function(workspace)
+                if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then return false end
+                if not ctx.plan then return Content.cleanup_download_workspace(workspace) end
+                if not workspace or workspace.slot~=ctx.plan.slot then return false end
+                local completed=plan_store:markCompleted(id,ctx.plan,current)
+                if not completed then return false end
+                cleanup_completed(plan_store,completed,current,workspace)
+                return true
+            end
             if selected then
                 copy.selection_checkpoint=require('weread.lib.crypto').sha256_hex(plan_store.account..':'..identity.reading_digest)
                 copy.reset_selection=ctx.reset_selection

@@ -32,7 +32,8 @@ local function valid(record,id,account,kind)
             and (kind=='eink' or field~='slot' or not hex(record.slot,64))
             and (kind~='selected' or field~='chapter_label' or type(record.chapter_label)~='string'
                 or #record.chapter_label>256 or record.chapter_label:find('[%z%c]'))
-            and (kind=='eink' or field~='saved_only' or record.saved_only~=true) then return false end
+            and (kind=='eink' or field~='saved_only' or record.saved_only~=true)
+            and (kind=='eink' or field~='completed' or record.completed~=true or record.saved_only) then return false end
     end
     if kind=='selected' then
         if type(record.selection)~='string' or #record.selection>MAX_SELECTION_BYTES
@@ -81,19 +82,19 @@ function M:read(id,guard,slot)
     if ok and self:verified(value,id) and value.slot==slot and self:_current(guard) then return value end
 end
 
-function M:list(guard,book_id)
+function M:list(guard,book_id,include_completed)
     if not self:_current(guard) or type(self.library.openRead)~='function' then return end
     local prefix=book_id and key(self.kind,book_id) or PREFIX[self.kind]
     if not prefix then return end
     local opened,db=pcall(self.library.openRead,self.library)
     if not opened or not db then return end
     local statement
-    local ok,records=pcall(function()
+    local ok,records,completed=pcall(function()
         local json=require('json')
         statement=db:prepare([[SELECT name,CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload END
             FROM profile_state WHERE name GLOB ? ORDER BY name]])
         statement:bind(self.kind=='selected' and MAX_SELECTION_BYTES+1024 or 1024,prefix..'*')
-        local result={}
+        local result,finished={},{}
         while true do
             local row=statement:step()
             if not row then break end
@@ -102,21 +103,25 @@ function M:list(guard,book_id)
                 local id=decoded and type(record)=='table' and record.book_id
                 if id and (not book_id or id==book_id) and self:verified(record,id)
                     and key(self.kind,id,record.slot)==row[1] then
-                    result[#result+1]=self.kind=='selected' and not book_id and {book_id=id,count=record.count,
-                        revision=record.revision,saved_only=record.saved_only,slot=record.slot,
-                        chapter_label=record.chapter_label} or record
+                    if not record.completed then
+                        result[#result+1]=self.kind=='selected' and not book_id and {book_id=id,count=record.count,
+                            revision=record.revision,saved_only=record.saved_only,slot=record.slot,
+                            chapter_label=record.chapter_label} or record
+                    elseif include_completed and record.slot then
+                        finished[#finished+1]=record
+                    end
                 end
             end
         end
-        return result
+        return result,finished
     end)
     if statement then pcall(statement.close,statement) end
     pcall(db.close,db)
-    if ok and self:_current(guard) then return records end
+    if ok and self:_current(guard) then return records,completed end
 end
 
 function M:range(record,catalog)
-    if self:verified(record,catalog.book_id)
+    if self:verified(record,catalog.book_id) and not record.completed
         and (record.version==catalog.version or self.kind~='eink' and (record.version==0 or catalog.version==0))
         and record.digest==catalog.reading_digest
         and record.count==#catalog.chapters
@@ -189,7 +194,7 @@ function M:begin(catalog,range,expected,guard,slot)
         end
     end
     if not self:verified(record,id) or expected and expected.revision==record.revision then return end
-    local ok,saved=pcall(self.library.compareProfileState,self.library,name,expected,record)
+    local ok,saved=pcall(self.library.compareProfileState,self.library,name,expected,record,self.kind~='eink')
     if ok and saved==true and self:_current(guard) then return record end
 end
 
@@ -199,7 +204,7 @@ function M:setSavedOnly(id,reference,saved_only,guard)
     if self.kind=='eink' or type(reference)~='table'
         or type(saved_only)~='boolean' or type(self.library.compareProfileState)~='function' then return false end
     local latest=self:read(id,guard,reference.slot)
-    if not latest or (latest.saved_only==true)==saved_only or latest.revision~=reference.revision then return false end
+    if not latest or latest.completed or (latest.saved_only==true)==saved_only or latest.revision~=reference.revision then return false end
     local saved={}
     for field,value in pairs(latest) do saved[field]=value end
     saved.saved_only=saved_only or nil
@@ -207,6 +212,20 @@ function M:setSavedOnly(id,reference,saved_only,guard)
     if not self:verified(saved,id) or saved.revision==latest.revision or not self:_current(guard) then return false end
     local ok,written=pcall(self.library.compareProfileState,self.library,key(self.kind,id,saved.slot),latest,saved)
     return ok and written==true and self:_current(guard)
+end
+
+-- Persist completion before removing any chapter bytes. A completed record
+-- stays available for cleanup if the process dies after this transaction.
+function M:markCompleted(id,record,guard)
+    if self.kind=='eink' or not self:verified(record,id) or record.completed or record.saved_only
+        or not self:_current(guard) then return end
+    local completed={}
+    for field,value in pairs(record) do completed[field]=value end
+    completed.completed=true
+    completed.revision=revision()
+    if not completed.revision or completed.revision==record.revision then return end
+    local ok,saved=pcall(self.library.compareProfileState,self.library,key(self.kind,id,record.slot),record,completed,true)
+    if ok and saved==true and self:_current(guard) then return completed end
 end
 
 function M:remove(id,record,guard)

@@ -116,6 +116,22 @@ assert(selections:setSavedOnly('43',scoped,true,current))
 local archived_scoped=assert(selections:read('43',current,scoped_slot))
 assert(archived_scoped.saved_only and not selections:remove('43',scoped,current)
     and selections:remove('43',archived_scoped,current) and selections:read('43',current).saved_only)
+local completing=assert(selections:begin(scoped_catalog,nil,nil,current,scoped_slot))
+local compare=library.compareProfileState
+library.compareProfileState=function(self,name,expected,value,durable)
+    assert(durable and expected==completing and value.completed,'completion did not request a durable journal write')
+    return compare(self,name,expected,value,durable)
+end
+local completed=assert(selections:markCompleted('43',completing,current))
+library.compareProfileState=compare
+local pending,cleanup=selections:list(current,'43',true)
+assert(#pending==1 and pending[1].saved_only and #cleanup==1 and cleanup[1].revision==completed.revision
+    and completed.revision~=completing.revision,'committed completion still appeared as unfinished')
+assert(not selections:range(completed,scoped_catalog) and not selections:setSavedOnly('43',completed,true,current)
+    and not selections:markCompleted('43',completing,current),'an obsolete record could resume or complete the task again')
+local newer=assert(selections:begin(scoped_catalog,nil,cleanup[1],current,scoped_slot))
+assert(not selections:remove('43',cleanup[1],current) and selections:read('43',current,scoped_slot).revision==newer.revision,
+    'interrupted cleanup was allowed to delete a newer task')
 assert(reopened:read('43',current).revision==listed.revision)
 vid='456'
 assert(not reopened:list(current) and not plain:list(current) and not selections:list(current)

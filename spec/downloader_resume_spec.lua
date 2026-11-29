@@ -238,6 +238,7 @@ downloader:_step{
 }
 expect(cleanup_count == cleanup_before_failure,
     "failed EPUB packaging removed resumable chapter checkpoints")
+fail_next_save = false
 
 local failed_resume={book={book_id="book"},chapters=chapters,selected={},failed={"1","2"},
     state={},resumable=true,index=3,total=2,workspace={path="/cache/book/.weread-download-resume-full"}}
@@ -283,6 +284,24 @@ expect(save_book_calls == saves_before_missing_rendered,
     "packaging started without every rendered chapter")
 expect(cleanup_count == cleanup_before_failure,
     "missing rendered chapter removed resumable checkpoints")
+
+local completed_workspace={path='/cache/book/.weread-download-resume-full',rendered_text_dir='/cache/rendered-text'}
+local committed_before_cleanup=false
+local completion_ok,completion_reason
+local completing={book={book_id='book',title='Book'},chapters=chapters,selected=chapters,failed={},
+    state={css='body{}'},resumable=true,index=3,total=2,workspace=completed_workspace,
+    workspace_verified=true,footnotes_done=true,started_at=1000,
+    finish_workspace=function(candidate)
+        committed_before_cleanup=candidate==completed_workspace and books.book.cached_full_book=='/cache/book/full.epub'
+        return false
+    end,
+    on_complete=function(ok,reason) completion_ok,completion_reason=ok,reason end}
+downloader._active_job=completing
+downloader:_step(completing)
+expect(committed_before_cleanup and completion_ok==false and completion_reason=='download_completion_pending',
+    'a completion journal failure was not reported after saving the EPUB')
+expect(completing.workspace==completed_workspace and cleanup_count==cleanup_before_failure and not downloader._active_job,
+    'a completion journal failure removed resumable chapters or did not release the job')
 
 local batch_dl = { index = 1, total = 1000, completed = {} }
 for chapter_index = 1, batch_dl.total do

@@ -8,6 +8,7 @@ local WeRead = require("weread.lib.protocol")
 local logger = require("weread.lib.logger")
 
 local Content = {}
+local ENOENT = 2 -- POSIX: no such file or directory.
 -- Forward declarations used by the resumable-download checkpoint helpers.
 local xml_escape
 local body_fragment
@@ -1448,10 +1449,30 @@ function Content.create_download_workspace(settings, book, stage_chapter_text)
     }
 end
 
-function Content.cleanup_download_workspace(workspace)
+function Content.cleanup_download_workspace(workspace, durable)
     local path = type(workspace) == "table" and workspace.path or workspace
     if not path then return true end
     local ok, err = remove_tree(path)
+    if ok and durable then
+        local fs = require("libs/libkoreader-lfs")
+        local directory = parent_dir(path)
+        local remaining, _, stat_error = fs.symlinkattributes(path, "mode")
+        if remaining or stat_error ~= ENOENT then
+            ok, err = nil, "download workspace still exists"
+        else
+            local mode, _, parent_error = fs.symlinkattributes(directory, "mode")
+            if not mode and parent_error == ENOENT and scoped_workspace(path) then
+                -- An empty scope directory is removed along with its last job.
+                directory = parent_dir(directory)
+                mode = fs.symlinkattributes(directory, "mode")
+            end
+            if mode == "directory" then
+                ok, err = sync_directory(directory)
+            else
+                ok, err = nil, "download workspace parent is unavailable"
+            end
+        end
+    end
     if not ok then
         logger.warn("download workspace cleanup failed:", tostring(err))
     end

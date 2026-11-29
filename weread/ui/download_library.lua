@@ -41,8 +41,13 @@ local function collect(host, current)
     if scope then
         for _,kind in ipairs({'eink','standard','selected'}) do
             local store=Plan:new(host.library_db,scope,kind)
-            for _,record in ipairs(store:list(current) or {}) do
+            local pending,completed=store:list(current,nil,kind~='eink')
+            for _,record in ipairs(pending or {}) do
                 records[#records+1]={kind=kind,record=record}
+            end
+            for _,record in ipairs(completed or {}) do
+                if not current() then break end
+                require('weread.ui.download_recovery').cleanupCompleted(host,kind,record,current)
             end
         end
     end
