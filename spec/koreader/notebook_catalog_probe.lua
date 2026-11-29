@@ -424,6 +424,36 @@ local ok,reason=pcall(function()
         end
         local more=assert(result_row('More results'));assert(not result_row('Previous results'))
         assert(counters[84]==201);counters[84]=0
+        do
+            local search=Model.search
+            Model.search=function(...)
+                counters[85]=1
+                socket.sleep(4)
+                return search(...)
+            end
+            local retained_item=results.item_table[#results.item_table]
+            results.itemnumber=#results.item_table
+            results:onGotoPage(results:getPageNumber(#results.item_table))
+            local retained_page=results.page
+            local function pending()
+                counters[85]=0
+                results:onMenuSelect(more)
+                assert(owner.note_search_job and menu._shelf_popup==results and not plugin.busy_message,
+                    'changing batches closed the old page or opened a wait dialog immediately')
+                local pulse=false;UI:scheduleIn(.05,function() pulse=true end)
+                wait(function() return pulse and counters[85]==1 and plugin.busy_message end)
+                assert(menu._shelf_popup==results and owner.note_search_job)
+            end
+            local function retained()
+                assert(not owner.note_search_job and not plugin.busy_message and menu._shelf_popup==results
+                    and results.page==retained_page and counters[84]==0,
+                    'cancelling a batch lost the result page or advanced the search')
+                if Device:hasDPad() then assert(results:getFocusItem().entry==retained_item) end
+            end
+            pending();plugin.busy_message:onTapClose();retained()
+            pending();plugin:onSuspend();retained();plugin:onResume()
+            Model.search=search
+        end
         results:onMenuSelect(more);wait(function() return not owner.note_search_job end);results=assert(menu._shelf_popup)
         assert(counters[84]==5,'forward pagination rescanned rows before its cursor')
         assert(result_row('Previous results') and not result_row('More results'))

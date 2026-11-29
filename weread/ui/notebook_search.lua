@@ -12,6 +12,7 @@ local M={}
 function M.cancel(host,owner)
     local job=owner.note_search_job;owner.note_search_job=nil
     if not job then return end
+    UI:unschedule(job.notice)
     if owner.note_search_worker then owner.note_search_worker:cancel() end
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
 end
@@ -62,14 +63,12 @@ local function show(host,owner,current,catalog,result,paging)
     if #result.items==0 then rows[#rows+1]={text=_('No matching saved notes.'),select_enabled=false} end
     local menu
     local function valid()
-        return menu and current(host,owner) and owner.value==catalog
+        return menu and not host._weread_suspended and not owner.note_search_job and current(host,owner) and owner.value==catalog
             and Popup.current(owner.menu,menu) and not menu._shelf_popup
     end
     local function move(page,cursor)
-        if not valid() then return end
-        Popup.close(owner.menu)
-        paging.page=page;paging.cursors[page]=cursor
-        M.start(host,owner,current,paging.query,paging)
+        if not valid() or menu.saved_note_open then return end
+        M.start(host,owner,current,paging.query,{query=paging.query,page=page,cursors=paging.cursors,cursor=cursor},menu)
     end
     if paging.page>1 then
         rows[#rows+1]={text=_('Previous results'),callback=function() move(paging.page-1,paging.cursors[paging.page-1]) end}
@@ -100,21 +99,34 @@ local function show(host,owner,current,catalog,result,paging)
     local on_close=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
         widget._shelf_closed=true
+        local job=owner.note_search_job
+        if job and job.origin==widget then M.cancel(host,owner) end
         require('weread.ui.my_cloud_marks').cancel_saved(host,widget)
         Popup.close(widget)
         if on_close then return on_close(widget,...) end
     end
     Popup.show(owner.menu,menu,function() end)
 end
-function M.start(host,owner,current,query,paging)
-    if not current(host,owner) or owner.context or owner.note_search_job then return false end
+function M.start(host,owner,current,query,paging,origin)
     local catalog=owner.value
+    local function live()
+        return not host._weread_suspended and not owner.context and current(host,owner) and owner.value==catalog
+            and Popup.current(owner.menu,origin) and (not origin or not origin._shelf_popup and not origin.saved_note_open)
+    end
+    if not live() or owner.note_search_job then return false end
     paging=paging or {query=query,page=1,cursors={}}
-    local cursor=paging.cursors[paging.page]
-    local job={};owner.note_search_job=job
-    local function valid() return owner.note_search_job==job and current(host,owner) and owner.value==catalog end
-    host:showBusy(_('Searching saved notes…\nTap or press a key to cancel.'),function() if owner.note_search_job==job then M.cancel(host,owner) end end)
-    job.busy=host.busy_message
+    local cursor=paging.cursor
+    local job={origin=origin};owner.note_search_job=job
+    job.notice=function()
+        if owner.note_search_job~=job then return end
+        if not live() then M.cancel(host,owner);return end
+        if host.busy_message then return end
+        host:showBusy(_('Searching saved notes…\nTap or press a key to cancel.'),function()
+            if owner.note_search_job==job then M.cancel(host,owner) end
+        end)
+        job.busy=host.busy_message
+    end
+    UI:scheduleIn(.35,job.notice)
     local ok,worker=pcall(function()
         return owner.note_search_worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=512*1024,timeout=600}
     end)
@@ -125,19 +137,21 @@ function M.start(host,owner,current,query,paging)
             return Model.search(catalog and catalog.books or {},marks,thoughts,query,cursor)
         end)
     end,function(result)
-        if not valid() then if owner.note_search_job==job then M.cancel(host,owner) end;return end
+        if owner.note_search_job~=job then return end
         M.cancel(host,owner)
+        if not live() then return end
         if type(result)=='table' and result.changed==true then
             host:showInfo(_('Saved notes changed. Search again to see current results.'));return
         end
         if not valid_result(result,cursor and cursor.offset or 0) then host:showInfo(_('Could not search saved notes.'));return end
+        paging.cursors[paging.page]=cursor
         show(host,owner,current,catalog,result,paging)
     end)
     if not started or not active then M.cancel(host,owner);host:showInfo(_('Could not search saved notes.'));return false end
     return true
 end
 function M.prompt(host,owner,current)
-    if not current(host,owner) then return false end
+    if host._weread_suspended or not current(host,owner) then return false end
     if owner.context or owner.note_search_job then host:showInfo(_('Wait for the current operation to finish.'));return false end
     local dialog
     dialog=require('ui/widget/inputdialog'):new{title=_('Search all saved notes'),input='',input_type='text',buttons={{

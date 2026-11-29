@@ -1,6 +1,8 @@
 package.path='./?.lua;'..package.path
 local UI={show=function() end,close=function(_,view) if view.onCloseWidget then view:onCloseWidget() end end,
     nextTick=function(_,callback) callback() end}
+function UI:scheduleIn(delay,callback) assert(delay==.35);self.notice=callback end
+function UI:unschedule(callback) if self.notice==callback then self.notice=nil end end
 package.preload['ui/uimanager']=function() return UI end
 package.preload['ui/widget/inputdialog']=function() return {new=function(_,data)
     function data:getInputText() return self.input end;return data
@@ -31,6 +33,7 @@ package.preload['weread.ui.my_cloud_marks']=function()
 end
 local Search=require('weread.ui.notebook_search')
 local function setup()
+    UI.notice=nil
     local state={current=true,notices={},online_calls=0,cancelled=0}
     local owner={value={books={{bookId='1',title='First book'},{bookId='2',title='Second book'}}},menu={}}
     local host={settings={},client={},library_db={}}
@@ -58,8 +61,8 @@ local function setup()
 end
 local function start(host,owner,state,current,term)
     assert(Search.prompt(host,owner,current));local dialog=owner.menu._shelf_popup
-    dialog.input=term;dialog.buttons[1][2].callback();assert(state.task and host.busy_message)
-    state.callback(state.task());assert(not host.busy_message)
+    dialog.input=term;dialog.buttons[1][2].callback();assert(state.task and UI.notice and not host.busy_message)
+    state.callback(state.task());assert(not host.busy_message and not UI.notice)
     return assert(state.result)
 end
 local host,owner,state,current=setup()
@@ -89,8 +92,13 @@ dialog.input='   ';dialog.buttons[1][2].callback();assert(owner.menu._shelf_popu
 dialog.input='needle';dialog.buttons[1][2].callback();local late=state.callback
 state.current=false;late(state.task());assert(not state.result and not host.busy_message,'changed owner accepted results')
 host,owner,state,current=setup();assert(Search.prompt(host,owner,current));dialog=owner.menu._shelf_popup
-dialog.input='needle';dialog.buttons[1][2].callback();late=state.callback;host.busy_message.cancel();late(state.task())
+dialog.input='needle';dialog.buttons[1][2].callback();late=state.callback;UI.notice();host.busy_message.cancel();late(state.task())
 assert(not state.result and not owner.note_search_job and state.cancelled>0,'cancelled search returned late results')
+host,owner,state,current=setup();assert(Search.prompt(host,owner,current));dialog=owner.menu._shelf_popup
+dialog.input='needle';dialog.buttons[1][2].callback();late=state.callback
+local other_popup={};owner.menu._shelf_popup=other_popup;late(state.task())
+assert(owner.menu._shelf_popup==other_popup and not state.result and not UI.notice and not host.busy_message,
+    'a search result replaced a newer popup')
 local many={};for i=1,205 do many[i]={bookmarkId='i'..i,markText='matching note'} end
 snapshots.marks['1']={updated=many,chapters={}};snapshots.thoughts['2']=nil
 host,owner,state,current=setup()
@@ -104,6 +112,11 @@ menu=start(host,owner,state,current,'matching')
 assert(title_reads==1,'result titles were loaded more than once for a book')
 local function find_row(view,label) for _,row in ipairs(view.item_table) do if row.text==label then return row end end end
 assert(find_row(menu,'More results') and not find_row(menu,'Previous results'))
+find_row(menu,'More results').callback()
+assert(owner.menu._shelf_popup==menu,'requesting the next batch removed the previous results')
+local next_result=state.callback
+UI.notice();host.busy_message.cancel();next_result(state.task())
+assert(owner.menu._shelf_popup==menu and not owner.note_search_job,'cancelling pagination replaced the previous results')
 find_row(menu,'More results').callback();state.callback(state.task());menu=state.result
 assert(find_row(menu,'Previous results') and not find_row(menu,'More results'))
 local found={};for _,row in ipairs(menu.item_table) do if row.saved_note_id then found[#found+1]=row.saved_note_id end end
@@ -112,6 +125,9 @@ assert(title_reads==2,'a new batch did not read the current title once')
 find_row(menu,'Previous results').callback();state.callback(state.task());menu=state.result
 assert(find_row(menu,'More results'))
 find_row(menu,'More results').callback();many[10].markText='no match';state.callback(state.task())
-assert(state.notices[#state.notices]=='Saved notes changed. Search again to see current results.' and not owner.menu._shelf_popup)
+assert(state.notices[#state.notices]=='Saved notes changed. Search again to see current results.' and owner.menu._shelf_popup==menu)
+find_row(menu,'More results').callback();next_result=state.callback
+UI:close(menu);next_result(state.task())
+assert(not owner.menu._shelf_popup and not owner.note_search_job and not UI.notice,'closing results reopened a pending batch')
 snapshots.marks['1']=mark;snapshots.thoughts['2']=thought
 print('PASS: cross-book note search UI, saved scope and cancellation')
