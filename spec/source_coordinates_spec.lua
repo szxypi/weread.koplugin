@@ -62,7 +62,7 @@ raw = '<html><body><p>' .. prefix .. 'unique ending anchor for a long chapter</p
 map = build(raw)
 point = locate(map, "unique ending anchor for a long chapter")
 eq(point.co, 15 + 2000 * 10)
-eq(#map.points < 100, true)
+eq(#map.points / 4 < 100, true)
 eq(assert(map:anchor(point.co)).co, point.co)
 eq(assert(map:anchor(point.end_co)).point_offset > 0, true)
 
@@ -223,5 +223,14 @@ eq(select(2,Source.build('<body><p>ASCII\11control</p></body>')),'source_coordin
 local overlap=build('<body><p>'..('>'):rep(16)..'第一段唯一正文足够长以判断坐标。</p>'
     ..'<p>相邻第二段唯一正文足够长以判断坐标。</p></body>')
 eq(select(2,overlap:anchor(48,{segment_only=true})),'source_coordinates/offset_ambiguous')
+
+local empty_segment='<body><p>   </p><p>'
+local after_empty=build(empty_segment..'Visible text after an empty segment.</p></body>')
+eq(after_empty:_point(1),#empty_segment)
+local long_txt=build(('甲'):rep(300)..'😀literal text',{format='web_txt'})
+local excerpt=assert(long_txt:literal_excerpt(300,3))
+eq(excerpt.text,'😀li')
+eq(excerpt.end_co,304)
+eq(long_txt:literal_excerpt(301,3),nil)
 
 print("source_coordinates_spec: " .. checks .. " checks")

@@ -218,6 +218,31 @@ function Map:_token(text, at)
     return replacement or text:sub(at, next_at - 1), next_at, coordinate_units
 end
 
+-- Each checkpoint stores the normalized byte, segment index, segment byte,
+-- and original coordinate in a flat array.
+local POINT_WIDTH = 4
+
+local function add_point(points, flat, segment, at, co)
+    local n = #points
+    points[n+1], points[n+2], points[n+3], points[n+4] = flat, segment, at, co
+end
+
+local function add_block(blocks, index, first, after, start_co, end_co, flat)
+    local n = #blocks
+    blocks[n+1], blocks[n+2], blocks[n+3] = index, first, after
+    blocks[n+4], blocks[n+5], blocks[n+6] = start_co, end_co, flat
+end
+
+local function point_before(points, field, value)
+    local low, high = 1, #points / POINT_WIDTH
+    while low <= high do
+        local middle = math.floor((low + high) / 2)
+        local offset = (middle - 1) * POINT_WIDTH
+        if points[offset + field] <= value then low = middle + 1 else high = middle - 1 end
+    end
+    if high >= 1 then return (high - 1) * POINT_WIDTH end
+end
+
 function Map:_index()
     if self.flat then return end
     local chunks, points, blocks, ranges, total = {}, {}, {}, {}, 0
@@ -226,44 +251,32 @@ function Map:_index()
         local first_flat = total + 1
         local block_at, block_co, block_flat, block_count = at, co, first_flat, 0
         local run_start
-        local function append_run()
-            if run_start then
-                pieces[#pieces + 1] = text:sub(run_start, at - 1)
-                run_start = nil
-            end
-        end
-        local function close_block()
-            if block_count == 0 then return end
-            -- Store six consecutive numbers per block to bound table overhead:
-            -- segment, first/after source byte, first/last co, first flat byte.
-            local n = #blocks
-            blocks[n+1], blocks[n+2], blocks[n+3] = index, block_at, at
-            blocks[n+4], blocks[n+5], blocks[n+6] = block_co, co, block_flat
-            block_at, block_co, block_flat, block_count = at, co, total + 1, 0
-        end
-        local function checkpoint()
-            append_run()
-            if #pieces > 0 then chunks[#chunks + 1] = table.concat(pieces) pieces, count = {}, 0 end
-            points[#points + 1] = { flat = total + 1, segment = index, at = at, co = co }
-        end
-        checkpoint()
+        add_point(points, first_flat, index, at, co)
         while at <= #text do
             local clean, next_at, n = scan_token(self, text, at)
             if clean == nil then
                 run_start = run_start or at
                 count, total = count + 1, total + next_at - at
             else
-                append_run()
+                if run_start then pieces[#pieces + 1] = text:sub(run_start, at - 1); run_start = nil end
                 if clean ~= "" then pieces[#pieces + 1], count, total = clean, count + 1, total + #clean end
             end
             at, co = next_at, co + n
             block_count = block_count + 1
-            if block_count >= 256 then close_block() end
-            if count >= 256 then checkpoint() end
+            if block_count >= 256 then
+                add_block(blocks, index, block_at, at, block_co, co, block_flat)
+                block_at, block_co, block_flat, block_count = at, co, total + 1, 0
+            end
+            if count >= 256 then
+                if run_start then pieces[#pieces + 1] = text:sub(run_start, at - 1); run_start = nil end
+                chunks[#chunks + 1] = table.concat(pieces)
+                pieces, count = {}, 0
+                add_point(points, total + 1, index, at, co)
+            end
         end
-        close_block()
+        if block_count > 0 then add_block(blocks, index, block_at, at, block_co, co, block_flat) end
         ranges[index*2-1], ranges[index*2] = first_flat, total + 1
-        append_run()
+        if run_start then pieces[#pieces + 1] = text:sub(run_start, at - 1) end
         if #pieces > 0 then chunks[#chunks + 1] = table.concat(pieces) end
     end
     self.flat, self.points, self.anchor_blocks, self.segment_ranges = table.concat(chunks), points, blocks, ranges
@@ -271,15 +284,11 @@ end
 
 function Map:_point(byte, ending, include_location)
     self:_index()
-    local low, high = 1, #self.points
-    while low <= high do
-        local middle = math.floor((low + high) / 2)
-        if self.points[middle].flat <= byte then low = middle + 1 else high = middle - 1 end
-    end
-    local point = self.points[high]
+    local points = self.points
+    local point = point_before(points, 1, byte)
     if not point then fail("visible_boundary_missing") end
-    local at, co, flat = point.at, point.co, point.flat
-    local text = self.segments[point.segment][2]
+    local flat, segment, at, co = points[point+1], points[point+2], points[point+3], points[point+4]
+    local text = self.segments[segment][2]
     while at <= #text do
         local clean, next_at, n = self:_token(text, at)
         if #clean > 0 and byte < flat + #clean then
@@ -288,7 +297,7 @@ function Map:_point(byte, ending, include_location)
                 return co + n
             end
             if byte ~= flat then fail("inside_entity_or_scalar") end
-            if include_location then return co, point.segment, at end
+            if include_location then return co, segment, at end
             return co
         end
         at, co, flat = next_at, co + n, flat + #clean
@@ -503,14 +512,9 @@ function Map:literal_excerpt(co, limit)
         self:_index()
         -- Sparse source checkpoints already exist for matching; reuse them
         -- rather than allocating a per-scalar table for an entire chapter.
-        local low, high = 1, #self.points
-        while low <= high do
-            local middle = math.floor((low + high) / 2)
-            if self.points[middle].co <= co then low = middle + 1 else high = middle - 1 end
-        end
-        local point = self.points[high]
+        local point = point_before(self.points, 4, co)
         if not point then fail('invalid_literal_excerpt') end
-        local raw, at, offset = self.segments[1][2], point.at, point.co
+        local raw, at, offset = self.segments[1][2], self.points[point+3], self.points[point+4]
         while offset < co and at <= #raw do
             local _, width, n = scalar(raw, at)
             at, offset = at + width, offset + n

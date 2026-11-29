@@ -168,7 +168,7 @@ function M.scan(input,read_archive,read_checkpoint)
             end
             local candidate_map=Coordinates.build(candidate.record.raw,
                 {format=candidate.record.format,allow_multiple_bodies=true})
-            if not candidate_map or not pcall(candidate_map._index,candidate_map) then return false end
+            if not candidate_map then return false end
             snapshot,map=candidate,candidate_map
             return true
         end

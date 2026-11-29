@@ -43,7 +43,6 @@ local function scan(settings,account,entry,keyword,from,ignore_case,current,opti
         end
         local map=raw and Coordinates.build(raw,{format='web_xhtml'})
         if not map then return {error='unavailable'} end
-        map:_index()
         if not live(current) then return {error='cancelled'} end
         local haystack,needle,at,resume=map.flat,wanted,from,from
         local unicode
