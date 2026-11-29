@@ -97,7 +97,7 @@ if offline then
     local crash_stage=os.getenv('WEREAD_OFFLINE_CHECKPOINT_STAGE')
     if crash_stage then
         dofile(debug.getinfo(1,'S').source:match('^@(.*/)')..'offline_reading_checkpoint_smoke.lua')(
-            reader,current,crash_stage,evidence)
+            reader,current,crash_stage,evidence,function(connected) offline=not connected end)
         os.exit(0)
     end
     pump(function() return current.progress_sync.current_book_id ~= nil end)

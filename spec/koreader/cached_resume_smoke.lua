@@ -487,7 +487,7 @@ if offline then
     local crash_stage=os.getenv('WEREAD_OFFLINE_CHECKPOINT_STAGE')
     if crash_stage then
         dofile(debug.getinfo(1,'S').source:match('^@(.*/)')..'offline_reading_checkpoint_smoke.lua')(
-            reader,reader.weread,crash_stage,evidence)
+            reader,reader.weread,crash_stage,evidence,function(connected) offline=not connected end)
         os.exit(0)
     end
     assert(reader.document:isXPointerInCurrentPage(expected.xpointer) and reader:getCurrentPage()==expected.page)

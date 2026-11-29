@@ -1,5 +1,5 @@
 -- Exercise the ordinary reader's minute timer with the actual UI clock.
-return function(reader,host,stage,evidence)
+return function(reader,host,stage,evidence,set_connected)
     local UI,socket,json=require('ui/uimanager'),require('socket'),require('json')
     local Location=require('weread.lib.native_account_location')
     local Mapper=require('weread.lib.position_mapper')
@@ -42,8 +42,7 @@ return function(reader,host,stage,evidence)
     if os.getenv('WEREAD_CHECKPOINT_SERVICE_UNAVAILABLE')=='1' then
         -- The isolated supervisor sends the Web progress read an HTTP 503.
         host.settings:set('api_key','')
-        host.isNetworkConnected=function() return true end
-        host.isNetworkOnline=host.isNetworkConnected
+        set_connected(true)
         assert(host.progress_sync:sync_now())
         wait(function() return not host.progress_sync.pulling end,socket.gettime()+10)
         assert(host:isNetworkConnected() and host.progress_sync.state=='error' and not host.progress_sync.verified,
