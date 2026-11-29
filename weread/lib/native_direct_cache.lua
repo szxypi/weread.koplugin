@@ -111,31 +111,62 @@ local function archive_members(book,chapter,prepared,text_digest)
     end
     return wanted,identity_member
 end
+
+local function verify_archive(lfs,path,wanted,expected_size,expected_digest)
+    local stamp=file_stamp(mode(lfs,path))
+    if not stamp then return nil end
+    local size,digest=digest_file(lfs,path)
+    if size and (not expected_size or tostring(size)==expected_size and digest==expected_digest)
+        and Archive.verify_members(path,wanted,true) and file_stamp(mode(lfs,path))==stamp then
+        return {archive=stamp,size=size,digest=digest}
+    end
+end
+
 local function verified(lfs,dir,path,key,wanted)
-    local proof=dir..'/receipt.txt'
-    local attr=mode(lfs,proof)
+    local receipt_path=dir..'/receipt.txt'
+    local attr=mode(lfs,receipt_path)
     if not attr or attr.mode~='file' or attr.size>256 then return false end
-    local archive_stamp=file_stamp(mode(lfs,path))
     local receipt_stamp=file_stamp(attr)
-    if not archive_stamp or not receipt_stamp then return false end
-    local file=io.open(proof,'rb');if not file then return false end
+    if not receipt_stamp then return false end
+    local file=io.open(receipt_path,'rb');if not file then return false end
     local text,err=file:read(257);local closed=file:close()
     if err or not closed or not text then return false end
     local saved_key,size,digest=text:match('^native%-direct%-v1\ncontent=([a-f0-9]+)\nsize=(%d+)\ndigest=([a-f0-9]+)\n$')
     if saved_key~=key or not size or #digest~=64 then return false end
-    local actual,hash=digest_file(lfs,path)
-    if actual~=nil and tostring(actual)==size and hash==digest and Archive.verify_members(path,wanted) then
-        return {archive=archive_stamp,receipt=receipt_stamp}
+    local proof=verify_archive(lfs,path,wanted,size,digest)
+    if proof then
+        proof.receipt=receipt_stamp
+        return proof
     end
 end
-local function publish_receipt(dir,key,size,digest)
-    local temp=dir..'/receipt.txt.part'
-    local file=io.open(temp,'wb');if not file then return false end
-    local ok=file:write('native-direct-v1\ncontent='..key..'\nsize='..tostring(size)..'\ndigest='..digest..'\n')
+
+local function sync_file(path)
+    local file=io.open(path,'rb');if not file then return false end
+    local called,synced=pcall(require('ffi/util').fsyncOpenedFile,file,true)
     local closed=file:close()
-    if not ok or not closed then os.remove(temp);return false end
-    if not os.rename(temp,dir..'/receipt.txt') then os.remove(temp);return false end
-    return true
+    return called and synced==true and closed==true
+end
+
+local function sync_directory(path)
+    local called,synced=pcall(require('ffi/util').fsyncDirectory,path)
+    return called and synced==true
+end
+
+local function publish_sidecar(path,bytes)
+    local temp=path..'.part'
+    local file=io.open(temp,'wb');if not file then return false end
+    local written=file:write(bytes) and file:flush()
+    local called,synced
+    if written then called,synced=pcall(require('ffi/util').fsyncOpenedFile,file,true) end
+    local closed=file:close()
+    if written and called and synced==true and closed and os.rename(temp,path) then return true end
+    os.remove(temp)
+    return false
+end
+
+local function publish_receipt(dir,key,proof)
+    return publish_sidecar(dir..'/receipt.txt',
+        'native-direct-v1\ncontent='..key..'\nsize='..tostring(proof.size)..'\ndigest='..proof.digest..'\n')
 end
 local function safe_text(value)
     return type(value)=='string' and #value<=2048 and not value:find('[%z%c]')
@@ -308,32 +339,26 @@ local function publish_ref(lfs,dir,entry)
     local existing=read_ref(lfs,dir,entry)
     if existing then return ref_payload(existing)==ref_payload(entry) end
     if mode(lfs,dir..'/catalog.txt') or mode(lfs,dir..'/catalog.txt.part') then return false end
-    local payload=ref_payload(entry);local temp=dir..'/catalog.txt.part'
-    local file=io.open(temp,'wb');if not file then return false end
-    local ok=file:write(payload..'catalog_digest='..Crypto.sha256_hex(payload)..'\n')
-    local closed=file:close()
-    if not ok or not closed then os.remove(temp);return false end
-    if not os.rename(temp,dir..'/catalog.txt') then os.remove(temp);return false end
+    local payload=ref_payload(entry)
+    if not publish_sidecar(dir..'/catalog.txt',payload..'catalog_digest='..Crypto.sha256_hex(payload)..'\n') then return false end
     local saved=read_ref(lfs,dir,entry)
     return saved~=nil and ref_payload(saved)==payload
 end
-local function publish_entry(lfs,dir,entry,account)
+local function publish_entry(lfs,dir,entry,account,prepare)
     local existing=read_entry(lfs,dir,entry.key,entry.copy,entry.book_id,account)
     if existing then
         if existing.chapter_uid==entry.chapter_uid and existing.book_version==entry.book_version
             and existing.text_digest==entry.text_digest and existing.source_sha256==entry.source_sha256
             and existing.title==entry.title and existing.missing_images==entry.missing_images
             and existing.source_catalog_sha256==entry.source_catalog_sha256
-            and same_source_files(existing.source_files,entry.source_files) then return existing end
+            and same_source_files(existing.source_files,entry.source_files) and prepare(true) then return existing end
         return nil
     end
-    if mode(lfs,dir..'/entry.txt') or mode(lfs,dir..'/entry.txt.part') then return false end
+    local path=dir..'/entry.txt'
+    if mode(lfs,path) or mode(lfs,path..'.part') or not prepare(false) then return false end
     local payload=entry_payload(entry)
-    local file=io.open(dir..'/entry.txt.part','wb');if not file then return false end
-    local ok=file:write(payload..'entry_digest='..Crypto.sha256_hex(payload)..'\n')
-    local closed=file:close()
-    if not ok or not closed then os.remove(dir..'/entry.txt.part');return false end
-    if not os.rename(dir..'/entry.txt.part',dir..'/entry.txt') then os.remove(dir..'/entry.txt.part');return false end
+    if not publish_sidecar(path,payload..'entry_digest='..Crypto.sha256_hex(payload)..'\n') then return false end
+    if not sync_directory(dir) then os.remove(path);return false end
     local saved=read_entry(lfs,dir,entry.key,entry.copy,entry.book_id,account)
     return saved and entry_payload(saved)==payload and saved or nil
 end
@@ -982,6 +1007,29 @@ function M.publish(settings,account,book,chapter,prepared,current,capacity)
     local text_digest=Crypto.sha256_hex(prepared.xhtml)
     local wanted,identity_member=archive_members(book,chapter,prepared,text_digest)
     if not wanted then return nil,'storage' end
+    local function finish_copy(dir,path,entry,proof,reused)
+        -- Lists use entry.txt as the publication marker. Persist its EPUB,
+        -- receipt, catalog, and ancestor directories before creating it.
+        local saved=publish_entry(lfs,dir,entry,account,function(existing_entry)
+            if reused and not existing_entry and (not sync_file(path) or not sync_file(dir..'/receipt.txt')) then return false end
+            if not publish_ref(lfs,dir,entry) then return false end
+            pcall(save_raw,lfs,dir,entry,prepared,lease,can_publish)
+            if not sync_directory(dir) or not sync_directory(book_dir) then return false end
+            if not capacity or not capacity.parents_synced then
+                local owner_dir=book_dir:match('^(.*)/[^/]+$')
+                local data_dir=root:match('^(.*)/[^/]+$')
+                local parent=data_dir:match('^(.*)/[^/]+$') or '.'
+                if not sync_directory(owner_dir) or not sync_directory(root) or not sync_directory(data_dir)
+                    or not sync_directory(parent=='' and '/' or parent) then return false end
+                if capacity then capacity.parents_synced=true end
+            end
+            return can_publish()
+        end)
+        if not saved or not can_publish() then return nil end
+        local result=published_copy(lfs,dir,path,proof,reused,saved,entry,identity_member.file_id,account)
+        if result then save_presence(settings,account,book.book_id,entry,can_publish) end
+        return result
+    end
     for index=0,M.MAX_COPIES-1 do
         if not live() then return nil,'session_changed' end
         if capacity and reserved_room(capacity,lfs,book_dir)==nil then return nil,'storage' end
@@ -1012,12 +1060,8 @@ function M.publish(settings,account,book,chapter,prepared,current,capacity)
         if not created then
             local proof=not mode(lfs,dir..'/'..RETIRING) and verified(lfs,dir,path,key,wanted)
             if proof and can_publish() then
-                local saved=publish_entry(lfs,dir,entry,account)
-                if saved and publish_ref(lfs,dir,entry) and can_publish() then
-                    pcall(save_raw,lfs,dir,entry,prepared,lease,can_publish)
-                    save_presence(settings,account,book.book_id,entry,can_publish)
-                    return published_copy(lfs,dir,path,proof,true,saved,entry,identity_member.file_id,account)
-                end
+                local reused=finish_copy(dir,path,entry,proof,true)
+                if reused then return reused end
             end
         else
             local local_book={book_id=book.book_id,title=book.title,author=book.author,
@@ -1031,24 +1075,16 @@ function M.publish(settings,account,book,chapter,prepared,current,capacity)
                 end
                 return true
             end
-            local ok,result=pcall(require('weread.lib.content').save_chapter_epub,settings,local_book,local_chapter,
+            local ok,epub_path=pcall(require('weread.lib.content').save_chapter_epub,settings,local_book,local_chapter,
                 prepared.xhtml,prepared.assets,prepared.css,Identity.capture(local_book),nil,nil,guard)
-            if not ok or result~=path or not can_publish() then return nil,live() and 'storage' or 'session_changed' end
-            -- The receipt and its EPUB are checked together before the entry
-            -- makes this copy available to the offline reader.
-            local size,digest=digest_file(lfs,path)
-            local proof=size and can_publish() and publish_receipt(dir,key,size,digest) and can_publish()
-                and verified(lfs,dir,path,key,wanted)
-            if not proof or not can_publish() then
-                return nil,live() and 'storage' or 'session_changed'
+            if not ok or epub_path~=path or not can_publish() then return nil,live() and 'storage' or 'session_changed' end
+            local proof=verify_archive(lfs,path,wanted)
+            if proof and sync_file(path) and can_publish() and publish_receipt(dir,key,proof) then
+                proof.receipt=file_stamp(mode(lfs,dir..'/receipt.txt'))
+                local result=proof.receipt and can_publish() and finish_copy(dir,path,entry,proof,false)
+                if result then return result end
             end
-            local saved=publish_entry(lfs,dir,entry,account)
-            if not saved or not publish_ref(lfs,dir,entry) or not can_publish() then
-                return nil,live() and 'storage' or 'session_changed'
-            end
-            save_presence(settings,account,book.book_id,entry,can_publish)
-            pcall(save_raw,lfs,dir,entry,prepared,lease,can_publish)
-            return published_copy(lfs,dir,path,proof,false,saved,entry,identity_member.file_id,account)
+            return nil,live() and 'storage' or 'session_changed'
         end
     end
     return nil,'storage'

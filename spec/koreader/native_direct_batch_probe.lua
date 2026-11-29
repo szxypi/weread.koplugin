@@ -22,6 +22,58 @@ local function pump(predicate)
         UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
     end
 end
+if input.mode=='publication_sync' then
+    assert(dofile(assert(arg[1])..'/spec/koreader/offline_network_guard.lua')())
+    local cache,crypto=require('weread.lib.native_direct_cache'),require('weread.lib.crypto')
+    local lfs,util=require('libs/libkoreader-lfs'),require('ffi/util')
+    local id,uid='73','37'
+    local digest=crypto.sha256_hex('synthetic catalog')
+    local raw='<html><body><p>Synthetic saved chapter.</p></body></html>'
+    local book={book_id=id,title='Synthetic',author='Fixture'}
+    local chapter={chapterUid=uid,title='Fixture chapter',chapterIdx=1,catalog_order=1,catalog_count=1}
+    local content={book_id=id,chapter_uid=uid,book_version=1,missing_images=0,
+        catalog_sha256=digest,reading_catalog_sha256=digest,source_sha256=crypto.sha256_hex(raw),source_raw=raw,
+        source_channel='eink',coordinate_source_authoritative=false,xhtml=raw,css='',assets={}}
+    local function current() return true end
+    local function publish() return cache.publish(settings,scope.vid,book,chapter,content,current) end
+    local open,flush_file,flush_directory=io.open,util.fsyncOpenedFile,util.fsyncDirectory
+    local files,synced,directories={},{},{}
+    local stopped,ordered
+    rawset(io,'open',function(path,mode)
+        local fd,err,code=open(path,mode)
+        if fd then files[fd]=path end
+        return fd,err,code
+    end)
+    util.fsyncOpenedFile=function(file,...)
+        local ok=flush_file(file,...)
+        if ok and files[file] then synced[files[file]]=true end
+        return ok
+    end
+    util.fsyncDirectory=function(dir)
+        if lfs.symlinkattributes(dir..'/entry.txt','mode')=='file' then
+            stopped=dir
+            local archive=dir..'/wr-chapter-'..crypto.sha256_hex(id..'\0'..uid)..'.epub'
+            ordered=synced[archive] and synced[dir..'/receipt.txt.part'] and synced[dir..'/catalog.txt.part']
+                and synced[dir..'/entry.txt.part'] and directories[dir] and directories[dir:match('^(.*)/')]
+                and directories[home..'/native-reader-v1'] and directories[home]
+            return false
+        end
+        local ok=flush_directory(dir)
+        if ok then directories[dir]=true end
+        return ok
+    end
+    local saved,reason=publish()
+    rawset(io,'open',open);util.fsyncOpenedFile,util.fsyncDirectory=flush_file,flush_directory
+    assert(not saved and reason=='storage' and stopped and ordered,'archive and sidecars were not synchronized in order')
+    assert(not lfs.symlinkattributes(stopped..'/entry.txt') and #assert(cache.list(settings,scope.vid,id,current))==0,
+        'an unfinished chapter was exposed after the failure')
+    local recovered=assert(publish())
+    assert(recovered.reused and recovered.path:match('^(.*)/')==stopped,'the same verified EPUB was not reused on retry')
+    local rows=assert(cache.list(settings,scope.vid,id,current))
+    assert(#rows==1 and rows[1].catalog_sha256==digest and cache.open(settings,scope.vid,id,rows[1],current))
+    assert(cache.read_raw_source(recovered.path,rows[1])==raw,'the offline source for notes was lost')
+    print('WEREAD_DIRECT_BATCH='..json.encode{ok=true,mode=input.mode,network_blocked=true});os.exit(0)
+end
 if input.mode=='cleanup_ui_cancel' or input.mode=='cleanup_ui_stale' or input.mode=='cleanup_ui_run'
     or input.mode=='cleanup_ui_cancel_during'
     or input.mode=='cleanup_ui_pending' or input.mode=='cleanup_ui_active' or input.mode=='cleanup_ui_corrupt' then
@@ -629,7 +681,8 @@ local host={settings=settings,client=client,discovery_epoch=1,_reader_session_ge
     cancelBookMetadata=function() end,cancelBookReading=function() end,
     safeCallback=function(_,_,callback) return callback end,openFile=function() error('batch unexpectedly opened reader') end}
 local range_retry=input.mode=='range_retry'
-local range_interrupted=input.mode=='range_interrupted'
+local range_crash=input.mode=='range_crash'
+local range_interrupted=input.mode=='range_interrupted' or range_crash
 local range_reopen=input.mode=='range_reopen'
 local range_copies=input.mode=='range_copies' or input.mode=='range_damaged_copy'
 local repair_mode=input.mode=='repair_cancel' or input.mode=='repair_retry' or input.mode=='repair_repeat'
@@ -806,6 +859,14 @@ else
         if range_interrupted then
             local record=assert(pending_plan(),'range was still in memory when the chapter request started')
             assert(record.first==1 and record.last==2)
+            if range_crash then
+                local cache=require('weread.lib.native_direct_cache')
+                local function current() return true end
+                local rows=assert(cache.list(settings,scope.vid,'42',current))
+                assert(#rows==1 and rows[1].chapter_uid=='37' and cache.open(settings,scope.vid,'42',rows[1],current))
+                assert(assert(io.open(home..'/kill-ready','wb')):close())
+                while true do socket.sleep(1) end
+            end
             view:onClose()
             assert(not host._book_detail_view and pending_plan().revision==record.revision)
         else

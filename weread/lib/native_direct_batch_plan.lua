@@ -194,7 +194,7 @@ function M:begin(catalog,range,expected,guard,slot)
         end
     end
     if not self:verified(record,id) or expected and expected.revision==record.revision then return end
-    local ok,saved=pcall(self.library.compareProfileState,self.library,name,expected,record,self.kind~='eink')
+    local ok,saved=pcall(self.library.compareProfileState,self.library,name,expected,record,true)
     if ok and saved==true and self:_current(guard) then return record end
 end
 
@@ -237,7 +237,7 @@ function M:remove(id,record,guard)
     end
     if not self:verified(record,id) or not self:_current(guard)
         or type(self.library.deleteProfileStateIf)~='function' then return false end
-    local ok,removed=pcall(self.library.deleteProfileStateIf,self.library,key(self.kind,id,record.slot),record)
+    local ok,removed=pcall(self.library.deleteProfileStateIf,self.library,key(self.kind,id,record.slot),record,self.kind=='eink')
     return ok and removed==true and self:_current(guard)
 end
 return M

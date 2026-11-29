@@ -6,9 +6,11 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
 import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
@@ -66,7 +68,76 @@ class Handler(fixture.Handler):
         super().dispatch()
 
 
-def run(runtime):
+def run_publication_cases(runtime, server, candidate, width, height, dpi, payload):
+    from process_loss_runtime import enable_subreaper, kill_reader_session
+
+    enable_subreaper()
+    with tempfile.TemporaryDirectory(prefix='weread-native-publication-', dir='/dev/shm') as directory:
+        root = Path(directory)
+        for name in ('plugins', 'xdg'):
+            (root/name).mkdir(mode=0o700)
+        extract_candidate(candidate, root/'plugins')
+        env = dict(os.environ, KO_HOME=str(root), XDG_RUNTIME_DIR=str(root/'xdg'), LD_LIBRARY_PATH=str(runtime/'libs'),
+                   SDL_VIDEODRIVER='dummy', EMULATE_READER='1', EMULATE_BW_SCREEN='1', EMULATE_BB_TYPE='BB8',
+                   EMULATE_READER_W=str(width), EMULATE_READER_H=str(height), EMULATE_READER_DPI=str(dpi), WEREAD_SYNTHETIC='1')
+        command = [str(runtime/'luajit'), str(REPO/'spec/koreader/native_direct_batch_probe.lua'), str(REPO)]
+
+        def launch(mode, offline=False):
+            child = subprocess.run(command, input=json.dumps(dict(payload, mode=mode)), text=True,
+                                   env=env, cwd=runtime, capture_output=True, timeout=150)
+            if child.returncode:
+                raise AssertionError(child.stdout[-6000:] + child.stderr[-6000:])
+            marker = 'WEREAD_DIRECT_BATCH='
+            frames = [line for line in child.stdout.splitlines() if line.startswith(marker)]
+            expected = dict(ok=True, mode=mode)
+            if offline:
+                expected['network_blocked'] = True
+            assert len(frames)==1 and json.loads(frames[0][len(marker):])==expected
+
+        server.chapters = []
+        server.valid, server.leaked = True, False
+        server.image_requests = server.tar_requests = 0
+        server.resume = server.expired = server.locked = server.images_unavailable = server.interrupt_download = False
+        server.catalog_faults = []
+        server.resume_marker = root/'resume'
+        launch('publication_sync', offline=True)
+        assert not server.chapters
+
+        server.hold = True
+        server.hold_marker = root/'hold'
+        server.hold_release, server.hold_done = threading.Event(), threading.Event()
+        with (root/'crash.log').open('w+') as log:
+            process = subprocess.Popen(command, cwd=runtime, env=env, stdin=subprocess.PIPE, text=True,
+                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                process.stdin.write(json.dumps(dict(payload, mode='range_crash')))
+                process.stdin.close()
+                deadline = time.monotonic() + 110
+                while not (root/'kill-ready').is_file():
+                    if process.poll() is not None or time.monotonic() >= deadline:
+                        log.seek(0)
+                        raise AssertionError('batch did not reach the crash boundary\n' + log.read()[-6000:])
+                    time.sleep(.05)
+            finally:
+                try:
+                    if process.poll() is None:
+                        kill_reader_session(process)
+                finally:
+                    server.hold_release.set()
+                    server.hold = False
+        assert process.returncode == -signal.SIGKILL and server.hold_done.wait(10)
+        assert server.chapters == ['37', '38']
+        launch('offline_partial', offline=True)
+        assert server.chapters == ['37', '38']
+        server.catalog_faults = ['transport', 429]
+        launch('range_reopen')
+        assert server.chapters == ['37', '38', '38'], 'resuming after a crash downloaded an already saved chapter'
+        launch('offline_retry', offline=True)
+        assert server.chapters == ['37', '38', '38'] and server.valid and not server.leaked
+        print(f'PASS: durable E-Ink chapter publication, whole-process loss and offline resume at {width}x{height}')
+
+
+def run(runtime, publication_only=False):
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     server.catalog_faults = []
     server.images_unavailable = False
@@ -77,7 +148,13 @@ def run(runtime):
             candidate = Path(package)/'candidate.zip'
             subprocess.run(['bash', str(REPO/'scripts/package_release.sh'), str(candidate)], cwd=REPO,
                            check=True, capture_output=True)
+            payload = dict(credentials=dict(vid='12345678', accessToken='synthetic-access',
+                refreshToken='synthetic-refresh', deviceId='eink334691225'+'0'*19),
+                mock_endpoint='http://127.0.0.1:'+str(server.server_port))
             for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
+                run_publication_cases(runtime, server, candidate, width, height, dpi, payload)
+                if publication_only:
+                    continue
                 with tempfile.TemporaryDirectory(prefix='weread-native-batch-', dir='/dev/shm') as directory:
                     root = Path(directory)
                     for name in ('plugins', 'xdg'):
@@ -95,9 +172,6 @@ def run(runtime):
                     server.chapters = []
                     server.valid, server.leaked = True, False
                     server.image_requests = server.tar_requests = 0
-                    payload = dict(credentials=dict(vid='12345678', accessToken='synthetic-access',
-                        refreshToken='synthetic-refresh', deviceId='eink334691225'+'0'*19),
-                        mock_endpoint='http://127.0.0.1:'+str(server.server_port))
                     for mode in ('cancel', 'stale', 'fail', 'resume', 'repeat', 'offline', 'catalog_capture'):
                         if mode == 'resume':
                             server.resume_marker.touch()
@@ -326,7 +400,8 @@ def run(runtime):
                             for path in recovered:
                                 with ZipFile(path) as book:
                                     assert fixture.PNG in [book.read(name) for name in book.namelist() if '/images/' in name]
-        print('PASS: packaged E-Ink batch download, image recovery, cancellation, retry and offline reopen at both sizes')
+        if not publication_only:
+            print('PASS: packaged E-Ink batch download, image recovery, cancellation, retry and offline reopen at both sizes')
     finally:
         server.shutdown()
         server.server_close()
@@ -336,4 +411,6 @@ def run(runtime):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--koreader', type=Path, required=True)
-    run(parser.parse_args().koreader.resolve())
+    parser.add_argument('--publication-only', action='store_true', help='Exercise storage failure and whole-process loss')
+    args = parser.parse_args()
+    run(args.koreader.resolve(), args.publication_only)

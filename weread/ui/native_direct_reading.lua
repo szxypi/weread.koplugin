@@ -887,10 +887,15 @@ function M.start(host,book,view,options)
                 end
                 local store=ctx.batch_store
                 local record=store and store:begin(ctx.catalog,ctx.batch_range,ctx.batch_record,task_current)
+                if store and type(host.library_db.compareProfileState)=='function' and not record then
+                    return {error='storage'}
+                end
                 local result=worker.run(host.client,host.settings,ctx.book,ctx.catalog,
                     ctx.selected.native,task_current,progress,ctx.batch_range)
                 if record then
-                    if result.ok==true then store:remove(id,record,task_current) end
+                    if result.ok==true and not store:remove(id,record,task_current) then
+                        result.ok,result.error=false,'download_completion_pending'
+                    end
                     result.batch_record=record
                 end
                 return result
@@ -994,6 +999,9 @@ function M.start(host,book,view,options)
             end
             if phase=='batch' then
                 if reason=='catalog_changed' then fail('The chapter list changed. Please open it again.');return end
+                if reason=='download_completion_pending' then
+                    fail('E-Ink chapters were saved. Open Downloads to read them or retry closing the unfinished task.');return
+                end
                 if repair_images then
                     if reason=='changed' then
                         fail('The saved chapter changed or could not be verified. Existing files were kept.');return

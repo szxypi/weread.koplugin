@@ -1998,6 +1998,7 @@ local zh = {
     ["Could not save book information. Check storage and try again."] = "保存书籍信息失败，请检查存储空间后重试。",
     ["Could not save the downloaded chapters. Check storage and try again."] = "无法保存下载的章节，请检查存储空间后重试。",
     ["The EPUB was saved, but the download task could not be closed. Open the book from Downloads or try again."] = "EPUB 已保存。下载任务暂未关闭，可从「下载」打开书籍，或重试该任务。",
+    ["E-Ink chapters were saved. Open Downloads to read them or retry closing the unfinished task."] = "墨水屏章节已保存。可从「下载」打开阅读，或继续未完成的任务以关闭它。",
     ["Book information"] = "书籍信息",
     ["More actions"] = "更多操作",
     ["Read"] = "阅读",

@@ -490,7 +490,7 @@ end
 
 -- Delete only the exact profile value the user reviewed. The immediate
 -- transaction prevents a concurrent update from being removed accidentally.
-function LibraryDB:deleteProfileStateIf(name, expected)
+function LibraryDB:deleteProfileStateIf(name, expected, durable)
     if type(name)~='string' or name=='' or type(expected)~='table' then return false end
     local function equal(a,b)
         if type(a)~=type(b) then return false end
@@ -502,6 +502,7 @@ function LibraryDB:deleteProfileStateIf(name, expected)
     local db=self:open();if not db then return false end
     local stmt,transaction,removed
     local ok=pcall(function()
+        if durable then db:exec('PRAGMA synchronous=FULL') end
         db:exec('BEGIN IMMEDIATE');transaction=true
         stmt=db:prepare('SELECT payload FROM profile_state WHERE name=?')
         local row=stmt:reset():bind(name):step()
