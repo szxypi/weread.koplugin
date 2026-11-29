@@ -440,6 +440,7 @@ else
         book.chapters={{chapterUid=37,title='Same title'},{chapterUid='38',title='Same title'},
             {chapterUid='39',title='Unavailable'}}
         local cache,scan
+        local release_scan=home..'/allow-catalog-badge-scan'
         if catalog_badges then
             for index=4,2200 do book.chapters[index]={chapterUid=index+1000,title='Chapter '..index} end
             book.chapters[2200],book.chapters[2]=book.chapters[2],book.chapters[2200]
@@ -447,7 +448,12 @@ else
             local ffi=require('ffi');local parent=tonumber(ffi.C.getpid())
             cache.saved_chapter_ids=function(...)
                 assert(tonumber(ffi.C.getpid())~=parent,'E-Ink badges scanned on the UI')
-                socket.sleep(.65)
+                local lfs=require('libs/libkoreader-lfs')
+                local deadline=socket.gettime()+30
+                while not lfs.attributes(release_scan) do
+                    assert(socket.gettime()<deadline,'catalog badge scan was never released')
+                    socket.sleep(.01)
+                end
                 return scan(...)
             end
         end
@@ -478,8 +484,9 @@ else
                 if widget==catalog and kind=='ui' and rect then region,count=rect,(count or 0)+1 end
                 return set_dirty(self,widget,kind,rect,...)
             end
+            assert(io.open(release_scan,'wb')):close()
             pump(function() return not host._catalog_eink_status end)
-            UI.setDirty=set_dirty;cache.saved_chapter_ids=scan
+            UI.setDirty=set_dirty;cache.saved_chapter_ids=scan;assert(os.remove(release_scan))
             assert(host._chapter_list_view==catalog and catalog.chapters[1].status==label
                 and catalog.chapters[3].status~=label and catalog:getFocusItem()==focus and scroll:getScrolledOffset().y==offset)
             assert(count==1 and region.h==catalog._chapter_rows[1].dimen.h,'badge refresh redrew more than the visible row')
