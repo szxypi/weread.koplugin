@@ -23,6 +23,27 @@ local function has_workspace(host,book)
         or fs.symlinkattributes(Content.full_download_workspace_parent(dir),'mode')=='directory'
 end
 
+-- Inventory runs in a worker. Stop at the first chapter the reader can
+-- materialize and leave the workspace and its plan untouched.
+function M.has_saved_text(host,entry,current)
+    local target=Recovery.cachedTargets(host,entry,current)
+    if not target then return false end
+    local lease=Operations.open(root(host,target.book),false)
+    if not lease then return false end
+    local ok,found=pcall(function()
+        local workspace=Recovery.checkpointWorkspace(host,entry,target)
+        if not workspace then return false end
+        local css=Content.load_full_download_css(workspace)
+        for index,chapter in ipairs(target.chapters) do
+            if Content.load_completed_download_chapter(workspace,chapter,index,css) then return true end
+        end
+        return false
+    end)
+    local live=current() and lease:owns()
+    lease:release()
+    return live and ok and found
+end
+
 function M.list(host,entry,current,skip_uids,probe_receipts,allow_previous_version)
     local target=Recovery.cachedTargets(host,entry,current,allow_previous_version)
     if not target then return end

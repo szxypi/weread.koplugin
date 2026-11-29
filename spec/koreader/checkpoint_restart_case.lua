@@ -24,6 +24,53 @@ return function(host,book,pump,tick,close_reader,evidence)
     assert(Resume.same_position(expected,Resume.from_book(book(host),host.library_db:accountKey())))
     assert(not lfs.symlinkattributes(fixture.path),'the original package is still available')
     local receipt=read(fixture.target_receipt)
+    if not fixture.selected then
+        local Downloads=require('weread.ui.download_library')
+        local function inventory(open)
+            if open then open() else Downloads.show(host) end
+            pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
+            local view=host.shelf_view
+            for _,row in ipairs(view.books) do if row.bookId==id then return view,row end end
+            return view
+        end
+        local originals={}
+        for _,path in ipairs(fixture.bodies) do
+            originals[path]=read(path)
+            write(path,originals[path]..'<!-- invalid saved text -->')
+        end
+        local _,damaged=inventory()
+        assert(not damaged,'a damaged checkpoint was shown as readable')
+        for path,original in pairs(originals) do write(path,original) end
+        local tr=require('weread.lib.plugin_util').tr
+        local view,row=inventory(function()
+            host:showBookshelf(true)
+            local shelf=assert(host.shelf_view)
+            shelf:showOptions()
+            for _,buttons in ipairs(assert(shelf._shelf_popup).buttons) do
+                if buttons[1].text==tr('Downloaded books') then buttons[1].callback();return end
+            end
+            error('the bookshelf does not offer the offline inventory')
+        end)
+        assert(row and row._saved_text and not row._cached and not row._download_standard,
+            'the inventory did not show the readable checkpoint as partial text')
+        view.on_settings()
+        local filter=assert(view._shelf_popup)
+        for _,buttons in ipairs(filter.buttons) do
+            if buttons[1].text==tr('Partial saved text') then buttons[1].callback();break end
+        end
+        pump(function() return host.shelf_view~=view and host.shelf_view.title==tr('Partial saved text') end)
+        view=host.shelf_view
+        assert(#view.books==1 and view.books[1].bookId==id and not host._download_library_job)
+        view.on_select(view.books[1])
+        pump(function() return host._saved_chapter_menu~=nil end)
+        local menu=host._saved_chapter_menu
+        local offered=false
+        for _,item in ipairs(menu.item_table) do
+            if item.chapter_id==expected.chapter_uid and item.select_enabled then offered=true end
+        end
+        assert(offered and not Reader.instance,'partial text did not open the offline chapter picker')
+        host:closeWeReadUI()
+    end
     assert(host:openCachedHome())
     pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='home' end)
     local function home_item()
@@ -83,5 +130,6 @@ return function(host,book,pump,tick,close_reader,evidence)
         result='PASS',fresh_process=true,exact_source_offset=true,task_preserved=true,saved_outside_queue=true,
         discarded_task_epub_retained=fixture.kept_download~=nil,
         no_neighbor_available=not fixture.selected,damaged_target_preserved=fixture.selected,
+        partial_inventory_verified=not fixture.selected,
     }))
 end

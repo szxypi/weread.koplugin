@@ -1314,6 +1314,9 @@ function M:showShelfView(mode, keyword, old_view, options)
         on_offline_changes = not options.on_select and function()
             if current() then require('weread.ui.offline_changes').show(self) end
         end or nil,
+        on_downloads = not options.on_select and function()
+            if current() then require('weread.ui.download_library').show(self) end
+        end or nil,
         on_import_mp_link = not options.on_select and function()
             if current() then require('weread.ui.mp_link').dialog(self,view,current) end
         end or nil,
@@ -2760,7 +2763,12 @@ function M:showSavedChapters(book_id, detail, reader)
     local source = {book_id=book_id,detail=detail,reader=reader,
         current=function() return not self._weread_suspended and page_current() end,
         load_book=reader and reader.load_book or function()
-            return ReadAccess.load_cached_book(self.settings, book_id)
+            local book,conflict=ReadAccess.load_cached_book(self.settings,book_id)
+            if not book and not conflict then
+                local fallback={book_id=book_id}
+                if require('weread.ui.checkpoint_reading').has_plan(self,fallback) then return fallback end
+            end
+            return book
         end,
         missing=reader and reader.on_book_changed or function()
             self:showInfo(_('No downloaded chapters found.'))

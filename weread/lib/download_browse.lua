@@ -1,8 +1,9 @@
 local Protocol=require('weread.lib.protocol')
 local Search=require('weread.lib.shelf_search')
 local ShelfSnapshot=require('weread.lib.shelf_snapshot')
-local M={KEY='download_library_browse_v1',copy_types={'all','standard','eink','both'}}
-local known={all=true,standard=true,eink=true,both=true}
+local M={KEY='download_library_browse_v1',copy_types={'all','standard','eink','both','saved_text'}}
+local known={}
+for _,kind in ipairs(M.copy_types) do known[kind]=true end
 
 function M.new()
     return {version=1,copy_type='all',query='',unfiltered={},matches={}}
@@ -92,7 +93,8 @@ function M.filter(rows,kind)
     local books={}
     for _,row in ipairs(rows) do
         if kind=='standard' and row._download_standard or kind=='eink' and row._download_eink
-            or kind=='both' and row._download_standard and row._download_eink then
+            or kind=='both' and row._download_standard and row._download_eink
+            or kind=='saved_text' and row._saved_text then
             books[#books+1]=row
         end
     end

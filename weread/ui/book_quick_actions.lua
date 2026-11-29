@@ -52,6 +52,15 @@ function M.open(host,owner,book,current,local_groups,local_pin)
         end)}},
         {{text=_('Book details'),callback=action(function() host:showBookRecord(book) end)}},
     }
+    if host.settings and host.settings.get_auth_scope then
+        local cached,conflict=require('weread.lib.read_access').load_cached_book(host.settings,id)
+        if not conflict and require('weread.ui.checkpoint_reading').has_plan(host,cached or book) then
+            table.insert(buttons,2,{{text=_('Downloaded chapters'),callback=action(function()
+                local detail=host:showBookMenu(book)
+                if detail then host:showSavedChapters(id,detail) end
+            end)}})
+        end
+    end
     if type(local_groups)=='function' then buttons[#buttons+1]={{text=_('Local groups for this book'),callback=action(local_groups)}} end
     if type(local_pin)=='table' and type(local_pin.callback)=='function' then
         buttons[#buttons+1]={{text=_(local_pin.pinned and 'Remove local pin' or 'Pin on this device'),callback=action(local_pin.callback)}}

@@ -360,6 +360,13 @@ function DownloadStatus:paintTo(bb, x, y)
     local center_y = y + math.floor((self.size - 1) / 2)
     -- paintCircle fills when its stroke width matches its radius.
     bb:paintCircle(center_x, center_y, radius, Blitbuffer.COLOR_BLACK)
+    if self.partial then
+        local gap = math.max(1, math.floor(radius * 0.55))
+        for offset = -gap, gap, gap do
+            bb:paintRect(center_x + offset, center_y, stroke, stroke, Blitbuffer.COLOR_WHITE)
+        end
+        return
+    end
     paint_status_line(bb,
         center_x - math.floor(radius * 0.52), center_y,
         center_x - math.floor(radius * 0.12), center_y + math.floor(radius * 0.42),
@@ -751,8 +758,8 @@ function CoverCell:init()
     local title = self.book.title or self.book.bookId or self.book.book_id or _("Untitled")
     local status_size = math.max(1, math.min(metrics.title_height, Screen:scaleBySize(10)))
     local title_gap = math.max(1, Screen:scaleBySize(2))
-    self._has_download_status = self.cached == true
-    self._download_status_checked = self._has_download_status
+    self._has_download_status = self.cached == true or self.book._saved_text == true
+    self._download_status_checked = self.cached == true
     local title_widget = TextBoxWidget:new{
         text = tostring(title):gsub("[\r\n\t]", " "),
         face = Font:getFace("cfont", 15),
@@ -768,7 +775,7 @@ function CoverCell:init()
     if self._has_download_status then
         title_line[#title_line + 1] = CenterContainer:new{
             dimen = Geom:new{ w = status_size, h = math.floor(metrics.title_height / 2) },
-            DownloadStatus:new{ size = status_size },
+            DownloadStatus:new{ size = status_size, partial = self.book._saved_text == true },
         }
         title_line[#title_line + 1] = HorizontalSpan:new{ width = title_gap }
     end
@@ -1366,6 +1373,9 @@ function LibraryView:showOptions()
             text = T(_("Filter: %1"), self.filter_label or _("All")),
             callback = action(function() if self.on_filter then self.on_filter() end end),
         }}
+        if self.on_downloads then
+            buttons[#buttons + 1] = {{ text = _("Downloaded books"), callback = action(self.on_downloads) }}
+        end
         local row = {}
         for _, option in ipairs({ { "list", _("List view") }, { "cover", _("Cover view") } }) do
             row[#row + 1] = {
@@ -1413,6 +1423,7 @@ function LibraryView:itemStatus(book)
         status = ShelfTime.date(self.last_read_times and self.last_read_times[book] or book.readUpdateTime) or ""
     end
     local parts={}
+    if book._saved_text then parts[#parts+1]=_('Saved text') end
     local id=self.local_pins and require('weread.lib.shelf_snapshot').persisted_id(book)
     if id and self.local_pins[id] then parts[#parts+1]=_('Local pin') end
     if ShelfFlags.display(book,'pinned')==true then parts[#parts+1]=_('Pinned') end
@@ -2194,6 +2205,7 @@ function M.show(data, callbacks)
         on_imported_mp_links = callbacks.on_imported_mp_links,
         on_manage_mp_accounts = callbacks.on_manage_mp_accounts,
         on_offline_changes = callbacks.on_offline_changes,
+        on_downloads = callbacks.on_downloads,
         on_select = callbacks.on_select,
         on_hold = callbacks.on_hold,
         on_page_changed = callbacks.on_page_changed,

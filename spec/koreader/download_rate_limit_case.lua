@@ -350,9 +350,13 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                     assert(os.remove(Content.catalog_cache_path(host.settings,saved_book)))
                 end
                 assert(server_requests()==original_requests,'preparing offline restart contacted the server')
+                local bodies={}
+                for index=1,committed do
+                    bodies[index]=Content.full_download_chapter_path(job.workspace,job.chapters[index],index)
+                end
                 write(assert(os.getenv('WEREAD_EVIDENCE'))..'/checkpoint-restart-input.json',
                     Json.encode({position=saved_position,path=filename,book_id=id,selected=selected,revision=plan.revision,slot=slot,
-                        kept_download=kept_download,
+                        kept_download=kept_download,bodies=bodies,
                         target_receipt=Content.full_download_checkpoint_path(job.workspace,job.chapters[3],3),
                         body=Content.full_download_chapter_path(job.workspace,job.chapters[3],3)}))
                 os.exit(0)

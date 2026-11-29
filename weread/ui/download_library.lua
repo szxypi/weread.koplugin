@@ -13,7 +13,8 @@ local _, T = Util.tr, Util.T
 local M = {}
 local run
 local remembered
-local copy_labels = {all='All',standard='Standard downloads',eink='Saved E-Ink chapters',both='Both download types'}
+local copy_labels = {all='All',standard='Standard downloads',eink='Saved E-Ink chapters',
+    both='Both download types',saved_text='Partial saved text'}
 
 local function owned(record, account)
     return record and account and (record._library_account_key == account
@@ -35,7 +36,7 @@ local function collect(host, current)
             end
         end
     end
-    local rows, seen, books = {}, {}, {}
+    local rows, seen, books, listed = {}, {}, {}, {}
     for _,entry in ipairs(records) do books[entry.record.book_id]=false end
     local function append(id, source, saved_native)
         if not id or seen[id] then return end
@@ -56,6 +57,7 @@ local function collect(host, current)
             row._download_standard = downloaded or nil
             row._download_eink = native_cached or nil
             rows[#rows + 1] = row
+            listed[id] = true
         end
     end
     for _, book in ipairs(shelf) do
@@ -81,20 +83,32 @@ local function collect(host, current)
             append(id,metadata or {bookId=id,title=T(_('Book ID: %1'),id)},true)
         end
     end
+    local plans={}
+    local Checkpoint=require('weread.ui.checkpoint_reading')
+    local function live()
+        return current() and host.settings:auth_scope_matches(scope)
+    end
+    for _,entry in ipairs(records) do
+        local id=entry.record.book_id
+        local book=books[id]
+        if not book and host.library_db.getBook then book=Data.book(host.library_db:getBook(id)) end
+        if not book or book.bookId~=id or book.title=='' then book={bookId=id,title=T(_('Book ID: %1'),id)} end
+        books[id]=book
+        local plan={book=book,kind=entry.kind,record=entry.record}
+        plans[#plans+1]=plan
+        if entry.kind~='eink' and not listed[id] and live() and Checkpoint.has_saved_text(host,plan,live) then
+            local row=Data.book(book)
+            row._saved_text=true
+            rows[#rows+1]=row
+            listed[id]=true
+        end
+    end
     local titles = {}
     for _, row in ipairs(rows) do titles[row] = Search.prepare(row.title) or row.bookId end
     table.sort(rows, function(a,b)
         if titles[a] == titles[b] then return a.bookId < b.bookId end
         return titles[a] < titles[b]
     end)
-    local plans={}
-    for _,entry in ipairs(records) do
-        local id=entry.record.book_id
-        local book=books[id]
-        if not book and host.library_db.getBook then book=Data.book(host.library_db:getBook(id)) end
-        if not book or book.bookId~=id or book.title=='' then book={bookId=id,title=T(_('Book ID: %1'),id)} end
-        plans[#plans+1]={book=book,kind=entry.kind,record=entry.record}
-    end
     return rows,plans
 end
 
@@ -106,7 +120,7 @@ end
 
 local function show_detail(host, book, choose_native)
     local downloaded,native_cached,record=downloaded_copies(host,book)
-    if not native_cached and (choose_native or not downloaded) then
+    if not native_cached and (choose_native or not downloaded and not book._saved_text) then
         host:showInfo(_('No cached file.'))
         return
     end
@@ -119,6 +133,11 @@ local function show_detail(host, book, choose_native)
     local menu = host:showBookMenu(detail,{read_saved_native=native_cached and (choose_native or not downloaded)})
     if menu and owner then owner._download_detail_book_id=book.bookId end
     return menu
+end
+
+local function open_saved_text(host,book)
+    local detail=show_detail(host,book)
+    if detail then host:showSavedChapters(book.bookId,detail) end
 end
 
 local function show_actions(host, book, view, current, reload)
@@ -135,9 +154,14 @@ local function show_actions(host, book, view, current, reload)
     end
     local standard,native=downloaded_copies(host,book)
     local both=standard and native
-    local buttons={{{text=_(both and 'Continue reading' or 'Read downloaded copy'),callback=action(function()
-        host:readFromBookList(Data.book(book),view,current,true,book._download_eink)
-    end)}}}
+    local buttons
+    if book._saved_text then
+        buttons={{{text=_('Downloaded chapters'),callback=action(function() open_saved_text(host,book) end)}}}
+    else
+        buttons={{{text=_(both and 'Continue reading' or 'Read downloaded copy'),callback=action(function()
+            host:readFromBookList(Data.book(book),view,current,true,book._download_eink)
+        end)}}}
+    end
     if both then
         buttons[#buttons+1]={{text=_('Read standard download'),callback=action(function()
             local latest,conflict=ReadAccess.load_cached_book(host.settings,book.bookId)
@@ -539,7 +563,10 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
             }
             Popup.show(view, dialog, function(widget) host:showInputDialog(widget) end)
         end,
-        on_select = function(book) cancel_search(host);show_detail(host, book) end,
+        on_select = function(book)
+            cancel_search(host)
+            if book._saved_text then open_saved_text(host,book) else show_detail(host,book) end
+        end,
         on_hold = function(book, view, current)
             cancel_search(host)
             show_actions(host, book, view, current, reload)

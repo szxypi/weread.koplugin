@@ -1838,6 +1838,7 @@ local zh = {
     ["Filter by download type"] = "按下载类型筛选",
     ["Standard downloads"] = "普通下载",
     ["Both download types"] = "两种副本皆有",
+    ["Partial saved text"] = "仅存部分正文",
     ["No downloads match this filter."] = "没有符合此类型的下载。",
     ["Clear standard download cache"] = "清理普通下载缓存",
     ["Unfinished downloads"] = "未完成的下载",
