@@ -12,6 +12,7 @@ local function queue(host)
     end
     return host._membership_offline_queue
 end
+M.queue=queue
 function M.list(host)
     if not host.library_db or not host.library_db.open then return nil,'storage' end
     return queue(host):list()

@@ -6,6 +6,7 @@ local T=require('ffi/util').template
 local Access=require('weread.lib.native_read_access')
 local Recovery=require('weread.lib.native_read_recovery')
 local Paused=require('weread.ui.offline_paused')
+local Resolution=require('weread.lib.offline_queue_resolution')
 local M={}
 local function capture(settings,store)
     local native=Access.capture(settings,store)
@@ -118,8 +119,13 @@ function M.open(host,id,resolving,suggested_title)
         local title=type(book)=='table' and book.title or _('Selected book')
         if type(title)~='string' or title=='' or #title>4096 then title=_('Selected book') end
         local account=require('weread.lib.shelf_membership_write').is_account(plan.book_id)
-        local text,label
+        local text,label,queue,claim
         if plan.resolving then
+            if plan.pending_operation=='add' or plan.pending_operation=='remove' then
+                local desired=plan.pending_operation=='add'
+                queue=membership_offline.queue(host)
+                claim=Resolution.capture(queue,plan.book_id,not desired,desired,plan.before)
+            end
             text=T(plan.before and _('“%1” is currently in the cloud bookshelf. Keep this current state and finish checking the previous change?')
                 or _('“%1” is currently outside the cloud bookshelf. Keep this current state and finish checking the previous change?'),title)
             label=_('Accept current shelf state')
@@ -141,8 +147,10 @@ function M.open(host,id,resolving,suggested_title)
                 if plan.resolving then
                     local accepted=host.shelf_membership:accept_current(plan)
                     local saved=accepted and cache(host,plan.snapshot)
+                    local removed=not claim or saved and queue:remove(claim)
                     M.cancel(host);redraw_account_shelf(host,account,saved);require('weread.ui.shelf_state').show(host,plan.book_id)
-                    host:showInfo(accepted and (saved and _('The current bookshelf state is confirmed.')
+                    host:showInfo(accepted and (saved and _(removed and 'The current bookshelf state is confirmed.'
+                        or 'The cloud state was checked, but the saved offline change could not be removed.')
                         or _('The cloud bookshelf was checked, but its local snapshot could not be saved. Refresh shelf status.')) or error_text('storage'))
                     return
                 end

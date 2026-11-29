@@ -2,6 +2,7 @@ local UI=require('ui/uimanager')
 local Confirm=require('ui/widget/confirmbox')
 local Util=require('weread.lib.plugin_util');local _=Util.tr
 local Paused=require('weread.ui.offline_paused')
+local Resolution=require('weread.lib.offline_queue_resolution')
 local T=require('ffi/util').template
 local M={}
 local function service(host)
@@ -93,8 +94,10 @@ function M.open(host,id,resolving)
         local book_id=plan.metadata.book_id;local book=host.library_db:getBook(book_id)
         local title=type(book)=='table' and book.title or _('Selected book')
         if type(title)~='string' or title=='' or #title>4096 then title=_('Selected book') end
-        local text,label
+        local text,label,queue,claim
         if plan.resolving then
+            queue=offline.queue(host)
+            claim=Resolution.capture(queue,book_id,plan.metadata.before,plan.metadata.desired,plan.current_finished)
             if not plan.current_present then text=T(_('“%1” is currently outside the cloud bookshelf. Keep this current state and finish checking the previous change?'),title)
             elseif plan.current_finished==nil then text=T(_('The cloud did not provide a finished mark for “%1”. Keep this state and finish checking the previous change?'),title)
             else text=T(plan.current_finished and _('“%1” is currently marked finished. Keep this state and finish checking the previous change?')
@@ -119,6 +122,9 @@ function M.open(host,id,resolving)
                         if ctx.dialog~=final or not current(host,ctx) then return end
                         ctx.dialog=nil;UI:close(final)
                         local accepted=task:accept_current(plan);if accepted then apply() end
+                        if accepted and claim and not queue:remove(claim) then
+                            finish(_('The cloud state was checked, but the saved offline change could not be removed.'),book_id);return
+                        end
                         finish(accepted and (plan.current_finished~=nil and _('The current finished mark is confirmed.')
                             or _('The current bookshelf state is confirmed.')) or message('storage'),book_id)
                     end}

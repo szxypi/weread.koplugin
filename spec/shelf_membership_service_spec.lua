@@ -70,6 +70,10 @@ f=fixture();f.prepare();f.complete();f.commit();local old=f.callback;f.service:c
 f.service=Service:new(f.options)
 local started,why=f.prepare();expect(not started and why=='pending' and f.service:pending(),'fresh service replayed an uncertain operation')
 expect(f.prepare(true),'pending readonly check could not start');f.complete()
+expect(f.plan.pending_operation=='add','readonly check lost the original operation')
+f.plan.pending_operation='remove'
+expect(not f.service:accept_current(f.plan) and f.record.phase=='pending','modified original operation was accepted')
+f.plan.pending_operation='add'
 expect(f.plan.resolving and f.service:accept_current(f.plan) and f.record.phase=='idle' and f.posts==0,'explicit readonly acceptance failed')
 f.starts=0;f.prepare();f.complete();f.commit();local current=f.record
 old({book_id='42',operation='add',attempted=false,kind='unavailable'})

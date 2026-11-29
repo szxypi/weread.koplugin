@@ -168,9 +168,13 @@ local ok,reason=pcall(function()
         view=open();confirm(view);expect(state().posts==6 and journal:read().phase=='idle');saved(false)
         report.phase='cancel-after-dispatch';view=open();fault('delayed');view.ok_callback();wait(function() return state().posts==7 end)
         plugin.busy_message:onTapClose();expect(not plugin._shelf_flag_change_ui and journal:read().phase=='pending');shot('pending')
+        local queue=require('weread.ui.shelf_flag_offline').queue(plugin,'private')
+        expect(queue:transition(assert(queue:put('41',false,true)),'dispatching'))
         fault('normal')
     else
         report.phase='read-only-reopen';expect(state().posts==7 and journal:read().phase=='pending');accept();expect(state().posts==7);saved(true)
+        local remaining,reason=require('weread.ui.shelf_flag_offline').get(plugin,'41','private')
+        expect(not remaining and not reason)
         report.phase='restore';local view=open();confirm(view);expect(state().posts==8 and journal:read().phase=='idle');saved(false);shot('restored')
         expect(state().shelf.books[2].secret==0 and state().shelf.books[2].finishReading==1 and state().progress.book.chapterOffset==100)
     end

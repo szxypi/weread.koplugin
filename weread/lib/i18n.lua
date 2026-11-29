@@ -500,6 +500,7 @@ local zh = {
     ["Add “%1” to the cloud bookshelf?"] = "将《%1》加入云端书架？",
     ["Add to cloud bookshelf"] = "加入云端书架",
     ["The current bookshelf state is confirmed."] = "已确认当前云端书架状态。",
+    ["The cloud state was checked, but the saved offline change could not be removed."] = "已核对云端状态，但未能清除本机待同步记录。",
     ["The cloud bookshelf was checked, but its local snapshot could not be saved. Refresh shelf status."] = "云端书架已核对，但本机快照保存失败，请刷新书架状态。",
     ["Updating cloud bookshelf…\nCancelling may leave the result unconfirmed."] = "正在修改云端书架…\n取消后结果可能仍待确认。",
     ["Added to the cloud bookshelf."] = "已加入云端书架。",

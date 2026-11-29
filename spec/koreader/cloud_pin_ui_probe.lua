@@ -204,10 +204,11 @@ local ok,reason=pcall(function()
             change(function(v) v.shelf.books[1].isTop=0 end);expect(plugin.library_db:cacheShelf(state().shelf.books,{}))
             save_for_later('pinned');review('pinned',true);fault('lost_ack');confirm_prepared('pinned')
             expect(state().posts==before+1 and entry('pinned').phase=='dispatching' and journal:read().phase=='pending')
-            fault('normal');local dialog=open(true);dialog.ok_callback();confirm(plugin._shelf_flag_change_ui.dialog)
-            expect(journal:read().phase=='idle' and state().posts==before+1)
-            choose('Saved cloud pin request');assert(plugin._shelf_flag_offline_dialog).ok_callback();clear_notice()
-            expect(not entry('pinned') and state().posts==before+1 and state().progress.book.chapterOffset==100)
+            fault('normal');local dialog=open(true);dialog.cancel_callback()
+            expect(journal:read().phase=='pending' and entry('pinned').phase=='dispatching' and state().posts==before+1)
+            dialog=open(true);dialog.ok_callback();confirm(plugin._shelf_flag_change_ui.dialog)
+            expect(journal:read().phase=='idle' and not entry('pinned') and state().posts==before+1
+                and state().progress.book.chapterOffset==100)
         end
     elseif mode=='live' then
         report.phase='cancel';local view=open();expect(view.ok_text==tr('Pin in WeRead') and state().posts==0)

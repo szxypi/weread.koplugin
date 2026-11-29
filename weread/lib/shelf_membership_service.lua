@@ -51,7 +51,8 @@ function M:prepare(book_id,guard,callback,resolve)
             else callback(nil,'unavailable') end
             return
         end
-        local plan={snapshot=snapshot,book_id=book_id,before=Task.contains(snapshot,book_id),resolving=resolve==true}
+        local plan={snapshot=snapshot,book_id=book_id,before=Task.contains(snapshot,book_id),resolving=resolve==true,
+            pending_operation=job.record and job.record.operation}
         plan.operation=plan.before and 'remove' or 'add'
         job.input={book_id=book_id,before=plan.before,operation=plan.operation,members=members,members_digest=Task.digest(members)}
         if Task.is_account(book_id) then
@@ -69,6 +70,7 @@ function M:preview_current(plan)
         and not job.access.renewal_pending and self.now()>=job.started and self.now()-job.started<=120
         and plan.book_id==job.input.book_id and plan.before==job.input.before and plan.operation==job.input.operation
         and plan.resolving==(job.record~=nil)
+        and plan.pending_operation==(job.record and job.record.operation)
 end
 function M:accept_current(plan)
     local job=self.preview_job

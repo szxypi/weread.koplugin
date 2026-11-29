@@ -333,9 +333,12 @@ local ok,reason=pcall(function()
         change(function(v) v.shelf=shelf();v.fault='normal' end)
         report.phase='unknown-readback';view=open();fault('no_change');confirm(view)
         expect(state().posts==4 and journal:read().phase=='pending')
+        local queue=require('weread.ui.finish_offline').queue(plugin)
+        local claim=assert(queue:transition(assert(queue:put('41',false,true)),'dispatching'))
         require('weread.ui.shelf_membership_write').open(plugin,'41')
         expect(not plugin._shelf_membership_ui and state().posts==4);UI:close(UI:getTopmostVisibleWidget())
-        accept();expect(state().posts==4);saved(false);fault('normal')
+        accept();expect(state().posts==4 and queue:get('41').id==claim.id);saved(false);fault('normal')
+        expect(queue:remove(claim))
         report.phase='save-failure'
         local db=assert(plugin.library_db:open());db:execsql([[CREATE TRIGGER reject_finish_cache BEFORE INSERT ON shelf_state
             WHEN NEW.name='membership_snapshot' BEGIN SELECT RAISE(ABORT,'synthetic cache failure'); END]]);db:close()
@@ -519,10 +522,8 @@ local ok,reason=pcall(function()
         expect(not plugin._finish_offline_sync and not plugin._membership_offline_sync and state().requests==requests)
         report.idle_queue_wake_verified=true
         accept();expect(state().posts==12 and journal:read().phase=='idle');saved(true)
-        report.phase='offline-review';expect(require('weread.ui.finish_offline').open(plugin,'41'))
-        local dialog=assert(plugin._finish_offline_dialog)
-        expect(dialog.text==tr('This offline change may have been sent. Remove its local record without retrying? Check the current cloud status separately; a delayed change may still appear.'))
-        dialog.ok_callback();expect(not queue:get('41') and state().posts==12)
+        local remaining,reason=queue:get('41')
+        expect(not remaining and not reason and state().posts==12)
         report.phase='retry-before-restart'
         local top=UI:getTopmostVisibleWidget();if top~=plugin._shelf_state_menu then UI:close(top) end
         plugin.isNetworkConnected=function() return false end
