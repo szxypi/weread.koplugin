@@ -157,6 +157,7 @@ end
 
 function M:onSaveSettings()
     require('weread.lib.native_account_location').save(self)
+    if self._native_direct_reconnect then require('weread.ui.native_direct_reconnect').settings_saving(self) end
 end
 
 function M:onReaderReady()

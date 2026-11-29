@@ -68,7 +68,6 @@ local function flush_page(ctx,point)
     local config=ctx.reader.doc_settings
     if not config then return false end
     local previous=config:readSetting('last_xpointer')
-    if previous==point.xpointer then return true end
     config:saveSetting('last_xpointer',point.xpointer)
     local ok,saved=pcall(config.flush,config,nil,true)
     if ok and saved then return true end
@@ -82,9 +81,13 @@ function M.checkpoint(host,replace_conflict,force,idle)
     local ctx=host._native_direct_reconnect
     if not ctx then return nil end
     local required=force or local_only(ctx) and ctx.dirty or ctx.pending_dirty
-    if not required then return nil end
+    if not required and not idle then return nil end
     if ctx.conflict and not (replace_conflict or idle) then return false end
     local point=location(ctx)
+    -- The reader's sidecar and the comparison reminder can advance separately.
+    local save_page=idle and point and not Context.same_location(ctx.flushed_page,point)
+    local save_reminder=required and (not idle or can_replace_reminder(ctx))
+    if not save_page and not save_reminder then return nil end
     if not point or not ctx.entry or not current(host,ctx)
         or ctx.pending_dirty and not Context.same_location(ctx.unsaved,point) then return false end
     local identity=require('weread.lib.book_file_identity').read_document(ctx.document,ctx.entry.book_id)
@@ -93,11 +96,12 @@ function M.checkpoint(host,replace_conflict,force,idle)
     local lease=require('weread.lib.native_direct_cache').acquire(host.settings,ctx.scope.vid,ctx.entry.book_id)
     if not lease then return false end
     local function guard() return lease:owns() and current(host,ctx) and Context.same_location(point,location(ctx)) end
-    if idle then
+    if save_page then
         if not guard() or not flush_page(ctx,point) then lease:release();return false end
+        ctx.flushed_page=point
         ctx.saved_page=point
-        if not can_replace_reminder(ctx) then lease:release();return true end
     end
+    if not save_reminder then lease:release();return true end
     local estimate
     if ctx.weights then
         local viewport=require('weread.lib.reader_progress_context').capture(host)
@@ -121,11 +125,12 @@ function M.checkpoint(host,replace_conflict,force,idle)
     return true
 end
 local function can_autosave(ctx)
-    return local_only(ctx) and ctx.dirty and ctx.entry and ctx.reminder_loaded and not ctx.pending_dirty
+    return local_only(ctx) and ctx.entry and ctx.reminder_loaded and not ctx.pending_dirty
 end
-local function schedule_autosave(host,ctx,delay)
+local function schedule_autosave(host,ctx,delay,point)
     if ctx.autosave_task or not can_autosave(ctx) then return end
-    if not can_replace_reminder(ctx) and Context.same_location(ctx.saved_page,location(ctx)) then return end
+    if (not ctx.dirty or not can_replace_reminder(ctx))
+        and Context.same_location(ctx.flushed_page,point or location(ctx)) then return end
     -- Keep one deadline across repeated page turns and a bounded retry when
     -- the local store is temporarily busy.
     local remaining=CHECKPOINT_RETRIES
@@ -249,6 +254,15 @@ function M.cancel(host)
     if not ctx then return end
     host._native_direct_reconnect=nil;cancel_autosave(ctx);dismiss(ctx)
 end
+function M.settings_saving(host)
+    local ctx=host._native_direct_reconnect
+    if ctx and ctx.flushed_page and same_reader(host,ctx)
+        and not Context.same_location(ctx.flushed_page,location(ctx)) then
+        -- KOReader is about to write its own position. This event offers no
+        -- flush result, so stop treating the previous page as durable.
+        ctx.flushed_page=nil
+    end
+end
 function M.ready(host)
     M.cancel(host)
     local reader=host.ui;local doc=reader and reader.document;local file=doc and doc.file
@@ -260,6 +274,7 @@ function M.ready(host)
     ctx.baseline=location(ctx)
     if not ctx.baseline then return false end
     ctx.saved_page=ctx.baseline
+    ctx.flushed_page=ctx.baseline
     host._native_direct_reconnect=ctx
     return true
 end
@@ -278,7 +293,7 @@ function M.view_changed(host)
         if not ctx.service_unavailable then ctx.offline=true end
         ctx.dirty=not Context.same_location(ctx.baseline,now)
         if not ctx.dirty and not ctx.pending_dirty then ctx.conflict=nil end
-        schedule_autosave(host,ctx)
+        schedule_autosave(host,ctx,nil,now)
     else
         ctx.baseline=now
         local config=host.settings:get('sync',{})
@@ -310,7 +325,8 @@ function M.suspend(host)
     local ctx=host._native_direct_reconnect
     if ctx then
         cancel_autosave(ctx)
-        if M.checkpoint(host)==false then warn(host) end
+        local save_page=local_only(ctx) and not ctx.pending_dirty
+        if M.checkpoint(host,false,false,save_page)==false then warn(host) end
         dismiss(ctx)
     end
 end

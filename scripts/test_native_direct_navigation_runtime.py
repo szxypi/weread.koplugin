@@ -76,7 +76,7 @@ def frame(child,marker):
     assert len(lines)==1
     return json.loads(lines[0][len(marker):])
 
-def verify_offline_process_loss(runtime, env, payload, profile):
+def verify_offline_process_loss(runtime, env, payload, profile, return_to_opening=False):
     enable_subreaper()
     command=[str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_pending_reader_probe.lua'),str(REPO)]
     marker=profile/'offline-checkpoint-ready'
@@ -85,23 +85,25 @@ def verify_offline_process_loss(runtime, env, payload, profile):
         child=subprocess.Popen(command,cwd=runtime,env=env,text=True,stdin=subprocess.PIPE,
                                stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
         try:
-            child.stdin.write(json.dumps(dict(payload,stage='crash_checkpoint')))
+            child.stdin.write(json.dumps(dict(payload,stage='crash_checkpoint',return_to_opening=return_to_opening)))
             child.stdin.close()
             deadline=time.monotonic()+105
             while not marker.is_file():
                 if child.poll() is not None or time.monotonic()>=deadline:
                     raise AssertionError(trace.read_text()[-6000:])
                 time.sleep(.05)
-            anchor=json.loads(marker.read_text())['anchor']
-            assert isinstance(anchor,str) and 1<=len(anchor)<=4096
+            positions=json.loads(marker.read_text())
+            assert positions.keys()=={'anchor','reminder'}
+            assert all(isinstance(value,str) and 1<=len(value)<=4096 for value in positions.values())
         finally:
             if child.poll() is None:
                 kill_reader_session(child)
         assert child.returncode==-9,'reader exited without the isolated crash'
-    reopened=subprocess.run(command,input=json.dumps(dict(payload,stage='crash_reopen',anchor=anchor)),
+    reopened=subprocess.run(command,input=json.dumps(dict(payload,stage='crash_reopen',**positions)),
                             text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
     assert frame(reopened,'WEREAD_DIRECT_PENDING_READER=')==dict(ok=True,stage='crash_reopen',network_blocked=True)
-    print('PASS: timed offline checkpoint, SIGKILL, and exact restoration at '
+    label='return to the opening page with an older reminder' if return_to_opening else 'timed offline checkpoint'
+    print(f'PASS: {label}, SIGKILL, and exact restoration at '
           f'{env["EMULATE_READER_W"]}x{env["EMULATE_READER_H"]}',flush=True)
 
 def run(runtime, selected=None):
@@ -138,7 +140,7 @@ def run_cases(runtime,server,candidate,selected):
                     server.hierarchical=mode in ('online','legacy','gap_online')
                     server.plain_text=mode in ('bookmark_drafts_txt','highlight_drafts_txt')
                     drafts=mode in ('bookmark_drafts','bookmark_drafts_txt','highlight_drafts_epub','highlight_drafts_txt')
-                    installed = mode in ('full','adjacent_resume') or drafts
+                    installed = mode in ('full','adjacent_resume','checkpoint','checkpoint_return') or drafts
                     payload=dict(credentials=credentials,mock_endpoint=endpoint,mode='full' if installed else mode,plugin_profile=installed)
                     if installed or mode in ('online','legacy','gap_online','copies'):
                         (Path(root)/'settings').mkdir();(Path(root)/'plugins').mkdir()
@@ -173,6 +175,10 @@ def run_cases(runtime,server,candidate,selected):
                         continue
                     payload.update(first=saved['37'],second=saved.get('38'),missing_copy=saved.get('missing_copy'),last=saved.get('39'))
                     if mode not in ('online','legacy','gap_online'):payload.pop('credentials')
+                    if mode in ('checkpoint','checkpoint_return'):
+                        verify_offline_process_loss(runtime,env,payload,Path(root),return_to_opening=mode=='checkpoint_return')
+                        assert server.chapters==['37','38'] and server.valid and not server.leaked
+                        continue
                     probe='native_direct_full_reader_probe.lua' if mode=='full' else 'native_direct_nav_probe.lua'
                     child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader'/probe),str(REPO)],
                         input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
@@ -211,10 +217,12 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--koreader',type=Path,required=True)
     group=parser.add_mutually_exclusive_group()
     group.add_argument('--full-only',action='store_true')
+    group.add_argument('--checkpoint-only',action='store_true')
     group.add_argument('--adjacent-resume-only',action='store_true')
     group.add_argument('--bookmark-drafts-only',action='store_true')
     group.add_argument('--highlight-drafts-only',action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(),('full',) if args.full_only else ('adjacent_resume',) if args.adjacent_resume_only
+        else ('checkpoint','checkpoint_return') if args.checkpoint_only
         else ('bookmark_drafts','bookmark_drafts_txt') if args.bookmark_drafts_only
         else ('highlight_drafts_epub','highlight_drafts_txt') if args.highlight_drafts_only else None)

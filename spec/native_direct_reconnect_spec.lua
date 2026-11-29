@@ -57,7 +57,12 @@ local function fixture(connected,enabled)
         readSetting=function(_,key) assert(key=='last_xpointer');return state.pointer end,
         saveSetting=function(_,key,value) assert(key=='last_xpointer');state.pointer=value end,
         delSetting=function(_,key) assert(key=='last_xpointer');state.pointer=nil end,
-        flush=function(_,data,skip_custom) assert(data==nil and skip_custom);return not state.flush_failed end,
+        flush=function(_,data,skip_custom)
+            assert(data==nil and skip_custom)
+            if state.flush_failed then return false end
+            state.flushed_pointer=state.pointer
+            return true
+        end,
     }
     return host,state
 end
@@ -337,10 +342,20 @@ Reconnect.cancel(host)
 host,s=offline_reader()
 Reconnect.bind(host,entry,saved,nil,true);page=2;Reconnect.view_changed(host)
 pump()
-expect(s.pointer=='xp2' and saved.xpointer=='xp21' and save_calls==0,
+expect(s.flushed_pointer=='xp2' and saved.xpointer=='xp21' and save_calls==0,
     'automatic checkpoint did not keep the native page separate from a prior reminder')
 Reconnect.view_changed(host)
 expect(#tasks==0,'a preserved reminder kept scheduling the same page')
+page=1;Reconnect.view_changed(host)
+expect(#tasks==1,'returning to the opening page did not schedule a checkpoint after saving another page')
+s.pointer='xp1';pump()
+expect(s.flushed_pointer=='xp1' and saved.xpointer=='xp21' and save_calls==0,
+    'the native page was not flushed when the in-memory setting already matched')
+page=3;Reconnect.view_changed(host);Reconnect.settings_saving(host)
+s.pointer='xp3';assert(host.ui.doc_settings:flush(nil,true))
+page=1;Reconnect.view_changed(host);pump()
+expect(s.flushed_pointer=='xp1' and saved.xpointer=='xp21' and save_calls==0,
+    'returning to a previously checkpointed page ignored a later KOReader save')
 Reconnect.cancel(host)
 host=offline_reader(21)
 Reconnect.bind(host,entry,saved,nil,true);page=22;Reconnect.view_changed(host);pump()
@@ -359,7 +374,8 @@ for _,stale in ipairs({'account','file','network','return','close','suspend'}) d
     else Reconnect.suspend(host) end
     expired()
     expect(save_calls==(stale=='suspend' and 1 or 0),'stale timer wrote a position: '..stale)
-    expect(stale~='suspend' or saved.xpointer=='xp2' and idle_timeout==nil,'suspend did not keep its immediate checkpoint')
+    expect(stale~='suspend' or saved.xpointer=='xp2' and s.flushed_pointer=='xp2' and idle_timeout==0,
+        'suspend did not save its page and reminder before cancelling the timer')
     Reconnect.cancel(host)
 end
 saved=nil;host=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
@@ -398,11 +414,19 @@ Reconnect.suspend(host);Reconnect.resume(host)
 expect(#tasks==0 and save_calls==2,'wake rewrote an unchanged offline page')
 Reconnect.cancel(host)
 
-host=offline_reader();Reconnect.bind(host,entry,saved,nil,true)
-page=3;Reconnect.view_changed(host);save_fails=true;Reconnect.suspend(host);save_fails=false
+saved=nil;host,s=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
+page=2;Reconnect.view_changed(host);s.pointer='xp2';s.flush_failed=true;Reconnect.suspend(host)
+expect(not s.flushed_pointer and not saved and not host._native_direct_reconnect.autosave_task
+    and host._native_direct_reconnect.dirty,'failed sidecar flush cleared the pending page')
+s.flush_failed=false;Reconnect.resume(host);pump()
+expect(s.flushed_pointer=='xp2' and saved.xpointer=='xp2','wake did not flush the unsaved page')
+Reconnect.cancel(host)
+
+host,s=offline_reader();Reconnect.bind(host,entry,saved,nil,true)
+page=3;Reconnect.view_changed(host);Reconnect.suspend(host)
 Reconnect.resume(host)
-pump()
-expect(#tasks==0 and saved.xpointer=='xp2','wake replaced an earlier reminder')
+expect(#tasks==0 and saved.xpointer=='xp2' and s.flushed_pointer=='xp3',
+    'sleep or wake replaced an earlier reminder or skipped the current page')
 Reconnect.cancel(host)
 
 saved=nil;host,s=offline_reader();s.online=true;Reconnect.ready(host);Reconnect.bind(host,entry,nil,nil,true)

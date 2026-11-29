@@ -55,17 +55,47 @@ end
 if crash_checkpoint then
     assert(owner.reminder_loaded and not read(),'crash fixture started with a saved reminder')
     assert(reader.document:getPageCount()>=5,'crash fixture needs five pages')
-    local started=socket.gettime()
-    reader.rolling:onGotoPage(2);host:onPageUpdate()
-    reader.rolling:onGotoPage(4);host:onPageUpdate()
-    reader.rolling:onGotoPage(5);host:onPageUpdate()
-    assert(owner.autosave_task and not owner.record and not read(),'page turns saved before the timer')
-    local anchor=assert(require('weread.lib.source_context').location(reader.document,'page')).xpointer
-    pump(function() return owner.record~=nil end)
-    assert(socket.gettime()-started>=59 and read().xpointer==anchor,'timer did not save the latest offline page')
+    local Context=require('weread.lib.source_context')
+    local function point() return assert(Context.location(reader.document,'page')).xpointer end
+    local function turn(page) reader.rolling:onGotoPage(page);host:onPageUpdate() end
+    local function disk_pointer()
+        return require('docsettings'):open(reader.document.file):readSetting('last_xpointer')
+    end
+    local anchor,reminder
+    if input.return_to_opening then
+        local opening=reader:getCurrentPage()
+        assert(opening==1,'a fresh chapter did not start on page one')
+        anchor=point()
+        reminder=reader.document:getNormalizedXPointer(reader.document:getPageXPointer(3))
+        assert(reminder and not reader.document:isXPointerInCurrentPage(reminder))
+        assert(store.save(host.library_db,host.settings,scope,owner.entry,reminder,function() return true end))
+        require('weread.ui.native_direct_reconnect').bind(host,owner.entry,read(),nil,true)
+        local schedule=UI.scheduleIn
+        UI.scheduleIn=function(instance,delay,task,...)
+            if task==owner.autosave_task then assert(delay==60);delay=.1 end
+            return schedule(instance,delay,task,...)
+        end
+        turn(4);assert(owner.autosave_task)
+        pump(function() return not owner.autosave_task end)
+        assert(disk_pointer()==point() and read().xpointer==reminder,'saving the new page replaced the prior reminder')
+        turn(opening);assert(owner.autosave_task,'returning to the opening page skipped the timed save')
+        reader.doc_settings:saveSetting('last_xpointer',anchor)
+        pump(function() return not owner.autosave_task end)
+        UI.scheduleIn=schedule
+    else
+        local started=socket.gettime()
+        turn(2);turn(4);turn(5)
+        assert(owner.autosave_task and not owner.record and not read(),'page turns saved before the timer')
+        anchor=point();reminder=anchor
+        reader.doc_settings:saveSetting('last_xpointer',anchor)
+        assert(disk_pointer()~=anchor,'crash fixture had already flushed the latest page')
+        pump(function() return owner.record~=nil end)
+        assert(socket.gettime()-started>=59,'timer saved before its deadline')
+    end
+    assert(disk_pointer()==anchor and read().xpointer==reminder,'timer did not flush the page and preserve the expected reminder')
     local marker=home..'/offline-checkpoint-ready'
     local file=assert(io.open(marker..'.tmp','w'))
-    assert(file:write(json.encode{anchor=anchor}));assert(file:close())
+    assert(file:write(json.encode{anchor=anchor,reminder=reminder}));assert(file:close())
     assert(os.rename(marker..'.tmp',marker))
     -- Remain alive with the document open. The supervisor ends this session
     -- abruptly so neither KOReader nor the plugin can save during close.
@@ -115,8 +145,13 @@ elseif input.stage=='save' then
     end
 elseif manual then
     local record=assert(read())
-    if crash_reopen then assert(record.xpointer==input.anchor,'reopened profile lost its idle checkpoint') end
-    if input.stage=='manual_conflict' or input.stage=='conflict_cancel_close' then reader.rolling:onGotoPage(1);host:onPageUpdate() end
+    if crash_reopen then
+        assert(record.xpointer==(input.reminder or input.anchor),'reopened profile lost its offline reminder')
+        assert(reader.document:isXPointerInCurrentPage(input.anchor),'fresh reader did not open at the flushed page')
+    end
+    if input.stage=='manual_conflict' or input.stage=='conflict_cancel_close' or crash_reopen then
+        reader.rolling:onGotoPage(1);host:onPageUpdate()
+    end
     if input.stage=='manual_restore' or input.stage=='reopen_replace' or crash_reopen then
         assert(not reader.document:isXPointerInCurrentPage(record.xpointer),'manual restore did not start on another page')
     elseif input.stage=='manual_conflict' or input.stage=='conflict_cancel_close' then
