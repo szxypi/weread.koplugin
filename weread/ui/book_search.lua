@@ -80,12 +80,16 @@ local function try_downloaded(host,owner)
 end
 
 local render,fetch_page,switch_search,choose_chapter,restore_search
+local function offer_downloaded(host,owner)
+    if owner.local_available then return end
+    owner.local_available=true
+    -- Once results have loaded, the menu already offers downloaded search.
+    -- Rebuilding it would reset KOReader's page and focus.
+    if not owner.state or owner.state.pages==0 then render(host,owner) end
+end
 local function offline_search(host,owner)
     if try_downloaded(host,owner) then return true end
-    owner.local_available=true
-    -- Completed online pages already offer local search. Preserve their
-    -- current menu items and focus when only the network has changed.
-    if not owner.state or owner.state.pages==0 then render(host,owner) end
+    offer_downloaded(host,owner)
     host:showOffline(_('Search entire book'))
     return false
 end
@@ -107,7 +111,7 @@ render=function(host,owner)
         if not current(host,owner) then return end
         local items={}
         if owner.state and not owner.state.finished and owner.state.pages<128 then
-            items[#items+1]={text=_('Load more results'),callback=function()
+            items[#items+1]={text=_(owner.state.pages==0 and owner.local_available and 'Retry search' or 'Load more results'),callback=function()
                 if current(host,owner) and not owner.job and not owner.recovery and not owner.navigation then fetch_page(host,owner) end
             end}
         end
@@ -281,7 +285,7 @@ local function begin_work(host,owner,task,done,stream_catalog)
     if not current(host,owner) or owner.job or owner.recovery or owner.navigation then return false end
     local job={};owner.job=job
     host:showBusy(_('Searching this book…\nTap or press a key to cancel.'),function()
-        if owner.job==job then stop_work(host,owner);owner.local_available=true;render(host,owner) end
+        if owner.job==job then stop_work(host,owner);offer_downloaded(host,owner) end
     end)
     job.busy=host.busy_message
     local ok,worker=pcall(function()
@@ -313,7 +317,7 @@ fetch_page=function(host,owner,recovered)
     local access=Access.capture(host.settings)
     if not access or not access.web then
         if try_downloaded(host,owner) then return true end
-        owner.local_available=true;render(host,owner)
+        offer_downloaded(host,owner)
         host:showInfo(_('A verified WeRead web login is required for online book search.'));return false
     end
     local previous=owner.state
@@ -337,7 +341,7 @@ fetch_page=function(host,owner,recovered)
             owner.recovery_state=previous
             local recovery={};owner.recovery=recovery
             host:showBusy(_('Renewing WeRead login…\nTap or press a key to cancel.'),function()
-                if owner.recovery==recovery then stop_recovery(host,owner);owner.local_available=true;render(host,owner) end
+                if owner.recovery==recovery then stop_recovery(host,owner);offer_downloaded(host,owner) end
             end)
             recovery.busy=host.busy_message
             local called,started,request=pcall(renewal.run,host,{is_current=function()
@@ -348,7 +352,7 @@ fetch_page=function(host,owner,recovered)
                 if not current(host,owner) or owner.state~=previous then M.cancel(host);return end
                 if not NetworkLink.available(host) then offline_search(host,owner);return end
                 if reason=='session_changed' then M.cancel(host);return end
-                if not ok then owner.local_available=true;render(host,owner);host:showInfo(renewal.error_text(reason));return end
+                if not ok then offer_downloaded(host,owner);host:showInfo(renewal.error_text(reason));return end
                 local fresh=Access.capture(host.settings)
                 if not fresh or not fresh.web then M.cancel(host);host:showInfo(_('WeRead login changed. Search again.'));return end
                 fetch_page(host,owner,true)
@@ -356,7 +360,7 @@ fetch_page=function(host,owner,recovered)
             if owner.recovery==recovery then
                 if called and started then recovery.request=request
                 else
-                    stop_recovery(host,owner);owner.local_available=true;render(host,owner)
+                    stop_recovery(host,owner);offer_downloaded(host,owner)
                     host:showInfo(renewal.error_text(called and request or 'unavailable'))
                 end
             elseif called and started then renewal.cancel(host,request) end
@@ -371,7 +375,7 @@ fetch_page=function(host,owner,recovered)
                 or (reason=='web_http_401' or reason=='web_expired')
                     and 'The search login is unavailable. Check your login and try again. Existing results are kept.'
                 or 'Could not search this book. Check the network and try again.'
-            owner.local_available=true;render(host,owner);host:showInfo(_(message));return
+            offer_downloaded(host,owner);host:showInfo(_(message));return
         end
         -- The catalog order is immutable for this owner. Keep one shared map
         -- rather than retaining a copy for every parked chapter cursor.
@@ -397,14 +401,14 @@ fetch_page=function(host,owner,recovered)
         end
         render(host,owner)
     end)
-    if not started then owner.local_available=true;render(host,owner);host:showInfo(_('Could not search this book. Check the network and try again.')) end
+    if not started then offer_downloaded(host,owner);host:showInfo(_('Could not search this book. Check the network and try again.')) end
     return started
 end
 
 local function begin_search(host,owner,chapters)
     if not current(host,owner) then return end
     local state=Search.new(owner.id,owner.keyword,chapters)
-    if not state then owner.local_available=true;render(host,owner);host:showInfo(_('Could not load this book\'s chapter list.'));return end
+    if not state then offer_downloaded(host,owner);host:showInfo(_('Could not load this book\'s chapter list.'));return end
     if owner.cb_book and owner.current_uid then
         local fallback=Search.new(owner.id,owner.keyword,chapters,owner.current_uid)
         if fallback and fallback.cursor.chapter~=state.cursor.chapter then owner.fallback_state=fallback end
@@ -430,7 +434,7 @@ local function prepare_catalog(host,owner,chapters)
             if result and result.chapters then begin_search(host,owner,result.chapters)
             else prepare_catalog(host,owner,nil) end
         end,true)
-        if not started then owner.local_available=true;render(host,owner);host:showInfo(_('Could not load this book\'s chapter list.')) end
+        if not started then offer_downloaded(host,owner);host:showInfo(_('Could not load this book\'s chapter list.')) end
         return
     end
     local WorkerSettings=require('weread.lib.worker_settings')
@@ -445,7 +449,7 @@ local function prepare_catalog(host,owner,chapters)
     end,function(value)
         if WorkerSettings.fingerprint(host.settings)~=fingerprint
             or type(value)=='table' and value.auth and not WorkerSettings.merge(host.settings,fingerprint,value.auth) then
-            owner.local_available=true;render(host,owner);host:showInfo(_('Could not load this book\'s chapter list.'));return
+            offer_downloaded(host,owner);host:showInfo(_('Could not load this book\'s chapter list.'));return
         end
         local prepared_chapters=type(value)=='table' and Reading.catalog(value.chapters)
         if not prepared_chapters and try_downloaded(host,owner) then return end
@@ -456,10 +460,10 @@ local function prepare_catalog(host,owner,chapters)
             assert(host.library_db:putChapters(owner.id,prepared_chapters,encoded))
             assert(Content.save_catalog_cache(host.client,host.settings,book,prepared_chapters,encoded))
         end)
-        if not saved then owner.local_available=true;render(host,owner);host:showInfo(_('Could not load this book\'s chapter list.'));return end
+        if not saved then offer_downloaded(host,owner);host:showInfo(_('Could not load this book\'s chapter list.'));return end
         begin_search(host,owner,prepared_chapters)
     end)
-    if not started then owner.local_available=true;render(host,owner);host:showInfo(_('Could not load this book\'s chapter list.')) end
+    if not started then offer_downloaded(host,owner);host:showInfo(_('Could not load this book\'s chapter list.')) end
 end
 
 function M.open(host,book_id,chapters,current_uid,native_entry)

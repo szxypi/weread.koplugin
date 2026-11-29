@@ -164,7 +164,7 @@ if empty_local then
     os.exit(0)
 end
 local control,count
-if renewal_test or offline_fallback then
+if renewal_test or offline_fallback or many_results then
     local http,ltn12=require('socket.http'),require('ltn12')
     local endpoint=settings.mock_endpoint
     control=function(value)
@@ -258,7 +258,7 @@ if offline_fallback then
     os.exit(0)
 end
 local last_info
-if renewal_test or checkpoint_kind then
+if renewal_test or checkpoint_kind or many_results then
     local show_info=plugin.showInfo
     function plugin:showInfo(message,...) last_info=message;return show_info(self,message,...) end
 end
@@ -380,6 +380,25 @@ if select_chapter then
         assert(first_page('Search from another chapter') and first_page('Search results may be incomplete for this book.'),
             'long results hid the chapter action or warning beyond the first page')
         UI:forceRePaint();Device.screen:shot(evidence..'/search-actions-first-page.png')
+        local menu,state=owner.menu,owner.state
+        local items=menu.item_table
+        assert(menu.page_num>1)
+        menu:onGotoPage(2)
+        local x,y,layout=menu.selected.x,menu.selected.y,menu.layout
+        for _,status in ipairs({503,429}) do
+            local before=count('/web/book/search_v2')
+            control{match='/web/book/search_v2',times=1,status=status}
+            last_info=nil
+            menu:onMenuSelect(item('Load more results'))
+            wait(function() return not owner.job and not owner.recovery and last_info end)
+            assert(menu.item_table==items and menu.layout==layout and menu.page==2
+                and menu.selected.x==x and menu.selected.y==y and owner.state==state and #owner.value==50,
+                'failed pagination rebuilt the result screen or changed the cursor')
+            assert(count('/web/book/search_v2')==before+1,'failed pagination sent an extra search request')
+            local warning=UI:getTopmostVisibleWidget()
+            if warning and warning~=menu then UI:close(warning) end
+        end
+        menu:onGotoPage(1)
     end
     local original=owner.state;owner.menu:onMenuSelect(item('Search from another chapter'))
     local picker=assert(owner.menu._shelf_popup)
@@ -428,7 +447,7 @@ if select_chapter then
     local summary={result='PASS',pages=select_resume and 4 or 3,results=many_results and 60 or 3,
         selected_chapter=true,previous_cursor_preserved=true,verified_navigation=true,imported_search=true}
     if select_resume then summary.selected_cursor_resumed=true end
-    if many_results then summary.first_page_actions_visible=true end
+    if many_results then summary.first_page_actions_visible=true;summary.failed_page_focus_preserved=true end
     print('\nWEREAD_BOOK_SEARCH_UI='..require('json').encode(summary))
     os.exit(0)
 end

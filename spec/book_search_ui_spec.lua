@@ -274,9 +274,17 @@ cached_calls=0;Search.cancel(host);fetch_mode='ok'
 owner=open_and_submit();local old=active_worker;host.ui.document={file='/other.epub'};old:complete()
 expect(not host._book_search_owner and #owner.value==0,'late response opened after switching documents')
 host.ui.document={file='/synthetic.epub'}
-owner=open_and_submit();active_worker:complete();fetch_mode='network';owner.menu.items[1].callback();active_worker:complete()
+owner=open_and_submit();active_worker:complete()
+local outage_state,outage_items=owner.state,owner.menu.items
+fetch_mode='network';owner.menu.items[1].callback();active_worker:complete()
 expect(owner.state.pages==1 and #owner.value==1 and host.info=='Could not search this book. Check the network and try again.',
     'failed later page replaced already displayed results')
+expect(owner.state==outage_state and owner.menu.items==outage_items,'later service failure rebuilt the results menu')
+fetch_mode='limited';owner.menu.items[1].callback();active_worker:complete()
+expect(owner.state==outage_state and owner.menu.items==outage_items,'later rate limit rebuilt the results menu')
+fetch_mode='ok';owner.menu.items[1].callback();host.busy_message.cancel()
+expect(owner.state==outage_state and owner.menu.items==outage_items and not owner.job,
+    'cancelling a later page changed the results menu or retry cursor')
 expect(cached_calls==0,'later page replaced already displayed results with local search')
 local offline_action
 for _i,item in ipairs(owner.menu.items) do if item.text=='Search downloaded chapters' then offline_action=item end end
@@ -406,6 +414,7 @@ expect(renewals==before_renewals and not owner.recovery
 local rate_fallback
 for _i,item in ipairs(owner.menu.items) do if item.text=='Search downloaded chapters' then rate_fallback=item end end
 expect(rate_fallback~=nil,'rate-limited search did not offer downloaded chapters')
+expect(owner.menu.items[1].text=='Retry search','rate-limited first query did not offer an explicit retry')
 Search.cancel(host)
 owner=open_and_submit();before_renewals=renewals
 active_worker.callback({reason='web_http_401',page={},state={book='100',keyword='term',pages=0}})
@@ -413,9 +422,11 @@ expect(renewals==before_renewals and not owner.recovery and owner.state.pages==0
     'malformed error packet triggered automatic renewal')
 Search.cancel(host)
 fetch_mode='ok';owner=open_and_submit();active_worker:complete();fetch_mode='expired';owner.menu.items[1].callback();active_worker:complete()
+local renewal_items,renewal_state=owner.menu.items,owner.state
 renewal=pending_renewal;renewal.callback(false,'renewal_unconfirmed')
 expect(not owner.recovery and owner.state.pages==1 and #owner.value==1
     and host.info=='renewal error: renewal_unconfirmed','failed renewal discarded previous results')
+expect(owner.menu.items==renewal_items and owner.state==renewal_state,'failed renewal rebuilt the result screen')
 local renewal_fallback
 for _i,item in ipairs(owner.menu.items) do if item.text=='Search downloaded chapters' then renewal_fallback=item end end
 expect(renewal_fallback~=nil,'failed login renewal did not offer downloaded chapters')

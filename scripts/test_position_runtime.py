@@ -580,7 +580,7 @@ def main():
                     expected=dict(result='PASS',pages=4 if args.search_select_resume else 3,results=60 if args.search_many else 3,selected_chapter=True,
                                   previous_cursor_preserved=True,verified_navigation=True,imported_search=True)
                     if args.search_select_resume:expected['selected_cursor_resumed']=True
-                    if args.search_many:expected['first_page_actions_visible']=True
+                    if args.search_many:expected.update(first_page_actions_visible=True,failed_page_focus_preserved=True)
                 if args.search_cancel_resume:expected['cancel_resume']=True
                 if args.search_offline_fallback:
                     expected=dict(result='PASS',offline_entry=True,disconnect_fallback=True,
@@ -599,6 +599,11 @@ def main():
                 assert value==expected, 'online search result mismatch'
                 search_requests=(2 if args.search_local_restart else 1) if args.search_local_download else 7 if args.search_renewal else 3 if args.search_select_chapter else 2
                 if args.search_select_resume:search_requests=4
+                if args.search_many:
+                    search_requests+=2
+                    failures=[event['status'] for event in server.events
+                              if event['path']=='/web/book/search_v2' and event['status']!=200]
+                    assert failures==[503,429], 'pagination faults did not reach the search request'
                 if args.search_fallback_early:search_requests=3
                 if not args.search_missing and not args.search_renewal and not args.search_current_fallback and not args.search_select_chapter:
                     search_requests+=1 # reopen the online results after the offline handoff
@@ -614,12 +619,15 @@ def main():
                     first_reads=[event for event in server.events if event['path']=='/web/book/chapter/e_0'
                                  and event.get('encoded_chapter')==weread_e(1) and event['status']==200]
                     assert len(first_reads)==1, 'resuming download requested the completed chapter again'
+                allowed_posts = {'/web/book/chapterInfos', '/web/book/chapter/e_0', '/web/book/chapter/e_1',
+                                 '/web/book/chapter/e_2', '/web/book/chapter/e_3'}
+                if args.search_renewal or args.search_offline_fallback:
+                    allowed_posts.update({'/__control', '/web/login/renewal'})
+                if args.search_many:
+                    allowed_posts.add('/__control')
                 for event in server.events:
                     if event['method']=='POST':
-                        assert ((args.search_renewal or args.search_offline_fallback) and event['path'] in {'/__control','/web/login/renewal'}
-                            or event['path']=='/web/book/chapterInfos'
-                            or event['path'] in {'/web/book/chapter/e_0','/web/book/chapter/e_1',
-                                                 '/web/book/chapter/e_2','/web/book/chapter/e_3'}), 'unexpected modifying request'
+                        assert event['path'] in allowed_posts, 'unexpected modifying request'
                 if args.search_checkpoint:
                     assert not any('/web/book/chapter/' in event['path'] for event in server.events)
                 elif args.search_missing:
