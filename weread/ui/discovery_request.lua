@@ -153,12 +153,11 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
     if kind~="category" and not public_search then
         selected,reason=Source.capture(host.settings)
         if not selected then
-            if not refresh and kind~='search' then
-                return use_saved(function(opened) if not opened then show_access(host,reason,cached_current) end end)
-            end
             if kind=='search' and cursor==0 and not context.source_kind
                 and (reason=='native_required' or reason=='login_required' and not host.library_db:accountKey()) then
                 public_search=true
+            elseif not refresh then
+                return use_saved(function(opened) if not opened then show_access(host,reason,cached_current) end end)
             else show_access(host,reason,cached_current);return end
         end
     end
@@ -173,7 +172,11 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
         source_kind=public_search and 'public' or binding and binding.source_kind,
         source_revision=public_search and 'public' or binding and binding.source_revision}
     if request.source_revision and kind~="category" and not public_search and request.source_revision~=selected.revision then
-        host:showInfo(_("Bookstore access changed. Refresh or reopen the list."));return
+        local message=_("Bookstore access changed. Refresh or reopen the list.")
+        if continuation then
+            return use_saved(function(opened) if not opened then host:showInfo(message) end end)
+        end
+        host:showInfo(message);return
     end
     local operation={account=account,epoch=epoch}
     host.discovery_request_context=operation
@@ -221,8 +224,8 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
             local limited=type(value)=="table" and value.rate_limited==true
             local message=limited and _("Bookstore requests are limited. Please try again later.")
                 or _("Bookstore request failed. Cached books are still available.")
-            local use_cached=not refreshing_visible
-                and (not source_state or not limited and not is_visible_batch(source_state,query,cursor))
+            local use_cached=not refreshing_visible and not is_visible_batch(source_state,query,cursor)
+                and (not limited or not source_state or continuation)
             if use_cached then
                 use_saved(function(opened)
                     if opened and host.showTransientInfo then host:showTransientInfo(message,3)

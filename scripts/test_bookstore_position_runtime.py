@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check packaged home and bookstore positions across tabs and offline restart."""
+"""Check packaged bookstore positions, offline restart and request failure."""
 import argparse
 import os
 from pathlib import Path
@@ -27,14 +27,15 @@ def run(runtime):
                            LD_LIBRARY_PATH=str(runtime / 'libs'), EMULATE_READER='1',
                            EMULATE_READER_W=str(width), EMULATE_READER_H=str(height), EMULATE_READER_DPI=str(dpi),
                            EMULATE_BW_SCREEN='1', EMULATE_BB_TYPE='BB8')
-                stages = ('write', 'reopen', 'replace', 'reopen-stale') if scope == 'shared' else ('write', 'reopen', 'stale-page')
+                stages = (('write', 'reopen', 'replace', 'reopen-stale') if scope == 'shared'
+                          else ('write', 'reopen', 'stale-page', 'interrupted'))
                 for stage in stages:
                     result = subprocess.run([str(runtime / 'luajit'), str(probe), str(repo), scope, stage],
                                             env=env, cwd=runtime, capture_output=True, text=True, timeout=90)
                     marker = f'WEREAD_BOOKSTORE_POSITION={scope}/{stage}'
                     if result.returncode or marker not in result.stdout.splitlines():
                         raise AssertionError(result.stdout[-2500:] + result.stderr[-2500:])
-    print('PASS: home and bookstore positions across tabs and offline restart, including account isolation, both screen sizes')
+    print('PASS: bookstore position, account isolation, offline restart and failed pagination at both screen sizes')
 
 
 if __name__ == '__main__':

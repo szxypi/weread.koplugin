@@ -29,7 +29,7 @@ end
 local function wait_until(predicate)
     local deadline=socket.gettime()+10
     while not predicate() do
-        assert(socket.gettime()<deadline,'offline bookstore page did not finish loading')
+        assert(socket.gettime()<deadline,'saved home or bookstore page did not finish loading')
         UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
     end
 end
@@ -148,6 +148,7 @@ if stage=='write' then
     assert(writes==0,'changing pages or repainting wrote the position')
     local view=host.shelf_view
     view._navigation_buttons[1].callback();flush_actions()
+    wait_until(function() return not host._saved_shelf_open end)
     assert(host.shelf_view._discovery_tab=='home' and writes==1,'leaving the bookstore did not save once')
     if personal then
         host.shelf_view:turnShelfPage(1);flush_actions()
@@ -162,6 +163,7 @@ if stage=='write' then
         host:onResume()
     end
     host.shelf_view._navigation_buttons[3].callback();flush_actions()
+    wait_for_store()
     assert_position(2)
     if personal then assert(home_writes==1,'leaving home rewrote an unchanged position') end
     UI:flushSettings()
@@ -228,6 +230,7 @@ elseif stage=='reopen' then
     if personal then
         local position=assert(host.library_db:getProfileState(HomeBrowse.KEY))
         host.shelf_view._navigation_buttons[1].callback();flush_actions()
+        wait_until(function() return not host._saved_shelf_open end)
         assert(host.shelf_view._discovery_tab=='home' and host.shelf_view.page==1
             and host.shelf_view:getFocusedBookId()==position.focus,
             'offline home did not restore the focused book after its page changed')
@@ -290,6 +293,81 @@ elseif stage=='stale-page' then
     assert(host.discovery_state.books[1].title=='Replacement first batch','explicit reopen lost the updated list')
     press('Next batch')
     assert(host.discovery_state.books[1].title=='Replacement second batch','new list could not paginate')
+elseif stage=='interrupted' then
+    assert(not shared)
+    host.isNetworkConnected=function() return true end
+    host.isNetworkLinkAvailable=host.isNetworkConnected
+    local tr=require('weread.lib.i18n').tr
+    local revision='public'
+    if personal then
+        host.settings:set('api_key','synthetic-bookstore-key');assert(host.settings:flush())
+        revision=assert(require('weread.lib.discovery_source').capture(host.settings)).revision
+    end
+    local status=429
+    local attempts=home..'/bookstore-attempts'
+    host.client.request=function(self,options)
+        assert(options.skip_cookie and options.persist_response_cookies==false)
+        if personal then
+            local data=self:json_decode(options.body)
+            assert(options.diagnostic_api=='discovery' and data.api_name=='/store/search'
+                and data.maxIdx==0 and data.keyword==query.keyword)
+        else
+            assert(options.diagnostic_api=='public_category_books'
+                and options.url:match('/rising%?rank=1&maxIndex=0$'))
+        end
+        local log=assert(io.open(attempts,'a'));assert(log:write(status,'\n'));assert(log:close())
+        return nil,status
+    end
+    local message
+    host.showInfo=function(_,text) message=text end
+    host.showTransientInfo=host.showInfo
+    local function seed_batches()
+        local first,second=batch(query,0),batch(query,20)
+        first.source_kind=personal and 'gateway' or 'public'
+        second.source_kind=first.source_kind
+        first.source_revision,second.source_revision=revision,revision
+        second.history={0}
+        assert(Cache.save(host,first) and Cache.save(host,second,first,true))
+        return second
+    end
+    local live=seed_batches()
+    local function open_live()
+        host.discovery_state=live
+        host:showBookstore()
+    end
+    for _,code in ipairs({429,503}) do
+        status=code
+        open_live()
+        press('Previous batch')
+        local saved=host.discovery_state
+        assert(saved.cached and saved.cursor==0 and saved.books[1].bookId=='900001'
+            and saved._cache_view.generation==live._cache_generation,
+            'failed network pagination did not restore the saved batch')
+        press('Next batch')
+        assert(host.discovery_state.cached and host.discovery_state.cursor==20)
+    end
+    if personal then
+        for _,key in ipairs({'rotated-synthetic-key',''}) do
+            host.settings:set('api_key',key);assert(host.settings:flush())
+            open_live()
+            press('Previous batch')
+            assert(host.discovery_state.cached and host.discovery_state.cursor==0
+                and host.discovery_state._cache_view.generation==live._cache_generation,
+                'changed or missing authorization prevented a local batch read')
+        end
+        host.settings:set('api_key','synthetic-bookstore-key');assert(host.settings:flush())
+    end
+    status=429
+    open_live();host.shelf_view.on_page_changed(2);flush_actions();focus(2)
+    local view=host.shelf_view
+    local focused=assert(view:getFocusedBookId())
+    assert(seed_batches()._cache_generation~=live._cache_generation)
+    press('Previous batch')
+    assert(host.discovery_state==live and host.shelf_view==view and view.page==2
+        and view:getFocusedBookId()==focused and message==tr('Bookstore requests are limited. Please try again later.'),
+        'limit response switched the visible list to a different generation')
+    local log=assert(io.open(attempts,'r'));local requests=log:read('*a');assert(log:close())
+    assert(requests=='429\n503\n429\n','cached navigation issued an unexpected request')
 else
     assert(shared and stage=='reopen-stale')
     host:openBookstore();wait_for_store()

@@ -4,6 +4,7 @@ local function expect(v,m) checks=checks+1;assert(v,m) end
 local captures,writes,account,offline,read_query,read_cursor,available=0,0,'a',true,nil,nil,true
 local closed,reads=0,0
 local notice
+local access_revision='new'
 package.preload['ui/uimanager']=function() return {close=function() closed=closed+1 end,
     scheduleIn=function(_self,_delay,callback) notice=callback end,
     unschedule=function(_self,callback) if notice==callback then notice=nil end end} end
@@ -21,7 +22,12 @@ package.preload['weread.lib.discovery_cache']=function() return {new=function() 
     write=function() writes=writes+1;return string.rep('a',32) end,
 } end} end
 package.preload['weread.lib.discovery_source']=function() return {
-    capture=function() captures=captures+1;return {revision='new'} end,matches=function() return true end,
+    capture=function()
+        captures=captures+1
+        if access_revision then return {revision=access_revision} end
+        return nil,'native_required'
+    end,
+    matches=function() return true end,
     fetch=function(_client,request)
         expect(request.cursor==0 and not request.session_id and not request.source_revision,'refresh reused saved remote session')
         return {books={},next_cursor=0,has_more=false,source_kind='native',source_revision='new'}
@@ -165,4 +171,34 @@ host.shelf_view={_discovery_tab='store',_bookstore_restore={}}
 shell._shelf_closed=true;shell._discovery_redrawing=true
 finish_cache()
 expect(not host.discovery_state and not host.discovery_loading,'an old search replaced a newer blank bookstore')
+
+offline=false;host.shelf_view=nil
+host.runOnlineTask=function(_self,_label,fn) started=started+1;fn();return true end
+later._cache_view={key=later.keyword,generation='saved-generation'}
+later.source_revision='new'
+host.discovery_state=later
+Request.load(host,'search',later.keyword,0,true,false,later)
+callback({ok=false,rate_limited=true})
+expect(host.discovery_loading and host.discovery_state==later and cache_task,
+    'rate-limited pagination did not look for the saved previous batch')
+finish_cache()
+expect(host.discovery_state.cached and host.discovery_state.cursor==0 and read_query.source_kind=='native',
+    'rate-limited pagination did not restore the matching source and batch')
+
+local before_network=started
+for _,revision in ipairs({'changed',false}) do
+    access_revision=revision;host.discovery_state=later
+    Request.load(host,'search',later.keyword,0,true,false,later)
+    expect(cache_task and started==before_network and host.discovery_state==later,
+        'stale or unavailable search authorization prevented a local batch read')
+    finish_cache()
+    expect(host.discovery_state.cached and host.discovery_state.cursor==0,
+        'stale or unavailable search authorization blocked a saved batch')
+end
+access_revision='changed';host.discovery_state=later
+later._cache_view.generation='replaced-generation'
+Request.load(host,'search',later.keyword,0,true,false,later)
+finish_cache()
+expect(host.discovery_state==later and started==before_network and message:find('access changed',1,true),
+    'access change spliced in a replacement cache or hid the failed pagination')
 print('discovery_offline_spec: '..checks..' checks')
