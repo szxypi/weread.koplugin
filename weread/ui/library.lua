@@ -3657,6 +3657,11 @@ function M:openChapter(book, chapter, on_downloaded, options)
             end
             self:openFile(result.path,nil,book,resume_current)
             return true
+        elseif result.checkpoints then
+            local candidates=result.checkpoints
+            result.checkpoints=nil
+            return require('weread.ui.checkpoint_reading').open(self,book,chapter_id,candidates,current,options.owner,
+                function() return finish(result) end)
         elseif cached_only then
             return unavailable(options.on_cache_miss)
         elseif network_unavailable and self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable() then
@@ -3670,7 +3675,11 @@ function M:openChapter(book, chapter, on_downloaded, options)
     if background then
         if self._read_resume_token then require('weread.ui.read_resume').cancel(self) end
         return loader.start(self,options.owner,current,function()
-            return resolve_chapter_file(self,book,chapter_uid,file,cached_only,loader.stamp)
+            local result=resolve_chapter_file(self,book,chapter_uid,file,cached_only,loader.stamp)
+            if scope and not result.path and not result.changed then
+                result.checkpoints=require('weread.ui.checkpoint_reading').find(self,book_id,chapter_id,scope,current)
+            end
+            return result
         end,finish)
     end
     return finish(resolve_chapter_file(self,book,chapter_uid,file,cached_only))

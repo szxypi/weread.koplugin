@@ -27,6 +27,7 @@ function M.cancel(host,owner)
     UI:unschedule(job.notice)
     job.worker:cancel()
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
+    if job.cleanup then job.cleanup() end
 end
 
 function M.view_changed(host)
@@ -36,14 +37,30 @@ end
 
 function M.start(host,owner,current,task,done,options)
     M.cancel(host)
-    if not current() then return false end
+    local cleanup=options and options.cleanup
+    local function finish(result)
+        if not cleanup then
+            if current() then return done(result) end
+            return
+        end
+        local ok,value=pcall(function()
+            if current() then return done(result) end
+        end)
+        cleanup()
+        if not ok then error(value,0) end
+        return value
+    end
+    if not current() then
+        if cleanup then cleanup() end
+        return false
+    end
     local ok,worker=pcall(function()
         return require('weread.lib.memory_worker'):new{
             scheduler=UI,codec=host.client,max_bytes=options and options.max_bytes or 8*1024*1024,fast_start=true,
         }
     end)
-    if not ok or not worker then return done(nil) end
-    local job={worker=worker,owner=owner,current=current}
+    if not ok or not worker then return finish(nil) end
+    local job={worker=worker,owner=owner,current=current,cleanup=cleanup}
     host._cached_chapter_open=job
     job.notice=function()
         if host._cached_chapter_open~=job then return end
@@ -57,8 +74,9 @@ function M.start(host,owner,current,task,done,options)
     UI:scheduleIn(.35,job.notice)
     local function complete(result)
         if host._cached_chapter_open~=job then return end
+        job.cleanup=nil
         M.cancel(host)
-        if current() then return done(result) end
+        return finish(result)
     end
     local called,started=pcall(worker.start,worker,task,complete)
     if not called or not started then return complete(nil) end

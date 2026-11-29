@@ -21,6 +21,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     local expired=os.getenv('WEREAD_TEST_DOWNLOAD_AUTH_EXPIRY')=='1'
     local interruption=os.getenv('WEREAD_TEST_DOWNLOAD_INTERRUPTION')
     local selected,disconnect=interruption=='selection',interruption=='disconnect'
+    local committed=selected and 2 or interruption=='service' and 3 or 1
     local verify_images=interruption=='service' and os.getenv('WEREAD_TEST_CONTENT_FORMAT')~='txt'
     if verify_images then
         local cache=host.settings:get('cache',{})
@@ -28,7 +29,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         host.settings:set('cache',cache)
         host.settings:flush()
     end
-    request('/__control',{match=path,times=disconnect and 0 or -1,skip=1,
+    request('/__control',{match=path,times=disconnect and 0 or -1,skip=committed,
         status=interruption and 503 or expired and 401 or 429,delay=disconnect and 1.25 or 0})
     local notice, old_info = nil, host.downloader.show_info
     host.downloader.show_info=function(text) notice=text;return old_info(text) end
@@ -41,11 +42,11 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     if selected then
         local saved=book(host)
         saved.bookVersion=7
-        request('/__control',{catalog_source_version=7,match=path,times=-1,skip=1,status=503})
+        request('/__control',{catalog_source_version=7,match=path,times=-1,skip=committed,status=503})
         host:showChapterDownloadSelection(saved,assert(host:ensureChaptersLoaded(saved,true)))
         local selection=assert(UI:getTopmostVisibleWidget())
         for _,item in ipairs(selection.item_table) do
-            if item.chapter_index==1 or item.chapter_index==5 or item.chapter_index==6 then selection:onMenuSelect(item) end
+            if item.chapter_index==3 or item.chapter_index==4 or item.chapter_index==6 then selection:onMenuSelect(item) end
         end
         assert(selection.item_table[1].select_enabled);selection:onMenuSelect(selection.item_table[1])
     else
@@ -63,10 +64,11 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         or expired and 'WeRead login expired. Download paused; completed chapters are kept. Sign in again and choose Download full book to resume.'
         or 'WeRead is limiting requests. Download paused; completed chapters are kept. Try Download full book again later.'
     assert(notice==require('weread.lib.i18n').tr(expected))
-    assert(count(path)-before==2, 'paused download retried or read another chapter')
+    assert(count(path)-before==committed+1, 'paused download retried or read another chapter')
     assert(job.workspace and not host.downloader._standby_token)
     local saved=Content.full_download_completed_chapters(job.workspace,job.chapters,job.source_identity.book_version)
-    assert(saved[1] and not saved[2], 'completed chapter was not retained')
+    for index=1,committed do assert(saved[index],'completed chapter was not retained') end
+    assert(not saved[committed+1],'failed chapter has a completion checkpoint')
     assert(not book(host).cached_full_book, 'partial book was published')
     assert(count('/web/login/renewal')==renewal_before,'request interruption triggered an authorization renewal')
     request('/__control',{match='',times=0,skip=0,delay=0,catalog_source_version=selected and 7 or 0})
@@ -74,7 +76,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         selected and 'selected' or 'standard')
     local id=tostring(job.book.book_id or job.book.bookId)
     local function current() return true end
-    local opened_copy,copy_bytes
+    local opened_copy,copy_bytes,offline_adjacent,adjacent_cancelled
     local function write(filename,bytes)
         local file=assert(io.open(filename,'wb'))
         assert(file:write(bytes));assert(file:close())
@@ -90,7 +92,8 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         local plan=assert(store:read(id,current),'paused full EPUB did not leave a resume record')
         assert(plan.count==#job.chapters,'resume scope did not cover the paused selection')
         if selected then
-            assert(job.separate_chapters and #job.chapters==3 and tostring(job.chapters[2].chapterUid)=='5'
+            assert(job.separate_chapters and #job.chapters==3 and tostring(job.chapters[1].chapterUid)=='3'
+                and tostring(job.chapters[2].chapterUid)=='4'
                 and tostring(job.chapters[3].chapterUid)=='6','fixture did not select nonconsecutive chapters')
         else
             assert(plan.first==1 and plan.last==plan.count,'resume scope did not cover the full book')
@@ -151,19 +154,118 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             write(body_path,body)
             local stray=job.workspace.asset_dir..'/unreferenced-image.part'
             if verify_images then write(stray,'This temporary file does not belong in the EPUB.') end
-            for pass=1,2 do
+            local function read_saved(chapter_index)
                 local menu=open_picker()
                 pump(function() return menu._shelf_popup and menu._shelf_popup.item_table end)
                 local picker=menu._shelf_popup
-                assert(#picker.item_table==1 and picker.item_table[1].uid==uid,
+                local item=assert(picker.item_table[chapter_index])
+                assert(#picker.item_table==committed and item.uid==tostring(job.chapters[chapter_index].chapterUid),
                     'picker included incomplete chapters or missed the committed chapter')
-                picker:onMenuSelect(picker.item_table[1])
+                picker:onMenuSelect(item)
                 pump(function() return Reader.instance~=nil end)
-                local document=Reader.instance.document
+                return Reader.instance
+            end
+            local function close_saved()
+                close_reader()
+                host=assert(require('apps/filemanager/filemanager').instance.weread)
+                store=require('weread.lib.native_direct_batch_plan'):new(host.library_db,host.settings:get_auth_scope(),
+                    selected and 'selected' or 'standard')
+                assert(read(receipt_path)==receipt,'reading changed the resume workspace')
+                assert(assert(store:read(id,current)).revision==plan.revision,'reading changed the saved plan')
+            end
+            if committed>1 then
+                local Source=require('weread.lib.position_source')
+                local origin=read_saved(2)
+                local from_path=origin.document.file
+                local neighbor='3'
+                assert(not book(origin.weread).cached_chapters[neighbor],'neighbor already had a published EPUB')
+                local function choose(direction)
+                    local reader=assert(Reader.instance)
+                    local reader_host=reader.weread
+                    pump(function() return reader_host.progress_sync.current_book_id==id
+                        and not reader_host._read_resume_token and not reader_host._read_resume_active end)
+                    while UI:getTopmostVisibleWidget() and UI:getTopmostVisibleWidget()~=reader do
+                        UI:close(UI:getTopmostVisibleWidget())
+                    end
+                    tick()
+                    assert(reader_host:onShowWeReadQuickMenu())
+                    local button
+                    pump(function()
+                        local dialog=UI:getTopmostVisibleWidget()
+                        button=dialog and dialog.getButtonById and dialog:getButtonById(direction)
+                        return button~=nil
+                    end)
+                    assert(button.enabled~=false)
+                    UI:forceRePaint();button:onTapSelectButton()
+                end
+                local direction=selected and 'previous_chapter' or 'next_chapter'
+                if not selected then
+                    local save=Content.save_chapter_epub
+                    Content.save_chapter_epub=function(...)
+                        local filename,stage=save(...)
+                        if stage then require('socket').sleep(4) end
+                        return filename,stage
+                    end
+                    choose(direction)
+                    local lfs=require('libs/libkoreader-lfs')
+                    local pending
+                    pump(function()
+                        for filename in lfs.dir(job.book.cache_dir) do
+                            if filename:match('%-saved%-[0-9a-f]+%.epub%.pending$') then
+                                pending=job.book.cache_dir..'/'..filename
+                                return true
+                            end
+                        end
+                    end)
+                    local origin_host=origin.weread
+                    local pid=assert(origin_host._cached_chapter_open.worker.job).pid
+                    origin_host:onSuspend()
+                    origin_host:onResume()
+                    pump(function() return require('ffi/util').isSubProcessDone(pid) end)
+                    assert(Reader.instance==origin and origin.document.file==from_path
+                        and not book(origin_host).cached_chapters[neighbor] and not lfs.symlinkattributes(pending),
+                        'suspending during EPUB generation published or retained a partial output')
+                    Content.save_chapter_epub=save
+                    adjacent_cancelled=true
+                    request('/__control',{match=path,times=-1,skip=0,status=503})
+                    set_offline(false)
+                end
+                choose(direction)
+                pump(function() return Reader.instance and Reader.instance.document.file~=from_path end)
+                if not selected then
+                    set_offline(true)
+                    request('/__control',{match='',times=0,skip=0})
+                end
+                local target=Reader.instance
+                assert(Source.read_document(target.document,id,neighbor),'adjacent control opened the wrong chapter')
+                assert(book(target.weread).cached_chapters[neighbor]==target.document.file)
+                choose(selected and 'next_chapter' or 'previous_chapter')
+                pump(function() return Reader.instance and Reader.instance.document.file==from_path end)
+                if selected then
+                    local returned=Reader.instance
+                    local reader_host=returned.weread
+                    local original_dialog=reader_host.showEndOfBookDialog
+                    local unavailable
+                    reader_host.showEndOfBookDialog=function(self,book_id,at_end,downloads,...)
+                        if downloads then unavailable=downloads.unavailable_chapter end
+                        return original_dialog(self,book_id,at_end,downloads,...)
+                    end
+                    choose('next_chapter')
+                    pump(function() return unavailable~=nil end)
+                    assert(unavailable=='5' and Reader.instance==returned and returned.document.file==from_path,
+                        'next chapter skipped the missing catalog entry')
+                    reader_host.showEndOfBookDialog=original_dialog
+                end
+                close_saved()
+                offline_adjacent=true
+            end
+            for pass=1,2 do
+                local reader=read_saved(1)
+                local document=reader.document
                 local source=assert(require('weread.lib.position_source').read_document(document,id,uid))
                 local format=os.getenv('WEREAD_TEST_CONTENT_FORMAT')=='txt' and 'web_txt' or 'web_xhtml'
                 assert(source.format==format and source.book_version==plan.version and document:getPageCount()>0)
-                local local_copy=assert(book(Reader.instance.weread).cached_chapters[uid])
+                local local_copy=assert(book(reader.weread).cached_chapters[uid])
                 assert(document.file==local_copy)
                 if pass==1 and verify_images then
                     local href=assert(body:match('src="%.%./(images/[^"]+)"'),'test chapter did not stage an image')
@@ -180,12 +282,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 else
                     assert(local_copy==opened_copy,'reopening generated a second EPUB')
                 end
-                assert(read(receipt_path)==receipt,'reading changed the resume workspace')
-                close_reader()
-                host=assert(require('apps/filemanager/filemanager').instance.weread)
-                store=require('weread.lib.native_direct_batch_plan'):new(host.library_db,host.settings:get_auth_scope(),
-                    selected and 'selected' or 'standard')
-                assert(assert(store:read(id,current)).revision==plan.revision,'reading changed the saved plan')
+                close_saved()
             end
             assert(server_requests()==original_requests,'offline reading contacted the server')
             set_offline(false)
@@ -203,16 +300,16 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         local Reader=require('apps/reader/readerui')
         pump(function() return not host.downloader._active_job and Reader.instance end)
         local files=book(Reader.instance.weread).cached_chapters
-        assert(files['1'] and files['5'] and files['6'] and count(path)-before==4,
+        assert(files['3'] and files['4'] and files['6'] and count(path)-before==4,
             'selected resume did not publish exactly the chosen chapters or reused the wrong checkpoints')
         assert(not store:read(id,current),'completed selection remained in unfinished downloads')
-        assert(files['1']~=opened_copy and read(opened_copy)==copy_bytes,'selected resume replaced the offline reading copy')
+        assert(files['3']~=opened_copy and read(opened_copy)==copy_bytes,'selected resume replaced the offline reading copy')
         assert(book(Reader.instance.weread).annotation_documents[opened_copy],'offline reading copy lost its notes registration')
         close_reader()
         local next_host,next_view=detail()
         press(next_view,'⇩ Download full book')
         return function()
-            return {reason='service_unavailable',selected=true,checkpoint_reused=true,read_saved_offline=true,requests=4}
+            return {reason='service_unavailable',selected=true,checkpoint_reused=true,read_saved_offline=true,offline_adjacent=offline_adjacent,requests=4}
         end,next_host
     end
     return function()
@@ -225,6 +322,6 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         return {reason=interruption=='disconnect' and 'link_disconnected' or interruption and 'service_unavailable'
             or expired and 'login_expired' or 'rate_limited',
             limited_after_one=true,no_automatic_retry=true,checkpoint_reused=true,complete_book_only=true,
-            read_saved_offline=opened_copy~=nil,verified_local_images=verify_images}
+            read_saved_offline=opened_copy~=nil,offline_adjacent=offline_adjacent,adjacent_cancelled=adjacent_cancelled,verified_local_images=verify_images}
     end,host
 end

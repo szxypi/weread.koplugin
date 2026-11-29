@@ -6,6 +6,7 @@ local Operations=require('weread.lib.book_operation')
 local Cache=require('weread.lib.chapter_cache_path')
 local Recovery=require('weread.ui.download_recovery')
 local Plan=require('weread.lib.native_direct_batch_plan')
+local Open=require('weread.ui.cached_chapter_open')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
@@ -52,71 +53,117 @@ local function existing_copy(book,path,uid,version,xhtml,css,source)
     if archive.epub_container_readable(path)~=false then return path end
 end
 
-function M.open(host,entry,item,current,run)
-    local unavailable=_('This saved chapter could not be opened. Check storage or reconnect to continue the download.')
+-- Look up plan revisions alongside the ordinary cached-file check. The
+-- selected plan can only supply chapters explicitly included in that download.
+function M.find(host,id,uid,scope,current)
+    if not host.library_db or not Access.display_book_id(id) or not Access.book_id(uid) then return end
+    local result={}
+    for _,kind in ipairs({'standard','selected'}) do
+        local record=Plan:new(host.library_db,scope,kind):read(id,current)
+        if record and (kind=='standard' or (','..record.selection..','):find(','..uid..',',1,true)) then
+            result[#result+1]={kind=kind,revision=record.revision}
+        end
+    end
+    if #result>0 then return result end
+end
+
+local function load_chapter(host,metadata,id,uid,candidate,dir,current)
+    local entry={kind=candidate.kind,book={bookId=id,title=metadata.title,author=metadata.author,
+        intro=metadata.intro,cover=metadata.cover},record={revision=candidate.revision}}
+    local target=Recovery.cachedTargets(host,entry,current)
+    if not target or root(host,target.book)~=dir then return end
+    local index=candidate.index
+    if not index then
+        for i,chapter in ipairs(target.chapters) do
+            if chapter.chapterUid==uid then index=i;break end
+        end
+    end
+    local chapter=target.chapters[index]
+    if not chapter or chapter.chapterUid~=uid then return end
+    local workspace=Recovery.checkpointWorkspace(host,entry,target)
+    if not workspace then return end
+    local html,assets,css,source=Content.load_completed_download_chapter(
+        workspace,chapter,index,Content.load_full_download_css(workspace))
+    if html then return target,chapter,html,assets,css,source end
+end
+
+function M.open(host,metadata,uid,candidates,current,owner,on_unavailable)
+    local function unavailable()
+        if not current() then return false end
+        if on_unavailable then return on_unavailable() end
+        host:showInfo(_('This saved chapter could not be opened. Check storage or reconnect to continue the download.'))
+        return false
+    end
     local scope=host.settings:get_auth_scope()
-    if not scope or not current() then return end
-    local id=entry.record.book_id
+    if not scope then return unavailable() end
+    if not current() then return false end
+    local id=Access.display_book_id(metadata.book_id or metadata.bookId)
+    if not id then return unavailable() end
     local book,conflict=Access.load_cached_book(host.settings,id)
-    if conflict then host:showInfo(unavailable);return end
+    if conflict then return unavailable() end
     book=book or {book_id=id}
     local dir=root(host,book)
     local lease=Operations.open(dir,false)
-    if not lease then host:showInfo(unavailable);return end
-    local prepared,stage=pcall(Cache.plan,{book_id=id},{chapterUid=item.uid},dir,true,true)
-    if not prepared then lease:release();host:showInfo(unavailable);return end
-    local uid=item.uid
+    if not lease then return unavailable() end
+    local prepared,stage=pcall(Cache.plan,{book_id=id},{chapterUid=uid},dir,true,true)
+    if not prepared then lease:release();return unavailable() end
     local previous,alternate=Access.cached_chapter_candidates(book.cached_chapters,uid)
-    local copy
+    local copy,cleaned
     local function cleanup()
-        if copy then Cache.discard_copy(copy);copy=nil end
-        os.remove(stage.path)
+        if cleaned then return end
+        cleaned=true
+        if copy then Cache.discard_copy(copy) end
         os.remove(stage.path..'.part')
+        os.remove(stage.path)
         lease:release()
     end
     local function live()
         return current() and host.settings:auth_scope_matches(scope) and lease:owns()
     end
-    run(host,live,_('Opening saved chapter…'),function()
-        local target=Recovery.cachedTargets(host,entry,live)
-        local chapter=target and target.chapters[item.index]
-        if not chapter or chapter.chapterUid~=uid or root(host,target.book)~=dir then return end
-        local workspace=Recovery.checkpointWorkspace(host,entry,target)
-        if not workspace then return end
-        local html,assets,css,source=Content.load_completed_download_chapter(
-            workspace,chapter,item.index,Content.load_full_download_css(workspace))
-        if not html then return end
-        local rendered=Content.single_chapter_xhtml(target.book,chapter,html)
-        local existing=existing_copy(target.book,previous,uid,target.plan.version,rendered,css,source)
-            or existing_copy(target.book,alternate,uid,target.plan.version,rendered,css,source)
-        if existing then return {path=existing} end
-        local _,staged=Content.save_chapter_epub(host.settings,target.book,chapter,html,assets,css,
-            {book_id=id,book_version=target.plan.version},source,nil,live,stage)
-        return {copy=staged,chapter=chapter}
+    local function fail()
+        cleanup()
+        return unavailable()
+    end
+    return Open.start(host,owner,live,function()
+        for i,candidate in ipairs(candidates) do
+            local target,chapter,html,assets,css,source=load_chapter(host,metadata,id,uid,candidate,dir,live)
+            if target then
+                local version=target.plan.version
+                local rendered=Content.single_chapter_xhtml(target.book,chapter,html)
+                local existing=existing_copy(target.book,previous,uid,version,rendered,css,source)
+                    or existing_copy(target.book,alternate,uid,version,rendered,css,source)
+                if existing then return {path=existing,candidate=i} end
+                local _,staged=Content.save_chapter_epub(host.settings,target.book,chapter,html,assets,css,
+                    {book_id=id,book_version=version},source,nil,live,stage)
+                return {copy=staged,chapter=chapter,candidate=i}
+            end
+        end
     end,function(result)
-        local latest=Plan:new(host.library_db,scope,entry.kind):read(id,live)
+        local candidate=result and candidates[result.candidate]
+        if not candidate then return fail() end
+        local latest=Plan:new(host.library_db,scope,candidate.kind):read(id,live)
         local saved,changed=Access.load_cached_book(host.settings,id)
         local first,second=Access.cached_chapter_candidates(saved and saved.cached_chapters,uid)
-        if not result or not latest or latest.revision~=entry.record.revision or changed or first~=previous
-            or second~=alternate or root(host,saved or book)~=dir then host:showInfo(unavailable);return end
+        if not latest or latest.revision~=candidate.revision or changed or first~=previous
+            or second~=alternate or root(host,saved or book)~=dir then return fail() end
         local path=result.path
         if path~=previous and path~=alternate then path=nil end
         if result.copy and result.chapter then
             copy=result.copy
             if copy.path~=stage.path or copy.target~=stage.target then copy=nil end
-            if not copy or not Cache.publish_copy(copy) then host:showInfo(unavailable);return end
+            if not copy or not Cache.publish_copy(copy) then return fail() end
             local change={cache_dir=dir,cached_chapters={[uid]=copy.target}}
             Content.register_annotation_document(change,copy.target,{result.chapter})
             local called,recorded=pcall(host.settings.record_download,host.settings,id,saved or {
-                book_id=id,title=entry.book.title,author=entry.book.author,bookVersion=latest.version,
-                intro=entry.book.intro,cover=entry.book.cover,
+                book_id=id,title=metadata.title,author=metadata.author,bookVersion=latest.version,
+                intro=metadata.intro,cover=metadata.cover,
             },change)
-            if not called or recorded~=true then host:showInfo(unavailable);return end
+            if not called or recorded~=true then return fail() end
             path,copy=copy.target,nil
         end
-        if not path then host:showInfo(unavailable);return end
+        if not path then return fail() end
         cleanup()
-        host:openFile(path,nil,saved or entry.book,current)
-    end,true,false,cleanup)
+        return host:openFile(path,nil,saved or metadata,current)
+    end,{max_bytes=65536,message=_('Opening saved chapter…'),cleanup=cleanup})
 end
 return M

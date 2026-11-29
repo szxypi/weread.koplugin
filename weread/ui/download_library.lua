@@ -251,13 +251,15 @@ local function show_plan_actions(host, entry, view, menu, current, removed, relo
                 end
                 local picker
                 local rows=result.rows
+                for i,row in ipairs(rows) do row.row=i end
                 picker=host:showList(_('Read saved chapters'),rows,
                     _('No verified chapters are available to read offline.'),{on_choice=function(item)
                         local function choice_current()
                             return plan_current() and Popup.current(menu,picker)
                         end
-                        if not choice_current() then return end
-                        reading.open(host,entry,item,choice_current,run)
+                        if not choice_current() or type(item)~='table' or rows[item.row]~=item then return end
+                        reading.open(host,entry.book,item.uid,
+                            {{kind=entry.kind,revision=entry.record.revision,index=item.index}},choice_current,picker)
                     end})
                 if picker then Popup.show(menu,picker,function() end) end
             end,true)
@@ -474,10 +476,9 @@ function M.cancel(host)
     if job.notice then UI:unschedule(job.notice) end
     job.worker:cancel()
     if job.busy and host.busy_message == job.busy then host:closeBusy() end
-    if job.cleanup then job.cleanup() end
 end
 
-run = function(host,current,label,task,done,cancellable,search,cleanup)
+run = function(host,current,label,task,done,cancellable,search)
     M.cancel(host)
     local ok, worker = pcall(function()
         return require('weread.lib.memory_worker'):new{
@@ -486,10 +487,9 @@ run = function(host,current,label,task,done,cancellable,search,cleanup)
     end)
     if not ok or not worker then
         if current() then done() end
-        if cleanup then cleanup() end
         return
     end
-    local job = { worker=worker,search=search,cleanup=cleanup }
+    local job = { worker=worker,search=search }
     host._download_library_job = job
     local cancel=cancellable and function()
         if host._download_library_job==job then M.cancel(host) end
@@ -509,14 +509,8 @@ run = function(host,current,label,task,done,cancellable,search,cleanup)
     local function complete(result)
         if host._download_library_job ~= job then return end
         local live = not host._weread_suspended and current()
-        if live then job.cleanup=nil end
         M.cancel(host)
-        if live then
-            if not cleanup then done(result);return end
-            local called,err=pcall(done,result)
-            cleanup()
-            if not called then error(err,0) end
-        end
+        if live then done(result) end
     end
     local called,started=pcall(worker.start,worker,task,complete)
     if not called or not started then complete() end
