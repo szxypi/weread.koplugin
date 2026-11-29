@@ -4,6 +4,7 @@ local M = {}
 local BLOCK_BYTES = 65536
 local MAX_HEADER = 64
 local MAX_INTEGER = 9007199254740991
+local MAX_VERIFICATION = require('weread.lib.combined_chapter_health').MAX_BYTES
 
 function M.write(result, send)
     if result.missing then return send('missing\n') end
@@ -27,12 +28,14 @@ function M.write(result, send)
             return false
         end
     end
+    local verification = result.verification
+    if verification and (not append(('verify %d\n'):format(#verification)) or not append(verification)) then return false end
     return append('end\n') and send(table.concat(parts))
 end
 
 function M.reader()
     local rows, header = {}, ''
-    local sizes, field, remaining, pieces, row, result
+    local sizes, field, remaining, pieces, row, result, verifying, verification
     local names = {'chapterUid', 'title', 'cached_path'}
     local function receive(bytes)
         local offset = 1
@@ -45,10 +48,14 @@ function M.reader()
                 header = header .. bytes:sub(offset, last)
                 if not newline then return true end
                 offset = newline + 1
+                local verification_length = tonumber(header:match('^verify (%d+)$'))
                 if header == 'end' then
-                    result = {rows=rows}
-                elseif header == 'missing' and #rows == 0 then
+                    result = {rows=rows,verification=verification}
+                elseif header == 'missing' and #rows == 0 and not verification then
                     result = {missing=true}
+                elseif verification_length then
+                    if verification or verification_length < 1 or verification_length > MAX_VERIFICATION then return false end
+                    sizes, remaining, pieces, verifying = {}, verification_length, {}, true
                 else
                     local id, title, path, position, checkpoint = header:match('^(%d+) (%d+) (%d+) (%d+) ([01])$')
                     id, title, path, position = tonumber(id), tonumber(title), tonumber(path), tonumber(position)
@@ -71,11 +78,15 @@ function M.reader()
                         piece = table.concat(pieces)
                         pieces = {}
                     end
-                    row[names[field]] = piece
-                    field = field + 1
-                    remaining = sizes[field]
-                    if not remaining or remaining == 0 then
-                        rows[#rows + 1], sizes, row = row, nil, nil
+                    if verifying then
+                        verification, verifying, sizes = piece, nil, nil
+                    else
+                        row[names[field]] = piece
+                        field = field + 1
+                        remaining = sizes[field]
+                        if not remaining or remaining == 0 then
+                            rows[#rows + 1], sizes, row = row, nil, nil
+                        end
                     end
                 end
             end

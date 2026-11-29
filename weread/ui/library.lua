@@ -382,6 +382,7 @@ function M:closeWeReadUI()
 end
 
 function M:onWeReadAccountChanged()
+    self._combined_chapter_health=nil
     if self.cancelOfflineShelfChecks then self:cancelOfflineShelfChecks() end
     if self._native_account_location then require('weread.lib.native_account_location').cancel_checkpoint(self) end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.cancel(self) end
@@ -2607,7 +2608,10 @@ end
 local function chapter_cache_lookup(host,book)
     local claims=require('weread.lib.chapter_cache_claim')
     local identity=require('weread.lib.reader_context')
+    local Health=require('weread.lib.combined_chapter_health')
+    local stamp=require('weread.ui.cached_chapter_open').stamp
     local cache,containers,bodies={},{},{}
+    local verification
     local full=host.getFullBookCachePath and host:getFullBookCachePath(book,nil,cache) or book.cached_full_book
     local function check_container(path)
         if containers[path]==nil then containers[path]=cached_epub_readable(path) end
@@ -2615,12 +2619,14 @@ local function chapter_cache_lookup(host,book)
     end
     local function check_body(path,uid,proof)
         if proof.kind~='combined' then return cached_chapter_readable(book,path,uid,cache,proof) end
-        local member=proof.rendered_paths and proof.rendered_paths['chapter_'..tostring(uid)]
-        if not member then return true end
+        local member='chapter_'..tostring(uid)
+        if not proof.rendered_paths or not proof.rendered_paths[member] then return true end
         if bodies[path]==nil then
-            bodies[path]=require('weread.lib.source_archive').epub_chapters_readable(path,proof.rendered_paths) or false
+            local unreadable,checked=Health.check(path,proof,host._combined_chapter_health,stamp)
+            bodies[path]=unreadable or false
+            verification=checked or verification
         end
-        return not bodies[path] or bodies[path][member]~=false
+        return bodies[path] and not bodies[path][member]
     end
     local combined=full and file_exists(full) and claims.combined(book,full,cache)
     if combined and not check_container(full) then combined=nil end
@@ -2634,26 +2640,26 @@ local function chapter_cache_lookup(host,book)
         end
         local ok,id=pcall(identity.identifier,uid,true)
         return ok and combined and combined.items['chapter_'..id]==true and check_body(full,id,combined) or false
-    end, combined, combined and full
+    end, combined, combined and full, function() return verification end
 end
 
 local function scan_chapter_downloads(host,book,chapters)
     if not book.cached_full_book and not book.cached_file
         and not (type(book.cached_chapters)=='table' and next(book.cached_chapters)) then return nil end
     return function(current)
-        local is_cached=chapter_cache_lookup(host,book)
+        local is_cached,_,_,verification=chapter_cache_lookup(host,book)
         local flags={}
         for index,chapter in ipairs(chapters) do
             if index%128==0 and not current() then return end
             flags[index]=is_cached(chapter.chapterUid or chapter.chapterId) and '1' or '0'
         end
-        return table.concat(flags)
+        return table.concat(flags),verification()
     end
 end
 
 local function saved_chapter_rows(host, book, book_id, unavailable_chapter, current, include_paths)
     local identity = require('weread.lib.reader_context')
-    local is_cached, combined, full_path = chapter_cache_lookup(host, book)
+    local is_cached, combined, full_path, verification = chapter_cache_lookup(host, book)
     local rows, missing_titles = {}, {}
     local available, paths, ids, spine = {}, {}, {}, {}
     local function remember(uid)
@@ -2676,7 +2682,7 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
         available[id]=true
         ids[#ids+1]=id
     end
-    if #ids==0 then return rows,missing_titles,full_path end
+    if #ids==0 then return rows,missing_titles,full_path,verification() end
 
     local function append(id, title, position)
         if not available[id] then return end
@@ -2725,7 +2731,7 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
     for _,id in ipairs(ids) do if available[id] then remaining[#remaining+1]=id end end
     table.sort(remaining, function(a,b) return #a < #b or #a == #b and a < b end)
     for _,id in ipairs(remaining) do append(id) end
-    return rows,missing_titles,full_path
+    return rows,missing_titles,full_path,verification()
 end
 
 local function show_saved_chapter_list(self, source, rows)
@@ -2932,7 +2938,7 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
     local function scan()
         local book=source.load_book()
         if not book then return {missing=true} end
-        local rows,missing_titles,full_path=saved_chapter_rows(self,book,book_id,
+        local rows,missing_titles,full_path,verification=saved_chapter_rows(self,book,book_id,
             reader and reader.unavailable_chapter,request_current,not reader)
         if #missing_titles>0 then
             local loaded,titles=pcall(require('weread.lib.chapter_cache_claim').saved_titles,
@@ -2941,7 +2947,7 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
                 for _,row in ipairs(rows) do row.title=titles[row.chapterUid] or row.title end
             end
         end
-        return {rows=rows}
+        return {rows=rows,verification=verification}
     end
     local transfer=require('weread.lib.saved_chapter_transfer')
     local receive,finish=transfer.reader()
@@ -2950,6 +2956,11 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
         self:cancelSavedChapterLoad()
         if not request_current() then return end
         local result=finish(success)
+        if result and result.verification then
+            local checked=require('weread.lib.combined_chapter_health').accept(result.verification,
+                require('weread.ui.cached_chapter_open').stamp)
+            if checked then self._combined_chapter_health=checked end
+        end
         if not result then failed()
         elseif on_empty and (result.missing or #result.rows==0) then on_empty()
         elseif result.missing then source.missing()

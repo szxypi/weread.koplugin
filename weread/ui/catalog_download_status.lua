@@ -42,9 +42,10 @@ function M.start(host,view,book_id,count,scan_standard,apply,selection_current)
             and authorized()
     end
     local called,started=pcall(worker.start,worker,function()
-        local flags=scan_standard and scan_standard(current)
+        local flags,verification
+        if scan_standard then flags,verification=scan_standard(current) end
         local ids=Cache and Cache.saved_chapter_ids(settings,auth.vid,book_id,current)
-        return current() and {standard=flags or nil,ids=ids or {}} or nil
+        return current() and {standard=flags or nil,ids=ids or {},verification=verification} or nil
     end,function(value)
         if host._catalog_download_status~=job then return end
         local live=current()
@@ -60,7 +61,13 @@ function M.start(host,view,book_id,count,scan_standard,apply,selection_current)
                 or by_uid[uid] then return end
             entries=entries+1;by_uid[uid]=true
         end
-        if entries==#ids then apply(flags,by_uid) end
+        if entries~=#ids then return end
+        if value.verification then
+            local checked=require('weread.lib.combined_chapter_health').accept(value.verification,
+                require('weread.ui.cached_chapter_open').stamp)
+            if checked then host._combined_chapter_health=checked end
+        end
+        apply(flags,by_uid)
     end)
     if not called or not started then M.cancel(host,view);return false end
     return true

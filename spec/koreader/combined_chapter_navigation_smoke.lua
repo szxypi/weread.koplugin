@@ -38,6 +38,20 @@ return function(reader,host,book,id,pump,clean,set_offline)
         local readable=assert(Archive.epub_chapters_readable(damaged,{first,second,third}))
         assert(readable[first]==true and readable[second]==false and readable[third]==false,
             'one combined EPUB scan did not isolate a corrupt member and a missing member')
+        local lfs=require('libs/libkoreader-lfs')
+        local function stable()
+            return os.time()>=assert(lfs.attributes(damaged)).change+2
+        end
+        pump(stable)
+        local probe=Archive.epub_chapters_readable
+        local meter=damaged..'.scan-count'
+        Archive.epub_chapters_readable=function(path,...)
+            if path==damaged then
+                local file=assert(io.open(meter,'ab'));assert(file:write('x'));assert(file:close())
+            end
+            return probe(path,...)
+        end
+        local function scans() return assert(lfs.attributes(meter)).size end
         local broken={};for key,value in pairs(copy) do broken[key]=value end
         broken.cached_full_book=damaged;broken.cached_file=damaged
         broken.cached_chapters={['2']=damaged};broken.chapters=chapters
@@ -63,6 +77,26 @@ return function(reader,host,book,id,pump,clean,set_offline)
         local downloaded=assert(host._saved_chapter_menu)
         assert(#downloaded.item_table==1 and downloaded.item_table[1].chapter_id=='1',
             'the downloaded list did not retain only the readable chapter')
+        assert(scans()==1,'switching between three views rescanned the same EPUB')
+        UI:close(downloaded)
+        local kept=damaged..'.backup'
+        local replacement=damaged..'.new'
+        local file=assert(io.open(combined,'rb'));local bytes=assert(file:read('*a'));assert(file:close())
+        file=assert(io.open(replacement,'wb'));assert(file:write(bytes));assert(file:close())
+        assert(os.rename(damaged,kept));assert(os.rename(replacement,damaged));pump(stable)
+        for _=1,2 do
+            host:showSavedChapters(id,detail)
+            pump(function() return host._saved_chapter_menu~=nil end)
+            local refreshed=assert(host._saved_chapter_menu)
+            assert(#refreshed.item_table==3 and scans()==2,'the saved list reused stale data or rescanned the replacement')
+            UI:close(refreshed)
+        end
+        Archive.epub_chapters_readable=probe
+        assert(os.rename(kept,damaged))
+        host:showSavedChapters(id,detail)
+        pump(function() return host._saved_chapter_menu~=nil end)
+        downloaded=assert(host._saved_chapter_menu)
+        assert(#downloaded.item_table==1 and downloaded.item_table[1].chapter_id=='1')
         downloaded:onMenuSelect(downloaded.item_table[1])
         pump(function() return Reader.instance and Reader.instance.document.file==damaged end)
         reader=assert(Reader.instance);host=assert(reader.weread)
@@ -71,6 +105,7 @@ return function(reader,host,book,id,pump,clean,set_offline)
         assert(host.settings:get_book(id).cached_full_book==damaged,'showing health status changed the cache record')
         saved=host.settings:get('books',{});saved[id]=copy;host.settings:set('books',saved);host.settings:flush()
         assert(host.library_db:putChapters(id,selected))
+        print('PASS: three views shared one combined EPUB scan; replacing it caused one new scan')
         print('PASS: corrupted and missing combined EPUB members are omitted while a healthy chapter still opens offline')
     end
     local function select_chapter(current,selected_book,index)

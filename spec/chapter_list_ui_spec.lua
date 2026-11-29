@@ -274,8 +274,11 @@ expect(host._chapter_list_view==batch_view and catalog_view_data.chapters[2].sta
 
 local claims=require('weread.lib.chapter_cache_claim')
 local old_combined,old_usable=claims.combined,claims.usable
-local proof={kind='combined',items={chapter_1=true,chapter_3=true,chapter_7=true},
+local proof={kind='combined',items={chapter_1=true,chapter_3=true,chapter_7=true},order={'chapter_1','chapter_3','chapter_7'},
     rendered_paths={chapter_1='first',chapter_3='third',chapter_7='seventh'}}
+local Open=require('weread.ui.cached_chapter_open')
+local old_stamp=Open.stamp
+Open.stamp=function() end
 local Archive=require('weread.lib.source_archive')
 local scans=0
 Archive.epub_chapters_readable=function(path,members)
@@ -316,6 +319,7 @@ expect(chapter_item(status_menu,7).mandatory=='700 words' and scans==2,
     'download selection rechecked the same combined EPUB or marked its broken chapter cached')
 claims.combined,claims.usable=old_combined,old_usable
 Archive.epub_chapters_readable=nil
+Open.stamp=old_stamp
 host.getFullBookCachePath=nil
 
 local manager=require('ui/uimanager')
