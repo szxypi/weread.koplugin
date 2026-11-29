@@ -1,6 +1,7 @@
 -- Stream catalogs and scan plans in bounded records. Archive discovery can
 -- refer back to the previous plan for titles, paths and checkpoint metadata.
 local MAX_ROWS=require('weread.lib.chapter_catalog').MAX_CHAPTERS
+local Search=require('weread.lib.cached_book_search')
 local MAX_LINE=128*1024
 local M={}
 
@@ -62,11 +63,11 @@ function M.reader(codec,previous_queue)
             if chapters~=nil and not count(chapters) or entries~=nil and not count(entries) then return false end
             if value.catalog_from_download~=nil
                 and (value.catalog_from_download~=true or not chapters or chapters==0) then return false end
-            if previous_queue and (chapters~=nil or not entries or type(value.full)~='string'
+            if previous_queue and (chapters~=nil or not entries or not Search.valid_path(value.full)
                 or type(value.discovered)~='boolean' or type(value.discovery_incomplete)~='boolean') then return false end
             if previous_queue then full_paths={value.full} end
             if entries and (not count(value.missing) or not count(value.total) or value.missing+entries~=value.total
-                or value.full~=nil and type(value.full)~='string') then return false end
+                or value.full~=nil and not Search.valid_path(value.full)) then return false end
             result={chapters=chapters and {},queue=entries and {},titles=entries and {},full=value.full,
                 missing=value.missing,total=value.total,catalog_from_download=value.catalog_from_download,
                 discovered=value.discovered,discovery_incomplete=value.discovery_incomplete}
@@ -86,9 +87,15 @@ function M.reader(codec,previous_queue)
                 title=title or previous and previous.title
                 paths=previous and previous.paths or full_paths
                 checkpoint=previous and previous.checkpoint
-            elseif value.archive~=nil or type(paths)~='table' or #paths>3 or #paths<1 and not checkpoint
-                or checkpoint~=nil and not require('weread.lib.cached_book_search').valid_checkpoint(checkpoint) then
-                return false
+            else
+                if value.archive~=nil or type(paths)~='table' or #paths>Search.MAX_PATHS or #paths<1 and not checkpoint
+                    or checkpoint~=nil and not Search.valid_checkpoint(checkpoint) then return false end
+                local paths_seen=0
+                for index,path in pairs(paths) do
+                    if not count(index) or index<1 or index>#paths or not Search.valid_path(path) then return false end
+                    paths_seen=paths_seen+1
+                end
+                if paths_seen~=#paths then return false end
             end
             if type(title)~='string' then return false end
             result.queue[#result.queue+1]={uid=value.uid,title=title,paths=paths,checkpoint=checkpoint,archive=value.archive}

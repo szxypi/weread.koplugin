@@ -11,7 +11,7 @@ local Protocol=require('weread.lib.protocol')
 local Source=require('weread.lib.position_source')
 local Crypto=require('weread.lib.crypto')
 local UnicodeSearch=require('weread.lib.unicode_search')
-local M={MAX_HITS=30,MAX_EXAMINED=100,MAX_ARCHIVE_BATCH=math.floor((Archive.MAX_BATCH_MEMBERS-1)/4)}
+local M={MAX_HITS=30,MAX_EXAMINED=100,MAX_PATHS=4,MAX_ARCHIVE_BATCH=math.floor((Archive.MAX_BATCH_MEMBERS-1)/4)}
 M.unicode_casefold_available=UnicodeSearch.available
 
 -- ASCII case folding preserves UTF-8 byte offsets; the original text remains
@@ -20,7 +20,7 @@ local function fold_ascii(value)
     return (value:gsub('[A-Z]',function(char) return string.char(char:byte()+32) end))
 end
 
-local function path(value)
+function M.valid_path(value)
     return type(value)=='string' and value~='' and #value<=4096 and not value:find('[%z%c]')
 end
 
@@ -38,7 +38,7 @@ end
 -- Read only members named by independently decoded metadata; a matching raw
 -- hash alone is not enough if the rendered chapter or archive identity changed.
 local function read_snapshot(file,book,uid,read_archive,with_metadata_hash)
-    if not path(file) or not Access.display_book_id(book) or not Access.book_id(uid) then return nil end
+    if not M.valid_path(file) or not Access.display_book_id(book) or not Access.book_id(uid) then return nil end
     local read=read_archive or Archive.read
     local ok,value=pcall(function()
         local meta_path=Source.meta_path(uid)
@@ -71,7 +71,7 @@ end
 function M.discover(input,read_archive,list_metadata)
     local ok,result=pcall(function()
         if type(input)~='table' or type(input.book)~='string' or not Access.display_book_id(input.book)
-            or not path(input.file) then return {error='invalid'} end
+            or not M.valid_path(input.file) then return {error='invalid'} end
         local read=read_archive or Archive.read
         local head=read(input.file,{[Identity.PATH]=Identity.MAX_BYTES})
         local identity=head and Identity.decode(head[Identity.PATH])
@@ -146,7 +146,7 @@ function M.scan(input,read_archive,read_checkpoint)
     local ok,result=pcall(function()
         if type(input)~='table' or type(input.book)~='string' or not Access.display_book_id(input.book)
             or type(input.chapter)~='string' or not Access.book_id(input.chapter)
-            or type(input.paths)~='table' or #input.paths>4 or #input.paths<1 and not input.checkpoint
+            or type(input.paths)~='table' or #input.paths>M.MAX_PATHS or #input.paths<1 and not input.checkpoint
             or input.checkpoint~=nil and not M.valid_checkpoint(input.checkpoint)
             or type(input.keyword)~='string' or #input.keyword<1 or #input.keyword>160
             or input.ignore_ascii_case~=nil and type(input.ignore_ascii_case)~='boolean'
@@ -173,7 +173,7 @@ function M.scan(input,read_archive,read_checkpoint)
             return true
         end
         for _i,file in ipairs(input.paths) do
-            if not path(file) then return {error='invalid'} end
+            if not M.valid_path(file) then return {error='invalid'} end
             if not seen[file] then
                 seen[file]=true
                 local candidate=read_snapshot(file,input.book,input.chapter,read_archive)

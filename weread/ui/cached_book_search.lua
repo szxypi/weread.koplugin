@@ -61,7 +61,7 @@ function M.on_view_changed(host)
 end
 
 local function nonempty_path(value)
-    return type(value)=='string' and value~='' and value or nil
+    return Search.valid_path(value) and value or nil
 end
 
 local function native_pending(owner)
@@ -140,15 +140,17 @@ local function queue(book,chapters,file,full,checkpoints)
     local cached=book.cached_chapters
     for _i,chapter in ipairs(chapters) do
         local uid=chapter.chapterUid
-        local mapped=nonempty_path(Access.cached_chapter(cached,uid))
+        local mapped,alternate=Access.cached_chapter_candidates(cached,uid)
         local first,second=mapped,full
         if full_first then first,second=full,mapped end
-        if not first then first,second=second,nil end
+        local paths,seen={},{}
+        for _,candidate in ipairs({first or false,second or false,current_only or false,alternate or false}) do
+            if Search.valid_path(candidate) and not seen[candidate] then
+                paths[#paths+1]=candidate;seen[candidate]=true
+            end
+        end
         local saved=checkpoints[uid]
-        if first or current_only or saved then
-            local paths={first or current_only}
-            if second and second~=first then paths[#paths+1]=second end
-            if first and current_only and current_only~=first and current_only~=second then paths[#paths+1]=current_only end
+        if #paths>0 or saved then
             local checkpoint=saved and {kind=saved.kind,revision=saved.revision,index=saved.index,slot=saved.slot}
             result[#result+1]={uid=uid,title=chapter.title,paths=paths,checkpoint=checkpoint}
         else

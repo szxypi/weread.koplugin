@@ -99,6 +99,8 @@ local found=Target.resolve({book_id=input.book,cached_chapters={['2']='/cached.e
 expect(found.position and found.file=='/cached.epub','resolution did not use the downloaded chapter')
 found=Target.resolve({book_id=input.book,cached_chapters={[2]='/cached.epub'}},'/missing.epub',row,10,archive)
 expect(found.position and found.file=='/cached.epub','numeric chapter map keys did not resolve')
+found=Target.resolve({book_id=input.book,cached_chapters={['2']='/changed.epub',[2]='/cached.epub'}},'/missing.epub',row,10,archive)
+expect(found.position and found.file=='/cached.epub','a wrong preferred copy shadowed the verified alternate')
 local original=files['/cached.epub'];files['/cached.epub']=fixture(input.book,'2',raw:gsub('needle','changed'))
 expect(not Target.bind_file('/cached.epub',input.book,row,11,archive).position,'changed source was accepted')
 files['/cached.epub']=original

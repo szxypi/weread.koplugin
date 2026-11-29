@@ -42,7 +42,8 @@ package.preload['weread.lib.source_dom']=function() return {normalize=function(v
 end} end
 local scans,last_case,unicode_available=0,nil,false
 local capture_id=string.rep('a',64)
-package.preload['weread.lib.cached_book_search']=function() return {MAX_HITS=30,MAX_EXAMINED=100,MAX_ARCHIVE_BATCH=1,
+package.preload['weread.lib.cached_book_search']=function() return {MAX_HITS=30,MAX_EXAMINED=100,MAX_ARCHIVE_BATCH=1,MAX_PATHS=4,
+    valid_path=function(value) return type(value)=='string' and value~='' and #value<=4096 and not value:find('[%z%c]') end,
     valid_capture_id=function(value) return value==capture_id end,
     unicode_casefold_available=function() return unicode_available end,
     discover=function() return {error='unavailable'} end,
@@ -173,7 +174,18 @@ owner=open({chapters[1]})
 expect(table.concat(owner.queue[1].paths,',')=='/full.epub,/one.epub',
     'the open full book was not preferred')
 Cached.cancel(host)
+host.ui.document.file='/opened.epub';book.cached_chapters[1]='/older.epub'
+owner=open({chapters[1]})
+expect(table.concat(owner.queue[1].paths,',')=='/one.epub,/full.epub,/opened.epub,/older.epub',
+    'the complete plan lost a verified fallback or changed the existing candidate order')
+Cached.cancel(host)
 host.getFullBookCachePath=nil;host.ui.document.file='/one.epub'
+book.cached_chapters['1']='/invalid\n.epub';book.cached_chapters['3']=('a'):rep(4097)
+owner=open(chapters)
+expect(owner.missing==1 and #owner.queue==2 and owner.queue[1].paths[1]=='/older.epub'
+    and owner.queue[2].paths[1]=='/two.epub','bad metadata suppressed a valid copy or another chapter')
+Cached.cancel(host)
+book.cached_chapters['1'],book.cached_chapters[1],book.cached_chapters['3']='/one.epub',nil,nil
 
 -- The queue must retain the exact string rather than rounding a large UID.
 book.cached_chapters['9007199254740993']='/large.epub'

@@ -64,9 +64,9 @@ function M.resolve(book,current_file,row,request_id,read_archive)
     local id=tostring(book.book_id or book.bookId or '')
     if id~=row.bookId then return {error='cached_search/scope',request_id=request_id} end
     local uid=tostring(row.chapterUid);local seen={}
-    local mapped=Access.cached_chapter(book.cached_chapters,uid)
+    local mapped,alternate=Access.cached_chapter_candidates(book.cached_chapters,uid)
     for _i,file in ipairs({current_file or false,mapped or false,
-        book.cached_full_book or false,book.cached_file or false}) do
+        book.cached_full_book or false,book.cached_file or false,alternate or false}) do
         if type(file)=='string' and not seen[file] then
             seen[file]=true
             local result=M.bind_file(file,id,row,request_id,read_archive)

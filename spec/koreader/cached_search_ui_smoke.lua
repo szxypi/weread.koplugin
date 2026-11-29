@@ -8,6 +8,7 @@ local full=os.getenv('WEREAD_TEST_CACHED_FULL')=='1'
 local incomplete=os.getenv('WEREAD_TEST_CACHED_INCOMPLETE')=='1'
 local damage=os.getenv('WEREAD_TEST_CACHED_DAMAGED') or ''
 local damaged=damage~=''
+local legacy_copies=os.getenv('WEREAD_TEST_CACHED_LEGACY_COPIES')=='1'
 local dual=os.getenv('WEREAD_TEST_CACHED_DUAL')=='1'
 local ignore_case=os.getenv('WEREAD_TEST_CACHED_IGNORE_CASE')=='1'
 local unicode_case=os.getenv('WEREAD_TEST_CACHED_UNICODE_CASE')=='1'
@@ -324,6 +325,25 @@ settings:set('books',{[book_id]=book});settings:set('sync',{pull_on_open=false,u
 local cache=settings:get('cache',{});cache.auto_prefetch_next_chapter=false;settings:set('cache',cache)
 local report=settings:get('read_report',{});report.enabled=false;settings:set('read_report',report);settings:flush()
 if not no_catalog then assert(Content.save_catalog_cache(require('weread.lib.client'):new(settings),settings,book,chapters)) end
+local damaged_preferred
+if legacy_copies then
+    local valid=assert(book.cached_chapters[second_uid])
+    local snapshot=assert(require('weread.lib.cached_book_search').snapshot(valid,book_id,second_uid))
+    damaged_preferred=valid..'.damaged.epub'
+    local fixture=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))..'epub_member_damage.lua'
+    dofile(fixture)(valid,damaged_preferred,snapshot.record.render_path,false)
+    local load=Settings.get_book
+    function Settings:get_book(id,...)
+        local record,reason=load(self,id,...)
+        if record and tostring(id)==book_id then
+            -- JSON normalizes object keys. Keep the mixed legacy keys at the
+            -- actual settings boundary for the search and final jump checks.
+            record.cached_chapters={['1']=book.cached_chapters['1'],[second_uid]=damaged_preferred,
+                [tonumber(second_uid)]=valid,['3']='/invalid\ncache.epub'}
+        end
+        return record,reason
+    end
+end
 if long_full then
     for uid in pairs(bodies) do bodies[uid],sources[uid]=nil,nil end
     chapters=nil
@@ -475,6 +495,12 @@ local checked=long_full or (limit_test and 1 or count)
 if damage=='body' then unavailable,checked=1,3 end
 assert(#owner.value==count and owner.checked==checked and owner.missing==unavailable,
     'downloaded search lost healthy results or misreported coverage')
+if legacy_copies then
+    local candidates=assert(owner.queue[2]).paths
+    assert(#owner.queue==2 and #candidates==2 and candidates[1]==damaged_preferred
+        and candidates[2]==book.cached_chapters[second_uid],
+        'a malformed mapping or a damaged preferred file hid the legacy download')
+end
 if damaged then
     assert(requests[1]==1 and requests[2]==checked and requests[3]==0,
         'one damaged chapter caused independent rereads of the archive')
@@ -644,5 +670,5 @@ if long_full then
 end
 print('\nWEREAD_CACHED_SEARCH_UI='..require('json').encode({result='PASS',results=count,unavailable=unavailable,
     navigation=true,cancel_resume=true,signed_out=signed_out,imported=imported,no_catalog=no_catalog,
-    full=full,incomplete=incomplete,dual=dual,ignore_ascii_case=ignore_case}))
+    full=full,incomplete=incomplete,dual=dual,ignore_ascii_case=ignore_case,legacy_copies=legacy_copies}))
 os.exit(0)

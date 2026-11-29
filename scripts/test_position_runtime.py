@@ -166,6 +166,7 @@ def main():
     parser.add_argument('--cached-long-full', action='store_true', help='Discover and search 20,000 chapters in one EPUB')
     parser.add_argument('--cached-incomplete', action='store_true')
     parser.add_argument('--cached-damaged', choices=('body', 'metadata'), help='Search an EPUB with one damaged chapter member')
+    parser.add_argument('--cached-legacy-copies', action='store_true', help='Find a healthy legacy copy behind a damaged download')
     parser.add_argument('--cached-dual', action='store_true')
     parser.add_argument('--cached-ignore-case', action='store_true')
     parser.add_argument('--cached-unicode-case', action='store_true')
@@ -216,7 +217,7 @@ def main():
     if args.search_local_restart and not args.search_local_interrupt:
         parser.error('local restart fixture requires local interruption')
     if (args.cached_signed_out or args.cached_no_catalog or args.cached_full or args.cached_incomplete
-            or args.cached_damaged or args.cached_dual or args.cached_ignore_case or args.cached_restore_catalog
+            or args.cached_damaged or args.cached_legacy_copies or args.cached_dual or args.cached_ignore_case or args.cached_restore_catalog
             or args.cached_limit or args.cached_large_uid) and args.probe!='cached-search':
         parser.error('cached search options require --probe cached-search')
     if args.cached_restore_catalog and (not args.cached_no_catalog or args.cached_signed_out or args.cached_full or args.search_cb):
@@ -236,6 +237,9 @@ def main():
         parser.error('--cached-incomplete requires --cached-full')
     if args.cached_damaged and (not args.cached_full or args.cached_incomplete or args.cached_dual or args.cached_long_full):
         parser.error('--cached-damaged requires the dedicated whole-book fixture')
+    if args.cached_legacy_copies and (args.cached_full or args.cached_no_catalog or args.cached_limit
+                                      or args.cached_large_uid or args.search_long_catalog):
+        parser.error('--cached-legacy-copies requires the ordinary per-chapter fixture')
     if args.cached_dual and not args.cached_full:
         parser.error('--cached-dual requires --cached-full')
     if (args.cb_sync_noack or args.cb_sync_cloud or args.cb_sync_timer or args.cb_sync_timer_unknown or args.cb_sync_close or args.cb_sync_time) and args.probe!='cb-sync':parser.error('CB sync option requires cb-sync')
@@ -332,6 +336,7 @@ def main():
                                         WEREAD_TEST_CACHED_LONG_FULL=str(LONG_CATALOG_SIZE) if args.cached_long_full else '',
                                         WEREAD_TEST_CACHED_INCOMPLETE='1' if args.cached_incomplete else '0',
                                         WEREAD_TEST_CACHED_DAMAGED=args.cached_damaged or '',
+                                        WEREAD_TEST_CACHED_LEGACY_COPIES='1' if args.cached_legacy_copies else '0',
                                         WEREAD_TEST_CACHED_DUAL='1' if args.cached_dual else '0',
                                         WEREAD_TEST_CACHED_IGNORE_CASE='1' if args.cached_ignore_case else '0',
                                         WEREAD_TEST_CACHED_UNICODE_CASE='1' if args.cached_unicode_case else '0',
@@ -527,7 +532,7 @@ def main():
                                    navigation=True,cancel_resume=True,signed_out=args.cached_signed_out,
                                    imported=args.search_cb,no_catalog=args.cached_no_catalog,full=args.cached_full,
                                    incomplete=args.cached_incomplete,dual=args.cached_dual,
-                                   ignore_ascii_case=args.cached_ignore_case), 'cached search result mismatch'
+                                   ignore_ascii_case=args.cached_ignore_case,legacy_copies=args.cached_legacy_copies), 'cached search result mismatch'
                 request_log=root/'evidence/requests.jsonl'
                 assert not request_log.exists() or not request_log.read_bytes(), 'cached search made a mock request'
                 if args.cached_no_catalog:
