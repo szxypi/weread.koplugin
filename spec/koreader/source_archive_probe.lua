@@ -49,6 +49,7 @@ for _,case in ipairs(request.cases) do
         wanted[name]={maximum=maximum,sha256=case.hashes[name] or string.rep('0',64)}
     end
     assert(Archive.verify_members(case.path,wanted)==case.success,'bulk member verification differed')
+    assert(Archive.verify_members(case.path,wanted,true)==case.success,'seekable ZIP member verification differed')
     if wanted['meta.txt'] then
         local meta=wanted['meta.txt']
         wanted['meta.txt']={maximum=meta.maximum,validate=function(raw) return Crypto.sha256_hex(raw)==meta.sha256 end}
@@ -78,6 +79,8 @@ for _,case in ipairs(request.byte_cases or {}) do
     end
     assert(Archive.verify_members(case.path,{['body.bin']={maximum=8*1024*1024,bytes=value}})==case.success,
         'streaming byte verification changed')
+    assert(Archive.verify_members(case.path,{['body.bin']={maximum=8*1024*1024,bytes=value}},true)==case.success,
+        'seekable ZIP byte verification changed')
     if case.success then
         assert(Archive.verify_members(case.path,{['body.bin']={maximum=8*1024*1024,sha256=case.valid_hash}}),
             'digest verification changed')

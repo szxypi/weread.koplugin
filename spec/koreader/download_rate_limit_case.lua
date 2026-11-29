@@ -310,13 +310,17 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             end
             local stray=job.workspace.asset_dir..'/unreferenced-image.part'
             if verify_images then write(stray,'This temporary file does not belong in the EPUB.') end
-            local function read_saved(chapter_index)
+            local function saved_picker(chapter_index)
                 local menu=open_picker()
                 pump(function() return menu._shelf_popup and menu._shelf_popup.item_table end)
                 local picker=menu._shelf_popup
                 local item=assert(picker.item_table[chapter_index])
                 assert(#picker.item_table==committed and item.uid==tostring(job.chapters[chapter_index].chapterUid),
                     'picker included incomplete chapters or missed the committed chapter')
+                return picker,item
+            end
+            local function read_saved(chapter_index)
+                local picker,item=saved_picker(chapter_index)
                 picker:onMenuSelect(item)
                 pump(function() return Reader.instance~=nil end)
                 return Reader.instance
@@ -337,6 +341,46 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 end
                 local reader=read_saved(3)
                 local target_uid=tostring(job.chapters[3].chapterUid)
+                local checked_path=reader.document.file
+                local Source=require('weread.lib.position_source')
+                local snapshot=assert(Source.read_document(reader.document,id,target_uid))
+                local original=read(checked_path)
+                close_saved()
+                local picker,item=saved_picker(3)
+                local Worker=require('weread.lib.memory_worker')
+                local start=Worker.start
+                local backup=checked_path..'.fixture-verified'
+                local replaced,opened,rejected
+                local open_file,show_info=host.openFile,host.showInfo
+                host.openFile=function() opened=true end
+                host.showInfo=function(_,message) rejected=message end
+                Worker.start=function(worker,task,done,...)
+                    return start(worker,task,function(result)
+                        assert(result and result.path==checked_path,'an intact saved chapter was repacked')
+                        assert(os.rename(checked_path,backup))
+                        write(checked_path,original)
+                        replaced=true
+                        return done(result)
+                    end,...)
+                end
+                picker:onMenuSelect(item)
+                pump(function() return (replaced or rejected) and not host._cached_chapter_open end)
+                Worker.start,host.openFile,host.showInfo=start,open_file,show_info
+                assert(replaced and not opened and not Reader.instance and rejected==tr(
+                    'This saved chapter could not be opened. Check storage or reconnect to continue the download.'))
+                assert(read(checked_path)==original and read(backup)==original)
+                assert(os.rename(backup,checked_path))
+
+                local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+                local damaged=checked_path..'.fixture-damaged'
+                dofile(fixtures..'epub_member_damage.lua')(checked_path,damaged,Source.raw_path(snapshot.raw_sha256),false)
+                local damaged_bytes=read(damaged)
+                assert(os.rename(checked_path,backup) and os.rename(damaged,checked_path))
+                reader=read_saved(3)
+                assert(reader.document.file~=checked_path and read(checked_path)==damaged_bytes,
+                    'a saved copy with corrupt source bytes was reused or overwritten')
+                assert(assert(Source.read_document(reader.document,id,target_uid)).raw_sha256==snapshot.raw_sha256)
+                assert(os.rename(backup,checked_path))
                 local filename=reader.document.file
                 local source=reader.weread.source_position
                 local sync=reader.weread.progress_sync

@@ -131,7 +131,7 @@ end
 -- bytes. This is for worker-side whole-book checks, not archive extraction.
 -- Every requested member must occur exactly once, even after an early match.
 -- Each member uses expected bytes, an expected digest, or a bounded validator.
-function M.verify_members(path, wanted)
+function M.verify_members(path, wanted, epub)
     if type(path)~='string' or path=='' or #path>4096 or path:find('[%z%c]') or type(wanted)~='table' then return false end
     local count=0
     for name,item in pairs(wanted) do
@@ -150,9 +150,21 @@ function M.verify_members(path, wanted)
     local ok,result=pcall(function()
         ffi=require('ffi');require('ffi/libarchive_h');lib=ffi.loadlib('archive','13')
         archive,entry=lib.archive_read_new(),lib.archive_entry_new()
-        if archive==nil or entry==nil or lib.archive_read_support_format_all(archive)~=lib.ARCHIVE_OK
-            or lib.archive_read_support_filter_all(archive)~=lib.ARCHIVE_OK
-            or lib.archive_read_open_filename(archive,path,10240)~=lib.ARCHIVE_OK then return false end
+        if archive==nil or entry==nil then return false end
+        local seekable=false
+        if epub then
+            -- Prefer the ZIP reader that requires the central directory. Older
+            -- libarchive builds can still verify members with the full reader.
+            local supported,code=pcall(function()
+                ffi.cdef[[int archive_read_support_format_zip_seekable(struct archive *);]]
+                return lib.archive_read_support_format_zip_seekable(archive)
+            end)
+            if supported and code~=lib.ARCHIVE_OK then return false end
+            seekable=supported
+        end
+        if not seekable and (lib.archive_read_support_format_all(archive)~=lib.ARCHIVE_OK
+            or lib.archive_read_support_filter_all(archive)~=lib.ARCHIVE_OK) then return false end
+        if lib.archive_read_open_filename(archive,path,10240)~=lib.ARCHIVE_OK then return false end
         local seen,found={},0
         local buffer=ffi.new('char[?]',65536)
         local compare=byte_comparator(ffi)

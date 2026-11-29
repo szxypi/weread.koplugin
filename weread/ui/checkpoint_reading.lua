@@ -85,22 +85,45 @@ function M.list(host,entry,current,skip_uids,probe_receipts,allow_previous_versi
     end
 end
 
+local function file_stamp(path)
+    if type(path)=='string' and require('libs/libkoreader-lfs').symlinkattributes(path,'mode')=='file' then
+        return Open.stamp(path)
+    end
+end
+
 local function existing_copy(book,path,uid,version,xhtml,css,source)
-    if not Cache.is_saved_copy(path,book.cache_dir,book.book_id,uid)
-        or require('libs/libkoreader-lfs').symlinkattributes(path,'mode')~='file' then return end
-    local Position=require('weread.lib.position_source')
+    if not Cache.is_saved_copy(path,book.cache_dir,book.book_id,uid) then return end
+    local stamp=file_stamp(path)
+    if not stamp then return end
     local chapter_path,style_path='OEBPS/text/chapter.xhtml','OEBPS/style.css'
-    local wanted={[Identity.PATH]=Identity.MAX_BYTES,[chapter_path]=#xhtml,[style_path]=math.max(1,#css)}
-    local meta=source and Position.meta_path(uid)
-    if meta then wanted[meta]=Position.MAX_META_BYTES end
-    local archive=require('weread.lib.source_archive')
-    local members=archive.read(path,wanted)
-    local identity=members and Identity.decode(members[Identity.PATH])
-    if not identity or identity.book_id~=book.book_id or identity.book_version~=version or identity.chapter_count~=1
-        or members[chapter_path]~=xhtml or members[style_path]~=css then return end
-    local record=meta and Position.decode_metadata(members[meta])
-    if source and (not record or record.capture_id~=source.receipt or record.file_id~=identity.file_id) then return end
-    if archive.epub_container_readable(path)~=false then return path end
+    local identity,source_file_id
+    local wanted={
+        ['META-INF/container.xml']={maximum=1024*1024,validate=function(raw) return raw~='' end},
+        [Identity.PATH]={maximum=Identity.MAX_BYTES,validate=function(raw)
+            identity=Identity.decode(raw)
+            return identity and identity.book_id==book.book_id and identity.book_version==version and identity.chapter_count==1
+        end},
+        [chapter_path]={maximum=#xhtml,bytes=xhtml},
+        [style_path]={maximum=math.max(1,#css),bytes=css},
+    }
+    if source then
+        local Position=require('weread.lib.position_source')
+        local rendered_digest=require('weread.lib.crypto').sha256_hex(xhtml)
+        local function position_matches(raw)
+            local record=Position.decode_metadata(raw)
+            if not record or record.capture_id~=source.capture_id or record.book_version~=version
+                or record.render_path~=chapter_path or record.render_sha256~=rendered_digest
+                or source_file_id and record.file_id~=source_file_id then return false end
+            source_file_id=record.file_id
+            return true
+        end
+        for _,name in ipairs({Position.meta_path(uid),Position.path_meta_path(chapter_path)}) do
+            wanted[name]={maximum=Position.MAX_META_BYTES,validate=position_matches}
+        end
+        wanted[Position.raw_path(source.raw_sha256)]={maximum=source.raw_bytes,bytes=source.data}
+    end
+    if require('weread.lib.source_archive').verify_members(path,wanted,true)
+        and (not source or source_file_id==identity.file_id) and file_stamp(path)==stamp then return path,stamp end
 end
 
 local function retained_copy(book,path,uid,claims)
@@ -261,9 +284,9 @@ local function load_chapter(host,metadata,id,uid,candidate,dir,current,allow_pre
     if not chapter or chapter.chapterUid~=uid then return end
     local workspace=Recovery.checkpointWorkspace(host,entry,target)
     if not workspace then return end
-    local html,assets,css,source=Content.load_completed_download_chapter(
-        workspace,chapter,index,Content.load_full_download_css(workspace))
-    if html then return target,chapter,html,assets,css,source end
+    local html,assets,css,source,resolved=Content.load_completed_download_chapter(
+        workspace,chapter,index,Content.load_full_download_css(workspace),true)
+    if html then return target,chapter,html,assets,css,source,resolved end
 end
 
 function M.open(host,metadata,uid,candidates,current,options)
@@ -315,39 +338,40 @@ function M.open(host,metadata,uid,candidates,current,options)
     end
     return Open.start(host,options.owner,live,function()
         for i,candidate in ipairs(candidates) do
-            local target,chapter,html,assets,css,source=load_chapter(host,metadata,id,uid,candidate,dir,live,allow_previous_version)
+            local target,chapter,html,assets,css,source,resolved=load_chapter(host,metadata,id,uid,candidate,dir,live,allow_previous_version)
             if target and (options.previous_version==nil or (target.previous_version==true)==options.previous_version) then
                 local version=target.plan.version
                 local rendered=Content.single_chapter_xhtml(target.book,chapter,html)
-                local existing
+                local existing,stamp
                 if target.previous_version then
                     local claims={}
                     for path in pairs(type(book.annotation_documents)=='table' and book.annotation_documents or {}) do
                         if retained_copy(book,path,uid,claims) then
                             if not live() then return end
-                            existing=existing_copy(target.book,path,uid,version,rendered,css,source)
+                            existing,stamp=existing_copy(target.book,path,uid,version,rendered,css,resolved)
                             if existing then break end
                         end
                     end
                 else
-                    existing=existing_copy(target.book,previous,uid,version,rendered,css,source)
-                        or existing_copy(target.book,alternate,uid,version,rendered,css,source)
+                    existing,stamp=existing_copy(target.book,previous,uid,version,rendered,css,resolved)
+                    if not existing then existing,stamp=existing_copy(target.book,alternate,uid,version,rendered,css,resolved) end
                 end
                 if existing then
                     local bound=options.bind and options.bind(existing)
-                    if not options.bind or bound then
+                    if (not options.bind or bound) and file_stamp(existing)==stamp then
                         restore_missing_catalog(target)
                         return {path=existing,candidate=i,bound=bound,previous_version=target.previous_version,
-                            stamp=target.previous_version and Open.stamp(existing) or nil}
+                            stamp=stamp}
                     end
                 end
                 local _,staged=Content.save_chapter_epub(host.settings,target.book,chapter,html,assets,css,
                     {book_id=id,book_version=version},source,nil,live,stage)
-                local bound=options.bind and options.bind(staged.path)
+                local staged_stamp=file_stamp(staged.path)
+                local bound=staged_stamp and options.bind and options.bind(staged.path)
                 -- The click must still refer to the same captured chapter.
-                if not options.bind or bound then
+                if staged_stamp and (not options.bind or bound) and file_stamp(staged.path)==staged_stamp then
                     restore_missing_catalog(target)
-                    return {copy=staged,chapter=chapter,candidate=i,bound=bound,previous_version=target.previous_version}
+                    return {copy=staged,chapter=chapter,candidate=i,bound=bound,previous_version=target.previous_version,stamp=staged_stamp}
                 end
                 Cache.discard_copy(staged)
             end
@@ -362,14 +386,17 @@ function M.open(host,metadata,uid,candidates,current,options)
             or second~=alternate or root(host,saved or book)~=dir then return fail() end
         local previous_version=saved and Identity.version(saved.bookVersion)>latest.version or false
         if previous_version~=(result.previous_version==true) then return fail() end
-        local path=result.path
-        if previous_version then
-            if not retained_copy(saved,path,uid) or not Open.matches_opened_file(path,result.stamp) then path=nil end
-        elseif path~=previous and path~=alternate then path=nil end
+        local path,stamp=result.path,result.stamp
+        if path and (not stamp or file_stamp(path)~=stamp
+            or previous_version and not retained_copy(saved,path,uid)
+            or not previous_version and path~=previous and path~=alternate) then return fail() end
         if result.copy and result.chapter then
             copy=result.copy
             if copy.path~=stage.path or copy.target~=stage.target then copy=nil end
-            if not copy or not Cache.publish_copy(copy) then return fail() end
+            if not copy or not stamp or file_stamp(copy.path)~=stamp or not Cache.publish_copy(copy)
+                or not Open.matches_opened_file(copy.target,stamp) then return fail() end
+            stamp=file_stamp(copy.target)
+            if not stamp then return fail() end
             local change={cache_dir=dir}
             if not previous_version then change.cached_chapters={[uid]=copy.target} end
             Content.register_annotation_document(change,copy.target,{result.chapter})
@@ -380,11 +407,13 @@ function M.open(host,metadata,uid,candidates,current,options)
             if not called or recorded~=true then return fail() end
             path,copy=copy.target,nil
         end
-        if not path then return fail() end
+        if not path or file_stamp(path)~=stamp then return fail() end
         cleanup()
         if previous_version then return host:openFile(path) end
         if options.on_ready then return options.on_ready(path,result.bound) end
-        return host:openFile(path,nil,saved or metadata,current)
+        return host:openFile(path,nil,saved or metadata,function()
+            return current() and host.settings:auth_scope_matches(scope) and file_stamp(path)==stamp
+        end)
     end,{max_bytes=65536,message=_('Opening saved chapter…'),cleanup=cleanup,
         on_cancel=options.on_cancel,on_stale=options.on_stale})
 end
