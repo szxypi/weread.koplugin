@@ -15,6 +15,7 @@ local next_entry={book_id='42',chapter_uid='38',book_version=1,source_sha256=str
 local full_entry={book_id='42',chapter_uid='38',book_version=1,source_sha256=string.rep('d',64),key=string.rep('f',64),copy=0,
     title='Next',file_id=string.rep('2',64),missing_images=0,catalog_sha256=source.catalog_sha256,catalog_order=3,catalog_count=3,catalog_prev='37'}
 local rows={next_entry};local source_ok=true;local can_open=true
+local changed_copy
 local listed_uid
 local page=1;local in_worker=false
 package.preload['weread.lib.source_context']=function() return {
@@ -23,7 +24,12 @@ package.preload['weread.lib.source_context']=function() return {
 } end
 package.preload['weread.lib.native_direct_cache']=function() return {MAX_ENTRIES=2000,
     valid_entry=function(entry,id,account) return (entry==source or entry==next_entry or entry==full_entry) and id=='42' and account=='123' end,
-    identify=function(_,_,_,current) return current() and source_ok and source or nil end,
+    identify=function(_,_,path,current)
+        if current() and source_ok then return source,{path=path,file_id=source.file_id} end
+    end,
+    open_current=function(_,_,entry,result)
+        return entry~=changed_copy and result and result.file_id==entry.file_id
+    end,
     list=function(_,_,_,_,uid) listed_uid=uid;return rows end,
     open=function(_,_,_,entry,current,with_entry)
         assert(with_entry)
@@ -66,7 +72,7 @@ end
 local Nav=require('weread.ui.native_direct_navigation')
 local function fixture()
     shown=nil;auto_target=nil;refresh_entry=nil;position_entry=nil;manual_entry=nil;rows={next_entry};source_ok=true;can_open=true;page=1
-    progress_options=nil;scheduled={};reads=0;weights={before=100,chapter=200,total=1000}
+    progress_options=nil;scheduled={};reads=0;weights={before=100,chapter=200,total=1000};changed_copy=nil
     local s={jobs={},opened=0,online=false,account='owner',scope={vid='123',epoch=1}}
     local document={file='/tmp/x/native-reader-v1/current.epub',identity={book_id='42',file_id=source.file_id,book_version=1}}
     local host={ui={document=document},client={},_reader_session_gen=1,
@@ -105,6 +111,13 @@ local verified_job=s.jobs[2];local inconsistent=verified_job.task()
 inconsistent.file_id=source.file_id;verified_job.callback(inconsistent)
 expect(s.opened==0 and not s.on_open and s.message:find('could not be verified',1,true),
     'an unrelated file identity passed the adjacent chapter check')
+for _,entry in ipairs({source,next_entry}) do
+    host,s=fixture();Nav.start(host);s.finish(1);shown.callbacks.on_next()
+    local job=s.jobs[2];local receipt=job.task()
+    changed_copy=entry;job.callback(receipt)
+    expect(s.opened==0 and not host.busy_message and s.message:find('could not be verified',1,true),
+        'an adjacent chapter replaced after validation was allowed to open')
+end
 host,s=fixture();Nav.start(host);s.finish(1)
 shown.callbacks.on_reader_progress();shown.callbacks.on_reader_progress()
 expect(not progress_options and #s.jobs==2 and not host.busy_message,'reading progress skipped or repeated deferred lookup')

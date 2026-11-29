@@ -4,7 +4,8 @@ assert(os.getenv('WEREAD_SYNTHETIC')=='1')
 local repo=assert(arg[1]);local home=assert(os.getenv('KO_HOME'))
 local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
 local online=input.mode=='online' or input.mode=='legacy' or input.mode=='gap_online'
-package.path=(online and home..'/plugins/weread.koplugin' or repo)..'/?.lua;'..package.path
+local packaged=online or input.mode=='copies'
+package.path=(packaged and home..'/plugins/weread.koplugin' or repo)..'/?.lua;'..package.path
 if not online then assert(dofile(repo..'/spec/koreader/offline_network_guard.lua')()) end
 G_reader_settings=require('luasettings'):wrap({});G_defaults=require('luadefaults'):open()
 local Device=require('device');require('document/canvascontext'):init(Device)
@@ -250,6 +251,39 @@ if input.mode=='copies' then
         assert(host.busy_message):onTapClose()
         assert(host._native_direct_navigation==ctx and ctx.menu==menu and not host.busy_message
             and not host._native_direct_navigation_worker.job and not host.opened,'cancel did not return to the chooser')
+    end
+    if input.choose~='complete' then
+        local worker=host._native_direct_navigation_worker
+        local start=worker.start
+        local dir=assert(input.missing_copy:match('^(.*)/[^/]+$'))
+        for _,name in ipairs({'receipt.txt','.native-cleanup'}) do
+            worker.start=function(self,task,done,...)
+                return start(self,task,function(value)
+                    assert(value.path==input.missing_copy and value.open_snapshot and value.source_proof)
+                    local target=dir..'/'..name
+                    local previous=io.open(target,'rb')
+                    local bytes=previous and assert(previous:read('*a')) or 'synthetic cleanup'
+                    if previous then assert(previous:close()) end
+                    local replacement=assert(io.open(target..'.replacement','wb'))
+                    assert(replacement:write(bytes));assert(replacement:close())
+                    assert(os.rename(target..'.replacement',target))
+                    local archive=require('weread.lib.source_archive')
+                    local read=archive.read
+                    archive.read=function() error('chapter proof was reread on the interface') end
+                    done(value)
+                    archive.read=read
+                    if not previous then assert(os.remove(target)) end
+                end,...)
+            end
+            local page=menu.page
+            menu:onMenuSelect(missing)
+            wait(function() return host.opened or host.message end)
+            assert(not host.opened and host.message==tr('The saved chapter changed or could not be verified. Existing files were kept.')
+                and not host.busy_message and ctx.menu==menu and menu.page==page,
+                'an EPUB with changed receipt or cleanup state was opened')
+            host.message=nil
+        end
+        worker.start=start
     end
     menu:onMenuSelect(input.choose=='complete' and complete or missing)
     wait(function() return host.opened or host.message end)

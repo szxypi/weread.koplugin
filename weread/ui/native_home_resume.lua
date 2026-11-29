@@ -225,12 +225,16 @@ local function open(host,book,id,view,view_current,detail)
         if not current() then if host._native_home_resume==ctx then M.cancel(host) end;return end
         local latest=host.settings:get_book(id)
         if not M.can_resume(host,latest,id) or not same(pointer,latest.native_home_resume) then fail();return end
-        if type(value)=='table' and (value.error=='unavailable' or value.error=='invalid_pointer') then
+        local reason=type(value)=='table' and value.error
+        if type(value)=='table' and value.path and not Cache.open_current(host.settings,scope.vid,pointer.entry,value) then
+            reason='unavailable'
+        end
+        if reason=='unavailable' or reason=='invalid_pointer' then
             M.cancel(host)
             if origin_current() then
                 require('weread.ui.native_direct_reading').start(host,latest,view,{
                     cached=true,resume_fallback=true,shelf_current=not detail and origin_current or nil,
-                    failed_copy=value.error=='unavailable' and pointer.entry or nil,
+                    failed_copy=reason=='unavailable' and pointer.entry or nil,
                 })
             end
             return

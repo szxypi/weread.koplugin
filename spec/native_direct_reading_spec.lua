@@ -454,7 +454,9 @@ sample.reading_digest=stale_target.catalog_sha256;s.finish(1);sample.reading_dig
 expect(#s.jobs==1 and s.opened==0 and s.items and s.subtitle=='The chapter list changed. Choose a chapter from the updated list.',
     'changed catalog did not require chapter selection')
 local cache=require('weread.lib.native_direct_cache');local pending=require('weread.lib.native_direct_pending')
-local old_list,old_valid,old_open,old_mark=cache.list,cache.valid_entry,cache.open,pending.mark
+local old_list,old_valid,old_open,old_current,old_mark=cache.list,cache.valid_entry,cache.open,cache.open_current,pending.mark
+local copy_current=true
+cache.open_current=function() return copy_current end
 cache.list=function(_,_,_,_,uid) return uid and {} or {source} end
 for _,mode in ipairs({'already_offline','no_grant','catalog_timeout','disconnected','download_timeout','rate_limited','changed_during_download'}) do
     host,s=reader_fixture();sample.reading_chapters[2].downloadable=true
@@ -607,6 +609,13 @@ s.finish(4)
 expect(s.opened==1 and s.path:find('/other.epub',1,true) and not host._native_direct_reading and not host.busy_message,
     'a second saved copy could not open from the same list')
 host,s=fixture();UI.start(host,{book_id='456'},s.view,{cached=true});s.finish(1)
+chooser=host._native_direct_reading.menu
+s.select(2)
+local checked_job=s.jobs[2];local checked_copy=checked_job.task()
+copy_current=false;checked_job.callback(checked_copy);copy_current=true
+expect(s.opened==0 and host._native_direct_reading.menu==chooser and not host.busy_message
+    and not s.items[2].select_enabled and s.items[1].select_enabled,'a changed copy escaped the saved list')
+host,s=fixture();UI.start(host,{book_id='456'},s.view,{cached=true});s.finish(1)
 s.select(2);local valid_result=s.jobs[2].task();account_valid=false;s.jobs[2].callback(valid_result)
 expect(not host._native_direct_reading and s.opened==0 and s.info==0,'stale account retained the saved chooser')
 host,s=fixture();UI.start(host,{book_id='456'},s.view,{cached=true});s.finish(1)
@@ -757,7 +766,7 @@ expect(s.opened==0 and host._native_direct_reading.menu==online_menu and not hos
 select_chapter(1);s.finish(6);s.select(2);s.finish(7)
 expect(s.opened==1 and s.path:find('/other.epub',1,true) and not host._native_direct_reading,
     'the selected local copy did not open from the online catalog')
-cache.list,cache.valid_entry,cache.open,pending.mark=old_list,old_valid,old_open,old_mark
+cache.list,cache.valid_entry,cache.open,cache.open_current,pending.mark=old_list,old_valid,old_open,old_current,old_mark
 do
     local web_live=true
     local shelf_source=require('weread.lib.shelf_source')

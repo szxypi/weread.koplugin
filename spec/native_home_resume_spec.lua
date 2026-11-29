@@ -14,6 +14,7 @@ package.preload['weread.lib.native_direct_cache']=function() return {
         if exists and vid=='123' and id=='42' and value.key==entry.key and current() then
             return {path=path,book_version=2,file_id=entry.file_id,source_sha256=entry.source_sha256} end
     end,
+    open_current=function(_,vid,value,result) return exists and vid=='123' and value==entry and result.path==path end,
 } end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function(doc) return doc.identity end} end
 package.preload['weread.ui.native_direct_reading']=function() return {start=function(host,book,view,options)
@@ -71,6 +72,12 @@ expect(not s.path and host.alternatives and host.alternatives.failed_copy==entry
 local recovery_current=host.alternatives.current
 host.shelf_view={}
 expect(not recovery_current(),'recovery remained valid after replacing the home view')
+host,s=fixture();Resume.record(host);s.finish(1);host.shelf_view=view
+Resume.open(host,s.book,'42',view,function() return true end)
+local swapped_job=s.jobs[2];local swapped_result=swapped_job.task()
+exists=false;swapped_job.callback(swapped_result)
+expect(not s.path and host.alternatives and host.alternatives.failed_copy==entry and s.patches==1,
+    'a file replaced after verification opened from the home shortcut')
 host,s=fixture();Resume.record(host);s.finish(1);host.shelf_view=view
 local incomplete={};for key,item in pairs(entry) do incomplete[key]=item end
 incomplete.file_id=nil;s.book.native_home_resume.entry=incomplete

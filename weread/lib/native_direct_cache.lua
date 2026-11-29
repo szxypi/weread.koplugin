@@ -22,6 +22,30 @@ end
 local function mode(lfs,path)
     return lfs.symlinkattributes and lfs.symlinkattributes(path) or lfs.attributes(path)
 end
+local function file_stamp(info)
+    if info and info.mode=='file' and info.dev and info.ino then
+        return ('%.0f:%.0f:%.0f:%.0f:%.0f'):format(info.dev,info.ino,info.size,info.modification,info.change)
+    end
+end
+-- This receipt crosses the worker boundary as strings. The reader checks only
+-- stat data when it is about to open an already verified EPUB.
+local function open_snapshot(lfs,dir,path)
+    local directory=mode(lfs,dir)
+    if not directory or directory.mode~='directory' or not directory.dev or not directory.ino
+        or mode(lfs,dir..'/'..RETIRING) then return nil end
+    local archive=file_stamp(mode(lfs,path))
+    local entry=file_stamp(mode(lfs,dir..'/entry.txt'))
+    local receipt=file_stamp(mode(lfs,dir..'/receipt.txt'))
+    local catalog=mode(lfs,dir..'/catalog.txt')
+    if catalog then catalog=file_stamp(catalog) else catalog=false end
+    if not archive or not entry or not receipt or catalog==nil then return nil end
+    return {directory=('%.0f:%.0f'):format(directory.dev,directory.ino),
+        archive=archive,entry=entry,receipt=receipt,catalog=catalog}
+end
+local function same_open(first,second)
+    return type(first)=='table' and second and first.directory==second.directory and first.archive==second.archive
+        and first.entry==second.entry and first.receipt==second.receipt and first.catalog==second.catalog
+end
 local function directory(lfs,parent,name)
     local path=parent..'/'..name
     local attr=mode(lfs,path)
@@ -91,13 +115,18 @@ local function verified(lfs,dir,path,key,wanted)
     local proof=dir..'/receipt.txt'
     local attr=mode(lfs,proof)
     if not attr or attr.mode~='file' or attr.size>256 then return false end
+    local archive_stamp=file_stamp(mode(lfs,path))
+    local receipt_stamp=file_stamp(attr)
+    if not archive_stamp or not receipt_stamp then return false end
     local file=io.open(proof,'rb');if not file then return false end
     local text,err=file:read(257);local closed=file:close()
     if err or not closed or not text then return false end
     local saved_key,size,digest=text:match('^native%-direct%-v1\ncontent=([a-f0-9]+)\nsize=(%d+)\ndigest=([a-f0-9]+)\n$')
     if saved_key~=key or not size or #digest~=64 then return false end
     local actual,hash=digest_file(lfs,path)
-    return actual~=nil and tostring(actual)==size and hash==digest and Archive.verify_members(path,wanted)
+    if actual~=nil and tostring(actual)==size and hash==digest and Archive.verify_members(path,wanted) then
+        return {archive=archive_stamp,receipt=receipt_stamp}
+    end
 end
 local function publish_receipt(dir,key,size,digest)
     local temp=dir..'/receipt.txt.part'
@@ -309,10 +338,19 @@ local function publish_entry(lfs,dir,entry,account)
     return saved and entry_payload(saved)==payload and saved or nil
 end
 
-local function published_copy(path,reused,saved,reference,file_id)
+local function published_copy(lfs,dir,path,proof,reused,saved,reference,file_id,account)
+    local snapshot=open_snapshot(lfs,dir,path)
+    if not snapshot or snapshot.archive~=proof.archive or snapshot.receipt~=proof.receipt then return nil,'storage' end
+    local checked=read_entry(lfs,dir,saved.key,saved.copy,saved.book_id,account)
+    if not checked or entry_payload(checked)~=entry_payload(saved) then return nil,'storage' end
+    if reference.catalog_sha256 then
+        local ref=read_ref(lfs,dir,checked)
+        if not ref or ref_payload(ref)~=ref_payload(reference) then return nil,'storage' end
+    end
+    if not same_open(snapshot,open_snapshot(lfs,dir,path)) then return nil,'storage' end
     saved.file_id=file_id
     return {path=path,reused=reused,book_version=saved.book_version,source_sha256=saved.source_sha256,
-        missing_images=saved.missing_images,file_id=file_id,saved_entry=attach_ref(saved,reference)}
+        missing_images=saved.missing_images,file_id=file_id,saved_entry=attach_ref(saved,reference),open_snapshot=snapshot}
 end
 local function owned_account_dir(settings,root,owner)
     local lfs=fs()
@@ -352,6 +390,16 @@ local function name_of(entry)
 end
 local function filename(book_id,uid)
     return 'wr-chapter-'..Crypto.sha256_hex(book_id..'\0'..uid)..'.epub'
+end
+
+function M.open_current(settings,account,entry,opened)
+    local book_id=type(entry)=='table' and entry.book_id
+    if not book_id or not valid_entry(entry,book_id,account) or type(opened)~='table' then return false end
+    local lfs,book_dir=existing_book_dir(settings,account,book_id)
+    if not lfs then return false end
+    local dir=book_dir..'/'..name_of(entry)
+    local path=dir..'/'..filename(book_id,entry.chapter_uid)
+    return opened.path==path and same_open(opened.open_snapshot,open_snapshot(lfs,dir,path))
 end
 local function is_chapter_file(attr)
     return attr and attr.mode=='file' and attr.size>0 and attr.size<=M.MAX_FILE
@@ -737,11 +785,11 @@ end
 -- The caller supplies the entry read from this exact account directory.
 local function verify_open(settings,account,lfs,book_dir,dir,entry,current,text_limit)
     local path=dir..'/'..filename(entry.book_id,entry.chapter_uid)
-    local file_info=text_limit and mode(lfs,path)
+    local file_info=mode(lfs,path)
     local digest=receipt_digest(lfs,dir,path,entry)
     if not digest then return nil end
     local identity,_,text=archive_identity(path,entry.book_id,entry.chapter_uid,entry.book_version,entry.text_digest,text_limit)
-    if not identity or text_limit and (type(text)~='string' or not same_file(file_info,mode(lfs,path)))
+    if not identity or not same_file(file_info,mode(lfs,path)) or text_limit and type(text)~='string'
         or current()~=true or mode(lfs,dir..'/'..RETIRING) then return nil end
     if not marker_present(lfs,book_dir,entry.book_id,account,entry) then
         save_presence(settings,account,entry.book_id,entry,current)
@@ -750,12 +798,14 @@ local function verify_open(settings,account,lfs,book_dir,dir,entry,current,text_
         missing_images=entry.missing_images,file_id=identity.file_id},text,digest,file_info
 end
 
-local function open_entry(settings,account,book_id,entry,current)
+local function open_entry(settings,account,book_id,entry,current,with_snapshot)
     if not valid_entry(entry,book_id,account) or type(current)~='function' or current()~=true then return nil end
     local lfs,book_dir=existing_book_dir(settings,account,book_id)
     if not lfs then return nil end
     local dir=book_dir..'/'..name_of(entry);local attr=mode(lfs,dir)
     if not attr or attr.mode~='directory' or mode(lfs,dir..'/'..RETIRING) then return nil end
+    local snapshot=with_snapshot and open_snapshot(lfs,dir,dir..'/'..filename(book_id,entry.chapter_uid))
+    if with_snapshot and not snapshot then return nil end
     local actual=read_entry(lfs,dir,entry.key,entry.copy,book_id,account)
     if not actual or entry_payload(actual)~=entry_payload(entry) then return nil end
     local ref
@@ -763,16 +813,17 @@ local function open_entry(settings,account,book_id,entry,current)
         ref=read_ref(lfs,dir,actual)
         if not ref or ref_payload(ref)~=ref_payload(entry) then return nil end
     end
-    return lfs,book_dir,dir,actual,ref
+    return lfs,book_dir,dir,actual,ref,snapshot
 end
 
 -- Callers that also need the chapter identity can take the verified entry
 -- from this same check, including the catalog reference it compared.
 function M.open(settings,account,book_id,entry,current,with_entry)
-    local lfs,book_dir,dir,actual,ref=open_entry(settings,account,book_id,entry,current)
+    local lfs,book_dir,dir,actual,ref,snapshot=open_entry(settings,account,book_id,entry,current,true)
     if not lfs then return nil end
     local opened=verify_open(settings,account,lfs,book_dir,dir,actual,current)
-    if not opened then return nil end
+    if not opened or not same_open(snapshot,open_snapshot(lfs,dir,opened.path)) then return nil end
+    opened.open_snapshot=snapshot
     if with_entry then
         actual.file_id=opened.file_id
         return opened,attach_ref(actual,ref)
@@ -802,7 +853,7 @@ end
 
 -- Resolve an open file back to a verified, account-bound chapter. The path is
 -- only an index: the receipt and EPUB identity are checked independently.
-function M.identify(settings,account,path,current)
+function M.identify(settings,account,path,current,with_snapshot)
     local root=Path.root(settings)
     if not root or type(path)~='string' or path:sub(1,#root+1)~=root..'/'
         or type(account)~='string' or NativeProtocol.id(account)~=account
@@ -819,14 +870,17 @@ function M.identify(settings,account,path,current)
     local dir=book_dir..'/'..name
     local attr=mode(lfs,dir)
     if not attr or attr.mode~='directory' or mode(lfs,dir..'/'..RETIRING) then return nil end
+    local snapshot=with_snapshot and open_snapshot(lfs,dir,path)
+    if with_snapshot and not snapshot then return nil end
     local entry=read_entry(lfs,dir,key,copy,nil,account)
     if not entry or book_hash~=Crypto.sha256_hex('native-direct-book\0'..entry.book_id)
         or file~=filename(entry.book_id,entry.chapter_uid) then return nil end
     local ref=read_ref(lfs,dir,entry)
     local opened=verify_open(settings,account,lfs,book_dir,dir,entry,current)
-    if not opened then return nil end
+    if not opened or with_snapshot and not same_open(snapshot,open_snapshot(lfs,dir,path)) then return nil end
+    opened.open_snapshot=snapshot
     entry.file_id=opened.file_id
-    return attach_ref(entry,ref)
+    return attach_ref(entry,ref),with_snapshot and opened or nil
 end
 local function content_key(account,book,chapter,prepared,source_files)
     local parts={'native-direct-content-v1',account,prepared.book_id,prepared.chapter_uid,
@@ -947,12 +1001,13 @@ function M.publish(settings,account,book,chapter,prepared,current,capacity)
             entry.catalog_prev,entry.catalog_next=chapter.catalog_prev,chapter.catalog_next
         end
         if not created then
-            if not mode(lfs,dir..'/'..RETIRING) and verified(lfs,dir,path,key,wanted) and can_publish() then
+            local proof=not mode(lfs,dir..'/'..RETIRING) and verified(lfs,dir,path,key,wanted)
+            if proof and can_publish() then
                 local saved=publish_entry(lfs,dir,entry,account)
                 if saved and publish_ref(lfs,dir,entry) and can_publish() then
                     pcall(save_raw,lfs,dir,entry,prepared,lease,can_publish)
                     save_presence(settings,account,book.book_id,entry,can_publish)
-                    return published_copy(path,true,saved,entry,identity_member.file_id)
+                    return published_copy(lfs,dir,path,proof,true,saved,entry,identity_member.file_id,account)
                 end
             end
         else
@@ -973,8 +1028,9 @@ function M.publish(settings,account,book,chapter,prepared,current,capacity)
             -- The receipt and its EPUB are checked together before the entry
             -- makes this copy available to the offline reader.
             local size,digest=digest_file(lfs,path)
-            if not size or not can_publish() or not publish_receipt(dir,key,size,digest) or not can_publish()
-                or not verified(lfs,dir,path,key,wanted) or not can_publish() then
+            local proof=size and can_publish() and publish_receipt(dir,key,size,digest) and can_publish()
+                and verified(lfs,dir,path,key,wanted)
+            if not proof or not can_publish() then
                 return nil,live() and 'storage' or 'session_changed'
             end
             local saved=publish_entry(lfs,dir,entry,account)
@@ -983,7 +1039,7 @@ function M.publish(settings,account,book,chapter,prepared,current,capacity)
             end
             save_presence(settings,account,book.book_id,entry,can_publish)
             pcall(save_raw,lfs,dir,entry,prepared,lease,can_publish)
-            return published_copy(path,false,saved,entry,identity_member.file_id)
+            return published_copy(lfs,dir,path,proof,false,saved,entry,identity_member.file_id,account)
         end
     end
     return nil,'storage'

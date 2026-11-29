@@ -146,12 +146,12 @@ function M.start(host,direction,notes)
         local cannot_verify='The saved chapter changed or could not be verified. Existing files were kept.'
         busy('Checking adjacent saved chapter...')
         local function source_unchanged()
-            local source=Cache.identify(host.settings,scope.vid,path,current)
-            return source and source.key==entry.key and source.copy==entry.copy and source.file_id==entry.file_id
+            local source,proof=Cache.identify(host.settings,scope.vid,path,current,true)
+            if source and source.key==entry.key and source.copy==entry.copy and source.file_id==entry.file_id
                 and source.source_sha256==entry.source_sha256 and source.book_version==entry.book_version
                 and source.catalog_sha256==entry.catalog_sha256 and source.catalog_order==entry.catalog_order
                 and source.catalog_count==entry.catalog_count and source.catalog_prev==entry.catalog_prev
-                and source.catalog_next==entry.catalog_next
+                and source.catalog_next==entry.catalog_next then return proof end
         end
         local function matches(candidate)
             local reciprocal=candidate[which==1 and 'catalog_prev' or 'catalog_next']
@@ -159,9 +159,9 @@ function M.start(host,direction,notes)
                 and candidate.catalog_sha256==entry.catalog_sha256 and candidate.catalog_count==entry.catalog_count
                 and candidate.catalog_order==entry.catalog_order+which and reciprocal==entry.chapter_uid
         end
-        local function open_saved(candidate)
+        local function open_saved(candidate,source_proof)
             local opened,verified=Cache.open(host.settings,scope.vid,entry.book_id,candidate,current,true)
-            if opened then opened.saved_entry=verified end
+            if opened then opened.saved_entry,opened.source_proof=verified,source_proof end
             return opened
         end
         local function try_standard(on_unavailable)
@@ -200,29 +200,38 @@ function M.start(host,direction,notes)
                 or type(saved.file_id)~='string' or #saved.file_id~=64 or not saved.file_id:match('^[a-f0-9]+$') then
                 fail(cannot_verify);return
             end
+            if not Cache.open_current(host.settings,scope.vid,entry,value.source_proof) then fail(cannot_verify);return end
+            if not Cache.open_current(host.settings,scope.vid,saved,value) then
+                if ctx.menu then host:showInfo(_(cannot_verify)) else fail(cannot_verify) end
+                return
+            end
             local destination=value.path
             local after_open=require('weread.ui.native_home_resume').for_verified_open(destination,saved,scope)
             M.cancel(host);host:openFile(destination,after_open)
         end
         run(function()
-            if not source_unchanged() then return {error='changed'} end
+            local source_proof=source_unchanged()
+            if not source_proof then return {error='changed'} end
             local rows=Cache.list(host.settings,scope.vid,entry.book_id,current,uid)
             if not rows then return {error='storage'} end
             local choices={}
             for _,candidate in ipairs(rows) do
                 if matches(candidate) then choices[#choices+1]=candidate end
             end
-            if #choices>1 then return {choices=choices} end
+            if #choices>1 then return {choices=choices,source_proof=source_proof} end
             if #choices==1 then
-                return open_saved(choices[1]) or {error='copy_changed',failed_copy=choices[1]}
+                return open_saved(choices[1],source_proof)
+                    or {error='copy_changed',failed_copy=choices[1],source_proof=source_proof}
             end
-            return {error='not_saved'}
+            return {error='not_saved',source_proof=source_proof}
         end,function(value)
             close_busy()
             local reason=type(value)=='table' and value.error
             if reason=='not_saved' or reason=='copy_changed' then
+                if not Cache.open_current(host.settings,scope.vid,entry,value.source_proof) then fail(cannot_verify);return end
                 local function unavailable()
                     if not current() or not page_current() then M.cancel(host);return end
+                    if not Cache.open_current(host.settings,scope.vid,entry,value.source_proof) then fail(cannot_verify);return end
                     if not connected(host) then
                         choose_saved('Chapter unavailable offline',value.failed_copy)
                         return
@@ -235,6 +244,7 @@ function M.start(host,direction,notes)
                 return
             end
             if type(value)=='table' and type(value.choices)=='table' then
+                if not Cache.open_current(host.settings,scope.vid,entry,value.source_proof) then fail(cannot_verify);return end
                 local choices=value.choices;local seen={}
                 if #choices<2 or #choices>Cache.MAX_ENTRIES then fail(cannot_verify);return end
                 local count=0
@@ -269,8 +279,9 @@ function M.start(host,direction,notes)
                             close_busy()
                         end)
                         run(function()
-                            if not source_unchanged() or not matches(selected) then return {error='changed'} end
-                            return open_saved(selected) or {error='copy_changed'}
+                            local source_proof=source_unchanged()
+                            if not source_proof or not matches(selected) then return {error='changed'} end
+                            return open_saved(selected,source_proof) or {error='copy_changed'}
                         end,finish)
                     end,
                 })

@@ -80,12 +80,26 @@ else
         assert(not host.opened and not host.busy_message and not host._native_direct_worker.job
             and host._native_direct_reading==ctx and ctx.menu==menu,'cancel did not restore the saved list')
     end
+    if test=='replaced' then
+        local worker=host._native_direct_worker
+        local start=worker.start
+        worker.start=function(self,task,done,...)
+            return start(self,task,function(value)
+                assert(value.path==path and value.open_snapshot,'worker did not verify the original EPUB')
+                local file=assert(io.open(path,'rb'));local bytes=assert(file:read('*a'));assert(file:close())
+                local replacement=assert(io.open(path..'.replacement','wb'))
+                assert(replacement:write(bytes));assert(replacement:close())
+                assert(os.rename(path..'.replacement',path))
+                done(value)
+            end,...)
+        end
+    end
     menu:onMenuSelect(menu.item_table[test=='copies' and 2 or 1])
     if test=='switch' then
         assert(not host.opened and not host._native_direct_worker.job)
     else
         wait(function() return host.opened or host.message end)
-        if test=='damage' or test=='bad-receipt' then
+        if test=='damage' or test=='bad-receipt' or test=='replaced' then
             assert(not host.opened and host.message==damage_message and ctx.menu==menu and not host.busy_message)
             assert(menu.item_table[1].select_enabled==false and menu.item_table[1].mandatory==tr('Unavailable offline'),
                 'damaged native chapter remained selectable')

@@ -811,7 +811,7 @@ function M.start(host,book,view,options)
     end
     local function open_saved(entry,is_current)
         local result,verified=Cache.open(host.settings,scope.vid,id,entry,is_current,true)
-        if result then result.saved_entry=verified end
+        if result then result.saved_entry=verified or entry end
         return result
     end
     local function lookup_saved(is_current,complete_only)
@@ -1117,6 +1117,11 @@ function M.start(host,book,view,options)
                     reason=='catalog_changed');return
             end
             local path=result.path
+            local checked=result.saved_entry
+            if checked and not Cache.open_current(host.settings,scope.vid,checked,result) then
+                if phase=='offline_open' and ctx.mark_unavailable then ctx.mark_unavailable() end
+                fail('The saved E-Ink chapter is damaged or has changed. The file was kept.');return
+            end
             local handoff
             if ctx.cloud_target and current() and connected(host) then
                 handoff=require('weread.ui.native_direct_cloud_open').for_catalog(host,result,ctx.catalog,
