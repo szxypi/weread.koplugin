@@ -16,6 +16,7 @@ local LineWidget = require("ui/widget/linewidget")
 local ScrollableContainer = require("ui/widget/container/scrollablecontainer")
 local Size = require("ui/size")
 local TextWidget = require("ui/widget/textwidget")
+local Time = require("ui/time")
 local TitleBar = require("ui/widget/titlebar")
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
@@ -278,36 +279,20 @@ function ChapterListView:content()
     return group
 end
 
-function ChapterListView:updateChapterStatuses(changed)
-    local indices = {}
-    for index, chapter in ipairs(self.chapters or {}) do
-        local label = changed[chapter.source]
-        if label and chapter.status ~= label then indices[#indices + 1] = index end
+local function status_width_matches(view,check,index)
+    local row = view._chapter_rows[index]
+    local label = check.changed[view.chapters[index].source]
+    local status_width = check.widths[label]
+    if not status_width then
+        local meter = TextWidget:new{ text = label, face = check.face }
+        status_width = meter:getWidth()
+        meter:free()
+        check.widths[label] = status_width
     end
-    if #indices == 0 then return true end
+    return row_width(check.meter,row.text,view.list_width,Size.padding.large,status_width)==row.dimen.w
+end
 
-    local face = Font:getFace("cfont", 20)
-    local title_meter = TextWidget:new{ text = "", face = face }
-    local status_widths = {}
-    -- A change to the measured width can affect the scrollbars and mirrored
-    -- alignment. Let the catalog rebuild its layout in that case.
-    for _, index in ipairs(indices) do
-        local row = self._chapter_rows[index]
-        local label = changed[self.chapters[index].source]
-        local status_width = status_widths[label]
-        if not status_width then
-            local status_meter = TextWidget:new{ text = label, face = face }
-            status_width = status_meter:getWidth()
-            status_meter:free()
-            status_widths[label] = status_width
-        end
-        if row_width(title_meter, row.text, self.list_width, Size.padding.large, status_width) ~= row.dimen.w then
-            title_meter:free()
-            return false
-        end
-    end
-    title_meter:free()
-
+local function apply_statuses(self,changed,indices)
     local scroll = self._nav_scroll
     local area = scroll._is_scrollable and scroll:getCropRegion() or scroll.dimen
     local offset = scroll:getScrolledOffset().y
@@ -329,7 +314,64 @@ function ChapterListView:updateChapterStatuses(changed)
         end
     end
     if dirty then UIManager:setDirty(self, "ui", dirty) end
-    return true
+end
+
+function ChapterListView:cancelChapterStatusUpdate()
+    local check=self._chapter_status_update
+    if not check then return end
+    self._chapter_status_update=nil
+    UIManager:unschedule(check.advance)
+    check.meter:free()
+end
+
+function ChapterListView:updateChapterStatuses(changed,on_complete)
+    local pending=self._chapter_status_update
+    if pending then
+        for chapter,label in pairs(pending.changed) do
+            if changed[chapter]==nil then changed[chapter]=label end
+        end
+        self:cancelChapterStatusUpdate()
+    end
+    local indices={}
+    for index,chapter in ipairs(self.chapters or {}) do
+        local label=changed[chapter.source]
+        if label and self._chapter_rows[index].status~=label then indices[#indices+1]=index end
+    end
+    if #indices==0 then return true end
+
+    local face=Font:getFace('cfont',20)
+    local check={changed=changed,face=face,widths={},meter=TextWidget:new{text='',face=face}}
+    -- A width change requires a new layout. Check every affected row before
+    -- applying any status so the directory needs at most one redraw.
+    if not on_complete or #indices<=64 then
+        for _,index in ipairs(indices) do
+            if not status_width_matches(self,check,index) then check.meter:free();return false end
+        end
+        check.meter:free()
+        apply_statuses(self,changed,indices)
+        return true
+    end
+
+    self._chapter_status_update=check
+    local cursor=1
+    local function finish(same_width)
+        self:cancelChapterStatusUpdate()
+        if same_width then apply_statuses(self,changed,indices) end
+        on_complete(same_width)
+    end
+    check.advance=function()
+        if self._chapter_status_update~=check then return end
+        local deadline=Time.to_s(Time.monotonic())+.012
+        local last=math.min(#indices,cursor+127)
+        for step=cursor,last do
+            if not status_width_matches(self,check,indices[step]) then finish(false);return end
+            cursor=step+1
+            if step%8==0 and Time.to_s(Time.monotonic())>=deadline then break end
+        end
+        if cursor>#indices then finish(true)
+        else UIManager:scheduleIn(.01,check.advance) end
+    end
+    UIManager:scheduleIn(.01,check.advance)
 end
 
 function ChapterListView:browsingPosition()
@@ -388,6 +430,7 @@ function ChapterListView:onShow()
 end
 
 function ChapterListView:onCloseWidget()
+    self:cancelChapterStatusUpdate()
     UIManager:setDirty(nil, function() return "ui", self.dimen end)
 end
 

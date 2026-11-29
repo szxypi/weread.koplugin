@@ -5,6 +5,7 @@ package.path = "./?.lua;" .. package.path
 local function empty_module() return {} end
 local catalog_view_data
 local catalog_view_callbacks
+local defer_status_update, complete_status_update
 local invalidated_widths={}
 package.preload["weread.ui.chapter_list_view"] = function()
     return {
@@ -13,7 +14,8 @@ package.preload["weread.ui.chapter_list_view"] = function()
             catalog_view_data = data
             catalog_view_callbacks = callbacks
             return {position=data.browsing_position,browsingPosition=function(view) return view.position end,
-                updateChapterStatuses=function(_,changed)
+                updateChapterStatuses=function(_,changed,complete)
+                if defer_status_update then complete_status_update=complete;return end
                 for _,row in ipairs(data.chapters) do
                     if changed[row.source] then row.status=changed[row.source] end
                 end
@@ -488,6 +490,22 @@ assert(fake_menu._shelf_popup).buttons[3][1].callback()
 choose_chapter(range,7)
 choose_chapter(range,7)
 expect(range.items[1].text == "[Download] Selected chapters (7)", "matching endpoints add one chapter")
+
+host:showChapterList(book)
+defer_status_update=true
+catalog_view_callbacks.on_select(chapters[7])
+persisted_books['book-1'].cached_chapters['7']='/cache/status-seven.epub'
+existing_files['/cache/status-seven.epub']=true
+single_chapter_refresh('/cache/status-seven.epub',function(rebuild) rebuild() end)
+expect(type(complete_status_update)=='function','the catalog did not retain the deferred layout callback')
+catalog_view_callbacks.on_search()
+input.input=chapters[7].title
+input.buttons[1][2].callback()
+local after_deferred_filter=host._chapter_list_view
+expect(#catalog_view_data.chapters==1 and catalog_view_data.chapters[1].source==chapters[7]
+    and catalog_view_data.chapters[1].status=='Cached','a filter lost the status from a pending layout update')
+complete_status_update(false)
+expect(host._chapter_list_view==after_deferred_filter,'a stale status callback rebuilt the replaced catalog')
 
 print(string.format(
     "chapter_list_ui_spec: %d checks, %d failure(s)", checks, failures))

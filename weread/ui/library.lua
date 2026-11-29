@@ -2928,19 +2928,20 @@ function M:showChapterList(book, on_close)
         local function current() return view and self._chapter_list_view == view and not view._catalog_closed end
         local function mark_cached(changed)
             if not next(changed) then return end
-            local updated = view:updateChapterStatuses(changed)
-            -- Duplicate search results may use presentation rows distinct
-            -- from the full catalog. Keep their source rows up to date too.
-            if not updated or visible ~= rows then
-                for _i, row in ipairs(rows) do
-                    local label=changed[row.source]
-                    if label and row.status ~= label then
-                        ChapterListView.invalidate_width(catalog.layout, row.catalog_index)
-                        row.status = label
-                    end
+            -- Keep the catalog current even if a search replaces the view
+            -- while it is still measuring the status labels.
+            for _i,row in ipairs(rows) do
+                local label=changed[row.source]
+                if label and row.status~=label then
+                    ChapterListView.invalidate_width(catalog.layout,row.catalog_index)
+                    row.status=label
                 end
             end
-            if not updated then return showCatalog(chapters, view, catalog, view:browsingPosition()) end
+            local function complete(updated)
+                if not updated and current() then return showCatalog(chapters,view,catalog,view:browsingPosition()) end
+            end
+            local updated=view:updateChapterStatuses(changed,complete)
+            if updated~=nil then return complete(updated) end
         end
         local function mark_downloaded(targets)
             if not current() then return end

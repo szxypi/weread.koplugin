@@ -450,8 +450,61 @@ local ok,reason=pcall(function()
         if screenshots then Device.screen:shot(screenshots..'/cache-rebuilt.png') end
         cache_update={update_measurements=update_measurements,rebuild_measurements=measurements,
             update_cpu_ms=update_cpu,rebuild_cpu_ms=rebuild_cpu,dirty_height=region.h,screen_height=Device.screen:getHeight()}
+
+        local pending,changed={},0
+        local label=tr('E-Ink saved')
+        for row_index,entry in ipairs(chapters) do
+            if view._chapter_rows[row_index].dimen.w==view.list_width then
+                pending[entry.source]=label;changed=changed+1
+            end
+        end
+        if changed>128 then
+            local inspected,heartbeat,completed=0,false,false
+            local slice_dirty=0
+            UI.setDirty=function(self,widget,kind,rect,...)
+                if widget==view and kind=='ui' and rect then slice_dirty=slice_dirty+1 end
+                return set_dirty(self,widget,kind,rect,...)
+            end
+            TextWidget.setText=function(self,...)
+                local task=view._chapter_status_update
+                if task and self==task.meter then
+                    inspected=inspected+1
+                    if inspected==1 then
+                        UI:nextTick(function()
+                            heartbeat=view._chapter_status_update==task and inspected<changed
+                                and view._chapter_rows[last].status~=label and slice_dirty==0
+                        end)
+                    end
+                end
+                return set_text(self,...)
+            end
+            local started=socket.gettime()
+            assert(view:updateChapterStatuses(pending,function(same_width)
+                assert(same_width,'the dense status test needs stable widths');completed=true
+            end)==nil and view._chapter_status_update,'the dense status update did not defer measurement')
+            while not completed do
+                assert(socket.gettime()-started<10,'dense chapter status update timed out')
+                UI:setInputTimeout(0);UI:handleInput();socket.sleep(.002)
+            end
+            TextWidget.setText,UI.setDirty=set_text,set_dirty
+            assert(inspected==changed and heartbeat and slice_dirty==1 and view._chapter_rows[last].status==label,
+                'dense status measurement starved input or repainted before completing')
+            assert(view:getFocusItem()==view._chapter_rows[last] and view:browsingPosition().offset.y==position.offset.y)
+            cache_update.dense_rows=changed
+            cache_update.dense_yield_verified=true
+            cache_update.dense_redraws=slice_dirty
+
+            local cancelled=false
+            for source in pairs(pending) do pending[source]=tr('Cached') end
+            assert(view:updateChapterStatuses(pending,function() cancelled=true end)==nil and view._chapter_status_update)
+            local stale=view._chapter_status_update.advance
+            UI:close(view);stale()
+            assert(not cancelled and not view._chapter_status_update and view._chapter_rows[last].status==label,
+                'closing the catalog left a deferred status update running')
+            view=nil
+        end
     end
-    UI:close(view)
+    if view then UI:close(view) end
     local measured={result='PASS',chapters=#chapters,initialization_ms=build_ms,initialization_cpu_ms=build_cpu_ms,
         initial_text_widgets=text_widgets,repaint_ms=repaint_ms,repaint_cpu_ms=math.floor(repaint_cpu*1000+.5),
         row_layout_updates=row_layout_updates,

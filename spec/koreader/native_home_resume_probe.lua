@@ -303,7 +303,7 @@ else
                 local lfs=require('libs/libkoreader-lfs')
                 book.cached_chapters['37']=input.standard
                 book.cached_chapters['39']=home..'/missing-chapter.epub'
-                for index=30,129 do
+                for index=30,329 do
                     local path=home..'/standard-chapter-'..index..'.epub'
                     assert(lfs.link(input.standard,path))
                     book.cached_chapters[tostring(index+1000)]=path
@@ -509,6 +509,11 @@ else
             end
             assert(io.open(release_scan,'wb')):close()
             pump(function() return not host._catalog_download_status end)
+            if ordinary_badges then
+                assert(catalog._chapter_status_update and catalog._chapter_rows[1].status~=first_label,
+                    'the dense badge update applied before yielding')
+            end
+            pump(function() return not catalog._chapter_status_update end)
             UI.setDirty=set_dirty;cache.saved_chapter_ids=scan
             if claims then claims.usable=usable end
             assert(os.remove(release_scan))
@@ -519,7 +524,7 @@ else
             local other_saved=input.mode~='fallback_eink_catalog_badges_invalid'
             assert((catalog.chapters[2200].status==label)==other_saved and not catalog._chapter_rows[2200].frame)
             if ordinary_badges then
-                for index=30,129 do
+                for index=30,329 do
                     assert(catalog.chapters[index].status==first_label and not catalog._chapter_rows[index].frame)
                 end
             end
