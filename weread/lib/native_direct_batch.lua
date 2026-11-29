@@ -42,7 +42,7 @@ local function best_saved(settings,account,id,copies,current)
     end
 end
 
-function M.finish_offline(settings,account,store,record,current)
+function M.finish_offline(settings,account,store,record,current,progress)
     local id=record.book_id
     local latest=store:read(id,current)
     if not latest or latest.revision~=record.revision then return {error='changed'} end
@@ -66,9 +66,12 @@ function M.finish_offline(settings,account,store,record,current)
             group[#group+1]=entry
             copies[order]=group
         end
+        local checked=0
         for order=latest.first,latest.last do
-            if required(order) and not best_saved(settings,account,id,copies[order],working) then
-                return {error='incomplete'}
+            if required(order) then
+                if not best_saved(settings,account,id,copies[order],working) then return {error='incomplete'} end
+                checked=checked+1
+                if progress then progress(checked) end
             end
         end
         if working() and store:remove(id,latest,working) then return {ok=true} end

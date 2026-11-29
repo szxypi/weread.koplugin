@@ -111,6 +111,26 @@ return function(home,scope,settings,pump,finish)
             'an EPUB with modified bytes closed the task')
         change_header(original)
         message=nil
+        local original_open=Cache.open
+        Cache.open=function(config,account,book_id,entry,...)
+            if book_id==id and entry.chapter_uid==seed[2].chapter_uid then
+                while true do require('socket').sleep(.1) end
+            end
+            return original_open(config,account,book_id,entry,...)
+        end
+        local before=task_action('Finish offline')
+        local progress_title=T(tr('Saved chapters verified · %1/%2'),1,2)
+        pump(function() return host.busy_message and host.busy_message.title==progress_title end)
+        local job=assert(host._download_library_job)
+        local dialog=assert(host.busy_message)
+        assert(dialog==job.busy and dialog.progress_bar.percentage==.5 and probes==before)
+        dialog.buttons[1][1].callback()
+        assert(not host._download_library_job and not host.busy_message and not job.worker.job and not message)
+        assert(store:read(id,current).revision==record.revision,'cancelling verification closed the task')
+        local cache_lease
+        pump(function() cache_lease=Cache.acquire(settings,scope.vid,id);return cache_lease end)
+        cache_lease:release()
+        Cache.open=original_open
         finish_task()
         assert(message==tr('Saved E-Ink chapters verified. Download completed.') and not store:read(id,current))
         assert(Cache.open(settings,scope.vid,id,seed[1],current).path==expected

@@ -423,17 +423,18 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
         }
         if entry.record.downloadable then
             buttons[#buttons+1]={{text=_('Finish offline'),callback=action(function()
+                local total=select(2,entry.record.downloadable:gsub('1',''))
                 local messages={
                     incomplete='Some chapters are missing or unusable. Read saved chapters or reconnect to finish the download.',
                     busy='This download is in use. Try again after the other task finishes.',
                     verification='The saved download needs verification. Connect to continue.',
                 }
-                run(host,ready,_('Checking saved chapters…'),function()
+                run(host,ready,_('Checking saved chapters…'),function(progress)
                     local scope=host.settings:get_auth_scope()
                     if not scope then return {error='changed'} end
                     local store=Plan:new(host.library_db,scope,'eink')
                     return require('weread.lib.native_direct_batch').finish_offline(host.settings,scope.vid,store,entry.record,
-                        function() return ready() and host.settings:auth_scope_matches(scope) end)
+                        function() return ready() and host.settings:auth_scope_matches(scope) end,progress)
                 end,function(result)
                     if result and result.ok then
                         changed(entry,view,menu)
@@ -442,7 +443,9 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
                         host:showInfo(_(result and messages[result.error]
                             or 'Could not finish this download. Refresh the list and try again.'))
                     end
-                end,{cancellable=true,timeout=3600})
+                end,{cancellable=true,timeout=3600,progress_max=total,progress_title=function(checked)
+                    return T(_('Saved chapters verified · %1/%2'),checked,total)
+                end})
             end)}}
         end
     end
@@ -752,7 +755,8 @@ end
 run = function(host,current,label,task,done,options)
     M.cancel(host)
     options=options or {}
-    local delayed=options.search or options.receive~=nil
+    local progress_max=options.progress_max
+    local delayed=options.search or options.receive~=nil or progress_max~=nil
     local ok, worker = pcall(function()
         return require('weread.lib.memory_worker'):new{
             scheduler=UI,codec=host.client,max_bytes=4*1024*1024,fast_start=delayed or options.size_menu~=nil,
@@ -769,9 +773,20 @@ run = function(host,current,label,task,done,options)
     local cancel=options.cancellable and function()
         if host._download_library_job==job then M.cancel(host) end
     end or nil
+    local progress
     local function show_busy()
-        host:showBusy(label,cancel)
-        job.busy=host.busy_message
+        if progress_max then
+            local dialog=require('weread.ui.download_dialog'):new{
+                title=label,progress_max=progress_max,buttons={{{text=_('Cancel'),callback=cancel}}},
+            }
+            job.busy=dialog
+            host.busy_message=dialog
+            dialog:show()
+            if progress then dialog:reportProgress(progress,options.progress_title(progress)) end
+        else
+            host:showBusy(label,cancel)
+            job.busy=host.busy_message
+        end
     end
     if delayed then
         job.notice=function()
@@ -783,7 +798,7 @@ run = function(host,current,label,task,done,options)
     elseif not options.size_menu then show_busy() end
     local function complete(result)
         if host._download_library_job ~= job then return end
-        local live = not host._weread_suspended and current()
+        local live = not host._weread_suspended and current() and (not progress_max or not job.busy or host.busy_message==job.busy)
         M.cancel(host)
         if live then done(result) end
     end
@@ -793,7 +808,13 @@ run = function(host,current,label,task,done,options)
             complete(options.finish(success))
         end)
     else
-        called,started=pcall(worker.start,worker,task,complete)
+        local function report(checked)
+            if host._download_library_job~=job then return end
+            if host._weread_suspended or not current() or job.busy and host.busy_message~=job.busy then M.cancel(host);return end
+            progress=checked
+            if job.busy then job.busy:reportProgress(checked,options.progress_title(checked)) end
+        end
+        called,started=pcall(worker.start,worker,task,complete,progress_max and report or nil,progress_max)
     end
     if not called or not started then complete() end
 end

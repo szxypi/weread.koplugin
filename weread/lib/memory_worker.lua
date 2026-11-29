@@ -139,20 +139,27 @@ function Worker:start_stream(produce, receive, complete)
     end, receive, complete, STREAM_ACTIVE_POLL)
 end
 
--- Optional progress is a bounded stream of integer percentages on the same
--- anonymous pipe. At most 101 small updates can precede the normal result;
--- source text and credentials never enter progress frames.
-function Worker:start(task, callback, on_progress)
+-- Optional progress carries exact integer steps on the same anonymous pipe.
+-- Quantize the frequency, not the reported value, to at most 101 frames.
+function Worker:start(task, callback, on_progress, progress_max)
     local codec = assert(self.codec)
     local streaming = type(on_progress) == 'function'
+    if progress_max == nil then progress_max = 100 end
+    assert(type(progress_max) == 'number' and progress_max >= 1 and progress_max <= 20000
+        and progress_max % 1 == 0, 'invalid memory worker progress limit')
+    local progress_digits = #tostring(progress_max)
+    local function bucket(value)
+        if value < 1 then return value end
+        return math.max(1, math.floor(value * 100 / progress_max))
+    end
     local chunks, size, prefix, last_progress = {}, 0, '', -1
     local result_started = not streaming
     return self:_start(function(output)
         local last = -1
         local function report(value)
             if not streaming or type(value) ~= 'number' or value % 1 ~= 0
-                or value < 0 or value > 100 or value <= last then return end
-            last = value
+                or value < 0 or value > progress_max or bucket(value) <= last then return end
+            last = bucket(value)
             self.runner.write(output, 'p' .. tostring(value) .. '\n', true)
         end
         local success, value
@@ -181,11 +188,11 @@ function Worker:start(task, callback, on_progress)
                 end
                 if marker ~= 'p' then return false end
                 local at = prefix:find('\n', 1, true)
-                if not at then return #prefix <= 4 end
+                if not at then return #prefix <= progress_digits + 1 end
                 local raw = prefix:sub(2,at-1)
-                local value = raw:match('^%d%d?%d?$') and tonumber(raw)
-                if not value or tostring(value) ~= raw or value > 100 or value <= last_progress then return false end
-                last_progress = value
+                local value = #raw <= progress_digits and raw:match('^%d+$') and tonumber(raw)
+                if not value or tostring(value) ~= raw or value > progress_max or bucket(value) <= last_progress then return false end
+                last_progress = bucket(value)
                 prefix = prefix:sub(at+1)
                 pcall(on_progress,value)
                 if self.job ~= job then return false end

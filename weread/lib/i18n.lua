@@ -1896,6 +1896,7 @@ local zh = {
     ["This saved chapter could not be opened. Check storage or reconnect to continue the download."] = "无法打开已保存章节。请检查存储，或联网后继续下载。",
     ["Build EPUB"] = "生成 EPUB",
     ["Checking saved chapters…"] = "正在核对已保存章节…",
+    ["Saved chapters verified · %1/%2"] = "已核对 %1/%2 章",
     ["Finish offline"] = "离线完成下载",
     ["Saved E-Ink chapters verified. Download completed."] = "已核对保存的墨水屏章节，下载任务已完成。",
     ["Could not finish this download. Refresh the list and try again."] = "无法关闭这项下载。请刷新列表后重试。",

@@ -85,15 +85,18 @@ do
     rows[1].book_id='42'
     local plan={book_id='42',version=1,digest='digest',count=3,first=1,last=3,downloadable='101',revision='current'}
     local store={read=function() return plan end}
-    local removed=0
+    local removed,checked=0,{}
     store.remove=function(_,id,latest,current)
         assert(id=='42' and latest==plan and current())
         removed=removed+1;return true
     end
     local function finish(record)
-        return Batch.finish_offline({},'123',store,record or plan,function() return live end)
+        checked={}
+        return Batch.finish_offline({},'123',store,record or plan,function() return live end,
+            function(count) checked[#checked+1]=count end)
     end
-    expect(finish().error=='incomplete' and removed==0 and releases==1,'missing chapter retired the download')
+    expect(finish().error=='incomplete' and removed==0 and releases==1 and table.concat(checked,',')=='1',
+        'missing chapter retired the download or was counted as checked')
     rows[2]={book_id='42',chapter_uid='3',book_version=2,catalog_sha256='digest',catalog_order=3,catalog_count=3,missing_images=0}
     usable['3']=true
     expect(finish().error=='incomplete' and removed==0,'a different edition completed the download')
@@ -101,7 +104,7 @@ do
     expect(finish().error=='incomplete' and removed==0,'an unusable copy completed the download')
     rows[2].damaged=false
     expect(finish({book_id='42',revision='old'}).error=='changed' and removed==0,'a stale confirmation retired the download')
-    expect(finish().ok and removed==1 and releases==4 and #downloads==0,
+    expect(finish().ok and removed==1 and releases==4 and #downloads==0 and table.concat(checked,',')=='1,2',
         'one inaccessible chapter prevented the completion of otherwise fully saved chapters')
     plan.downloadable=nil
     expect(finish().error=='verification' and removed==1,'legacy download was closed without online availability evidence')

@@ -86,6 +86,20 @@ end,function(value) got=value end,function(value) updates[#updates+1]=value end)
 f.run();f.idle()
 expect(got and got.private=='finished' and table.concat(updates,',')=='0,10,90,100',
     'fragmented progress stream or normal result was lost')
+f=fixture(nil,nil,2);got=nil;updates={}
+f.worker:start(function(report)
+    for step=0,20000 do report(step) end
+    return 'verified'
+end,function(value) got=value end,function(step) updates[#updates+1]=step end,20000)
+f.run();f.idle()
+expect(got and got.private=='verified' and #updates==101 and updates[2]==1 and updates[3]==400 and updates[101]==20000,
+    'long progress lost its exact counts or exceeded the frame budget')
+for _,malformed in ipairs({'p20001\nrvalue','p1\np2\nrvalue'}) do
+    f=fixture(nil,nil,2);got=false
+    f.worker:start(function() end,function(value) got=value or 'failed' end,function() end,20000)
+    f.inject(malformed);f.idle()
+    expect(got=='failed','long progress accepted an out-of-range or repeated bucket')
+end
 for _,malformed in ipairs({'p01\nrvalue','p101\nrvalue','p1\np1\nrvalue','p12','bad','p12345'}) do
     f=fixture(nil,nil,2);got=false
     f.worker:start(function() end,function(value) got=value or 'failed' end,function() end)
