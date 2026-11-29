@@ -91,7 +91,7 @@ return function(host)
         local first_block=true
         return write(codec,snapshot,function(bytes)
             local sent=send(bytes)
-            if first_block and sent then first_block=false;socket.sleep(.65) end
+            if first_block and sent and #bytes>2 then first_block=false;socket.sleep(.65) end
             return sent
         end,compression)
     end
@@ -108,7 +108,7 @@ return function(host)
         end
         return bytes
     end
-    pump(function() return bytes_read>0 and host.busy_message~=nil end)
+    pump(function() return bytes_read>2 and host.busy_message~=nil end)
     assert(first_tag==expected_tag and host.shelf_view==second and host._saved_shelf_open==transfer,
         'the first large snapshot block used the wrong encoding or did not yield')
     host.busy_message:onTapClose()
@@ -128,7 +128,7 @@ return function(host)
     local show_info,message=host.showInfo,nil
     host.showInfo=function(_,value) message=value end
     Transfer.write=function(codec,snapshot,send)
-        return Blocks.write(send,'h'..codec:json_encode({account=snapshot.account,counts={b=1}})..'\nend\n')
+        return send('r\nh'..codec:json_encode({account=snapshot.account,counts={b=1}})..'\nend\n')
     end
     open_from(shelf,'Home')
     pump(function() return not host._saved_shelf_open end)

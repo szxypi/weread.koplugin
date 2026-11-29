@@ -1,6 +1,5 @@
 package.path='./?.lua;'..package.path
 local Transfer=require('weread.lib.shelf_snapshot_transfer')
-local Blocks=require('weread.lib.shelf_snapshot_blocks')
 
 -- Tokenize fixture objects to exercise record boundaries without a native JSON
 -- module. The packaged KOReader smoke test uses the production JSON codec.
@@ -27,11 +26,6 @@ end
 local function drain(result)
     while type(result)=='function' do result=result() end
     return result
-end
-local function envelope(raw)
-    local chunks={}
-    assert(Blocks.write(function(bytes) chunks[#chunks+1]=bytes;return true end,raw))
-    return table.concat(chunks)
 end
 local wire=encode(input)
 for width=1,#wire do
@@ -62,7 +56,7 @@ for _,raw in ipairs({'end\n',partial,partial..book,partial..book..'end\n',
     partial..book:sub(1,-2),partial..book..book..book..'end\n',
     partial..book..book..'end\nextra'}) do
     receive,finish=Transfer.reader(codec,'fixture')
-    assert(not drain(receive(envelope(raw))) or not finish(true),'invalid snapshot was applied')
+    assert(not drain(receive('r\n'..raw)) or not finish(true),'invalid snapshot was applied')
 end
 
 local blocks={}
@@ -74,16 +68,26 @@ local compression={
     end,
     decode=function(token) return blocks[tonumber(token)] end,
 }
-wire=encode(value,compression)
+local compressible={account='fixture',books={}}
+for i=1,22 do
+    compressible.books[i]={bookId=tostring(i),padding=('p'):rep(10000)}
+end
+wire=encode(compressible,compression)
 receive,finish=Transfer.reader(codec,'fixture',compression)
 local continuation=receive(wire)
 assert(type(continuation)=='function' and not finish(true),'shelf snapshot decoded all large blocks in one call')
-assert(drain(continuation) and finish(true).books[1].padding==value.books[1].padding)
+assert(drain(continuation) and #finish(true).books==22)
 receive,finish=Transfer.reader(codec,'fixture')
 assert(not drain(receive(wire)) and not finish(true),'compressed snapshot was accepted without a decoder')
 for _,raw in ipairs({'r65537/65537\n','r10/5\n','z1/65537\n','r0/0\n','r1/2\n',
-    'z1/4\n1','x1/1\nx','r20/20\ntruncated',encode(input)..'r2/2\nx'}) do
+    'z1/4\n1','x1/1\nx','r20/20\ntruncated',wire:sub(3)..'r2/2\nx'}) do
     receive,finish=Transfer.reader(codec,'fixture',compression)
-    assert(not drain(receive(raw)) or not finish(true),'invalid block was applied')
+    assert(not drain(receive('z\n'..raw)) or not finish(true),'invalid block was applied')
 end
+local trials=0
+local raw_only={encode=function(bytes) trials=trials+1;return bytes end}
+wire=encode(compressible,raw_only)
+assert(trials==1 and wire:sub(1,2)=='r\n','low compression gain did not keep the raw stream')
+receive,finish=Transfer.reader(codec,'fixture')
+assert(receive(wire) and #finish(true).books==22)
 print('PASS: shelf snapshot framing, bounded decoding, raw fallback and account scope')

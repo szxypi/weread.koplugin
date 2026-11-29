@@ -6,7 +6,18 @@ local lists = {b='books', a='archives', r='recent'}
 
 function M.write(codec, snapshot, send, compression)
     local parts, size = {}, 0
-    local function write(bytes) return Blocks.write(send, bytes, compression) end
+    local packed_stream
+    local function write(bytes)
+        if packed_stream == nil then
+            -- Keep low-gain snapshots on the raw record stream.
+            local first = Blocks.pack(bytes, compression)
+            packed_stream = first ~= nil
+            if not send(packed_stream and 'z\n' or 'r\n') then return false end
+            if first then return send(first) end
+        end
+        if packed_stream then return Blocks.write(send, bytes, compression) end
+        return send(bytes)
+    end
     local function append(bytes)
         if size > 0 and size + #bytes > Blocks.SIZE then
             if not write(table.concat(parts)) then return false end
@@ -84,8 +95,21 @@ function M.reader(codec, account, compression)
         end
         return true
     end
-    local receive, at_boundary = Blocks.reader(records, compression)
-    return receive, function(success) return success and at_boundary() and finished and snapshot or nil end
+    local prefix, decoder = '', nil
+    local compressed, at_boundary = Blocks.reader(records, compression)
+    local function receive(bytes)
+        if decoder then return decoder(bytes) end
+        local needed = 2 - #prefix
+        prefix = prefix .. bytes:sub(1, needed)
+        if #prefix < 2 then return true end
+        if prefix == 'r\n' then decoder = records
+        elseif prefix == 'z\n' and compression then decoder = compressed
+        else return false end
+        return decoder(bytes:sub(needed + 1))
+    end
+    return receive, function(success)
+        return success and (prefix == 'r\n' or at_boundary()) and finished and snapshot or nil
+    end
 end
 
 return M

@@ -31,15 +31,19 @@ function M.compression()
     return native or nil
 end
 
+function M.pack(bytes, compression)
+    if not compression or #bytes < 4096 or #bytes > M.SIZE then return end
+    local packed = compression.encode(bytes)
+    if packed and #packed <= #bytes * .75 then
+        return ('z%d/%d\n'):format(#packed, #bytes) .. packed
+    end
+end
+
 function M.write(send, bytes, compression)
     for start = 1, #bytes, M.SIZE do
         local raw = #bytes <= M.SIZE and bytes or bytes:sub(start, start + M.SIZE - 1)
-        local packed = compression and #raw >= 4096 and compression.encode(raw)
-        if packed and #packed <= #raw * .75 then
-            if not send(('z%d/%d\n'):format(#packed, #raw) .. packed) then return false end
-        elseif not send(('r%d/%d\n'):format(#raw, #raw)) or not send(raw) then
-            return false
-        end
+        local packed = M.pack(raw, compression)
+        if not send(packed or ('r%d/%d\n'):format(#raw, #raw) .. raw) then return false end
     end
     return true
 end
