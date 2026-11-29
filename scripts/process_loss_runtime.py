@@ -128,15 +128,20 @@ def kill_reader_session(process):
     return members
 
 
-def run_offline_checkpoint_loss(runtime, script, environment, log, server, root):
+def run_offline_checkpoint_loss(runtime, script, environment, log, server, root, *, service_unavailable=False):
     enable_subreaper()
     command = [str(runtime / 'luajit'), str(script)]
     offline = dict(environment, WEREAD_READING_REOPEN='1')
     marker = root / 'evidence/offline-reading-crash-ready.json'
     requests = server.request_totals.copy()
+    save = dict(offline, WEREAD_OFFLINE_CHECKPOINT_STAGE='save')
+    if service_unavailable:
+        path = '/web/book/getProgress'
+        with server.lock:
+            server.control.update(match=path, status=503, times=1, skip=0)
+        save['WEREAD_CHECKPOINT_SERVICE_UNAVAILABLE'] = '1'
     child = subprocess.Popen(command, cwd=runtime, start_new_session=True,
-                             env=dict(offline, WEREAD_OFFLINE_CHECKPOINT_STAGE='save'),
-                             stdout=log, stderr=subprocess.STDOUT)
+                             env=save, stdout=log, stderr=subprocess.STDOUT)
     try:
         deadline = time.monotonic() + 100
         while not marker.is_file():
@@ -148,9 +153,13 @@ def run_offline_checkpoint_loss(runtime, script, environment, log, server, root)
         if child.poll() is None:
             kill_reader_session(child)
     assert child.returncode == -signal.SIGKILL
+    if service_unavailable:
+        assert server.events[-1]['method'] == 'GET' and server.events[-1]['status'] == 503 and server.events[-1]['path'] == path
+        requests[(path, '')] += 1
+    assert server.request_totals == requests, 'the checkpoint issued an unexpected request'
     result = subprocess.run(command, cwd=runtime, env=dict(offline, WEREAD_OFFLINE_CHECKPOINT_STAGE='verify'),
                             stdout=log, stderr=subprocess.STDOUT, timeout=120)
-    assert server.request_totals == requests, 'offline checkpoint or reopen contacted the mock service'
+    assert server.request_totals == requests, 'offline reopen contacted the mock service'
     return result
 
 

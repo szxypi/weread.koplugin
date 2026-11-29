@@ -39,6 +39,16 @@ return function(reader,host,stage,evidence)
     assert(stage=='save')
     wait(function() return host.progress_sync.local_position~=nil end,socket.gettime()+10)
     Location.cancel_checkpoint(host)
+    if os.getenv('WEREAD_CHECKPOINT_SERVICE_UNAVAILABLE')=='1' then
+        -- The isolated supervisor sends the Web progress read an HTTP 503.
+        host.settings:set('api_key','')
+        host.isNetworkConnected=function() return true end
+        host.isNetworkOnline=host.isNetworkConnected
+        assert(host.progress_sync:sync_now())
+        wait(function() return not host.progress_sync.pulling end,socket.gettime()+10)
+        assert(host:isNetworkConnected() and host.progress_sync.state=='error' and not host.progress_sync.verified,
+            'synthetic progress outage did not leave a connected, unverified reader')
+    end
     local prior,old_page=map_point(),reader:getCurrentPage()
     local count=reader.document:getPageCount()
     assert(count>1)
@@ -46,7 +56,7 @@ return function(reader,host,stage,evidence)
     local sync=host.progress_sync
     local original_checkpoint,attempts=sync.checkpoint_local,0
     sync.checkpoint_local=function(self,reason,...)
-        if reason=='offline_reading' then
+        if reason=='timed_reading' then
             attempts=attempts+1
             if attempts==1 then return end
         end

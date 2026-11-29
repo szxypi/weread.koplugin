@@ -321,15 +321,14 @@ end
 
 function M.schedule_checkpoint(host)
     local session=host._native_account_location
-    if not session or not session.allowed or not session.auth or session.checkpoint_task or host._weread_suspended
-        or not host.isNetworkConnected then return end
+    if not session or not session.allowed or not session.auth or session.checkpoint_task or host._weread_suspended then return end
     local remaining=CHECKPOINT_RETRIES
     local function checkpoint()
         if session.checkpoint_task~=checkpoint then return end
         session.checkpoint_task=nil
         if host._native_account_location~=session or host._weread_suspended or host._read_resume_active
             or not host.ui or host.ui.document~=session.document or session.document.file~=session.path
-            or host:isNetworkConnected() or not save_allowed(host,session) or not auth_current(host,session) then return end
+            or not save_allowed(host,session) or not auth_current(host,session) then return end
         local value=current_pointer(host,session.document)
         if not value then return end
         local entry=session.map and session.map.entries[session.owner]
@@ -344,7 +343,7 @@ function M.schedule_checkpoint(host)
             session.progress_checkpoint_pending=not session.retained and host.progress_sync~=nil or nil
         end
         if session.progress_checkpoint_pending and host.progress_sync then
-            local called,position=pcall(host.progress_sync.checkpoint_local,host.progress_sync,'offline_reading')
+            local called,position=pcall(host.progress_sync.checkpoint_local,host.progress_sync,'timed_reading')
             if called and type(position)=='table' and position.book_id==session.id then
                 session.progress_checkpoint_pending=nil
             else retry() end

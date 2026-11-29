@@ -38,6 +38,8 @@ def main():
     parser.add_argument("--offline-progress", action="store_true", help="Also exercise offline movement and fresh-process reconnection")
     parser.add_argument('--offline-checkpoint-crash',action='store_true',
                         help='Force-close the isolated reader after its minute checkpoint and reopen offline')
+    parser.add_argument('--checkpoint-service-unavailable', action='store_true',
+                        help='Keep the link up and fail the progress read before the minute checkpoint')
     parser.add_argument("--progress-response", action="store_true", help="Reject foreign/malformed sync responses in the reading flow")
     parser.add_argument('--progress-confirmation', action='store_true', help='Exercise delayed and unconfirmed position write receipts')
     parser.add_argument('--source-upload',action='store_true',help='Verify native source wire coordinates and periodic preparation')
@@ -89,6 +91,8 @@ def main():
     if args.offline_checkpoint_crash and (not (args.reading_flow or args.cached_resume) or args.process_loss
                                           or args.offline_progress):
         parser.error('--offline-checkpoint-crash requires reading-flow or cached-resume with its own reopen')
+    if args.checkpoint_service_unavailable and not args.offline_checkpoint_crash:
+        parser.error('--checkpoint-service-unavailable requires --offline-checkpoint-crash')
     guest_read = args.guest_login_read or args.guest_rank_login_read or args.guest_hold_login_read
     if sum((args.guest_login_read,args.guest_rank_login_read,args.guest_hold_login_read)) > 1:
         parser.error('select only one guest entry')
@@ -370,7 +374,8 @@ def main():
                     assert server.request_totals[("/web/book/read", "")] == writes_before + 2, "reconnect repeated or omitted the chosen upload sequence"
                 if args.offline_checkpoint_crash and result.returncode == 0:
                     from process_loss_runtime import run_offline_checkpoint_loss
-                    result = run_offline_checkpoint_loss(runtime, REPO / 'spec/koreader' / fixture, environment, log, server, root)
+                    result = run_offline_checkpoint_loss(runtime, REPO / 'spec/koreader' / fixture, environment, log, server, root,
+                                                         service_unavailable=args.checkpoint_service_unavailable)
             if args.footnotes and result.returncode == 0:
                 from verify_book_footnotes import inspect_epub
                 packages = list((root / "evidence").glob("*.epub"))
