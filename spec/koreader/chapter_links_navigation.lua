@@ -68,6 +68,7 @@ local checkpoint_kind=os.getenv('WEREAD_TEST_CHAPTER_LINK_CHECKPOINT') or 'stand
 local checkpoint,receipt_path,checkpoint_bytes,checkpoint_copy
 local native_path,native_bytes,native_reference
 local native_origin
+local pure_source,pure_target,pure_collision,pure_origin
 local offline=true
 local network=require('ui/network/manager')
 local connected=network.isConnected
@@ -103,6 +104,17 @@ local function save_native_link_target(host,index,version,html)
     local chapter={chapterUid=uid,chapterIdx=index,title=chapters[index].title}
     local prepared={book_id=book.bookId,chapter_uid=uid,book_version=version,catalog_sha256=catalog,
         reading_catalog_sha256=catalog,source_sha256=digest(html),source_channel='eink',
+        coordinate_source_authoritative=false,missing_images=0,xhtml=html,css='',assets={}}
+    return assert(require('weread.lib.native_direct_cache').publish(host.settings,host.settings:get_auth_scope().vid,
+        native_book,chapter,prepared,live)).path
+end
+local function save_native_manifest_copy(host,uid,file,html,generation)
+    local digest=require('weread.lib.crypto').sha256_hex
+    local catalog=digest(generation or 'native-only links')
+    local native_book={book_id='900003',title='纯墨水屏跨章链接',author='Fixture'}
+    local chapter={chapterUid=uid,title='墨水屏单章 '..uid}
+    local prepared={book_id=native_book.book_id,chapter_uid=uid,book_version=5,catalog_sha256=catalog,
+        reading_catalog_sha256=catalog,source_sha256=digest(html),source_channel='eink',source_files={file},
         coordinate_source_authoritative=false,missing_images=0,xhtml=html,css='',assets={}}
     return assert(require('weread.lib.native_direct_cache').publish(host.settings,host.settings:get_auth_scope().vid,
         native_book,chapter,prepared,live)).path
@@ -541,6 +553,64 @@ end,function()
     local books=host.settings:get('books',{})
     books[book.bookId].cached_chapters['3']=reference_path
     host.settings:set('books',books);host.settings:flush()
+    pure_source=save_native_manifest_copy(host,'1','vol/text/source.xhtml',
+        '<p><a href="../notes/%E8%84%9A%E6%B3%A8%20100%25.xhtml#exact">查看脚注</a></p>')
+    pure_target=save_native_manifest_copy(host,'2','vol/notes/脚注 100%.xhtml',
+        string.rep('<p>原文。</p>',100)..'<p id="exact">独立墨水屏目标</p>')
+    pure_collision=save_native_manifest_copy(host,'3','vol/notes/脚注 100%.xhtml','<p id="exact">路径冲突</p>')
+    save_native_manifest_copy(host,'4','vol/notes/脚注 100%.xhtml','<p id="exact">其他目录版本</p>','old catalog')
+    assert(not require('weread.lib.read_access').load_cached_book(host.settings,'900003'))
+    host:openFile(pure_source)
+end,function()
+    if not arrived(pure_source) then return false end
+    local host=reader.weread
+    local native=host._chapter_links.native
+    assert(native and native.source_files[1]=='vol/text/source.xhtml' and not host._current_weread_book_id)
+    assert(not host.library_db:getChapters('900003',true))
+    reader.rolling:onGotoPage(1);pure_origin=reader.rolling.xpointer
+    tap(1)
+    assert(host._chapter_link_job,'native-only link did not start verification')
+end,function()
+    if not current() or reader.weread._chapter_link_job then return false end
+    assert(reader.document.file==pure_source and reader.rolling.xpointer==pure_origin,'ambiguous path opened a chapter')
+    receipts.native_manifest_does_not_guess_between_chapters=true
+    assert(os.remove(pure_collision))
+    while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
+    tap(1)
+end,function()
+    if not arrived(pure_target) then return false end
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ exact' and reader:getCurrentPage()>1
+        and not reader.weread.progress_sync.verified and not reader.weread._current_weread_book_id)
+    receipts.native_manifest_link_without_standard_catalog=true
+    backward()
+end,function()
+    if not arrived(pure_source) then return false end
+    assert(reader.rolling.xpointer==pure_origin)
+    assert(reader.link:onGoForwardLink())
+end,function()
+    if not arrived(pure_target) then return false end
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ exact')
+    receipts.native_manifest_history_exact=true
+    local host=reader.weread
+    local books=host.settings:get('books',{})
+    local native_book=books['900003'] or {book_id='900003',title='纯墨水屏跨章链接'}
+    local outline={{chapterUid=1,chapterIdx=1},{chapterUid=2,chapterIdx=2}}
+    assert(Content.save_catalog_cache(host.client,host.settings,native_book,outline))
+    books['900003']=native_book
+    host.settings:set('books',books);host.settings:flush()
+    local record=assert(require('weread.lib.read_access').load_cached_book(host.settings,'900003'))
+    local saved_outline=assert(Content.load_catalog_cache(host.client,host.settings,record))
+    assert(#saved_outline==2 and not saved_outline[2].files)
+    backward()
+end,function()
+    if not arrived(pure_source) then return false end
+    assert(reader.rolling.xpointer==pure_origin)
+    tap(1)
+end,function()
+    if not arrived(pure_target) then return false end
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ exact')
+    receipts.native_manifest_link_with_pathless_outline=true
+    local host=reader.weread
     host:openFile(path)
 end,function()
     if not arrived(path) then return false end

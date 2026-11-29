@@ -123,7 +123,7 @@ function M.fetch(client,settings,selected,book_id,uid,options)
         return {book_id=book_id,chapter_uid=uid,book_version=model.version,catalog_sha256=model.digest,
             reading_catalog_sha256=model.reading_digest,
             body=result.body,is_text=result.is_text,css=result.css,assets=result.assets,
-            body_parts=result.body_parts,style_parts=result.style_parts,
+            body_parts=result.body_parts,style_parts=result.style_parts,manifest_bound=result.manifest_bound,
             image_signatures_recognized=result.image_signatures_recognized,unusable_resources=result.unusable_resources,
             coordinate_source_authoritative=false,source_channel='eink'}
     end)

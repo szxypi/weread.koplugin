@@ -11,6 +11,7 @@ local CHUNK=65536
 local OPERATION='.native-operation'
 local RETIRING='.native-cleanup'
 local RENDER='OEBPS/text/chapter.xhtml'
+local ENTRY_LIMIT=16384
 M.RETIRING=RETIRING
 
 local function fs()
@@ -114,11 +115,37 @@ end
 local function hash(value)
     return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil
 end
+local function valid_source_files(files)
+    if type(files)~='table' or #files<1 or #files>64 then return false end
+    local seen,count,bytes={},0,0
+    for index,file in pairs(files) do
+        if not NativeProtocol.integer(index,1,#files) or type(file)~='string' or #file>1024
+            or not safe_text(file) or file:sub(1,1)=='/' or file:find('\\',1,true) or file:find('//',1,true)
+            or file:match('^[%a][%w+%.%-]*:') or not file:lower():match('%.x?html?$')
+            or ('/'..file..'/'):find('/./',1,true) or ('/'..file..'/'):find('/../',1,true) or seen[file] then return false end
+        seen[file]=true;count=count+1;bytes=bytes+#file+6
+        if bytes>8192 then return false end
+    end
+    return count==#files
+end
+local function same_source_files(first,second)
+    if first==second then return true end
+    if not first or not second or #first~=#second then return false end
+    for index,file in ipairs(first) do if second[index]~=file then return false end end
+    return true
+end
 local function entry_payload(entry)
-    return table.concat({'native-direct-entry-v1','owner='..entry.owner,'book='..entry.book_id,'chapter='..entry.chapter_uid,
+    local fields={entry.source_files and 'native-direct-entry-v2' or 'native-direct-entry-v1',
+        'owner='..entry.owner,'book='..entry.book_id,'chapter='..entry.chapter_uid,
         'version='..tostring(entry.book_version),'index='..(entry.chapter_idx and tostring(entry.chapter_idx) or '-'),
         'title='..entry.title,'missing='..tostring(entry.missing_images),'text='..entry.text_digest,
-        'source='..entry.source_sha256,''},'\n')
+        'source='..entry.source_sha256}
+    if entry.source_files then
+        fields[#fields+1]='source_catalog='..entry.source_catalog_sha256
+        for _,file in ipairs(entry.source_files) do fields[#fields+1]='file='..file end
+    end
+    fields[#fields+1]=''
+    return table.concat(fields,'\n')
 end
 local function valid_entry(entry,book_id,account)
     return type(entry)=='table' and type(entry.book_id)=='string' and entry.book_id==book_id
@@ -130,6 +157,8 @@ local function valid_entry(entry,book_id,account)
         and (entry.chapter_idx==nil or NativeProtocol.integer(entry.chapter_idx,0,1000000))
         and safe_text(entry.title) and NativeProtocol.integer(entry.missing_images,0,64)
         and hash(entry.text_digest) and hash(entry.source_sha256) and hash(entry.key)
+        and (entry.source_files==nil and entry.source_catalog_sha256==nil
+            or hash(entry.source_catalog_sha256) and valid_source_files(entry.source_files))
         and NativeProtocol.integer(entry.copy,0,M.MAX_COPIES-1)
         and (entry.catalog_sha256==nil and entry.catalog_order==nil and entry.catalog_count==nil
                 and entry.catalog_prev==nil and entry.catalog_next==nil
@@ -192,17 +221,23 @@ function M.read_raw_source(file,entry,format)
     return raw
 end
 local function read_entry(lfs,dir,key,copy,book_id,account,chapter_set)
-    local raw=read_file(lfs,dir..'/entry.txt',4096)
+    local raw=read_file(lfs,dir..'/entry.txt',ENTRY_LIMIT)
     if not raw then return nil end
     local payload,checksum=raw:match('^(.-)entry_digest=([a-f0-9]+)\n$')
     if not payload or not hash(checksum) then return nil end
-    local owner,book,uid,version,index,title,missing,text_digest,source=payload:match('^native%-direct%-entry%-v1\nowner=([a-f0-9]+)\nbook=([^\n]+)\nchapter=([^\n]+)\nversion=(%d+)\nindex=([^\n]+)\ntitle=([^\n]*)\nmissing=(%d+)\ntext=([a-f0-9]+)\nsource=([a-f0-9]+)\n$')
+    local schema,owner,book,uid,version,index,title,missing,text_digest,source,extra=payload:match('^native%-direct%-entry%-v([12])\nowner=([a-f0-9]+)\nbook=([^\n]+)\nchapter=([^\n]+)\nversion=(%d+)\nindex=([^\n]+)\ntitle=([^\n]*)\nmissing=(%d+)\ntext=([a-f0-9]+)\nsource=([a-f0-9]+)\n(.*)$')
     if not book or not version or not missing or index~='-' and not index:match('^%d+$')
         or chapter_set and chapter_set[uid]~=true then return nil end
     if Crypto.sha256_hex(payload)~=checksum then return nil end
     local entry={owner=owner,book_id=book,chapter_uid=uid,book_version=tonumber(version),
         chapter_idx=index~='-' and tonumber(index) or nil,title=title,missing_images=tonumber(missing),
         text_digest=text_digest,source_sha256=source,key=key,copy=copy}
+    if schema=='2' then
+        local digest,files=extra:match('^source_catalog=([a-f0-9]+)\n(.*)$')
+        if not hash(digest) then return nil end
+        entry.source_catalog_sha256,entry.source_files=digest,{}
+        for file in files:gmatch('file=([^\n]+)\n') do entry.source_files[#entry.source_files+1]=file end
+    end
     if not valid_entry(entry,book_id or entry.book_id,account) or entry_payload(entry)~=payload then return nil end
     return entry
 end
@@ -258,7 +293,9 @@ local function publish_entry(lfs,dir,entry,account)
     if existing then
         if existing.chapter_uid==entry.chapter_uid and existing.book_version==entry.book_version
             and existing.text_digest==entry.text_digest and existing.source_sha256==entry.source_sha256
-            and existing.title==entry.title and existing.missing_images==entry.missing_images then return existing end
+            and existing.title==entry.title and existing.missing_images==entry.missing_images
+            and existing.source_catalog_sha256==entry.source_catalog_sha256
+            and same_source_files(existing.source_files,entry.source_files) then return existing end
         return nil
     end
     if mode(lfs,dir..'/entry.txt') or mode(lfs,dir..'/entry.txt.part') then return false end
@@ -511,6 +548,60 @@ local function scan_list_entries(lfs,book_dir,account,book_id,current,selected_f
     return current()==true
 end
 
+function M.link_catalog(settings,account,source,current)
+    local book_id=source.book_id
+    if not valid_entry(source,book_id,account) or not source.source_files then return end
+    local lfs,book_dir=existing_book_dir(settings,account,book_id)
+    if not lfs then return end
+    local chapters,by_uid={},{}
+    local source_seen=false
+    local ok,complete=pcall(scan_list_entries,lfs,book_dir,account,book_id,current,nil,nil,function(entry)
+        if entry.book_version~=source.book_version or entry.source_catalog_sha256~=source.source_catalog_sha256
+            or not candidate_present(lfs,book_dir,entry) then return end
+        local uid=entry.chapter_uid
+        if uid==source.chapter_uid then
+            if entry.key==source.key and entry.copy==source.copy and entry_payload(entry)==entry_payload(source) then
+                source_seen=true
+            end
+            return
+        end
+        local previous=by_uid[uid]
+        if not previous then
+            local files={}
+            for index,file in ipairs(entry.source_files) do files[index]=file end
+            previous={chapterUid=uid,files=files,copies={entry}}
+            by_uid[uid]=previous;chapters[#chapters+1]=previous
+        elseif not same_source_files(previous.files,entry.source_files) then
+            -- Retain conflicting claims so a different UID cannot take their paths.
+            if not previous.conflict then
+                previous.conflict={}
+                for _,file in ipairs(previous.files) do previous.conflict[file]=true end
+            end
+            previous.copies=nil
+            for _,file in ipairs(entry.source_files) do
+                if not previous.conflict[file] then
+                    previous.files[#previous.files+1]=file;previous.conflict[file]=true
+                end
+            end
+        elseif previous.copies then
+            previous.copies[#previous.copies+1]=entry
+        end
+    end)
+    if not ok or not complete or not source_seen or #chapters==0 then return end
+    chapters[#chapters+1]={chapterUid=source.chapter_uid,files=source.source_files}
+    return chapters,function(uid)
+        local row=by_uid[uid]
+        if not row or not row.copies then return {} end
+        table.sort(row.copies,function(a,b)
+            if a.missing_images~=b.missing_images then return a.missing_images<b.missing_images end
+            if a.key~=b.key then return a.key<b.key end
+            return a.copy<b.copy
+        end)
+        for _,entry in ipairs(row.copies) do attach_ref(entry,read_ref(lfs,book_dir..'/'..name_of(entry),entry)) end
+        return row.copies
+    end
+end
+
 -- Catalog badges only need chapter IDs and a matching receipt and file size.
 -- Do not load outline data, change the presence marker or open EPUB content.
 function M.saved_chapter_ids(settings,account,book_id,current)
@@ -735,11 +826,15 @@ function M.identify(settings,account,path,current)
     entry.file_id=opened.file_id
     return attach_ref(entry,ref)
 end
-local function content_key(account,book,chapter,prepared)
+local function content_key(account,book,chapter,prepared,source_files)
     local parts={'native-direct-content-v1',account,prepared.book_id,prepared.chapter_uid,
         tostring(prepared.book_version),prepared.catalog_sha256,prepared.reading_catalog_sha256,
         prepared.source_sha256,Crypto.sha256_hex(prepared.xhtml),Crypto.sha256_hex(prepared.css),
         book.title,book.author,chapter.title,tostring(prepared.missing_images)}
+    if source_files then
+        parts[#parts+1]='native-source-files-v1'
+        for _,file in ipairs(source_files) do parts[#parts+1]=file end
+    end
     local seen,count,total={},0,0
     if #prepared.assets>2048 then return nil end
     for index in pairs(prepared.assets) do
@@ -794,7 +889,8 @@ function M.publish(settings,account,book,chapter,prepared,current,capacity)
         return nil,'invalid'
     end
     local lfs=fs();local root=Path.root(settings)
-    local key=content_key(account,book,chapter,prepared)
+    local source_files=valid_source_files(prepared.source_files) and prepared.source_files or nil
+    local key=content_key(account,book,chapter,prepared,source_files)
     if not lfs or not root or not key then return nil,'storage' end
     local book_dir,lease
     if capacity then
@@ -840,6 +936,9 @@ function M.publish(settings,account,book,chapter,prepared,current,capacity)
             book_id=book.book_id,chapter_uid=chapter.chapterUid,book_version=prepared.book_version,
             chapter_idx=chapter.chapterIdx,title=chapter.title,missing_images=prepared.missing_images,
             text_digest=text_digest,source_sha256=prepared.source_sha256,key=key,copy=index}
+        if source_files then
+            entry.source_files,entry.source_catalog_sha256=source_files,prepared.reading_catalog_sha256
+        end
         if chapter.catalog_order then
             entry.catalog_sha256,entry.catalog_order,entry.catalog_count=prepared.reading_catalog_sha256,
                 chapter.catalog_order,chapter.catalog_count

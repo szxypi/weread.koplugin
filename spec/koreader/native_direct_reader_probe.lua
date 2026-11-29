@@ -135,8 +135,16 @@ local cached=require('weread.lib.native_direct_cache')
 for _,result in ipairs({first,second}) do
     local pinned=assert(cached.identify(settings,scope.vid,result.path,function() return true end))
     assert(result.file_id==pinned.file_id)
-    for key,value in pairs(pinned) do assert(result.saved_entry[key]==value,'published copy did not match saved metadata') end
-    for key,value in pairs(result.saved_entry) do assert(pinned[key]==value,'published copy included unchecked metadata') end
+    assert(pinned.source_catalog_sha256==expected.reading_catalog_sha256 and #pinned.source_files==1
+        and pinned.source_files[1]=='text/37.html','download did not retain the manifest file ownership')
+    for key,value in pairs(pinned) do
+        if key=='source_files' then
+            assert(#result.saved_entry.source_files==1 and result.saved_entry.source_files[1]==value[1])
+        else
+            assert(result.saved_entry[key]==value,'published copy did not match saved metadata')
+        end
+    end
+    for key in pairs(result.saved_entry) do assert(pinned[key]~=nil,'published copy included unchecked metadata') end
 end
 local after=assert(lfs.attributes(first.path));assert(before.ino==after.ino and before.size==after.size)
 local receipt=assert(io.open(first.path:match('^(.*)/[^/]+$')..'/receipt.txt','wb'))

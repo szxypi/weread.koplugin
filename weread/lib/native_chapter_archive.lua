@@ -263,6 +263,7 @@ local function read_zip(file, password, opt)
             end
         end
     end
+    local manifest_bound=ordered~=nil
     if not ordered then
         if #bodies==1 then ordered=bodies
         else
@@ -305,7 +306,7 @@ local function read_zip(file, password, opt)
     end
     local style_data={}
     for _,style in ipairs(styles) do style_data[#style_data+1]=style.data end
-    return {body=body,is_text=ordered[1].text,css=table.concat(style_data,"\n"),assets=assets,
+    return {body=body,is_text=ordered[1].text,css=table.concat(style_data,"\n"),assets=assets,manifest_bound=manifest_bound,
         body_parts=part_sources,style_parts=styles,
         image_signatures_recognized=opt.images~=false and unusable_resources==0,unusable_resources=unusable_resources,
         coordinate_source_authoritative=false}

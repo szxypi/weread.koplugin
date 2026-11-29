@@ -24,7 +24,8 @@ READING_PACKAGE = archive([('text/37.html', READING_BODY), ('style/book.css', 'p
                            ('images/cover.png', PNG)])
 REMOTE_URL = 'https://img.qq.com/image.png?a=1&b=2'
 REMOTE_BODY = READING_BODY.replace(b'../images/cover.png', b'https://img.qq.com/image.png?a=1&amp;b=2')
-REMOTE_PACKAGE = archive([('text/37.html', REMOTE_BODY),
+REMOTE_PACKAGE = archive([('info.txt', json.dumps({'chapters': [{'chapterUid': 37, 'files': ['text/37.html']}]})),
+                          ('text/37.html', REMOTE_BODY),
                           ('style/book.css', 'p{background:url("' + REMOTE_URL + '")}')])
 REMOTE_ZERO_CSS_PACKAGE = archive([('text/37.html', REMOTE_BODY),
     ('style/book.css', 'html,body{font-size:0;color:black}.hidden{font-size:0}'

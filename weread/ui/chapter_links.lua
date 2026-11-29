@@ -122,6 +122,12 @@ local function offline_book(host,job,path,uid,file_id,file_stamp,opened,cache_co
         if not Open.matches_opened_file(path,file_stamp) then return end
     elseif Open.stamp(path)~=file_stamp then return end
     local book=ReadAccess.load_cached_book(host.settings,job.book_id)
+    if job.snapshot.kind=='native_sources' then
+        if current.native and current.native.chapter_uid==uid and current.native.source_catalog_sha256==job.catalog then
+            return book or {book_id=job.book_id}
+        end
+        return
+    end
     if not book or (current.native and current.native.chapter_uid~=uid
         or not current.native and ReadAccess.cached_chapter(book.cached_chapters,uid)~=path) then return end
     if Catalog.current(host,book,job.snapshot,Open.stamp) then return book end
@@ -319,9 +325,9 @@ local function download(host,job,result,book)
     if not ok or not started then fail(host,job) end
 end
 
-local function saved_target(host,job,result,current)
+local function saved_target(host,job,result,current,rows)
     local cache=require('weread.lib.native_direct_cache')
-    local rows=cache.list(host.settings,job.auth.vid,job.book_id,current,result.target_uid)
+    rows=rows or cache.list(host.settings,job.auth.vid,job.book_id,current,result.target_uid)
     for _i,entry in ipairs(rows or {}) do
         if result.source_version==0 or entry.book_version==0 or entry.book_version==result.source_version then
             local opened,html,recheck=cache.open_search(host.settings,job.auth.vid,entry,current)
@@ -415,16 +421,31 @@ local function prepare_history(job,uid,archive,read_saved)
 end
 local function prepare_offline(host,job)
     local book=ReadAccess.load_cached_book(host.settings,job.book_id)
-    if not book then return end
     local destination=job.destination
-    local chapters,digest,snapshot
-    if destination and Catalog.current(host,book,destination.snapshot,Open.stamp) then
+    local function current() return host.settings:auth_scope_matches(job.auth) end
+    local chapters,digest,snapshot,native_copies
+    local function use_native_catalog()
+        if not job.native or not job.native.source_catalog_sha256 then return false end
+        local rows,copies=require('weread.lib.native_direct_cache').link_catalog(host.settings,job.auth.vid,job.native,current)
+        if not rows then return false end
+        chapters,native_copies=rows,copies
+        digest,snapshot=job.native.source_catalog_sha256,{kind='native_sources'}
+        return true
+    end
+    if destination and destination.snapshot and destination.snapshot.kind=='native_sources' then
+        if not job.native or not destination.native or job.native.source_catalog_sha256~=destination.catalog
+            or destination.native.source_catalog_sha256~=destination.catalog then return {changed_history=true} end
+        digest,snapshot=destination.catalog,destination.snapshot
+    elseif destination and book and Catalog.current(host,book,destination.snapshot,Open.stamp) then
         digest,snapshot=destination.catalog,destination.snapshot
     else
         local catalog
-        catalog,snapshot=Catalog.read(host,book,Open.stamp)
-        if not snapshot or not dense(catalog,Task.MAX_CATALOG) or #catalog==0 then return end
-        chapters,digest=capture_catalog(host,catalog)
+        if book then catalog,snapshot=Catalog.read(host,book,Open.stamp) end
+        if snapshot and dense(catalog,Task.MAX_CATALOG) and #catalog>0 then
+            chapters,digest=capture_catalog(host,catalog)
+        elseif not destination then
+            use_native_catalog()
+        end
         if not chapters then return end
         if destination and digest~=destination.catalog then return {changed_history=true} end
     end
@@ -445,7 +466,7 @@ local function prepare_offline(host,job)
         local stamp=Open.stamp(path)
         if not stamp or path==job.path and stamp~=job.source_stamp then return end
         local opened,html=require('weread.lib.native_direct_cache').open_search(host.settings,job.auth.vid,entry,
-            function() return host.settings:auth_scope_matches(job.auth) end)
+            current)
         if opened and opened.path==path and opened.file_id==file_id and Open.stamp(path)==stamp then
             stamps[path]=stamp
             return {identity=opened,html=html,sha256=Crypto.sha256_hex(html)}
@@ -458,10 +479,21 @@ local function prepare_offline(host,job)
     else
         local read_source
         if job.native then
-            read_source=function(path,file_id) return read_saved(job.native,path,file_id) end
+            local checked,source,reason
+            read_source=function(path,file_id)
+                if not checked then source,reason=read_saved(job.native,path,file_id);checked=true end
+                return source,reason
+            end
         end
-        result=Task.prepare(link_input(job,book,chapters,uid),archive,read_source)
-        find_saved_target(host,job,result,job.source_stamp)
+        result=Task.prepare(link_input(job,native_copies and {} or book,chapters,uid),archive,read_source)
+        if not native_copies and (result.reason=='source_unavailable' or result.reason=='link_unavailable') and use_native_catalog() then
+            result=Task.prepare(link_input(job,{},chapters,uid),archive,read_source)
+        end
+        if native_copies then
+            if result.kind=='needs_download' then saved_target(host,job,result,current,native_copies(result.target_uid)) end
+        else
+            find_saved_target(host,job,result,job.source_stamp)
+        end
     end
     result.uid,result.catalog,result.snapshot=uid,digest,snapshot
     result.target_stamp=result.target_stamp or stamps[result.target_path]
