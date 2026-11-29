@@ -6,6 +6,7 @@ local Path=require('weread.lib.native_direct_path')
 local Contract=require('weread.lib.native_position_contract')
 local _=require('weread.lib.plugin_util').tr
 local M={}
+local CHECKPOINT_DELAY=60
 local function same_entry(entry,record)
     return type(entry)=='table' and type(record)=='table' and record.file_id==entry.file_id
         and record.book_id==entry.book_id and record.chapter_uid==entry.chapter_uid
@@ -37,6 +38,9 @@ local function dismiss(ctx)
     if ctx.dialog then local dialog=ctx.dialog;ctx.dialog=nil;UI:close(dialog) end
     ctx.replace_token=nil
 end
+local function cancel_autosave(ctx)
+    if ctx.autosave_task then UI:unschedule(ctx.autosave_task);ctx.autosave_task=nil end
+end
 local function warn(host)
     if host.showTransientInfo then
         host:showTransientInfo(_('Could not save the offline sync reminder. Your local reading page is kept.'),3)
@@ -55,7 +59,7 @@ local function visible(host,ctx,point)
     end)
     return ok and value==true
 end
-function M.checkpoint(host,replace_conflict,force)
+function M.checkpoint(host,replace_conflict,force,busy_timeout)
     local ctx=host._native_direct_reconnect
     if not ctx then return nil end
     local required=force or ctx.offline and ctx.dirty or ctx.pending_dirty
@@ -78,16 +82,36 @@ function M.checkpoint(host,replace_conflict,force)
         end
     end
     local ok,saved=pcall(require('weread.lib.native_direct_pending').save,host.library_db,host.settings,ctx.scope,
-        ctx.entry,point.xpointer,guard,ctx.record,estimate)
+        ctx.entry,point.xpointer,guard,ctx.record,estimate,busy_timeout)
     lease:release()
     if not ok then return false end
     if not saved then return false end
     ctx.record={file_id=ctx.entry.file_id,book_id=ctx.entry.book_id,chapter_uid=ctx.entry.chapter_uid,
         version=ctx.entry.book_version,source_sha256=ctx.entry.source_sha256,key=ctx.entry.key,
         copy=ctx.entry.copy,xpointer=point.xpointer}
+    ctx.autosave_record=ctx.record
+    cancel_autosave(ctx)
     ctx.pending_dirty=false;ctx.unsaved=nil;ctx.conflict=nil
     if ctx.offline then ctx.baseline=point;ctx.dirty=false end
     return true
+end
+local function can_autosave(ctx)
+    return ctx.offline and ctx.dirty and ctx.entry and ctx.reminder_loaded and not ctx.conflict and not ctx.pending_dirty
+        and (not ctx.record or ctx.autosave_record==ctx.record)
+end
+local function schedule_autosave(host,ctx)
+    if ctx.autosave_task or not can_autosave(ctx) then return end
+    -- Keep one deadline across repeated page turns. Read the latest page once
+    -- when it expires, and leave a busy database to the normal checkpoints.
+    local function save()
+        if ctx.autosave_task~=save then return end
+        ctx.autosave_task=nil
+        if not same_reader(host,ctx) or host._weread_suspended or ctx.dialog or ctx.task
+            or not can_autosave(ctx) or online(host) then return end
+        if M.checkpoint(host,false,false,0)==true then ctx.dismissed=nil end
+    end
+    ctx.autosave_task=save
+    UI:scheduleIn(CHECKPOINT_DELAY,save)
 end
 local function offer_replace(host,ctx,entry,point)
     if not point or not ctx.record or ctx.pending_dirty and not Context.same_location(ctx.unsaved,point) then
@@ -130,7 +154,10 @@ function M.open_manual(host,entry,record)
     local identity=require('weread.lib.book_file_identity').read_document(ctx.document,entry.book_id)
     if identity.book_id~=entry.book_id or identity.file_id~=entry.file_id
         or identity.book_version~=entry.book_version then return false end
-    ctx.entry=entry;ctx.record=record
+    local accepted=ctx.autosave_record and ctx.record==ctx.autosave_record and same_entry(entry,ctx.record)
+        and record and record.xpointer==ctx.record.xpointer
+    ctx.entry=entry;ctx.record=record;ctx.autosave_record=accepted and record or nil
+    ctx.reminder_loaded=true
     if ctx.pending_dirty or ctx.offline and ctx.dirty then
         if ctx.record then
             return offer_replace(host,ctx,entry,location(ctx))
@@ -146,13 +173,21 @@ function M.open_manual(host,entry,record)
     if not ctx.pending then return false end
     return M.connected(host,true)
 end
-function M.bind(host,entry,record,weights)
+function M.bind(host,entry,record,weights,reminder_loaded)
     local ctx=host._native_direct_reconnect
     if not ctx or not current(host,ctx) then return end
     if weights or not ctx.entry or ctx.entry.file_id~=entry.file_id then ctx.weights=weights end
     ctx.entry=entry
-    if same_entry(entry,record) then ctx.record=record end
+    if same_entry(entry,record) and not (ctx.autosave_record and ctx.autosave_record==ctx.record) then
+        ctx.record=record
+        -- An older reminder on a different page remains available for review.
+        if ctx.baseline.xpointer==record.xpointer or not ctx.dirty and visible(host,ctx,record.xpointer) then
+            ctx.autosave_record=record
+        end
+    end
+    if reminder_loaded then ctx.reminder_loaded=true end
     if ctx.pending_dirty and M.checkpoint(host)==false then warn(host) end
+    schedule_autosave(host,ctx)
     if ctx.record and online(host) and not ctx.offline and not ctx.dismissed then
         ctx.pending=location(ctx);M.connected(host)
     end
@@ -168,13 +203,13 @@ function M.synced(host,entry,point)
     local record=ctx.record
     local function guard() return current(host,ctx) and Context.same_location(point,location(ctx)) end
     if require('weread.lib.native_direct_pending').remove(host.library_db,host.settings,ctx.scope,entry,record,guard) then
-        ctx.record=nil;ctx.dismissed=nil
+        ctx.record=nil;ctx.autosave_record=nil;ctx.dismissed=nil
     end
 end
 function M.cancel(host)
     local ctx=host._native_direct_reconnect
     if not ctx then return end
-    host._native_direct_reconnect=nil;dismiss(ctx)
+    host._native_direct_reconnect=nil;cancel_autosave(ctx);dismiss(ctx)
 end
 function M.ready(host)
     M.cancel(host)
@@ -204,6 +239,7 @@ function M.view_changed(host)
         if not ctx.offline then ctx.offline=true end
         ctx.dirty=not Context.same_location(ctx.baseline,now)
         if not ctx.dirty and not ctx.pending_dirty then ctx.conflict=nil end
+        schedule_autosave(host,ctx)
     else
         ctx.baseline=now
         local config=host.settings:get('sync',{})
@@ -224,6 +260,7 @@ end
 function M.suspend(host)
     local ctx=host._native_direct_reconnect
     if ctx then
+        cancel_autosave(ctx)
         if M.checkpoint(host)==false then warn(host) end
         dismiss(ctx)
     end
@@ -237,6 +274,7 @@ function M.connected(host,manual)
     if not now then M.cancel(host);return end
     local settings=host.settings:get('sync',{})
     if not manual then
+        cancel_autosave(ctx)
         local changed=ctx.offline and ctx.dirty and not Context.same_location(ctx.baseline,now)
         ctx.offline=false;ctx.baseline=now;ctx.dirty=false
         if changed then ctx.pending=now;ctx.unsaved=now;ctx.pending_dirty=true end
@@ -286,7 +324,7 @@ function M.connected(host,manual)
                         local called,removed=pcall(require('weread.lib.native_direct_pending').remove,
                             host.library_db,host.settings,ctx.scope,entry,record,guard)
                         close_confirm()
-                        if called and removed then ctx.record=nil;ctx.conflict=nil end
+                        if called and removed then ctx.record=nil;ctx.autosave_record=nil;ctx.conflict=nil end
                         if host.showInfo then host:showInfo(_(called and removed and 'Offline reminder removed.'
                             or 'Could not remove the offline reminder. It was kept.')) end
                     end,
@@ -306,7 +344,9 @@ function M.connected(host,manual)
                     local moved=require('weread.lib.reader_position').goto_xpointer(ctx.reader,ctx.record.xpointer)
                     if moved and current(host,ctx) and visible(host,ctx,ctx.record.xpointer) then
                         ctx.dismissed=nil;ctx.pending=location(ctx)
-                        if manual and ctx.offline then ctx.baseline=ctx.pending;ctx.dirty=false end
+                        if manual and ctx.offline then
+                            ctx.baseline=ctx.pending;ctx.dirty=false;ctx.autosave_record=ctx.record
+                        end
                         M.connected(host,manual);return
                     end
                 end

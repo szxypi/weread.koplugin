@@ -2,8 +2,9 @@ package.path='./?.lua;'..package.path
 local checks=0
 local function expect(value,message) checks=checks+1;assert(value,message) end
 local tasks,shown,closed={},nil,0
+local delays={}
 package.preload['ui/uimanager']=function() return {
-    scheduleIn=function(_,_,task) tasks[#tasks+1]=task end,
+    scheduleIn=function(_,delay,task) tasks[#tasks+1]=task;delays[task]=delay end,
     unschedule=function(_,task) for i=#tasks,1,-1 do if tasks[i]==task then table.remove(tasks,i) end end end,
     show=function(_,dialog) shown=dialog end,
     close=function(_,dialog) closed=closed+1;if shown==dialog then shown=nil end end,
@@ -23,9 +24,11 @@ package.preload['weread.lib.reader_position']=function() return {goto_xpointer=f
     if point=='xp2' then page=2;return true end;return false end} end
 package.preload['weread.ui.native_direct_navigation']=function() return {open_position=function(_,action) invoked=action end} end
 local saved;local save_fails=false;local lease_allowed=true
+local save_calls,idle_timeout=0,nil
 package.preload['weread.lib.native_direct_pending']=function() return {
     read=function(_,_,_,_,guard) return guard() and saved or nil end,
-    save=function(_,_,_,entry,point,guard,expected)
+    save=function(_,_,_,entry,point,guard,expected,_estimate,busy_timeout)
+        save_calls=save_calls+1;idle_timeout=busy_timeout
         if save_fails or not guard() then return false end
         if saved and (not expected or saved.xpointer~=expected.xpointer) or not saved and expected then return false end
         saved={file_id=entry.file_id,book_id=entry.book_id,chapter_uid=entry.chapter_uid,version=entry.book_version,
@@ -42,7 +45,7 @@ package.preload['weread.lib.native_direct_cache']=function() return {acquire=fun
     valid_entry=function(entry,id,vid) return entry and entry.book_id==id and vid=='123' end} end
 local Reconnect=require('weread.ui.native_direct_reconnect')
 local function fixture(connected,enabled)
-    tasks={};shown=nil;closed=0;invoked=nil;page=1
+    tasks={};delays={};shown=nil;closed=0;invoked=nil;page=1;save_calls=0;idle_timeout=nil
     local state={online=connected,enabled=enabled,account='owner',scope={vid='123',epoch=1},account_checks=0}
     local host={ui={document={file='/native.epub'},view={view_mode='page'}},_reader_session_gen=1,
         library_db={accountKey=function() return state.account end},
@@ -301,5 +304,59 @@ host=reopened_old();host._native_direct_reconnect.pending_dirty=true
 host._native_direct_reconnect.unsaved={xpointer='xp3'}
 expect(Reconnect.checkpoint(host,true,true)==false and saved.xpointer=='xp2',
     'forced replacement accepted an unsaved location from another page')
+Reconnect.cancel(host)
+local function offline_reader(start_page)
+    local reader,state=fixture(false,false)
+    page=start_page or 1
+    reader.ui.document.identity={book_id='42',file_id='file',book_version=1}
+    reader.ui.document.isXPointerInCurrentPage=function(_,point) return point=='xp'..page end
+    expect(Reconnect.ready(reader))
+    return reader,state
+end
+saved=nil;host=offline_reader()
+Reconnect.bind(host,entry);page=2;Reconnect.view_changed(host)
+expect(#tasks==0,'early file identity started saving before loading the reminder')
+Reconnect.bind(host,entry,nil,nil,true)
+expect(#tasks==1 and delays[tasks[1]]==60,'saved chapter did not schedule one bounded checkpoint')
+local save_task=tasks[1]
+for next_page=3,20 do page=next_page;Reconnect.view_changed(host) end
+expect(#tasks==1 and tasks[1]==save_task and save_calls==0,'repeated turns wrote or postponed the checkpoint')
+pump()
+expect(saved and saved.xpointer=='xp20' and save_calls==1 and idle_timeout==0,'idle checkpoint did not save the latest page')
+expect(#tasks==0 and not host._native_direct_reconnect.dirty,'checkpoint kept running on an unchanged page')
+page=21;Reconnect.view_changed(host);pump()
+expect(saved.xpointer=='xp21' and save_calls==2,'same session could not advance its checkpoint')
+Reconnect.cancel(host)
+
+host=offline_reader()
+Reconnect.bind(host,entry,saved,nil,true);page=2;Reconnect.view_changed(host)
+expect(#tasks==0 and saved.xpointer=='xp21','automatic checkpoint replaced a reminder from a different page')
+Reconnect.cancel(host)
+host=offline_reader(21)
+Reconnect.bind(host,entry,saved,nil,true);page=22;Reconnect.view_changed(host);pump()
+expect(saved.xpointer=='xp22' and save_calls==1,'reading from a saved page did not advance its checkpoint')
+Reconnect.cancel(host)
+
+for _,stale in ipairs({'account','file','network','return','close','suspend'}) do
+    saved=nil;host,s=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
+    page=2;Reconnect.view_changed(host)
+    local expired=assert(tasks[1])
+    if stale=='account' then s.account='other'
+    elseif stale=='file' then host.ui.document.file='/another.epub'
+    elseif stale=='network' then s.online=true
+    elseif stale=='return' then page=1;Reconnect.view_changed(host)
+    elseif stale=='close' then Reconnect.cancel(host)
+    else Reconnect.suspend(host) end
+    expired()
+    expect(save_calls==(stale=='suspend' and 1 or 0),'stale timer wrote a position: '..stale)
+    expect(stale~='suspend' or saved.xpointer=='xp2' and idle_timeout==nil,'suspend did not keep its immediate checkpoint')
+    Reconnect.cancel(host)
+end
+saved=nil;host=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
+page=2;Reconnect.view_changed(host);save_fails=true;pump();save_fails=false
+expect(not saved and save_calls==1 and #tasks==0 and host._native_direct_reconnect.dirty,
+    'failed idle save changed the reminder or left a retry running')
+page=3;Reconnect.view_changed(host);pump()
+expect(saved and saved.xpointer=='xp3' and save_calls==2,'next offline page did not recover from a temporary storage failure')
 Reconnect.cancel(host)
 print('PASS: native offline reconnect choices and session guards ('..checks..' checks)')

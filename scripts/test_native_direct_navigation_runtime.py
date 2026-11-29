@@ -8,9 +8,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 import test_native_full_book_runtime as fixture
 from run_persistent_ui_probe import extract_candidate
+from process_loss_runtime import enable_subreaper, kill_reader_session
 
 class Handler(fixture.Handler):
     def dispatch(self):
@@ -56,6 +58,34 @@ def frame(child,marker):
     lines=[line for line in child.stdout.splitlines() if line.startswith(marker)]
     assert len(lines)==1
     return json.loads(lines[0][len(marker):])
+
+def verify_offline_process_loss(runtime, env, payload, profile):
+    enable_subreaper()
+    command=[str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_pending_reader_probe.lua'),str(REPO)]
+    marker=profile/'offline-checkpoint-ready'
+    trace=profile/'offline-checkpoint.log'
+    with trace.open('w') as log:
+        child=subprocess.Popen(command,cwd=runtime,env=env,text=True,stdin=subprocess.PIPE,
+                               stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+        try:
+            child.stdin.write(json.dumps(dict(payload,stage='crash_checkpoint')))
+            child.stdin.close()
+            deadline=time.monotonic()+105
+            while not marker.is_file():
+                if child.poll() is not None or time.monotonic()>=deadline:
+                    raise AssertionError(trace.read_text()[-6000:])
+                time.sleep(.05)
+            anchor=json.loads(marker.read_text())['anchor']
+            assert isinstance(anchor,str) and 1<=len(anchor)<=4096
+        finally:
+            if child.poll() is None:
+                kill_reader_session(child)
+        assert child.returncode==-9,'reader exited without the isolated crash'
+    reopened=subprocess.run(command,input=json.dumps(dict(payload,stage='crash_reopen',anchor=anchor)),
+                            text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
+    assert frame(reopened,'WEREAD_DIRECT_PENDING_READER=')==dict(ok=True,stage='crash_reopen',network_blocked=True)
+    print('PASS: timed offline checkpoint, SIGKILL, and exact restoration at '
+          f'{env["EMULATE_READER_W"]}x{env["EMULATE_READER_H"]}',flush=True)
 
 def run(runtime, selected=None):
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
@@ -120,6 +150,7 @@ def run_cases(runtime,server,candidate,selected):
                             child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_pending_reader_probe.lua'),str(REPO)],
                                 input=json.dumps(dict(payload,stage=stage)),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
                             assert frame(child,'WEREAD_DIRECT_PENDING_READER=')==dict(ok=True,stage=stage,network_blocked=True)
+                        verify_offline_process_loss(runtime,env,payload,Path(root))
                     else:
                         result=frame(child,'WEREAD_DIRECT_NAV_RESULT=')
                         assert result['ok'] and result['mode']==mode

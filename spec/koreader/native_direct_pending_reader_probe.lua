@@ -1,4 +1,4 @@
--- Three isolated ReaderUI processes share only their synthetic local profile.
+-- Isolated ReaderUI processes share only their local test profile.
 require('jit').off();require('ffi').log=function() end;require('setupkoenv')
 local owner_test=os.getenv('WEREAD_DIRECT_OWNER_TMPFS')=='1'
 assert(os.getenv('WEREAD_SYNTHETIC')=='1' or owner_test)
@@ -18,12 +18,16 @@ else
     local scope=settings:get_auth_scope()
     assert(scope and scope.vid==input.vid and settings:auth_scope_matches(scope))
 end
-local manual=input.stage=='manual_offline' or input.stage=='manual_restore' or input.stage=='manual_discard'
+local crash_reopen=input.stage=='crash_reopen'
+local crash_checkpoint=input.stage=='crash_checkpoint'
+assert(not owner_test or not (crash_checkpoint or crash_reopen))
+local manual=input.stage=='manual_offline' or input.stage=='manual_restore' or input.stage=='manual_discard' or crash_reopen
     or input.stage=='manual_conflict' or input.stage=='conflict_cancel_close' or input.stage=='reopen_replace'
 local sync=settings:get('sync',{});sync.pull_on_open=not manual;sync.upload_on_close=false;sync.upload_interval_minutes=0
 settings:set('sync',sync);settings:flush()
 local Common=require('weread.ui.common')
-Common.isNetworkConnected=function() return input.stage~='save' and not manual end;Common.isNetworkOnline=Common.isNetworkConnected
+Common.isNetworkConnected=function() return input.stage~='save' and not manual and not crash_checkpoint end
+Common.isNetworkOnline=Common.isNetworkConnected
 local loader=require('pluginloader');loader.enabled_plugins,loader.disabled_plugins,loader.loaded_plugins={},{},{}
 for _,entry in ipairs(loader:_discover()) do if entry.name=='weread' then loader:_load{entry} end end
 assert(#loader.enabled_plugins==1)
@@ -48,7 +52,25 @@ local function estimate()
     local _,values=host.library_db:getShelfProgress({owner.entry.book_id},true)
     return values and values[owner.entry.book_id]
 end
-if input.stage=='save' then
+if crash_checkpoint then
+    assert(owner.reminder_loaded and not read(),'crash fixture started with a saved reminder')
+    assert(reader.document:getPageCount()>=5,'crash fixture needs five pages')
+    local started=socket.gettime()
+    reader.rolling:onGotoPage(2);host:onPageUpdate()
+    reader.rolling:onGotoPage(4);host:onPageUpdate()
+    reader.rolling:onGotoPage(5);host:onPageUpdate()
+    assert(owner.autosave_task and not owner.record and not read(),'page turns saved before the timer')
+    local anchor=assert(require('weread.lib.source_context').location(reader.document,'page')).xpointer
+    pump(function() return owner.record~=nil end)
+    assert(socket.gettime()-started>=59 and read().xpointer==anchor,'timer did not save the latest offline page')
+    local marker=home..'/offline-checkpoint-ready'
+    local file=assert(io.open(marker..'.tmp','w'))
+    assert(file:write(json.encode{anchor=anchor}));assert(file:close())
+    assert(os.rename(marker..'.tmp',marker))
+    -- Remain alive with the document open. The supervisor ends this session
+    -- abruptly so neither KOReader nor the plugin can save during close.
+    pump(function() return false end)
+elseif input.stage=='save' then
     for _,size in ipairs({48,72,96}) do
         if reader.document:getPageCount()>=3 then break end
         assert(reader.font:onSetFontSize(size));UI:forceRePaint()
@@ -93,8 +115,9 @@ if input.stage=='save' then
     end
 elseif manual then
     local record=assert(read())
+    if crash_reopen then assert(record.xpointer==input.anchor,'reopened profile lost its idle checkpoint') end
     if input.stage=='manual_conflict' or input.stage=='conflict_cancel_close' then reader.rolling:onGotoPage(1);host:onPageUpdate() end
-    if input.stage=='manual_restore' or input.stage=='reopen_replace' then
+    if input.stage=='manual_restore' or input.stage=='reopen_replace' or crash_reopen then
         assert(not reader.document:isXPointerInCurrentPage(record.xpointer),'manual restore did not start on another page')
     elseif input.stage=='manual_conflict' or input.stage=='conflict_cancel_close' then
         assert(not reader.document:isXPointerInCurrentPage(record.xpointer) and owner.dirty,'offline conflict was not established')
@@ -149,7 +172,7 @@ elseif manual then
             'confirmed replacement did not preserve the reopened current page')
         record=updated
     end
-    if input.stage=='manual_restore' then
+    if input.stage=='manual_restore' or crash_reopen then
         assert(owner.dialog:getButtonById('reconnect_restore')):onTapSelectButton()
         pump(function() return owner.dialog and owner.dialog:getButtonById('reconnect_later') end)
         assert(reader.document:isXPointerInCurrentPage(record.xpointer),'manual offline restore missed the saved page')

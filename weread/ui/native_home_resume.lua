@@ -161,7 +161,7 @@ local function record(host,opened_at)
         if type(entry)~='table' or not Cache.valid_entry(entry,entry.book_id,scope.vid) then M.cancel(host);return end
         if not matches_document(document,entry) then M.cancel(host);return end
         local reconnect=package.loaded['weread.ui.native_direct_reconnect']
-        if reconnect and host._native_direct_reconnect then reconnect.bind(host,entry,value.pending,value.weights) end
+        if reconnect and host._native_direct_reconnect then reconnect.bind(host,entry,value.pending,value.weights,true) end
         if save_recent(host,host.settings:get_book(entry.book_id),entry,owner,ctx.at) then
             host._native_home_verified_open=nil
         end

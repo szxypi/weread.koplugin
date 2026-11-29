@@ -149,13 +149,14 @@ function M.mark(library,settings,scope,book,entries,guard)
 end
 -- expected=nil means the caller observed no prior reminder. An existing row
 -- may only be replaced if it still matches the caller's full snapshot.
-function M.save(library,settings,scope,entry,xpointer,guard,expected,estimate)
+function M.save(library,settings,scope,entry,xpointer,guard,expected,estimate,busy_timeout)
     if not valid_entry(entry,scope) or not pointer(xpointer) or not current(library,settings,scope,guard)
         or type(library.open)~='function' then return false end
     local opened,db=pcall(library.open,library);if not opened or not db then return false end
     local transaction=false
     local ok=pcall(function()
-        db:exec('PRAGMA busy_timeout=200');db:exec('PRAGMA synchronous=FULL')
+        db:exec(busy_timeout==0 and 'PRAGMA busy_timeout=0' or 'PRAGMA busy_timeout=200')
+        db:exec('PRAGMA synchronous=FULL')
         db:exec([[CREATE TABLE IF NOT EXISTS native_direct_offline_pending (
             file_id TEXT PRIMARY KEY NOT NULL,book_id TEXT NOT NULL,chapter_uid TEXT NOT NULL,version INTEGER NOT NULL,
             source_sha256 TEXT NOT NULL,cache_key TEXT NOT NULL,copy INTEGER NOT NULL,xpointer TEXT NOT NULL)]])
