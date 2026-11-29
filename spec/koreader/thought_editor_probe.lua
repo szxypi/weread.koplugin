@@ -192,11 +192,13 @@ local ok,reason=pcall(function()
         local owner=open(false);select(owner,'synthetic-mark');tap(owner,'thought_create')
         owner.editor.input:setInputText('合成本机草稿 😀\n可在离线后继续。');expect(TextSmoke.input(owner.editor.input,{['😀']=true})==1);shot('draft')
         tap(owner,'save_thought_draft');notice(owner);expect(#journal:drafts()==1 and state().posts==0)
+        local initial=assert(journal:drafts()[1])
         local list=draft_list(owner);list:onMenuSelect(list.item_table[1]);tap(owner,'resume_thought_draft')
         expect(owner.editor.input:getInputText():find('合成本机草稿',1,true))
         -- Reopen the same saved draft through the account-wide notebook with
         -- no current book and no network. The exact cached mark must match.
         UI:close(owner.editor.input);expect(not owner.editor and #journal:drafts()==1)
+        expect(journal:drafts()[1].token==initial.token and journal:drafts()[1].serial==initial.serial)
         online=false;local before=state().requests
         local Catalog=require('weread.ui.notebook_catalog')
         local function choose_draft(screenshot)
@@ -229,9 +231,12 @@ local ok,reason=pcall(function()
         local preview_pid=preview_worker.job.pid
         local pulse=false;UI:scheduleIn(.1,function() pulse=true end)
         wait(function() return pulse and gate[0]==1 end)
-        Catalog.cancel(plugin);gate[1]=1
+        plugin:onSuspend();gate[1]=1
         wait(function() return preview_worker.runner.done(preview_pid) end)
-        expect(not stopped.editor and not stopped.menu._shelf_popup and journal:drafts()[1].token==saved.token)
+        expect(plugin._notebook_owner==stopped and not stopped.editor and not stopped.menu._shelf_popup
+            and journal:drafts()[1].token==saved.token)
+        plugin:onResume()
+        Catalog.cancel(plugin)
         Journal.draft_previews=previews;gate[0],gate[1]=0,0
         local read=Cache.read
         Cache.read=function(...)
@@ -269,7 +274,9 @@ local ok,reason=pcall(function()
         UI:close(UI:getTopmostVisibleWidget());online=true;confirm(owner);notice(owner)
         expect(state().posts==1 and #state().snapshot.reviews==2 and journal:read().phase=='idle' and #journal:drafts()==0)
         report.phase='edit'
-        owner=open(true);select(owner,'synthetic-created');tap(owner,'thought_edit');owner.editor.input:setInputText('合成编辑后想法 😀\n第二行仍完整。')
+        owner=open(true);select(owner,'synthetic-created');tap(owner,'thought_edit')
+        UI:close(owner.editor.input);expect(not owner.editor and #journal:drafts()==0 and state().posts==1)
+        select(owner,'synthetic-created');tap(owner,'thought_edit');owner.editor.input:setInputText('合成编辑后想法 😀\n第二行仍完整。')
         tap(owner,'submit_thought');wait(function() return owner.editor.service.preview end);expect(TextSmoke.emoji(owner.editor.dialog.box_widget,{['😀']=true})==1);shot('confirm-edit');fault('lost_ack')
         confirm(owner);notice(owner)
         expect(state().posts==2 and state().snapshot.reviews[2].content=='合成编辑后想法 😀\n第二行仍完整。' and journal:read().phase=='idle')

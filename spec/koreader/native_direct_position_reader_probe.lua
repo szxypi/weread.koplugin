@@ -141,7 +141,11 @@ if input.mode:find('^selection_direct_notebook_draft') then
     end
     catalog.cancel(host)
     assert(not host._my_marks_owner and not host._notebook_owner and not host.ui.document)
-    if not submit then assert(assert(journal:draft(original.draft_key)).content==original.content) end
+    if not submit then
+        local retained=assert(journal:draft(original.draft_key))
+        assert(retained.content==original.content and retained.token==original.token and retained.serial==original.serial,
+            'viewing and closing a notebook draft rewrote it')
+    end
     local lease=assert(require('weread.lib.native_direct_cache').acquire(host.settings,scope.vid,owner.id));lease:release()
     print('WEREAD_POSITION_READER='..json.encode{ok=true,mode=input.mode})
     return
@@ -334,6 +338,26 @@ if input.mode:find('^selection_direct') then
                     elseif input.mode~='selection_direct_thought_web_index_changed' then
                         owner.editor.input:setInputText('Synthetic private thought')
                     end
+                    if input.mode=='selection_direct_thought_suspend' then
+                        local Store=require('weread.lib.thought_edit_store')
+                        local journal=Store:new(host.library_db,host.client)
+                        local key=Store.draft_key(owner.id,'create',owner.reference.bookmarkId)
+                        assert(not journal:draft(key))
+                        local page=reader:getCurrentPage()
+                        host:onSuspend()
+                        assert(not owner.editor and not host._selection_thought_owner)
+                        local draft=assert(journal:draft(key))
+                        assert(draft.content=='Synthetic private thought' and journal:read().phase=='idle')
+                        local lease=assert(require('weread.lib.native_direct_cache').acquire(host.settings,scope.vid,owner.id))
+                        lease:release()
+                        host:onResume()
+                        local mark=assert(local_overlay().records[1])
+                        local text=reader.document:getTextFromXPointers(mark.pos0,mark.pos1)
+                        assert(reader:getCurrentPage()==page and text:find(quote,1,true) and mark.draft.token==draft.token,
+                            'suspend lost the reading page or the draft quote')
+                        print('WEREAD_POSITION_READER='..json.encode{ok=true,mode=input.mode})
+                        return
+                    end
                     if input.mode=='selection_direct_thought_offline_locked' then
                         local cache=require('weread.lib.native_direct_cache')
                         assert(not cache.acquire(host.settings,owner.scope.vid,owner.id),'open thought editor did not protect its chapter')
@@ -341,6 +365,8 @@ if input.mode:find('^selection_direct') then
                     if save_draft then
                         tap('save_thought_draft');wait(function() return not owner.editor end)
                         assert(host.checked_message==tr('Thought draft saved on this device.'));host.checked_message=nil
+                        local journal=require('weread.lib.thought_edit_store'):new(host.library_db,host.client)
+                        local saved=assert(assert(journal:drafts())[1])
                         local drafts_action
                         for _,item in ipairs(owner.menu.item_table) do if item.text==tr('Local thought drafts') then drafts_action=item.callback;break end end
                         assert(drafts_action);drafts_action()
@@ -353,6 +379,9 @@ if input.mode:find('^selection_direct') then
                         host.isNetworkOnline=network
                         assert(owner.editor.input:getInputText()=='Synthetic private thought','direct draft did not restore')
                         require('weread.ui.thought_editor').cancel(host,owner)
+                        local retained=assert(journal:draft(saved.draft_key))
+                        assert(retained.token==saved.token and retained.serial==saved.serial,
+                            'unchanged local draft was saved again when closing its editor')
                         if input.mode=='selection_direct_thought_offline_locked' then
                             local lease=assert(require('weread.lib.native_direct_cache').acquire(host.settings,owner.scope.vid,owner.id))
                             lease:release()

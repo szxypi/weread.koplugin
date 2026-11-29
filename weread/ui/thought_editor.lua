@@ -27,12 +27,21 @@ local function drafts_changed(host,book)
 end
 local function save(ctx,text)
     if ctx.operation=='delete' then return true end
-    if not local_current(ctx) or not Contract.valid_content(text) then return false end
+    if not Contract.valid_content(text) then return false,'invalid_content' end
+    if not local_current(ctx) then return false end
     local draft=ctx.journal:save_draft(ctx.owner.id,ctx.operation,ctx.reference_id,ctx.base_hash,text,ctx.draft and ctx.draft.token or false)
     if not draft then return false end
-    ctx.draft,ctx.text=draft,text
+    ctx.draft,ctx.text,ctx.saved_input=draft,text,text
     if ctx.reference.selection then drafts_changed(ctx.host,ctx.owner.id) end
     return true
+end
+local function save_on_close(ctx,input)
+    local text=input:getInputText()
+    if text==ctx.saved_input then return end
+    local saved,reason=save(ctx,text)
+    if not saved and reason~='invalid_content' and local_current(ctx) then
+        ctx.host:showInfo(_('Could not save this draft. It may have changed elsewhere, or storage is full.'))
+    end
 end
 local function cancel_drafts_read(ctx)
     local job=ctx.draft_job
@@ -53,10 +62,7 @@ end
 function M.cancel(_host,owner)
     local ctx=owner.editor;if not ctx then return end
     if ctx.input and ctx.dialog==ctx.input then
-        local text=ctx.input:getInputText()
-        if Contract.valid_content(text) and not save(ctx,text) and local_current(ctx) then
-            ctx.host:showInfo(_('Could not save this draft. It may have changed elsewhere, or storage is full.'))
-        end
+        save_on_close(ctx,ctx.input)
     end
     local dialog=ctx.dialog;detach(ctx)
     if Popup.current(owner.menu,dialog) then Popup.close(owner.menu) end
@@ -70,12 +76,7 @@ local function show(ctx,dialog,input)
     local closed=dialog.onCloseWidget
     dialog.onCloseWidget=function(instance,...)
         if ctx.dialog==instance and ctx.owner.editor==ctx then
-            if ctx.input==instance then
-                local text=instance:getInputText()
-                if Contract.valid_content(text) and not save(ctx,text) and local_current(ctx) then
-                    ctx.host:showInfo(_('Could not save this draft. It may have changed elsewhere, or storage is full.'))
-                end
-            end
+            if ctx.input==instance then save_on_close(ctx,instance) end
             detach(ctx)
         end
         if closed then return closed(instance,...) end
@@ -196,6 +197,7 @@ function M.start(host,owner,operation,reference,current,redraw,restore,source)
     end
     ctx.draft=draft
     local input=draft and draft.content or operation=='edit' and reference.content or ''
+    ctx.saved_input=input
     local dialog
     dialog=require('weread.ui.thought_text').input{title=_(operation=='create' and 'Write private thought' or 'Edit this thought'),input=input,
         input_type='text',allow_newline=true,use_available_height=true,

@@ -824,6 +824,8 @@ function M:onSuspend()
     if self.closeOfflineTimeUI then self:closeOfflineTimeUI() end
     personal_action(self,'suspend')
     selection_action(self,'cancel')
+    local notebook=self._notebook_owner
+    if notebook and notebook.editor then require('weread.ui.thought_editor').cancel(self,notebook) end
     excerpt_action(self,'cancel')
     require('weread.ui.mp_reader_open').cancel(self)
     if self._read_resume_token then require('weread.ui.read_resume').cancel(self) end

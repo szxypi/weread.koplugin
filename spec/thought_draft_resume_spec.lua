@@ -35,6 +35,7 @@ package.preload['weread.lib.thought_edit_store']=function() return {new=function
     end,
     save_draft=function(_self,_book,_operation,_reference,_base,content,expected)
         if state.require_lease then assert(state.lease_held,'chapter lease missing while saving draft') end
+        state.saves=(state.saves or 0)+1
         state.save_expected=expected;if state.save_failed then return nil end
         state.saved_body=content;return {token='new'} end,
     delete_draft=function() return false end,
@@ -95,10 +96,22 @@ expect(Editor.resume(host,owner,'draft','v1',current),'matching draft did not re
 expect(owner.editor and owner.editor.input.input=='Saved draft','draft text not restored')
 owner.editor.input.buttons[1][1].callback()
 expect(state.save_expected=='v1' and not owner.editor,'resumed draft did not save against the observed version')
+for _,path in ipairs({'cancel','widget'}) do
+    host,owner,current=fixture();assert(Editor.resume(host,owner,'draft','v1',current))
+    if path=='cancel' then Editor.cancel(host,owner) else UI:close(owner.editor.input) end
+    expect(not owner.editor and not state.saves and state.draft.token=='v1','unchanged draft was rewritten on '..path)
+end
+host,owner,current=fixture();state.draft=nil;owner.thoughts=true
+expect(Editor.start(host,owner,'edit',{reviewId='thought',isPrivate=1,content='Original thought',hash='original'},current),
+    'existing thought did not open for editing')
+UI:close(owner.editor.input)
+expect(not owner.editor and not state.saves,'closing an unedited thought created a draft')
 host,owner,current=fixture();Editor.resume(host,owner,'draft','v1',current)
 owner.editor.input.input='Changed while offline';owner.editor.input.buttons[1][2].callback()
 expect(owner.editor and owner.editor.input.input=='Changed while offline' and state.saved_body=='Changed while offline'
     and state.save_expected=='v1' and state.message:find('saved on this device',1,true),'offline Continue did not save the current draft')
+Editor.cancel(host,owner)
+expect(not owner.editor and state.saves==1,'closing a draft just saved offline rewrote it')
 host,owner,current=fixture();state.record={phase='idle',revision=1}
 expect(not Editor.check(host,owner,current) and not owner.editor and state.message=='No thought change needs checking.',
     'idle recovery required a connection')
