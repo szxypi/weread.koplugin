@@ -1,0 +1,64 @@
+-- A fresh offline KOReader process must restore the last text from a paused job.
+return function(host,book,pump,tick,close_reader,evidence)
+    local Reader=require('apps/reader/readerui')
+    local Json=require('json')
+    local Access=require('weread.lib.read_access')
+    local Resume=require('weread.ui.read_resume')
+    local lfs=require('libs/libkoreader-lfs')
+    local function read(path)
+        local file=assert(io.open(path,'rb'))
+        local bytes=assert(file:read('*a'));assert(file:close());return bytes
+    end
+    local function write(path,bytes)
+        local file=assert(io.open(path,'wb'));assert(file:write(bytes));assert(file:close())
+    end
+    local fixture=Json.decode(read(evidence..'/checkpoint-restart-input.json'))
+    local id,expected=fixture.book_id,fixture.position
+    local scope=assert(host.settings:get_auth_scope())
+    local store=require('weread.lib.native_direct_batch_plan'):new(host.library_db,scope,
+        fixture.selected and 'selected' or 'standard')
+    local function current() return true end
+    assert(assert(store:read(id,current)).revision==fixture.revision)
+    assert(Resume.same_position(expected,Resume.from_book(book(host),host.library_db:accountKey())))
+    assert(not lfs.symlinkattributes(fixture.path),'the original package is still available')
+    local receipt=read(fixture.target_receipt)
+    assert(host:openCachedHome())
+    pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='home' end)
+    local home=host.shelf_view
+    local selected
+    for _,row in ipairs(home.books) do
+        if Access.display_book_id(row.bookId or row.book_id)==id then selected=row;break end
+    end
+    assert(selected and (not not selected._cached)==fixture.selected,'home did not show the recent reading item')
+    if fixture.selected then
+        local original=read(fixture.body)
+        write(fixture.body,original..'<!-- invalid saved text -->')
+        home.on_select(selected,'books')
+        pump(function() return host._missing_resume_confirmation~=nil end)
+        assert(not Reader.instance and Resume.same_position(expected,Resume.from_book(book(host),host.library_db:accountKey())),
+            'damaged saved text opened a different chapter')
+        host._missing_resume_confirmation.dialog.cancel_callback()
+        write(fixture.body,original)
+        tick()
+    end
+    home.on_select(selected,'books')
+    pump(function()
+        local reader=Reader.instance
+        local sync=reader and reader.weread and reader.weread.progress_sync
+        local held=sync and sync:current_source_target()
+        return held and held.chapter_uid==expected.chapter_uid and held.chapter_offset==expected.chapter_offset
+            and held.raw_sha256==expected.raw_sha256 and not reader.weread._read_resume_active
+    end)
+    local reader=Reader.instance
+    local plugin=reader.weread
+    assert(reader.document.file~=fixture.path and reader.document.file==book(plugin).cached_chapters[expected.chapter_uid])
+    assert(reader.document:isXPointerInCurrentPage(assert(plugin.progress_sync.source_anchor).xpointer))
+    assert(plugin.progress_sync:current_source_target().file_id==expected.file_id,'test did not recreate the same source package')
+    assert(not plugin.progress_sync.verified and read(fixture.target_receipt)==receipt
+        and assert(store:read(id,current)).revision==fixture.revision)
+    close_reader()
+    write(evidence..'/checkpoint-restart-result.json',Json.encode({
+        result='PASS',fresh_process=true,exact_source_offset=true,task_preserved=true,
+        no_neighbor_available=not fixture.selected,damaged_target_preserved=fixture.selected,
+    }))
+end

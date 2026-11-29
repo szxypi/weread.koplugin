@@ -3175,7 +3175,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
     end
 end
 
-function M:openFile(path, after_open_callback, resume_book, resume_current)
+function M:openFile(path, after_open_callback, resume_book, resume_current, recreated_position)
     if not path or path == "" then
         self:showInfo(_("No cached file."))
         return
@@ -3187,7 +3187,7 @@ function M:openFile(path, after_open_callback, resume_book, resume_current)
         else self.ui:openFile(path,nil,nil,nil,callback) end
     end
     if resume_book and not after_open_callback then
-        return require('weread.ui.read_resume').open(self,path,resume_book,dispatch,resume_current)
+        return require('weread.ui.read_resume').open(self,path,resume_book,dispatch,resume_current,recreated_position)
     end
     return dispatch(after_open_callback)
 end
@@ -3416,15 +3416,20 @@ function M:openBookForReading(book, quiet, options)
 end
 
 -- The selection or confirmation has already looked up the current record.
-function M:readCachedCopy(record,view)
+function M:readCachedCopy(record,view,origin)
     if view and self._book_detail_view~=view then return false end
     local id=record.book_id or record.bookId
     local opened,reason,uid=self:openBookForReading(record,true,{prefer_exact=true})
     if opened then return true end
-    if reason=='resume_not_cached' then return require('weread.ui.missing_resume').show(self,id,view,uid) end
-    if reason=='ambiguous_cache' then self:showInfo(_('No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'));return false end
-    self:showInfo(_(reason=='damaged_cache' and unreadable_epub_message or 'No cached file.'))
-    return false
+    local function unavailable()
+        if reason=='resume_not_cached' then return require('weread.ui.missing_resume').show(self,id,view,uid,origin) end
+        if reason=='ambiguous_cache' then
+            self:showInfo(_('No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'))
+        else self:showInfo(_(reason=='damaged_cache' and unreadable_epub_message or 'No cached file.')) end
+        return false
+    end
+    if require('weread.ui.checkpoint_reading').resume(self,record,uid,view,origin,unavailable) then return true end
+    return unavailable()
 end
 
 function M:readFromBookList(book, view, current, cached_only, native_cached)
@@ -3447,7 +3452,7 @@ function M:readFromBookList(book, view, current, cached_only, native_cached)
         local detail = self:showBookMenu(book,{read_saved_native=true})
         return detail and require('weread.ui.native_direct_reading').start(self, book, detail, {cached=true}) or false
     end
-    if cached then return self:readCachedCopy(record) end
+    if record then return self:readCachedCopy(record,nil,{owner=view,current=current}) end
     self:showInfo(_('No cached file.'))
     return false
 end
@@ -3465,57 +3470,61 @@ function M:startBookReading(book, view, origin, options)
     local latest = stored or book
     local opened,reason,uid=self:openBookForReading(latest,true,{prefer_exact=true})
     if opened then return true end
-    local online=book_link_connected(self)
-    local exact=online and require('weread.lib.shelf_source').web_access(self.settings)~=nil
-    local shelf_view=origin and origin.owner
-    local owner=view or shelf_view
-    local selected_id=ShelfSnapshot.persisted_id(book)
-    if not options.standard and owner and selected_id and selected_id==ShelfSnapshot.persisted_id(latest)
-        and require('weread.lib.native_position_protocol').id(selected_id) then
-        local native=online and (not exact or prefer_eink_chapters(self,latest,reason))
-            and has_native_read_access(self.settings)
-        local saved_native=not native and (not online
-            or origin and origin.allow_saved_native and not self:bookRecordHasDownload(stored))
-            and self.nativeChapterCachePresent and self:nativeChapterCachePresent(selected_id)
-        if native or saved_native then
-            local account=self.library_db and self.library_db:accountKey()
-            if not stored or stored._library_account_key and stored._library_account_key~=account then
-                latest=store_book_record(self,book,selected_id)
-                if not latest then return false end
-            end
-            local standard_read
-            if native and exact then
-                standard_read=function()
-                    local record,conflict=ReadAccess.load_cached_book(self.settings,selected_id)
-                    if conflict then
-                        self:showInfo(_('Saved book information does not match. Check the local cache before opening.'))
-                        return false
-                    end
-                    return self:startBookReading(record or latest,view,origin,{record=record or false,standard=true})
+    local function fallback()
+        local online=book_link_connected(self)
+        local exact=online and require('weread.lib.shelf_source').web_access(self.settings)~=nil
+        local shelf_view=origin and origin.owner
+        local owner=view or shelf_view
+        local selected_id=ShelfSnapshot.persisted_id(book)
+        if not options.standard and owner and selected_id and selected_id==ShelfSnapshot.persisted_id(latest)
+            and require('weread.lib.native_position_protocol').id(selected_id) then
+            local native=online and (not exact or prefer_eink_chapters(self,latest,reason))
+                and has_native_read_access(self.settings)
+            local saved_native=not native and (not online
+                or origin and origin.allow_saved_native and not self:bookRecordHasDownload(stored))
+                and self.nativeChapterCachePresent and self:nativeChapterCachePresent(selected_id)
+            if native or saved_native then
+                local account=self.library_db and self.library_db:accountKey()
+                if not stored or stored._library_account_key and stored._library_account_key~=account then
+                    latest=store_book_record(self,book,selected_id)
+                    if not latest then return false end
                 end
+                local standard_read
+                if native and exact then
+                    standard_read=function()
+                        local record,conflict=ReadAccess.load_cached_book(self.settings,selected_id)
+                        if conflict then
+                            self:showInfo(_('Saved book information does not match. Check the local cache before opening.'))
+                            return false
+                        end
+                        return self:startBookReading(record or latest,view,origin,{record=record or false,standard=true})
+                    end
+                end
+                return require('weread.ui.native_direct_reading').start(self,latest,owner,{
+                    cached=saved_native,cloud_chapter=native,shelf_current=not view and origin.current or nil,
+                    standard_read=standard_read,
+                })
             end
-            return require('weread.ui.native_direct_reading').start(self,latest,owner,{
-                cached=saved_native,cloud_chapter=native,shelf_current=not view and origin.current or nil,
-                standard_read=standard_read,
-            })
         end
-    end
-    if reason=='resume_not_cached' and not exact then
-        return require('weread.ui.missing_resume').show(self,id,view,uid,origin)
-    end
-    if reason=='ambiguous_cache' and not exact then
-        self:showInfo(_('No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'));return false
-    end
-    if reason=='damaged_cache' and not online then
-        self:showInfo(_(unreadable_epub_message));return false
-    end
-    local cached_fallback
-    if reason=='resume_not_cached' then
-        cached_fallback=function()
+        if reason=='resume_not_cached' and not exact then
             return require('weread.ui.missing_resume').show(self,id,view,uid,origin)
         end
+        if reason=='ambiguous_cache' and not exact then
+            self:showInfo(_('No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'));return false
+        end
+        if reason=='damaged_cache' and not online then
+            self:showInfo(_(unreadable_epub_message));return false
+        end
+        local cached_fallback
+        if reason=='resume_not_cached' then
+            cached_fallback=function()
+                return require('weread.ui.missing_resume').show(self,id,view,uid,origin)
+            end
+        end
+        return require("weread.ui.book_reading").start(self, latest, view, origin, cached_fallback)
     end
-    return require("weread.ui.book_reading").start(self, latest, view, origin, cached_fallback)
+    if require('weread.ui.checkpoint_reading').resume(self,latest,uid,view,origin,fallback) then return true end
+    return fallback()
 end
 
 function M:cancelBookReading()

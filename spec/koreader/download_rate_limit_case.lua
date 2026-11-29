@@ -21,8 +21,10 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     local expired=os.getenv('WEREAD_TEST_DOWNLOAD_AUTH_EXPIRY')=='1'
     local interruption=os.getenv('WEREAD_TEST_DOWNLOAD_INTERRUPTION')
     local search_test=interruption=='search' or interruption=='search-selection'
-    local selected,disconnect=interruption=='selection' or interruption=='search-selection',interruption=='disconnect'
-    local committed=(selected or interruption=='service' or search_test) and 3 or 1
+    local restart=interruption=='restart' or interruption=='restart-selection'
+    local selected=interruption=='selection' or interruption=='search-selection' or interruption=='restart-selection'
+    local disconnect=interruption=='disconnect'
+    local committed=(selected or interruption=='service' or search_test or restart) and 3 or 1
     local verify_images=interruption=='service' and os.getenv('WEREAD_TEST_CONTENT_FORMAT')~='txt'
     if verify_images then
         local cache=host.settings:get('cache',{})
@@ -173,6 +175,42 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                     selected and 'selected' or 'standard')
                 assert(read(receipt_path)==receipt,'reading changed the resume workspace')
                 assert(assert(store:read(id,current)).revision==plan.revision,'reading changed the saved plan')
+            end
+            if restart then
+                local reader=read_saved(3)
+                local target_uid=tostring(job.chapters[3].chapterUid)
+                local filename=reader.document.file
+                local source=reader.weread.source_position
+                assert(reader.document:getPageCount()>2)
+                reader.rolling:onGotoPage(3)
+                source:on_view_changed(true)
+                pump(function()
+                    local position=source:current()
+                    return position and position.chapter_uid==target_uid and position.chapter_offset>0
+                end)
+                local position=assert(source:current())
+                assert(position.chapter_offset>0)
+                close_saved()
+                local Resume=require('weread.ui.read_resume')
+                local saved_book=book(host)
+                local saved_position=assert(Resume.from_book(saved_book,host.library_db:accountKey()))
+                assert(Resume.same_position(position,saved_position),'reading did not persist the original text point')
+                assert(saved_book.cached_chapters[target_uid]==filename)
+                local withheld={}
+                for _,cached_path in pairs(saved_book.cached_chapters) do
+                    if cached_path==filename or not selected then
+                        if not withheld[cached_path] then
+                            assert(os.rename(cached_path,cached_path..'.fixture-unavailable'))
+                            withheld[cached_path]=true
+                        end
+                    end
+                end
+                assert(server_requests()==original_requests,'preparing offline restart contacted the server')
+                write(assert(os.getenv('WEREAD_EVIDENCE'))..'/checkpoint-restart-input.json',
+                    Json.encode({position=saved_position,path=filename,book_id=id,selected=selected,revision=plan.revision,
+                        target_receipt=Content.full_download_checkpoint_path(job.workspace,job.chapters[3],3),
+                        body=Content.full_download_chapter_path(job.workspace,job.chapters[3],3)}))
+                os.exit(0)
             end
             local function choose(direction)
                 local reader=assert(Reader.instance)

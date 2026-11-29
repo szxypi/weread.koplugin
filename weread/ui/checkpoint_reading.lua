@@ -202,8 +202,10 @@ function M.open(host,metadata,uid,candidates,current,options)
                     {book_id=id,book_version=version},source,nil,live,stage)
                 local bound=options.bind and options.bind(staged.path)
                 -- The click must still refer to the same captured chapter.
-                if options.bind and not bound then return end
-                return {copy=staged,chapter=chapter,candidate=i,bound=bound}
+                if not options.bind or bound then
+                    return {copy=staged,chapter=chapter,candidate=i,bound=bound}
+                end
+                Cache.discard_copy(staged)
             end
         end
     end,function(result)
@@ -235,4 +237,66 @@ function M.open(host,metadata,uid,candidates,current,options)
         return host:openFile(path,nil,saved or metadata,current)
     end,{max_bytes=65536,message=_('Opening saved chapter…'),cleanup=cleanup,on_cancel=options.on_cancel})
 end
+-- Recover the exact chapter before offering another cached chapter or an
+-- online download. Seeking is enabled only for a matching local text point.
+function M.resume(host,book,uid,view,origin,on_unavailable)
+    local db=host.library_db
+    if not host.client or not db or not db.getProfileState then return false end
+    local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
+    local id=Access.display_book_id(book.book_id or book.bookId)
+    if not id or not scope then return false end
+    local dir=root(host,book)
+    local fs=require('libs/libkoreader-lfs')
+    if fs.symlinkattributes(Content.full_download_workspace_dir(dir,false),'mode')~='directory'
+        and fs.symlinkattributes(Content.full_download_workspace_dir(dir,true),'mode')~='directory' then return false end
+    local Reading=require('weread.ui.book_reading')
+    local account=db:accountKey()
+    local positions=Reading.local_positions(book,account)
+    if not uid and not (positions[1].chapter_uid or positions[1].chapter_idx or positions[2].chapter_uid
+        or positions[2].chapter_idx or book.chapter_uid or book.chapter_idx) then return false end
+    local owner=view or origin and origin.owner or host.shelf_view
+    local page_current=require('weread.ui.page_scope').capture(host,owner,view and '_book_detail_view' or 'shelf_view')
+    local function current()
+        return not host._weread_suspended and page_current() and (not origin or origin.current())
+    end
+    if not current() then return false end
+    local Resume=require('weread.ui.read_resume')
+    local recorded_uid=Reading.resume_uid(book.chapters,book,account)
+    Open.start(host,owner,current,function()
+        local catalog=book.chapters
+        local target=Access.book_id(uid) or recorded_uid or Reading.resume_uid(catalog,book,account,function()
+            return db:getChapters(id) or Content.load_catalog_cache(host.client,host.settings,book)
+        end)
+        if not target then return end
+        local candidates=M.find(host,id,target,scope,current)
+        if candidates then return {uid=target,candidates=candidates} end
+    end,function(result)
+        if not result or not result.candidates then return on_unavailable() end
+        local position=Resume.from_book(book,account)
+        if position and position.chapter_uid~=result.uid then position=nil end
+        return M.open(host,book,result.uid,result.candidates,current,{
+            owner=owner,on_unavailable=on_unavailable,
+            bind=position and function(path)
+                local snapshot=require('weread.lib.cached_book_search').snapshot(path,id,result.uid)
+                local record=snapshot and snapshot.record
+                return record and record.raw_sha256==position.raw_sha256
+                    and require('weread.lib.position_source').coordinate_basis(record.format)==position.basis
+            end or nil,
+            on_ready=function(path)
+                local latest=Access.load_cached_book(host.settings,id)
+                if not latest then return end
+                local saved=Resume.from_book(latest,account)
+                if saved and saved.chapter_uid~=result.uid then saved=nil end
+                local latest_uid=Reading.resume_uid(latest.chapters,latest,account)
+                if latest_uid~=recorded_uid and latest_uid~=result.uid or not Resume.same_position(position,saved) then
+                    host:showInfo(_('Reading position or cache changed. Please try again.'))
+                    return
+                end
+                return host:openFile(path,nil,latest,current,position)
+            end,
+        })
+    end,{max_bytes=65536,message=_('Checking saved chapters…')})
+    return true
+end
+
 return M

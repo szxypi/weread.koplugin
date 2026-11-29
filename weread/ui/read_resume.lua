@@ -37,7 +37,13 @@ function M.from_book(book,owner)
         end
     end
 end
-function M.bind(document,position,view,owner,frame)
+function M.same_position(left,right)
+    if not left or not right then return left==right end
+    for _,key in ipairs(fields) do if left[key]~=right[key] then return false end end
+    return true
+end
+
+function M.bind(document,position,view,owner,frame,recreated)
     position=M.position(position,type(position)=='table' and position.book_id)
     if not position then return nil,'position_unavailable' end
     local snapshot=Source.document_metadata(document,position.book_id,position.chapter_uid)
@@ -46,7 +52,7 @@ function M.bind(document,position,view,owner,frame)
     if record.raw_sha256~=position.raw_sha256 or Source.coordinate_basis(record.format)~=position.basis then return nil,'source_changed' end
     if record.file_id==position.file_id then
         if record.book_version~=position.book_version or record.render_path~=position.render_path
-            or not require('weread.lib.source_view').matches(view,frame,owner,position) then return nil,'same_file' end
+            or not recreated and not require('weread.lib.source_view').matches(view,frame,owner,position) then return nil,'same_file' end
     end
     local target={};for _i,key in ipairs(fields) do target[key]=position[key] end
     target.file_id,target.render_path,target.book_version=record.file_id,record.render_path,record.book_version
@@ -83,7 +89,7 @@ local function finish(host,frame,applied)
     end
     return ok and saved
 end
-function M.open(host,path,book,dispatch,is_target_current)
+function M.open(host,path,book,dispatch,is_target_current,recreated_position)
     M.cancel(host)
     if is_target_current and not is_target_current() then return false end
     -- CB_ uses the same archive-bound local receipts; this does not authorize
@@ -127,7 +133,7 @@ function M.open(host,path,book,dispatch,is_target_current)
                 or tostring(next_host:detectWeReadBook() or '')~=id or sync.navigation_generation~=0
                 or sync.pending_jump or sync.verified or next_host.cloud_source_request then return false end
             local viewport=view and sync._viewport and sync:_viewport(doc)
-            local target,reason=M.bind(doc,position,view,owner,viewport)
+            local target,reason=M.bind(doc,position,view,owner,viewport,recreated_position~=nil)
             if not target and reason~='source_changed' then return false end
             local started,frame=pcall(sync.begin_file_resume,sync)
             if not started or not frame then notify(next_host);return false end
@@ -145,6 +151,10 @@ function M.open(host,path,book,dispatch,is_target_current)
             if next_host._read_resume_active==active then active.job=next_host.source_navigation.job end
             return true
         end)
+    end
+    if recreated_position then
+        launch(recreated_position)
+        return true
     end
     local live=host.progress_sync and document and tostring(host:detectWeReadBook() or '')==id
     if live and host.source_position then

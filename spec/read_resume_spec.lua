@@ -60,6 +60,8 @@ for _i,format in ipairs({'web_xhtml','web_txt'}) do
     expect(select(2,Resume.bind(doc,position,view,owner,moved))=='same_file','same-file restore overrode a changed native page')
     expect(not Resume.bind(doc,position,view,string.rep('b',20),frame),'foreign owner reused saved source viewport')
     expect(not Resume.bind(doc,position,nil,owner,frame),'legacy source point without viewport overrode native position')
+    expect(Resume.same_position(assert(Resume.bind(doc,position,nil,owner,frame,true)),position),
+        'recreated EPUB lost the original-text position when its sidecar was unavailable')
 end
 local original=fixture('web_xhtml',7,'old')
 for _i,change in ipairs({{book_id='900002'},{chapter_uid=''},{chapter_uid='bad\nuid'},{chapter_offset=-1},

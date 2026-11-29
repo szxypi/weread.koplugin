@@ -176,8 +176,14 @@ function M:showDiscoveryPage(tab, books, options)
                 if resume then
                     if resume.can_resume(self,stored,id) then resume.open(self,stored,id,view,current)
                     else self:showBookRecord(book) end
-                elseif stored and book._cached and self:bookRecordHasDownload(stored) then
-                    self:startBookReading(stored,nil,nil,{record=stored})
+                elseif stored then
+                    local origin={owner=view,current=current}
+                    if book._cached and self:bookRecordHasDownload(stored) then
+                        self:startBookReading(stored,nil,origin,{record=stored,standard=true})
+                    else
+                        local function details() if current() then self:showBookRecord(book) end end
+                        if not require('weread.ui.checkpoint_reading').resume(self,stored,nil,nil,origin,details) then details() end
+                    end
                 else self:showBookRecord(book) end
             else self:showBookRecord(book) end
         end),

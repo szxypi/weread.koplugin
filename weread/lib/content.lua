@@ -311,11 +311,15 @@ local function remove_tree(path)
     return true
 end
 
+function Content.full_download_workspace_dir(book_dir, selected)
+    return book_dir .. (selected and "/.weread-download-resume-selected" or "/.weread-download-resume-full")
+end
+
 -- Keep working files outside the settings database for restart recovery.
 function Content.open_full_download_workspace(settings, book, selection, reset_selection, existing_only)
     local book_id = book.book_id or book.bookId
     local book_dir = Content.book_resolved_dir(settings, book_id, book)
-    local workspace = book_dir .. (selection and "/.weread-download-resume-selected" or "/.weread-download-resume-full")
+    local workspace = Content.full_download_workspace_dir(book_dir, selection)
     local lfs
     if existing_only then
         lfs = require("libs/libkoreader-lfs")

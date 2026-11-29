@@ -63,8 +63,11 @@ local function press(view,label)
     error('missing cached reading action',0)
 end
 local function fallback_warning(accept)
-    local dialog=assert(UI:getTopmostVisibleWidget())
-    assert(dialog.ok_text==tr('Read cached copy') and dialog.ok_callback and dialog.cancel_callback)
+    local dialog
+    pump(function()
+        dialog=UI:getTopmostVisibleWidget()
+        return dialog and dialog.ok_text==tr('Read cached copy') and dialog.ok_callback and dialog.cancel_callback
+    end)
     if not accept then UI:forceRePaint();Device.screen:shot(evidence..'/resume-warning.png') end
     if accept then dialog.ok_callback() else dialog.cancel_callback() end
     tick()
@@ -449,6 +452,12 @@ local function check_cb_notes(reader,current,seed)
 end
 FM:showFiles(home)
 local host=assert(FM.instance.weread)
+local restart=os.getenv('WEREAD_TEST_DOWNLOAD_INTERRUPTION')
+if offline and (restart=='restart' or restart=='restart-selection') then
+    local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+    dofile(fixtures..'checkpoint_restart_case.lua')(host,book,pump,tick,close_reader,evidence)
+    os.exit(0)
+end
 if offline then
     local file=assert(io.open(evidence..'/cached-resume-checkpoint.json','rb'));local expected=json.decode(file:read('*a'));file:close()
     local reader=read_from_shelf(expected.file)
