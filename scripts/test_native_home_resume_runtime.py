@@ -198,7 +198,7 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
 
 def run(runtime, read_entries_only=False, offline_fallback_only=False):
     fallback_modes = ('fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
-                      'fallback_eink_downloads_cancel')
+                      'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed')
     server = ThreadingHTTPServer(('127.0.0.1', 0), ResumeHandler)
     server.cloud_chapter = None
     server.txt_chapter = False
@@ -306,6 +306,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
                     assert server.chapters == ['37', '38'] and server.valid and not server.leaked
         if not read_entries_only:
             print('PASS: missing or damaged standard downloads offer saved E-Ink chapters offline at both sizes')
+            print('PASS: the offline standard catalog offers only matching saved E-Ink copies at both sizes')
         if offline_fallback_only:
             return
         print('PASS: native-only reading and catalogs from details and bookshelf, and offline details reopening at both sizes')

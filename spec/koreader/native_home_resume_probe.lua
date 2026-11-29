@@ -289,12 +289,16 @@ else
     end
     local standard_record
     local fallback_to_eink=input.mode:match('^fallback_eink_')
+    local fallback_catalog=input.mode:match('^fallback_eink_catalog')
     if input.standard then
         local file=assert(io.open(home..'/standard-record','rb'))
         standard_record=json.decode(assert(file:read('*a')));file:close()
         local books=host.settings:get('books',{})
         local book=assert(books[id])
-        book.cached_full_book=input.standard
+        if fallback_catalog then
+            book.cached_full_book=nil
+            book.cached_chapters={['37']=input.standard}
+        else book.cached_full_book=input.standard end
         book._library_account_key=host.library_db:accountKey()
         host.settings:set('books',books);host.settings:flush()
         local pointer=standard_record.native
@@ -426,6 +430,48 @@ else
         assert(selected and type(saved.title)=='string' and saved.title~='' and selected.title==saved.title,
             'native search book not listed on home')
     else assert(selected and selected.title=='Synthetic book','native chapter not listed on home') end
+    if fallback_catalog then
+        require('ui/network/manager').isConnected=function() return false end
+        local tr=require('weread.lib.plugin_util').tr
+        local book=assert(host.settings:get_book(id))
+        book.chapters={{chapterUid=37,title='Same title'},{chapterUid='38',title='Same title'},
+            {chapterUid='39',title='Unavailable'}}
+        local detail=assert(host:showBookMenu(book))
+        local action
+        for _,button in ipairs(detail._footer_actions) do if button.text==tr('☷ Chapter list') then action=button end end
+        UI:forceRePaint();assert(action):onTapFooterAction()
+        local catalog=assert(host._chapter_list_view)
+        assert(#catalog.chapters==3)
+        local notice
+        host.showInfo=function(_,text) notice=text end
+        catalog.on_select(catalog.chapters[3].source)
+        pump(function() return notice end)
+        assert(notice==tr('This chapter is not saved on this device. Connect to download it.')
+            and not host._native_direct_reading and host._chapter_list_view==catalog and not Reader.instance)
+        local function choose_saved()
+            catalog.on_select(catalog.chapters[1].source)
+            pump(function() return host._native_direct_reading and host._native_direct_reading.menu end)
+            local ctx=assert(host._native_direct_reading)
+            assert(ctx.offline and ctx.catalog_owner==catalog and #ctx.menu.item_table==1 and not Reader.instance)
+            assert(ctx.menu.title==tr('Choose a saved chapter copy'))
+            return ctx.menu
+        end
+        UI:close(choose_saved())
+        assert(host._chapter_list_view==catalog and not host._native_direct_reading and not Reader.instance)
+        local menu=choose_saved()
+        if input.mode=='fallback_eink_catalog_closed' then
+            UI:close(catalog)
+            menu:onMenuSelect(menu.item_table[1])
+            assert(not host._native_direct_reading and not Reader.instance,'the closed ordinary catalog opened a saved chapter')
+        else
+            menu:onMenuSelect(menu.item_table[1]);pump(function() return Reader.instance end)
+            local document=Reader.instance.document
+            local file=assert(io.open(home..'/anchor','rb'));local anchor=assert(file:read('*a'));file:close()
+            assert(document.file==input.path and document:isXPointerInCurrentPage(anchor),'the wrong chapter or page opened')
+        end
+        print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
+        os.exit(0)
+    end
     if fallback_to_eink then
         require('ui/network/manager').isConnected=function() return false end
         local file=assert(io.open(input.standard,'rb'));local original=assert(file:read('*a'));file:close()

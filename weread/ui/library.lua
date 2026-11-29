@@ -2970,9 +2970,18 @@ function M:showChapterList(book, on_close)
             on_select = function(chapter)
                 if not current() then return end
                 ChapterSearch.cancel(self, view)
+                local direct=package.loaded['weread.ui.native_direct_reading']
+                if direct then direct.cancel(self,view) end
                 local offline=self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
-                local function unavailable()
-                    self:showInfo(_(catalog.recovered and not offline and 'Refresh the chapter list to download this chapter.'
+                local function unavailable(damaged)
+                    if not current() then return end
+                    local link_down=self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
+                    local uid=require('weread.lib.native_position_protocol').id(chapter.chapterUid or chapter.chapterId)
+                    if link_down and uid and require('weread.ui.native_direct_reading').start(self,book,view,{
+                        cached=true,saved_chapter_uid=uid,
+                    }) then return true end
+                    self:showInfo(_(damaged and 'The downloaded chapter is unavailable or could not be verified.'
+                        or catalog.recovered and not link_down and 'Refresh the chapter list to download this chapter.'
                         or 'This chapter is not saved on this device. Connect to download it.'))
                 end
                 local cached_only=offline or catalog.recovered
@@ -2982,7 +2991,8 @@ function M:showChapterList(book, on_close)
                         refresh_catalog(function() return mark_downloaded({ chapter }) end)
                     end)
                 end,local_first and {background=true,owner=view,cached_only=cached_only,
-                    on_cache_miss=unavailable,on_network_unavailable=unavailable})
+                    on_cache_miss=unavailable,on_network_unavailable=unavailable,
+                    on_cache_invalid=function() return unavailable(true) end})
             end,
             on_close = function()
                 require('weread.ui.catalog_request').cancel(self,view)
@@ -2999,6 +3009,8 @@ function M:showChapterList(book, on_close)
             widget._shelf_closed=true
             local chapter_open=package.loaded['weread.ui.cached_chapter_open']
             if chapter_open then chapter_open.cancel(self,widget) end
+            local direct=package.loaded['weread.ui.native_direct_reading']
+            if direct then direct.cancel(self,widget) end
             Popup.close(widget)
             require('weread.ui.catalog_request').cancel(self,widget)
             require('weread.ui.download_recovery').cancel(self,false,widget)

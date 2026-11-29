@@ -141,7 +141,7 @@ local function matches_catalog(entry,chapter,catalog)
         and entry.catalog_next==chapter.catalog_next
 end
 
-local function valid_saved_rows(rows,id,vid)
+local function valid_saved_rows(rows,id,vid,chapter_uid)
     local cache=require('weread.lib.native_direct_cache')
     if type(rows)~='table' or #rows>cache.MAX_ENTRIES then return false end
     local count,seen=0,{}
@@ -151,7 +151,8 @@ local function valid_saved_rows(rows,id,vid)
     end
     if count~=#rows then return false end
     for _,entry in ipairs(rows) do
-        if not cache.valid_entry(entry,id,vid) or entry.pending_offline~=nil and entry.pending_offline~=true then
+        if not cache.valid_entry(entry,id,vid) or chapter_uid and entry.chapter_uid~=chapter_uid
+            or entry.pending_offline~=nil and entry.pending_offline~=true then
             return false
         end
         local identity=entry.key..':'..tostring(entry.copy)
@@ -161,9 +162,9 @@ local function valid_saved_rows(rows,id,vid)
     return true
 end
 
-function M.cancel(host)
+function M.cancel(host,catalog_view)
     local ctx=host._native_direct_reading
-    if not ctx then return end
+    if not ctx or catalog_view and ctx.catalog_owner~=catalog_view then return end
     host._native_direct_reading=nil
     if host._native_direct_worker then host._native_direct_worker:cancel() end
     if host._native_direct_worker then host._native_direct_worker.timeout=180 end
@@ -183,8 +184,14 @@ function M.start(host,book,view,options)
     local from_reader=type(options)=='table' and options.from_reader==true
     local shelf_current=type(options)=='table' and options.shelf_current
     local from_shelf=type(shelf_current)=='function'
-    local owner_key=from_reader and 'ui' or from_shelf and 'shelf_view' or '_book_detail_view'
+    local requested_uid=type(options)=='table' and options.saved_chapter_uid or nil
+    local catalog_uid=requested_uid and Protocol.id(requested_uid)
+    local cached=type(options)=='table' and options.cached==true
+    if requested_uid and (not catalog_uid or not cached or from_reader or from_shelf) then return false end
+    local owner_key=from_reader and 'ui' or from_shelf and 'shelf_view'
+        or catalog_uid and '_chapter_list_view' or '_book_detail_view'
     if type(book)~='table' or not view or host[owner_key]~=view then return false end
+    if catalog_uid and view._catalog_closed then return false end
     if from_shelf and (from_reader or not shelf_current()) then return false end
     local document=host.ui and host.ui.document
     if from_reader and not require('weread.lib.native_direct_path').contains(host.settings,document and document.file) then
@@ -193,7 +200,6 @@ function M.start(host,book,view,options)
     local cleanup=package.loaded['weread.ui.native_direct_cleanup'];if cleanup then cleanup.cancel(host) end
     local id=Protocol.id(book.book_id or book.bookId)
     if not id then return false end
-    local cached=type(options)=='table' and options.cached==true
     local offline_notice=cached and options.offline_notice
     local offline=cached or not connected(host)
     local repair_images=type(options)=='table' and options.repair_images==true
@@ -201,12 +207,14 @@ function M.start(host,book,view,options)
     local resume_plan=type(options)=='table' and options.resume_plan or nil
     local batch_title=_(repair_images and 'Recover missing images in downloaded chapters' or 'Download E-Ink chapters')
     if batch and offline then host:showOffline(batch_title);return false end
-    local scope=host.settings:get_auth_scope()
+    local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
     if not scope or not host.settings:auth_scope_matches(scope) then
+        if catalog_uid then return false end
         host:showInfo(_('Sign in to the account that saved these E-Ink chapters.'))
         return false
     end
     local Cache=require('weread.lib.native_direct_cache')
+    if catalog_uid and not Cache.book_directory(host.settings,scope.vid,id) then return false end
     local anchor=type(options)=='table' and options.anchor or nil
     if anchor and not Cache.valid_entry(anchor,id,scope.vid) then anchor=nil end
     local target=type(options)=='table' and options.target or nil
@@ -243,7 +251,7 @@ function M.start(host,book,view,options)
     local ctx={epoch=host.discovery_epoch or 0,session=host._reader_session_gen,document=document,
         file=document and document.file,account=host.library_db and host.library_db:accountKey(),selected=selected,
         book={book_id=id,title=title,author=author},scope=scope,offline=offline,target=target,batch=batch,
-        shelf_owner=from_shelf and view or nil}
+        shelf_owner=from_shelf and view or nil,catalog_owner=catalog_uid and view or nil}
     if batch and not repair_images and host.library_db then
         ctx.batch_store=require('weread.lib.native_direct_batch_plan'):new(host.library_db,scope)
     end
@@ -254,6 +262,7 @@ function M.start(host,book,view,options)
         local now=host.ui and host.ui.document
         return not host._weread_suspended and host[owner_key]==view
             and (not from_shelf or shelf_current())
+            and (not catalog_uid or not view._catalog_closed)
             and (host.discovery_epoch or 0)==ctx.epoch and host._reader_session_gen==ctx.session
             and now==ctx.document and (not now or now.file==ctx.file)
             and (not host.library_db or host.library_db:accountKey()==ctx.account)
@@ -444,6 +453,9 @@ function M.start(host,book,view,options)
     end
     show_chapter_menu=function(rows,picker,saved_catalog,cloud_chapter)
         if #rows==0 then
+            if catalog_uid then
+                fail('This chapter is not saved on this device. Connect to download it.');return
+            end
             if cached_standard_copy() then
                 confirm_alternative(_('The last E-Ink chapter is unavailable.'),
                     _('Open the standard downloaded copy at its saved reading position?'),_('Read cached copy'),
@@ -541,7 +553,8 @@ function M.start(host,book,view,options)
             end
             return result
         end
-        local menu_title=picker and picker.title or _(offline and 'Saved E-Ink chapters' or 'E-Ink chapters')
+        local menu_title=picker and picker.title or _(catalog_uid and 'Choose a saved chapter copy'
+            or offline and 'Saved E-Ink chapters' or 'E-Ink chapters')
         local standard_available=cached_standard_copy()~=nil
         local show_actions=sections or standard_available
         menu=host:showList(menu_title,items(),nil,
@@ -845,11 +858,11 @@ function M.start(host,book,view,options)
                 return result
             end
             if phase=='offline_list' then
-                local rows=Cache.list(host.settings,scope.vid,id,current)
+                local rows=Cache.list(host.settings,scope.vid,id,current,catalog_uid or nil)
                 local catalog
                 if rows and host.library_db then
                     pcall(require('weread.lib.native_direct_pending').mark,host.library_db,host.settings,scope,id,rows,current)
-                    local entry=saved_catalog_entry(rows,anchor)
+                    local entry=not catalog_uid and saved_catalog_entry(rows,anchor)
                     if entry then
                         local ok,snapshot=pcall(require('weread.lib.native_direct_catalog_store').read,
                             host.library_db,host.settings,host.client,scope,entry,current)
@@ -977,7 +990,7 @@ function M.start(host,book,view,options)
             end
             if phase=='offline_list' then
                 local rows=type(result)=='table' and result.rows
-                if not valid_saved_rows(rows,id,scope.vid) then fail(fallback_reason);return end
+                if not valid_saved_rows(rows,id,scope.vid,catalog_uid) then fail(fallback_reason);return end
                 if failed_copy then
                     for index,row in ipairs(rows) do
                         if row.key==failed_copy.key and row.copy==failed_copy.copy then table.remove(rows,index);break end
