@@ -442,7 +442,7 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
                         host:showInfo(_(result and messages[result.error]
                             or 'Could not finish this download. Refresh the list and try again.'))
                     end
-                end,{cancellable=true})
+                end,{cancellable=true,timeout=3600})
             end)}}
         end
     end
@@ -756,6 +756,7 @@ run = function(host,current,label,task,done,options)
     local ok, worker = pcall(function()
         return require('weread.lib.memory_worker'):new{
             scheduler=UI,codec=host.client,max_bytes=4*1024*1024,fast_start=delayed or options.size_menu~=nil,
+            timeout=options.timeout,
         }
     end)
     if not ok or not worker then
