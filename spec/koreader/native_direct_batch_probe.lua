@@ -14,6 +14,7 @@ local store={read=function() return input.credentials,1,nil,false end}
 local Access=require('weread.lib.native_read_access');local capture=Access.capture
 Access.capture=function(s,existing) return capture(s,existing or store) end
 local UI=require('ui/uimanager');local socket=require('socket')
+local Library=require('weread.ui.library')
 local function pump(predicate)
     local deadline=socket.gettime()+100
     while not predicate() do
@@ -45,7 +46,8 @@ if input.mode=='cleanup_ui_cancel' or input.mode=='cleanup_ui_stale' or input.mo
         end,
         closeBusy=function(self) UI:close(self.busy_message);self.busy_message=nil end,
         showInfo=function(self,message) self.message=message end,
-        showList=require('weread.ui.common').showList,showBookMenu=require('weread.ui.library').showBookMenu,
+        showList=require('weread.ui.common').showList,showBookMenu=Library.showBookMenu,
+        cancelSavedChapterLoad=Library.cancelSavedChapterLoad,
         getFullBookCachePath=function() return home..'/missing.epub' end,bookRecordHasDownload=function() return false end,
         safeCallback=function(_,_,callback) return callback end,refreshShelfCacheIndicators=function() end,
         cancelBookMetadata=function() end,cancelBookReading=function() end}
@@ -519,8 +521,9 @@ if input.mode=='offline' or input.mode=='offline_locked' or input.mode=='offline
             assert(entry.key==expected.key and entry.copy==expected.copy
                 and entry.catalog_sha256==expected.catalog_sha256,'metadata scan changed chapter order or catalog')
         end
-        assert(calls==2+math.floor((cache.MAX_ENTRIES-room)/32),'metadata scan repeated authorization checks')
-        for _,expired_at in ipairs({1,3,calls}) do
+        -- The shared scan checks at EOF, and the listing rechecks after sorting.
+        assert(calls==3+math.floor((cache.MAX_ENTRIES-room)/32),'metadata scan repeated authorization checks')
+        for _,expired_at in ipairs({1,3,calls-1,calls}) do
             local checked=0
             local cancelled=cache.list(settings,scope.vid,'42',function()
                 checked=checked+1;return checked<expired_at
@@ -620,7 +623,8 @@ local host={settings=settings,client=client,discovery_epoch=1,_reader_session_ge
     closeBusy=function(self) UI:close(self.busy_message);self.busy_message=nil end,
     showInfo=function(self,message) self.message=message end,
     showOffline=function() error('unexpected offline') end,
-    showList=require('weread.ui.common').showList,showBookMenu=require('weread.ui.library').showBookMenu,
+    showList=require('weread.ui.common').showList,showBookMenu=Library.showBookMenu,
+    cancelSavedChapterLoad=Library.cancelSavedChapterLoad,
     getFullBookCachePath=function() return home..'/missing.epub' end,bookRecordHasDownload=function() return false end,
     cancelBookMetadata=function() end,cancelBookReading=function() end,
     safeCallback=function(_,_,callback) return callback end,openFile=function() error('batch unexpectedly opened reader') end}
