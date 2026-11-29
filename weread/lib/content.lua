@@ -921,14 +921,16 @@ function Content.load_full_download_css(workspace)
     return css
 end
 
-function Content.full_download_completed_chapters(workspace, chapters, expected_version, require_web_images, require_styles)
+function Content.full_download_completed_chapters(workspace, chapters, expected_version, require_web_images, require_styles, skip_uids)
     local completed = {}
     local checks=resource_checks(workspace)
     local shared_css_valid=not require_styles or Content.load_full_download_css(workspace)~=nil
     for chapter_index, chapter in ipairs(chapters or {}) do
-        local receipt=verified_download_chapter(workspace,chapter,chapter_index,expected_version,require_web_images,checks)
-        if receipt and (shared_css_valid or receipt[7]) then
-            completed[chapter_index] = true
+        if not skip_uids or not skip_uids[chapter.chapterUid] then
+            local receipt=verified_download_chapter(workspace,chapter,chapter_index,expected_version,require_web_images,checks)
+            if receipt and (shared_css_valid or receipt[7]) then
+                completed[chapter_index] = true
+            end
         end
     end
     return completed

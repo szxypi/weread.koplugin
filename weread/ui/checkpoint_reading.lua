@@ -14,7 +14,7 @@ local function root(host,book)
     return Content.book_resolved_dir(host.settings,book.book_id or book.bookId,book)
 end
 
-function M.list(host,entry,current)
+function M.list(host,entry,current,skip_uids)
     local target=Recovery.cachedTargets(host,entry,current)
     if not target then return end
     local lease,reason=Operations.open(root(host,target.book),false)
@@ -22,7 +22,7 @@ function M.list(host,entry,current)
     local ok,rows=pcall(function()
         local workspace=Recovery.checkpointWorkspace(host,entry,target)
         if not workspace then return {} end
-        local complete=Content.full_download_completed_chapters(workspace,target.chapters,nil,false,true)
+        local complete=Content.full_download_completed_chapters(workspace,target.chapters,nil,false,true,skip_uids)
         local result={}
         for index,chapter in ipairs(target.chapters) do
             if complete[index] then
@@ -56,15 +56,37 @@ end
 -- Look up plan revisions alongside the ordinary cached-file check. The
 -- selected plan can only supply chapters explicitly included in that download.
 function M.find(host,id,uid,scope,current)
-    if not host.library_db or not Access.display_book_id(id) or not Access.book_id(uid) then return end
+    if not host.library_db or not scope or not Access.display_book_id(id) or uid and not Access.book_id(uid) then return end
     local result={}
     for _,kind in ipairs({'standard','selected'}) do
         local record=Plan:new(host.library_db,scope,kind):read(id,current)
-        if record and (kind=='standard' or (','..record.selection..','):find(','..uid..',',1,true)) then
+        if record and (not uid or kind=='standard' or (','..record.selection..','):find(','..uid..',',1,true)) then
             result[#result+1]={kind=kind,revision=record.revision}
         end
     end
     if #result>0 then return result end
+end
+
+-- Merge only unpublished UIDs into the normal downloaded-chapter projection.
+function M.available(host,book_id,book,current,already_cached)
+    local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
+    local id=Access.display_book_id(book_id)
+    local function live()
+        return current() and host.settings:auth_scope_matches(scope)
+    end
+    local plans=M.find(host,id,nil,scope,live)
+    local titles={}
+    local skip=setmetatable({}, {__index=already_cached})
+    for _,plan in ipairs(plans or {}) do
+        local entry={kind=plan.kind,book={bookId=id,title=book.title,author=book.author,
+            intro=book.intro,cover=book.cover},record={revision=plan.revision}}
+        local result=M.list(host,entry,live,skip)
+        for _,row in ipairs(result and result.rows or {}) do
+            titles[row.uid]=row.text
+            skip[row.uid]=true
+        end
+    end
+    return titles
 end
 
 local function load_chapter(host,metadata,id,uid,candidate,dir,current)

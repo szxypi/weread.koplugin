@@ -2521,7 +2521,7 @@ local function chapter_cache_lookup(host,book,downloaded_count)
     end, combined, combined and full
 end
 
-local function saved_chapter_rows(host, book, book_id, unavailable_chapter)
+local function saved_chapter_rows(host, book, book_id, unavailable_chapter, current)
     local identity = require('weread.lib.reader_context')
     local is_cached, combined, full_path = chapter_cache_lookup(host, book)
     local rows, missing_titles = {}, {}
@@ -2539,16 +2539,24 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter)
         spine[position]=remember(member:match('^chapter_(.+)$')) or false
     end
     for uid in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do remember(uid) end
+    local checkpoints=require('weread.ui.checkpoint_reading').available(host,book_id,book,current,available)
+    checkpoints[unavailable_chapter or '']=nil
+    for id in pairs(checkpoints) do
+        available[id]=true
+        ids[#ids+1]=id
+    end
     if #ids==0 then return rows,missing_titles,full_path end
 
     local function append(id, title, position)
         if not available[id] then return end
         available[id]=false
+        local checkpoint_title=checkpoints[id]
+        if type(title)~='string' or title=='' then title=checkpoint_title end
         if type(title)~='string' or title=='' then
             missing_titles[#missing_titles+1]=id
             title=T(_('Chapter ID %1'),id)
         end
-        rows[#rows + 1] = { chapterUid = id, position = position, title = title }
+        rows[#rows + 1] = { chapterUid = id, position = position, title = title, checkpoint = checkpoint_title~=nil or nil }
     end
 
     local db=host.library_db
@@ -2618,8 +2626,9 @@ local function show_saved_chapter_list(self, source, rows)
                 return text
             elseif key == 'select_enabled' then
                 return not row.unavailable
-            elseif key == 'mandatory' and row.unavailable then
-                return unavailable_label
+            elseif key == 'mandatory' then
+                if row.unavailable then return unavailable_label end
+                if row.checkpoint then return _('Saved text') end
             end
         end}
         for index = 1, (matches and #matches or #rows) do
@@ -2687,6 +2696,10 @@ local function show_saved_chapter_list(self, source, rows)
         local chapter = active_chapter(entry)
         if not current() or not chapter then return true end
         ChapterSearch.cancel(self, menu)
+        if chapter.checkpoint then
+            self:showInfo(_('This chapter is saved in an unfinished download.'))
+            return true
+        end
         local path = chapter.cached_path
         if not path or not file_exists(path) then
             self:showInfo(_('No separate chapter download could be verified.'))
@@ -2773,10 +2786,11 @@ function M:showSavedChapters(book_id, detail, reader)
     local function scan()
         local book=source.load_book()
         if not book then return {missing=true} end
-        local rows,missing_titles,full_path=saved_chapter_rows(self,book,book_id,reader and reader.unavailable_chapter)
+        local rows,missing_titles,full_path=saved_chapter_rows(self,book,book_id,
+            reader and reader.unavailable_chapter,request_current)
         if not reader then
             for _,row in ipairs(rows) do
-                row.cached_path=ReadAccess.cached_chapter(book.cached_chapters,row.chapterUid)
+                if not row.checkpoint then row.cached_path=ReadAccess.cached_chapter(book.cached_chapters,row.chapterUid) end
             end
         end
         if #missing_titles>0 then

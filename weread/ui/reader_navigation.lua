@@ -153,7 +153,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         if not fresh and valid_reader() then show_book_changed() end
         return fresh
     end
-    local function show_downloaded_chapters()
+    local function show_downloaded_chapters(current_chapter)
         local function picker_current()
             return valid_reader() and (not downloads or not downloads.is_current or downloads.is_current())
         end
@@ -167,7 +167,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             end,
             subtitle = downloads and downloads.subtitle,
             unavailable_chapter = downloads and downloads.unavailable_chapter,
-            current_chapter = downloads and downloads.current_chapter,
+            current_chapter = current_chapter or downloads and downloads.current_chapter,
         })
     end
     if downloads and (has_saved_chapters or downloads.subtitle and is_regular_weread_book) then
@@ -337,6 +337,9 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         annotations_visible = annotations_visible,
         close_to_home = close_scope~=nil,
     }, {
+        on_saved_chapters = has_saved_chapters and not downloaded_only and function()
+            return show_downloaded_chapters(current_id)
+        end or nil,
         on_bookshelf = function()
             self:openBookshelf()
         end,

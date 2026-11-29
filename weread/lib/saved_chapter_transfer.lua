@@ -21,7 +21,8 @@ function M.write(result, send)
     end
     for _, row in ipairs(result.rows) do
         local path = type(row.cached_path) == 'string' and row.cached_path or ''
-        local header = ('%d %d %d %d\n'):format(#row.chapterUid, #row.title, #path, row.position or 0)
+        local header = ('%d %d %d %d %d\n'):format(#row.chapterUid, #row.title, #path, row.position or 0,
+            row.checkpoint and 1 or 0)
         if not append(header) or not append(row.chapterUid) or not append(row.title) or not append(path) then
             return false
         end
@@ -49,12 +50,12 @@ function M.reader()
                 elseif header == 'missing' and #rows == 0 then
                     result = {missing=true}
                 else
-                    local id, title, path, position = header:match('^(%d+) (%d+) (%d+) (%d+)$')
+                    local id, title, path, position, checkpoint = header:match('^(%d+) (%d+) (%d+) (%d+) ([01])$')
                     id, title, path, position = tonumber(id), tonumber(title), tonumber(path), tonumber(position)
                     if not id or id < 1 or id > 128 or title < 1 or title > MAX_INTEGER
-                        or path > MAX_INTEGER or position > MAX_INTEGER then return false end
+                        or path > MAX_INTEGER or position > MAX_INTEGER or checkpoint=='1' and path>0 then return false end
                     sizes, field, remaining = {id, title, path}, 1, id
-                    row = {position=position > 0 and position or nil}
+                    row = {position=position > 0 and position or nil,checkpoint=checkpoint=='1' or nil}
                     pieces = {}
                 end
                 header = ''
