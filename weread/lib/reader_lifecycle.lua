@@ -375,6 +375,7 @@ end
 function M:onCloseDocument()
     local chapter_search=package.loaded['weread.ui.chapter_search'];if chapter_search then chapter_search.cancel(self) end
     if self.cancelSavedChapterLoad then self:cancelSavedChapterLoad() end
+    if self.cancelBookCacheStatus then self:cancelBookCacheStatus() end
     local cached_chapter=package.loaded['weread.ui.cached_chapter_open']
     if cached_chapter then cached_chapter.cancel(self) end
     local catalog_status=package.loaded['weread.ui.catalog_download_status']
@@ -766,6 +767,7 @@ function M:onSuspend()
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
     self._weread_suspended=true
     if self.closeCacheManagement then self:closeCacheManagement() end
+    if self.cancelBookCacheStatus then self:cancelBookCacheStatus() end
     if self.cancelBookCacheCleanup then self:cancelBookCacheCleanup() end
     M.cancelStartupShelfSync(self)
     if self._native_account_location then require('weread.lib.native_account_location').cancel_checkpoint(self) end
@@ -855,6 +857,8 @@ end
 function M:onResume()
     M.cancelStartupShelfSync(self)
     self._weread_suspended=nil
+    local detail=self._book_detail_view
+    if detail and detail._refresh_book_cache_status then detail._refresh_book_cache_status() end
     local catalog=self._chapter_list_view
     if catalog and catalog._refresh_download_status then catalog._refresh_download_status() end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.connected(self) end

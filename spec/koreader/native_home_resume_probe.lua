@@ -471,7 +471,52 @@ else
                 return scan(...)
             end
         end
+        local detail_cache,scan_detail,release_detail
+        if ordinary_badges then
+            detail_cache=require('weread.ui.book_detail_cache_status');scan_detail=detail_cache.inspect
+            release_detail=home..'/allow-detail-cache-scan'
+            local parent=tonumber(require('ffi').C.getpid())
+            local lfs=require('libs/libkoreader-lfs')
+            detail_cache.inspect=function(...)
+                assert(tonumber(require('ffi').C.getpid())~=parent,'the book detail scanned chapter files on the UI')
+                local deadline=socket.gettime()+30
+                while not lfs.attributes(release_detail) do
+                    assert(socket.gettime()<deadline,'detail cache scan was never released')
+                    socket.sleep(.01)
+                end
+                return scan_detail(...)
+            end
+        end
         local detail=assert(host:showBookMenu(book))
+        if ordinary_badges then
+            local checking=tr('Checking cached chapters…')
+            local job=assert(host._book_detail_cache_status)
+            assert(detail.data.status_line:find(checking,1,true))
+            local heartbeat=false;UI:scheduleIn(.1,function() heartbeat=true end)
+            pump(function() return heartbeat end)
+            assert(host._book_detail_cache_status==job and detail.data.status_line:find(checking,1,true))
+            local focus_manager=require('ui/widget/focusmanager')
+            for row,buttons in ipairs(detail.layout) do
+                local item=buttons[1]._detail_action
+                if item and item.text==tr('Read saved E-Ink chapter') then
+                    detail:moveFocusTo(1,row,focus_manager.FORCED_FOCUS)
+                end
+            end
+            local focused=assert(detail:getFocusItem()._detail_action)
+            assert(focused.text==tr('Read saved E-Ink chapter'))
+            host:onSuspend();assert(not host._book_detail_cache_status and not job.worker.job)
+            host:onResume();assert(host._book_detail_cache_status and host._book_detail_cache_status~=job)
+            assert(io.open(release_detail,'wb')):close()
+            pump(function() return not host._book_detail_cache_status end)
+            assert(os.remove(release_detail));detail_cache.inspect=scan_detail
+            local expected=require('ffi/util').template(tr('Cached %1/%2 chapters'),'301','2200')
+            assert(host._book_detail_view==detail and detail.data.status_line:find(expected,1,true),
+                'book detail reported the wrong number of saved files')
+            assert(detail:getFocusItem()._detail_action==focused,'adding download actions changed the focused action')
+            local actions={}
+            for _,item in ipairs(detail.data.actions) do actions[item.text]=true end
+            assert(actions[tr('Downloaded chapters')] and actions[tr('Clear book cache')] and actions[tr('Read cached copy')])
+        end
         if ordinary_badges then
             local parent=tonumber(require('ffi').C.getpid())
             claims=require('weread.lib.chapter_cache_claim');usable=claims.usable

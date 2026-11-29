@@ -273,6 +273,7 @@ end
 
 function M:closeWeReadUI()
     if self.closeCacheManagement then self:closeCacheManagement() end
+    if self.cancelBookCacheStatus then self:cancelBookCacheStatus() end
     self:checkpointShelfBrowse()
     cancel_shelf_open(self)
     self:cancelSavedChapterLoad()
@@ -1737,6 +1738,11 @@ function M:cancelBookMetadata()
     return require("weread.ui.book_metadata").cancel(self)
 end
 
+function M:cancelBookCacheStatus()
+    local controller=package.loaded['weread.ui.book_detail_cache_status']
+    if controller then controller.cancel(self) end
+end
+
 function M:showBookMenu(book, options)
     local book_id = ShelfSnapshot.persisted_id(book)
     if not book_id then self:showInfo(_("Saved book information does not match. Check the local cache before opening."));return end
@@ -1753,49 +1759,26 @@ function M:showBookMenu(book, options)
             end
         end
     end
-    local probes = {}
-    local function exists(path)
-        if type(path) ~= 'string' or path == '' then return false end
-        if probes[path] == nil then probes[path] = file_exists(path) end
-        return probes[path]
-    end
-    local cached_path = self:getFullBookCachePath(saved, exists)
-    local is_full_cached = exists(cached_path)
-    local has_cache = exists(saved.cached_full_book) or exists(saved.cached_file)
-    book.cached_full_book = is_full_cached and cached_path or nil
-    local cached_chapter_count,any_cached_chapter = 0,false
-    local catalog_uids,seen_paths={},{}
-    local total_chapters = type(book.chapters) == "table" and #book.chapters or nil
-    if not is_full_cached then
-        for _i,chapter in ipairs(book.chapters or {}) do
-            local uid=chapter.chapterUid or chapter.chapterId
-            if uid~=nil then catalog_uids[tostring(uid)]=true end
+    local CacheStatus=require('weread.ui.book_detail_cache_status')
+    local chapters=type(book.chapters)=='table' and book.chapters or nil
+    local function scan_cache(current)
+        local summary=CacheStatus.inspect(self,saved,chapters,current)
+        if summary and not summary.full_path and not summary.any_chapter then
+            summary.has_checkpoints=require('weread.ui.checkpoint_reading').has_plan(self,saved)
         end
+        return summary
     end
-    if not is_full_cached or not has_cache then
-        for uid, path in pairs(type(saved.cached_chapters)=='table' and saved.cached_chapters or {}) do
-            if exists(path) then
-                any_cached_chapter=true
-                if is_full_cached then break end
-                if (not total_chapters or catalog_uids[tostring(uid)]) and not seen_paths[path] then
-                    cached_chapter_count = cached_chapter_count + 1;seen_paths[path]=true
-                end
-            end
-        end
+    local pending_cache=self.client and CacheStatus.needs_worker(saved)
+    local cache
+    if not pending_cache then
+        cache=scan_cache()
+        book.cached_full_book=cache.full_path
     end
-    has_cache = has_cache or any_cached_chapter
-    local chapter_status = is_full_cached and _("Full book cached") or total_chapters
-        and T(_("Cached %1/%2 chapters"), tostring(cached_chapter_count), tostring(total_chapters))
-        or T(_("%1 chapters cached"), tostring(cached_chapter_count))
 
     local author_parts = {}
     if book.author and book.author ~= "" then author_parts[#author_parts + 1] = book.author end
     if book.translator and book.translator ~= "" then
         author_parts[#author_parts + 1] = T(_("Translated by %1"), book.translator)
-    end
-    local statuses = {}
-    if book.progress and book.progress > 0 then
-        statuses[#statuses + 1] = T(_("Progress %1%"), tostring(book.progress))
     end
     local direct_cached=options and options.read_saved_native
         or self.nativeChapterCachePresent and self:nativeChapterCachePresent(book_id)
@@ -1805,9 +1788,18 @@ function M:showBookMenu(book, options)
     local native_primary=can_resume_eink or native_book and options and options.read_saved_native==true
     local native_only=native_book and not require('weread.lib.shelf_source').web_access(self.settings)
         and has_native_read_access(self.settings)
-    if not direct_cached or any_cached_chapter or is_full_cached then statuses[#statuses + 1] = chapter_status end
-    if direct_cached then
-        statuses[#statuses+1]=_('E-Ink chapters saved')
+    local function status_line(summary,checking)
+        local statuses={}
+        if book.progress and book.progress>0 then statuses[#statuses+1]=T(_('Progress %1%'),tostring(book.progress)) end
+        if checking then
+            statuses[#statuses+1]=_('Checking cached chapters…')
+        elseif summary and (not direct_cached or summary.any_chapter or summary.full_path) then
+            statuses[#statuses+1]=summary.full_path and _('Full book cached')
+                or chapters and T(_('Cached %1/%2 chapters'),tostring(summary.count),tostring(#chapters))
+                or T(_('%1 chapters cached'),tostring(summary.count))
+        end
+        if direct_cached then statuses[#statuses+1]=_('E-Ink chapters saved') end
+        return table.concat(statuses,'  ·  ')
     end
 
     local metadata = {}
@@ -1970,25 +1962,7 @@ function M:showBookMenu(book, options)
                 if not opened then original.disarm(path);error(err) end
             end)}
     end
-    if any_cached_chapter and not is_full_cached or native_primary and is_full_cached then
-        local label=_(native_primary and 'Read standard download' or 'Read cached copy')
-        actions[#actions+1]={text=label,callback=self:safeCallback(label,function()
-            if not cache_scope or not cache_scope() or self._book_detail_view~=view then return end
-            local latest,identity_error=ReadAccess.load_cached_book(self.settings,book_id)
-            if identity_error then
-                self:showInfo(_('Saved book information does not match. Check the local cache before opening.'));return
-            end
-            if native_primary and not latest then self:showInfo(_('No cached file.'));return end
-            self:readCachedCopy(latest or book,view)
-        end)}
-    end
-    if any_cached_chapter or is_full_cached or require('weread.ui.checkpoint_reading').has_plan(self,saved) then
-        actions[#actions+1]={text=_('Downloaded chapters'),callback=self:safeCallback(_('Downloaded chapters'),function()
-            if cache_scope and cache_scope() and self._book_detail_view==view then
-                self:showSavedChapters(book_id,view)
-            end
-        end)}
-    end
+    local before_native=#actions
     local native_resume_action, download_native_action, native_batch_action
     if native_book then
         if can_resume_eink then
@@ -2027,25 +2001,49 @@ function M:showBookMenu(book, options)
             end)}
         end
     end
-    if has_cache then
-        local function clear_cache(full_path)
-            if self._book_detail_view~=view or not cache_scope or not cache_scope() then return end
-            self:confirmClearBookCache(book_id, book.title or book_id, function()
-                local latest = ReadAccess.load_cached_book(self.settings,book_id) or book
-                UIManager:close(view)
-                self:showBookMenu(latest)
-            end, full_path)
+    local downloaded_action={text=_('Downloaded chapters'),callback=self:safeCallback(_('Downloaded chapters'),function()
+        if cache_scope and cache_scope() and self._book_detail_view==view then
+            self:showSavedChapters(book_id,view)
         end
-        if is_full_cached then
-            actions[#actions + 1] = {
-                text = _("Remove only the full-book copy"),
-                callback = self:safeCallback(_("Remove only the full-book copy"), function() clear_cache(cached_path) end),
-            }
+    end)}
+    local function cache_actions(summary)
+        local list={}
+        for index=1,before_native do list[#list+1]=actions[index] end
+        local full=summary and summary.full_path
+        local has_chapters=summary and summary.any_chapter
+        if has_chapters and not full or native_primary and full then
+            local label=_(native_primary and 'Read standard download' or 'Read cached copy')
+            list[#list+1]={text=label,callback=self:safeCallback(label,function()
+                if not cache_scope or not cache_scope() or self._book_detail_view~=view then return end
+                local latest,identity_error=ReadAccess.load_cached_book(self.settings,book_id)
+                if identity_error then
+                    self:showInfo(_('Saved book information does not match. Check the local cache before opening.'));return
+                end
+                if native_primary and not latest then self:showInfo(_('No cached file.'));return end
+                self:readCachedCopy(latest or book,view)
+            end)}
         end
-        actions[#actions + 1] = {
-            text = _("Clear book cache"),
-            callback = self:safeCallback(_("Clear book cache"), function() clear_cache() end),
-        }
+        if has_chapters or full or summary and summary.has_checkpoints then
+            list[#list+1]=downloaded_action
+        end
+        for index=before_native+1,#actions do list[#list+1]=actions[index] end
+        if summary and summary.has_cache then
+            local function clear_cache(full_path)
+                if self._book_detail_view~=view or not cache_scope or not cache_scope() then return end
+                self:confirmClearBookCache(book_id,book.title or book_id,function()
+                    local latest=ReadAccess.load_cached_book(self.settings,book_id) or book
+                    UIManager:close(view)
+                    self:showBookMenu(latest)
+                end,full_path)
+            end
+            if full then
+                local label=_('Remove only the full-book copy')
+                list[#list+1]={text=label,callback=self:safeCallback(label,function() clear_cache(full) end)}
+            end
+            local label=_('Clear book cache')
+            list[#list+1]={text=label,callback=self:safeCallback(label,function() clear_cache() end)}
+        end
+        return list
     end
     local updated = book.detail_updated_at
         and os.date("%Y-%m-%d %H:%M", book.detail_updated_at) or _("Never updated")
@@ -2070,19 +2068,20 @@ function M:showBookMenu(book, options)
     view = BookDetailView.show({
         title = book.title or _("Book details"),
         author_line = table.concat(author_parts, "  ·  "),
-        status_line = table.concat(statuses, "  ·  "),
+        status_line = status_line(cache,pending_cache),
         refresh_label = _("↻ Get latest information"),
         refresh_date = updated,
         metadata = metadata,
         intro = book.intro,
         review_action = review_action,
-        actions = actions,
+        actions = cache_actions(cache),
         bottom_actions = bottom_actions,
     }, {
         on_refresh = self:safeCallback(_("Get latest information"), function()
             self:refreshBookRecord(book, view)
         end),
         on_close = function()
+            CacheStatus.cancel(self,view)
             if self._book_detail_view == view then
                 local cleanup=self.book_cache_cleanup_job
                 if cleanup and cleanup.owner.detail==view then self:cancelBookCacheCleanup() end
@@ -2119,6 +2118,24 @@ function M:showBookMenu(book, options)
     view._excerpt_book={book_id=book_id,title=book.title,author=book.author or book.authors}
     self._book_detail_view = view
     cache_scope=require('weread.ui.page_scope').capture(self,self.shelf_view)
+    if pending_cache then
+        local function complete(result)
+            pending_cache=false
+            if type(result)~='table' or type(result.count)~='number' then
+                local ok,value=pcall(scan_cache)
+                result=ok and value or nil
+            end
+            if result then book.cached_full_book=result.full_path end
+            view:updateCacheStatus(status_line(result),cache_actions(result))
+        end
+        view._refresh_book_cache_status=function()
+            if not pending_cache or self._weread_suspended or not footer_current() then return end
+            local job=self._book_detail_cache_status
+            if job and job.view==view then return end
+            if not CacheStatus.start(self,view,footer_current,scan_cache,complete) then complete() end
+        end
+        view._refresh_book_cache_status()
+    end
     return view
 end
 

@@ -184,6 +184,7 @@ function BookDetailView:actionBlock(actions)
             show_parent = self,
             callback = action.callback,
         }
+        button._detail_action=action
         self._action_buttons[#self._action_buttons + 1] = button
         table.insert(group, button)
         table.insert(group, LineWidget:new{
@@ -212,6 +213,7 @@ function BookDetailView:footer()
             show_parent = self,
             callback = action.callback,
         }
+        footer_action._detail_action=action
         self._footer_actions[#self._footer_actions + 1] = footer_action
         table.insert(row, footer_action)
     end
@@ -370,30 +372,48 @@ function BookDetailView:onShow()
     return true
 end
 
+function BookDetailView:rebuildLayout()
+    local x,y=self.selected.x,self.selected.y
+    local focused=self:getFocusItem()
+    local highlighted=focused and focused.frame and focused.frame.invert
+    local action=focused and focused._detail_action
+    local offset=self._nav_scroll:getScrolledOffset()
+    self._nav_scroll:reset()
+    self:clear()
+    self:buildLayout()
+    if offset.x>0 or offset.y>0 then
+        local scroll=self._nav_scroll
+        scroll:initState()
+        scroll:setScrolledOffset{
+            x=math.min(offset.x,scroll._max_scroll_offset_x),
+            y=math.min(offset.y,scroll._max_scroll_offset_y),
+        }
+    end
+    if action then
+        for row_index,row in ipairs(self.layout) do
+            for column,button in ipairs(row) do
+                if button._detail_action==action then x,y=column,row_index end
+            end
+        end
+    end
+    if highlighted then self:moveFocusTo(x,y,FocusManager.FORCED_FOCUS)
+    else FocusNav.initialFocus(self,x,y) end
+    self:onShow()
+end
+
+function BookDetailView:updateCacheStatus(status,actions)
+    if self._detail_closed then return end
+    self.data.status_line,self.data.actions=status,actions
+    self:rebuildLayout()
+end
+
 function BookDetailView:onSetRotationMode()
     if self._detail_closed or self._rotation_task then return false end
     -- The file manager updates the screen after broadcasting the rotation.
     self._rotation_task = function()
         self._rotation_task = nil
         if self._detail_closed or self.screen_w == Screen:getWidth() and self.screen_h == Screen:getHeight() then return end
-        local x, y = self.selected.x, self.selected.y
-        local focused = self:getFocusItem()
-        local highlighted = focused and focused.frame and focused.frame.invert
-        local offset = self._nav_scroll:getScrolledOffset()
-        self._nav_scroll:reset()
-        self:clear()
-        self:buildLayout()
-        if offset.x > 0 or offset.y > 0 then
-            local scroll = self._nav_scroll
-            scroll:initState()
-            scroll:setScrolledOffset{
-                x = math.min(offset.x, scroll._max_scroll_offset_x),
-                y = math.min(offset.y, scroll._max_scroll_offset_y),
-            }
-        end
-        if highlighted then self:moveFocusTo(x, y, FocusManager.FORCED_FOCUS)
-        else FocusNav.initialFocus(self, x, y) end
-        self:onShow()
+        self:rebuildLayout()
     end
     UIManager:nextTick(self._rotation_task)
     return false

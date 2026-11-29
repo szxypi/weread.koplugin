@@ -1996,6 +1996,7 @@ local zh = {
     ["Progress %1%"] = "进度 %1%",
     ["✓ Cached locally"] = "✓ 已缓存到本地",
     ["Cached %1/%2 chapters"] = "已缓存 %1/%2 章",
+    ["Checking cached chapters…"] = "正在检查已缓存章节…",
     ["%1 chapters cached"] = "已缓存 %1 章",
     ["Never updated"] = "尚未更新",
     ["Last updated"] = "更新于",
