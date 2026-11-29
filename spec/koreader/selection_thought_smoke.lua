@@ -5,6 +5,11 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
     local TextSmoke=assert(loadfile('/source/spec/koreader/thought_text_smoke.lua'))()
     local UI=require('ui/uimanager');local tr=require('weread.lib.plugin_util').tr
     local Selection=require('weread.ui.selection_thought');local id=assert(plugin:detectWeReadBook())
+    local function saved_notes(open)
+        assert(open(plugin,id))
+        pump(function() return not plugin._my_marks_loading_source end)
+        return assert(plugin._my_marks_owner)
+    end
     assert(plugin.settings.mock_endpoint:match('^http://127%.0%.0%.1:%d+$'))
     local Reference=require('weread.lib.selection_reference');local capture_native=Reference.capture_native
     function Reference.capture_native(input,...)
@@ -37,7 +42,7 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
         local saved_color=false
         for _i,mark in ipairs(saved_marks.updated) do if mark.bookmarkId=='synthetic-display-offline' then saved_color=mark.colorStyle==5 end end
         assert(saved_color,'fresh process lost the saved mark color')
-        assert(plugin:showMyCloudMarks(id));local color_owner=assert(plugin._my_marks_owner);local color_row=false
+        local color_owner=saved_notes(plugin.showMyCloudMarks);local color_row=false
         for _i,item in ipairs(color_owner.menu.item_table) do
             if item.my_note_id=='synthetic-display-offline' then item.callback();color_row=true;break end
         end
@@ -61,7 +66,7 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
         reader.rolling:onGotoXPointer(point.pos0);UI:forceRePaint()
         assert(own_display.indicator.rect,'fresh offline native corner missing');shot('bookmark-indicator-offline')
         reader.rolling:onGotoXPointer(origin);UI:forceRePaint()
-        assert(plugin:showMyCloudBookmarks(id));local bookmarks=assert(plugin._my_marks_owner);local opened=false
+        local bookmarks=saved_notes(plugin.showMyCloudBookmarks);local opened=false
         for _i,item in ipairs(bookmarks.menu.item_table) do
             if item.my_note_id=='synthetic-bookmark-offline' then item.callback();opened=true;break end
         end
@@ -210,7 +215,7 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
     assert(created and same(state.selection_thoughts['synthetic-existing-thought'],original['synthetic-existing-thought']))
     Selection.cancel(plugin);clean_popups(reader)
     local function operate(operation,new_text)
-        plugin:showMyCloudThoughts(id);local own=assert(plugin._my_marks_owner)
+        local own=saved_notes(plugin.showMyCloudThoughts)
         local item
         for _i,value in ipairs(own.menu.item_table) do if value.my_note_id==created then item=value end end
         assert(item);item.callback()

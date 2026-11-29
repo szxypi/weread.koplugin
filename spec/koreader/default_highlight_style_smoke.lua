@@ -52,7 +52,9 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
         for _i,record in ipairs(plugin._personal_marks.records) do if record.bookmarkId==created then shown=record.style==style end end
         assert(shown and #plugin._personal_marks.overlay.visible>0,'direct initial style not drawn in reader')
         shot('default-highlight-created-'..style)
-        assert(plugin:showMyCloudMarks(plugin:detectWeReadBook()));owner=assert(plugin._my_marks_owner)
+        assert(plugin:showMyCloudMarks(plugin:detectWeReadBook()))
+        pump(function() return not plugin._my_marks_loading_source end)
+        owner=assert(plugin._my_marks_owner)
         local found=false
         for _i,item in ipairs(owner.menu.item_table) do if item.my_note_id==created then item.callback();found=true;break end end
         assert(found);tap(owner,'delete_highlight');preview();tap(owner,'confirm_highlight_change');notice()

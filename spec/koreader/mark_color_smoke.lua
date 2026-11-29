@@ -4,7 +4,9 @@ return function(reader,plugin,pump,shot,clean_popups,tap,request,same,created)
     local Journal=require('weread.lib.mark_edit_service').new_journal(plugin.library_db,plugin.client)
     local before=request('/__state');local baseline=before.selection_marks[created];local owner
     local function select(id)
-        assert(plugin:showMyCloudMarks(plugin:detectWeReadBook()));owner=assert(plugin._my_marks_owner)
+        assert(plugin:showMyCloudMarks(plugin:detectWeReadBook()))
+        pump(function() return not plugin._my_marks_loading_source end)
+        owner=assert(plugin._my_marks_owner)
         for _i,item in ipairs(owner.menu.item_table) do if item.my_note_id==id then item.callback();return end end
         error('missing color target')
     end

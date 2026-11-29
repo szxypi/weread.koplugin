@@ -90,7 +90,12 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
         for _i,item in ipairs(owner.menu.item_table) do if item.my_note_id==id then item.callback();return end end
         error('missing native highlight row')
     end
-    if not plugin._my_marks_owner then plugin:showMyCloudMarks(plugin:detectWeReadBook()) end;owner=assert(plugin._my_marks_owner)
+    local function open_saved_marks()
+        assert(plugin:showMyCloudMarks(plugin:detectWeReadBook()))
+        pump(function() return not plugin._my_marks_loading_source end)
+        return assert(plugin._my_marks_owner)
+    end
+    owner=plugin._my_marks_owner or open_saved_marks()
     pump(function() return owner.value~=nil end)
     -- Deleting a mark linked to an original thought is blocked before POST.
     select('synthetic-existing-highlight');tap(owner,'delete_highlight');notice()
@@ -111,10 +116,10 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
         for _j,record in ipairs(plugin._personal_marks.records) do if record.bookmarkId==created then active=record.style==style end end
         assert(active and #plugin._personal_marks.overlay.visible>0,'confirmed style did not update native reader')
         shot('personal-highlight-style-'..style)
-        assert(plugin:showMyCloudMarks(plugin:detectWeReadBook()));owner=assert(plugin._my_marks_owner)
+        owner=open_saved_marks()
     end
     extra=extra+dofile('/source/spec/koreader/mark_color_smoke.lua')(reader,plugin,pump,shot,clean_popups,tap,request,same,created)
-    assert(plugin:showMyCloudMarks(plugin:detectWeReadBook()));owner=assert(plugin._my_marks_owner)
+    owner=open_saved_marks()
     select(created);tap(owner,'delete_highlight');wait_preview();shot('highlight-native-delete')
     request('/__control',{selection_thought_mode='empty'});tap(owner,'confirm_highlight_change');notice()
     state=request('/__state');assert(state.highlight_posts==extra+4 and same(state.selection_marks,original) and Journal:read().phase=='idle')
@@ -140,7 +145,7 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
     -- A failed style receipt must persist without replay in a fresh process.
     -- The synthetic server leaves the original linked mark entirely unchanged.
     Selection.cancel(plugin);clean_popups(reader)
-    assert(plugin:showMyCloudMarks(plugin:detectWeReadBook()));owner=assert(plugin._my_marks_owner)
+    owner=open_saved_marks()
     select('synthetic-existing-highlight');tap(owner,'change_highlight_style')
     owner.menu._shelf_popup.buttontable:getButtonById('highlight_style_0'):onTapSelectButton()
     wait_preview();request('/__control',{selection_thought_mode='no_change'});tap(owner,'confirm_highlight_change');notice()
