@@ -340,6 +340,7 @@ function M:onPageUpdate()
     if self.source_upload then self.source_upload:on_view_changed() end
     if self.source_position then self.source_position:on_view_changed() end
     self.progress_sync:on_page_update()
+    if self._native_account_location then require('weread.lib.native_account_location').schedule_checkpoint(self) end
     if self._refreshAnnotationOverlay then self:_refreshAnnotationOverlay() end
 end
 
@@ -367,6 +368,7 @@ function M:onPosUpdate()
     if self.source_upload then self.source_upload:on_view_changed() end
     if self.source_position then self.source_position:on_view_changed() end
     self.progress_sync:on_page_update()
+    if self._native_account_location then require('weread.lib.native_account_location').schedule_checkpoint(self) end
     if self._refreshAnnotationOverlay then self:_refreshAnnotationOverlay() end
 end
 
@@ -539,6 +541,7 @@ end
 
 function M:onCloseWidget()
     M.cancelStartupShelfSync(self)
+    if self._native_account_location then require('weread.lib.native_account_location').cancel_checkpoint(self) end
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
     local shelf_open=package.loaded['weread.ui.saved_shelf_open'];if shelf_open then shelf_open.cancel(self) end
     local changes=package.loaded['weread.ui.offline_changes'];if changes then changes.cancel(self) end
@@ -754,6 +757,7 @@ function M:onSuspend()
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
     self._weread_suspended=true
     M.cancelStartupShelfSync(self)
+    if self._native_account_location then require('weread.lib.native_account_location').cancel_checkpoint(self) end
     local chapter_search=package.loaded['weread.ui.chapter_search'];if chapter_search then chapter_search.cancel(self) end
     local shelf_open=package.loaded['weread.ui.saved_shelf_open'];if shelf_open then shelf_open.cancel(self) end
     local changes=package.loaded['weread.ui.offline_changes'];if changes then changes.cancel(self) end

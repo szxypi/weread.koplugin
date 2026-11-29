@@ -451,6 +451,12 @@ local host=assert(FM.instance.weread)
 if offline then
     local file=assert(io.open(evidence..'/cached-resume-checkpoint.json','rb'));local expected=json.decode(file:read('*a'));file:close()
     local reader=read_from_shelf(expected.file)
+    local crash_stage=os.getenv('WEREAD_OFFLINE_CHECKPOINT_STAGE')
+    if crash_stage then
+        dofile(debug.getinfo(1,'S').source:match('^@(.*/)')..'offline_reading_checkpoint_smoke.lua')(
+            reader,reader.weread,crash_stage,evidence)
+        os.exit(0)
+    end
     assert(reader.document:isXPointerInCurrentPage(expected.xpointer) and reader:getCurrentPage()==expected.page)
     local position=ready(reader);assert(position.chapter_uid==expected.chapter_uid and position.basis==Source.coordinate_basis(format))
     local current=reader.weread

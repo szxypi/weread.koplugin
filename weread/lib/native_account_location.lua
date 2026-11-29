@@ -10,6 +10,7 @@ local Crypto=require('weread.lib.crypto')
 local lfs=require('libs/libkoreader-lfs')
 local M={}
 local KEY='weread_account_locations'
+local CHECKPOINT_DELAY=60
 local function hash(value,n) return type(value)=='string' and #value==n and value:match('^[a-f0-9]+$')~=nil end
 local function pointer(value) return type(value)=='string' and #value>0 and #value<=4096 and not value:find('[%z%c]') end
 local function owner(value) return value=='anonymous' or hash(value,20) end
@@ -119,6 +120,7 @@ local function saved_claim(host,session,identity)
         and same_stat(session.stat,{size=selected.file_size,mtime=selected.file_mtime}) then return selected end
 end
 function M.load(host,config,document)
+    M.cancel_checkpoint(host)
     host._native_account_location=nil
     host._weread_retained_chapter=nil
     if not config or not document or not host.settings or not host.settings.get_book then return end
@@ -253,6 +255,7 @@ function M.claim(host)
 end
 function M.before_close(host)
     local session=host._native_account_location
+    M.cancel_checkpoint(host)
     local view=host.ui and host.ui.view
     if session and session.allowed and view and view.view_mode=='scroll'
         and host.ui.document==session.document and scope(host)==session.owner then
@@ -261,15 +264,11 @@ function M.before_close(host)
         session.closing_pointer=current_pointer(host,session.document)
     end
 end
-function M.save(host)
-    local session=host._native_account_location
-    if not session or not session.allowed or not session.file_id or scope(host)~=session.owner
-        or not host.ui or host.ui.doc_settings~=session.config or not same_stat(session.stat,stat(session.path)) then return end
-    local view=host.ui.view
-    local value
-    if view and view.view_mode=='scroll' then
-        value=host.ui.document==session.document and current_pointer(host,session.document) or session.closing_pointer
-    else value=session.config:readSetting('last_xpointer') end
+local function save_allowed(host,session)
+    return session and session.allowed and session.file_id and scope(host)==session.owner
+        and host.ui and host.ui.doc_settings==session.config and same_stat(session.stat,stat(session.path))
+end
+local function map_with_pointer(session,value)
     if not pointer(value) then return end
     local map=session.map and copy(session.map) or {schema=1,book_id=session.id,file_id=session.file_id,
         file_size=session.stat.size,file_mtime=session.stat.mtime,entries={}}
@@ -280,6 +279,66 @@ function M.save(host)
         if count>=64 then return end
     end
     map.entries[session.owner]={xpointer=value}
-    session.config:saveSetting(KEY,map);session.map=map
+    return map
+end
+function M.save(host)
+    local session=host._native_account_location
+    if not save_allowed(host,session) then return end
+    local view=host.ui.view
+    local value
+    if view and view.view_mode=='scroll' then
+        value=host.ui.document==session.document and current_pointer(host,session.document) or session.closing_pointer
+    else value=session.config:readSetting('last_xpointer') end
+    local map=map_with_pointer(session,value)
+    if map then session.config:saveSetting(KEY,map);session.map=map end
+end
+
+function M.cancel_checkpoint(host)
+    local session=host._native_account_location
+    if session and session.checkpoint_task then
+        require('ui/uimanager'):unschedule(session.checkpoint_task)
+        session.checkpoint_task=nil
+    end
+end
+
+local function flush_position(session,value)
+    local map=map_with_pointer(session,value)
+    if not map then return false end
+    -- Flush this book's metadata, leaving the shared last_xpointer and
+    -- KOReader's global settings untouched.
+    local previous=session.config:readSetting(KEY)
+    session.config:saveSetting(KEY,map)
+    local called,saved=pcall(session.config.flush,session.config,nil,true)
+    if not called or not saved then
+        if previous then session.config:saveSetting(KEY,previous) else session.config:delSetting(KEY) end
+        return false
+    end
+    session.map=map
+    return true
+end
+
+function M.schedule_checkpoint(host)
+    local session=host._native_account_location
+    if not session or not session.allowed or not session.auth or session.checkpoint_task or host._weread_suspended
+        or not host.isNetworkConnected then return end
+    local function checkpoint()
+        if session.checkpoint_task~=checkpoint then return end
+        session.checkpoint_task=nil
+        if host._native_account_location~=session or host._weread_suspended or host._read_resume_active
+            or not host.ui or host.ui.document~=session.document or session.document.file~=session.path
+            or host:isNetworkConnected() or not save_allowed(host,session) or not auth_current(host,session) then return end
+        local value=current_pointer(host,session.document)
+        local entry=session.map and session.map.entries[session.owner]
+        if not entry or entry.xpointer~=value then
+            if not flush_position(session,value) then return end
+            session.progress_checkpoint_pending=true
+        end
+        if session.progress_checkpoint_pending and host.progress_sync then
+            local saved=pcall(host.progress_sync.checkpoint_local,host.progress_sync,'offline_reading')
+            session.progress_checkpoint_pending=not saved or nil
+        end
+    end
+    session.checkpoint_task=checkpoint
+    require('ui/uimanager'):scheduleIn(CHECKPOINT_DELAY,checkpoint)
 end
 return M

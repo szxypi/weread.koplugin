@@ -128,6 +128,32 @@ def kill_reader_session(process):
     return members
 
 
+def run_offline_checkpoint_loss(runtime, script, environment, log, server, root):
+    enable_subreaper()
+    command = [str(runtime / 'luajit'), str(script)]
+    offline = dict(environment, WEREAD_READING_REOPEN='1')
+    marker = root / 'evidence/offline-reading-crash-ready.json'
+    requests = server.request_totals.copy()
+    child = subprocess.Popen(command, cwd=runtime, start_new_session=True,
+                             env=dict(offline, WEREAD_OFFLINE_CHECKPOINT_STAGE='save'),
+                             stdout=log, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + 100
+        while not marker.is_file():
+            if child.poll() is not None or time.monotonic() >= deadline:
+                raise AssertionError('ordinary reader did not reach its offline checkpoint')
+            time.sleep(.05)
+        assert json.loads(marker.read_text()).get('xpointer')
+    finally:
+        if child.poll() is None:
+            kill_reader_session(child)
+    assert child.returncode == -signal.SIGKILL
+    result = subprocess.run(command, cwd=runtime, env=dict(offline, WEREAD_OFFLINE_CHECKPOINT_STAGE='verify'),
+                            stdout=log, stderr=subprocess.STDOUT, timeout=120)
+    assert server.request_totals == requests, 'offline checkpoint or reopen contacted the mock service'
+    return result
+
+
 def wait_boundary(process, root, server, timeout=120):
     deadline = time.monotonic() + timeout
     ready_path = root / 'evidence/process-loss-ready.json'

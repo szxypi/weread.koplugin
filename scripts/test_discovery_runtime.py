@@ -36,6 +36,8 @@ def main():
     parser.add_argument('--guest-hold-login-read',action='store_true',help='Exercise guest book hold through synthetic QR login into the native reader')
     parser.add_argument('--guest-rank-login-read',action='store_true',help='Exercise first-entry public ranking through synthetic QR login and offline reading')
     parser.add_argument("--offline-progress", action="store_true", help="Also exercise offline movement and fresh-process reconnection")
+    parser.add_argument('--offline-checkpoint-crash',action='store_true',
+                        help='Force-close the isolated reader after its minute checkpoint and reopen offline')
     parser.add_argument("--progress-response", action="store_true", help="Reject foreign/malformed sync responses in the reading flow")
     parser.add_argument('--progress-confirmation', action='store_true', help='Exercise delayed and unconfirmed position write receipts')
     parser.add_argument('--source-upload',action='store_true',help='Verify native source wire coordinates and periodic preparation')
@@ -78,6 +80,9 @@ def main():
     parser.add_argument('--process-loss-kind', choices=('periodic','manual','close'), default='periodic',
                         help='Select periodic reading time, manual progress, or close-time progress')
     args = parser.parse_args()
+    if args.offline_checkpoint_crash and (not (args.reading_flow or args.cached_resume) or args.process_loss
+                                          or args.offline_progress):
+        parser.error('--offline-checkpoint-crash requires reading-flow or cached-resume with its own reopen')
     guest_read = args.guest_login_read or args.guest_rank_login_read or args.guest_hold_login_read
     if sum((args.guest_login_read,args.guest_rank_login_read,args.guest_hold_login_read)) > 1:
         parser.error('select only one guest entry')
@@ -346,6 +351,9 @@ def main():
                                             stdout=log, stderr=subprocess.STDOUT, timeout=120)
                     # One reading-session entry and one progress update, both zero-time.
                     assert server.request_totals[("/web/book/read", "")] == writes_before + 2, "reconnect repeated or omitted the chosen upload sequence"
+                if args.offline_checkpoint_crash and result.returncode == 0:
+                    from process_loss_runtime import run_offline_checkpoint_loss
+                    result = run_offline_checkpoint_loss(runtime, REPO / 'spec/koreader' / fixture, environment, log, server, root)
             if args.footnotes and result.returncode == 0:
                 from verify_book_footnotes import inspect_epub
                 packages = list((root / "evidence").glob("*.epub"))

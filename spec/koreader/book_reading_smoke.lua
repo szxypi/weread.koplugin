@@ -94,6 +94,12 @@ if offline then
     local reader = Reader.instance
     local current = reader.weread
     current.isNetworkOnline, current.isNetworkConnected = function() return not offline end, function() return not offline end
+    local crash_stage=os.getenv('WEREAD_OFFLINE_CHECKPOINT_STAGE')
+    if crash_stage then
+        dofile(debug.getinfo(1,'S').source:match('^@(.*/)')..'offline_reading_checkpoint_smoke.lua')(
+            reader,current,crash_stage,evidence)
+        os.exit(0)
+    end
     pump(function() return current.progress_sync.current_book_id ~= nil end)
     assert(reader.document:isXPointerInCurrentPage(expected.xpointer), "offline reopen lost native position")
     assert(reader.weread.settings:get_book(expected.book_id).last_uploaded_position.chapter_uid == expected.chapter_uid,

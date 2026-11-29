@@ -9,6 +9,13 @@ local a,b=string.rep('a',20),string.rep('b',20)
 local fid=string.rep('c',64)
 local identity={book_id='900001',file_id=fid}
 local calls,proof_ok=0,false
+local tasks={}
+package.preload['ui/uimanager']=function() return {
+    scheduleIn=function(_,delay,task) tasks[#tasks+1]={delay=delay,run=task} end,
+    unschedule=function(_,task)
+        for index=#tasks,1,-1 do if tasks[index].run==task then table.remove(tasks,index) end end
+    end,
+} end
 local attributes={mode='file',size=1024,modification=123}
 package.preload['libs/libkoreader-lfs']=function() return {attributes=function() return attributes end} end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function() calls=calls+1;return identity end} end
@@ -162,4 +169,68 @@ expect(navigated=='/from-a','old chapter lost its account position')
 book.annotation_documents[document.file].chapters[1].chapterUid='101'
 Location.load(host,older,document);navigated=nil;Location.ready(host,'900001')
 expect(not navigated and not host._native_account_location.allowed,'unrelated chapter proof restored a saved position')
+
+local key='weread_account_locations'
+local online,saved_pointer,flush_ok,flushes,checkpoints,link_checks,progress_fault
+local function offline_reader(settings)
+    tasks={};online=false;saved_pointer='/first';flush_ok=true;flushes=0;checkpoints=0;link_checks=0;progress_fault=false
+    account=a;auth_valid=true;host._weread_suspended=nil;host._read_resume_active=nil
+    book={cached_file=document.file}
+    attributes={mode='file',size=1024,modification=123}
+    host.isNetworkConnected=function() link_checks=link_checks+1;return online end
+    host.progress_sync={checkpoint_local=function(_,reason)
+        expect(reason=='offline_reading','timer used the wrong checkpoint mode')
+        if progress_fault then error('synthetic reading state failure') end
+        checkpoints=checkpoints+1
+    end}
+    document.getXPointer=function() return saved_pointer end
+    document.isXPointerInCurrentPage=function(_,value) return value==saved_pointer end
+    local stored=config(settings)
+    function stored:flush(data,skip_custom)
+        expect(data==nil and skip_custom==true,'checkpoint changed the native flush scope')
+        flushes=flushes+1
+        return flush_ok and '/synthetic' or nil
+    end
+    host.ui.document=document;host.ui.doc_settings=stored
+    Location.load(host,stored,document);Location.ready(host,'900001')
+    return stored
+end
+local function fire() local first=assert(table.remove(tasks,1));first.run() end
+local stored=offline_reader()
+for index=1,20 do saved_pointer='/page'..index;Location.schedule_checkpoint(host) end
+expect(#tasks==1 and tasks[1].delay==60 and flushes==0 and link_checks==0,
+    'turns rescheduled or performed I/O before the first deadline')
+fire()
+expect(stored.data[key].entries[a].xpointer=='/page20' and not stored.data.last_xpointer,
+    'timed checkpoint saved the wrong page or replaced the shared pointer')
+expect(flushes==1 and checkpoints==1,'timed save did not persist both positions once')
+Location.schedule_checkpoint(host);fire()
+expect(flushes==1 and checkpoints==1,'unchanged page was written again')
+saved_pointer='/page21';Location.schedule_checkpoint(host);flush_ok=false;fire()
+expect(stored.data[key].entries[a].xpointer=='/page20' and checkpoints==1,'failed native flush replaced a saved checkpoint')
+flush_ok=true;Location.schedule_checkpoint(host);fire()
+expect(stored.data[key].entries[a].xpointer=='/page21' and checkpoints==2,'next attempt did not recover after a failed flush')
+saved_pointer='/page22';progress_fault=true;Location.schedule_checkpoint(host);fire()
+expect(stored.data[key].entries[a].xpointer=='/page22' and checkpoints==2,'reading state failure lost the native checkpoint')
+local previous_flushes=flushes
+progress_fault=false;Location.schedule_checkpoint(host);fire()
+expect(checkpoints==3 and flushes==previous_flushes,'reading state retry rewrote already-saved metadata')
+
+for _,stale in ipairs({'account','epoch','file','view','sleep','network','close'}) do
+    stored=offline_reader();saved_pointer='/stale';Location.schedule_checkpoint(host)
+    local callback=assert(tasks[1]).run
+    if stale=='account' then account=b
+    elseif stale=='epoch' then auth_valid=false
+    elseif stale=='file' then attributes.modification=124
+    elseif stale=='view' then host.ui.document={}
+    elseif stale=='sleep' then host._weread_suspended=true
+    elseif stale=='network' then online=true
+    else Location.before_close(host) end
+    callback()
+    expect(flushes==0 and checkpoints==0 and not stored.data[key],'stale timer wrote a position: '..stale)
+end
+proof_ok=false
+stored=offline_reader({last_xpointer='/unknown-owner'})
+Location.schedule_checkpoint(host)
+expect(#tasks==0 and stored.data.last_xpointer=='/unknown-owner','automatic save claimed an unknown legacy location')
 print('native_account_location_spec: '..checks..' checks')
