@@ -64,25 +64,23 @@ render=function(host,owner)
     if owner.reference then
         if owner.offline_source then items[#items+1]={text=_(owner.bookmarks
             and 'Save the bookmark locally and submit it later when connected.'
-            or 'Offline draft uses cached chapter text. The source is checked again before submission.'),select_enabled=false} end
+            or 'Save the highlight locally and submit it later when connected.'),select_enabled=false} end
         if not owner.offline_source then
         items[#items+1]={text=_(owner.bookmarks and 'Save cloud bookmark' or 'Save highlight'),callback=function()
             if current(host,owner) then require('weread.ui.mark_editor').start(host,owner,owner.bookmarks and 'bookmark_create' or 'create',owner.reference,current,render) end
         end}
         end
-        if owner.bookmarks then
-            items[#items+1]={text=_('Save bookmark locally'),callback=function()
-                require('weread.ui.mark_editor').save_bookmark_draft(host,owner,current)
-            end}
-        end
+        items[#items+1]={text=_(owner.bookmarks and 'Save bookmark locally' or 'Save highlight locally'),callback=function()
+            require('weread.ui.mark_editor').save_draft(host,owner,current)
+        end}
         items[#items+1]={text=_(owner.bookmarks and 'Bookmark source preview' or 'Quoted text'),callback=function()
             if current(host,owner) then Popup.show(owner.menu,require('weread.ui.thought_text').viewer{
                 title=_(owner.bookmarks and 'Bookmark source preview' or 'Quoted text'),text=owner.reference.markText,add_default_buttons=true}) end
         end}
-        if not owner.bookmarks then items[#items+1]={text=_('Write private thought'),callback=function()
+        if not owner.bookmarks and owner.reference.chapterIdx~=nil then items[#items+1]={text=_('Write private thought'),callback=function()
             if current(host,owner) then Editor.start(host,owner,'create',owner.reference,current,render) end
         end} end
-        if not owner.bookmarks and not owner.offline_source then
+        if not owner.bookmarks then
             local preferences={}
             preferences[#preferences+1]={model=Style,key='cloud_highlight_style',label='Default highlight style',prefix='default_highlight_style_'}
             preferences[#preferences+1]={model=Color,key='cloud_highlight_color',label='Default highlight color',prefix='default_highlight_color_'}
@@ -106,11 +104,9 @@ render=function(host,owner)
         end
     else items[#items+1]={text=_(owner.error_message
         or (owner.bookmarks and 'Checking bookmark position…' or 'Checking selected text…')),select_enabled=false} end
-    if owner.bookmarks then
-        items[#items+1]={text=_('Local bookmark drafts'),callback=function()
-            if current(host,owner) then require('weread.ui.mark_editor').bookmark_drafts(host,owner,current,render) end
-        end}
-    end
+    items[#items+1]={text=_(owner.bookmarks and 'Local bookmark drafts' or 'Local highlight drafts'),callback=function()
+        if current(host,owner) then require('weread.ui.mark_editor').drafts(host,owner,current,render) end
+    end}
     if not owner.bookmarks then
     items[#items+1]={text=_('Local thought drafts'),callback=function()
         if current(host,owner) then Editor.drafts(host,owner,current,render) end
@@ -138,7 +134,7 @@ function M.open(host,selection,bookmark)
         ) or bookmark and host.ui.highlight and host.ui.highlight.selected_text
         or host._translation_mode and host._translation_mode~='original' then return false end
     if not bookmark and #selection.text>4096 then host:showInfo(_('Select less text to write a WeRead thought.'));return false end
-    local offline_source=(direct or bookmark) and not NetworkLink.available(host)
+    local offline_source=not NetworkLink.available(host)
     local mode=host.ui.view and host.ui.view.view_mode or 'page'
     local owner={id=id,document=document,source_file=document.file,mode=mode,location=Context.location(document,mode),
         viewport_height=mode=='scroll' and viewport_height(host) or nil,
@@ -257,8 +253,7 @@ function M.open(host,selection,bookmark)
         local entry=require('weread.lib.native_direct_cache').identify(host.settings,owner.scope.vid,owner.source_file,function()
             return host.settings:auth_scope_matches(owner.scope)
         end)
-        return {entry=entry,offline=entry~=nil and (owner.offline_source or not host:isNetworkOnline()
-            or bookmark==true and entry.chapter_idx==nil)}
+        return {entry=entry,offline=entry~=nil and (owner.offline_source or not host:isNetworkOnline() or entry.chapter_idx==nil)}
     end,function(result)
         if not current(host,owner) then
             if host._selection_thought_owner==owner then M.cancel(host) end

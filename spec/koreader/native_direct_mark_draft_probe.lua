@@ -6,6 +6,8 @@ local plugin=home..'/plugins/weread.koplugin';package.path=plugin..'/?.lua;'..pa
 assert(dofile(source..'/spec/koreader/offline_network_guard.lua')())
 local json=require('json')
 local input=json.decode(assert(io.stdin:read('*a')))
+local highlight=input.highlight==true
+local list_label=highlight and 'Local highlight drafts' or 'Local bookmark drafts'
 G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua');G_defaults=require('luadefaults'):open()
 G_reader_settings:saveSetting('extra_plugin_paths',{home..'/plugins'})
 require('document/canvascontext'):init(require('device'))
@@ -28,12 +30,25 @@ local tr=require('weread.lib.plugin_util').tr
 local function wait(predicate)
     local deadline=socket.gettime()+45
     while not predicate() do
-        assert(socket.gettime()<deadline,'local bookmark runtime deadline')
+        assert(socket.gettime()<deadline,'local annotation draft runtime deadline')
         UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
     end
 end
 local function selection(host)
-    assert(Selection.open_bookmark(host))
+    if highlight then
+        local reader=host.ui
+        local query='Chapter 37 native marker, paragraph 60.'
+        local matches=assert(reader.document:findAllText(query,false,0,3,false,0))
+        assert(#matches==1)
+        local first,last=matches[1].start,matches[1]['end']
+        reader.rolling:onGotoXPointer(first);UI:forceRePaint()
+        reader.highlight.selected_text={text=reader.document:getTextFromXPointers(first,last),pos0=first,pos1=last}
+        reader.highlight:onShowHighlightMenu();UI:forceRePaint()
+        assert(reader.highlight.highlight_dialog.buttontable:getButtonById('weread_selection_thought')):onTapSelectButton()
+        wait(function() return host._selection_thought_owner end)
+    else
+        assert(Selection.open_bookmark(host))
+    end
     local owner=assert(host._selection_thought_owner)
     wait(function() return owner.reference or owner.error end);assert(owner.reference,tostring(owner.error))
     assert(owner.direct_entry.chapter_idx==nil and owner.reference.chapterIdx==nil)
@@ -41,15 +56,24 @@ local function selection(host)
 end
 local function action(owner,label)
     for _,item in ipairs(owner.menu.item_table) do if item.text==tr(label) then return item.callback() end end
-    error('local bookmark action missing: '..label)
+    error('local annotation action missing: '..label)
 end
 local function draft_view(owner)
-    action(owner,'Local bookmark drafts')
+    action(owner,list_label)
     wait(function() local menu=owner.menu._shelf_popup;return menu and menu.item_table end)
     local menu=owner.menu._shelf_popup
     UI:forceRePaint()
     assert(#menu.item_table==1)
     menu.item_table[1].callback()
+end
+local function open_notes(host)
+    if not highlight then return selection(host) end
+    assert(host:showMyCloudMarks('42'))
+    wait(function() return host._my_marks_owner end)
+    return host._my_marks_owner
+end
+local function journal(host)
+    return Marks.new_journal(host.library_db,host.client,{highlights=highlight})
 end
 local function tap(owner,id)
     UI:forceRePaint()
@@ -63,22 +87,22 @@ if input.stage=='save' then
     reader.rolling:onGotoPage(2)
     local owner=selection(host)
     local anchor=reader.document:getXPointer()
-    action(owner,'Save bookmark locally')
-    assert(#assert(Marks.new_journal(host.library_db,host.client):drafts())==1)
+    action(owner,highlight and 'Save highlight locally' or 'Save bookmark locally')
+    assert(#assert(journal(host):drafts())==1)
     Selection.cancel(host);reader:onClose(false)
     print('WEREAD_BOOKMARK_DRAFT='..json.encode{ok=true,anchor=anchor})
 elseif input.stage=='reopen' then
-    local owner=selection(host)
-    draft_view(owner);tap(owner,'open_local_bookmark')
+    local owner=open_notes(host)
+    draft_view(owner);tap(owner,highlight and 'open_local_highlight' or 'open_local_bookmark')
     wait(function()
         local current=Reader.instance
         return current and current.document.file==input.first and not current.weread._native_direct_note_incoming
     end)
     local current=Reader.instance
-    assert(current.document:isXPointerInCurrentPage(input.anchor),'saved bookmark moved to the wrong page')
-    host=current.weread;owner=selection(host)
-    draft_view(owner);tap(owner,'delete_bookmark_draft')
-    assert(#assert(Marks.new_journal(host.library_db,host.client):drafts())==0)
-    Selection.cancel(host);current:onClose(false)
+    assert(current.document:isXPointerInCurrentPage(input.anchor),'saved annotation moved to the wrong page')
+    host=current.weread;owner=open_notes(host)
+    draft_view(owner);tap(owner,highlight and 'delete_highlight_draft' or 'delete_bookmark_draft')
+    assert(#assert(journal(host):drafts())==0)
+    host:closeWeReadUI();current:onClose(false)
     print('WEREAD_BOOKMARK_DRAFT='..json.encode{ok=true,network_blocked=true,cross_chapter=true})
 else error('unexpected bookmark stage') end

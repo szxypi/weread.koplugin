@@ -148,15 +148,20 @@ local function mark_references(settings,owner,book)
                 end
             end
         end
-        local bookmarks=query('SELECT type FROM sqlite_master WHERE name=? COLLATE NOCASE','bookmark_drafts')
-        if #bookmarks>0 then
-            assert(#bookmarks==1 and bookmarks[1][1]=='table')
-            local rows=query('SELECT reference_id FROM bookmark_drafts WHERE book_id=? LIMIT 17',book)
-            assert(#rows<=16)
-            local Bookmark=require('weread.lib.bookmark_reference')
-            for _,row in ipairs(rows) do
-                local reference=Bookmark.parse(row[1])
-                if reference then value.chapters[reference.chapter_uid]=true else value.unverified=true end
+        for _,draft in ipairs({
+            {table_name='bookmark_drafts',operation='bookmark_create',module='weread.lib.bookmark_reference'},
+            {table_name='highlight_drafts',operation='create',module='weread.lib.selection_reference'},
+        }) do
+            local schema=query('SELECT type FROM sqlite_master WHERE name=? COLLATE NOCASE',draft.table_name)
+            if #schema>0 then
+                assert(#schema==1 and schema[1][1]=='table')
+                local rows=query('SELECT operation,reference_id FROM '..draft.table_name..' WHERE book_id=? LIMIT 17',book)
+                assert(#rows<=16)
+                local parse=require(draft.module).parse
+                for _,row in ipairs(rows) do
+                    local reference=row[1]==draft.operation and parse(row[2])
+                    if reference then value.chapters[reference.chapter_uid]=true else value.unverified=true end
+                end
             end
         end
         return value

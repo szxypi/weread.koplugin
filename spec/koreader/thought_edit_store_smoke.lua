@@ -153,12 +153,13 @@ expect(mark_fresh:finish(record,'pending'),'highlight reconciliation failed')
 local bookmark=MF.reference()
 bookmark.selection=nil;bookmark.bookmark=true;bookmark.type=0;bookmark.range='200'
 bookmark.bookmarkId='bookmark:2:200:'..bookmark.source.raw_sha256
-local draft_adapter=require('weread.lib.bookmark_draft')
-expect(draft_adapter.save(mark_fresh,codec,'900001',bookmark,true),'bookmark draft save failed')
+local draft_adapter=require('weread.lib.mark_draft')
+local bookmark_input={reference=bookmark,direct=true}
+expect(draft_adapter.save(mark_fresh,codec,'900001','bookmark_create',bookmark_input),'bookmark draft save failed')
 local saved_bookmark=assert(mark_fresh:draft(Store.draft_key('900001','bookmark_create',bookmark.bookmarkId)))
-local snapshot=draft_adapter.decode(codec,saved_bookmark,'900001')
+local snapshot=draft_adapter.decode(codec,saved_bookmark,'900001','bookmark_create')
 expect(snapshot and snapshot.direct and snapshot.reference.bookmarkId==bookmark.bookmarkId,'bookmark draft lost its source')
-expect(draft_adapter.save(mark_fresh,codec,'900001',bookmark,true) and #mark_fresh:drafts()==1,'duplicate bookmark draft was written twice')
+expect(draft_adapter.save(mark_fresh,codec,'900001','bookmark_create',bookmark_input) and #mark_fresh:drafts()==1,'duplicate bookmark draft was written twice')
 local mark_meta=MC.make(codec,MF.snapshot(codec),'bookmark_create',bookmark,{bookId='900001',version=77}).metadata
 local other_mark={};for key,value in pairs(mark_meta) do other_mark[key]=value end;other_mark.target_id='other-bookmark'
 expect(not mark_fresh:begin(other_mark,scope,mark_fresh:read().revision,saved_bookmark),'a different bookmark could use this draft token')
@@ -171,6 +172,20 @@ expect(mark_fresh:finish(record,'pending',true) and #mark_fresh:drafts()==1,'acc
 expect(mark_fresh:delete_draft(saved_bookmark)
     and not mark_fresh:begin(mark_meta,scope,mark_fresh:read().revision,saved_bookmark),'removed bookmark draft could dispatch')
 account='900099';expect(#mark_fresh:drafts()==0,'bookmark draft leaked between accounts');account='900000'
+local highlights=MS.new_journal(library,codec,{highlights=true})
+local highlight=MF.reference()
+local highlight_input={reference=highlight,direct=true,style=2,color=5}
+expect(draft_adapter.save(highlights,codec,'900001','create',highlight_input),'highlight draft save failed')
+local saved_highlight=assert(highlights:drafts())[1]
+local reopened=draft_adapter.decode(codec,saved_highlight,'900001','create')
+expect(reopened and reopened.style==2 and reopened.color==5,'highlight styling was lost')
+expect(draft_adapter.save(mark_fresh,codec,'900001','bookmark_create',bookmark_input),'second bookmark draft save failed')
+local highlight_meta=MC.make(codec,MF.snapshot(codec),'create',highlight,{bookId='900001',version=77},2,5).metadata
+record=assert(highlights:begin(highlight_meta,scope,highlights:read().revision,saved_highlight))
+assert(highlights:claim(record))
+expect(not highlights:delete_draft(saved_highlight) and mark_fresh:owns(record,'pending'),'pending highlight draft was not protected')
+expect(mark_fresh:finish(record,'pending') and #highlights:drafts()==0 and #mark_fresh:drafts()==1,
+    'recovering a highlight from the other menu changed the wrong draft table')
 local mark_db=assert(library:open());local mark_raw=mark_db:rowexec('SELECT payload FROM mark_write_state');mark_db:close()
 expect(not mark_raw:find('合成新划线',1,true),'highlight intent retained quote')
 store=thought_store

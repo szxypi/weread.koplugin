@@ -1,0 +1,52 @@
+-- A draft is a local annotation reference. Only the mark service can turn it
+-- into a cloud request after verifying the source and obtaining confirmation.
+local Bookmark=require('weread.lib.bookmark_reference')
+local Selection=require('weread.lib.selection_reference')
+local Style=require('weread.lib.mark_style')
+local Color=require('weread.lib.mark_color')
+local Crypto=require('weread.lib.crypto')
+local Store=require('weread.lib.thought_edit_store')
+local M={}
+
+local function valid(value,book,operation)
+    if type(value)~='table' or type(value.direct)~='boolean' then return false end
+    if operation=='bookmark_create' then return Bookmark.valid(value.reference,book,value.direct) end
+    return operation=='create' and Selection.valid(value.reference,book,value.direct)
+        and Style.valid(value.style) and Color.valid(value.color)
+end
+
+function M.save(store,codec,book,operation,value)
+    if not valid(value,book,operation) then return false end
+    local row=value.reference
+    local key=Store.draft_key(book,operation,row.bookmarkId)
+    local existing,reason=store:draft(key)
+    if reason then return false end
+    if existing then return M.decode(codec,existing,book,operation)~=nil end
+    local ok,content=pcall(codec.json_encode,codec,value)
+    if not ok or type(content)~='string' or #content>32768 then return false end
+    return store:save_draft(book,operation,row.bookmarkId,Crypto.sha256_hex(content),content,false)~=nil
+end
+
+function M.decode(codec,draft,book,operation)
+    if type(draft)~='table' or draft.book_id~=book or draft.operation~=operation
+        or type(draft.content)~='string' or #draft.content>32768
+        or Crypto.sha256_hex(draft.content)~=draft.base_hash then return nil end
+    local ok,value=pcall(codec.json_decode,codec,draft.content)
+    if not ok or not valid(value,book,operation) or value.reference.bookmarkId~=draft.reference_id then return nil end
+    return value
+end
+
+function M.source_file(settings,scope,reference)
+    local book,source=reference.source.book_id,reference.source
+    local Cache=require('weread.lib.native_direct_cache')
+    local function live() return settings:auth_scope_matches(scope) end
+    if not live() then return nil end
+    for _,entry in ipairs(Cache.list(settings,scope.vid,book,live,source.chapter_uid) or {}) do
+        if not live() then return nil end
+        if entry.source_sha256==source.raw_sha256 and (source.chapter_idx==nil or entry.chapter_idx==source.chapter_idx) then
+            local opened,pinned=Cache.open(settings,scope.vid,book,entry,live,true)
+            if opened and pinned and pinned.source_sha256==source.raw_sha256 and live() then return opened.path end
+        end
+    end
+end
+return M

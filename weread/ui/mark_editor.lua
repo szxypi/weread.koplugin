@@ -4,9 +4,21 @@ local UI=require('ui/uimanager')
 local Popup=require('weread.ui.shelf_popup')
 local Service=require('weread.lib.mark_edit_service')
 local NetworkLink=require('weread.lib.network_link')
-local Draft=require('weread.lib.bookmark_draft')
+local Draft=require('weread.lib.mark_draft')
+local Style=require('weread.lib.mark_style')
+local Color=require('weread.lib.mark_color')
 local _=require('weread.lib.plugin_util').tr
 local M={}
+local bookmark_draft={operation='bookmark_create',kind='Bookmark',title='Local bookmark draft',list='Local bookmark drafts',
+    saved='Bookmark draft saved on this device.',save_error='Could not save this bookmark draft.',
+    open='Open bookmark position',submit='Submit bookmark draft',deleted='Local bookmark draft deleted.',
+    checking='Checking bookmark position…',empty='No local bookmark drafts for this book.',
+    open_id='open_local_bookmark',submit_id='submit_bookmark_draft',delete_id='delete_bookmark_draft'}
+local highlight_draft={operation='create',kind='Highlight',title='Local highlight draft',list='Local highlight drafts',
+    saved='Highlight draft saved on this device.',save_error='Could not save this highlight draft.',
+    open='Open highlighted text',submit='Submit highlight draft',deleted='Local highlight draft deleted.',
+    checking='Checking this highlight…',empty='No local highlight drafts for this book.',
+    open_id='open_local_highlight',submit_id='submit_highlight_draft',delete_id='delete_highlight_draft'}
 local function display(host,action,value)
     local module=package.loaded['weread.ui.personal_marks'];if module then module[action](host,value) end
 end
@@ -53,10 +65,11 @@ local function reload(ctx,snapshot)
     if not ctx.owner.thoughts and ctx.owner.value then ctx.owner.value=snapshot and snapshot.marks or ctx.cache:read(ctx.owner.id) or ctx.owner.value end
     if ctx.redraw then ctx.redraw(ctx.host,ctx.owner) end
 end
-local function context(host,owner,current,redraw)
+local function context(host,owner,current,redraw,highlights)
     require('weread.ui.thought_editor').cancel(host,owner);M.cancel(host,owner)
     display(host,'pause')
-    local journal=Service.new_journal(host.library_db,host.client);local cache=Service.new_cache(host.library_db,host.client)
+    local journal=Service.new_journal(host.library_db,host.client,{highlights=highlights})
+    local cache=Service.new_cache(host.library_db,host.client)
     local ctx={host=host,owner=owner,current=current,redraw=redraw,journal=journal,cache=cache}
     ctx.service=Service:new{settings=host.settings,client=host.client,scheduler=UI,journal=journal,cache=cache}
     owner.mark_editor=ctx;return ctx
@@ -68,12 +81,12 @@ function M.start(host,owner,operation,reference,current,redraw,style,color,draft
     if imported and (not require('weread.lib.my_cloud_marks').display_id(owner.id)
         or operation~='create' and operation~='delete' and operation~='style' and operation~='color' and operation~='bookmark_create' and operation~='bookmark_delete') then return false end
     local bookmark=operation=='bookmark_create' or operation=='bookmark_delete'
-    if operation=='create' then
-        style=require('weread.lib.mark_style').default(host.settings)
-        color=require('weread.lib.mark_color').default(host.settings)
+    if operation=='create' and not draft then
+        style=Style.default(host.settings)
+        color=Color.default(host.settings)
     end
     if not NetworkLink.available(host) then host:showOffline(_(bookmark and 'Bookmark' or 'Highlight'));return false end
-    local ctx=context(host,owner,current,redraw)
+    local ctx=context(host,owner,current,redraw,operation=='create')
     busy(ctx,bookmark and 'Checking bookmark position…' or 'Checking this highlight…')
     local file=owner.source_file or host.ui and host.ui.document and host.ui.document.file
     if draft then file=draft.source_file end
@@ -86,9 +99,9 @@ function M.start(host,owner,operation,reference,current,redraw,style,color,draft
             or operation=='color' and 'Change this highlight color?' or 'Delete this highlight?'
         local text=_(operation=='create' and 'Save the quoted text as a WeRead highlight.' or
             'This deletes only the selected highlight from WeRead. Highlights linked to your thoughts cannot be deleted here.')
-        if operation=='style' then text=_('Change the style while keeping its saved color setting and quoted text.')..'\n\n'.._(require('weread.lib.mark_style').labels[style]) end
-        if operation=='color' then text=_('Change the color while keeping its saved style and quoted text.')..'\n\n'.._(require('weread.lib.mark_color').labels[color]) end
-        if operation=='create' then text=text..'\n\n'.._(require('weread.lib.mark_style').labels[style])..' · '.._(require('weread.lib.mark_color').labels[color]) end
+        if operation=='style' then text=_('Change the style while keeping its saved color setting and quoted text.')..'\n\n'.._(Style.labels[style]) end
+        if operation=='color' then text=_('Change the color while keeping its saved style and quoted text.')..'\n\n'.._(Color.labels[color]) end
+        if operation=='create' then text=text..'\n\n'.._(Style.labels[style])..' · '.._(Color.labels[color]) end
         if bookmark then text=_(operation=='bookmark_create' and 'Save this original-page position as a WeRead bookmark.'
             or 'Delete only this cloud bookmark. Your highlights and thoughts are kept.') end
         text=text..'\n\n'..(type(reference.markText)=='string' and reference.markText or '')
@@ -111,19 +124,23 @@ function M.start(host,owner,operation,reference,current,redraw,style,color,draft
     return started
 end
 
-function M.save_bookmark_draft(host,owner,current)
+function M.save_draft(host,owner,current)
     if not current(host,owner) then return false end
+    local kind=owner.bookmarks and bookmark_draft or highlight_draft
     local lease
     if owner.direct then
         lease=require('weread.lib.native_direct_cache').acquire(host.settings,owner.scope.vid,owner.id)
-        if not lease then host:showInfo(_('Could not save this bookmark draft.'));return false end
+        if not lease then host:showInfo(_(kind.save_error));return false end
     end
     local ok,saved=pcall(function()
-        return current(host,owner) and Draft.save(Service.new_journal(host.library_db,host.client),
-            host.client,owner.id,owner.reference,owner.direct)
+        local value={reference=owner.reference,direct=owner.direct==true}
+        local highlights=kind==highlight_draft
+        if highlights then value.style,value.color=Style.default(host.settings),Color.default(host.settings) end
+        return current(host,owner) and Draft.save(Service.new_journal(host.library_db,host.client,{highlights=highlights}),
+            host.client,owner.id,kind.operation,value)
     end)
     if lease then lease:release() end
-    host:showInfo(_(ok and saved and 'Bookmark draft saved on this device.' or 'Could not save this bookmark draft.'))
+    host:showInfo(_(ok and saved and kind.saved or kind.save_error))
     return ok and saved==true
 end
 
@@ -138,69 +155,74 @@ local function draft_worker(ctx,task,callback)
         end)
         if called and started then return true end
     end
-    message(ctx,'Could not load local bookmark drafts.')
+    message(ctx,'Could not load local annotation drafts.')
     return false
 end
 
 local function open_draft(ctx,draft)
     local host,owner=ctx.host,ctx.owner
+    local kind=ctx.draft_kind
     local latest=ctx.journal:draft(draft.draft_key)
-    local saved=latest and latest.token==draft.token and Draft.decode(host.client,latest,owner.id)
-    if not saved then message(ctx,'This bookmark draft changed or is unavailable.');return end
+    local saved=latest and latest.token==draft.token and Draft.decode(host.client,latest,owner.id,kind.operation)
+    if not saved then message(ctx,'This annotation draft changed or is unavailable.');return end
     local row=saved.reference
     local dialog
     local function valid() return alive(ctx) and Popup.current(owner.menu,dialog) end
     local buttons={}
     local document=host.ui and host.ui.document
     if not saved.direct or document and require('weread.lib.native_direct_path').contains(host.settings,document.file) then
-        buttons[#buttons+1]={{id='open_local_bookmark',text=_('Open bookmark position'),callback=function()
+        buttons[#buttons+1]={{id=kind.open_id,text=_(kind.open),callback=function()
             if not valid() then return end
             M.cancel(host,owner)
             require('weread.ui.my_mark_navigation').start(host,owner,row,ctx.current,row.source.raw_sha256)
         end}}
     end
-    buttons[#buttons+1]={{id='submit_bookmark_draft',text=_('Submit bookmark draft'),callback=function()
+    buttons[#buttons+1]={{id=kind.submit_id,text=_(kind.submit),callback=function()
         if not valid() then return end
-        if not NetworkLink.available(host) then host:showOffline(_('Bookmark'));return end
+        if not NetworkLink.available(host) then host:showOffline(_(kind.kind));return end
         local function submit(file)
             draft.source_file=file
-            M.start(host,owner,'bookmark_create',row,ctx.current,ctx.redraw,nil,nil,draft)
+            M.start(host,owner,kind.operation,row,ctx.current,ctx.redraw,saved.style,saved.color,draft)
         end
         if not saved.direct then submit(nil);return end
-        busy(ctx,'Checking bookmark position…')
+        busy(ctx,kind.checking)
         draft_worker(ctx,function()
             return {file=Draft.source_file(host.settings,owner.scope,row)}
         end,function(result)
             if type(result)=='table' and type(result.file)=='string' then submit(result.file)
-            else message(ctx,'The saved bookmark source is unavailable. Your local draft is kept.') end
+            else message(ctx,'The selected source is unavailable or changed. Your local draft is kept.') end
         end)
     end}}
-    buttons[#buttons+1]={{id='delete_bookmark_draft',text=_('Delete local draft'),callback=function()
+    buttons[#buttons+1]={{id=kind.delete_id,text=_('Delete local draft'),callback=function()
         if not valid() then return end
-        if ctx.journal:delete_draft(draft) then message(ctx,'Local bookmark draft deleted.')
+        if ctx.journal:delete_draft(draft) then message(ctx,kind.deleted)
         else message(ctx,'Could not remove the draft. Check any pending cloud mark change first.') end
     end}}
-    dialog=show(ctx,'Local bookmark draft',row.markText,buttons)
+    local text=row.markText
+    if kind==highlight_draft then text=text..'\n\n'.._(Style.labels[saved.style])..' · '.._(Color.labels[saved.color]) end
+    dialog=show(ctx,kind.title,text,buttons)
 end
 
-function M.bookmark_drafts(host,owner,current,redraw)
+function M.drafts(host,owner,current,redraw)
     if not current(host,owner) then return false end
-    local ctx=context(host,owner,current,redraw)
-    busy(ctx,'Loading local bookmark drafts…')
+    local kind=owner.bookmarks and bookmark_draft or highlight_draft
+    local ctx=context(host,owner,current,redraw,kind==highlight_draft)
+    ctx.draft_kind=kind
+    busy(ctx,'Loading local annotation drafts…')
     return draft_worker(ctx,function()
         local drafts=ctx.journal:drafts()
         if not drafts then return nil end
         local values={}
         for _,draft in ipairs(drafts) do
-            local saved=Draft.decode(host.client,draft,owner.id)
+            local saved=Draft.decode(host.client,draft,owner.id,kind.operation)
             if saved then values[#values+1]={draft_key=draft.draft_key,token=draft.token,
                 text=require('weread.lib.protocol').utf8_substr(saved.reference.markText,80):gsub('[%z%c]',' ')} end
         end
         return {values=values}
     end,function(result)
         local values=type(result)=='table' and result.values
-        if not values then message(ctx,'Could not load local bookmark drafts.');return end
-        if #values==0 then message(ctx,'No local bookmark drafts for this book.');return end
+        if not values then message(ctx,'Could not load local annotation drafts.');return end
+        if #values==0 then message(ctx,kind.empty);return end
         local items,menu={}
         for _,draft in ipairs(values) do
             local selected=draft
@@ -208,7 +230,7 @@ function M.bookmark_drafts(host,owner,current,redraw)
                 if alive(ctx) and Popup.current(owner.menu,menu) then open_draft(ctx,selected) end
             end}
         end
-        menu=require('weread.ui.thought_text').menu{title=_('Local bookmark drafts'),item_table=items,is_popout=true,is_borderless=false}
+        menu=require('weread.ui.thought_text').menu{title=_(kind.list),item_table=items,is_popout=true,is_borderless=false}
         present(ctx,menu)
     end)
 end

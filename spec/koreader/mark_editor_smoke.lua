@@ -3,6 +3,7 @@
 return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
     local Selection=require('weread.ui.selection_thought');local Service=require('weread.lib.mark_edit_service')
     local Journal=Service.new_journal(plugin.library_db,plugin.client);local Json=require('json');local UI=require('ui/uimanager')
+    local Drafts=Service.new_journal(plugin.library_db,plugin.client,{highlights=true})
     local Text=assert(loadfile('/source/spec/koreader/thought_text_smoke.lua'))()
     local before=request('/__state');local original=before.selection_marks;local thoughts=before.selection_thoughts
     local origin=reader.document:getXPointer();local annotations=Json.decode(Json.encode(reader.annotation.annotations))
@@ -29,11 +30,16 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
         pump(function() return not owner.mark_editor end)
         local top=UI:getTopmostVisibleWidget();if top~=owner.menu then UI:close(top) end
     end
-    plugin.isNetworkLinkAvailable=function() return false end
-    owner=open(true);row(owner,'Save highlight');assert(not owner.mark_editor and request('/__state').highlight_posts==0)
-    Selection.cancel(plugin);clean_popups(reader);plugin.isNetworkLinkAvailable=link
     local extra=dofile('/source/spec/koreader/default_highlight_style_smoke.lua')(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
-    owner=open(true);row(owner,'Save highlight');wait_preview()
+    plugin.isNetworkLinkAvailable=function() return false end
+    owner=open(true);row(owner,'Save highlight locally');row(owner,'Save highlight locally')
+    assert(not owner.mark_editor and #Drafts:drafts()==1 and request('/__state').highlight_posts==extra)
+    Selection.cancel(plugin);clean_popups(reader)
+    owner=open(true);row(owner,'Local highlight drafts')
+    pump(function() local popup=owner.menu._shelf_popup;return popup and popup.item_table end)
+    assert(#owner.menu._shelf_popup.item_table==1);owner.menu._shelf_popup.item_table[1].callback()
+    plugin.isNetworkLinkAvailable=link
+    tap(owner,'submit_highlight_draft');wait_preview()
     assert(Text.emoji(owner.mark_editor.dialog.box_widget,{['😀']=true,['🙂']=true})>=2)
     shot('highlight-native-confirmation')
     plugin.isNetworkLinkAvailable=function() return false end
@@ -45,7 +51,7 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
     for key,value in pairs(state.selection_marks) do if not original[key] then
         assert(not created and value.markText==owner.reference.markText and value.range==owner.reference.range);created=key;created_row=value
     end end
-    assert(created and state.highlight_posts==extra+1 and Journal:read().phase=='idle')
+    assert(created and state.highlight_posts==extra+1 and Journal:read().phase=='idle' and #Drafts:drafts()==0)
     Selection.cancel(plugin);clean_popups(reader)
     local display=require('weread.ui.personal_marks')
     pump(function() return plugin._personal_marks and plugin._personal_marks.complete end)

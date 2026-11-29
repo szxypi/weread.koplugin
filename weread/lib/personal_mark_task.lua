@@ -69,18 +69,18 @@ function M.prepare(file,book,metadata,rows,read)
 end
 -- A direct chapter has no Web archive metadata. Its pinned cache entry was
 -- verified by the reader worker; uncached bytes require both source channels.
-function M.prepare_direct(client,settings,library,file,entry,metadata,rows,online,local_bookmark_sha)
+function M.prepare_direct(client,settings,library,file,entry,metadata,rows,online,local_source_sha)
     local DirectCache=require('weread.lib.native_direct_cache')
     local scope=settings:get_auth_scope()
     if not scope or not settings:auth_scope_matches(scope) or not DirectCache.valid_entry(entry,entry and entry.book_id,scope.vid)
         or type(entry.file_id)~='string' or #entry.file_id~=64 or not entry.file_id:match('^[a-f0-9]+$')
         or metadata~=entry.file_id..entry.source_sha256..entry.key or type(rows)~='table' or #rows>M.BATCH
-        or local_bookmark_sha and (local_bookmark_sha~=entry.source_sha256 or online) then
+        or local_source_sha and (local_source_sha~=entry.source_sha256 or online) then
         error('personal_marks/scope',0)
     end
     local store=require('weread.lib.native_direct_mark_source_store'):new(library)
     local raw,format=store:read(entry)
-    if not raw and local_bookmark_sha then
+    if not raw and local_source_sha then
         raw=DirectCache.read_raw_source(file,entry)
         if raw then format='web_xhtml' end
     end

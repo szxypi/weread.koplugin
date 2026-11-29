@@ -73,15 +73,19 @@ class Probe:
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--koreader',type=Path,required=True)
-    parser.add_argument('--txt',action='store_true');args=parser.parse_args()
+    group=parser.add_mutually_exclusive_group()
+    group.add_argument('--txt',action='store_true')
+    group.add_argument('--unindexed-only',action='store_true');args=parser.parse_args()
     server=ThreadingHTTPServer(('127.0.0.1',0),TrialHandler);server.plain_text=args.txt
+    server.unindexed_native_catalog=args.unindexed_only
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     try:
         with tempfile.TemporaryDirectory(prefix='weread-direct-highlight-test-',dir='/dev/shm') as directory:
             candidate=Path(directory)/'candidate.zip'
             subprocess.run(['bash',str(REPO/'scripts/package_release.sh'),str(candidate)],cwd=REPO,check=True,capture_output=True)
             for width,height,dpi in ((600,800,167),(1264,1680,300)):
-                for armed,case in ((False,'normal'),(True,'normal'),(True,'lost_ack'),(True,'no_effect')):
+                cases=((True,'normal'),) if args.unindexed_only else ((False,'normal'),(True,'normal'),(True,'lost_ack'),(True,'no_effect'))
+                for armed,case in cases:
                     server.case=case;server.mode='selection_direct_trial';server.calls=[];server.leaked=False;server.valid=True;server.mark=None;server.review=None
                     probe=Probe(server);store=HighlightTrialStore(Backend(),native=True);report={}
                     source=dict(book_id='42',uid='37',book_version=0 if args.txt else 1,source_sha256=probe.source.payload['source_raw_sha256'],
@@ -104,7 +108,8 @@ def main():
                     assert posts==(['/book/addBookmark'] if case=='no_effect' else ['/book/addBookmark','/book/removeBookmark'] if armed else [])
                     assert server.valid and not server.leaked and server.mark is None
                     assert (store.read()[0] is None)==(case!='no_effect')
-        print('PASS: two sizes; dry run, highlight lifecycle, lost acknowledgements and replay blocking')
+        print('PASS: saved highlights used the verified Web index before submission at both sizes' if args.unindexed_only else
+              'PASS: two sizes; offline drafts, highlight lifecycle, lost acknowledgements and replay blocking')
     finally:server.shutdown();server.server_close();thread.join()
 
 

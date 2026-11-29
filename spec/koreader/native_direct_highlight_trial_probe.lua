@@ -7,7 +7,7 @@ local Device=require('device');require('document/canvascontext'):init(Device)
 local json=require('json');local size=assert(tonumber(io.stdin:read('*l')));assert(size>0 and size<=262144)
 local input=json.decode(assert(io.stdin:read(size)));local trial=assert(input.trial)
 local bookmark=trial.bookmark==true
-local local_draft=bookmark and type(input.mock_endpoint)=='string'
+local local_draft=type(input.mock_endpoint)=='string'
 local online=not local_draft
 local txt=input.plain_text==true
 assert(not txt or input.book_version==0)
@@ -23,9 +23,14 @@ local function rpc(kind,seq,extra)
 end
 local home=assert(os.getenv('KO_HOME'));assert(home:match('^/dev/shm/'))
 local scope={vid=input.credentials.vid,epoch=1}
+local changed_preferences=false
 local settings={data_dir=home,cache_dir=home,mock_endpoint=type(input.mock_endpoint)=='string' and input.mock_endpoint or nil,get=function(_,key,default)
     if key=='cookies' then return input.web_cookies end
     if key=='account' then return {user_vid=scope.vid} end
+    if changed_preferences then
+        if key=='cloud_highlight_style' then return 2 end
+        if key=='cloud_highlight_color' then return 5 end
+    end
     return default
 end,get_book=function() return nil end,get_auth_scope=function() return scope end,
     auth_scope_matches=function(_,value) return value==scope end}
@@ -38,7 +43,7 @@ local native='https://i.weread.qq.com';local web='https://weread.qq.com'
 local writes={[native..'/book/addBookmark']=bookmark and 'bookmark_create' or 'create',
     [native..'/book/removeBookmark']=bookmark and 'bookmark_delete' or 'delete'}
 client.request=function(self,options)
-    assert(online,'offline bookmark made a request')
+    assert(online,'offline annotation draft made a request')
     local url,headers=options.url,options.headers or {};assert(options.skip_cookie and options.persist_response_cookies==false and options.sensitive)
     local operation=writes[url]
     if operation then
@@ -91,35 +96,42 @@ local host={ui=reader,settings=settings,client=client,library_db=library,_reader
 local gatepath=assert(arg[3]);gate=dofile(gatepath):new({permit_writes=trial.armed,book_id=input.book_id,
     bookmarks=bookmark,original_ids=trial.original_ids,create_body=trial.create_body,
     source_format=txt and 'web_txt' or nil},library,client,home)
-local Selection=require('weread.ui.selection_thought');assert(Selection.attach(host))
+local Selection=require('weread.ui.selection_thought')
 host.closeWeReadUI=Selection.cancel
-if bookmark then
-    reader.rolling:onGotoPage(1);reader.document:clearSelection();UI:forceRePaint()
-    if txt then
-        assert(require('weread.ui.reader_navigation').onShowWeReadQuickMenu(host))
-        local button
-        wait(function()
-            local menu=UI:getTopmostVisibleWidget()
-            button=menu and menu.getButtonById and menu:getButtonById('native_save_bookmark')
-            return button or host.checked_message~=nil
-        end)
-        assert(button and button.enabled~=false,'TXT bookmark menu entry unavailable')
-        button:onTapSelectButton()
+local function open_selection()
+    host.checked_message=nil
+    assert(Selection.attach(host))
+    if bookmark then
+        reader.rolling:onGotoPage(1);reader.document:clearSelection();UI:forceRePaint()
+        if txt then
+            assert(require('weread.ui.reader_navigation').onShowWeReadQuickMenu(host))
+            local button
+            wait(function()
+                local menu=UI:getTopmostVisibleWidget()
+                button=menu and menu.getButtonById and menu:getButtonById('native_save_bookmark')
+                return button or host.checked_message~=nil
+            end)
+            assert(button and button.enabled~=false,'TXT bookmark menu entry unavailable')
+            button:onTapSelectButton()
+        else
+            assert(Selection.open_bookmark(host),'direct bookmark entry unavailable')
+        end
     else
-        assert(Selection.open_bookmark(host),'direct bookmark entry unavailable')
+        local text=txt and trial.create_body.markText or cfg.reference.markText
+        local matches=assert(reader.document:findAllText(text,false,0,3,false,0))
+        assert(#matches==1 and matches[1].start and matches[1]['end'])
+        local first,last=matches[1].start,matches[1]['end'];reader.rolling:onGotoXPointer(first);UI:forceRePaint()
+        local selected=reader.document:getTextFromXPointers(first,last)
+        assert(selected==text,'selected native text differs from source')
+        reader.highlight.selected_text={text=selected,pos0=first,pos1=last};reader.highlight:onShowHighlightMenu();UI:forceRePaint()
+        assert(reader.highlight.highlight_dialog.buttontable:getButtonById('weread_selection_thought')):onTapSelectButton()
     end
-else
-    local text=txt and trial.create_body.markText or cfg.reference.markText
-    local matches=assert(reader.document:findAllText(text,false,0,3,false,0))
-    assert(#matches==1 and matches[1].start and matches[1]['end'])
-    local first,last=matches[1].start,matches[1]['end'];reader.rolling:onGotoXPointer(first);UI:forceRePaint()
-    local selected=reader.document:getTextFromXPointers(first,last)
-    assert(selected==text,'selected native text differs from source')
-    reader.highlight.selected_text={text=selected,pos0=first,pos1=last};reader.highlight:onShowHighlightMenu();UI:forceRePaint()
-    assert(reader.highlight.highlight_dialog.buttontable:getButtonById('weread_selection_thought')):onTapSelectButton()
+    wait(function() return host._selection_thought_owner~=nil or host.checked_message~=nil end)
+    local owner=assert(host._selection_thought_owner)
+    wait(function() return owner.reference~=nil or owner.error~=nil or host.checked_message~=nil end)
+    return owner
 end
-wait(function() return host._selection_thought_owner~=nil or host.checked_message~=nil end)
-local owner=assert(host._selection_thought_owner);wait(function() return owner.reference~=nil or host.checked_message~=nil end)
+local owner=open_selection()
 local row=assert(owner.reference)
 if txt then
     assert(row.range==trial.create_body.range and row.markText==trial.create_body.markText
@@ -145,9 +157,9 @@ local function choose(text)
     end
     error('direct_selection_trial/missing_bookmark_action')
 end
-local Service=require('weread.lib.mark_edit_service');local journal=Service.new_journal(library,client)
+local Service=require('weread.lib.mark_edit_service');local journal=Service.new_journal(library,client,{highlights=not bookmark})
 local function drafts()
-    choose('Local bookmark drafts')
+    choose(bookmark and 'Local bookmark drafts' or 'Local highlight drafts')
     wait(function() local popup=owner.menu._shelf_popup;return popup and popup.item_table end)
     local items=owner.menu._shelf_popup.item_table
     assert(#items==1)
@@ -155,27 +167,28 @@ local function drafts()
 end
 if local_draft then
     assert(owner.offline_source)
-    choose('Save bookmark locally');choose('Save bookmark locally')
-    assert(host.checked_message==tr('Bookmark draft saved on this device.') and #assert(journal:drafts())==1)
+    local save=bookmark and 'Save bookmark locally' or 'Save highlight locally'
+    choose(save);choose(save)
+    assert(host.checked_message==tr(bookmark and 'Bookmark draft saved on this device.' or 'Highlight draft saved on this device.')
+        and #assert(journal:drafts())==1)
+    changed_preferences=not bookmark
     Selection.cancel(host)
     reader:onClose(false);Reader:showReader(input.path)
     wait(function() return Reader.instance and Reader.instance.document end)
     reader=Reader.instance;host.ui=reader;host._reader_session_gen=2
-    assert(Selection.open_bookmark(host));owner=assert(host._selection_thought_owner)
-    wait(function() return owner.reference or owner.error end)
+    owner=open_selection()
     assert(owner.reference and owner.reference.bookmarkId==row.bookmarkId)
-    drafts();tap('open_local_bookmark')
+    drafts();tap(bookmark and 'open_local_bookmark' or 'open_local_highlight')
     wait(function() return not owner.navigation end)
-    assert(not host._selection_thought_owner,'local bookmark navigation did not finish')
-    assert(Selection.open_bookmark(host));owner=assert(host._selection_thought_owner)
-    wait(function() return owner.reference or owner.error end)
+    assert(not host._selection_thought_owner,'local annotation navigation did not finish')
+    owner=open_selection()
     assert(owner.reference)
     drafts();online=true
 end
 local function perform(kind,reference)
     host.checked_message=nil
     if kind=='create' then
-        if local_draft then tap('submit_bookmark_draft')
+        if local_draft then tap(bookmark and 'submit_bookmark_draft' or 'submit_highlight_draft')
         else choose(bookmark and 'Save cloud bookmark' or 'Save highlight') end
     else
         local editor=require('weread.ui.mark_editor')

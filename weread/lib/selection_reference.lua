@@ -31,9 +31,10 @@ function M.parse(value)
         or tonumber(first)>=tonumber(last) or tonumber(last)>2147483647 then return nil end
     return {chapter_uid=uid,range=first..'-'..last,raw_sha256=sha}
 end
-function M.valid(row,book)
+function M.valid(row,book,local_draft)
     local ref=type(row)=='table' and M.parse(row.bookmarkId)
     local expected=type(row)=='table' and (Marks.id(book) and Currentness.expected(row.source) or Currentness.expected_cb(row.source))
+    if ref and not expected and local_draft==true and row.chapterIdx==nil then expected=Currentness.unindexed_source(row.source) end
     local normalized=type(row)=='table' and type(row.markText)=='string' and Dom.normalize(row.markText)
     return ref and expected and row.selection==true and row.type==1 and Marks.display_id(book)==book
         and expected.book_id==book and expected.chapter_uid==ref.chapter_uid and expected.raw_sha256==ref.raw_sha256
@@ -56,12 +57,12 @@ local function archive(file,book,uid,read)
     if not verified then fail('source') end
     return verified.raw,record,meta
 end
-local function reference(book,uid,index,value)
-    if not Marks.display_id(book) or not Marks.id(uid) or index==nil then fail('catalog') end
+local function reference(book,uid,index,value,local_draft)
+    if not Marks.display_id(book) or not Marks.id(uid) or index==nil and not local_draft then fail('catalog') end
     local row={selection=true,type=1,bookmarkId=identifier(uid,value.range,value.raw_sha256),range=value.range,
         chapterUid=tonumber(uid),chapterIdx=index,markText=value.abstract,source={book_id=book,chapter_uid=uid,
             chapter_idx=index,raw_sha256=value.raw_sha256,raw_bytes=value.raw_bytes}}
-    if not M.valid(row,book) then fail('reference') end;return row
+    if not M.valid(row,book,local_draft) then fail('reference') end;return row
 end
 local function guarded(task)
     local ok,value=pcall(task)
@@ -138,15 +139,16 @@ function M.capture_native(input,read)
 end
 -- The caller must independently authenticate the account and verify this
 -- native chapter against its Web source before passing raw bytes here.
-local function direct_source(entry,file,raw)
+local function direct_source(entry,file,raw,local_draft)
     if type(entry)~='table' or not Marks.id(entry.book_id) or not Marks.id(entry.chapter_uid)
-        or not Protocol.integer(entry.chapter_idx,0,1000000) or not Protocol.integer(entry.book_version,0,2147483647)
+        or not (local_draft and entry.chapter_idx==nil or Protocol.integer(entry.chapter_idx,0,1000000))
+        or not Protocol.integer(entry.book_version,0,2147483647)
         or not hash(entry.file_id) or not hash(entry.source_sha256) or type(file)~='string' or file==''
         or type(raw)~='string' or #raw<1 or #raw>Coordinates.MAX_BYTES or Crypto.sha256_hex(raw)~=entry.source_sha256 then fail('source') end
 end
-function M.capture_direct(input,entry,file,raw,format)
+function M.capture_direct(input,entry,file,raw,format,local_draft)
     return guarded(function()
-        direct_source(entry,file,raw)
+        direct_source(entry,file,raw,local_draft)
         local a,b=type(input)=='table' and input.first,input and input.last
         if type(a)~='table' or type(b)~='table' or type(a.identity)~='table' or type(b.identity)~='table' then fail('selection') end
         for _,context in ipairs({a,b}) do
@@ -159,26 +161,28 @@ function M.capture_direct(input,entry,file,raw,format)
         if format=='web_txt' then value=TxtQuote.project_context(raw,a,b,input.text,true)
         elseif format==nil or format=='web_xhtml' then value=project_context(raw,a,b,input.text) end
         if not value then fail('selection') end
-        return reference(entry.book_id,entry.chapter_uid,entry.chapter_idx,value)
+        return reference(entry.book_id,entry.chapter_uid,entry.chapter_idx,value,local_draft)
     end)
 end
 local function direct_quote(raw,range,format)
     if format=='web_txt' then return TxtQuote.extract(raw,range) end
     if format==nil or format=='web_xhtml' then return Raw.quote(Raw.index(raw,{body_only=true}),range) end
 end
-function M.verify_direct(row,entry,file,raw,format)
+function M.verify_direct(row,entry,file,raw,format,draft_index)
     return guarded(function()
-        direct_source(entry,file,raw)
-        if not M.valid(row,entry.book_id) or row.chapterUid~=tonumber(entry.chapter_uid)
-            or row.chapterIdx~=entry.chapter_idx or row.source.raw_sha256~=entry.source_sha256
+        direct_source(entry,file,raw,draft_index~=nil)
+        if not M.valid(row,entry.book_id,draft_index~=nil) or row.chapterUid~=tonumber(entry.chapter_uid)
+            or row.chapterIdx~=entry.chapter_idx and not (draft_index~=nil and row.chapterIdx==nil)
+            or row.source.raw_sha256~=entry.source_sha256
             or row.source.raw_bytes~=#raw then fail('source_changed') end
         local quote=direct_quote(raw,row.range,format)
         if not quote then fail('source_changed') end
         quote=trim(quote)
-        local expected=reference(entry.book_id,entry.chapter_uid,entry.chapter_idx,
-            {range=row.range,abstract=quote,raw_sha256=entry.source_sha256,raw_bytes=#raw})
-        if not M.same(row,expected) then fail('source_changed') end
-        return expected
+        local value={range=row.range,abstract=quote,raw_sha256=entry.source_sha256,raw_bytes=#raw}
+        local saved=reference(entry.book_id,entry.chapter_uid,row.chapterIdx,value,draft_index~=nil)
+        if not M.same(row,saved) then fail('source_changed') end
+        if draft_index~=nil then return reference(entry.book_id,entry.chapter_uid,draft_index,value) end
+        return saved
     end)
 end
 function M.restore_direct(entry,file,key,raw,format)

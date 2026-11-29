@@ -58,7 +58,7 @@ function M.capture_cached(settings,library,entry,file,input,scope,bookmark)
     local raw,why,format=cached(settings,library,entry,file,scope)
     if not raw then return nil,why end
     local reference=bookmark and require('weread.lib.bookmark_reference') or Reference
-    local row,reason=reference.capture_direct(input,entry,file,raw,format,bookmark==true)
+    local row,reason=reference.capture_direct(input,entry,file,raw,format,true)
     if not settings:auth_scope_matches(scope) then return nil,'session_changed' end
     return row,reason
 end
@@ -97,7 +97,7 @@ function M.verify(client,settings,native,row,file,current,bookmark,draft)
     if not live() then return nil,'session_changed' end
     local entry=Cache.identify(settings,native.scope.vid,file,live)
     if not entry or not live() then return nil,'source_changed' end
-    local resolve_index=bookmark and draft and type(row)=='table' and row.chapterIdx==nil
+    local resolve_index=draft and type(row)=='table' and row.chapterIdx==nil
     local raw,why,format,index=verified(client,settings,entry,file,native,web,live,resolve_index)
     if not raw then return nil,why end
     local ref=bookmark and require('weread.lib.bookmark_reference') or Reference

@@ -16,14 +16,14 @@ local function same_source(a,b)
     return true
 end
 
-function M.resolve(client,settings,library,source,file,book,row,online,current,local_bookmark_sha)
+function M.resolve(client,settings,library,source,file,book,row,online,current,local_source_sha)
     local scope=settings:get_auth_scope()
     local uid=type(row)=='table' and Protocol.id(row.chapterUid)
     if not scope or type(current)~='function' or not settings:auth_scope_matches(scope)
         or not current() or not Cache.valid_entry(source,source and source.book_id,scope.vid)
         or type(book)~='table' or book.book_id~=source.book_id or type(row)~='table'
         or type(row.chapterUid)~='number' or not uid
-        or uid==source.chapter_uid or type(online)~='boolean' or local_bookmark_sha and online then return nil,'invalid' end
+        or uid==source.chapter_uid or type(online)~='boolean' or local_source_sha and online then return nil,'invalid' end
     local function active() return current() and settings:auth_scope_matches(scope) end
     local initial=Cache.identify(settings,scope.vid,file,active)
     if not initial or not same_source(source,initial) then return nil,'source_changed' end
@@ -34,12 +34,12 @@ function M.resolve(client,settings,library,source,file,book,row,online,current,l
         return Cache.valid_entry(candidate,source.book_id,scope.vid)
             and candidate.chapter_uid==uid and candidate.book_version==source.book_version
             and candidate.catalog_sha256==source.catalog_sha256 and candidate.catalog_count==source.catalog_count
-            and (not local_bookmark_sha or candidate.source_sha256==local_bookmark_sha)
+            and (not local_source_sha or candidate.source_sha256==local_source_sha)
     end
     local function prepare(pinned,path)
         if not pinned or not matches(pinned) or not Path.contains(settings,path) or not active() then return nil end
         local metadata=pinned.file_id..pinned.source_sha256..pinned.key
-        local ok,value=pcall(Task.prepare_direct,client,settings,library,path,pinned,metadata,{row},online,local_bookmark_sha)
+        local ok,value=pcall(Task.prepare_direct,client,settings,library,path,pinned,metadata,{row},online,local_source_sha)
         local item=ok and type(value)=='table' and value.metadata==metadata and type(value.rows)=='table'
             and #value.rows==1 and value.rows[1]
         if type(item)~='table' or item.bookmarkId~=row.bookmarkId

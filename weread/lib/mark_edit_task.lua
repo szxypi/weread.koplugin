@@ -29,7 +29,7 @@ function M.preview(client,settings,selected,input)
                 or why=='web_expired' and 'source_currentness/web_expired' or 'mark_edit/source',0) end
             if not require('weread.lib.native_position_protocol').integer(version,0,2147483647) then error('mark_edit/source',0) end
             direct_version,source_format=version,format
-            if bookmark then reference=checked end
+            if bookmark or input.draft then reference=checked end
         else
             local book=settings:get_book(input.book_id)
             if not book then error('mark_edit/source',0) end

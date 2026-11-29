@@ -24,15 +24,22 @@ function M:new(library,codec,options)
     options=options or {}
     assert(options.variant==nil or options.variant=='marks','invalid write journal')
     return setmetatable({library=library,codec=codec,nonce=options.nonce or nonce,contract=options.contract or Contract,
-        draft_table=options.variant=='marks' and 'bookmark_drafts' or 'thought_drafts',
+        marks=options.variant=='marks',
+        draft_table=options.variant=='marks' and (options.highlights and 'highlight_drafts' or 'bookmark_drafts') or 'thought_drafts',
         state_table=options.variant=='marks' and 'mark_write_state' or 'thought_write_state'},self)
 end
 local function draft_operation(self,operation)
     if self.draft_table=='bookmark_drafts' then return operation=='bookmark_create' end
+    if self.draft_table=='highlight_drafts' then return operation=='create' end
     return operation=='create' or operation=='edit'
 end
+local function intent_drafts(self,operation)
+    if not self.marks then return self.draft_table end
+    if operation=='bookmark_create' then return 'bookmark_drafts' end
+    if operation=='create' then return 'highlight_drafts' end
+end
 function M.draft_key(book,operation,reference) return Crypto.sha256_hex(book..'\0'..operation..'\0'..reference) end
-local function run(self,task,write)
+local function run(self,task,write,drafts)
     local account=self.library and self.library:accountKey();if not account then return nil,'account' end
     local opened,db=pcall(self.library.open,self.library);if not opened or not db then return nil,'storage' end
     local transaction=false
@@ -41,10 +48,10 @@ local function run(self,task,write)
         db:exec([[CREATE TABLE IF NOT EXISTS ]]..self.state_table..[[ (
             id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL,payload TEXT NOT NULL
             CHECK(length(CAST(payload AS BLOB))<=8192))]])
-        db:exec([[CREATE TABLE IF NOT EXISTS ]]..self.draft_table..[[ (
+        if drafts then db:exec([[CREATE TABLE IF NOT EXISTS ]]..self.draft_table..[[ (
             draft_key TEXT PRIMARY KEY,book_id TEXT NOT NULL,operation TEXT NOT NULL,reference_id TEXT NOT NULL,
             base_hash TEXT NOT NULL,content TEXT NOT NULL,token TEXT NOT NULL,serial INTEGER NOT NULL,
-            CHECK(length(CAST(content AS BLOB))<=131072))]])
+            CHECK(length(CAST(content AS BLOB))<=131072))]]) end
         if write then db:exec('BEGIN IMMEDIATE');transaction=true end
         if self.library:accountKey()~=account then error('thought_store/account',0) end
         local result=task(db,account)
@@ -104,17 +111,18 @@ function M:begin(metadata,scope,revision,draft)
         if draft then
             key,version=draft.draft_key,draft.token
             if not Contract.hash(key) or not token(version) then error('thought_store/draft',0) end
-            if self.draft_table=='bookmark_drafts' then
-                if metadata.operation~='bookmark_create' or key~=M.draft_key(metadata.book_id,metadata.operation,metadata.target_id) then
+            if self.marks then
+                local name=intent_drafts(self,metadata.operation)
+                if not name or key~=M.draft_key(metadata.book_id,metadata.operation,metadata.target_id) then
                     error('thought_store/draft_changed',0)
                 end
-                local stored=statement(db,'SELECT token FROM bookmark_drafts WHERE draft_key=? AND book_id=? AND operation=?',
+                local stored=statement(db,'SELECT token FROM '..name..' WHERE draft_key=? AND book_id=? AND operation=?',
                     key,metadata.book_id,metadata.operation)
                 if not stored or stored[1]~=version then error('thought_store/draft_changed',0) end
             end
         end
         return save(self,db,previous,{phase='prepared',id=id,epoch=scope.epoch,metadata=copy,draft_key=key,draft_token=version})
-    end,true)
+    end,true,draft~=nil and not self.marks)
     if not value then return nil,reason end
     local actual=self:read()
     if actual and actual.revision==value.revision and self:owns(value,'prepared') then return actual end
@@ -136,7 +144,9 @@ function M:finish(record,phase,keep_draft)
         if previous.phase~=phase or not matches(previous,record) then error('thought_store/replaced',0) end
         save(self,db,previous,{phase='idle'})
         if phase=='pending' and not keep_draft and previous.draft_key~='' then
-            statement(db,'DELETE FROM '..self.draft_table..' WHERE draft_key=? AND token=?',previous.draft_key,previous.draft_token)
+            local name=intent_drafts(self,previous.metadata.operation)
+            if not name then error('thought_store/draft',0) end
+            statement(db,'DELETE FROM '..name..' WHERE draft_key=? AND token=?',previous.draft_key,previous.draft_token)
         end
         return true
     end,true)==true
@@ -160,7 +170,7 @@ function M:save_draft(book,operation,reference,base_hash,content,expected)
         statement(db,[[INSERT INTO ]]..self.draft_table..[[(draft_key,book_id,operation,reference_id,base_hash,content,token,serial) VALUES(?,?,?,?,?,?,?,?)
             ON CONFLICT(draft_key) DO UPDATE SET base_hash=excluded.base_hash,content=excluded.content,token=excluded.token,serial=excluded.serial]],key,book,operation,reference,base_hash,content,version,serial)
         return {draft_key=key,book_id=book,operation=operation,reference_id=reference,base_hash=base_hash,content=content,token=version,serial=serial}
-    end,true)
+    end,true,true)
 end
 local DRAFT_SELECT=[[SELECT draft_key,book_id,operation,reference_id,base_hash,
     CASE WHEN length(CAST(content AS BLOB))<=131072 THEN content ELSE NULL END,token,serial FROM ]]
@@ -177,7 +187,7 @@ local function read_drafts(self,task,empty)
     local library=self.library
     local account=library and library:accountKey()
     if not account then return nil,'account' end
-    if type(library.openRead)~='function' then return run(self,task) end
+    if type(library.openRead)~='function' then return run(self,task,false,true) end
     local opened,db=pcall(library.openRead,library)
     if not opened then return nil,'storage' end
     if not db then
@@ -242,7 +252,7 @@ end
 function M:delete_draft(draft)
     if type(draft)~='table' or not Contract.hash(draft.draft_key) or not token(draft.token) then return false end
     return run(self,function(db,account)
-        if self.draft_table=='bookmark_drafts' then
+        if self.marks then
             local record=read(self,db,account)
             if record.draft_key==draft.draft_key and record.draft_token==draft.token then return false end
         end
