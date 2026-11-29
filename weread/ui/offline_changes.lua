@@ -1,16 +1,19 @@
 -- Discover queued changes, including books which are not yet on the shelf.
--- Opening this list only reads local state; actions go through shelf status.
+-- Opening this list only reads local state. Resolution uses the existing
+-- account-scoped shelf or note journals.
 local UI=require('ui/uimanager')
 local Popup=require('weread.ui.shelf_popup')
 local ShelfSnapshot=require('weread.lib.shelf_snapshot')
 local Util=require('weread.lib.plugin_util')
+local Store=require('weread.lib.thought_edit_store')
 local _,T=Util.tr,Util.T
 local M={}
 local function context(host)
     local document=host.ui and host.ui.document
     return {account=host.library_db:accountKey(),epoch=host.discovery_epoch or 0,
         session=host._reader_session_gen,document=document,file=document and document.file,
-        parent=host._book_detail_view,owner=host.shelf_view}
+        parent=host._book_detail_view,owner=host.shelf_view,
+        scope=host.settings and host.settings.get_auth_scope and host.settings:get_auth_scope()}
 end
 local function current(host,ctx)
     return not host._weread_suspended and ctx.account and ctx.account==host.library_db:accountKey()
@@ -30,9 +33,10 @@ local function usable_title(title)
     return type(title)=='string' and title~='' and #title<=1024 and not title:find('[%z%c]') and title or nil
 end
 local function title_map(host,records,account)
-    local wanted,titles={},{}
+    local wanted,titles,note_ids={},{},{}
     for _,record in ipairs(records) do
         if not usable_title(record.value.title) then wanted[record.value.book_id]=true end
+        if record.value.operation then note_ids[record.value.book_id]=true end
     end
     if not next(wanted) then return titles end
     local function add(book)
@@ -66,6 +70,14 @@ local function title_map(host,records,account)
             for _,id in ipairs(missing) do titles[id]=usable_title(cached[id]) or titles[id] end
         end
     end
+    local missing_notes={}
+    for id in pairs(note_ids) do if not titles[id] then missing_notes[#missing_notes+1]=id end end
+    if #missing_notes>0 then
+        local ok,cached=pcall(host.library_db.getBookTitles,host.library_db,missing_notes)
+        if ok and type(cached)=='table' then
+            for _,id in ipairs(missing_notes) do titles[id]=usable_title(cached[id]) end
+        end
+    end
     return titles
 end
 
@@ -81,18 +93,39 @@ local function read(host,owner,modules)
         if a.value.book_id~=b.value.book_id then return a.value.book_id<b.value.book_id end
         return a.kind<b.kind
     end)
+    local note_error=false
+    local journals={{kind='thought',store=Store:new(host.library_db,host.client)},
+        {kind='mark',store=require('weread.lib.mark_edit_service').new_journal(host.library_db,host.client)}}
+    for _,journal in ipairs(journals) do
+        local entry=journal.store:peek()
+        if not entry then note_error=true
+        elseif entry.account==owner.account then
+            local intent=Store.intent(entry)
+            if intent then records[#records+1]={kind=journal.kind,value=intent} end
+        end
+    end
     local titles=title_map(host,records,owner.account)
     for _,record in ipairs(records) do
         local entry=record.value
         record.title=usable_title(entry.title) or titles[entry.book_id]
-        record.value={book_id=entry.book_id,id=entry.id,phase=entry.phase,created_at=string.format('%.0f',entry.created_at),
-            before=entry.before,desired=entry.desired}
+        if entry.created_at then
+            record.value={book_id=entry.book_id,id=entry.id,phase=entry.phase,created_at=string.format('%.0f',entry.created_at),
+                before=entry.before,desired=entry.desired}
+        end
     end
-    return {records=records}
+    return {records=records,note_error=note_error}
 end
 
 local function status_row(label)
     return {{text=_(label),select_enabled=false}}
+end
+
+local function note_action(record)
+    if record.kind=='thought' then return 'Thought change' end
+    if record.kind=='mark' then
+        local op=record.value.operation
+        return (op=='bookmark_create' or op=='bookmark_delete') and 'Bookmark change' or 'Highlight change'
+    end
 end
 
 function M.show(host)
@@ -105,13 +138,13 @@ function M.show(host)
     local modules={
         finish=require('weread.ui.finish_offline'),membership=require('weread.ui.membership_offline'),
     }
-    local menu,load
+    local menu,load,note_owner
     local function active()
         return menu and host._offline_changes_menu==menu and current(host,owner)
             and (not owner.owner or Popup.current(owner.owner,menu))
     end
     local function valid_item(item)
-        return active() and not menu._offline_worker and type(item)=='table' and item.offline_index
+        return active() and not menu._offline_worker and not menu._shelf_popup and type(item)=='table' and item.offline_index
             and menu.item_table[item.offline_index]==item
     end
     local function stop_worker(widget)
@@ -147,9 +180,37 @@ function M.show(host)
         local started,running=pcall(worker.start,worker,task,complete)
         if not started or not running then complete() end
     end
+    local function review_note(item,label)
+        local function scoped()
+            return active() and owner.scope and host.settings:auth_scope_matches(owner.scope)
+        end
+        if not scoped() then host:showInfo(_('Sign in to view offline changes.'));return end
+        local record=item.offline_record
+        local intent=record.value
+        local prepared=intent.phase=='prepared'
+        local dialog
+        dialog=require('ui/widget/confirmbox'):new{
+            text=_(label)..'\n\n'.._(prepared and 'This change was not sent. You can cancel it and keep any local draft.'
+                or 'This change may have reached WeRead. Connect to check the result. Checking never sends the change again.'),
+            cancel_text=_('Back'),ok_text=_(prepared and 'Cancel unsent change' or 'Check cloud result'),keep_dialog_open=true,
+            ok_callback=function()
+                if not scoped() or menu.item_table[item.offline_index]~=item or not Popup.current(menu,dialog) then return end
+                Popup.close(menu)
+                if not valid_item(item) then return end
+                local action={id=intent.book_id,menu=menu,scope=owner.scope,account=owner.account}
+                note_owner=action
+                local editor=require(record.kind=='thought' and 'weread.ui.thought_editor' or 'weread.ui.mark_editor')
+                editor.check(host,action,function() return note_owner==action and scoped() end,function()
+                    if note_owner==action and scoped() then load() end
+                end,intent)
+            end}
+        Popup.show(menu,dialog)
+    end
     local function select_item(item)
         if not valid_item(item) then return end
         local record=item.offline_record
+        local label=note_action(record)
+        if label then review_note(item,label);return end
         local id=record.value.book_id
         local ShelfState=require('weread.ui.shelf_state')
         start_worker(nil,function()
@@ -171,9 +232,10 @@ function M.show(host)
         local entry=record.value
         if key=='text' then return record.title or T(_('Book ID: %1'),entry.book_id) end
         if key=='mandatory' then
-            local action=record.kind=='finish' and (entry.desired and _('Mark finished') or _('Mark unfinished'))
+            local label=note_action(record)
+            local action=label and _(label) or record.kind=='finish' and (entry.desired and _('Mark finished') or _('Mark unfinished'))
                 or (entry.desired and _('Add to shelf') or _('Remove from shelf'))
-            local status=_(entry.phase=='queued' and 'Pending sync' or 'Needs review')
+            local status=_(entry.phase=='queued' and 'Pending sync' or entry.phase=='prepared' and 'Unsent' or 'Needs review')
             return T(_('%1 · %2'),action,status)
         end
         if key=='callback' then
@@ -189,14 +251,21 @@ function M.show(host)
     menu.onCloseWidget=function(widget,...)
         if host._offline_changes_menu==widget then host._offline_changes_menu=nil end
         stop_worker(widget)
+        Popup.close(widget)
+        if note_owner then
+            require('weread.ui.thought_editor').cancel(host,note_owner)
+            require('weread.ui.mark_editor').cancel(host,note_owner)
+            note_owner=nil
+        end
         if close then return close(widget,...) end
     end
     if owner.owner then Popup.show(owner.owner,menu,function() end) end
-    local function rows(records)
+    local function rows(records,note_error)
         local items={}
         for index,record in ipairs(records) do
             items[index]=setmetatable({offline_record=record,offline_index=index},row_layout)
         end
+        if note_error then items[#items+1]={text=_('Could not read saved note changes.'),select_enabled=false} end
         return items
     end
     load=function(refresh)
@@ -206,7 +275,8 @@ function M.show(host)
             if type(records)~='table' then
                 menu:switchItemTable(nil,status_row('Could not read offline changes.'));return
             end
-            menu:switchItemTable(nil,#records==0 and status_row('No offline changes.') or rows(records))
+            menu:switchItemTable(nil,#records==0 and not result.note_error and status_row('No offline changes.')
+                or rows(records,result.note_error))
             if refresh then host:showInfo(_('Offline changes have changed. The list was refreshed.')) end
         end)
     end

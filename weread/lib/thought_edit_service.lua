@@ -4,6 +4,7 @@ local Access=require('weread.lib.native_read_access')
 local DefaultContract=require('weread.lib.thought_edit_contract')
 local DefaultData=require('weread.lib.my_cloud_thoughts')
 local DefaultTask=require('weread.lib.thought_edit_task')
+local Store=require('weread.lib.thought_edit_store')
 local M={};M.__index=M
 function M:new(options)
     return setmetatable({settings=assert(options.settings),client=assert(options.client),scheduler=assert(options.scheduler),
@@ -31,20 +32,21 @@ function M:_worker(task,callback)
     return self.worker:start(task,callback)
 end
 local function clone(self,value) return self.client:json_decode(self.client:json_encode(value)) end
-function M:prepare(input,guard,callback,resolve)
+function M:prepare(input,guard,callback,resolve,expected)
     local Contract,Thoughts,Task=self.contract,self.data,self.task
     if self.job or self.preview then return false,'busy' end
     local access=Access.capture(self.settings,self.credentials)
     if not access or access.renewal_pending then return false,'login' end
     local record,reason=self.journal:read();if not record then return false,reason end
     if resolve then
+        if expected and not Store.same_intent(record,expected) then return false,'intent_changed' end
         if record.phase=='idle' then return false,'no_pending' end
         input={book_id=record.metadata.book_id}
     elseif record.phase~='idle' then return false,'pending' end
     if not guard() then return false,'session_changed' end
     local copied,request=pcall(clone,self,input);if not copied or type(request)~='table' then return false,'invalid' end
     local job={input=request,guard=guard,access=access,started=self.now(),revision=record.revision,
-        record=resolve and record or nil,resolving=resolve==true}
+        record=resolve and record or nil,resolving=resolve==true,expected=expected~=nil}
     self.job=job
     local called,started=pcall(self._worker,self,function()
         local ok,value
@@ -91,8 +93,9 @@ function M:resolve(plan,accept_current)
     local job=self.preview_job
     if not self:preview_current(plan) or not job.resolving then return false end
     if not plan.unsent and not plan.confirmed and accept_current~=true then return false end
-    if not self:_cache(job.snapshot,job.input.book_id) then return false end
     local phase=plan.unsent and 'prepared' or 'pending'
+    if job.expected and not self.journal:owns(job.record,phase) then return false end
+    if not self:_cache(job.snapshot,job.input.book_id) then return false end
     local finished=self.journal:finish(job.record,phase,not plan.confirmed)
     self.preview,self.preview_job=nil,nil
     return finished,job.snapshot

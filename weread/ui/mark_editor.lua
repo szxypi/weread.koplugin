@@ -7,6 +7,7 @@ local NetworkLink=require('weread.lib.network_link')
 local Draft=require('weread.lib.mark_draft')
 local Style=require('weread.lib.mark_style')
 local Color=require('weread.lib.mark_color')
+local Store=require('weread.lib.thought_edit_store')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local bookmark_draft={operation='bookmark_create',kind='Bookmark',title='Local bookmark draft',list='Local bookmark drafts',
@@ -274,10 +275,29 @@ function M.drafts(host,owner,current,redraw,all_books)
         present(ctx,menu)
     end)
 end
-function M.check(host,owner,current,redraw)
+function M.check(host,owner,current,redraw,expected)
     if not current(host,owner) then return false end
-    if not NetworkLink.available(host) then host:showOffline(_('Cloud mark'));return false end
-    local ctx=context(host,owner,current,redraw);busy(ctx,'Checking cloud mark change…')
+    local ctx=context(host,owner,current,redraw)
+    local record,read_error=ctx.journal:read()
+    if not record then failure(ctx,read_error);return false end
+    local function changed()
+        message(ctx,'Offline changes have changed. The list was refreshed.')
+        if redraw then redraw(host,owner) end
+        return false
+    end
+    if expected and not Store.same_intent(record,expected) then return changed() end
+    if record.phase=='idle' then message(ctx,'No cloud mark change needs checking.');return false end
+    if record.phase=='prepared' then
+        if ctx.journal:finish(record,'prepared') then
+            message(ctx,'The unsent change was cancelled. Your local draft is kept.')
+            if redraw then redraw(host,owner) end
+            return true
+        end
+        if expected then return changed() end
+        failure(ctx,'pending');return false
+    end
+    if not NetworkLink.available(host) then M.cancel(host,owner);host:showOffline(_('Cloud mark'));return false end
+    busy(ctx,'Checking cloud mark change…')
     local started,reason=ctx.service:prepare({},function() return alive(ctx) end,function(plan,why)
         if not alive(ctx) then return end
         if not plan then message(ctx,why=='no_pending' and 'No cloud mark change needs checking.' or
@@ -295,9 +315,12 @@ function M.check(host,owner,current,redraw)
                     reload(ctx,snapshot);message(ctx,'Cloud mark check finished. No change was sent again.')
                 else failure(ctx,'unconfirmed') end
             end}}})
-    end,true)
-    if not started then message(ctx,reason=='no_pending' and 'No cloud mark change needs checking.' or
-        'A cloud mark change needs checking. Use Check last cloud mark change before submitting again.') end
+    end,true,expected)
+    if not started then
+        if reason=='intent_changed' then return changed() end
+        message(ctx,reason=='no_pending' and 'No cloud mark change needs checking.' or
+            'A cloud mark change needs checking. Use Check last cloud mark change before submitting again.')
+    end
     return started
 end
 return M

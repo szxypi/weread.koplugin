@@ -11,15 +11,18 @@ local F=require('spec.helpers.thought_edit_fixture');local C=require('weread.lib
 local Store=require('weread.lib.thought_edit_store');local store=Store:new(library,codec)
 local metadata=C.make(codec,F.snapshot(codec),'edit',F.row(),'New text').metadata
 local scope={vid='900000',epoch=1};local checks=0;local function expect(value,label) checks=checks+1;assert(value,label) end
+expect(store:peek().phase=='idle' and not lfs.attributes(library:databasePath()),'offline list initialized the journal database')
 local absent,why=store:draft(Store.draft_key('900001','edit','synthetic-note'))
 expect(not absent and not why and #assert(store:drafts())==0 and not lfs.attributes(library:databasePath()),
     'reading drafts on a new profile created a database or reported corruption')
 local empty_db=assert(library:open());empty_db:close()
+expect(store:peek().phase=='idle','missing journal table reported an intent')
 expect(#assert(store:drafts())==0,'account database without a drafts table was not treated as empty')
 expect(store:read().phase=='idle','new journal not idle')
 local draft=assert(store:save_draft('900001','edit','synthetic-note',C.row_hash(F.row()),'New text'))
 expect(store:draft(draft.draft_key).content=='New text','draft not durable')
 local record,reason=store:begin(metadata,scope,0,draft);expect(record and not reason and record.phase=='prepared','prepare not durable')
+local intent=Store.intent(store:peek());expect(Store.same_intent(record,intent) and not intent.metadata,'offline intent summary leaked fields')
 expect(not store:begin(metadata,scope,0,draft),'stale revision prepared twice')
 local memory=ffi.C.mmap(nil,4096,3,0x21,-1,0);assert(memory~=ffi.cast('void *',-1));local counter=ffi.cast('int *',memory)
 local function fork(task)
@@ -37,6 +40,7 @@ end
 local a=fork(race);local b=fork(race);counter[1]=1
 reap(a);reap(b)
 expect(counter[0]==1 and store:read().phase=='pending','concurrent dispatch claim was not exclusive')
+expect(not Store.same_intent(store:peek(),intent),'a prepared list entry still matched after dispatch claim')
 expect(not store:claim(record) and not store:finish(record,'prepared'),'pending state replayed or cancelled as unsent')
 local fresh=Store:new(library,codec);expect(fresh:owns(record,'pending'),'restart forgot possible dispatch')
 expect(fresh:finish(record,'pending') and not fresh:draft(draft.draft_key),'confirmed completion did not remove matching draft')
@@ -76,6 +80,7 @@ expect(store:save_draft('900001','edit','synthetic-2',C.row_hash(F.row()),'Repla
 account='900099';expect(store:read().phase=='idle' and #store:drafts()==0,'account data leaked');account='900000'
 local open=library.open
 library.open=function() error('read opened a write connection') end
+expect(store:peek().phase=='idle','recovering notes opened a write connection')
 local content_check=C.valid_content;local validated=0
 C.valid_content=function(value) validated=validated+1;return content_check(value) end
 expect(store:draft(replacement.draft_key).token==replacement.token and validated==1,'exact read validated unrelated drafts')

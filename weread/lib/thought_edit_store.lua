@@ -92,6 +92,15 @@ local function save(self,db,previous,value)
     return actual
 end
 function M:read() return run(self,function(db,account) return read(self,db,account) end) end
+function M.intent(record)
+    if not record or not record.metadata then return nil end
+    return {id=record.id,revision=record.revision,phase=record.phase,
+        book_id=record.metadata.book_id,operation=record.metadata.operation}
+end
+function M.same_intent(record,expected)
+    return record and record.metadata and expected and record.id==expected.id and record.revision==expected.revision
+        and record.phase==expected.phase and record.metadata.book_id==expected.book_id and record.metadata.operation==expected.operation
+end
 local function matches(actual,record)
     return type(record)=='table' and actual.phase~='idle' and actual.account==record.account and actual.id==record.id
         and actual.epoch==record.epoch and same_metadata(actual.metadata,record.metadata)
@@ -183,11 +192,14 @@ local function decode_draft(self,row)
     return {draft_key=row[1],book_id=row[2],operation=row[3],reference_id=row[4],base_hash=row[5],
         content=row[6],token=row[7],serial=serial}
 end
-local function read_drafts(self,task,empty)
+local function read_local(self,table_name,task,empty)
     local library=self.library
     local account=library and library:accountKey()
     if not account then return nil,'account' end
-    if type(library.openRead)~='function' then return run(self,task,false,true) end
+    if type(library.openRead)~='function' then
+        if table_name==self.draft_table then return run(self,task,false,true) end
+        return nil,'storage'
+    end
     local opened,db=pcall(library.openRead,library)
     if not opened then return nil,'storage' end
     if not db then
@@ -202,17 +214,22 @@ local function read_drafts(self,task,empty)
     end
     local ok,value=pcall(function()
         if library:accountKey()~=account then error('thought_store/account',0) end
-        local schema=statement(db,'SELECT type FROM sqlite_master WHERE name=? COLLATE NOCASE',self.draft_table)
+        local schema=statement(db,'SELECT type FROM sqlite_master WHERE name=? COLLATE NOCASE',table_name)
         if not schema then return empty end
         if schema[1]~='table' then error('thought_store/schema',0) end
-        return task(db)
+        return task(db,account)
     end)
     pcall(db.close,db)
     if not ok then return nil,'storage' end
     return value
 end
+function M:peek()
+    local key=self.library and self.library:accountKey()
+    return read_local(self,self.state_table,function(db,account) return read(self,db,account) end,
+        {schema=1,revision=0,phase='idle',account=key})
+end
 local function list_drafts(self,project,book,selections)
-    return read_drafts(self,function(db)
+    return read_local(self,self.draft_table,function(db)
         local filter=book and ' WHERE book_id=?' or ''
         if selections then filter=filter.." AND operation='create' AND reference_id LIKE 'selection:%'" end
         local stmt=db:prepare(DRAFT_SELECT..self.draft_table..filter..' ORDER BY serial DESC LIMIT ?')
@@ -250,7 +267,7 @@ function M:selection_previews(book)
 end
 function M:draft(key)
     if not Contract.hash(key) then return nil end
-    return read_drafts(self,function(db)
+    return read_local(self,self.draft_table,function(db)
         local stmt=db:prepare(DRAFT_SELECT..self.draft_table..' WHERE draft_key=? LIMIT 2')
         local ok,value=pcall(function()
             local row=stmt:bind(key):step()

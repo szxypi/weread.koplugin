@@ -248,18 +248,27 @@ function M.start(host,owner,operation,reference,current,redraw,restore,source)
     end
     open_editor();return owner.editor==ctx
 end
-function M.check(host,owner,current,redraw)
+function M.check(host,owner,current,redraw,expected)
     if not current(host,owner) then return false end
     local ctx=new_context(host,owner,current,redraw)
     local record,read_error=ctx.journal:read()
     if not record then failure(ctx,read_error);return false end
+    local function changed()
+        message(ctx,'Offline changes have changed. The list was refreshed.')
+        if redraw then redraw(host,owner) end
+        return false
+    end
+    if expected and not Store.same_intent(record,expected) then return changed() end
     if record.phase=='idle' then message(ctx,'No thought change needs checking.');return false end
     if record.phase=='prepared' then
         -- The atomic phase check refuses cancellation once a worker has
         -- claimed dispatch. A prepared operation is safe to clear offline.
         if local_current(ctx) and ctx.journal:finish(record,'prepared') then
-            message(ctx,'The unsent change was cancelled. Your local draft is kept.');return true
+            message(ctx,'The unsent change was cancelled. Your local draft is kept.')
+            if redraw then redraw(host,owner) end
+            return true
         end
+        if expected then return changed() end
         failure(ctx,'pending');return false
     end
     if not NetworkLink.available(host) then done(ctx);host:showOffline(_('Thought'));return false end
@@ -290,8 +299,9 @@ function M.check(host,owner,current,redraw)
                 show(ctx,confirm)
             end}}}}
         show(ctx,dialog)
-    end,true)
+    end,true,expected)
     if not started then
+        if reason=='intent_changed' then return changed() end
         if reason=='no_pending' then message(ctx,'No thought change needs checking.') else failure(ctx,reason) end
     end
     return started

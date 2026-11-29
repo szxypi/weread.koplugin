@@ -44,6 +44,21 @@ local function module(kind)
 end
 package.loaded['weread.ui.finish_offline']=module('finished')
 package.loaded['weread.ui.membership_offline']=module('members')
+local Store=require('weread.lib.thought_edit_store')
+function Store:peek()
+    assert(in_worker,'note journal was read on the interface')
+    local kind=self.marks and 'mark' or 'thought'
+    if state.note_error==kind then return nil,'storage' end
+    return state[kind] or {phase='idle',account=state.account}
+end
+package.loaded['ui/widget/confirmbox']={new=function(_,options) return options end}
+for _,kind in ipairs({'mark','thought'}) do
+    package.loaded['weread.ui.'..kind..'_editor']={check=function(host,owner,current,redraw,intent)
+        assert(not in_worker and current() and owner.id==intent.book_id and owner.account==state.account)
+        state.review_kind,state.review_intent=kind,intent
+        state[kind]=nil;redraw()
+    end,cancel=function() end}
+end
 for _,name in ipairs({'finish_change','reading_state_change','shelf_flag_change'}) do
     package.loaded['weread.ui.'..name]={pending=function() assert(in_worker);state.gets=state.gets+1 end}
 end
@@ -68,6 +83,8 @@ local function fixture()
         return {present=false,book={isTop=1,secret=false,token='keep-local'},cached_at=1000}
     end
     function host.settings:get() error('the list loaded every book') end
+    function host.settings:get_auth_scope() return state.account end
+    function host.settings:auth_scope_matches(scope) return state.account==scope end
     function host:showInfo(message) state.info=message end
     function host:showBusy(_,cancel) self.busy_message={cancel=cancel} end
     function host:closeBusy() self.busy_message=nil end
@@ -176,4 +193,29 @@ for _,change in ipairs({'close','file','account','suspend'}) do
     job.done(result)
     expect(not state.selected and not next(UI.scheduled),'stale status opened after '..change)
 end
+local function note(kind,phase)
+    return {account=state.account,id=kind..'-note',revision=4,phase=phase,metadata={book_id='44',
+        operation=kind=='mark' and 'bookmark_create' or 'edit',request_hash='private-digest'}}
+end
+host=fixture();state.mark=note('mark','prepared');state.thought=note('thought','pending')
+function host.library_db:getBookTitles(ids)
+    assert(in_worker and #ids==1 and ids[1]=='44');return {['44']='Cached notes title'}
+end
+expect(show(host) and #state.items==4 and state.items[3].text=='Cached notes title'
+    and state.items[3].mandatory=='Thought change · Needs review'
+    and state.items[4].mandatory=='Bookmark change · Unsent','note recovery did not show with shelf changes')
+expect(state.items[3].offline_record.value.metadata==nil and state.items[4].offline_record.value.revision==4,
+    'note recovery sent unnecessary journal fields or lost the revision')
+menu=host._offline_changes_menu;menu:onMenuChoice(state.items[4]);local note_dialog=menu._shelf_popup
+expect(note_dialog.ok_text=='Cancel unsent change' and not state.review_intent,
+    'choosing an unsent row cancelled it without confirmation')
+note_dialog.ok_callback();drain()
+expect(state.review_kind=='mark' and state.review_intent.id=='mark-note' and #state.items==3,'local cancellation did not refresh the list')
+menu:onMenuChoice(state.items[3]);note_dialog=menu._shelf_popup;state.account='switched'
+note_dialog.ok_callback()
+expect(state.review_kind=='mark','note action survived account switch')
+Changes.cancel(host)
+host=fixture();state.note_error='thought';state.mark=note('mark','pending')
+expect(show(host) and #state.items==4 and state.items[3].mandatory=='Bookmark change · Needs review'
+    and state.items[4].text=='Could not read saved note changes.','corrupt thought journal hid unrelated work')
 print('offline_changes_ui_spec: '..checks..' checks')

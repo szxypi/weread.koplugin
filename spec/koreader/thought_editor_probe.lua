@@ -109,6 +109,7 @@ local ok,reason=pcall(function()
     end
     local Cache=require('weread.lib.my_cloud_marks_store');local cache=Cache:new(plugin.library_db,plugin.client,'thoughts')
     local Journal=require('weread.lib.thought_edit_store');local journal=Journal:new(plugin.library_db,plugin.client)
+    local mark_journal=require('weread.lib.mark_edit_service').new_journal(plugin.library_db,plugin.client)
     if mode=='live' then
         expect(plugin.library_db:putBook{bookId='900001',title='合成测试书籍'})
         expect(cache:write(F.snapshot(codec)))
@@ -154,6 +155,31 @@ local ok,reason=pcall(function()
     local function confirm(owner)
         wait(function() local ctx=owner.editor;return ctx and ctx.service.preview end)
         tap(owner,'confirm_thought_change')
+    end
+    local function offline_changes()
+        plugin:closeWeReadUI()
+        expect(require('weread.ui.offline_changes').show(plugin))
+        local menu=assert(plugin._offline_changes_menu)
+        wait(function() return not menu._offline_worker end)
+        return menu
+    end
+    local function review(menu,kind,phase)
+        for _,item in ipairs(menu.item_table) do
+            local record=item.offline_record
+            if record and record.kind==kind and record.value.phase==phase then
+                expect(item.text=='合成测试书籍' and record.value.metadata==nil)
+                item.callback();expect(menu._shelf_popup~=nil);return
+            end
+        end
+        error('missing offline note row')
+    end
+    local function refresh_done(menu)
+        wait(function() return not menu._offline_worker end)
+        local top=UI:getTopmostVisibleWidget()
+        if top~=menu and top~=menu._shelf_popup then UI:close(top) end
+    end
+    local function confirm_offline_note(menu)
+        local dialog=assert(menu._shelf_popup);assert(type(dialog.ok_callback)=='function');dialog.ok_callback()
     end
     if mode=='live' then
         report.phase='draft'
@@ -279,9 +305,27 @@ local ok,reason=pcall(function()
         UI:close(stale);expect(not owner.editor and journal:read().phase=='idle' and #journal:drafts()==1 and state().posts==4)
         local prepared=assert(journal:begin(unsent.metadata,unsent.access.scope,unsent.revision,unsent.input.draft))
         online=false;local unsent_requests=state().requests
-        select(owner,'Check last thought change');notice(owner)
+        local sha=string.rep('a',64)
+        local bookmark={bookmark=true,type=0,bookmarkId='bookmark:2:200:'..sha,range='200',markText='合成书签草稿',
+            chapterUid=2,chapterIdx=3,source={book_id='900001',chapter_uid='2',chapter_idx=3,raw_sha256=sha,raw_bytes=1000}}
+        local snapshot={book_id='900001',marks=Cache:new(plugin.library_db,plugin.client):read('900001'),thoughts=state().snapshot}
+        local metadata=require('weread.lib.mark_edit_contract').make(codec,snapshot,'bookmark_create',bookmark,{bookId='900001',version=77}).metadata
+        expect(require('weread.lib.mark_draft').save(mark_journal,plugin.client,'900001','bookmark_create',{reference=bookmark,direct=true}))
+        local bookmark_draft=assert(mark_journal:drafts())[1]
+        local pending_mark=assert(mark_journal:begin(metadata,unsent.access.scope,mark_journal:read().revision,bookmark_draft))
+        local menu=offline_changes();review(menu,'thought','prepared');shot('offline-note-changes')
+        confirm_offline_note(menu);refresh_done(menu)
         expect(journal:read().phase=='idle' and journal:drafts()[1].token==unsent.input.draft.token
             and state().requests==unsent_requests and not journal:claim(prepared))
+        review(menu,'mark','prepared');confirm_offline_note(menu);refresh_done(menu)
+        expect(mark_journal:read().phase=='idle' and not mark_journal:claim(pending_mark)
+            and mark_journal:drafts()[1].token==bookmark_draft.token and state().requests==unsent_requests)
+        pending_mark=assert(mark_journal:begin(metadata,unsent.access.scope,mark_journal:read().revision,bookmark_draft))
+        menu=offline_changes();review(menu,'mark','prepared');expect(mark_journal:claim(pending_mark))
+        confirm_offline_note(menu);refresh_done(menu)
+        expect(mark_journal:read().phase=='pending' and mark_journal:drafts()[1].token==bookmark_draft.token
+            and state().requests==unsent_requests)
+        plugin:closeWeReadUI();owner=open(false)
         online=true
         report.phase='cancel-sent'
         select(owner,'synthetic-mark');tap(owner,'thought_create');owner.editor.input:setInputText('合成中断提交后的想法')
@@ -294,10 +338,23 @@ local ok,reason=pcall(function()
     else
         report.phase='reconcile-restart'
         expect(journal:read().phase=='pending' and #journal:drafts()==1 and state().posts==5)
-        local owner=open(true);select(owner,'Check last thought change');notice(owner)
+        online=false;local reads=state().requests
+        local menu=offline_changes();review(menu,'mark','pending');confirm_offline_note(menu);refresh_done(menu)
+        expect(state().requests==reads and mark_journal:read().phase=='pending')
+        online=true
+        review(menu,'mark','pending');confirm_offline_note(menu)
+        wait(function()
+            local dialog=menu._shelf_popup
+            return dialog and dialog.button_table and dialog.button_table:getButtonById('resolve_highlight_change')
+        end)
+        tap({menu=menu},'resolve_highlight_change');refresh_done(menu)
+        expect(mark_journal:read().phase=='idle' and #mark_journal:drafts()==1 and state().posts==5 and state().requests>reads)
+        review(menu,'thought','pending');confirm_offline_note(menu)
+        wait(function() return journal:read().phase=='idle' end);refresh_done(menu)
         expect(journal:read().phase=='idle' and #journal:drafts()==0 and state().posts==5)
         expect(cache:read('900001').reviews[2].content=='合成中断提交后的想法')
         -- Cleanup is synthetic only. The original thought remains exact.
+        plugin:closeWeReadUI();local owner=open(true)
         select(owner,'synthetic-created');tap(owner,'thought_delete');confirm(owner);notice(owner)
         expect(state().posts==6 and #state().snapshot.reviews==1 and state().snapshot.reviews[1].content==F.row().content)
         shot('restored')

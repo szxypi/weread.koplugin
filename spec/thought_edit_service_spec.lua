@@ -3,6 +3,7 @@ local F=require('spec.helpers.thought_edit_fixture')
 local C=require('weread.lib.thought_edit_contract')
 local Task=require('weread.lib.thought_edit_task')
 local Service=require('weread.lib.thought_edit_service')
+local Store=require('weread.lib.thought_edit_store')
 local checks=0;local function expect(value,label) checks=checks+1;assert(value,label) end
 local function fixture()
     local f={clock=100,frame=true,starts=0,posts=0,record={phase='idle',revision=0},caches=0}
@@ -37,8 +38,8 @@ local function fixture()
         return {kind=f.unknown and 'unconfirmed' or 'confirmed',snapshot=F.clone(f.snapshot),attempted=true}
     end
     f.service=Service:new{settings=settings,client=client,scheduler={},journal=f.journal,cache=cache,worker=worker,credentials=credentials,now=function() return f.clock end}
-    function f.prepare(resolve)
-        return f.service:prepare(f.input,function() return f.frame end,function(plan,why) f.plan,f.reason=plan,why end,resolve)
+    function f.prepare(resolve,expected)
+        return f.service:prepare(f.input,function() return f.frame end,function(plan,why) f.plan,f.reason=plan,why end,resolve,expected)
     end
     function f.complete(value) local callback=f.callback;callback(value or f.task()) end
     function f.commit() return f.service:commit(f.plan,function(result,finished) f.outcome,f.finished=result,finished end) end
@@ -79,4 +80,13 @@ end
 f=fixture();f.expired=true;f.prepare();f.complete();expect(f.reason=='native_expired' and f.record.phase=='idle','expiry reserved or retried')
 f=fixture();f.corrupt=true;expect(not f.prepare() and f.starts==0,'corrupt journal overwritten')
 f=fixture();f.auth.pending=true;expect(not f.prepare() and f.starts==0,'unknown renewal dispatched')
+f=fixture();f.prepare();f.complete();f.commit();local selected=Store.intent(f.record)
+f.task();f.service:cancel()
+local starts=f.starts;local started,why=f.prepare(true,selected)
+expect(not started and why=='intent_changed' and f.starts==starts,'stale unsent row started reading a different state')
+selected=Store.intent(f.record)
+expect(f.prepare(true,selected),'selected pending row did not start readback');f.complete()
+f.record.id='replacement';f.record.revision=f.record.revision+1
+expect(not f.service:resolve(f.plan) and f.caches==0 and f.posts==1 and f.record.id=='replacement',
+    'older readback saved a snapshot or acted on a replacement intent')
 print('PASS: thought preview lifetimes, durable completion and no replay ('..checks..' checks)')
