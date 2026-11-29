@@ -69,6 +69,8 @@ function M.verified_source(client,settings,entry,file,native,web,current,options
     if not ok then
         if not active() then return nil,'session_changed' end
         if map=='source_currentness/web_expired' then return nil,'web_expired' end
+        if map=='source_currentness/transport' then return nil,'transport' end
+        if map=='source_currentness/rate_limited' then return nil,'rate_limited' end
         if map=='source_currentness/source_changed' or map=='source_currentness/catalog_changed' then return nil,'source_changed' end
         return nil,'unavailable'
     end

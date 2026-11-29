@@ -1,6 +1,6 @@
 -- Worker-only bridge from an untrusted online search hit to a native chapter.
--- Both source channels and the account-bound EPUB must agree. Returned anchors
--- are local navigation only and never authorize progress or annotation writes.
+-- Use the current sources or the raw source bound to an account's saved EPUB.
+-- Returned anchors are for local navigation.
 local Access=require('weread.lib.native_read_access')
 local Currentness=require('weread.lib.source_currentness')
 local Cache=require('weread.lib.native_direct_cache')
@@ -22,7 +22,11 @@ local function same_anchor(map,offset)
     return reverse and reverse.co==offset and anchor or nil
 end
 
-function M.resolve(client,settings,source,file,hit,native,web,current,allow_download,book)
+function M.is_outage(reason)
+    return reason=='transport' or reason=='rate_limited'
+end
+
+function M.resolve(client,settings,source,file,hit,native,web,current,allow_download,book,saved_only)
     local scope=type(native)=='table' and native.scope
     local row=type(source)=='table' and Target.row(source.book_id,hit)
     local uid=row and Protocol.id(row.chapterUid)
@@ -48,7 +52,16 @@ function M.resolve(client,settings,source,file,hit,native,web,current,allow_down
         end
         local function prepare(pinned,path)
             if not pinned or not matches(pinned) or not Path.contains(settings,path) or not live() then return nil,'source_changed' end
-            local raw,why,_,_,format=Position.verified_source(client,settings,pinned,path,native,web,live,{allow_txt=true})
+            local raw,why,format
+            if saved_only then
+                raw=Cache.read_raw_source(path,pinned)
+                format='web_xhtml'
+                if not raw then raw=Cache.read_raw_source(path,pinned,'txt');format='web_txt' end
+                why='not_saved'
+            else
+                local checked,reason,_,_,source_format=Position.verified_source(client,settings,pinned,path,native,web,live,{allow_txt=true})
+                raw,why,format=checked,reason,source_format
+            end
             if not raw then return nil,why or 'unavailable' end
             if Crypto.sha256_hex(raw)~=pinned.source_sha256 then return nil,'source_changed' end
             if format~='web_xhtml' and format~='web_txt' then return nil,'source_changed' end
@@ -70,6 +83,15 @@ function M.resolve(client,settings,source,file,hit,native,web,current,allow_down
         end
         local rows=Cache.list(settings,scope.vid,source.book_id,live,uid)
         if not rows then return {error='storage'} end
+        if saved_only then
+            local digest
+            for _,entry in ipairs(rows) do
+                if matches(entry) then
+                    if digest and digest~=entry.source_sha256 then return {error='source_changed'} end
+                    digest=entry.source_sha256
+                end
+            end
+        end
         local failed
         for _,entry in ipairs(rows) do
             if matches(entry) then
@@ -78,13 +100,13 @@ function M.resolve(client,settings,source,file,hit,native,web,current,allow_down
                     local resolved,why=prepare(pinned,opened.path)
                     if resolved then resolved.reused=true;return resolved end
                     failed=why
-                    if why=='auth_expired' or why=='web_expired' or why=='rate_limited' or why=='session_changed' then
+                    if why=='auth_expired' or why=='web_expired' or M.is_outage(why) or why=='session_changed' then
                         return {error=why}
                     end
                 end
             end
         end
-        if not allow_download then return {error=failed or 'not_saved'} end
+        if saved_only or not allow_download then return {error=failed or 'not_saved'} end
         local auth=require('weread.lib.native_authorization'):new(client,{expected_vid=scope.vid,is_current=live})
         local succeeded,value=pcall(function()
             local model=require('weread.lib.native_book_catalog').read(auth,native.credentials,source.book_id,'native_catalog')
@@ -112,6 +134,9 @@ function M.resolve(client,settings,source,file,hit,native,web,current,allow_down
                 return {error='auth_expired'}
             elseif value=='native_auth/native_catalog_info/http_429' or value=='native_auth/native_catalog_catalog/http_429' then
                 return {error='rate_limited'}
+            end
+            if require('weread.lib.native_authorization').read_error(value,'native_catalog_info','native_catalog_catalog')=='temporary' then
+                return {error='transport'}
             end
             return {error='unavailable'}
         end

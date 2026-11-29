@@ -178,7 +178,7 @@ local function open_direct_target(host,owner,job,result,current,local_source_sha
     return true
 end
 
-function M.start(host,owner,row,is_current,local_source_sha,local_direct)
+function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_only)
     M.cancel(host,owner)
     local Target=owner.local_search and require('weread.lib.cached_search_target')
         or owner.search_results and require('weread.lib.book_search_target')
@@ -238,7 +238,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
         job.busy=host.busy_message
     end
     local launch,handle
-    local function connected() return NetworkLink.available(host) end
+    local function connected() return not local_only and NetworkLink.available(host) end
     local function run(task,done)
         local called,started=pcall(worker.start,worker,task,function(result)
             if not current() then if owner.navigation==job then M.cancel(host,owner) end;return end

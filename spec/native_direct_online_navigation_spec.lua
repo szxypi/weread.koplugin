@@ -7,7 +7,7 @@ function UI:unschedule(task) for i=#self.tasks,1,-1 do if self.tasks[i]==task th
 package.preload['ui/uimanager']=function() return UI end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_,value) return value end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
-local page=1;local account='owner';local valid=true;local workers={};local result,reason,allow_seen
+local page=1;local account='owner';local valid=true;local workers={};local result,reason,allow_seen,saved_seen,standard_fallback
 local scope={vid='7',epoch=1};local native={scope=scope,credentials={vid='7'}};local web={web={cookies={wr_vid='7'}}}
 local entry={book_id='41',chapter_uid='2',book_version=3,file_id=string.rep('a',64)}
 local target={book_id='41',chapter_uid='3',book_version=3,file_id=string.rep('b',64)}
@@ -16,9 +16,12 @@ local hit={chapter_uid='3',start=5,finish=11,text='needle',source_verified=false
 package.preload['weread.lib.native_direct_cache']=function() return {valid_entry=function(e,id,vid)
     return type(e)=='table' and e.book_id==id and vid=='7' end} end
 package.preload['weread.lib.native_direct_path']=function() return {contains=function(_,p) return p=='/native/target' end} end
-package.preload['weread.lib.native_direct_online_search_target']=function() return {resolve=function(_,_,_,_,_,_,_,current,allow)
-    assert(current());allow_seen=allow;return result,reason
-end} end
+package.preload['weread.lib.native_direct_online_search_target']=function() return {
+    is_outage=function(why) return why=='transport' or why=='rate_limited' end,
+    resolve=function(_,_,_,_,_,_,_,current,allow,_,saved)
+        assert(current());allow_seen,saved_seen=allow,saved;return result,reason
+    end,
+} end
 package.preload['weread.lib.native_read_access']=function() return {capture=function() return native end,
     matches=function(_,n) return valid and n==native end} end
 package.preload['weread.lib.source_currentness']=function() return {capture=function() return web end,
@@ -31,6 +34,8 @@ package.preload['weread.ui.my_mark_navigation']=function() return {cancel=functi
     local job=owner.navigation;owner.navigation=nil
     if job then if job.worker then job.worker:cancel() end;if job.confirm then UI:close(job.confirm) end
         if job.busy and host.busy_message==job.busy then host:closeBusy() end end
+end,start=function(host,owner,_,current,_,_,saved)
+    assert(current(host,owner) and saved);standard_fallback=true;owner.navigation=nil;return true
 end} end
 package.preload['weread.lib.memory_worker']=function() return {new=function()
     local w={};workers[#workers+1]=w
@@ -41,7 +46,7 @@ package.preload['weread.lib.memory_worker']=function() return {new=function()
 end} end
 local Nav=require('weread.ui.native_direct_online_navigation')
 local function fixture()
-    page=1;account='owner';valid=true;result=nil;reason=nil;allow_seen=nil;UI.tasks={};UI.shown=nil
+    page=1;account='owner';valid=true;result=nil;reason=nil;allow_seen=nil;saved_seen=nil;standard_fallback=nil;UI.tasks={};UI.shown=nil
     local doc={file='/native/source'};local host={ui={document=doc,view={view_mode='page'}},client={},_reader_session_gen=1,
         settings={auth_scope_matches=function(_,s) return valid and s==scope end,get_book=function() return {title='Book'} end},
         library_db={accountKey=function() return account end}}
@@ -83,4 +88,14 @@ host,owner,current=fixture();native.renewal_pending=true
 expect(not Nav.start(host,owner,hit,current) and not owner.navigation
     and host.message=='Authorize or renew E-Ink login in settings, then try again.','pending authorization did not stop navigation')
 native.renewal_pending=nil
+host,owner,current=fixture();Nav.start(host,owner,hit,current);pending=workers[#workers]
+reason='transport';pending:complete()
+expect(pending.cancelled and workers[#workers]~=pending and not owner.navigation.confirm,'outage did not replace the online worker')
+reason='not_saved';workers[#workers]:complete()
+expect(saved_seen==true and allow_seen==false and standard_fallback and not host.opened,
+    'missing native cache did not fall back to standard saved files without downloading')
+host,owner,current=fixture();Nav.start(host,owner,hit,current);pending=workers[#workers]
+reason='source_changed';pending:complete()
+expect(workers[#workers]==pending and not owner.navigation and not host.opened,
+    'a verified source mismatch was routed through the outage fallback')
 print(('native_direct_online_navigation_spec: %d checks'):format(checks))

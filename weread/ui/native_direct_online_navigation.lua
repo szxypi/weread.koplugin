@@ -60,7 +60,7 @@ local function book(host,id)
     end
     return {book_id=id,title=safe(saved.title),author=safe(saved.author)}
 end
-function M.receive(host,entry,hit,native,web,scope,owner,anchor)
+function M.receive(host,entry,hit,native,web,scope,owner,anchor,saved_only)
     M.cancel(host)
     local reader=host.ui;local doc=reader and reader.document;local at=doc and location(reader,doc)
     if not at or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid)
@@ -72,11 +72,11 @@ function M.receive(host,entry,hit,native,web,scope,owner,anchor)
         local age=os.time()-incoming.started
         if age<0 or age>120 or host.ui~=reader or reader.document~=doc or (host._reader_session_gen or 0)~=incoming.session
             or not Context.same_location(at,location(reader,doc)) or not accesses(host,native,web,scope,owner) then return end
-        M.open(host,entry,hit,native,web,scope,owner,anchor)
+        M.open(host,entry,hit,native,web,scope,owner,anchor,saved_only)
     end
     host._native_online_search_incoming=incoming;UI:scheduleIn(.1,incoming.task);return true
 end
-function M.open(host,entry,hit,native,web,scope,owner,expected)
+function M.open(host,entry,hit,native,web,scope,owner,expected,saved_only)
     local reader=host.ui;local doc=reader and reader.document;local at=doc and location(reader,doc)
     if not at or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid)
         or not accesses(host,native,web,scope,owner) then return false end
@@ -100,15 +100,21 @@ function M.open(host,entry,hit,native,web,scope,owner,expected)
     local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{
         scheduler=UI,codec=host.client,max_bytes=1024*1024,timeout=180} end)
     if not ok then fail();return false end;ctx.worker=worker
-    local function check(done)
+    local check
+    check=function(done)
+        saved_only=saved_only or not NetworkLink.available(host)
         local called,started=pcall(worker.start,worker,function()
             local target,why=Resolver.resolve(host.client,host.settings,entry,ctx.file,hit,native,web,
-                function() return host.settings:auth_scope_matches(scope) end,false,book(host,entry.book_id))
+                function() return host.settings:auth_scope_matches(scope) end,false,book(host,entry.book_id),saved_only)
             return target and {target=target} or {error=why}
         end,function(value)
             if host._native_online_search_open~=ctx then return end
             if not current() then M.cancel(host);return end
             local target=type(value)=='table' and value.target
+            local why=type(value)=='table' and value.error
+            if not target and not saved_only and Resolver.is_outage(why) then
+                saved_only=true;check(done);return
+            end
             if type(target)~='table' or target.path~=ctx.file or not Cache.valid_entry(target.entry,entry.book_id,scope.vid)
                 or target.entry.file_id~=entry.file_id or target.local_only~=true or not same_anchor(target.anchor,expected) then
                 fail(type(value)=='table' and value.error);return
@@ -151,19 +157,24 @@ function M.open(host,entry,hit,native,web,scope,owner,expected)
     end
     return check(locate)
 end
-function M.start(host,owner,hit,is_current)
+function M.start(host,owner,hit,is_current,saved_only)
     if not owner.native_entry or type(is_current)~='function' or not is_current(host,owner) then return false end
     local Target=require('weread.lib.book_search_target')
     local row=Target.row(owner.id,hit)
     if not row then return false end
-    if not NetworkLink.available(host) then return Navigation.start(host,owner,row,is_current) end
+    saved_only=saved_only==true or not NetworkLink.available(host)
+    local function open_standard()
+        return Navigation.start(host,owner,row,is_current,nil,nil,true)
+    end
     local reader=host.ui;local doc=reader and reader.document;local at=doc and location(reader,doc)
     local native=NativeAccess.capture(host.settings);local web=WebAccess.capture(host.settings);local scope=owner.scope
     if not at or not scope then host:showInfo(_(message()));return false end
     if not native or native.renewal_pending then
+        if saved_only then return open_standard() end
         host:showInfo(_('Authorize or renew E-Ink login in settings, then try again.'));return false
     end
     if not web or not web.web or not accesses(host,native,web,scope,owner.account) then
+        if saved_only then return open_standard() end
         host:showInfo(_('A verified WeRead web login is required for online book search.'));return false
     end
     Navigation.cancel(host,owner)
@@ -176,9 +187,11 @@ function M.start(host,owner,hit,is_current)
             and accesses(host,native,web,scope,owner.account) and Context.same_location(at,location(reader,doc))
     end
     job.current=current
-    job.on_disconnect=function()
-        if not current() then Navigation.cancel(host,owner);return false end
-        return Navigation.start(host,owner,row,is_current)
+    if not saved_only then
+        job.on_disconnect=function()
+            if not current() then Navigation.cancel(host,owner);return false end
+            return M.start(host,owner,hit,is_current,true)
+        end
     end
     local function fail(reason)
         if owner.navigation~=job then return end
@@ -194,20 +207,22 @@ function M.start(host,owner,hit,is_current)
     local run
     run=function(download)
         if not current() then Navigation.cancel(host,owner);return end
-        if not NetworkLink.available(host) then return job.on_disconnect() end
+        if job.on_disconnect and not NetworkLink.available(host) then return job.on_disconnect() end
         busy()
         local called,started=pcall(worker.start,worker,function()
             local resolved,why=Resolver.resolve(host.client,host.settings,owner.native_entry,doc.file,frozen,native,web,
-                function() return host.settings:auth_scope_matches(scope) end,download,book(host,owner.id))
+                function() return host.settings:auth_scope_matches(scope) end,download,book(host,owner.id),saved_only)
             return resolved and {target=resolved} or {error=why}
         end,function(value)
             if owner.navigation~=job then return end
             if not current() then Navigation.cancel(host,owner);return end
-            if not NetworkLink.available(host) then return job.on_disconnect() end
+            if job.on_disconnect and not NetworkLink.available(host) then return job.on_disconnect() end
             if job.busy and host.busy_message==job.busy then host:closeBusy() end;job.busy=nil
             local target=type(value)=='table' and value.target
             if type(target)~='table' then
                 local why=type(value)=='table' and value.error
+                if not saved_only and Resolver.is_outage(why) then return job.on_disconnect() end
+                if saved_only and why=='not_saved' then return open_standard() end
                 if why=='not_saved' and not download then
                     local confirm
                     confirm=require('ui/widget/confirmbox'):new{
@@ -237,7 +252,7 @@ function M.start(host,owner,hit,is_current)
                 local identity=Identity.read_document(next_doc,owner.id)
                 if identity.book_id~=owner.id or identity.file_id~=target.entry.file_id
                     or identity.book_version~=target.entry.book_version then return false end
-                return M.receive(next_host,target.entry,frozen,native,web,scope,owner.account,target.anchor)
+                return M.receive(next_host,target.entry,frozen,native,web,scope,owner.account,target.anchor,saved_only)
             end
             owner.navigation=nil
             if destination==doc.file then host:cancelBookSearch();receive(reader)

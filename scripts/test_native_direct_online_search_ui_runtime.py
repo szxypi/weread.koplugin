@@ -15,12 +15,22 @@ import test_native_direct_position_runtime as fixture
 
 REPO=Path(__file__).resolve().parent.parent
 CASES=('same','cached','download','cancel','denied','mismatch','offline','fallback',
-       'service_down','disconnect_input','offline_scan','checkpoint','checkpoint_interrupt')
+       'service_down','disconnect_input','offline_scan','checkpoint','checkpoint_interrupt',
+       'target_native_down','target_web_down','target_offline')
 
 
 class Handler(fixture.Handler):
     def dispatch(self):
         target=urlsplit(parse_qs(urlsplit(self.path).query).get('url',[''])[0])
+        outage={
+            'target_native_down': ('i.weread.qq.com', '/book/info'),
+            'target_web_down': ('weread.qq.com', '/web/book/chapter/e_0'),
+        }.get(self.server.case)
+        if self.server.locating and outage == (target.hostname, target.path):
+            self.server.calls.append((self.command,target.hostname,target.path))
+            self.server.outage_count += 1
+            self.send_error(503)
+            return
         if target.hostname=='weread.qq.com' and target.path=='/web/book/search_v2':
             query=parse_qs(target.query);self.server.calls.append((self.command,target.hostname,target.path))
             self.server.valid &= self.command=='GET' and query.get('bookId')==['42'] and query.get('keyword')==[self.server.keyword]
@@ -75,20 +85,23 @@ def main():
                         credentials=dict(vid='12345678',accessToken='synthetic-access',refreshToken='synthetic-refresh',
                             deviceId='eink334691225'+'0'*19)
                         payload=dict(credentials=credentials,mock_endpoint='http://127.0.0.1:'+str(server.server_port),case=case,
-                            mode='cross_cached' if case=='cached' else 'cross_denied' if case=='denied' else 'cross_download')
+                            mode='cross_cached' if case in ('cached','target_native_down') else 'cross_denied' if case=='denied' else 'cross_download')
                         server.case=case
+                        server.locating=False;server.outage_count=0
                         server.mode='cross_denied' if case=='denied' else 'match';server.calls=[];server.valid=True;server.leaked=False
                         if case!='offline_scan':
                             prepare=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_position_prepare.lua'),str(REPO)],
                                 input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
                             ready=frame(prepare,'WEREAD_POSITION_PREPARED=');payload.update(path=ready['path'],second=ready.get('second'))
-                        uid='37' if case in ('same','mismatch','offline','disconnect_input','service_down') else '38'
+                        uid='37' if case in ('same','mismatch','offline','disconnect_input','service_down',
+                                            'target_web_down','target_offline') else '38'
                         keyword='Unique paragraph 0100' if uid=='37' else 'Target paragraph 0100'
                         payload.update(uid=uid,keyword=keyword);server.uid,server.keyword=uid,keyword
                         if case.startswith('checkpoint'):
                             payload.update(checkpoint_raw=fixture.TXT2 if args.txt else fixture.BODY2,
                                            checkpoint_format='web_txt' if args.txt else 'web_xhtml')
-                        server.mode='cross_denied' if case=='denied' else 'mismatch' if case=='mismatch' else 'match';server.calls=[]
+                        server.mode='cross_denied' if case=='denied' else 'mismatch' if case=='mismatch' else 'match'
+                        server.calls=[];server.locating=True
                         child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_online_search_ui_probe.lua'),str(REPO)],
                             input=json.dumps(payload,ensure_ascii=False),encoding='utf-8',env=env,cwd=runtime,capture_output=True,timeout=240)
                         result=frame(child,'WEREAD_NATIVE_ONLINE_UI=');assert result['ok'] and result['case']==case
@@ -109,6 +122,13 @@ def main():
                             assert result['visible'] and result['cross'] and result['checkpoint_kept']
                             search=('GET','weread.qq.com','/web/book/search_v2')
                             assert server.calls and server.calls[-1]==search and server.calls.count(search)==1,server.calls
+                        elif case.startswith('target_'):
+                            assert result['visible'] and result['cross']==(case=='target_native_down')
+                            last={'target_native_down':'/book/info','target_web_down':'/web/book/chapter/e_0',
+                                  'target_offline':'/web/book/search_v2'}[case]
+                            assert server.outage_count==int(case!='target_offline') and server.calls[-1][2]==last,server.calls
+                            if case=='target_offline':
+                                assert server.calls.count(('GET','weread.qq.com','/web/book/search_v2'))==1,server.calls
                         else:assert result['visible'] and result['cross']==(case!='same')
                         assert server.valid and not server.leaked
                         assert not any(path in ('/web/book/read','/book/read','/book/addBookmark','/review/add') for _,_,path in server.calls)

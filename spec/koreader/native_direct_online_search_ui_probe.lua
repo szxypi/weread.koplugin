@@ -290,7 +290,7 @@ local function disconnect()
     link=false
     host:onNetworkDisconnected()
 end
-if input.case=='checkpoint' then disconnect() end
+if input.case=='checkpoint' or input.case=='target_offline' then disconnect() end
 if input.case=='checkpoint_interrupt' then
     local resolver=require('weread.lib.native_direct_online_search_target')
     local resolve=resolver.resolve
@@ -324,7 +324,7 @@ if input.case=='mismatch' then
     print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,blocked=true});return
 end
 local destination
-if input.case=='same' then destination=reader
+if input.case=='same' or input.case=='target_web_down' or input.case=='target_offline' then destination=reader
 else
     wait(function() return host.checked_message or Reader.instance and Reader.instance~=reader end)
     assert(not host.checked_message,host.checked_message)

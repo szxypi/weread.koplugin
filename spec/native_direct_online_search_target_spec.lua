@@ -27,6 +27,10 @@ function cache.open(_,_,_,entry,current,with_entry)
     assert(with_entry)
     if current() and not state.damaged and entry==state.target then return {path='/native/target'},state.target end
 end
+function cache.read_raw_source(path,entry,format)
+    assert(path=='/native/target' and entry==state.target or path=='/native/source' and entry==state.source)
+    if (format=='txt')==(state.format=='web_txt') then return state.raw end
+end
 package.loaded['weread.lib.native_direct_cache']=cache
 package.loaded['weread.lib.native_direct_path']={contains=function(_,path) return path=='/native/target' or path=='/native/source' end}
 package.loaded['weread.lib.native_direct_position']={same=function(a,b) return a==b end,
@@ -57,9 +61,9 @@ local function fixture()
         native={scope=scope,credentials={vid='7'},fingerprint='fingerprint'},web={web={cookies={wr_vid='7'}}},
         catalog={version=3,reading_digest='catalog',chapters={{chapterUid='2'}, {chapterUid='3',downloadable=true}}}}
 end
-local function resolve(download,selected)
+local function resolve(download,selected,saved)
     return Search.resolve({},settings,source,'/native/source',selected or hit,state.native,state.web,
-        function() return state.valid end,download,{book_id='41'})
+        function() return state.valid end,download,{book_id='41'},saved)
 end
 local checks=0
 local function expect(value,label) checks=checks+1;assert(value,label or ('check '..checks)) end
@@ -108,4 +112,15 @@ expect(result and not why and result.anchor.basis=='raw_txt_utf16' and result.an
     and result.anchor.text:sub(1,7)=='Opening' and result.local_only,'hidden BOM altered the first native TXT search result')
 state.format=nil;result,why=resolve(false,txt)
 expect(not result and why=='source_changed','unknown source format was accepted')
+fixture();result,why=resolve(true,nil,true)
+expect(result and not why and state.reads==0 and state.built==0,'saved lookup contacted the online source')
+state.raw=raw:gsub('needle','changed');result,why=resolve(true,nil,true)
+expect(not result and why=='source_changed' and state.reads==0,'saved lookup accepted changed source bytes')
+fixture();state.rows={};result,why=resolve(true,nil,true)
+expect(not result and why=='not_saved' and state.built==0,'saved lookup downloaded a missing chapter')
+fixture();local conflicting={}
+for key,value in pairs(destination) do conflicting[key]=value end
+conflicting.source_sha256=Crypto.sha256_hex('a different edition');state.rows[2]=conflicting
+result,why=resolve(false,nil,true)
+expect(not result and why=='source_changed' and state.reads==0,'ambiguous saved editions were used for navigation')
 print(('native_direct_online_search_target_spec: %d checks'):format(checks))

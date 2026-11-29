@@ -228,6 +228,8 @@ local function fetch(client,expected_value,selected,format,options,cb,resolve_in
             end})
         current()
         if ok and code==401 and not exceeded then fail('web_expired') end
+        if not exceeded and (not ok or code==nil or type(code)=='number' and code>=500 and code<=599) then fail('transport') end
+        if ok and code==429 and not exceeded then fail('rate_limited') end
         if not ok or code~=200 or exceeded then fail('unavailable') end
         local raw=table.concat(chunks)
         if not as_json then return raw end
