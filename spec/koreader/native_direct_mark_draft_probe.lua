@@ -115,13 +115,14 @@ if input.stage=='notebook' then
         row.bookmarkId='selection:'..row.chapterUid..':'..row.range..':'..row.source.raw_sha256
         value.style,value.color=1,0
     end
-    assert(editor.save(other,host.client,other_id,highlight and 'bookmark_create' or 'create',value))
+    local other_operation=highlight and 'bookmark_create' or 'create'
+    assert(editor.save(other,host.client,other_id,other_operation,value))
     local catalog=require('weread.ui.notebook_catalog');assert(catalog.show(host))
     local notebook=assert(host._notebook_owner);wait(function() return not notebook.context end)
     assert(not notebook.value)
     local notice
     host.showInfo=function(_,msg) notice=msg end
-    local function open_draft(id)
+    local function open_draft(id,replace)
         notice=nil
         action(notebook,'Local bookmark and highlight drafts')
         wait(function() return notice or notebook.mark_editor and notebook.mark_editor.dialog and notebook.mark_editor.dialog.item_table end)
@@ -130,13 +131,22 @@ if input.stage=='notebook' then
         assert(#menu.item_table==2)
         local index=id==other_id and (highlight and 1 or 2) or (highlight and 2 or 1)
         local item=menu.item_table[index];assert(type(item.mandatory)=='string' and item.mandatory~='')
+        if replace then
+            assert(other:delete_draft(assert(other:drafts())[1]))
+            assert(editor.save(other,host.client,other_id,other_operation,value))
+        end
         item.callback()
         wait(function() return notice or host._my_marks_owner and host._my_marks_owner.mark_editor end)
+        if replace then
+            assert(notice==tr('This annotation draft changed or is unavailable.') and not host._my_marks_owner and not notebook.child)
+            return
+        end
         assert(not notice,notice)
         local owner=host._my_marks_owner
         assert(owner.id==id and notebook.child==owner and not host.ui.document)
         return owner
     end
+    open_draft(other_id,true)
     local missing=open_draft(other_id)
     tap(missing,highlight and 'open_local_bookmark' or 'open_local_highlight')
     wait(function() return notice end)

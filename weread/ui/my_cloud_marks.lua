@@ -589,7 +589,9 @@ local function present(host,owner,request,saved_note_id,local_draft)
     end
     render(host,owner)
     if local_draft then
-        return require('weread.ui.mark_editor').open_local_draft(host,owner,current,render,local_draft)
+        if require('weread.ui.mark_editor').open_local_draft(host,owner,current,render,local_draft) then return true end
+        if host._my_marks_owner==owner then M.cancel(host) end
+        return false
     end
     if saved_note then
         show_note(host,owner,saved_note,owner.generation)
