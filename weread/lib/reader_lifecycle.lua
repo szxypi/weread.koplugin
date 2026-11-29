@@ -319,6 +319,8 @@ end
 function M:onPageUpdate()
     local cached_chapter=package.loaded['weread.ui.cached_chapter_open']
     if cached_chapter then cached_chapter.view_changed(self) end
+    local direct_reading=package.loaded['weread.ui.native_direct_reading']
+    if direct_reading then direct_reading.view_changed(self) end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.view_changed(self) end
     local direct_online_search=package.loaded['weread.ui.native_direct_online_navigation'];if direct_online_search then direct_online_search.on_view_changed(self) end
     local direct_search=package.loaded['weread.ui.native_direct_search'];if direct_search then direct_search.on_view_changed(self) end
@@ -347,6 +349,8 @@ end
 function M:onPosUpdate()
     local cached_chapter=package.loaded['weread.ui.cached_chapter_open']
     if cached_chapter then cached_chapter.view_changed(self) end
+    local direct_reading=package.loaded['weread.ui.native_direct_reading']
+    if direct_reading then direct_reading.view_changed(self) end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.view_changed(self) end
     local direct_online_search=package.loaded['weread.ui.native_direct_online_navigation'];if direct_online_search then direct_online_search.on_view_changed(self) end
     local direct_search=package.loaded['weread.ui.native_direct_search'];if direct_search then direct_search.on_view_changed(self) end

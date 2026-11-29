@@ -180,6 +180,11 @@ function M.cancel(host,catalog_view)
     if ctx.pending_shelf_redraw then Popup.resumeMetadata(host,ctx) end
 end
 
+function M.view_changed(host)
+    local ctx=host._native_direct_reading
+    if ctx and ctx.reader_fallback_current and not ctx.reader_fallback_current() then M.cancel(host) end
+end
+
 function M.start(host,book,view,options)
     local from_reader=type(options)=='table' and options.from_reader==true
     local shelf_current=type(options)=='table' and options.shelf_current
@@ -187,14 +192,19 @@ function M.start(host,book,view,options)
     local requested_uid=type(options)=='table' and options.saved_chapter_uid or nil
     local catalog_uid=requested_uid and Protocol.id(requested_uid)
     local cached=type(options)=='table' and options.cached==true
-    if requested_uid and (not catalog_uid or not cached or from_reader or from_shelf) then return false end
+    local reader_current=from_reader and options.reader_current
+    local reader_fallback=from_reader and catalog_uid and type(reader_current)=='function'
+    if requested_uid and (not catalog_uid or not cached or from_shelf or from_reader and not reader_fallback) then return false end
+    local catalog_owner=catalog_uid and not from_reader and view or nil
     local owner_key=from_reader and 'ui' or from_shelf and 'shelf_view'
         or catalog_uid and '_chapter_list_view' or '_book_detail_view'
     if type(book)~='table' or not view or host[owner_key]~=view then return false end
-    if catalog_uid and view._catalog_closed then return false end
+    if catalog_owner and view._catalog_closed then return false end
     if from_shelf and (from_reader or not shelf_current()) then return false end
     local document=host.ui and host.ui.document
-    if from_reader and not require('weread.lib.native_direct_path').contains(host.settings,document and document.file) then
+    if reader_fallback then
+        if not document or not reader_current() then return false end
+    elseif from_reader and not require('weread.lib.native_direct_path').contains(host.settings,document and document.file) then
         return false
     end
     local cleanup=package.loaded['weread.ui.native_direct_cleanup'];if cleanup then cleanup.cancel(host) end
@@ -251,7 +261,7 @@ function M.start(host,book,view,options)
     local ctx={epoch=host.discovery_epoch or 0,session=host._reader_session_gen,document=document,
         file=document and document.file,account=host.library_db and host.library_db:accountKey(),selected=selected,
         book={book_id=id,title=title,author=author},scope=scope,offline=offline,target=target,batch=batch,
-        shelf_owner=from_shelf and view or nil,catalog_owner=catalog_uid and view or nil}
+        shelf_owner=from_shelf and view or nil,catalog_owner=catalog_owner}
     if batch and not repair_images and host.library_db then
         ctx.batch_store=require('weread.lib.native_direct_batch_plan'):new(host.library_db,scope)
     end
@@ -262,15 +272,19 @@ function M.start(host,book,view,options)
         local now=host.ui and host.ui.document
         return not host._weread_suspended and host[owner_key]==view
             and (not from_shelf or shelf_current())
-            and (not catalog_uid or not view._catalog_closed)
+            and (not catalog_owner or not view._catalog_closed)
             and (host.discovery_epoch or 0)==ctx.epoch and host._reader_session_gen==ctx.session
             and now==ctx.document and (not now or now.file==ctx.file)
             and (not host.library_db or host.library_db:accountKey()==ctx.account)
             and host.settings:auth_scope_matches(ctx.scope)
     end
-    local function view_current()
+    local function worker_view_current()
         return host._native_direct_reading==ctx and origin_current()
     end
+    local function view_current()
+        return worker_view_current() and (not reader_fallback or reader_current())
+    end
+    if reader_fallback then ctx.reader_fallback_current=view_current end
     local current=offline and view_current or Access.guard(host.settings,view_current,selected.native)
     local function phase_guard(phase)
         return (phase=='offline_open' or phase=='saved_matches') and view_current or current
@@ -361,7 +375,7 @@ function M.start(host,book,view,options)
     if not host._native_direct_worker then
         local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{
             scheduler=UIManager,codec=host.client,max_bytes=8*1024*1024,timeout=180} end)
-        if not ok then fail();return false end
+        if not ok then fail();return reader_fallback==true end
         host._native_direct_worker=worker
     end
     local launch
@@ -454,6 +468,11 @@ function M.start(host,book,view,options)
     show_chapter_menu=function(rows,picker,saved_catalog,cloud_chapter)
         if #rows==0 then
             if catalog_uid then
+                if reader_fallback and type(options.on_saved_unavailable)=='function' then
+                    M.cancel(host)
+                    if origin_current() and reader_current() then options.on_saved_unavailable() end
+                    return
+                end
                 fail('This chapter is not saved on this device. Connect to download it.');return
             end
             if cached_standard_copy() then
@@ -839,6 +858,8 @@ function M.start(host,book,view,options)
             if not try_saved_choice(expired_notice) then M.cancel(host) end
             return
         end
+        -- Viewport and catalog checks use the live reader only in the parent.
+        local worker_current=reader_fallback and worker_view_current or is_current
         ctx.generation=(ctx.generation or 0)+1
         local generation=ctx.generation
         local ok,started=pcall(host._native_direct_worker.start,host._native_direct_worker,function(progress)
@@ -858,10 +879,10 @@ function M.start(host,book,view,options)
                 return result
             end
             if phase=='offline_list' then
-                local rows=Cache.list(host.settings,scope.vid,id,current,catalog_uid or nil)
+                local rows=Cache.list(host.settings,scope.vid,id,worker_current,catalog_uid or nil)
                 local catalog
                 if rows and host.library_db then
-                    pcall(require('weread.lib.native_direct_pending').mark,host.library_db,host.settings,scope,id,rows,current)
+                    pcall(require('weread.lib.native_direct_pending').mark,host.library_db,host.settings,scope,id,rows,worker_current)
                     local entry=not catalog_uid and saved_catalog_entry(rows,anchor)
                     if entry then
                         local ok,snapshot=pcall(require('weread.lib.native_direct_catalog_store').read,
@@ -871,7 +892,7 @@ function M.start(host,book,view,options)
                 end
                 return rows and {rows=rows,catalog=catalog} or {error='storage'}
             elseif phase=='offline_open' then
-                local result=open_saved(saved_entry,is_current)
+                local result=open_saved(saved_entry,worker_current)
                 return result or {error='damaged'}
             elseif phase=='saved_matches' then
                 local saved,reason=lookup_saved(is_current,false)
@@ -1112,6 +1133,6 @@ function M.start(host,book,view,options)
         if not ok or not started then fail() end
     end
     load_chapters(offline and 'offline_list' or 'catalog')
-    return host._native_direct_reading==ctx
+    return reader_fallback or host._native_direct_reading==ctx
 end
 return M

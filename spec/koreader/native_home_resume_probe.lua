@@ -168,6 +168,11 @@ elseif input.mode=='record_standard' then
     assert(file:write(json.encode(proof)));assert(file:close())
 else
     FM:showFiles(home);local host=assert(FM.instance.weread)
+    if input.mode=='fallback_eink_reader' then
+        dofile(arg[1]..'/spec/koreader/standard_reader_eink_fallback_case.lua')(input,id,host,home,pump)
+        print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
+        return
+    end
     if downloads_inventory then
         require('ui/network/manager').isConnected=function() return false end
         host.client.request=function() error('download inventory attempted a network request') end

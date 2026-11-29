@@ -200,7 +200,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
     fallback_modes = ('fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
                       'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
                       'fallback_eink_catalog_badges', 'fallback_eink_catalog_badges_invalid',
-                      'fallback_eink_catalog_badges_standard')
+                      'fallback_eink_catalog_badges_standard', 'fallback_eink_reader')
     server = ThreadingHTTPServer(('127.0.0.1', 0), ResumeHandler)
     server.cloud_chapter = None
     server.txt_chapter = False
@@ -314,6 +314,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
             print('PASS: the offline standard catalog offers only matching saved E-Ink copies at both sizes')
             print('PASS: long offline catalogs show checked E-Ink badges with regional redraws at both sizes')
             print('PASS: long offline catalogs check ordinary EPUBs in a worker and keep ordinary and E-Ink status in search results')
+            print('PASS: offline reader shortcuts, progress and end-of-chapter offer only the matching E-Ink copy')
         if offline_fallback_only:
             return
         print('PASS: native-only reading and catalogs from details and bookshelf, and offline details reopening at both sizes')

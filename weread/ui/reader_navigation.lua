@@ -68,22 +68,35 @@ function M:openReaderChapter(book, chapter, options)
         return not self._weread_suspended and (not viewport or Scope.current(self,viewport))
             and (not options.is_current or options.is_current())
     end
-    local function show_available()
+    local function chapter_current()
+        return picker_current() and (not options.catalog_current or options.catalog_current())
+    end
+    local chapter_uid=chapter.chapterUid or chapter.chapterId
+    local function show_downloads()
         if not picker_current() then return false end
         return self:showEndOfBookDialog(book.book_id or book.bookId, nil, {
             subtitle = _('Chapter unavailable offline'),
-            unavailable_chapter = tostring(chapter.chapterUid or chapter.chapterId),
+            unavailable_chapter = tostring(chapter_uid),
             current_chapter = options.get_current_chapter and options.get_current_chapter(),
             is_current = picker_current,
         })
+    end
+    local function show_available()
+        if not chapter_current() then return false end
+        local id=ReadAccess.book_id(book.book_id or book.bookId)
+        local uid=ReadAccess.book_id(chapter_uid)
+        if self.client and id and uid and tostring(self:detectWeReadBook() or '')==id
+            and require('weread.ui.native_direct_reading').start(self,book,self.ui,{
+                cached=true,from_reader=true,saved_chapter_uid=uid,reader_current=chapter_current,
+                on_saved_unavailable=show_downloads,
+            }) then return true end
+        return show_downloads()
     end
     return self:openChapter(book, chapter, nil, {
         cached_only = cached_only,
         preserve_catalog = options.preserve_catalog,
         background = true,
-        is_current = function()
-            return picker_current() and (not options.catalog_current or options.catalog_current())
-        end,
+        is_current = chapter_current,
         on_cache_miss = show_available,
         on_cache_invalid = show_available,
         on_network_unavailable = show_available,
