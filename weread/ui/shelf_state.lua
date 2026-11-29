@@ -55,7 +55,7 @@ local function numeric_id(id)
     return #id<=20 and id:match('^[1-9]%d*$')
 end
 local function projected_change(entry)
-    return entry and {id=entry.id,desired=entry.desired,phase=entry.phase} or nil
+    return entry and {id=entry.phase=='dispatching' and entry.id or nil,desired=entry.desired,phase=entry.phase} or nil
 end
 
 -- Only display fields cross the worker boundary. Prompts and dispatch still
