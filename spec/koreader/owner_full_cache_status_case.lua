@@ -16,7 +16,9 @@ return function(input,host,reader,pump)
         end
     end
     clean();host:showChapterList(book)
-    pump(function() return host._chapter_list_view~=nil end)
+    pump(function()
+        return host._chapter_list_view~=nil and not host._catalog_download_status
+    end)
     local view=assert(host._chapter_list_view)
     local seen={}
     for _,item in ipairs(view.chapters) do
