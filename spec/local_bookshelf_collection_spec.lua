@@ -280,7 +280,7 @@ package.preload['weread.lib.book_cache_cleanup']=function() return {
         return {owns=function() return true end,release=function() end},
             {root=root,files=1,bytes=1,metadata='fixture',owner={dev=1,ino=1}}
     end,
-    same_plan=function() return true end,
+    fingerprint=function(plan) return require('weread.lib.crypto').sha256_hex(plan.root) end,
     step=function(job) removed_roots[job.plan.root]=true;job.files=1;return true,'done' end,
 } end
 package.preload['weread.lib.book_store']=function() return {clear_downloads=function() return true end} end

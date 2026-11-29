@@ -2047,6 +2047,7 @@ local zh = {
     ["Cancel download"] = "取消下载",
     ["WeRead could not refresh the public-account credential. Please scan the QR code again."] = "无法自动刷新公众号凭证，请重新扫码登录。",
     ["Cache management"] = "缓存管理",
+    ["Checking files for cache cleanup…\nTap or press a key to cancel."] = "正在核对待清理的文件……\n点按或按键可取消。",
     ["Cache cleanup"] = "缓存清理",
     ["Cache directory"] = "缓存目录",
     ["Cache directory: %1"] = "缓存目录：%1",

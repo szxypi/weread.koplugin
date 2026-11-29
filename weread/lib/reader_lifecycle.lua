@@ -541,6 +541,7 @@ end
 
 function M:onCloseWidget()
     if self.closeCacheManagement then self:closeCacheManagement() end
+    if self.cancelBookCacheCleanup then self:cancelBookCacheCleanup() end
     M.cancelStartupShelfSync(self)
     if self._native_account_location then require('weread.lib.native_account_location').cancel_checkpoint(self) end
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
@@ -763,6 +764,7 @@ function M:onSuspend()
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
     self._weread_suspended=true
     if self.closeCacheManagement then self:closeCacheManagement() end
+    if self.cancelBookCacheCleanup then self:cancelBookCacheCleanup() end
     M.cancelStartupShelfSync(self)
     if self._native_account_location then require('weread.lib.native_account_location').cancel_checkpoint(self) end
     local chapter_search=package.loaded['weread.ui.chapter_search'];if chapter_search then chapter_search.cancel(self) end

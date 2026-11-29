@@ -10,6 +10,10 @@ return function(reader,current,id,report,pump,tick,press,evidence,detail,close_r
     local function dismiss(base)
         while UI:getTopmostVisibleWidget() and UI:getTopmostVisibleWidget()~=base do UI:close(UI:getTopmostVisibleWidget()) end
     end
+    local function preview(host)
+        pump(function() return host.book_cache_cleanup_job and host.book_cache_cleanup_job.dialog end)
+        return host.book_cache_cleanup_job
+    end
     local function hold(menu,index)
         UI:forceRePaint()
         for _,item in ipairs(menu.item_group) do
@@ -62,12 +66,12 @@ return function(reader,current,id,report,pump,tick,press,evidence,detail,close_r
     assert(not host.book_cache_cleanup_job and read(full)==full_bytes,'chapter inside the whole book offered removal')
     dismiss(picker)
     hold(picker,2)
-    local chapter_job=assert(host.book_cache_cleanup_job)
+    local chapter_job=preview(host)
     assert(chapter_job.copy.path==first and chapter_job.copy.chapter_uid=='2' and chapter_job.bytes==#first_bytes)
     chapter_job.dialog:onClose();records()
     assert(read(first)==first_bytes and not host.book_cache_cleanup_job,'cancel removed the single chapter')
     hold(picker,2)
-    assert(host.book_cache_cleanup_job).dialog.ok_callback()
+    preview(host).dialog.ok_callback()
     pump(function() return not host.book_cache_cleanup_job end);records()
     saved=assert(host.settings:get_book(id))
     assert(not lfs.attributes(first) and read(second)==second_bytes and read(full)==full_bytes
@@ -85,12 +89,12 @@ return function(reader,current,id,report,pump,tick,press,evidence,detail,close_r
     write(first,first_bytes);write(metadata_path,metadata_before)
     report.cache_single_chapter_selective=true
     press(view,'Remove only the full-book copy')
-    local selective=assert(host.book_cache_cleanup_job)
+    local selective=preview(host)
     assert(selective.files==1 and selective.bytes==#full_bytes,'selective preview did not match the full copy')
     selective.dialog:onClose();records()
     assert(read(full)==full_bytes and not host.book_cache_cleanup_job,'cancelled selective cleanup removed the copy')
     press(view,'Remove only the full-book copy')
-    assert(host.book_cache_cleanup_job).dialog.ok_callback()
+    preview(host).dialog.ok_callback()
     pump(function() return not host.book_cache_cleanup_job end);records()
     assert(not lfs.attributes(full) and read(first)==first_bytes and read(second)==second_bytes,
         'selective cleanup removed the wrong EPUB')
@@ -125,12 +129,41 @@ return function(reader,current,id,report,pump,tick,press,evidence,detail,close_r
     host,view=detail()
     if host.source_close then host.source_close:cancel() end
     write(state_path,raw);records()
-    host:confirmClearBookCache(id,'Synthetic cache');local job=assert(host.book_cache_cleanup_job)
+    local Model=require('weread.lib.book_cache_cleanup')
+    local scan,ffi=Model.scan,require('ffi')
+    local get=host.settings.get
+    local parent=tonumber(ffi.C.getpid())
+    Model.scan=function(...)
+        assert(tonumber(ffi.C.getpid())~=parent,'cleanup preview scanned files on the interface')
+        require('socket').sleep(.65)
+        return scan(...)
+    end
+    host.settings.get=function(settings,key,...)
+        assert(key~='books' or tonumber(ffi.C.getpid())~=parent,'cache preview hydrated all books on the interface')
+        return get(settings,key,...)
+    end
+    host:confirmClearBookCache(id,'Synthetic cache')
+    local waiting=assert(host.book_cache_cleanup_job)
+    local heartbeat=false
+    UI:scheduleIn(.1,function() heartbeat=true end)
+    pump(function() return heartbeat end)
+    assert(waiting.worker and waiting.worker.job and not waiting.dialog)
+    pump(function() return waiting.busy~=nil end)
+    waiting.busy:onTapClose()
+    assert(not host.book_cache_cleanup_job and read(full)==full_bytes,'cancelled preview touched the cache')
+    Model.scan,host.settings.get=scan,get
+    host:confirmClearBookCache(id,'Synthetic cache');local job=preview(host)
     local dialog=assert(job.dialog);assert(UI:getTopmostVisibleWidget()==dialog)
     UI:forceRePaint();require('device').screen:shot(evidence..'/cache-clear-confirmation.png')
     dialog:onClose();records();assert(not host.book_cache_cleanup_job,'cancelled confirmation survived')
     assert(pending:get(token,'1'),'cancelled confirmation removed the unfinished translation')
-    host:confirmClearBookCache(id,'Synthetic cache');job=assert(host.book_cache_cleanup_job)
+    host:confirmClearBookCache(id,'Synthetic cache');job=preview(host)
+    local extra=root..'/cache-changed-after-preview.bin'
+    write(extra,'new resource after confirmation preview')
+    job.dialog.ok_callback()
+    assert(not host.book_cache_cleanup_job and read(full)==full_bytes and lfs.attributes(extra))
+    assert(os.remove(extra));dismiss(view)
+    host:confirmClearBookCache(id,'Synthetic cache');job=preview(host)
     job.dialog.ok_callback()
     pump(function() return job.items[1].deletion and job.items[1].deletion.files>=32 end)
     assert(host.book_cache_cleanup_job==job,'cleanup did not yield before completion')
@@ -142,7 +175,7 @@ return function(reader,current,id,report,pump,tick,press,evidence,detail,close_r
     local count=job.items[1].deletion.files
     for _i=1,12 do tick() end
     assert(job.items[1].deletion.files==count,'cancelled cleanup continued')
-    host:confirmClearBookCache(id,'Synthetic cache');job=assert(host.book_cache_cleanup_job)
+    host:confirmClearBookCache(id,'Synthetic cache');job=preview(host)
     job.dialog.ok_callback();pump(function() return not host.book_cache_cleanup_job end);records()
     assert(not pending:get(token,'1') and not pending:token(id).generation,'completed cleanup kept unfinished translation')
     saved=assert(host.settings:get_book(id));assert(not saved.cached_full_book and not saved.cached_file and not next(saved.cached_chapters or {}))

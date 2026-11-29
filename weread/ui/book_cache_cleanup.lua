@@ -20,8 +20,7 @@ local function scope(host)
         document=host.ui and host.ui.document or false,
         reader=instance and instance.document or false,cache=host.settings.cache_dir or false}
 end
-local function active(host,root,id)
-    local now=scope(host)
+local function active(host,root,id,now)
     for _i,doc in ipairs({now.document,now.reader}) do
         local path=doc and doc.file
         if type(path)=='string' and path:sub(1,#root+1)==root..'/' then return true end
@@ -36,18 +35,25 @@ local function active(host,root,id)
     end
     return false
 end
+local function book_indexes(host)
+    if host.settings.get_book_indexes then return host.settings:get_book_indexes() or {},true end
+    return host.settings:get('books',{}),false
+end
 function M.current(host,job)
+    if host._weread_suspended then return false end
     local now=scope(host)
     for key,value in pairs(job.owner) do if now[key]~=value then return false end end
     if job.auth and not host.settings:auth_scope_matches(job.auth) then return false end
-    local books=host.settings:get('books',{})
+    local books=book_indexes(host)
     for _i,item in ipairs(job.items) do
         local book=books[item.id]
-        if not book or Content.book_resolved_dir(host.settings,item.id,book)~=item.root or active(host,item.root,item.id) then return false end
+        if not book or Content.book_resolved_dir(host.settings,item.id,book):gsub('/+$','')~=item.root
+            or active(host,item.root,item.id,now) then return false end
     end
     return true
 end
-function M.prepare(host,ids,copy)
+local function capture(host,ids,copy)
+    if host._weread_suspended then return nil,'unavailable' end
     if copy and (#ids~=1 or type(copy.path)~='string' or copy.path=='') then return nil,'unavailable' end
     local job={owner=scope(host),items={},index=1,files=0,bytes=0,copy=copy}
     if host.settings.get_auth_scope then job.auth=host.settings:get_auth_scope() end
@@ -56,26 +62,57 @@ function M.prepare(host,ids,copy)
             require('weread.lib.translation_resume'),host.library_db,host.client,job.auth)
         if not ok or not store then return nil,'unavailable' end
         job.translation_store=store
-        local checked,tokens=pcall(store.tokens,store)
-        if not checked or not tokens then return nil,'unavailable' end
-        job.translation_tokens=tokens
     end
-    local books=host.settings:get('books',{});local seen={}
+    local books=book_indexes(host);local seen={}
     for _i,id in ipairs(ids) do
         local book=books[id]
         if not book then return nil,'changed' end
         local root=Content.book_resolved_dir(host.settings,id,book):gsub('/+$','')
-        if seen[root] or active(host,root,id) then return nil,'busy' end;seen[root]=true
-        local info=require('libs/libkoreader-lfs').symlinkattributes(root)
-        if info then
-            local ok,plan=pcall(Model.scan,root,id,copy and copy.path,copy and copy.chapter_uid)
-            if not ok then return nil,'unavailable' end
-            local item={id=id,root=root,book=book,preview=plan}
-            if job.translation_tokens then item.translation_token=job.translation_tokens[id] end
-            job.items[#job.items+1]=item
-            job.bytes=job.bytes+plan.bytes;job.files=job.files+plan.files
+        if seen[root] or active(host,root,id,job.owner) then return nil,'busy' end;seen[root]=true
+        job.items[#job.items+1]={id=id,root=root}
+    end
+    return job
+end
+
+local function inspect(job)
+    local tokens=job.translation_store and job.translation_store:tokens()
+    if job.translation_store and not tokens then return end
+    local copy=job.copy
+    local fs=require('libs/libkoreader-lfs')
+    local result={items={},files=0,bytes=0}
+    for index,item in ipairs(job.items) do
+        if fs.symlinkattributes(item.root) then
+            local plan=Model.scan(item.root,item.id,copy and copy.path,copy and copy.chapter_uid)
+            result.items[#result.items+1]={index=index,fingerprint=Model.fingerprint(plan),
+                resume_downloads=plan.resume_downloads,translation_token=tokens and tokens[item.id]}
+            result.files=result.files+plan.files;result.bytes=result.bytes+plan.bytes
         end
     end
+    return result
+end
+
+local function accept_preview(job,result)
+    if type(result)~='table' or type(result.items)~='table'
+        or type(result.bytes)~='number' or type(result.files)~='number' then return false end
+    local items,last={},0
+    for _,entry in ipairs(result.items) do
+        local item=type(entry)=='table' and job.items[entry.index]
+        if not item or entry.index<=last or type(entry.fingerprint)~='string'
+            or #entry.fingerprint~=64 or entry.fingerprint:find('[^a-f0-9]') then return false end
+        last=entry.index
+        item.preview={fingerprint=entry.fingerprint,resume_downloads=entry.resume_downloads}
+        item.translation_token=entry.translation_token
+        items[#items+1]=item
+    end
+    job.items,job.files,job.bytes=items,result.files,result.bytes
+    return true
+end
+
+function M.prepare(host,ids,copy)
+    local job,reason=capture(host,ids,copy)
+    if not job then return nil,reason end
+    local ok,result=pcall(inspect,job)
+    if not ok or not accept_preview(job,result) then return nil,'unavailable' end
     return job
 end
 local function release(job)
@@ -84,11 +121,19 @@ end
 function M.begin(host,job)
     if not M.current(host,job) then return false,'changed' end
     local copy=job.copy
+    local books,indexed=book_indexes(host)
     for _i,item in ipairs(job.items) do
         local called,lease,plan=pcall(Model.acquire,item.root,item.id,copy and copy.path,copy and copy.chapter_uid)
         if not called or not lease then release(job);return false,'busy' end
         item.lease=lease
-        if not Model.same_plan(item.preview,plan) then release(job);return false,'changed' end
+        local valid,fingerprint=pcall(Model.fingerprint,plan)
+        if not valid or fingerprint~=item.preview.fingerprint then release(job);return false,'changed' end
+        local loaded,book=pcall(function()
+            local index=books[item.id]
+            return indexed and index and Store.load(host.settings,item.id,index) or index
+        end)
+        if not loaded or type(book)~='table' then release(job);return false,'changed' end
+        item.book=book
         item.deletion={plan=plan,lease=lease,files=0,bytes=0}
     end
     return true
@@ -185,20 +230,21 @@ function M.cancel(host)
     local job=host.book_cache_cleanup_job
     if not job then return end
     host.book_cache_cleanup_job=nil
+    if job.notice then UIManager:unschedule(job.notice);job.notice=nil end
+    if job.worker then job.worker:cancel();job.worker=nil end
     if job.dialog then UIManager:close(job.dialog);job.dialog=nil end
     M.stop(host,job)
     if host.busy_message==job.busy then host:closeBusy() end
 end
-function M.show(host,ids,title,on_cleared,copy)
-    if host.book_cache_cleanup_job then return false end
-    local ok,job=pcall(M.prepare,host,ids,copy)
-    if not ok or not job then failure(host);return false end
+
+local function confirm(host,job,title)
+    local copy=job.copy
     local chapter=copy and copy.chapter_uid
     if copy and job.files==0 then
+        M.cancel(host)
         host:showInfo(chapter and _('No separate chapter download could be verified.') or _('No full-book copy could be verified.'))
         return false
     end
-    job.on_cleared=on_cleared;host.book_cache_cleanup_job=job
     local text
     if chapter then
         text=T(_('Remove the downloaded copy of "%1" (%2)?\n\nOther downloads, annotations, and reading positions are kept.'),title,size(job.bytes))
@@ -247,6 +293,43 @@ function M.show(host,ids,title,on_cleared,copy)
         if on_close then return on_close(instance,...) end
     end
     UIManager:show(dialog)
+    return true
+end
+
+function M.show(host,ids,title,on_cleared,copy)
+    if host.book_cache_cleanup_job then return false end
+    local ok,job=pcall(capture,host,ids,copy)
+    if not ok or not job then failure(host);return false end
+    local made,worker=pcall(function()
+        return require('weread.lib.memory_worker'):new{
+            scheduler=UIManager,codec=host.client,max_bytes=8*1024*1024,fast_start=true,
+        }
+    end)
+    if not made or not worker then failure(host);return false end
+    host.book_cache_cleanup_job=job
+    job.on_cleared,job.worker=on_cleared,worker
+    job.notice=function()
+        if host.book_cache_cleanup_job~=job then return end
+        if not M.current(host,job) then M.cancel(host);return end
+        if host.busy_message then return end
+        host:showBusy(_('Checking files for cache cleanup…\nTap or press a key to cancel.'),function()
+            if host.book_cache_cleanup_job==job then M.cancel(host) end
+        end)
+        job.busy=host.busy_message
+    end
+    UIManager:scheduleIn(.35,job.notice)
+    local function complete(result)
+        if host.book_cache_cleanup_job~=job then return end
+        UIManager:unschedule(job.notice)
+        job.notice,job.worker=nil,nil
+        if job.busy and host.busy_message==job.busy then host:closeBusy() end
+        job.busy=nil
+        if not M.current(host,job) then M.cancel(host);return end
+        if not accept_preview(job,result) then M.cancel(host);failure(host);return end
+        confirm(host,job,title)
+    end
+    local called,started=pcall(worker.start,worker,function() return inspect(job) end,complete)
+    if not called or not started then complete(nil);return false end
     return true
 end
 return M

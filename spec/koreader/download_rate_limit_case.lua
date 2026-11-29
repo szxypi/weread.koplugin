@@ -199,6 +199,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 host:closeWeReadUI()
                 local cleared=false
                 host:confirmClearBookCache(id,saved_book.title,function() cleared=true end)
+                pump(function() return host.book_cache_cleanup_job and host.book_cache_cleanup_job.dialog end)
                 local cleanup=assert(host.book_cache_cleanup_job)
                 assert(cleanup.items[1].preview.resume_downloads and cleanup.dialog.text:find(
                     require('weread.lib.i18n').tr('Unfinished EPUB downloads keep their saved chapters and catalog.'),1,true))

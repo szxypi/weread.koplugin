@@ -2,6 +2,7 @@
 package.path='./?.lua;'..package.path
 local scheduled,shown,removed,patches,released={},nil,0,0,0
 local changed,fail_step,patched_path=false,false
+local delay_preview=false
 local root='/cache/900001'
 local full=root..'/full.epub'
 local metadata={mode='directory',dev=1,ino=1}
@@ -17,6 +18,9 @@ package.preload['ui/uimanager']=function() return {
     show=function(_self,widget) shown=widget end,
     close=function(_self,widget) if widget.onCloseWidget then widget:onCloseWidget() end end,
     scheduleIn=function(_self,delay,callback) assert(delay>=.1);scheduled[#scheduled+1]=callback end,
+    unschedule=function(_self,callback)
+        for i=#scheduled,1,-1 do if scheduled[i]==callback then table.remove(scheduled,i) end end
+    end,
 } end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_self,options) return options end} end
 local function scan(_root,_id,path,chapter)
@@ -25,7 +29,7 @@ local function scan(_root,_id,path,chapter)
 end
 package.preload['weread.lib.book_cache_cleanup']=function() return {
     scan=scan,
-    same_plan=function() return not changed end,
+    fingerprint=function() return string.rep(changed and 'b' or 'a',64) end,
     acquire=function(...) return {owns=function() return true end,release=function() released=released+1 end},scan(...) end,
     step=function(job,limit)
         if fail_step then return false end
@@ -33,11 +37,25 @@ package.preload['weread.lib.book_cache_cleanup']=function() return {
         return true,job.files==job.plan.files and 'done' or 'continue'
     end,
 } end
+package.preload['weread.lib.memory_worker']=function() return {new=function()
+    return {
+        start=function(self,task,done)
+            self.deliver=function()
+                local ok,result=pcall(task)
+                done(ok and result or nil)
+            end
+            if not delay_preview then self.deliver() end
+            return true
+        end,
+        cancel=function(self) self.cancelled=true end,
+    }
+end} end
 local Model=require('weread.ui.book_cache_cleanup')
 local checks=0
 local function expect(value,message) checks=checks+1;assert(value,message) end
 local function fixture()
     scheduled={};shown=nil;removed=0;patches=0;released=0;changed=false;fail_step=false
+    delay_preview=false
     patched_path=nil
     package.loaded['apps/reader/readerui']=nil
     local books={['900001']={book_id='900001',cache_dir=root}}
@@ -57,6 +75,17 @@ end
 local host=fixture();expect(Model.show(host,{'900001'},'Synthetic cache',function() host.done=host.done+1 end),'preview failed')
 expect(removed==0 and released==0 and shown.text:find('Reading positions',1,true),'preview mutated content or omitted record retention')
 shown.cancel_callback();expect(not host.book_cache_cleanup_job and removed==0,'cancelled confirmation removed content')
+host=fixture();delay_preview=true
+expect(Model.show(host,{'900001'}) and not shown and not host.busy_message,'preview waited on the interface')
+local preview=assert(host.book_cache_cleanup_job.worker)
+table.remove(scheduled,1)();expect(host.busy_message and host.stop,'slow preview could not be cancelled')
+host.stop();preview.deliver()
+expect(preview.cancelled and not shown and not host.book_cache_cleanup_job and removed==0,
+    'a cancelled preview reopened confirmation')
+host=fixture();delay_preview=true;Model.show(host,{'900001'})
+preview=assert(host.book_cache_cleanup_job.worker)
+host.discovery_epoch=1;preview.deliver()
+expect(not shown and not host.book_cache_cleanup_job and #host.info==0,'a stale preview produced a dialog')
 host=fixture();Model.show(host,{'900001'});local old=shown;old:onCloseWidget();old.ok_callback()
 expect(removed==0 and not host.book_cache_cleanup_job,'closed dialog could still apply')
 for _,change in ipairs({'account','epoch','session','view','document','global_reader','root','active','queued','scheduled'}) do
@@ -109,7 +138,8 @@ Model.show(host,{'900001'});shown.ok_callback();generation='replacement'
 while #scheduled>0 do table.remove(scheduled,1)() end
 expect(clears==2 and host.info[#host.info]:find('stopped',1,true),'changed checkpoint was removed or cleanup claimed success')
 host=fixture();host.library_db={accountKey=function() return 'account' end,open=function() end}
-expect(not Model.show(host,{'900001'},'Synthetic cache',nil,{path=full..'.missing'}) and not shown and removed==0,
+expect(Model.show(host,{'900001'},'Synthetic cache',nil,{path=full..'.missing'}) and not shown
+    and not host.book_cache_cleanup_job and removed==0,
     'missing copy offered a deletion confirmation')
 expect(Model.show(host,{'900001'},'Synthetic cache',function() host.done=host.done+1 end,{path=full}),
     'verified full copy did not offer a deletion confirmation')

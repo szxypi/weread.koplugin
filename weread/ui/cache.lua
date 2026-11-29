@@ -804,7 +804,8 @@ end
 
 local function cache_ids(host,mp_only)
     local ids={}
-    for id in pairs(host.settings:get('books',{})) do
+    local books=host.settings.get_book_indexes and host.settings:get_book_indexes() or host.settings:get('books',{})
+    for id in pairs(books) do
         if not mp_only or WeRead.is_mp_book(id) then ids[#ids+1]=id end
     end
     table.sort(ids,function(a,b) return tostring(a)<tostring(b) end)

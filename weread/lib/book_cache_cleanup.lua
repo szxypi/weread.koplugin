@@ -178,17 +178,34 @@ function M.acquire(root,id,selected_path,chapter_uid)
     if not ok then group:release();return nil,'changed' end
     return group,plan
 end
-function M.same_plan(left,right)
-    if not left or not right or left.root~=right.root or left.id~=right.id or left.metadata~=right.metadata
-        or left.selected_path~=right.selected_path or left.chapter_uid~=right.chapter_uid
-        or #left.entries~=#right.entries or not same(left.owner,right.owner) then return false end
-    for path,info in pairs(left.directories) do if not same(info,right.directories[path]) then return false end end
-    for path in pairs(right.directories) do if not left.directories[path] then return false end end
-    for i,entry in ipairs(left.entries) do
-        local other=right.entries[i]
-        if entry.path~=other.path or not unchanged(entry.info,other.info) then return false end
+-- Bind the preview to the same file and directory attributes used by step().
+-- The interface only needs the digest and counts until the user confirms.
+function M.fingerprint(plan)
+    local fields={}
+    local function add(value)
+        local kind=type(value)
+        local encoded=kind=='number' and string.format('%.17g',value) or tostring(value)
+        fields[#fields+1]=kind..#encoded..':'..encoded
     end
-    return true
+    local function attributes(info)
+        add(info.mode);add(info.dev);add(info.ino)
+        if info.mode~='directory' then add(info.size);add(info.modification) end
+    end
+    add(plan.root);add(plan.id);add(plan.metadata);add(plan.selected_path);add(plan.chapter_uid)
+    add(plan.resume_downloads==true)
+    attributes(plan.owner)
+    local paths={}
+    for path in pairs(plan.directories) do paths[#paths+1]=path end
+    table.sort(paths)
+    add(#paths)
+    for _,path in ipairs(paths) do add(path);attributes(plan.directories[path]) end
+    add(#plan.entries)
+    for _,entry in ipairs(plan.entries) do add(entry.path);attributes(entry.info) end
+    return require('weread.lib.crypto').sha256_hex(table.concat(fields))
+end
+
+function M.same_plan(left,right)
+    return left and right and M.fingerprint(left)==M.fingerprint(right) or false
 end
 function M.step(job,limit)
     local plan,lease=job.plan,job.lease

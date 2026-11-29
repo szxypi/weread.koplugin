@@ -2082,6 +2082,8 @@ function M:showBookMenu(book, options)
         end),
         on_close = function()
             if self._book_detail_view == view then
+                local cleanup=self.book_cache_cleanup_job
+                if cleanup and cleanup.owner.detail==view then self:cancelBookCacheCleanup() end
                 self:cancelSavedChapterLoad()
                 local reviews = package.loaded['weread.ui.native_book_reviews']
                 if reviews then reviews.cancel(self) end
