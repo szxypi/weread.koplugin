@@ -145,14 +145,15 @@ elseif input.stage=='save' then
     end
 elseif manual then
     local record=assert(read())
+    local restore=input.stage=='manual_restore' or crash_reopen and record.xpointer~=input.anchor
     if crash_reopen then
-        assert(record.xpointer==(input.reminder or input.anchor),'reopened profile lost its offline reminder')
+        assert(record.xpointer==input.reminder,'reopened profile lost its offline reminder')
         assert(reader.document:isXPointerInCurrentPage(input.anchor),'fresh reader did not open at the flushed page')
     end
-    if input.stage=='manual_conflict' or input.stage=='conflict_cancel_close' or crash_reopen then
+    if input.stage=='manual_conflict' or input.stage=='conflict_cancel_close' then
         reader.rolling:onGotoPage(1);host:onPageUpdate()
     end
-    if input.stage=='manual_restore' or input.stage=='reopen_replace' or crash_reopen then
+    if restore or input.stage=='reopen_replace' then
         assert(not reader.document:isXPointerInCurrentPage(record.xpointer),'manual restore did not start on another page')
     elseif input.stage=='manual_conflict' or input.stage=='conflict_cancel_close' then
         assert(not reader.document:isXPointerInCurrentPage(record.xpointer) and owner.dirty,'offline conflict was not established')
@@ -207,7 +208,7 @@ elseif manual then
             'confirmed replacement did not preserve the reopened current page')
         record=updated
     end
-    if input.stage=='manual_restore' or crash_reopen then
+    if restore then
         assert(owner.dialog:getButtonById('reconnect_restore')):onTapSelectButton()
         pump(function() return owner.dialog and owner.dialog:getButtonById('reconnect_later') end)
         assert(reader.document:isXPointerInCurrentPage(record.xpointer),'manual offline restore missed the saved page')
