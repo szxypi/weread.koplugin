@@ -154,6 +154,23 @@ local function list() return metadata end
 local discovered=Search.discover({book=input.book,file='/full.epub'},archive,list)
 expect(#discovered.entries==2 and discovered.entries[1].uid=='2' and discovered.entries[2].uid=='3'
     and not discovered.incomplete,'full-book index did not preserve chapter order')
+do
+    local saved_read,saved_metadata=Archive.read,Archive.position_metadata
+    Archive.read=function() error('archive identity opened a second reader') end
+    Archive.position_metadata=function(path,visit,options)
+        assert(path=='/full.epub' and options.identity.name==Identity.PATH)
+        for name,value in pairs(full_members) do
+            options.inspect(name,name==Source.raw_path(Crypto.sha256_hex(raw)) and 50000 or #value)
+        end
+        for _,member in ipairs(metadata) do visit(member.name,member.metadata) end
+        return true,false,full_identity_text
+    end
+    local single_pass=Search.discover({book=input.book,file='/full.epub'})
+    local discovered_entry=assert(single_pass.entries[1])
+    expect(not single_pass.incomplete and discovered_entry.member_bytes==50000+#raw+#metadata[1].metadata*2,
+        'single archive pass lost the identity or batch size hint')
+    Archive.read,Archive.position_metadata=saved_read,saved_metadata
+end
 expect(Search.scan({book=input.book,chapter='3',paths={'/full.epub'},keyword='needle',from=1},archive).hits[1],
     'discovered chapter did not pass independent source verification')
 local partial=Search.discover({book=input.book,file='/full.epub'},archive,function() return {metadata[1]} end)

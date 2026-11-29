@@ -13,6 +13,7 @@ import mock_weread
 
 REPO = Path(__file__).resolve().parent.parent
 LONG_CATALOG_SIZE = 20000
+CACHED_ARCHIVE_BUDGET_SIZE = 192
 
 
 def synthetic_search_source(uid):
@@ -165,6 +166,7 @@ def main():
     parser.add_argument('--cached-no-catalog', action='store_true')
     parser.add_argument('--cached-full', action='store_true')
     parser.add_argument('--cached-long-full', action='store_true', help='Discover and search 20,000 chapters in one EPUB')
+    parser.add_argument('--cached-archive-budget', action='store_true', help='Use a smaller EPUB that exceeds one batch of decompressed data')
     parser.add_argument('--cached-incomplete', action='store_true')
     parser.add_argument('--cached-damaged', choices=('body', 'metadata'), help='Search an EPUB with one damaged chapter member')
     parser.add_argument('--cached-legacy-copies', action='store_true', help='Find a healthy legacy copy behind a damaged download')
@@ -239,6 +241,8 @@ def main():
     if args.cached_long_full and (args.probe!='cached-search' or not args.cached_full or args.cached_incomplete
             or args.cached_large_uid or args.cached_dual):
         parser.error('--cached-long-full requires the complete cached-search EPUB fixture')
+    if args.cached_archive_budget and not args.cached_long_full:
+        parser.error('--cached-archive-budget requires --cached-long-full')
     if args.cached_incomplete and not args.cached_full:
         parser.error('--cached-incomplete requires --cached-full')
     if args.cached_damaged and (not args.cached_full or args.cached_incomplete or args.cached_dual or args.cached_long_full):
@@ -340,7 +344,9 @@ def main():
                                         WEREAD_TEST_CACHED_SIGNED_OUT='1' if args.cached_signed_out else '0',
                                         WEREAD_TEST_CACHED_NO_CATALOG='1' if args.cached_no_catalog else '0',
                                         WEREAD_TEST_CACHED_FULL='1' if args.cached_full else '0',
-                                        WEREAD_TEST_CACHED_LONG_FULL=str(LONG_CATALOG_SIZE) if args.cached_long_full else '',
+                                        WEREAD_TEST_CACHED_LONG_FULL=str(CACHED_ARCHIVE_BUDGET_SIZE if args.cached_archive_budget else LONG_CATALOG_SIZE)
+                                        if args.cached_long_full else '',
+                                        WEREAD_TEST_CACHED_ARCHIVE_BUDGET='1' if args.cached_archive_budget else '0',
                                         WEREAD_TEST_CACHED_INCOMPLETE='1' if args.cached_incomplete else '0',
                                         WEREAD_TEST_CACHED_DAMAGED=args.cached_damaged or '',
                                         WEREAD_TEST_CACHED_LEGACY_COPIES='1' if args.cached_legacy_copies else '0',
@@ -559,7 +565,10 @@ def main():
                     marker=b'\nWEREAD_CACHED_LONG_FULL='
                     assert raw.count(marker)==1
                     metrics=json.loads(raw.split(marker,1)[1].splitlines()[0])
-                    assert metrics['chapters']==LONG_CATALOG_SIZE and 0<metrics['batch_reads']<500
+                    expected = CACHED_ARCHIVE_BUDGET_SIZE if args.cached_archive_budget else LONG_CATALOG_SIZE
+                    assert metrics['chapters']==expected and 0<metrics['batch_reads']<500
+                    if args.cached_archive_budget:
+                        assert metrics['budget_retries']==0, 'large known chapters exceeded the archive prefetch budget'
                     assert metrics['menu_rebuilds']==1 and metrics['busy_menu_rebuilds']==0, 'search rebuilt the results menu while busy'
                     assert 0<metrics['discovery_frames']<650 and 0<metrics['max_discovery_frame']<=16*1024, (
                         'the interface did not receive bounded batches of archive rows')

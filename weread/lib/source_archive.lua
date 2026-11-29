@@ -236,14 +236,17 @@ function M.verify_members(path, wanted, epub)
 end
 -- Discover only sealed per-chapter metadata; raw and rendered chapter bytes
 -- remain subject to the independent bounded read and hash verification above.
--- The second result reports whether any metadata member could not be read.
-function M.position_metadata(path,visit)
+-- The second result reports unreadable metadata. When requested, the third
+-- contains the archive identity, read from the same descriptor.
+function M.position_metadata(path,visit,options)
     if type(path)~='string' or path=='' or #path>4096 or path:find('[%z%c]')
         or visit~=nil and type(visit)~='function' then return nil end
     local archive,entry,lib,ffi
+    local identity_member=options and options.identity
+    local inspect=options and options.inspect
     local max_count=visit and Catalog.MAX_CHAPTERS or 10000
     local max_bytes=(visit and 16 or 8)*1024*1024
-    local ok,result,incomplete=pcall(function()
+    local ok,result,incomplete,identity=pcall(function()
         ffi=require('ffi');require('ffi/libarchive_h');lib=ffi.loadlib('archive','13')
         archive,entry=lib.archive_read_new(),lib.archive_entry_new()
         if archive==nil or entry==nil or lib.archive_read_support_format_all(archive)~=lib.ARCHIVE_OK
@@ -251,15 +254,23 @@ function M.position_metadata(path,visit)
             or lib.archive_read_open_filename(archive,path,10240)~=lib.ARCHIVE_OK then return nil end
         local found,seen,total,count=visit and true or {},{},0,0
         local skipped=false
+        local identity_bytes
         local buffer=ffi.new('char[?]',4096)
         for _i=1,M.MAX_ENTRIES do
             local status=lib.archive_read_next_header2(archive,entry)
-            if status==lib.ARCHIVE_EOF then return found,skipped end
+            if status==lib.ARCHIVE_EOF then return found,skipped,identity_bytes end
             if status~=lib.ARCHIVE_OK then return nil end
             local pointer=lib.archive_entry_pathname(entry);if pointer==nil then return nil end
             local name=ffi.string(pointer)
+            if inspect then inspect(name,tonumber(lib.archive_entry_size(entry))) end
             local digest=name:match('^OEBPS/weread%-position/uid%-([0-9a-f]+)%.meta$')
-            if digest and #digest==64 then
+            if identity_member and name==identity_member.name then
+                local size=tonumber(lib.archive_entry_size(entry))
+                if identity_bytes or lib.archive_entry_filetype(entry)~=lib.AE_IFREG
+                    or not size or size%1~=0 or size<1 or size>identity_member.maximum then return nil end
+                identity_bytes=read_entry_data(lib,archive,ffi,buffer,size)
+                if not identity_bytes then return nil end
+            elseif digest and #digest==64 then
                 local size=tonumber(lib.archive_entry_size(entry))
                 if seen[name] or lib.archive_entry_filetype(entry)~=lib.AE_IFREG or not size or size%1~=0
                     or size<1 or size>4096 or count>=max_count or total+size>max_bytes then return nil end
@@ -276,6 +287,6 @@ function M.position_metadata(path,visit)
     end)
     if archive~=nil and lib then pcall(lib.archive_read_close,archive);pcall(lib.archive_free,archive) end
     if entry~=nil and lib then pcall(lib.archive_entry_free,entry) end
-    if ok then return result,incomplete end
+    if ok then return result,incomplete,identity end
 end
 return M

@@ -22,6 +22,7 @@ local restore_catalog=os.getenv('WEREAD_TEST_CACHED_RESTORE_CATALOG')=='1'
 local limit_test=os.getenv('WEREAD_TEST_CACHED_LIMIT')=='1'
 local large_uid=os.getenv('WEREAD_TEST_CACHED_LARGE_UID')=='1'
 local long_full=tonumber(os.getenv('WEREAD_TEST_CACHED_LONG_FULL'))
+local archive_budget=os.getenv('WEREAD_TEST_CACHED_ARCHIVE_BUDGET')=='1'
 local long_catalog=long_full or tonumber(os.getenv('WEREAD_TEST_SEARCH_LONG_CATALOG'))
 local second_uid=long_catalog and tostring(long_catalog) or large_uid and '9007199254740993' or '2'
 local target_uid=incomplete and '1' or second_uid
@@ -289,7 +290,8 @@ if long_catalog then
         local chapter={chapterUid=uid,chapterIdx=i,title='合成章节 '..i..long_title,wordCount=1000}
         chapters[i]=chapter
         if long_full then
-            local raw='<html><body><p>Ordinary synthetic chapter '..uid..'</p></body></html>'
+            local text=archive_budget and (' Ordinary synthetic text. '):rep(2400) or ''
+            local raw='<html><body><p>Ordinary synthetic chapter '..uid..text..'</p></body></html>'
             bodies[uid]=raw;sources[uid]=assert(Source.capture(book,chapter,raw,'web_xhtml'))
         end
     end
@@ -371,7 +373,9 @@ if long_full or damaged then
     local read_batch=Archive.read_batch
     function Archive.read_batch(...)
         requests[1]=requests[1]+1
-        return read_batch(...)
+        local members=read_batch(...)
+        if not members then requests[4]=requests[4]+1 end
+        return members
     end
 end
 local request=Client.request
@@ -471,7 +475,7 @@ wait(function() return owner.worker and owner.worker.job end)
 assert(plugin.busy_message==resumed_busy,'preparation and scanning repainted the waiting dialog')
 plugin.ensureChaptersLoaded,plugin.getFullBookCachePath=ensure,full_path
 local initial_queue=owner.queue
-if long_full then
+if long_full and not archive_budget then
     wait(function() return discovery_frames>=4 end)
     assert(discovery_frames<math.ceil(long_full/transfer.MAX_BATCH_ROWS)
         and owner.discovery_pending and owner.queue==initial_queue,
@@ -678,7 +682,7 @@ if long_full then
         assert(owner.catalog and owner.titles[target_uid]=='合成第二章','whole-book batch replaced the catalog title')
     end
     print('\nWEREAD_CACHED_LONG_FULL='..require('json').encode({chapters=owner.checked,
-        batch_reads=tonumber(requests[1]),search_ms=search_ms,
+        batch_reads=tonumber(requests[1]),budget_retries=tonumber(requests[4]),search_ms=search_ms,
         discovery_frames=discovery_frames,max_discovery_frame=max_discovery_frame,
         menu_rebuilds=menu_rebuilds,busy_menu_rebuilds=busy_menu_rebuilds}))
 end

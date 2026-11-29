@@ -13,6 +13,7 @@ local Crypto=require('weread.lib.crypto')
 local UnicodeSearch=require('weread.lib.unicode_search')
 local M={MAX_HITS=30,MAX_EXAMINED=100,MAX_PATHS=4,MAX_ARCHIVE_BATCH=math.floor((Archive.MAX_BATCH_MEMBERS-1)/4)}
 M.unicode_casefold_available=UnicodeSearch.available
+M.ARCHIVE_PREFETCH_BYTES=Archive.MAX_BATCH_BYTES-Identity.MAX_BYTES
 
 -- ASCII case folding preserves UTF-8 byte offsets; the original text remains
 -- the source of the displayed context and of every navigation anchor.
@@ -72,42 +73,82 @@ function M.discover(input,read_archive,list_metadata)
     local ok,result=pcall(function()
         if type(input)~='table' or type(input.book)~='string' or not Access.display_book_id(input.book)
             or not M.valid_path(input.file) then return {error='invalid'} end
-        local read=read_archive or Archive.read
-        local head=read(input.file,{[Identity.PATH]=Identity.MAX_BYTES})
-        local identity=head and Identity.decode(head[Identity.PATH])
-        if not identity or identity.book_id~=input.book then return {error='unavailable'} end
-        local entries,seen_uid,seen_index={}, {}, {}
-        local incomplete,ambiguous=false,false
+        local read_together=not read_archive and not list_metadata
+        local identity
+        if not read_together then
+            local read=read_archive or Archive.read
+            local head=read(input.file,{[Identity.PATH]=Identity.MAX_BYTES})
+            identity=head and Identity.decode(head[Identity.PATH])
+            if not identity or identity.book_id~=input.book then return {error='unavailable'} end
+        end
+        local entries,sizes={},{}
+        local incomplete=false
+        local size_count,largest_member=0,0
+        local function inspect(name,bytes)
+            if not sizes or #name>128 then return end
+            if name:match('^OEBPS/text/chapter%-%d+%.xhtml$') or name=='OEBPS/text/chapter.xhtml'
+                or name:match('^OEBPS/weread%-position/raw%-[0-9a-f]+%.txt$') then
+                if sizes[name]~=nil then
+                    sizes[name]=false
+                else
+                    size_count=size_count+1
+                    if size_count>Catalog.MAX_CHAPTERS*2 then sizes=nil;return end
+                    local size=bytes and bytes>0 and bytes%1==0 and bytes<=Archive.MAX_MEMBER_BYTES and bytes
+                    sizes[name]=size or false
+                    if size then largest_member=math.max(largest_member,size) end
+                end
+            end
+        end
         local function visit(name,metadata)
             local record=Source.decode_metadata(metadata)
             local uid=record and Access.book_id(record.chapter_uid)
-            local index=record and record.render_path:match('^OEBPS/text/chapter%-(%d+)%.xhtml$')
-            if not index and identity.chapter_count==1 and record and record.render_path=='OEBPS/text/chapter.xhtml' then index='1' end
-            index=tonumber(index)
-            if not record or not uid or record.book_id~=input.book
-                or record.file_id~=identity.file_id or record.book_version~=identity.book_version
-                or Source.meta_path(uid)~=name or not index or index<1 or index>identity.chapter_count then
+            local render=record and record.render_path
+            local index=render and tonumber(render:match('^OEBPS/text/chapter%-(%d+)%.xhtml$'))
+            if not index and render=='OEBPS/text/chapter.xhtml' then index=1 end
+            if not record or not uid or record.book_id~=input.book or Source.meta_path(uid)~=name or not index then
                 incomplete=true
-            elseif seen_uid[uid] or seen_index[index] then
-                ambiguous=true;return false
-            else
-                seen_uid[uid],seen_index[index]=true,true
-                entries[#entries+1]={uid=uid,index=index,raw_sha256=record.raw_sha256,render_path=record.render_path}
+                return
             end
+            entries[#entries+1]={uid=uid,index=index,raw_sha256=record.raw_sha256,render_path=render,
+                file_id=record.file_id,book_version=record.book_version,meta_bytes=#metadata*2}
         end
         if list_metadata then
             local members=list_metadata(input.file)
             if type(members)~='table' or #members>Catalog.MAX_CHAPTERS then return {error='unavailable'} end
             for _,member in ipairs(members) do
                 if type(member)~='table' then incomplete=true
-                elseif visit(member.name,member.metadata)==false then break end
+                else visit(member.name,member.metadata) end
             end
         else
-            local scanned,skipped=Archive.position_metadata(input.file,visit)
-            if not scanned and not ambiguous then return {error='unavailable'} end
+            local options=read_together and {identity={name=Identity.PATH,maximum=Identity.MAX_BYTES},inspect=inspect}
+            local scanned,skipped,identity_bytes=Archive.position_metadata(input.file,visit,options)
+            if not scanned then return {error='unavailable'} end
+            if read_together then identity=Identity.decode(identity_bytes) end
+            if not identity or identity.book_id~=input.book then return {error='unavailable'} end
             incomplete=incomplete or skipped==true
         end
-        if ambiguous then return {error='ambiguous'} end
+        -- Small chapters fit on the existing count limit. Only send size
+        -- hints when their sum could also reach the decompression limit.
+        local needs_sizes=sizes and largest_member*2+Source.MAX_META_BYTES*2>M.ARCHIVE_PREFETCH_BYTES/M.MAX_ARCHIVE_BATCH
+        local seen_uid,seen_index,kept={}, {},0
+        for _,row in ipairs(entries) do
+            if row.file_id~=identity.file_id or row.book_version~=identity.book_version
+                or row.index<1 or row.index>identity.chapter_count
+                or row.render_path=='OEBPS/text/chapter.xhtml' and identity.chapter_count~=1 then
+                incomplete=true
+            elseif seen_uid[row.uid] or seen_index[row.index] then return {error='ambiguous'}
+            else
+                seen_uid[row.uid],seen_index[row.index]=true,true
+                if needs_sizes then
+                    local rendered,raw=sizes[row.render_path],sizes[Source.raw_path(row.raw_sha256)]
+                    local bytes=rendered and raw and rendered+raw+row.meta_bytes
+                    if bytes and bytes<=M.ARCHIVE_PREFETCH_BYTES then row.member_bytes=bytes end
+                end
+                row.file_id,row.book_version,row.meta_bytes=nil,nil,nil
+                kept=kept+1;entries[kept]=row
+            end
+        end
+        for index=kept+1,#entries do entries[index]=nil end
         table.sort(entries,function(a,b) return a.index<b.index end)
         return {entries=entries,incomplete=incomplete or #entries~=identity.chapter_count}
     end)

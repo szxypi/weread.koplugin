@@ -171,6 +171,8 @@ local function discovered_plan(owner,result)
             or type(row.index)~='number' or row.index%1~=0 or row.index<=last or row.index>100000 or indexed[row.uid]
             or type(row.raw_sha256)~='string' or #row.raw_sha256~=64 or row.raw_sha256:find('[^a-f0-9]')
             or type(row.render_path)~='string' or #row.render_path>35
+            or row.member_bytes~=nil and (type(row.member_bytes)~='number' or row.member_bytes%1~=0
+                or row.member_bytes<1 or row.member_bytes>Search.ARCHIVE_PREFETCH_BYTES)
             or not (row.index==1 and row.render_path=='OEBPS/text/chapter.xhtml'
                 or tonumber(row.render_path:match('^OEBPS/text/chapter%-(%d+)%.xhtml$'))==row.index) then return nil end
         indexed[row.uid]=row;last=row.index
@@ -606,6 +608,7 @@ start=function(host,owner,job)
             owner.finished=true;owner.next_batch=nil;stop(host,owner);render(host,owner);return
         end
         local requests={}
+        local batch_bytes=0
         local has_checkpoint
         local grouped=owner.queue[owner.index].archive~=nil
         local archive=grouped and owner.full
@@ -615,6 +618,10 @@ start=function(host,owner,job)
         for index=owner.index,last do
             local chapter=owner.queue[index]
             if (chapter.archive~=nil)~=grouped then break end
+            if archive and chapter.archive.member_bytes then
+                batch_bytes=batch_bytes+chapter.archive.member_bytes
+                if batch_bytes>Search.ARCHIVE_PREFETCH_BYTES then break end
+            end
             has_checkpoint=has_checkpoint or chapter.checkpoint~=nil
             requests[#requests+1]={book=owner.id,chapter=chapter.uid,paths=chapter.paths,keyword=owner.keyword,
                 checkpoint=chapter.checkpoint,
