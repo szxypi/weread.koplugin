@@ -2550,7 +2550,7 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
     local function append(id, title, position)
         if not available[id] then return end
         available[id]=false
-        local checkpoint_title=checkpoints[id]
+        local checkpoint_title=checkpoints[id] and checkpoints[id].title
         if type(title)~='string' or title=='' then title=checkpoint_title end
         if type(title)~='string' or title=='' then
             missing_titles[#missing_titles+1]=id
@@ -3674,8 +3674,9 @@ function M:openChapter(book, chapter, on_downloaded, options)
         elseif result.checkpoints then
             local candidates=result.checkpoints
             result.checkpoints=nil
-            return require('weread.ui.checkpoint_reading').open(self,book,chapter_id,candidates,current,options.owner,
-                function() return finish(result) end)
+            return require('weread.ui.checkpoint_reading').open(self,book,chapter_id,candidates,current,{
+                owner=options.owner,on_unavailable=function() return finish(result) end,
+            })
         elseif cached_only then
             return unavailable(options.on_cache_miss)
         elseif network_unavailable and self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable() then

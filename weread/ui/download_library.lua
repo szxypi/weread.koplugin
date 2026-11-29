@@ -259,7 +259,7 @@ local function show_plan_actions(host, entry, view, menu, current, removed, relo
                         end
                         if not choice_current() or type(item)~='table' or rows[item.row]~=item then return end
                         reading.open(host,entry.book,item.uid,
-                            {{kind=entry.kind,revision=entry.record.revision,index=item.index}},choice_current,picker)
+                            {{kind=entry.kind,revision=entry.record.revision,index=item.index}},choice_current,{owner=picker})
                     end})
                 if picker then Popup.show(menu,picker,function() end) end
             end,true)

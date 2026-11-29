@@ -27,7 +27,7 @@ function M.write(codec,result,send)
     for _,entry in ipairs(entries or {}) do
         -- A known catalog has already sent the titles.
         if not record('q',{uid=entry.uid,index=index_by_uid[entry.uid],
-            title=not chapters and entry.title or nil,paths=entry.paths}) then return false end
+            title=not chapters and entry.title or nil,paths=entry.paths,checkpoint=entry.checkpoint}) then return false end
     end
     return append('end\n') and send(table.concat(parts))
 end
@@ -60,11 +60,13 @@ function M.reader(codec)
             if type(value.chapterUid)~='string' or type(value.title)~='string' then return false end
             result.chapters[#result.chapters+1]=value
         elseif result and tag=='q' and entries and #result.queue<entries then
-            if type(value.uid)~='string' or type(value.paths)~='table' or #value.paths<1 or #value.paths>3 then return false end
+            if type(value.uid)~='string' or type(value.paths)~='table' or #value.paths>3
+                or #value.paths<1 and not value.checkpoint or value.checkpoint~=nil
+                    and not require('weread.lib.cached_book_search').valid_checkpoint(value.checkpoint) then return false end
             local chapter=chapters and result.chapters[value.index]
             local title=chapter and chapter.chapterUid==value.uid and chapter.title or not chapters and value.title
             if type(title)~='string' then return false end
-            result.queue[#result.queue+1]={uid=value.uid,title=title,paths=value.paths}
+            result.queue[#result.queue+1]={uid=value.uid,title=title,paths=value.paths,checkpoint=value.checkpoint}
             result.titles[value.uid]=title
         else return false end
         return true

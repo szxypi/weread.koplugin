@@ -32,6 +32,7 @@ function M.cancel(host,owner)
     if not job then return end
     release_incoming(host,owner)
     if job.worker then job.worker:cancel() end
+    if job.checkpoint_owner then require('weread.ui.cached_chapter_open').cancel(host,job.checkpoint_owner) end
     if job.task then UI:unschedule(job.task) end
     local confirm=job.confirm;job.confirm=nil
     if confirm then UI:close(confirm) end
@@ -196,6 +197,8 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
             or row.type==0 and 'Could not locate this bookmark in the original text. Try downloading the chapter again.'
             or 'Could not locate this highlight in the original text. Try downloading the chapter again.'}
     owner.navigation=job
+    local checkpoint=owner.local_search and row.checkpoint
+    if checkpoint then job.checkpoint={kind=checkpoint.kind,revision=checkpoint.revision,index=checkpoint.index} end
     local function current()
         local age=os.time()-job.started
         local at=reader_location(host)
@@ -281,7 +284,25 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
         if type(result)~='table' or result.request_id~=job.request_id then fail();return end
         if local_source_sha and (not result.position or result.position.raw_sha256~=local_source_sha) then fail();return end
         if result.position and result.identity and result.file then open_bound(host,owner,job,result,current);return end
-        if owner.local_search then fail();return end
+        if owner.local_search then
+            if not job.checkpoint or job.checkpoint_owner or not owner.menu then fail();return end
+            close_busy(host,job)
+            job.checkpoint_owner=owner.menu
+            return require('weread.ui.checkpoint_reading').open(host,book,tostring(job.row.chapterUid),
+                {job.checkpoint},current,{
+                    owner=job.checkpoint_owner,
+                    on_cancel=function() if owner.navigation==job then M.cancel(host,owner) end end,
+                    on_unavailable=fail,
+                    bind=function(path)
+                        local bound=Target.bind_file(path,owner.id,job.row,job.request_id)
+                        if bound.position then return bound end
+                    end,
+                    on_ready=function(path,bound)
+                        bound.file=path
+                        return handle(bound)
+                    end,
+                })
+        end
         if job.download_attempted or not host:isNetworkOnline() then fail();return end
         close_busy(host,job)
         local confirm

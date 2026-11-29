@@ -610,7 +610,7 @@ read_full_download_checkpoint = function(path)
         receipt, style, assets, owner, web_images, web_owner, scope
 end
 
-local function verified_download_chapter(workspace, chapter, chapter_index, expected_version, require_web_images, checks)
+local function verified_download_chapter(workspace, chapter, chapter_index, expected_version, require_web_images, checks, retain_source)
     local checkpoint={read_full_download_checkpoint(Content.full_download_checkpoint_path(workspace,chapter,chapter_index))}
     local uid,length,digest,version,book_id,receipt,style=unpack(checkpoint,1,7)
     if uid~=basename_safe(chapter and chapter.chapterUid or "unknown")
@@ -628,7 +628,8 @@ local function verified_download_chapter(workspace, chapter, chapter_index, expe
         or not xhtml:find(full_style_link(style),1,true) or digest~=Crypto.sha256_hex(xhtml) then return end
     local source
     if receipt then
-        source=PositionSource.resolve({workspace=workspace,receipt=receipt},workspace.book_id,chapter.chapterUid or chapter.chapterId)
+        source=PositionSource.resolve({workspace=workspace,receipt=receipt},workspace.book_id,
+            chapter.chapterUid or chapter.chapterId,retain_source)
         if not source then return end
     end
     local valid,names=verify_checkpoint_resources(workspace,checkpoint,checks)
@@ -938,9 +939,9 @@ end
 
 -- Build a standalone copy from the original, verified checkpoint. The
 -- rendered-text files belong to final batch packaging and need not exist yet.
-function Content.load_completed_download_chapter(workspace, chapter, index, shared_css)
+function Content.load_completed_download_chapter(workspace, chapter, index, shared_css, retain_source)
     if workspace.offline_version==nil then return end
-    local checkpoint,names,_,xhtml=verified_download_chapter(workspace,chapter,index)
+    local checkpoint,names,resolved,xhtml=verified_download_chapter(workspace,chapter,index,nil,nil,nil,retain_source)
     if not checkpoint then return end
     local style=checkpoint[7]
     local css=shared_css
@@ -957,7 +958,7 @@ function Content.load_completed_download_chapter(workspace, chapter, index, shar
         assets[#assets+1]={href='images/'..name,image_file=path,media_type=media_type}
     end
     local source=checkpoint[6] and {workspace=workspace,receipt=checkpoint[6]}
-    return xhtml,assets,css,source
+    return xhtml,assets,css,source,resolved
 end
 
 function Content.load_selected_download_chapter(workspace, chapter, index)
@@ -1589,6 +1590,28 @@ function Content.single_chapter_xhtml(book,chapter,xhtml)
 </html>]]
 end
 
+local function single_chapter_source(book,chapter,xhtml,source_identity,source)
+    local rendered=Content.single_chapter_xhtml(book,chapter,xhtml)
+    local digest=Crypto.sha256_hex(xhtml)
+    local rendered_digest=source and Crypto.sha256_hex(rendered)
+    if source then digest=Crypto.sha256_hex(digest..":"..source.capture_id..":"..rendered_digest) end
+    local identity=FileIdentity.encode(book,{chapter},source_identity,digest)
+    return rendered,identity,rendered_digest
+end
+
+function Content.checkpoint_search_snapshot(workspace,book,chapter,index,css)
+    local xhtml,_,_,_,source=Content.load_completed_download_chapter(workspace,chapter,index,css,true)
+    if not xhtml or not source then return end
+    local _,identity_text,rendered_digest=single_chapter_source(book,chapter,xhtml,
+        {book_id=workspace.book_id,book_version=workspace.offline_version},source)
+    local identity=FileIdentity.decode(identity_text)
+    local metadata=PositionSource.bind(source,identity,"OEBPS/text/chapter.xhtml",rendered_digest)
+    local record=metadata and PositionSource.decode_metadata(metadata)
+    if not record then return end
+    record.raw=source.data
+    return {metadata=metadata,identity=identity,record=record}
+end
+
 function Content.save_chapter_epub(settings, book, chapter, xhtml, assets, css, source_identity, position_reference, output, before_commit, stage_copy)
     local book_id = book.book_id or book.bookId
     local dir = Content.book_resolved_dir(settings, book_id, book)
@@ -1608,13 +1631,9 @@ function Content.save_chapter_epub(settings, book, chapter, xhtml, assets, css, 
     for asset_index, asset in ipairs(assets or {}) do
         table.insert(manifest_assets, [[<item id="asset_]] .. tostring(asset_index) .. [[" href="]] .. xml_escape(asset.href) .. [[" media-type="]] .. xml_escape(asset.media_type) .. [["/>]])
     end
-    local chapter_xhtml = Content.single_chapter_xhtml(book,chapter,xhtml)
     local position_entries = {}
     local source = resolve_position_source(position_reference, book, chapter)
-    local digest = Crypto.sha256_hex(xhtml)
-    local rendered_digest = source and Crypto.sha256_hex(chapter_xhtml)
-    if source then digest = Crypto.sha256_hex(digest .. ":" .. source.capture_id .. ":" .. rendered_digest) end
-    local identity_text = FileIdentity.encode(book, { chapter }, source_identity, digest)
+    local chapter_xhtml,identity_text,rendered_digest=single_chapter_source(book,chapter,xhtml,source_identity,source)
     if source then
         append_position_entries(position_entries, manifest_assets, source, FileIdentity.decode(identity_text),
             "OEBPS/text/chapter.xhtml", rendered_digest, {})

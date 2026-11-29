@@ -28,6 +28,7 @@ function M.cancel(host,owner)
     job.worker:cancel()
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
     if job.cleanup then job.cleanup() end
+    if job.on_cancel then job.on_cancel() end
 end
 
 function M.view_changed(host)
@@ -60,7 +61,7 @@ function M.start(host,owner,current,task,done,options)
         }
     end)
     if not ok or not worker then return finish(nil) end
-    local job={worker=worker,owner=owner,current=current,cleanup=cleanup}
+    local job={worker=worker,owner=owner,current=current,cleanup=cleanup,on_cancel=options and options.on_cancel}
     host._cached_chapter_open=job
     job.notice=function()
         if host._cached_chapter_open~=job then return end
@@ -74,7 +75,7 @@ function M.start(host,owner,current,task,done,options)
     UI:scheduleIn(.35,job.notice)
     local function complete(result)
         if host._cached_chapter_open~=job then return end
-        job.cleanup=nil
+        job.cleanup,job.on_cancel=nil,nil
         M.cancel(host)
         return finish(result)
     end

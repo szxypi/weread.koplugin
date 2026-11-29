@@ -20,8 +20,9 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     local renewal_before=count('/web/login/renewal')
     local expired=os.getenv('WEREAD_TEST_DOWNLOAD_AUTH_EXPIRY')=='1'
     local interruption=os.getenv('WEREAD_TEST_DOWNLOAD_INTERRUPTION')
-    local selected,disconnect=interruption=='selection',interruption=='disconnect'
-    local committed=(selected or interruption=='service') and 3 or 1
+    local search_test=interruption=='search' or interruption=='search-selection'
+    local selected,disconnect=interruption=='selection' or interruption=='search-selection',interruption=='disconnect'
+    local committed=(selected or interruption=='service' or search_test) and 3 or 1
     local verify_images=interruption=='service' and os.getenv('WEREAD_TEST_CONTENT_FORMAT')~='txt'
     if verify_images then
         local cache=host.settings:get('cache',{})
@@ -76,7 +77,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         selected and 'selected' or 'standard')
     local id=tostring(job.book.book_id or job.book.bookId)
     local function current() return true end
-    local opened_copy,copy_bytes,offline_adjacent,adjacent_cancelled,list_jump
+    local opened_copy,copy_bytes,offline_adjacent,adjacent_cancelled,list_jump,checkpoint_search
     local function write(filename,bytes)
         local file=assert(io.open(filename,'wb'))
         assert(file:write(bytes));assert(file:close())
@@ -173,31 +174,82 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 assert(read(receipt_path)==receipt,'reading changed the resume workspace')
                 assert(assert(store:read(id,current)).revision==plan.revision,'reading changed the saved plan')
             end
-            if committed>1 then
+            local function choose(direction)
+                local reader=assert(Reader.instance)
+                local reader_host=reader.weread
+                pump(function() return reader_host.progress_sync.current_book_id==id
+                    and not reader_host._read_resume_token and not reader_host._read_resume_active end)
+                while UI:getTopmostVisibleWidget() and UI:getTopmostVisibleWidget()~=reader do
+                    UI:close(UI:getTopmostVisibleWidget())
+                end
+                tick()
+                assert(reader_host:onShowWeReadQuickMenu())
+                local button
+                pump(function()
+                    local dialog=UI:getTopmostVisibleWidget()
+                    button=dialog and dialog.getButtonById and dialog:getButtonById(direction)
+                    return button~=nil
+                end)
+                assert(button.enabled~=false)
+                UI:forceRePaint();button:onTapSelectButton()
+            end
+            if search_test then
+                local origin=read_saved(2)
+                local from_path=origin.document.file
+                local reader_host=origin.weread
+                local target_uid=tostring(job.chapters[3].chapterUid)
+                local keyword='这是第'..target_uid..'章的第12段'
+                choose('search_cached')
+                pump(function()
+                    local owner=reader_host._cached_book_search_owner
+                    return owner and owner.input
+                end)
+                local search=reader_host._cached_book_search_owner
+                search.input:setInputText(keyword)
+                search.input.buttons[1][2].callback()
+                pump(function() return search.finished and not search.job end)
+                local hit=assert(search.value[1],'no match in saved chapter')
+                assert(#search.value==1 and hit.chapter_uid==target_uid and hit.checkpoint
+                    and hit.checkpoint.revision==plan.revision,'search did not bind the saved source')
+                assert(not book(reader_host).cached_chapters[target_uid],'search generated an EPUB before selection')
+                local item
+                local label=search.titles[target_uid]..' · '..hit.context
+                for _,row in ipairs(search.menu.item_table) do if row.text==label then item=row;break end end
+                assert(item and item.select_enabled~=false)
+                local target_path=Content.full_download_chapter_path(job.workspace,job.chapters[3],3)
+                local original=read(target_path)
+                write(target_path,original..'<!-- changed after search -->')
+                local search_notice
+                local show_info=reader_host.showInfo
+                reader_host.showInfo=function(_,message) search_notice=message end
+                search.menu:onMenuSelect(item)
+                pump(function() return search_notice~=nil and not search.navigation end)
+                assert(search_notice==require('weread.lib.i18n').tr(
+                    'Could not locate this downloaded search result. The cached chapter may have changed.'))
+                assert(Reader.instance==origin and origin.document.file==from_path
+                    and not book(reader_host).cached_chapters[target_uid],'changed match navigated or published a file')
+                reader_host.showInfo=show_info
+                write(target_path,original)
+                search.menu:onMenuSelect(item)
+                pump(function()
+                    local here=Reader.instance
+                    local sync=here and here.weread and here.weread.progress_sync
+                    local position=sync and sync:current_source_target()
+                    return position and here.document.file~=from_path
+                        and position.chapter_uid==target_uid and position.chapter_offset==hit.offset
+                end)
+                local opened=Reader.instance
+                local sync=opened.weread.progress_sync
+                assert(opened.document:isXPointerInCurrentPage(assert(sync.source_anchor).xpointer))
+                assert(not sync.verified and book(opened.weread).cached_chapters[target_uid]==opened.document.file)
+                checkpoint_search=true
+                close_saved()
+            elseif committed>1 then
                 local Source=require('weread.lib.position_source')
                 local origin=read_saved(2)
                 local from_path=origin.document.file
                 local neighbor=selected and '1' or '3'
                 assert(not book(origin.weread).cached_chapters[neighbor],'neighbor already had a published EPUB')
-                local function choose(direction)
-                    local reader=assert(Reader.instance)
-                    local reader_host=reader.weread
-                    pump(function() return reader_host.progress_sync.current_book_id==id
-                        and not reader_host._read_resume_token and not reader_host._read_resume_active end)
-                    while UI:getTopmostVisibleWidget() and UI:getTopmostVisibleWidget()~=reader do
-                        UI:close(UI:getTopmostVisibleWidget())
-                    end
-                    tick()
-                    assert(reader_host:onShowWeReadQuickMenu())
-                    local button
-                    pump(function()
-                        local dialog=UI:getTopmostVisibleWidget()
-                        button=dialog and dialog.getButtonById and dialog:getButtonById(direction)
-                        return button~=nil
-                    end)
-                    assert(button.enabled~=false)
-                    UI:forceRePaint();button:onTapSelectButton()
-                end
                 local direction=selected and 'previous_chapter' or 'next_chapter'
                 if not selected then
                     local save=Content.save_chapter_epub
@@ -339,7 +391,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         local next_host,next_view=detail()
         press(next_view,'⇩ Download full book')
         return function()
-            return {reason='service_unavailable',selected=true,checkpoint_reused=true,read_saved_offline=true,offline_adjacent=offline_adjacent,list_jump=list_jump,requests=5}
+            return {reason='service_unavailable',selected=true,checkpoint_reused=true,read_saved_offline=true,offline_adjacent=offline_adjacent,list_jump=list_jump,checkpoint_search=checkpoint_search,requests=5}
         end,next_host
     end
     return function()
@@ -352,6 +404,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         return {reason=interruption=='disconnect' and 'link_disconnected' or interruption and 'service_unavailable'
             or expired and 'login_expired' or 'rate_limited',
             limited_after_one=true,no_automatic_retry=true,checkpoint_reused=true,complete_book_only=true,
-            read_saved_offline=opened_copy~=nil,offline_adjacent=offline_adjacent,adjacent_cancelled=adjacent_cancelled,verified_local_images=verify_images}
+            read_saved_offline=opened_copy~=nil,offline_adjacent=offline_adjacent,adjacent_cancelled=adjacent_cancelled,checkpoint_search=checkpoint_search,
+            verified_local_images=verify_images}
     end,host
 end

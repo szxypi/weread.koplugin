@@ -28,6 +28,12 @@ function M.valid_capture_id(value)
     return type(value)=='string' and #value==64 and value:match('^[0-9a-f]+$')~=nil
 end
 
+function M.valid_checkpoint(value)
+    return type(value)=='table' and (value.kind=='standard' or value.kind=='selected')
+        and type(value.revision)=='string' and #value.revision==32 and value.revision:match('^[0-9a-f]+$')~=nil
+        and type(value.index)=='number' and value.index%1==0 and value.index>=1 and value.index<=Catalog.MAX_CHAPTERS
+end
+
 -- Read only members named by independently decoded metadata; a matching raw
 -- hash alone is not enough if the rendered chapter or archive identity changed.
 local function read_snapshot(file,book,uid,read_archive,with_metadata_hash)
@@ -135,11 +141,12 @@ function M.batch_reader(file,requests)
     end
 end
 
-function M.scan(input,read_archive)
+function M.scan(input,read_archive,read_checkpoint)
     local ok,result=pcall(function()
         if type(input)~='table' or type(input.book)~='string' or not Access.display_book_id(input.book)
             or type(input.chapter)~='string' or not Access.book_id(input.chapter)
-            or type(input.paths)~='table' or #input.paths<1 or #input.paths>4
+            or type(input.paths)~='table' or #input.paths>4 or #input.paths<1 and not input.checkpoint
+            or input.checkpoint~=nil and not M.valid_checkpoint(input.checkpoint)
             or type(input.keyword)~='string' or #input.keyword<1 or #input.keyword>160
             or input.ignore_ascii_case~=nil and type(input.ignore_ascii_case)~='boolean'
             or type(input.from)~='number' or input.from%1~=0 or input.from<1 or input.from>Source.MAX_BYTES*4+1
@@ -149,9 +156,21 @@ function M.scan(input,read_archive)
         end
         local keyword=Dom.normalize(input.keyword)
         if not keyword or keyword=='' then return {error='invalid'} end
-        local snapshot,map,seen
+        local snapshot,map,checkpoint
+        local seen={}
         local source_changed=false
-        seen={}
+        local function use(candidate)
+            if not candidate then return false end
+            if input.capture_id and candidate.record.capture_id~=input.capture_id then
+                source_changed=true
+                return false
+            end
+            local candidate_map=Coordinates.build(candidate.record.raw,
+                {format=candidate.record.format,allow_multiple_bodies=true})
+            if not candidate_map or not pcall(candidate_map._index,candidate_map) then return false end
+            snapshot,map=candidate,candidate_map
+            return true
+        end
         for _i,file in ipairs(input.paths) do
             if not path(file) then return {error='invalid'} end
             if not seen[file] then
@@ -161,20 +180,12 @@ function M.scan(input,read_archive)
                     -- A replacement can have members outside the earlier archive index.
                     candidate=read_snapshot(file,input.book,input.chapter)
                 end
-                if candidate then
-                    -- A capture identifies the original bytes and format across EPUB copies.
-                    if input.capture_id and candidate.record.capture_id~=input.capture_id then
-                        source_changed=true
-                    else
-                        local candidate_map=Coordinates.build(candidate.record.raw,
-                            {format=candidate.record.format,allow_multiple_bodies=true})
-                        if candidate_map and pcall(candidate_map._index,candidate_map) then
-                            snapshot,map=candidate,candidate_map;break
-                        end
-                    end
-                end
+                -- Captures identify the raw bytes and format across EPUB copies.
+                if use(candidate) then break end
             end
         end
+        if not snapshot and input.checkpoint and read_checkpoint
+            and use(read_checkpoint(input.chapter,input.checkpoint)) then checkpoint=input.checkpoint end
         if not snapshot then return {missing=true,source_changed=source_changed or nil,hits={}} end
         local record=snapshot.record
         local haystack=map.flat
@@ -212,7 +223,7 @@ function M.scan(input,read_archive)
                 if anchor then
                     metadata_hash=metadata_hash or Crypto.sha256_hex(snapshot.metadata)
                     hits[#hits+1]={chapter_uid=input.chapter,offset=co,source_hash=record.raw_sha256,
-                        file_id=record.file_id,metadata_hash=metadata_hash,
+                        file_id=record.file_id,metadata_hash=metadata_hash,checkpoint=checkpoint,
                         context=map:snippet(source_first,80) or Protocol.utf8_substr(map.flat:sub(source_first),80)}
                 else unresolved=unresolved+1 end
             end

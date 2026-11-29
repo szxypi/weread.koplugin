@@ -14,7 +14,7 @@ local function root(host,book)
     return Content.book_resolved_dir(host.settings,book.book_id or book.bookId,book)
 end
 
-function M.list(host,entry,current,skip_uids)
+function M.list(host,entry,current,skip_uids,probe_receipts)
     local target=Recovery.cachedTargets(host,entry,current)
     if not target then return end
     local lease,reason=Operations.open(root(host,target.book),false)
@@ -22,10 +22,17 @@ function M.list(host,entry,current,skip_uids)
     local ok,rows=pcall(function()
         local workspace=Recovery.checkpointWorkspace(host,entry,target)
         if not workspace then return {} end
-        local complete=Content.full_download_completed_chapters(workspace,target.chapters,nil,false,true,skip_uids)
+        local complete=not probe_receipts
+            and Content.full_download_completed_chapters(workspace,target.chapters,nil,false,true,skip_uids)
+        local fs=probe_receipts and require('libs/libkoreader-lfs')
         local result={}
         for index,chapter in ipairs(target.chapters) do
-            if complete[index] then
+            local ready=complete and complete[index]
+            if fs and not (skip_uids and skip_uids[chapter.chapterUid]) then
+                local path=Content.full_download_checkpoint_path(workspace,chapter,index)
+                ready=path and fs.symlinkattributes(path,'mode')=='file'
+            end
+            if ready then
                 result[#result+1]={index=index,uid=chapter.chapterUid,text=chapter.title}
             end
         end
@@ -68,30 +75,62 @@ function M.find(host,id,uid,scope,current)
 end
 
 -- Merge only unpublished UIDs into the normal downloaded-chapter projection.
-function M.available(host,book_id,book,current,already_cached)
+function M.available(host,book_id,book,current,already_cached,probe_receipts)
     local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
     local id=Access.display_book_id(book_id)
     local function live()
         return current() and host.settings:auth_scope_matches(scope)
     end
     local plans=M.find(host,id,nil,scope,live)
-    local titles={}
+    local chapters={}
     local skip=setmetatable({}, {__index=already_cached})
+    -- If both download types are paused, resolve overlaps before choosing
+    -- a receipt. An incomplete full-book copy must not hide the selection.
+    probe_receipts=probe_receipts and plans and #plans==1
     for _,plan in ipairs(plans or {}) do
         local entry={kind=plan.kind,book={bookId=id,title=book.title,author=book.author,
             intro=book.intro,cover=book.cover},record={revision=plan.revision}}
-        local result=M.list(host,entry,live,skip)
+        local result=M.list(host,entry,live,skip,probe_receipts)
         for _,row in ipairs(result and result.rows or {}) do
-            titles[row.uid]=row.text
+            chapters[row.uid]={title=row.text,kind=plan.kind,revision=plan.revision,index=row.index}
             skip[row.uid]=true
         end
     end
-    return titles
+    return chapters
+end
+
+local function entry_for(book,id,candidate)
+    return {kind=candidate.kind,book={bookId=id,title=book.title,author=book.author,
+        intro=book.intro,cover=book.cover},record={revision=candidate.revision}}
+end
+
+-- Reuse the checked catalog within a search batch. A matched file will be
+-- materialized only after the user selects a result.
+function M.search_reader(host,id,current)
+    local book=Access.load_cached_book(host.settings,id)
+    local plans,lease={}
+    local function read(uid,candidate)
+        if not book or not current() then return end
+        local dir=root(host,book)
+        lease=lease or Operations.open(dir,false)
+        if not lease or not lease:owns() then return end
+        local key=candidate.kind..candidate.revision
+        if plans[key]==nil then
+            local entry=entry_for(book,id,candidate)
+            local target=Recovery.cachedTargets(host,entry,current)
+            local workspace=target and root(host,target.book)==dir and Recovery.checkpointWorkspace(host,entry,target)
+            plans[key]=workspace and {target=target,workspace=workspace,css=Content.load_full_download_css(workspace)} or false
+        end
+        local plan=plans[key]
+        local chapter=plan and plan.target.chapters[candidate.index]
+        if not chapter or chapter.chapterUid~=uid then return end
+        return Content.checkpoint_search_snapshot(plan.workspace,plan.target.book,chapter,candidate.index,plan.css)
+    end
+    return read,function() if lease then lease:release() end end
 end
 
 local function load_chapter(host,metadata,id,uid,candidate,dir,current)
-    local entry={kind=candidate.kind,book={bookId=id,title=metadata.title,author=metadata.author,
-        intro=metadata.intro,cover=metadata.cover},record={revision=candidate.revision}}
+    local entry=entry_for(metadata,id,candidate)
     local target=Recovery.cachedTargets(host,entry,current)
     if not target or root(host,target.book)~=dir then return end
     local index=candidate.index
@@ -109,10 +148,11 @@ local function load_chapter(host,metadata,id,uid,candidate,dir,current)
     if html then return target,chapter,html,assets,css,source end
 end
 
-function M.open(host,metadata,uid,candidates,current,owner,on_unavailable)
+function M.open(host,metadata,uid,candidates,current,options)
+    options=options or {}
     local function unavailable()
         if not current() then return false end
-        if on_unavailable then return on_unavailable() end
+        if options.on_unavailable then return options.on_unavailable() end
         host:showInfo(_('This saved chapter could not be opened. Check storage or reconnect to continue the download.'))
         return false
     end
@@ -146,7 +186,7 @@ function M.open(host,metadata,uid,candidates,current,owner,on_unavailable)
         cleanup()
         return unavailable()
     end
-    return Open.start(host,owner,live,function()
+    return Open.start(host,options.owner,live,function()
         for i,candidate in ipairs(candidates) do
             local target,chapter,html,assets,css,source=load_chapter(host,metadata,id,uid,candidate,dir,live)
             if target then
@@ -154,10 +194,16 @@ function M.open(host,metadata,uid,candidates,current,owner,on_unavailable)
                 local rendered=Content.single_chapter_xhtml(target.book,chapter,html)
                 local existing=existing_copy(target.book,previous,uid,version,rendered,css,source)
                     or existing_copy(target.book,alternate,uid,version,rendered,css,source)
-                if existing then return {path=existing,candidate=i} end
+                if existing then
+                    local bound=options.bind and options.bind(existing)
+                    if not options.bind or bound then return {path=existing,candidate=i,bound=bound} end
+                end
                 local _,staged=Content.save_chapter_epub(host.settings,target.book,chapter,html,assets,css,
                     {book_id=id,book_version=version},source,nil,live,stage)
-                return {copy=staged,chapter=chapter,candidate=i}
+                local bound=options.bind and options.bind(staged.path)
+                -- The click must still refer to the same captured chapter.
+                if options.bind and not bound then return end
+                return {copy=staged,chapter=chapter,candidate=i,bound=bound}
             end
         end
     end,function(result)
@@ -185,7 +231,8 @@ function M.open(host,metadata,uid,candidates,current,owner,on_unavailable)
         end
         if not path then return fail() end
         cleanup()
+        if options.on_ready then return options.on_ready(path,result.bound) end
         return host:openFile(path,nil,saved or metadata,current)
-    end,{max_bytes=65536,message=_('Opening saved chapter…'),cleanup=cleanup})
+    end,{max_bytes=65536,message=_('Opening saved chapter…'),cleanup=cleanup,on_cancel=options.on_cancel})
 end
 return M

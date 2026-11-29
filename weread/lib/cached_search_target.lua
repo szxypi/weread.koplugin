@@ -26,14 +26,15 @@ function M.row(book,keyword,hit)
         or not hash(hit.source_hash) or not hash(hit.file_id) or not hash(hit.metadata_hash) then return nil end
     local chapter=#uid<=10 and tonumber(uid)<=2147483647 and tonumber(uid) or uid
     return {type=1,bookId=book,chapterUid=chapter,markText=keyword,range=string.format('%.0f',hit.offset),
-        abstract=hit.source_hash,bookmarkId=hit.file_id,reviewId=hit.metadata_hash}
+        abstract=hit.source_hash,bookmarkId=hit.file_id,reviewId=hit.metadata_hash,checkpoint=hit.checkpoint}
 end
 function M.can_locate(row)
     if type(row)~='table' or row.type~=1 or type(row.bookId)~='string' or not Access.display_book_id(row.bookId)
         or not chapter_id(row.chapterUid) or type(row.markText)~='string'
         or row.markText=='' or #row.markText>160 or type(row.range)~='string' or not row.range:match('^%d+$')
         or #row.range>10 or not number(tonumber(row.range),Source.MAX_BYTES*8)
-        or not hash(row.abstract) or not hash(row.bookmarkId) or not hash(row.reviewId) then return false end
+        or not hash(row.abstract) or not hash(row.bookmarkId) or not hash(row.reviewId)
+        or row.checkpoint~=nil and not Cache.valid_checkpoint(row.checkpoint) then return false end
     return true
 end
 function M.bind_file(file,book,row,request_id,read_archive)

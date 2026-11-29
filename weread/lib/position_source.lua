@@ -139,7 +139,7 @@ function M.store(workspace, source, expected_book, expected_uid)
     return parsed.capture_id
 end
 
-function M.resolve(reference, book_id, uid)
+function M.resolve(reference, book_id, uid, retain_data)
     if type(reference) ~= "table" then return nil, "position_source/unavailable" end
     if reference.raw then
         local parsed = verify_source(reference, book_id, uid)
@@ -158,6 +158,7 @@ function M.resolve(reference, book_id, uid)
         return nil, "position_source/invalid"
     end
     parsed.path = path
+    if retain_data then parsed.data = raw end
     return parsed
 end
 

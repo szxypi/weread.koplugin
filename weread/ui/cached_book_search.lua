@@ -53,19 +53,26 @@ local function nonempty_path(value)
     return type(value)=='string' and value~='' and value or nil
 end
 
-local function queue(book,chapters,file,full)
+local function queue(book,chapters,file,full,checkpoints)
+    checkpoints=checkpoints or {}
     local catalog_missing=not chapters
     if not chapters then
         local keys,seen={},{}
-        for uid in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do
-            uid=Access.book_id(uid)
-            if uid and not seen[uid] then
-                keys[#keys+1]=uid;seen[uid]=true
-                if #keys>Catalog.MAX_CHAPTERS then return nil end
+        for _,source in ipairs({type(book.cached_chapters)=='table' and book.cached_chapters or {},checkpoints}) do
+            for uid in pairs(source) do
+                uid=Access.book_id(uid)
+                if uid and not seen[uid] then
+                    keys[#keys+1]=uid;seen[uid]=true
+                    if #keys>Catalog.MAX_CHAPTERS then return nil end
+                end
             end
         end
         table.sort(keys,function(a,b) return #a==#b and a<b or #a<#b end)
-        chapters={};for _i,uid in ipairs(keys) do chapters[#chapters+1]={chapterUid=uid,title=_('Chapter')..' '..uid} end
+        chapters={}
+        for _i,uid in ipairs(keys) do
+            local checkpoint=checkpoints[uid]
+            chapters[#chapters+1]={chapterUid=uid,title=checkpoint and checkpoint.title or _('Chapter')..' '..uid}
+        end
     end
     local full_first=file==full
     full=nonempty_path(full)
@@ -78,11 +85,13 @@ local function queue(book,chapters,file,full)
         local first,second=mapped,full
         if full_first then first,second=full,mapped end
         if not first then first,second=second,nil end
-        if first or current_only then
+        local saved=checkpoints[uid]
+        if first or current_only or saved then
             local paths={first or current_only}
             if second and second~=first then paths[#paths+1]=second end
             if first and current_only and current_only~=first and current_only~=second then paths[#paths+1]=current_only end
-            result[#result+1]={uid=uid,title=chapter.title,paths=paths}
+            local checkpoint=saved and {kind=saved.kind,revision=saved.revision,index=saved.index}
+            result[#result+1]={uid=uid,title=chapter.title,paths=paths,checkpoint=checkpoint}
         else
             missing=missing+1
         end
@@ -201,7 +210,7 @@ render=function(host,owner)
     end)
 end
 
-local function scan_batch(requests,room,archive)
+local function scan_batch(requests,room,archive,read_checkpoint)
     local reader
     if archive then
         reader=Search.batch_reader(archive,requests)
@@ -210,7 +219,7 @@ local function scan_batch(requests,room,archive)
     local results={}
     local deadline=Time.now()+BATCH_TIME
     for index,request in ipairs(requests) do
-        local result=Search.scan(request,reader)
+        local result=Search.scan(request,reader,read_checkpoint)
         results[index]=type(result)=='table' and result or {error='unavailable'}
         if type(result)~='table' or result.error or type(result.hits)~='table' then break end
         room=room-#result.hits
@@ -254,6 +263,11 @@ local function accept_scan(owner,result,request)
     for _i,hit in ipairs(result.hits) do
         if type(hit)~='table' or hit.chapter_uid~=chapter.uid or type(hit.context)~='string'
             or #hit.context>1024 or not Target.row(owner.id,owner.keyword,hit) then return false end
+        if hit.checkpoint then
+            local target=request.checkpoint
+            if not target or not Search.valid_checkpoint(hit.checkpoint) or hit.checkpoint.kind~=target.kind
+                or hit.checkpoint.revision~=target.revision or hit.checkpoint.index~=target.index then return false end
+        end
     end
     owner.unresolved=owner.unresolved+(result.unresolved or 0)
     owner.source_changed=owner.source_changed or result.source_changed
@@ -301,7 +315,11 @@ local function prepare_plan(host,owner,job)
             local checked,value=pcall(host.getFullBookCachePath,host,book)
             if checked then full=nonempty_path(value) end
         end
-        local entries,missing,total=queue(book,chapters,owner.file,full)
+        -- The scan verifies the checkpoint and source bytes. Planning only
+        -- needs to know if a completed chapter receipt is present.
+        local checkpoints=owner.scope and require('weread.ui.checkpoint_reading').available(host,owner.id,book,
+            function() return current(host,owner) end,nil,true) or {}
+        local entries,missing,total=queue(book,chapters,owner.file,full,checkpoints)
         if entries then Transfer.write(host.client,{chapters=chapters,queue=entries,full=full,missing=missing,total=total},send) end
     end,receive,complete)
     if not called or not started then complete(false);return false end
@@ -392,6 +410,7 @@ start=function(host,owner,job)
             owner.finished=true;owner.next_batch=nil;stop(host,owner);render(host,owner);return
         end
         local requests={}
+        local has_checkpoint
         local grouped=owner.queue[owner.index].archive~=nil
         local archive=grouped and owner.full
         local limit=job.single_scan and 1 or archive and (job.archive_batch_limit or Search.MAX_ARCHIVE_BATCH)
@@ -400,14 +419,24 @@ start=function(host,owner,job)
         for index=owner.index,last do
             local chapter=owner.queue[index]
             if (chapter.archive~=nil)~=grouped then break end
+            has_checkpoint=has_checkpoint or chapter.checkpoint~=nil
             requests[#requests+1]={book=owner.id,chapter=chapter.uid,paths=chapter.paths,keyword=owner.keyword,
+                checkpoint=chapter.checkpoint,
                 from=index==owner.index and owner.from or 1,capture_id=index==owner.index and owner.capture_id or nil,
                 ignore_ascii_case=owner.ignore_ascii_case,archive=chapter.archive}
         end
         if #requests==1 then archive=nil end
         local used=owner.next_batch and 0 or #owner.value
         local room=M.MAX_RESULTS-used
-        local called,started=pcall(worker.start,worker,function() return scan_batch(requests,room,archive) end,function(result)
+        local called,started=pcall(worker.start,worker,function()
+            if not has_checkpoint then return scan_batch(requests,room,archive) end
+            local read_checkpoint,release=require('weread.ui.checkpoint_reading').search_reader(host,owner.id,
+                function() return current(host,owner) end)
+            local scanned,result=pcall(scan_batch,requests,room,archive,read_checkpoint)
+            release()
+            if not scanned then error(result,0) end
+            return result
+        end,function(result)
             if owner.job~=job then return end
             if not current(host,owner) then M.cancel(host);return end
             if archive and type(result)=='table' and result.archive_unavailable==true then
@@ -476,7 +505,11 @@ fetch_catalog=function(host,owner)
         if not current(host,owner) then M.cancel(host);return end
         local book=host.settings:get_book(owner.id)
         local entries,missing,total
-        if type(book)=='table' then entries,missing,total=queue(book,chapters,owner.file,owner.full) end
+        if type(book)=='table' then
+            local checkpoints={}
+            for _,entry in ipairs(owner.queue or {}) do checkpoints[entry.uid]=entry.checkpoint end
+            entries,missing,total=queue(book,chapters,owner.file,owner.full,checkpoints)
+        end
         local saved=entries and pcall(function()
             local Content=require('weread.lib.content')
             local encoded=assert(Content.encode_catalog_cache(host.client,chapters))
