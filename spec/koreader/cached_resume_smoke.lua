@@ -299,6 +299,7 @@ local function check_saved_chapter_picker(reader, with_standalone)
         local show_info,notice=current.showInfo
         current.showInfo=function(_,message) notice=message end
         turn_past_end('next_file')
+        pump(function() return not current._cached_chapter_open end)
         assert(not current._saved_chapter_menu and notice==tr('You have reached the last chapter.')
             and reader.document.file==open_path and reader:getCurrentPage()==end_page,
             'a connected link failed to report a confirmed last chapter')

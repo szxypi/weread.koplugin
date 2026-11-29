@@ -1,4 +1,4 @@
--- Offline cross-file navigation shares the cancellable chapter worker.
+-- Cross-file navigation shares the cancellable chapter worker.
 local ReadAccess=require('weread.lib.read_access')
 local Catalog=require('weread.lib.cached_catalog_snapshot')
 local Scope=require('weread.lib.reader_progress_context')
@@ -9,11 +9,11 @@ local _=require('weread.lib.plugin_util').tr
 local M={}
 
 function M.start(host,book_id,expected,direction,still_current,on_unavailable)
-    if not host.client or not host.getChapterFileEvidence or not host.isNetworkLinkAvailable
-        or host:isNetworkLinkAvailable() then return false end
+    if not host.client or not host.getChapterFileEvidence then return false end
     local viewport=Scope.capture(host)
     local stamp=viewport and Open.stamp(viewport.file)
     if not stamp then return false end
+    local cached_only=host.isNetworkLinkAvailable and not host:isNetworkLinkAvailable()
     local sync=host.progress_sync
     local generation,nav=sync and sync.generation,sync and sync.navigation_generation
     local epoch=host.settings:get('auth_epoch',0)
@@ -27,7 +27,7 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
     local request={book_id=tostring(book_id),file=viewport.file,direction=direction}
     if expected and expected.from_viewport then request.viewport_path=Chapters.combined_viewport_path(viewport) end
     Open.start(host,viewport.ui,current,function()
-        return Chapters.prepare_offline(host,request,expected,Open.stamp)
+        return Chapters.prepare_adjacent(host,request,expected,Open.stamp)
     end,function(result)
         if type(result)~='table' or not result.status then return on_unavailable('changed') end
         local book=ReadAccess.load_cached_book(host.settings,request.book_id)
@@ -52,9 +52,10 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
             if not result.proof and not verified_origin() then return on_unavailable('order_unavailable',current) end
             return on_unavailable(result.status)
         end
-        return host:openReaderChapter(book,{chapterUid=result.chapter_uid},function()
-            return current() and catalog_current()
-        end,{get_current_chapter=verified_origin,is_current=current})
+        local chapter=result.chapter
+        if type(chapter)~='table' or type(chapter.chapterUid)~='string' then return on_unavailable('changed') end
+        return host:openReaderChapter(book,chapter,{cached_only=cached_only,catalog_current=catalog_current,
+            get_current_chapter=verified_origin,is_current=current})
     end,{max_bytes=65536,message=_('Checking chapter order…\nTap or press a key to cancel.')})
     return true
 end

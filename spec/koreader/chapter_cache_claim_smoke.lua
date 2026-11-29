@@ -23,7 +23,7 @@ return function(reader,host,book,id,path,dir,pump)
         assert(os.rename(catalog_path,hidden))
         local ensure,link=host.ensureChaptersLoaded,host.isNetworkLinkAvailable
         local encode=host.client.json_encode
-        host.isNetworkLinkAvailable=function() return false end
+        host.isNetworkLinkAvailable=function() return true end
         local slow=true
         function host:ensureChaptersLoaded(target,read_only)
             if tonumber(ffi.C.getpid())==pid then
@@ -49,7 +49,8 @@ return function(reader,host,book,id,path,dir,pump)
                 assert(#encoded<256 and value.weights.chapter==8000,'progress transferred the catalog')
             end
             if type(value)=='table' and value.status=='target' then
-                assert(#encoded<4096 and value.chapter_uid=='3' and not value.chapters,
+                assert(#encoded<4096 and value.chapter.chapterUid=='3' and value.chapter.title==chapters[3].title
+                    and not value.chapters,
                     'adjacent navigation transferred the catalog or selected the wrong chapter')
             end
             return encoded
@@ -124,8 +125,9 @@ return function(reader,host,book,id,path,dir,pump)
             return read_chapters(self,book_id,with_revision)
         end
         local opened
-        function host:openReaderChapter(target,chapter,is_current)
-            assert(not opened and tostring(target.book_id or target.bookId)==id and is_current and is_current(),
+        function host:openReaderChapter(target,chapter,options)
+            assert(not opened and tostring(target.book_id or target.bookId)==id and not options.cached_only
+                and options.is_current() and options.catalog_current(),
                 'stale chapter navigation reached the EPUB opener')
             opened=chapter.chapterUid
         end
@@ -179,9 +181,9 @@ return function(reader,host,book,id,path,dir,pump)
         host.client.json_encode=encode
         assert(os.rename(hidden,catalog_path))
         assert(library:putChapters(id,original))
-        print('PASS: offline quick menu uses a compact 20,000-chapter catalog preview and cancels on page changes')
-        print('PASS: offline progress reads fresh 20,000-chapter weights in the background and preserves local controls')
-        print('PASS: offline adjacent navigation cancels on page changes, rejects a replaced catalog and opens the correct neighbor')
+        print('PASS: connected quick menu uses a compact 20,000-chapter catalog preview and cancels on page changes')
+        print('PASS: connected progress reads fresh 20,000-chapter weights in the background and preserves local controls')
+        print('PASS: connected adjacent navigation cancels on page changes, rejects a replaced catalog and opens the correct neighbor')
     end
     local shadow={};for key,value in pairs(book) do shadow[key]=value end
     shadow.cached_chapters={['2']=path,['4']=path};shadow.cached_file=path;shadow.cached_full_book=nil

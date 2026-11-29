@@ -59,40 +59,45 @@ function M:onShowWeReadSearch()
     return true
 end
 
-function M:openReaderChapter(book, chapter, offline_current, fallback)
-    local cached_only=offline_current~=nil or self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
+function M:openReaderChapter(book, chapter, options)
+    options=options or {}
+    local cached_only=options.cached_only or self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
     local Scope=require('weread.lib.reader_progress_context')
     local viewport=Scope.capture(self)
     local function picker_current()
         return not self._weread_suspended and (not viewport or Scope.current(self,viewport))
-            and (not fallback or not fallback.is_current or fallback.is_current())
+            and (not options.is_current or options.is_current())
     end
     local function show_available()
         if not picker_current() then return false end
         return self:showEndOfBookDialog(book.book_id or book.bookId, nil, {
             subtitle = _('Chapter unavailable offline'),
             unavailable_chapter = tostring(chapter.chapterUid or chapter.chapterId),
-            current_chapter = fallback and fallback.get_current_chapter and fallback.get_current_chapter(),
+            current_chapter = options.get_current_chapter and options.get_current_chapter(),
             is_current = picker_current,
         })
     end
     return self:openChapter(book, chapter, nil, {
         cached_only = cached_only,
         background = true,
-        is_current = offline_current or picker_current,
+        is_current = function()
+            return picker_current() and (not options.catalog_current or options.catalog_current())
+        end,
         on_cache_miss = show_available,
         on_cache_invalid = show_available,
         on_network_unavailable = show_available,
     })
 end
 
-function M:showOfflineChapterOrder(book_id,is_current)
+function M:showSavedChapterOrder(book_id,is_current)
+    local offline=self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
     return self:showEndOfBookDialog(book_id,nil,{
-        subtitle=_('Chapter order is unavailable offline'),is_current=is_current,
+        subtitle=_(offline and 'Chapter order is unavailable offline' or 'Could not verify the saved chapter order'),
+        is_current=is_current,
     })
 end
 
-function M:startOfflineAdjacent(book_id,expected,direction,current,on_unavailable)
+function M:startReaderAdjacent(book_id,expected,direction,current,on_unavailable)
     if not self.client or not self.getChapterFileEvidence then return false end
     return require('weread.ui.reader_adjacent').start(self,book_id,expected,direction,current,on_unavailable)
 end
@@ -170,8 +175,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         return true
     end
     local ProgressContext=require('weread.lib.reader_progress_context')
-    if not prepared and not downloads and is_regular_weread_book and self.client
-        and self.getChapterFileEvidence and self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable() then
+    if not prepared and not downloads and is_regular_weread_book and self.client and self.getChapterFileEvidence then
         local start_viewport=ProgressContext.capture(self)
         if start_viewport and not self._weread_suspended then
             return require('weread.ui.reader_quick_catalog').start(self,book,start_viewport,at_end,function()
@@ -274,14 +278,14 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     end
     local function move_adjacent(expected,direction,current,changed)
         if not current() then return end
-        if self:startOfflineAdjacent(book_id,expected,direction,current,function(status,picker_current)
-            if status=='order_unavailable' then return self:showOfflineChapterOrder(book_id,picker_current) end
+        if self:startReaderAdjacent(book_id,expected,direction,current,function(status,picker_current)
+            if status=='order_unavailable' then return self:showSavedChapterOrder(book_id,picker_current) end
             return changed()
         end) then return end
         local ok,fresh,target=pcall(Chapters.resolve,self,expected,direction)
         if current() then
             if ok and fresh and target then
-                return self:openReaderChapter(fresh,target,nil,{is_current=current,
+                return self:openReaderChapter(fresh,target,{is_current=current,
                     get_current_chapter=function() return expected.current end})
             end
             return changed()

@@ -85,11 +85,14 @@ do
     host.getChapterFileEvidence=function() return {uid=uid} end
     local request={book_id='1',file='/2.epub',direction=1}
     local function offline(selection)
-        return Resolve.prepare_offline(host,request,selection,function() return 'stamp' end)
+        return Resolve.prepare_adjacent(host,request,selection,function() return 'stamp' end)
     end
+    catalog[3].title,catalog[3].chapterIdx,catalog[3].tar='Synthetic title',3,'https://example.invalid/chapter-assets'
     local target_result=assert(offline(expected))
-    assert(target_result.status=='target' and target_result.chapter_uid=='3' and target_result.origin_uid=='2',
+    assert(target_result.status=='target' and target_result.chapter.chapterUid=='3' and target_result.origin_uid=='2',
         'the worker lost the origin of a verified neighbor')
+    assert(target_result.chapter.title==catalog[3].title and target_result.chapter.chapterIdx==3
+        and target_result.chapter.tar==catalog[3].tar and not target_result.chapters,'worker lost chapter download metadata')
     catalog={{chapterUid='1'},{chapterUid='3'}}
     assert(offline().status=='order_unavailable' and not offline(expected),'missing position was treated as the last chapter')
     catalog={{chapterUid='2'},{chapterUid='3'},{chapterUid='3'}}

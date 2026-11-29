@@ -151,7 +151,7 @@ end
 
 -- The worker reads the current catalog and archive. The caller authenticates
 -- the open KOReader document and the saved catalog revision before navigation.
-function M.prepare_offline(host,request,expected,stamp)
+function M.prepare_adjacent(host,request,expected,stamp)
     local book=ReadAccess.load_cached_book(host.settings,request.book_id)
     if not book or expected and not M.same_book_identity(book,expected.book) then return nil end
     local catalog,source=Catalog.read(host,book,stamp)
@@ -184,7 +184,12 @@ function M.prepare_offline(host,request,expected,stamp)
     end
     local target,status=M.catalog_step(catalog,index,request.direction,expected,evidence.combined)
     if target then
-        result.status,result.chapter_uid,result.origin_uid=status,id(target),id(catalog[index])
+        -- Carry only the selected row. A subsequent download can need its
+        -- title, source index and resource URL, even if the catalog is on disk.
+        local chapter={}
+        for key,value in pairs(target) do chapter[key]=value end
+        chapter.chapterUid=id(target)
+        result.status,result.chapter,result.origin_uid=status,chapter,id(catalog[index])
         return result
     end
     if status then
