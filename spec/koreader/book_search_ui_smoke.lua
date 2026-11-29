@@ -17,6 +17,7 @@ local select_chapter=os.getenv('WEREAD_TEST_SEARCH_SELECT_CHAPTER')=='1'
 local select_resume=os.getenv('WEREAD_TEST_SEARCH_SELECT_RESUME')=='1'
 local many_results=os.getenv('WEREAD_TEST_SEARCH_MANY')=='1'
 local offline_fallback=os.getenv('WEREAD_TEST_SEARCH_OFFLINE_FALLBACK')=='1'
+local saved_copies=os.getenv('WEREAD_TEST_SEARCH_SAVED_COPIES')=='1'
 local no_login_fallback=os.getenv('WEREAD_TEST_SEARCH_NO_LOGIN_FALLBACK')=='1'
 local empty_local=os.getenv('WEREAD_TEST_SEARCH_EMPTY_LOCAL')=='1'
 local cancel_only=os.getenv('WEREAD_TEST_SEARCH_CANCEL_ONLY')=='1'
@@ -261,7 +262,7 @@ if offline_fallback then
     os.exit(0)
 end
 local last_info
-if renewal_test or checkpoint_kind or many_results then
+if renewal_test or checkpoint_kind or many_results or saved_copies then
     local show_info=plugin.showInfo
     function plugin:showInfo(message,...) last_info=message;return show_info(self,message,...) end
 end
@@ -602,6 +603,50 @@ if long_catalog then assert(#owner.chapters==long_catalog and owner.state.order[
 UI:forceRePaint();Device.screen:shot(evidence..'/book-search-results.png')
 local expected=assert(require('weread.lib.book_search_target').project(bodies[second_uid],book_id,owner.value[2]))
 local before_navigation=tonumber(network[0])
+if saved_copies then
+    local good=assert(book.cached_chapters[second_uid])
+    local archive=assert(require('weread.lib.cached_book_search').snapshot(good,book_id,second_uid))
+    local damaged=good..'.damaged.epub'
+    local fixture=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))..'epub_member_damage.lua'
+    dofile(fixture)(good,damaged,archive.record.render_path,false)
+    local raw=bodies[second_uid]:gsub('amberneedle','cobalttext')
+    local book_copy={book_id=book_id,title=book.title,bookVersion=book.bookVersion,cache_dir=book.cache_dir}
+    local alternate=assert(Content.save_book_epub(settings,book_copy,{chapters[2]},{[second_uid]=raw},
+        'search-other-edition',{},nil,nil,Identity.capture(book_copy),
+        {[second_uid]=assert(Source.capture(book_copy,chapters[2],raw,'web_xhtml'))}))
+    local records=plugin.settings:get('books',{})
+    local saved=assert(records[book_id])
+    saved.chapters=nil
+    saved.pending_upload_position={book_id=book_id,chapter_uid='1',chapter_offset=19,percent=12}
+    saved.pending_upload_reason='synthetic_pending'
+    saved.pending_upload_account=assert(plugin.library_db:accountKey())
+    plugin.settings:set('books',records);plugin.settings:flush()
+    assert(plugin.library_db:putChapters(book_id,{}))
+    assert(os.remove(Content.catalog_cache_path(plugin.settings,saved)))
+    local load=plugin.settings.get_book
+    function plugin.settings:get_book(id,...)
+        local value,reason=load(self,id,...)
+        if value and tostring(id)==book_id then
+            -- Legacy numeric keys survive in memory until metadata is saved.
+            value.cached_chapters={['1']=book.cached_chapters['1'],[second_uid]=damaged,[tonumber(second_uid)]=alternate}
+        end
+        return value,reason
+    end
+    local origin,point,results=reader.document.file,reader.document:getXPointer(),owner.value
+    plugin.isNetworkLinkAvailable=function() return false end
+    plugin.isNetworkOnline=function() error('saved search lookup attempted to probe the Internet',0) end
+    plugin:onNetworkDisconnected()
+    owner.menu:onMenuSelect(hit_item(owner.menu,2))
+    wait(function() return not owner.navigation end)
+    assert(last_info==require('weread.lib.i18n').tr(
+        'No matching source is saved for this result. Search downloaded chapters or reconnect.'))
+    assert(reader.document.file==origin and reader.document:getXPointer()==point
+        and plugin._book_search_owner==owner and owner.value==results and tonumber(network[0])==before_navigation,
+        'an unrelated cached quote changed the page or discarded the online results')
+    local notice=UI:getTopmostVisibleWidget()
+    if notice and notice~=owner.menu then UI:close(notice) end
+    alternate=good
+end
 local plan,receipt_path,receipt
 if checkpoint_kind then
     local Plan=require('weread.lib.native_direct_batch_plan')
@@ -668,6 +713,16 @@ assert(not plugin.progress_sync.verified and not plugin.read_report.job)
 assert(not missing or checkpoint_kind or tonumber(network[0])>before_navigation)
 local result={result='PASS',pages=2,results=2,
     verified_navigation=true,network_worker=worker_used,downloaded=missing,catalog_downloaded=catalog_missing}
+if saved_copies then
+    local saved=assert(plugin.settings:get_book(book_id))
+    assert(plugin.progress_sync.file_resume and plugin.progress_sync.file_resume.local_only
+        and saved.unindexed_resume and saved.unindexed_resume.chapter_uid==second_uid
+        and saved.pending_upload_position.chapter_uid=='1' and saved.pending_upload_position.chapter_offset==19
+        and saved.pending_upload_reason=='synthetic_pending' and tonumber(network[0])==before_navigation,
+        'offline navigation without the catalog did not preserve the previous pending position')
+    result.alternate_offline,result.unmatched_kept,result.pending_preserved=true,true,true
+    result.offline_network_requests=0
+end
 if checkpoint_kind then
     local saved=assert(plugin.settings:get_book(book_id))
     local Plan=require('weread.lib.native_direct_batch_plan')

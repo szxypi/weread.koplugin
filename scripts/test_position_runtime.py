@@ -153,6 +153,7 @@ def main():
     parser.add_argument('--search-select-resume', action='store_true')
     parser.add_argument('--search-many', action='store_true')
     parser.add_argument('--search-offline-fallback', action='store_true')
+    parser.add_argument('--search-saved-copies', action='store_true', help='Open a displayed result from a legacy copy after going offline')
     parser.add_argument('--search-no-login-fallback', action='store_true')
     parser.add_argument('--search-empty-local', action='store_true')
     parser.add_argument('--search-cancel-only', action='store_true')
@@ -184,6 +185,11 @@ def main():
     parser.add_argument('--cb-sync-time', choices=('confirmed','changed','unknown'), default='')
     parser.add_argument('--cb-cloud-gap', action='store_true')
     args = parser.parse_args()
+    if args.search_saved_copies and (args.probe != 'book-search' or any((args.search_missing, args.search_checkpoint,
+            args.search_catalog_missing, args.search_renewal, args.search_current_fallback, args.search_long_catalog,
+            args.search_large_uid, args.search_select_chapter, args.search_offline_fallback, args.search_no_login_fallback,
+            args.search_empty_local, args.search_cancel_only, args.search_cancel_resume, args.search_local_download))):
+        parser.error('--search-saved-copies requires the ordinary online search fixture')
     cloud_scenarios=(args.cloud_download_renewal,args.cloud_renewal_cancel,args.cloud_read_renewal,args.cloud_checkpoint)
     if any(cloud_scenarios) and args.probe!='cloud-source':
         parser.error('cloud download options require --probe cloud-source')
@@ -323,6 +329,7 @@ def main():
                                         WEREAD_TEST_SEARCH_SELECT_RESUME='1' if args.search_select_resume else '0',
                                         WEREAD_TEST_SEARCH_MANY='1' if args.search_many else '0',
                                         WEREAD_TEST_SEARCH_OFFLINE_FALLBACK='1' if args.search_offline_fallback else '0',
+                                        WEREAD_TEST_SEARCH_SAVED_COPIES='1' if args.search_saved_copies else '0',
                                         WEREAD_TEST_SEARCH_NO_LOGIN_FALLBACK='1' if args.search_no_login_fallback else '0',
                                         WEREAD_TEST_SEARCH_EMPTY_LOCAL='1' if args.search_empty_local else '0',
                                         WEREAD_TEST_SEARCH_CANCEL_ONLY='1' if args.search_cancel_only else '0',
@@ -601,6 +608,8 @@ def main():
                 if args.search_checkpoint:
                     expected.update(downloaded=False,checkpoint=args.search_checkpoint,unmatched_kept=True,
                                     checkpoint_kept=True,offline_network_requests=0)
+                if args.search_saved_copies:
+                    expected.update(alternate_offline=True,unmatched_kept=True,pending_preserved=True,offline_network_requests=0)
                 assert value==expected, 'online search result mismatch'
                 search_requests=(2 if args.search_local_restart else 1) if args.search_local_download else 7 if args.search_renewal else 3 if args.search_select_chapter else 2
                 if args.search_select_resume:search_requests=4

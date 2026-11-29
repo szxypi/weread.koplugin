@@ -92,6 +92,13 @@ owner.search_results=true
 package.loaded['weread.lib.book_search_target']={can_locate=function() return true end,resolve=function() return bound() end}
 expect(start(),'online search result did not start');complete()
 expect(f.jumped and host._read_resume_active and not f.resume_options,'online search received the local navigation options')
+host,owner,f,start,complete=fixture(true)
+owner.search_results=true;f.online=false
+expect(start(),'displayed search result could not start an offline lookup')
+f.online=true;complete()
+expect(f.jumped and host._read_resume_active and f.resume_options and f.resume_options.allow_missing_catalog
+    and f.resume_options.allow_partial_combined,
+    'reconnecting during an offline lookup lost its local handoff options')
 package.loaded['weread.lib.book_search_target']=nil
 host,owner,f,start,complete=fixture(true)
 expect(start(),'reader lookup did not start');complete()

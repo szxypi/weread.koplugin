@@ -86,6 +86,13 @@ end
 local resolved=Target.resolve({book_id='41',cached_chapters={['2']='/cached.epub'},cached_full_book='/other.epub'},'/wrong.epub',row(raw,quote),19,candidates_archive)
 eq(resolved.position.chapter_offset,15);eq(candidates[1],'/wrong.epub');eq(candidates[2],'/cached.epub')
 eq(#candidates,5)
+candidates={}
+local legacy={book_id='41',cached_chapters={['2']='/wrong.epub',[2]='/cached.epub'},cached_full_book='/other.epub'}
+resolved=Target.resolve_search(legacy,nil,row(raw,quote),19,candidates_archive)
+eq(resolved.position.chapter_offset,15);eq(resolved.file,'/cached.epub')
+eq(candidates[1],'/wrong.epub');eq(candidates[2],'/other.epub');eq(candidates[3],'/cached.epub')
+resolved=Target.resolve(legacy,nil,row(raw,quote),19,candidates_archive)
+eq(resolved.position.chapter_offset,15);eq(resolved.file,'/cached.epub')
 reads=0;resolved=Target.resolve({book_id='41',cached_file='/cached.epub',cached_full_book='/cached.epub',cached_chapters={['2']='/cached.epub'}},'/cached.epub',row(raw,quote),20,function() reads=reads+1;error('invalid archive') end)
 eq(resolved.position,nil);eq(reads,1)
 local imported={book_id='CB_Synthetic',bookVersion=7,cached_chapters={['2']='/cached.epub'}}

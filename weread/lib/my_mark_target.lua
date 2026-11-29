@@ -167,8 +167,9 @@ local function resolve(book,current_file,row,request_id,read_archive,projection,
     if not id or not uid then return {error='my_mark_target/scope',request_id=request_id} end
     local seen={}
     local reason='my_mark_target/source_unavailable'
-    for _i,file in ipairs({current_file or false,Access.cached_chapter(book.cached_chapters,uid) or false,
-        book.cached_full_book or false,book.cached_file or false}) do
+    local mapped,alternate=Access.cached_chapter_candidates(book.cached_chapters,uid)
+    for _i,file in ipairs({current_file or false,mapped or false,
+        book.cached_full_book or false,book.cached_file or false,alternate or false}) do
         if type(file)=='string' and not seen[file] then
             seen[file]=true
             local value=bind_file(file,id,row,request_id,read_archive,projection,search)

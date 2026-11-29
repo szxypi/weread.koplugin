@@ -77,7 +77,8 @@ local function open_bound(host,owner,job,result,current)
                         and (departure_generation==nil or old_sync.generation==departure_generation+(document and 1 or 0))
                         and old_sync.account_generation==departure_account)) then return false end
         local sync=next_host.progress_sync
-        local local_destination=owner.local_search or not owner.search_results
+        local local_destination=owner.local_search or not owner.search_results or job.offline_search
+            or not NetworkLink.available(host)
         local ok,frame=pcall(sync.begin_file_resume,sync,
             local_destination and {allow_missing_catalog=true,allow_partial_combined=true} or nil)
         if not ok or not frame then
@@ -239,6 +240,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
     end
     local launch,handle
     local function connected() return not local_only and NetworkLink.available(host) end
+    job.offline_search=owner.search_results and not owner.local_search and not connected()
     local function run(task,done)
         local called,started=pcall(worker.start,worker,task,function(result)
             if not current() then if owner.navigation==job then M.cancel(host,owner) end;return end
