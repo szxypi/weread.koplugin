@@ -16,6 +16,8 @@ local function redraw_context(host,owner)
     if cached and cached.shelf_owner==owner then return cached end
     local handoff=host._read_resume_token
     if handoff and handoff.shelf_owner==owner then return handoff end
+    local unindexed=host._unindexed_resume_job
+    if unindexed and unindexed.shelf_owner==owner then return unindexed end
     return host.book_metadata_context
 end
 

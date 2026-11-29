@@ -317,6 +317,7 @@ function M:onReaderReady()
 end
 
 function M:onPageUpdate()
+    if self._unindexed_resume_job then require('weread.ui.unindexed_resume').view_changed(self) end
     local cached_chapter=package.loaded['weread.ui.cached_chapter_open']
     if cached_chapter then cached_chapter.view_changed(self) end
     local direct_reading=package.loaded['weread.ui.native_direct_reading']
@@ -350,6 +351,7 @@ function M:onPageUpdate()
 end
 
 function M:onPosUpdate()
+    if self._unindexed_resume_job then require('weread.ui.unindexed_resume').view_changed(self) end
     local cached_chapter=package.loaded['weread.ui.cached_chapter_open']
     if cached_chapter then cached_chapter.view_changed(self) end
     local direct_reading=package.loaded['weread.ui.native_direct_reading']
@@ -383,6 +385,7 @@ function M:onPosUpdate()
 end
 
 function M:onCloseDocument()
+    if self._unindexed_resume_job then require('weread.ui.unindexed_resume').cancel(self) end
     local chapter_search=package.loaded['weread.ui.chapter_search'];if chapter_search then chapter_search.cancel(self) end
     if self.cancelSavedChapterLoad then self:cancelSavedChapterLoad() end
     if self.cancelBookCacheStatus then self:cancelBookCacheStatus() end
@@ -778,6 +781,7 @@ function M:onSuspend()
     if self._weread_suspended then return end
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
     self._weread_suspended=true
+    if self._unindexed_resume_job then require('weread.ui.unindexed_resume').cancel(self) end
     if self.closeCacheManagement then self:closeCacheManagement() end
     if self.cancelBookCacheStatus then self:cancelBookCacheStatus() end
     if self.cancelBookCacheCleanup then self:cancelBookCacheCleanup() end

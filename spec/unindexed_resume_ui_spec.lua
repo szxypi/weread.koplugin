@@ -3,6 +3,10 @@ local UI={}
 function UI:show(value) self.top=value end
 function UI:close(value) if value.onCloseWidget then value:onCloseWidget() end end
 package.preload['ui/uimanager']=function() return UI end
+local inode=1
+package.preload['libs/libkoreader-lfs']=function() return {attributes=function()
+    return {mode='file',dev=1,ino=inode,size=4096,modification=1,change=1}
+end} end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_self,value) return value end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
 local scope_valid=true
@@ -57,13 +61,35 @@ expect(host.busy_message and not host.opened,'opening was not deferred')
 worker:complete()
 expect(host.opened=='/chapter.epub' and host.receive and not host.busy_message,'verified chapter did not open')
 local frame={local_only=true};local next_host={ui={document={file='/chapter.epub'}},settings=host.settings,
-    library_db=host.library_db,progress_sync={navigation_generation=0},detectWeReadBook=function() return '41' end,
+    library_db=host.library_db,progress_sync={navigation_generation=1,chapter_navigation_generation=0},detectWeReadBook=function() return '41' end,
     showInfo=host.showInfo}
 next_host.progress_sync.begin_file_resume=function(_self,options) assert(options.allow_missing_catalog);return frame end
 next_host.progress_sync.finish_file_resume=function(_self,value,applied) return value==frame and not applied end
 expect(host.receive{weread=next_host,document=next_host.ui.document}==true,'new reader did not retain the local-only sync gate')
 expect(host.receive{weread=next_host,document=next_host.ui.document}==false,'reader handoff was reusable')
 host.opened=nil
+expect(M.start(host,book,hint,{'/chapter.epub'}),'replacement check did not start')
+local checked=worker.task();inode=2;worker.callback(checked);inode=1
+expect(not host.opened and not host._unindexed_resume_job and host.info=='Reading position or cache changed. Please try again.',
+    'a replaced EPUB was opened after verification')
+expect(M.start(host,book,hint,{'/chapter.epub'}),'replacement handoff check did not start')
+worker:complete()
+inode=2
+expect(host.receive{weread=next_host,document=next_host.ui.document}==false,'a replaced EPUB inherited the old position frame')
+inode=1;host.opened=nil
+expect(M.start(host,book,hint,{'/chapter.epub'}),'sleep check did not start')
+local sleeping=worker
+host._weread_suspended=true;M.view_changed(host);host._weread_suspended=nil
+sleeping:complete()
+expect(not host.opened and sleeping.cancelled and not host.busy_message,'sleep let a stale result open the reader')
+local page=1
+host.ui.document={file='/current.epub',getCurrentPage=function() return page end,
+    getCurrentPos=function() return 0 end,getPageXPointer=function(_,value) return 'page-'..value end,
+    getNormalizedXPointer=function(_,value) return value end}
+expect(M.start(host,book,hint,{'/chapter.epub'}),'viewport check did not start')
+local previous_page=worker
+page=2;M.view_changed(host);previous_page:complete();host.ui.document=nil
+expect(not host.opened and previous_page.cancelled and not host.busy_message,'page change kept stale chapter verification')
 expect(M.start(host,book,hint,{'/chapter.epub'}),'changed-session verification did not start')
 local changing=worker;epoch=5;changing:complete();epoch=4
 expect(not host.opened and not host._unindexed_resume_job,'changed login epoch retained stale work')

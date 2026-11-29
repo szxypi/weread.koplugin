@@ -196,7 +196,7 @@ do
     expect(value==7,'metadata cancellation lost popup-deferred redraw')
 end
 for _,key in ipairs({'book_reading_context','_native_home_resume','_native_direct_reading',
-    '_cached_chapter_open','_read_resume_token'}) do
+    '_cached_chapter_open','_read_resume_token','_unindexed_resume_job'}) do
     local view={}
     local context={shelf_owner=view}
     local host={shelf_view=view,[key]=context}

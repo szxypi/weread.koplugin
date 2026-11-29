@@ -284,6 +284,7 @@ function M:closeWeReadUI()
     self:cancelSavedChapterLoad()
     local chapter_open=package.loaded['weread.ui.cached_chapter_open']
     if chapter_open then chapter_open.cancel(self) end
+    if self._unindexed_resume_job then require('weread.ui.unindexed_resume').cancel(self) end
     local catalog_status=package.loaded['weread.ui.catalog_download_status']
     if catalog_status then catalog_status.cancel(self) end
     local mark_navigation=package.loaded['weread.ui.my_mark_navigation']

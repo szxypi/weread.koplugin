@@ -1,6 +1,8 @@
 -- Verify a catalog-free chapter selection off the UI thread before opening it.
 local Cache=require('weread.lib.cached_book_search')
+local Open=require('weread.ui.cached_chapter_open')
 local Access=require('weread.lib.read_access')
+local Context=require('weread.lib.source_context')
 local Hint=require('weread.lib.unindexed_resume')
 local Scope=require('weread.ui.page_scope')
 local Source=require('weread.lib.position_source')
@@ -32,9 +34,15 @@ function M.cancel(host)
     local confirm=job.confirm;job.confirm=nil
     if confirm then UI:close(confirm) end
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
+    if job.pending_shelf_redraw then require('weread.ui.shelf_popup').resumeMetadata(host,job) end
+end
+function M.view_changed(host)
+    local job=host._unindexed_resume_job
+    if job and not job.origin_current() then M.cancel(host) end
 end
 function M.start(host,book,hint,paths,options)
     M.cancel(host)
+    if host._weread_suspended then return false end
     local id=tostring(book.book_id or book.bookId or '')
     local cloud=type(options)=='table' and options.cloud_view==true and id:sub(1,3)=='CB_'
     local field=cloud and 'cb_cloud_view_resume' or 'unindexed_resume'
@@ -49,21 +57,41 @@ function M.start(host,book,hint,paths,options)
         raw_sha256=hint.raw_sha256,basis=hint.basis,upload_verified=false},id,owner,auth_epoch)
     local scope=Scope.capture(host,host.shelf_view)
     local auth=host.settings:get_auth_scope()
+    local sync,document=host.progress_sync,host.ui and host.ui.document
+    local file=document and document.file
+    local generation,navigation=sync and sync.generation,sync and sync.chapter_navigation_generation
+    local function location()
+        return document and Context.location(document,host.ui.view and host.ui.view.view_mode)
+    end
+    local point=location()
     local job={id=id,hint=hint,paths=candidates,owner=owner,auth=auth,auth_epoch=auth_epoch,
-        document=host.ui and host.ui.document,session=host._reader_session_gen or 0,started=os.time()}
+        document=document,session=host._reader_session_gen or 0,started=os.time(),
+        shelf_owner=not host._book_detail_view and host.shelf_view or nil}
     local function same_auth(candidate)
         if account(candidate)~=owner or epoch(candidate)~=auth_epoch then return false end
         local current=candidate.settings:get_auth_scope()
         if not auth then return current==nil end
         return current and candidate.settings:auth_scope_matches(auth)
     end
-    local function current()
+    function job.origin_current()
         local age=os.time()-job.started
-        if host._unindexed_resume_job~=job or age<0 or age>120 or not scope() or not same_auth(host) then return false end
+        return not host._weread_suspended and age>=0 and age<=120 and scope() and same_auth(host)
+            and host.progress_sync==sync
+            and (not sync or sync.generation==generation and sync.chapter_navigation_generation==navigation)
+            and (not document or document.file==file)
+            and (not point or Context.same_location(point,location()))
+    end
+    local function current()
+        if host._unindexed_resume_job~=job or not job.origin_current() then return false end
         local latest=host.settings:get_book(id)
         local mapped=type(latest)=='table' and Access.cached_chapter(latest.cached_chapters,hint.chapter_uid)
-        local full=type(latest)=='table' and host.getFullBookCachePath and host:getFullBookCachePath(latest)
-        for _i,path in ipairs(candidates) do if path~=mapped and path~=full then return false end end
+        local full
+        for _i,path in ipairs(candidates) do
+            if path~=mapped then
+                full=full or type(latest)=='table' and host.getFullBookCachePath and host:getFullBookCachePath(latest)
+                if path~=full then return false end
+            end
+        end
         return latest and Hint.valid(latest[field],id,owner,auth_epoch)
             and same(latest[field],hint) and (cloud or no_catalog(host,latest))
     end
@@ -76,15 +104,25 @@ function M.start(host,book,hint,paths,options)
     job.busy=host.busy_message
     local started,accepted=pcall(worker.start,worker,function()
         for _i,path in ipairs(candidates) do
-            local snapshot=Cache.snapshot(path,id,hint.chapter_uid)
+            local stamp=Open.stamp(path)
+            local snapshot=stamp and Cache.snapshot(path,id,hint.chapter_uid)
             if snapshot and snapshot.identity.file_id==hint.file_id and snapshot.record.raw_sha256==hint.raw_sha256
-                and Source.coordinate_basis(snapshot.record.format)==hint.basis then return {valid=true,path=path} end
+                and Source.coordinate_basis(snapshot.record.format)==hint.basis then
+                if Open.stamp(path)~=stamp then return {changed=true} end
+                return {valid=true,path=path,stamp=stamp}
+            end
         end
         return {valid=false}
     end,function(result)
         if not current() then if host._unindexed_resume_job==job then M.cancel(host) end;return end
         local path=type(result)=='table' and result.path
         local candidate=false;for _i,value in ipairs(candidates) do if value==path then candidate=true end end
+        if type(result)=='table' and (result.changed or result.valid==true and candidate
+            and (type(result.stamp)~='string' or Open.stamp(path)~=result.stamp)) then
+            M.cancel(host)
+            host:showInfo(_('Reading position or cache changed. Please try again.'))
+            return
+        end
         if type(result)~='table' or result.valid~=true or not candidate then
             if job.busy and host.busy_message==job.busy then host:closeBusy() end
             job.busy=nil
@@ -118,14 +156,16 @@ function M.start(host,book,hint,paths,options)
         host:openFile(path,function(reader)
             if used then return false end;used=true
             local next_host=reader and reader.weread
-            local document=reader and reader.document
-            if not next_host or not document or not next_host.ui or document~=next_host.ui.document or document.file~=path
+            local opened_document=reader and reader.document
+            if not next_host or not opened_document or not next_host.ui
+                or opened_document~=next_host.ui.document or opened_document.file~=path
                 or not same_auth(host) or not same_auth(next_host)
                 or (host._reader_session_gen or 0)~=job.session+(job.document and 1 or 0)
                 or tostring(next_host:detectWeReadBook() or '')~=id or not next_host.progress_sync
-                or next_host.progress_sync.navigation_generation~=0 or next_host.progress_sync.pending_jump
+                or next_host.progress_sync.chapter_navigation_generation~=0 or next_host.progress_sync.pending_jump
                 or next_host.progress_sync.verified or next_host.cloud_source_request then return false end
-            local snapshot=Source.document_metadata(document,id,hint.chapter_uid)
+            local snapshot=Open.matches_opened_file(path,result.stamp)
+                and Source.document_metadata(opened_document,id,hint.chapter_uid)
             if not snapshot or snapshot.identity.file_id~=hint.file_id or snapshot.record.raw_sha256~=hint.raw_sha256
                 or Source.coordinate_basis(snapshot.record.format)~=hint.basis then
                 next_host:showInfo(_('Could not verify the saved chapter. Search downloaded chapters again or choose another chapter.'))

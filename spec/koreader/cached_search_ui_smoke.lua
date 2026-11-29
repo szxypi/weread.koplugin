@@ -86,8 +86,58 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
     local socket=require('socket');local FM=require('apps/filemanager/filemanager')
     FM:showFiles(home);UI:shiftScheduledTasksBy(-1e9);UI:handleInput()
     local host=assert(FM.instance.weread)
+    local Reader=require('apps/reader/readerui')
+    if not stale then
+        local Cache=require('weread.lib.cached_book_search')
+        local lfs=require('libs/libkoreader-lfs')
+        local scan,pid=Cache.snapshot,tonumber(ffi.C.getpid())
+        local reached,release=home..'/resume-verified',home..'/resume-release'
+        local function touch(name) assert(assert(io.open(name,'wb')):close()) end
+        local function wait(test)
+            local limit=socket.gettime()+15
+            while not test() do
+                UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+                assert(socket.gettime()<limit,'catalog-free reopen verification timed out')
+            end
+        end
+        Cache.snapshot=function(filename,...)
+            local value=scan(filename,...)
+            if filename==path then
+                assert(tonumber(ffi.C.getpid())~=pid,'source verification blocked the interface')
+                touch(reached)
+                local limit=socket.gettime()+12
+                while not lfs.attributes(release) do
+                    assert(socket.gettime()<limit);socket.sleep(.01)
+                end
+            end
+            return value
+        end
+        local notice
+        local show=host.showInfo
+        host.showInfo=function(_,message) notice=message end
+        assert(host:startBookReading(persisted))
+        wait(function() return lfs.attributes(reached)~=nil end)
+        host:onSuspend()
+        assert(host._weread_suspended and not host._unindexed_resume_job and not host.busy_message and not Reader.instance)
+        host:onResume()
+        assert(os.remove(reached))
+        assert(host:startBookReading(persisted))
+        wait(function() return lfs.attributes(reached)~=nil end)
+        local original=path..'.original'
+        assert(os.rename(path,original))
+        local original_file=assert(io.open(original,'rb'))
+        local replacement=assert(io.open(path,'wb'))
+        assert(replacement:write(assert(original_file:read('*a'))))
+        assert(replacement:close());assert(original_file:close())
+        touch(release)
+        wait(function() return not host._unindexed_resume_job end)
+        assert(not Reader.instance and notice==require('weread.lib.plugin_util').tr('Reading position or cache changed. Please try again.'),
+            'catalog-free resume opened a replacement file after verification')
+        assert(os.rename(original,path))
+        Cache.snapshot=scan;host.showInfo=show
+    end
     assert(host:startBookReading(persisted))
-    local Reader=require('apps/reader/readerui');local deadline=socket.gettime()+45
+    local deadline=socket.gettime()+45
     if stale then
         local label=require('weread.lib.i18n').tr('Could not verify the saved chapter. Open a cached copy instead?')
         local function confirmation()
