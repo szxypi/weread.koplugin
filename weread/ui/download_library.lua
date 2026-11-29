@@ -27,6 +27,15 @@ local function collect(host, current)
     local saved = host.settings:download_books()
     local shelf = host.library_db:getShelf() or {}
     local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
+    local cache, native_current, native_entries, native_complete
+    local native_downloads={}
+    if scope and host.settings.auth_scope_matches
+        and require('weread.lib.native_position_contract').account_key(scope.vid)==account then
+        native_current=function() return current() and host.settings:auth_scope_matches(scope) end
+        cache=require('weread.lib.native_direct_cache')
+        native_entries,native_complete=cache.list_books(host.settings,scope.vid,nil,native_current)
+        for _,entry in ipairs(native_entries) do native_downloads[entry.book_id]=true end
+    end
     local records={}
     if scope then
         for _,kind in ipairs({'eink','standard','selected'}) do
@@ -46,7 +55,8 @@ local function collect(host, current)
         local record, conflict = ReadAccess.cached_book(saved, id)
         if conflict then return end
         local downloaded = host:bookRecordHasDownload(record)
-        local native_cached = saved_native or host:nativeChapterCachePresent(id, current)
+        local native_cached = saved_native or native_downloads[id]
+            or cache and not native_complete and host:nativeChapterCachePresent(id, current)
         if not (downloaded or native_cached or books[id]~=nil) then return end
         row.bookId = id
         if row.title == '' then row.title = id end
@@ -68,19 +78,17 @@ local function collect(host, current)
         local record = id and ReadAccess.cached_book(saved, id)
         if owned(record, account) then append(id, record) end
     end
-    if scope and host.settings.auth_scope_matches
-        and require('weread.lib.native_position_contract').account_key(scope.vid)==account then
-        local function native_current()
-            return current() and host.settings:auth_scope_matches(scope)
-        end
-        local cache=require('weread.lib.native_direct_cache')
-        for _,entry in ipairs(cache.list_books(host.settings,scope.vid,seen,native_current)) do
+    if cache then
+        if not native_complete then native_entries=cache.list_books(host.settings,scope.vid,seen,native_current) end
+        for _,entry in ipairs(native_entries) do
             local id=entry.book_id
-            local metadata=host.library_db.getBook and host.library_db:getBook(id)
-            if not metadata or type(metadata.title)~='string' or metadata.title=='' then
-                metadata=cache.book_metadata(host.settings,scope.vid,entry,native_current) or metadata
+            if not seen[id] then
+                local metadata=host.library_db.getBook and host.library_db:getBook(id)
+                if not metadata or type(metadata.title)~='string' or metadata.title=='' then
+                    metadata=cache.book_metadata(host.settings,scope.vid,entry,native_current) or metadata
+                end
+                append(id,metadata or {bookId=id,title=T(_('Book ID: %1'),id)},true)
             end
-            append(id,metadata or {bookId=id,title=T(_('Book ID: %1'),id)},true)
         end
     end
     local plans={}

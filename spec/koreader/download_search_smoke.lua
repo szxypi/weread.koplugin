@@ -27,6 +27,8 @@ return function(host,path,evidence)
     Downloads.clearBrowsePosition()
     local settings=host.settings
     local files,native,connected,request=settings.download_books,host.nativeChapterCachePresent,host.isNetworkConnected,host.client.request
+    local Cache=require('weread.lib.native_direct_cache')
+    local list_books=Cache.list_books
     host.isNetworkConnected=function() return false end
     host.client.request=function() error('offline download searches made a network request') end
     settings.download_books=function(self)
@@ -38,11 +40,14 @@ return function(host,path,evidence)
         end
         return rows
     end
-    host.nativeChapterCachePresent=function(self,id,...)
-        local number=tonumber(id)
-        if number and number>961000 and number<=961512 then return number%2==0 end
-        return native(self,id,...)
+    Cache.list_books=function(book_settings,vid,known,current)
+        assert(known==nil and tonumber(ffi.C.getpid())~=parent,'native inventory did not run once in the worker')
+        local rows,complete=list_books(book_settings,vid,known,current)
+        assert(complete)
+        for index=2,512,2 do rows[#rows+1]={book_id=tostring(961000+index)} end
+        return rows,complete
     end
+    host.nativeChapterCachePresent=function() error('bulk inventory repeated a book directory lookup') end
     local match,slow,fail=Browse.match,true,false
     Browse.match=function(rows,query,normalize)
         if query~='' then
@@ -119,16 +124,62 @@ return function(host,path,evidence)
     local closing_job=assert(host._download_library_job)
     host:closeWeReadUI()
     assert(not host._download_library_job and not closing_job.worker.job and not host.shelf_view)
-    assert(request_bytes()==original_requests,'offline download search reached the mock service')
     Browse.match=match
-    settings.download_books,host.nativeChapterCachePresent=files,native
+    Cache.list_books=list_books
+    local scope=assert(settings:get_auth_scope())
+    local digest=require('weread.lib.crypto').sha256_hex
+    local function current() return settings:auth_scope_matches(scope) end
+    local html='<p>Verified local download inventory.</p>'
+    local paths={}
+    local off_shelf={'962001','962002','962003','962004'}
+    local native_ids={'961002',unpack(off_shelf)}
+    for _,id in ipairs(native_ids) do
+        paths[#paths+1]=assert(Cache.publish(settings,scope.vid,{book_id=id,title='Local book '..id,author='Local author'},
+            {chapterUid='1',chapterIdx=1,title='Chapter 1'},{book_id=id,chapter_uid='1',book_version=1,
+                catalog_sha256=digest('downloaded catalog'),reading_catalog_sha256=digest('downloaded catalog'),
+                source_sha256=digest(html),source_channel='eink',coordinate_source_authoritative=false,
+                missing_images=0,xhtml=html,css='',assets={}},current)).path
+    end
+    local book_dir=assert(Cache.book_directory(settings,scope.vid,'961002'))
+    local account_dir,book_hash=book_dir:match('^(.*)/([^/]+)$')
+    assert(os.remove(account_dir..'/.native-presence-'..book_hash))
+    assert(not Cache.present(settings,scope.vid,'961002'))
+    assert(db:putProfileState(Browse.KEY,Browse.new()));Downloads.clearBrowsePosition()
+    local function check_inventory()
+        Downloads.show(host)
+        local view=ready()
+        local by_id={}
+        for _,row in ipairs(view.books) do assert(not by_id[row.bookId]);by_id[row.bookId]=row end
+        assert(by_id['961002']._download_eink and by_id['961002']._download_standard)
+        for _,id in ipairs(off_shelf) do
+            assert(by_id[id]._download_eink and not by_id[id]._download_standard and by_id[id].title=='Local book '..id)
+        end
+    end
+    check_inventory()
+    assert(Cache.present(settings,scope.vid,'961002'),'inventory did not repair the missing presence marker')
+    host.nativeChapterCachePresent=native
+    local max_books=Cache.MAX_BOOKS
+    Cache.MAX_BOOKS=#off_shelf
+    local rows,complete=list_books(settings,scope.vid,nil,current)
+    assert(not complete and #rows==0,'excess account directories produced a partial inventory')
+    check_inventory()
+    Cache.MAX_BOOKS=max_books
+    local foreign,foreign_complete=list_books(settings,'12345678',nil,function() return true end)
+    assert(foreign_complete and #foreign==0,'native inventory crossed account directories')
+    local cancelled,cancelled_complete=list_books(settings,scope.vid,nil,function() return false end)
+    assert(not cancelled_complete and #cancelled==0,'stale native inventory returned cached books')
+    for _,file in ipairs(paths) do assert(os.remove(file)) end
+    host:closeWeReadUI()
+    assert(request_bytes()==original_requests,'offline download search reached the mock service')
+    settings.download_books=files
     host.isNetworkConnected,host.client.request=connected,request
     assert(db:putProfileState(Browse.KEY,original_browse))
     Downloads.clearBrowsePosition()
     local report=assert(io.open(evidence..'/download-search.json','wb'))
     report:write(host.client:json_encode{result='PASS',synthetic_only=true,matches=512,both=256,
         worker=true,heartbeat=true,cancel_preserved_page=true,failed_search_preserved_results=true,
-        return_reused_results=true,offline_reopen=true,close_stopped_search=true,network_requests=0})
+        return_reused_results=true,offline_reopen=true,close_stopped_search=true,network_requests=0,
+        bulk_inventory=true,over_limit_fallback=true,presence_repaired=true,foreign_account_empty=true})
     report:close()
     print('PASS: cancellable download search in child, paging, copy filters, return and offline reopen')
 end

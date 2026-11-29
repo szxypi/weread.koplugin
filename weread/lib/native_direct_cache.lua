@@ -479,30 +479,31 @@ function M.present(settings,account,book_id,repair_current,allow_read)
         and repair_presence(lfs,book_dir,settings,account,book_id,repair_current)
 end
 
--- Discover books that have no shelf or library record. The worker returns
--- one candidate per account-owned directory; opening still verifies its EPUB.
+-- Return one candidate per account-owned directory. A full inventory also
+-- repairs missing presence markers. The second result distinguishes an empty
+-- inventory from a scan that could not finish.
 function M.list_books(settings,account,known,current)
     local root=Path.root(settings)
     if not root or type(account)~='string' or NativeProtocol.id(account)~=account
-        or type(known)~='table' or type(current)~='function' or current()~=true then return {} end
+        or known~=nil and type(known)~='table' or type(current)~='function' or current()~=true then return {},false end
     local lfs,account_dir=owned_account_dir(settings,root,Crypto.sha256_hex('native-direct-account\0'..account))
-    if not lfs then return {} end
+    if not lfs then return {},true end
     local excluded={}
-    for id in pairs(known) do excluded[Crypto.sha256_hex('native-direct-book\0'..id)]=true end
+    for id in pairs(known or {}) do excluded[Crypto.sha256_hex('native-direct-book\0'..id)]=true end
     local ok,entries=pcall(function()
         local names={}
         local visited=0
         for name in lfs.dir(account_dir) do
             visited=visited+1
-            if visited>M.MAX_BOOKS*3 or visited%32==0 and current()~=true then return {} end
+            if visited>M.MAX_BOOKS*3 or visited%32==0 and current()~=true then return nil end
             if hash(name) and not excluded[name] then
-                if #names>=M.MAX_BOOKS then return {} end
+                if #names>=M.MAX_BOOKS then return nil end
                 names[#names+1]=name
             end
         end
         local rows={}
         for index,book_hash in ipairs(names) do
-            if index%32==0 and current()~=true then return {} end
+            if index%32==0 and current()~=true then return nil end
             local book_dir=account_dir..'/'..book_hash
             local attr=mode(lfs,book_dir)
             if attr and attr.mode=='directory' then
@@ -510,13 +511,14 @@ function M.list_books(settings,account,known,current)
                 local entry=presence_entry(lfs,book_dir,nil,account,key,copy)
                 if not entry or Crypto.sha256_hex('native-direct-book\0'..entry.book_id)~=book_hash then
                     entry=find_presence(lfs,book_dir,account,nil,current,book_hash)
+                    if entry and not known then save_presence(settings,account,entry.book_id,entry,current) end
                 end
                 if entry then rows[#rows+1]=entry end
             end
         end
-        return current()==true and rows or {}
+        return current()==true and rows or nil
     end)
-    return ok and entries or {}
+    return ok and entries or {},ok and entries~=nil
 end
 
 local function display_field(opf,field)
