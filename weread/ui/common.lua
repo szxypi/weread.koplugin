@@ -38,10 +38,12 @@ function M:showInfo(text)
 end
 
 function M:showTransientInfo(text, timeout)
-    UIManager:show(InfoMessage:new{
+    local message = InfoMessage:new{
         text = text,
         timeout = timeout or 2,
-    })
+    }
+    UIManager:show(message)
+    return message
 end
 
 function M:showBusy(text, on_cancel)

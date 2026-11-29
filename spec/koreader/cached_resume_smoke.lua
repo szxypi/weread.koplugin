@@ -76,6 +76,14 @@ local function fallback_warning(accept)
     tick()
 end
 local function book(host) return assert(host.settings:get_book(id)) end
+local function replace_with_identical_file(path)
+    local original=path..'.original'
+    assert(os.rename(path,original))
+    local input=assert(io.open(original,'rb'))
+    local output=assert(io.open(path,'wb'))
+    assert(output:write(assert(input:read('*a'))));assert(output:close());assert(input:close())
+    return original
+end
 local function patch(host,values)
     local books=host.settings:get('books',{});local latest=book(host)
     for key,value in pairs(values) do if value==false then latest[key]=nil else latest[key]=value end end
@@ -769,11 +777,7 @@ if not cb_resume then
     assert(not host._cached_chapter_open and not host._book_detail_view and not Reader.instance)
     host,view=detail()
     local release=hold_check('replace')
-    local original_path=second..'.original'
-    assert(os.rename(second,original_path))
-    local input=assert(io.open(original_path,'rb'))
-    local output=assert(io.open(second,'wb'))
-    assert(output:write(assert(input:read('*a'))));assert(output:close());assert(input:close())
+    local original_path=replace_with_identical_file(second)
     touch(release)
     pump(function() return not host._cached_chapter_open end)
     local notice=UI:getTopmostVisibleWidget()
@@ -1083,12 +1087,36 @@ if handoff_position then
     assert(Reader.instance==reader and reader.document.file==full and not current._read_resume_token)
     report.cancelled_live_file_open=true
 
+    do
+        local was_offline=offline;offline=true
+        Task.capture=function(input) socket.sleep(.8);return capture(input) end
+        reader.rolling:onGotoXPointer(located.xpointer)
+        current.source_position:on_view_changed(true)
+        assert(current:openFile(first,nil,book(current)))
+        pump(function() return current.source_position.worker and current.source_position.worker.job~=nil end)
+        local page=reader:getCurrentPage()
+        local navigation=current.progress_sync.navigation_generation
+        local original=replace_with_identical_file(first)
+        Task.capture=capture
+        pump(function() return not current._read_resume_token end)
+        local notice=UI:getTopmostVisibleWidget()
+        assert(Reader.instance==reader and reader.document.file==full and reader:getCurrentPage()==page
+            and current.progress_sync.navigation_generation==navigation
+            and notice.text==tr('Reading position or cache changed. Please try again.'),
+            'a file replaced during source preparation changed the active reader or its position')
+        UI:close(notice)
+        assert(os.rename(original,first))
+        offline=was_offline
+        report.replaced_file_during_live_open_rejected=true
+    end
+
     reader.rolling:onGotoXPointer(located.xpointer)
     current.source_position:on_view_changed(true)
     local location=assert(require('weread.lib.source_context').location(reader.document,reader.view.view_mode))
     local live_expected=assert(live_index:capture(location.xpointer)).co
     assert(not current.source_position:current())
-    assert(current:openFile(first,nil,book(current)))
+    clean(reader)
+    assert(current:openFile(first,nil,book(current),function() return UI:getTopmostVisibleWidget()==reader end))
     assert(Reader.instance==reader and current._read_resume_token and not current._read_resume_token.dispatched)
     pump(function() return Reader.instance and Reader.instance.document.file==first
         and Reader.instance.weread.progress_sync:current_source_target()~=nil end)

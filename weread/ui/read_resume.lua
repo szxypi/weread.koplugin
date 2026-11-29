@@ -58,8 +58,17 @@ function M.bind(document,position,view,owner,frame,recreated)
     target.file_id,target.render_path,target.book_version=record.file_id,record.render_path,record.book_version
     return target
 end
+local function close_preparing_notice(token)
+    local notice=token.preparing_notice
+    if not notice then return end
+    token.preparing_notice=nil
+    local UI=require('ui/uimanager')
+    if UI:isWidgetShown(notice) then UI:close(notice) end
+end
 function M.cancel(host)
+    local token=host._read_resume_token
     host._read_resume_token=nil
+    if token then close_preparing_notice(token) end
 end
 function M.on_close(host)
     local token=host._read_resume_token
@@ -113,9 +122,27 @@ function M.open(host,path,book,dispatch,is_target_current,recreated_position)
         return (host.ui and host.ui.document)==document and (host._reader_session_gen or 0)==token.session
             and (not document or (marker(host)==token.marker and Context.same_location(token.location,Context.location(document,mode(host)))))
     end
-    local function launch(position,view)
-        if not valid_parent(false) then return end
+    local file_current
+    local function ready(check_origin)
+        if token.dispatched or not valid_parent(false) then return false end
+        close_preparing_notice(token)
+        if (not check_origin or not is_target_current or is_target_current())
+            and (not file_current or file_current()) then return true end
+        if host._read_resume_token==token then M.cancel(host) end
+        return false
+    end
+    local function launch(position,view,depart)
+        if not ready(true) then return end
         position=M.position(position,id)
+        if position and depart then
+            local sync=host.progress_sync
+            local paused=pcall(sync.begin_file_resume_departure,sync)
+            -- This transition advances navigation itself. Recheck the file
+            -- independently of the caller's original navigation generation.
+            token.navigation=sync.navigation_generation
+            if not ready(false) then return end
+            if not paused then position=nil end
+        end
         if not position then host._read_resume_token=nil;dispatch();return end
         token.dispatched=true
         local used=false
@@ -158,23 +185,25 @@ function M.open(host,path,book,dispatch,is_target_current,recreated_position)
     end
     local live=host.progress_sync and document and tostring(host:detectWeReadBook() or '')==id
     if live and host.source_position then
-        if not host.source_position:current() and host.showTransientInfo then
-            host:showTransientInfo(_('Preparing book for reading...'),1)
+        local stamp=require('weread.ui.cached_chapter_open').stamp
+        local expected=stamp(path)
+        file_current=function()
+            if expected and stamp(path)==expected then return true end
+            if host.showInfo then host:showInfo(_('Reading position or cache changed. Please try again.')) end
+            return false
         end
+        if not expected then ready(false);return false end
         local function prepared(position)
-            if not valid_parent(false) then return end
-            if is_target_current and not is_target_current() then M.cancel(host);return end
+            if not ready(true) then return end
             local saved=pcall(host.progress_sync.checkpoint_local,host.progress_sync,'file_resume_prepare',position)
-            if not saved then launch(nil);return end
-            if M.position(position,id) then
-                local paused=pcall(host.progress_sync.begin_file_resume_departure,host.progress_sync)
-                if not paused then launch(nil);return end
-                token.navigation=host.progress_sync.navigation_generation
-            end
-            launch(position)
+            launch(saved and position or nil,nil,true)
         end
         local called=pcall(host.source_position.check,host.source_position,prepared)
-        if not called and valid_parent(false) then launch(nil) end
+        if not called then
+            launch(nil)
+        elseif host._read_resume_token==token and not token.dispatched and host.showTransientInfo then
+            token.preparing_notice=host:showTransientInfo(_('Preparing book for reading...'),1)
+        end
     else
         launch(M.from_book(host.settings:get_book(id) or book,owner))
     end

@@ -1,10 +1,19 @@
 package.path='./?.lua;'..package.path
-package.preload['ui/uimanager']=function() return {} end
+package.preload['ui/uimanager']=function()
+    return {isWidgetShown=function(_,widget) return widget.visible end,
+        close=function(_,widget) widget.visible=false end}
+end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
 local Resume=require('weread.ui.read_resume')
 local Source=require('weread.lib.position_source')
 local Identity=require('weread.lib.book_file_identity')
 local Crypto=require('weread.lib.crypto')
+local file_stamp
+package.preload['libs/libkoreader-lfs']=function()
+    return {attributes=function()
+        return {mode='file',dev=1,ino=file_stamp,size=1,modification=1,change=1}
+    end}
+end
 local checks=0
 local function expect(value,why) checks=checks+1;assert(value,why) end
 local function copy(value)
@@ -86,6 +95,7 @@ invalid=copy(book);invalid.pending_upload_position.book_id='900002';invalid.last
 expect(Resume.from_book(invalid,'owner').chapter_offset==21,'foreign book pending point accepted')
 
 local function hosts(live,selected_book)
+    file_stamp=1
     local new,doc=fixture('web_xhtml',8,'new')
     local state={owner='owner',epoch=1,clock=10,opens=0,finished=0,started=0,departures=0,checkpoints=0}
     local settings={get_auth_scope=function() return {vid='900000',epoch=state.epoch} end,
@@ -163,6 +173,49 @@ guarded_state.prepared(copy(original))
 expect(guarded_state.opens==0 and guarded_state.checkpoints==0 and guarded_state.departures==0
     and not guarded_parent._read_resume_token,
     'an unavailable target changed local progress during the deferred open')
+for _,failure in ipairs({'source_check','checkpoint','departure'}) do
+    local data={hosts(true)};parent,state,dispatch=data[1],data[3],data[4]
+    function parent:showInfo(message) state.warning=message end
+    if failure=='source_check' then
+        parent.source_position.check=function() file_stamp=2;error('source preparation failed') end
+    elseif failure=='checkpoint' then
+        parent.progress_sync.checkpoint_local=function() file_stamp=2 end
+    else
+        parent.progress_sync.begin_file_resume_departure=function(sync)
+            sync.navigation_generation=sync.navigation_generation+1
+            file_stamp=2
+        end
+    end
+    Resume.open(parent,'/new.epub',book,dispatch)
+    if state.prepared then state.prepared(copy(original)) end
+    expect(state.opens==0 and state.departures==0 and not parent._read_resume_token
+        and state.warning=='Reading position or cache changed. Please try again.',
+        'replacement during '..failure..' opened the unverified file')
+end
+do
+    local data={hosts(true)};parent,state,dispatch=data[1],data[3],data[4]
+    local sync=parent.progress_sync
+    function parent:showTransientInfo() error('immediate handoff displayed a preparation notice') end
+    sync.begin_file_resume_departure=function() sync.navigation_generation=sync.navigation_generation+1 end
+    parent.source_position.check=function(_,callback)
+        callback(copy(original))
+        callback(copy(original))
+        error('source preparation failed after delivering')
+    end
+    Resume.open(parent,'/new.epub',book,dispatch,function() return sync.navigation_generation==0 end)
+    expect(state.opens==1 and state.callback and state.checkpoints==1
+        and parent._read_resume_token and parent._read_resume_token.dispatched,
+        'repeated delivery or source failure dispatched a second open')
+end
+do
+    local data={hosts(true)};parent,state,dispatch=data[1],data[3],data[4]
+    local notice={}
+    function parent:showTransientInfo() notice.visible=true;return notice end
+    Resume.open(parent,'/new.epub',book,dispatch,function() return not notice.visible end)
+    expect(notice.visible and state.opens==0,'deferred handoff bypassed the preparation notice')
+    state.prepared(copy(original))
+    expect(state.opens==1 and notice.visible==false,'the preparation notice invalidated its own handoff')
+end
 local storage_data={hosts(true)};parent,state,dispatch=storage_data[1],storage_data[3],storage_data[4]
 Resume.open(parent,'/new.epub',book,dispatch)
 parent.progress_sync.checkpoint_local=function() error('synthetic storage failure') end
