@@ -600,7 +600,7 @@ local function present(host,owner,request,saved_note_id,highlight_draft)
     -- Draft selection remains bound to its token while a missing reference is
     -- loaded; a later user action or popup prevents an unsolicited editor.
     if request and (owner.value or request.selection) then
-        require('weread.ui.thought_editor').resume(host,owner,request.key,request.token,current,render)
+        require('weread.ui.thought_editor').resume(host,owner,request.key,request.token,current,render,request.local_source)
     elseif not owner.value then
         refresh(host,owner,request,true)
     end
@@ -689,6 +689,8 @@ function M.open(host,id,variant,options)
         or not require('weread.lib.thought_edit_contract').hash(request.key)
         or type(request.token)~='string' or #request.token~=32 or not request.token:match('^[a-f0-9]+$')
         or request.operation~='create' and request.operation~='edit' or type(request.selection)~='boolean'
+        or request.local_source~=nil and (not request.selection or request.operation~='create'
+            or type(request.local_source)~='table' or type(request.local_source.file)~='string')
         or variant=='bookmarks' or (request.operation=='edit')~=(variant=='thoughts')) then return false end
     local owner=new_owner(host,id,variant)
     if not owner then host:showInfo(_('Please scan the QR code to log in first.'));return false end

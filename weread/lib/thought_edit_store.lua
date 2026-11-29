@@ -211,11 +211,13 @@ local function read_drafts(self,task,empty)
     if not ok then return nil,'storage' end
     return value
 end
-local function list_drafts(self,project)
+local function list_drafts(self,project,book)
     return read_drafts(self,function(db)
-        local stmt=db:prepare(DRAFT_SELECT..self.draft_table..' ORDER BY serial DESC LIMIT ?')
+        local filter=book and " WHERE book_id=? AND operation='create' AND reference_id LIKE 'selection:%'" or ''
+        local stmt=db:prepare(DRAFT_SELECT..self.draft_table..filter..' ORDER BY serial DESC LIMIT ?')
         local values={};local ok=pcall(function()
-            local row=stmt:bind(M.MAX_DRAFTS+1):step()
+            if book then stmt:bind(book,M.MAX_DRAFTS+1) else stmt:bind(M.MAX_DRAFTS+1) end
+            local row=stmt:step()
             while row do
                 if #values>=M.MAX_DRAFTS then error('thought_store/draft',0) end
                 local draft=decode_draft(self,row)
@@ -233,6 +235,14 @@ function M:draft_previews()
         return {draft_key=draft.draft_key,book_id=draft.book_id,token=draft.token,
             preview=Protocol.utf8_substr(draft.content,60):gsub('[%z%c]',' ')}
     end)
+end
+function M:selection_previews(book)
+    if not require('weread.lib.my_cloud_marks').display_id(book) then return {} end
+    local Protocol=require('weread.lib.protocol')
+    return list_drafts(self,function(draft)
+        return {draft_key=draft.draft_key,token=draft.token,reference_id=draft.reference_id,base_hash=draft.base_hash,
+            preview=Protocol.utf8_substr(draft.content,60):gsub('[%z%c]',' ')}
+    end,book)
 end
 function M:draft(key)
     if not Contract.hash(key) then return nil end

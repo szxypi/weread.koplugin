@@ -9,6 +9,8 @@ local Dom=require('weread.lib.source_dom')
 local Span=require('weread.lib.my_mark_span')
 local Point=require('weread.lib.bookmark_point')
 local Contract=require('weread.lib.mark_edit_contract')
+local Selection=require('weread.lib.selection_reference')
+local Thought=require('weread.lib.thought_edit_contract')
 local M={BATCH=math.min(Span.MAX_BATCH,Point.MAX_BATCH),MAX_NATIVE_BYTES=512*1024}
 function M.load(client,library,book,access,online)
     local store=Cache:new(library,client);local saved=store:read(book)
@@ -29,8 +31,25 @@ function M.load_thoughts(client,library,book,access,online)
     end
     return {snapshot=saved or false,refreshed=false}
 end
-local function project_rows(raw,book,uid,format,metadata,rows,omit_initial_bom)
+local function project_rows(raw,book,uid,format,metadata,input,sha,omit_initial_bom)
     local result={metadata=metadata,rows={}}
+    local rows,raw_spans={}
+    for _,row in ipairs(input) do
+        if row.draft_thought_hash then
+            local ref=Selection.parse(row.draft_reference)
+            if ref and ref.chapter_uid==uid and ref.raw_sha256==sha and ref.range==row.range then
+                if format=='web_xhtml' and not raw_spans then
+                    raw_spans=require('weread.lib.annotation_source').index(raw,{body_only=true})
+                end
+                local quote=Selection.quote(raw,ref.range,format,raw_spans)
+                local anchored={bookmarkId=row.draft_reference,type=1,chapterUid=tonumber(uid),range=ref.range,markText=quote}
+                if quote and #quote<=4096 and Thought.reference_hash('create',anchored)==row.draft_thought_hash then
+                    anchored.bookmarkId=row.bookmarkId;anchored.draft_thought_hash=row.draft_thought_hash
+                    rows[#rows+1]=anchored
+                end
+            end
+        else rows[#rows+1]=row end
+    end
     local spans=Span.prepare_batch(raw,book,uid,rows,format,omit_initial_bom)
     if not spans then error('personal_marks/scope',0) end
     local points=Point.prepare_batch(raw,book,uid,rows,format,omit_initial_bom)
@@ -45,7 +64,8 @@ local function project_rows(raw,book,uid,format,metadata,rows,omit_initial_bom)
             local span=spans[index]
             if span then
                 result.rows[#result.rows+1]={bookmarkId=row.bookmarkId,reference_hash=Contract.row_hash(row),
-                    first_anchor=span.first_anchor,last_anchor=span.last_anchor,normalized_sha256=span.normalized_sha256}
+                    first_anchor=span.first_anchor,last_anchor=span.last_anchor,normalized_sha256=span.normalized_sha256,
+                    draft_quote=row.draft_thought_hash and row.markText or nil}
             end
         end
     end
@@ -65,7 +85,7 @@ function M.prepare(file,book,metadata,rows,read)
     local verified=Source.verify_snapshot{metadata=metadata,identity=identity,book_id=book,chapter_uid=record.chapter_uid,
         raw=members[Source.raw_path(record.raw_sha256)],rendered=members[record.render_path]}
     if not verified then error('personal_marks/source',0) end
-    return project_rows(verified.raw,book,record.chapter_uid,record.format,metadata,rows)
+    return project_rows(verified.raw,book,record.chapter_uid,record.format,metadata,rows,record.raw_sha256)
 end
 -- A direct chapter has no Web archive metadata. Its pinned cache entry was
 -- verified by the reader worker; uncached bytes require both source channels.
@@ -101,7 +121,7 @@ function M.prepare_direct(client,settings,library,file,entry,metadata,rows,onlin
     end
     if not raw or not settings:auth_scope_matches(scope) then error('personal_marks/source',0) end
     format=format or 'web_xhtml'
-    local result=project_rows(raw,entry.book_id,entry.chapter_uid,format,metadata,rows,true)
+    local result=project_rows(raw,entry.book_id,entry.chapter_uid,format,metadata,rows,entry.source_sha256,true)
     result.format=format
     return result
 end

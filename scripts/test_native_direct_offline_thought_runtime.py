@@ -47,6 +47,7 @@ def run(runtime,plain_text=False,unindexed=False):
                         return list(server.calls)
                     if unindexed:
                         reader('selection_direct_thought_offline_draft',True,credential_state='missing_native')
+                        reader('selection_direct_inline_draft',True,link_up=True)
                         reader('selection_direct_notebook_draft',True,credential_state='missing_native')
                         db_path,=(root/'weread').glob('library-*.db')
                         def drafts():
@@ -54,6 +55,7 @@ def run(runtime,plain_text=False,unindexed=False):
                                 return db.execute('SELECT reference_id,base_hash,content FROM thought_drafts').fetchall()
                         original=drafts();assert len(original)==1
                         native_source.write_bytes(b'tampered')
+                        reader('selection_direct_inline_draft_missing',True,link_up=True)
                         reader('selection_direct_notebook_draft_missing',True)
                         assert drafts()==original
                         native_source.write_bytes(native_raw)
@@ -62,6 +64,7 @@ def run(runtime,plain_text=False,unindexed=False):
                         assert not any(path=='/review/add' for _,_,path in calls) and drafts()==original
                         calls=reader('selection_direct_thought_offline_submit',False)
                         assert sum(path=='/review/add' for _,_,path in calls)==1 and server.review is not None and not drafts()
+                        assert server.review['content']=='Synthetic private thought revised'
                         server.review=None
                         reader('selection_direct_thought_offline_draft',True)
                         calls=reader('selection_direct_notebook_draft_submit',False)

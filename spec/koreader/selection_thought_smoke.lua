@@ -161,6 +161,33 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
     local owner=open();owner.editor.input:setInputText(content);tap(owner,'save_thought_draft')
     assert(request('/__state').selection_posts==0 and #journal:drafts()==1)
     shot('selection-thought-offline-draft');Selection.cancel(plugin);clean_popups(reader)
+    local display=assert(plugin._personal_marks)
+    local lane=display.local_marks
+    pump(function() return lane.complete and #lane.overlay.records==1 end)
+    local local_mark=lane.overlay.records[1];assert(local_mark.draft.thought and local_mark.style==4)
+    reader.rolling:onGotoXPointer(local_mark.pos0);UI:forceRePaint()
+    local box=assert(lane.overlay.visible[1]).rect
+    shot('selection-thought-local-underline')
+    assert(plugin:_onXPointerOverlayTap{pos={x=box.x+box.w/2,y=box.y+box.h/2}})
+    if display.picker then
+        local found
+        for _,item in ipairs(display.picker.item_table) do
+            if item.my_note_kind=='thought_draft' then found=true;item.callback();break end
+        end
+        assert(found,'overlap picker did not distinguish the local thought')
+    end
+    pump(function() return plugin._my_marks_owner and plugin._my_marks_owner.editor and plugin._my_marks_owner.editor.input end)
+    assert(plugin._my_marks_owner.editor.input:getInputText()==content)
+    plugin:cancelMyCloudMarks();clean_popups(reader)
+    reader.rolling:onGotoXPointer(origin);UI:forceRePaint()
+    owner=open(true);row(owner,'Local thought drafts')
+    pump(function() return owner.editor and owner.editor.dialog and owner.editor.dialog.item_table end)
+    owner.editor.dialog.item_table[1].callback();tap(owner,'delete_thought_draft')
+    pump(function() return lane.complete end)
+    assert(#journal:drafts()==0 and #lane.overlay.records==0,'deleted thought draft remained on its paragraph')
+    Selection.cancel(plugin);clean_popups(reader)
+    owner=open();owner.editor.input:setInputText(content);tap(owner,'save_thought_draft')
+    Selection.cancel(plugin);clean_popups(reader)
     owner=open();require('weread.ui.thought_editor').cancel(plugin,owner);row(owner,'Local thought drafts')
     pump(function() return not (owner.editor and owner.editor.draft_job) end)
     owner.editor.dialog.item_table[1].callback()
@@ -174,6 +201,8 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
     assert(TextSmoke.emoji(owner.editor.dialog.box_widget,{['😀']=true,['🙂']=true})>=2)
     shot('selection-thought-native-confirmation');tap(owner,'confirm_thought_change');pump(function() return not owner.editor end)
     local state=request('/__state');assert(state.selection_posts==1 and journal:read().phase=='idle' and #journal:drafts()==0)
+    pump(function() return lane.complete end)
+    assert(#lane.overlay.records==0,'submitted thought still appeared as a local draft')
     local created
     for key,value in pairs(state.selection_thoughts) do
         if key~='synthetic-existing-thought' then assert(not created and value.isPrivate==1 and value.content==content and value.abstract==text);created=key end

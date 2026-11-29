@@ -21,12 +21,18 @@ local function local_current(ctx)
     return ctx.owner.account~=nil and ctx.owner.account==ctx.host.library_db:accountKey()
         and ctx.host.settings:auth_scope_matches(ctx.owner.scope)
 end
+local function drafts_changed(host,book)
+    local display=package.loaded['weread.ui.personal_marks']
+    if display then display.drafts_changed(host,book) end
+end
 local function save(ctx,text)
     if ctx.operation=='delete' then return true end
     if not local_current(ctx) or not Contract.valid_content(text) then return false end
     local draft=ctx.journal:save_draft(ctx.owner.id,ctx.operation,ctx.reference_id,ctx.base_hash,text,ctx.draft and ctx.draft.token or false)
     if not draft then return false end
-    ctx.draft,ctx.text=draft,text;return true
+    ctx.draft,ctx.text=draft,text
+    if ctx.reference.selection then drafts_changed(ctx.host,ctx.owner.id) end
+    return true
 end
 local function cancel_drafts_read(ctx)
     local job=ctx.draft_job
@@ -100,6 +106,7 @@ local function reload(ctx)
     if ctx.owner.thoughts then ctx.owner.value=snapshot or ctx.owner.value end
     local display=package.loaded['weread.ui.personal_marks']
     if snapshot and display and type(display.thoughts_changed)=='function' then display.thoughts_changed(ctx.host,snapshot) end
+    if not ctx.operation or ctx.reference.selection then drafts_changed(ctx.host,ctx.owner.id) end
     if ctx.redraw then ctx.redraw(ctx.host,ctx.owner) end
 end
 local function submit(ctx)
@@ -291,7 +298,7 @@ function M.check(host,owner,current,redraw)
 end
 -- Resume only the exact draft revision shown to the user. Cached references
 -- must still match its original hash; selection drafts re-check source bytes.
-function M.resume(host,owner,key,version,current,redraw)
+function M.resume(host,owner,key,version,current,redraw,local_source)
     if not current(host,owner) then return false end
     local ctx=new_context(host,owner,current,redraw)
     local draft,why=ctx.journal:draft(key)
@@ -299,11 +306,12 @@ function M.resume(host,owner,key,version,current,redraw)
         message(ctx,'This draft changed or is unavailable. Open local thought drafts again.');return false
     end
     local selection=draft.operation=='create' and require('weread.lib.selection_reference').parse(draft.reference_id)
+    if local_source and not selection then done(ctx);return false end
     if not selection and ((draft.operation=='edit')~=owner.thoughts) then
         message(ctx,'The original thought or highlight is unavailable. Refresh its notes and try again.');return false
     end
     local reference
-    for _i,row in ipairs(owner.value and (owner.thoughts and owner.value.reviews or owner.value.updated) or {}) do
+    for _i,row in ipairs(not local_source and owner.value and (owner.thoughts and owner.value.reviews or owner.value.updated) or {}) do
         if (owner.thoughts and row.reviewId or row.bookmarkId)==draft.reference_id then reference=row end
     end
     if reference and Contract.reference_hash(draft.operation,reference)==draft.base_hash then
@@ -320,11 +328,14 @@ function M.resume(host,owner,key,version,current,redraw)
     if not ok or not worker then message(ctx,unavailable);return false end
     ctx.restore_worker=worker
     local source_file=host.ui and host.ui.document and host.ui.document.file
+    if local_source and local_source.file~=source_file then done(ctx);return false end
     local start_ok,started=pcall(worker.start,worker,function()
-        local entry=owner.direct_entry
-        if owner.direct and entry and entry.chapter_uid==selection.chapter_uid and entry.source_sha256==selection.raw_sha256 then
+        local entry=local_source and local_source.entry or owner.direct_entry
+        if entry and (local_source or owner.direct)
+            and entry.chapter_uid==selection.chapter_uid and entry.source_sha256==selection.raw_sha256 then
             local refs=require('weread.lib.native_direct_reference')
             local row,reason=refs.restore_cached(host.settings,host.library_db,entry,source_file,draft.reference_id,owner.scope)
+            if local_source then return {reference=row,source={path=source_file,file_id=entry.file_id}} end
             if row or reason~='offline_source_unavailable' or not NetworkLink.available(host) then return {reference=row} end
             local NativeAccess=require('weread.lib.native_read_access');local Source=require('weread.lib.source_currentness')
             local native,web=NativeAccess.capture(host.settings),Source.capture(host.settings)
@@ -337,12 +348,14 @@ function M.resume(host,owner,key,version,current,redraw)
             end
             return {reference=row}
         end
+        if local_source and local_source.entry then return {} end
         local book=host.settings:get_book(owner.id)
         if book then
             book.chapters=host.library_db:getChapters(owner.id)
             local row,_,file=require('weread.lib.selection_reference').restore(book,source_file,draft.reference_id)
-            if row then return {reference=row,source=file and {path=file} or nil} end
+            if row and (not local_source or source_file==file) then return {reference=row,source=file and {path=file} or nil} end
         end
+        if local_source then return {} end
         local row,source=require('weread.lib.native_direct_reference').restore_downloaded(
             host.settings,host.library_db,owner.scope,owner.id,draft.reference_id)
         return {reference=row,source=source}
@@ -399,7 +412,9 @@ local function open_draft(ctx,preview)
     local function valid() return alive(ctx) and Popup.current(owner.menu,dialog) end
     local buttons={{{id='delete_thought_draft',text=_('Delete local draft'),callback=function()
         if not valid() then return end
-        if ctx.journal:delete_draft(draft) then message(ctx,'Local thought draft deleted.')
+        if ctx.journal:delete_draft(draft) then
+            drafts_changed(host,draft.book_id)
+            message(ctx,'Local thought draft deleted.')
         else message(ctx,'Could not load local thought drafts.') end
     end}}}
     local selection=draft.operation=='create' and require('weread.lib.selection_reference').parse(draft.reference_id)

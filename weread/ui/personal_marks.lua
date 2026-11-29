@@ -1,4 +1,4 @@
--- Account-owned cloud highlights/bookmarks in separate reader layers. No native note
+-- Account-owned marks and local drafts in separate reader layers. No native note
 -- mutations, document rewriting, reader movement or progress uploads.
 local UI=require('ui/uimanager')
 local Marks=require('weread.lib.my_cloud_marks')
@@ -45,7 +45,7 @@ local function publish_drafts(s)
     local records={}
     local changed=false
     for _,row in ipairs(lane.records) do
-        if not (lane.metadata==s.metadata and s.painted_ranges[row.range]) then
+        if row.draft.thought or not (lane.metadata==s.metadata and s.painted_ranges[row.range]) then
             records[#records+1]=row
             if old[#records]~=row then changed=true end
         end
@@ -142,13 +142,23 @@ batch=function(host,s,job)
         end
         local originals={}
         for _,row in ipairs(rows) do
-            originals[row.bookmarkId]={hash=Contract.row_hash(row),bookmark=row.type==0 or nil,text=row.markText,
-                note=job.thoughts[row.bookmarkId] or row}
+            originals[row.bookmarkId]={row=row,hash=not row.draft_thought_hash and Contract.row_hash(row),
+                bookmark=row.type==0 or nil,text=row.markText,note=job.thoughts[row.bookmarkId] or row}
         end
         local expected={}
         if #result.rows>Task.BATCH then lane.job=nil;return end
         for _i,row in ipairs(result.rows) do
             local original=type(row)=='table' and originals[row.bookmarkId]
+            if original and original.row.draft_thought_hash then
+                local quote,base=row.draft_quote,original.row
+                if type(quote)~='string' or #quote==0 or #quote>4096 then lane.job=nil;return end
+                local checked={bookmarkId=base.draft_reference,type=1,chapterUid=base.chapterUid,range=base.range,markText=quote}
+                if require('weread.lib.thought_edit_contract').reference_hash('create',checked)~=base.draft_thought_hash then
+                    lane.job=nil;return
+                end
+                checked.bookmarkId=row.bookmarkId
+                original.hash=Contract.row_hash(checked);original.text=quote
+            end
             if not original or expected[row.bookmarkId] or original.hash~=row.reference_hash or original.bookmark~=row.bookmark then lane.job=nil;return end
             expected[row.bookmarkId]=row
         end
@@ -250,6 +260,16 @@ local function update_drafts(host,s)
         lane.loading=true
         local started=worker(host,s,function()
             local rows=require('weread.lib.mark_draft').highlights(host.library_db,host.client,s.book,s.direct)
+            local journal=require('weread.lib.thought_edit_store'):new(host.library_db,host.client)
+            local Selection=require('weread.lib.selection_reference')
+            for _,draft in ipairs(journal:selection_previews(s.book) or {}) do
+                local ref=Selection.parse(draft.reference_id)
+                if ref then
+                    local row={bookmarkId='\2'..draft.reference_id,type=1,chapterUid=tonumber(ref.chapter_uid),range=ref.range,
+                        source=ref,draft_reference=draft.reference_id,draft_thought_hash=draft.base_hash,style=4}
+                    rows[#rows+1]={row=row,draft_key=draft.draft_key,token=draft.token,preview=draft.preview,thought=true}
+                end
+            end
             local entry
             if s.direct and #rows>0 then
                 entry=require('weread.lib.native_direct_cache').identify(host.settings,s.scope.vid,s.file,function()
@@ -272,11 +292,12 @@ local function update_drafts(host,s)
     cancel_lane(lane)
     if lane.metadata~=next_metadata then lane.records={};lane.metadata=next_metadata end
     local sha=m and (s.direct and lane.entry.source_sha256 or m.record.raw_sha256)
-    local drafts,rows,ranges,styles={},{},{},{}
+    local drafts,rows,ranges,styles,thoughts={},{},{},{},{}
     if sha then for _,draft in ipairs(lane.rows) do
         local row=draft.row
         if row.source.chapter_uid==m.chapter_uid and row.source.raw_sha256==sha then
-            drafts[row.bookmarkId]={draft_key=draft.draft_key,token=draft.token}
+            drafts[row.bookmarkId]={draft_key=draft.draft_key,token=draft.token,thought=draft.thought}
+            if draft.thought then thoughts[row.bookmarkId]={content=draft.preview} end
         end
     end end
     local current_ids={}
@@ -297,7 +318,7 @@ local function update_drafts(host,s)
     lane.complete=#rows==0
     if lane.complete then return end
     local job={lane=lane,entry=lane.entry,metadata=m.metadata,uid=m.chapter_uid,rows=rows,ranges=ranges,styles=styles,
-        thoughts={},drafts=drafts,cursor=1}
+        thoughts=thoughts,drafts=drafts,cursor=1}
     lane.job=job
     schedule(host,s,function() batch(host,s,job) end,lane)
 end
@@ -549,6 +570,11 @@ function M.available(host)
 end
 local function open_record(host,s,record,bookmark,view_current)
     if record.draft then
+        if record.draft.thought then
+            local request={book_id=s.book,key=record.draft.draft_key,token=record.draft.token,operation='create',selection=true,
+                local_source={file=s.file,entry=s.local_marks.entry}}
+            return host:showMyCloudMarks(s.book,{source=s.local_marks,current=view_current,resume_draft=request})
+        end
         return host:showMyCloudMarks(s.book,{source=s.local_marks,current=view_current,local_draft=record.draft})
     end
     local method=bookmark and 'showMyCloudBookmarks' or record.thoughtId and 'showMyCloudThoughts' or 'showMyCloudMarks'
@@ -588,11 +614,12 @@ local function choose_records(host,s,records,bookmarks,pos)
     local _=require('weread.lib.i18n').tr
     local items,menu={}
     for index,record in ipairs(records) do
-        local preview=note_preview(record.note,record.thoughtId~=nil)
-        local label=_(bookmarks and 'Bookmark' or record.thoughtId and 'Thought'
+        local local_thought=record.draft and record.draft.thought
+        local preview=note_preview(record.note,record.thoughtId~=nil or local_thought)
+        local label=_(bookmarks and 'Bookmark' or record.thoughtId and 'Thought' or local_thought and 'Local thought draft'
             or record.draft and 'Local highlight draft' or 'Highlight')..' '..index
         items[#items+1]={text=preview~='' and label..': '..preview or label,my_note_id=record.thoughtId or record.bookmarkId,
-            my_note_kind=bookmarks and 'bookmark' or record.thoughtId and 'thought' or 'mark',
+            my_note_kind=bookmarks and 'bookmark' or record.thoughtId and 'thought' or local_thought and 'thought_draft' or 'mark',
             callback=function()
                 if s.picker~=menu then return end
                 close_picker(s)

@@ -13,6 +13,9 @@ local heights={};for i=3,#calls do heights[calls[i].y]=true;expect(calls[i].x>=8
 expect(heights[27] and heights[28] and heights[29],'wave was drawn as a straight line')
 calls={};Painter.paint(bb,{box(0,10,20),box(3,10,20)},{width=1,wave_step=1,color='black'})
 expect(calls[1].y==29 and calls[2].y==27 and #calls>2,'thought dash did not remain distinct from overlapping highlight')
+calls={};Painter.paint(bb,{box(3,10,20),box(4,10,20),box(4,12,16)},{width=1,wave_step=1,color='black'})
+expect(calls[1].y==27 and calls[1].w==4 and calls[4].y==25 and calls[4].w==1 and #calls==10,
+    'local dots overlapped cloud dashes or repeated the same stroke')
 for _i,value in ipairs({0,1,2}) do expect(Style.valid(value) and Style.labels[value],'missing supported style') end
 expect(not Style.valid(3) and not Style.valid('1') and not Style.valid(.5),'invalid style accepted')
 expect(Style.editable{type=1,colorStyle=5} and not Style.editable{type=0,colorStyle=0} and not Style.editable{type=1,colorStyle=6},'style editing lost color boundary')

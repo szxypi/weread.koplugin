@@ -187,6 +187,45 @@ local function open_menu()
     end)
     UI:forceRePaint();assert(UI:getTopmostVisibleWidget():getButtonById(id)):onTapSelectButton()
 end
+local function local_overlay()
+    local lane=assert(host._personal_marks).local_marks
+    wait(function() return lane.loaded and not lane.loading and not lane.job and not lane.task end)
+    return lane.overlay
+end
+if input.mode:find('^selection_direct_inline_draft') then
+    local overlay=local_overlay()
+    if input.mode=='selection_direct_inline_draft_missing' then
+        assert(#overlay.records==0,'damaged source displayed a draft')
+    else
+        local journal=require('weread.lib.thought_edit_store'):new(host.library_db,host.client)
+        local draft=assert(assert(journal:drafts())[1])
+        assert(#overlay.records==1 and overlay.records[1].draft.thought and overlay.records[1].style==4)
+        local mark=overlay.records[1]
+        assert(reader.document:getTextFromXPointers(mark.pos0,mark.pos1):find('Unique paragraph',1,true))
+        reader.rolling:onGotoXPointer(mark.pos0);UI:forceRePaint()
+        local box=assert(overlay.visible[1]).rect
+        assert(host:_onXPointerOverlayTap{pos={x=box.x+box.w/2,y=box.y+box.h/2}},'local thought was not tappable')
+        wait(function()
+            local owner=host._my_marks_owner
+            return owner and owner.editor and owner.editor.input or host.checked_message
+        end)
+        local owner=assert(host._my_marks_owner)
+        local editor=assert(owner.editor,host.checked_message)
+        assert(editor.input:getInputText()==draft.content and editor.source_file==input.path)
+        if input.unindexed then assert(editor.reference.chapterIdx==nil) end
+        local before=editor.input:getInputText()
+        editor.input:setInputText(before..' revised')
+        UI:forceRePaint()
+        assert(owner.menu._shelf_popup.button_table:getButtonById('save_thought_draft')):onTapSelectButton()
+        wait(function() return not owner.editor end)
+        require('weread.ui.my_cloud_marks').cancel(host)
+        local updated=assert(journal:draft(draft.draft_key))
+        assert(updated.content==before..' revised' and updated.token~=draft.token)
+        assert(local_overlay().records[1].draft.token==updated.token,'inline draft retained the old revision')
+    end
+    print('WEREAD_POSITION_READER='..json.encode{ok=true,mode=input.mode})
+    return
+end
 if input.mode:find('^selection_direct') then
     require('weread.ui.selection_thought')
     assert(host._selection_thought_hook,'native chapter selection action was not attached')
@@ -290,9 +329,11 @@ if input.mode:find('^selection_direct') then
                 if thought then
                     assert(owner.editor and owner.editor.input)
                     if input.mode=='selection_direct_thought_offline_submit' then
-                        assert(owner.editor.input:getInputText()=='Synthetic private thought','offline draft was not retained after restart')
+                        assert(owner.editor.input:getInputText()==('Synthetic private thought'..(input.unindexed and ' revised' or '')),
+                            'offline draft was not retained after restart')
+                    elseif input.mode~='selection_direct_thought_web_index_changed' then
+                        owner.editor.input:setInputText('Synthetic private thought')
                     end
-                    owner.editor.input:setInputText('Synthetic private thought')
                     if input.mode=='selection_direct_thought_offline_locked' then
                         local cache=require('weread.lib.native_direct_cache')
                         assert(not cache.acquire(host.settings,owner.scope.vid,owner.id),'open thought editor did not protect its chapter')
@@ -373,6 +414,14 @@ if input.mode:find('^selection_direct') then
                 end
             end
         end
+    end
+    if input.unindexed and input.mode=='selection_direct_thought_offline_draft' then
+        require('weread.ui.selection_thought').cancel(host)
+        local overlay=local_overlay()
+        assert(#overlay.records==1 and overlay.records[1].draft.thought,'saving did not place the draft on its original text')
+    end
+    if input.mode=='selection_direct_thought_offline_submit' then
+        assert(#local_overlay().records==0,'confirmed thought left its local mark in the reader')
     end
     print('WEREAD_POSITION_READER='..json.encode{ok=true,mode=input.mode,
         range=owner.reference and owner.reference.range or '',quote=owner.reference and owner.reference.markText or ''})

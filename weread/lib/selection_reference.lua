@@ -164,9 +164,11 @@ function M.capture_direct(input,entry,file,raw,format,local_draft)
         return reference(entry.book_id,entry.chapter_uid,entry.chapter_idx,value,local_draft)
     end)
 end
-local function direct_quote(raw,range,format)
-    if format=='web_txt' then return TxtQuote.extract(raw,range) end
-    if format==nil or format=='web_xhtml' then return Raw.quote(Raw.index(raw,{body_only=true}),range) end
+function M.quote(raw,range,format,spans)
+    local quote
+    if format=='web_txt' then quote=TxtQuote.extract(raw,range)
+    elseif format==nil or format=='web_xhtml' then quote=Raw.quote(spans or Raw.index(raw,{body_only=true}),range) end
+    if quote then return trim(quote) end
 end
 function M.verify_direct(row,entry,file,raw,format,draft_index)
     return guarded(function()
@@ -175,9 +177,8 @@ function M.verify_direct(row,entry,file,raw,format,draft_index)
             or row.chapterIdx~=entry.chapter_idx and not (draft_index~=nil and row.chapterIdx==nil)
             or row.source.raw_sha256~=entry.source_sha256
             or row.source.raw_bytes~=#raw then fail('source_changed') end
-        local quote=direct_quote(raw,row.range,format)
+        local quote=M.quote(raw,row.range,format)
         if not quote then fail('source_changed') end
-        quote=trim(quote)
         local value={range=row.range,abstract=quote,raw_sha256=entry.source_sha256,raw_bytes=#raw}
         local saved=reference(entry.book_id,entry.chapter_uid,row.chapterIdx,value,draft_index~=nil)
         if not M.same(row,saved) then fail('source_changed') end
@@ -190,9 +191,8 @@ function M.restore_direct(entry,file,key,raw,format,local_draft)
         direct_source(entry,file,raw,local_draft)
         local parsed=M.parse(key)
         if not parsed or parsed.chapter_uid~=entry.chapter_uid or parsed.raw_sha256~=entry.source_sha256 then fail('source_changed') end
-        local quote=direct_quote(raw,parsed.range,format)
+        local quote=M.quote(raw,parsed.range,format)
         if not quote then fail('source_changed') end
-        quote=trim(quote)
         return reference(entry.book_id,entry.chapter_uid,entry.chapter_idx,
             {range=parsed.range,abstract=quote,raw_sha256=entry.source_sha256,raw_bytes=#raw},local_draft)
     end)
@@ -209,10 +209,8 @@ local function restore(book,current_file,key,read)
                 seen[file]=true
                 local ok,raw,record=pcall(archive,file,id,parsed.chapter_uid,read)
                 if ok and record.raw_sha256==parsed.raw_sha256 then
-                    local extracted=record.format=='web_txt' and TxtQuote.extract(raw,parsed.range)
-                        or record.format=='web_xhtml' and Raw.quote(Raw.index(raw,{body_only=true}),parsed.range)
-                    if not extracted then fail('source_changed') end
-                    local quote=trim(extracted)
+                    local quote=M.quote(raw,parsed.range,record.format)
+                    if not quote then fail('source_changed') end
                     local row=reference(id,parsed.chapter_uid,index,{range=parsed.range,abstract=quote,
                         raw_sha256=record.raw_sha256,raw_bytes=record.raw_bytes})
                     return {row=row,format=record.format,file=file}

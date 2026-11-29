@@ -47,6 +47,18 @@ local result=Task.prepare('/cached.epub','41',metadata,{row},archive)
 expect(#result.rows==1 and result.rows[1].bookmarkId==row.bookmarkId and reads==1)
 expect(result.rows[1].raw==nil and result.rows[1].markText==nil,'private source leaked from worker')
 expect(result.rows[1].first_anchor.co<result.rows[1].last_anchor.co,'both span boundaries were not prepared')
+local Thought=require('weread.lib.thought_edit_contract')
+local identity='selection:2:'..row.range..':'..Crypto.sha256_hex(raw)
+local anchored={bookmarkId=identity,type=1,chapterUid=2,range=row.range,markText=row.markText}
+local draft={bookmarkId='\2'..identity,type=1,chapterUid=2,range=row.range,draft_reference=identity,
+    draft_thought_hash=Thought.reference_hash('create',anchored)}
+local projected=Task.prepare('/cached.epub','41',metadata,{draft,row},archive)
+expect(#projected.rows==2 and projected.rows[1].bookmarkId==draft.bookmarkId and projected.rows[1].draft_quote==row.markText
+    and not projected.rows[2].draft_quote and not draft.markText,'draft resolution did not enforce separate bounded references')
+local original_hash=draft.draft_thought_hash;draft.draft_thought_hash=Crypto.sha256_hex('changed')
+expect(#Task.prepare('/cached.epub','41',metadata,{row,draft},archive).rows==1,'a mismatched draft hash hid the saved highlight or projected the draft')
+draft.draft_thought_hash=original_hash;draft.draft_reference=identity:gsub('[a-f0-9]+$',string.rep('a',64))
+expect(#Task.prepare('/cached.epub','41',metadata,{draft},archive).rows==0,'a different source edition gained a draft')
 local Coordinates=require('weread.lib.source_coordinates')
 local build,builds=Coordinates.build,0
 Coordinates.build=function(...) builds=builds+1;return build(...) end
