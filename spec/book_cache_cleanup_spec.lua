@@ -17,9 +17,16 @@ local function names(parent)
     end
     table.sort(result);return result
 end
-local held,remove_failed={},false
+local held,remove_failed,open_directories={},false,0
 package.preload['libs/libkoreader-lfs']=function() return {symlinkattributes=info,dir=function(path)
-    local rows=names(path);local i=0;return function() i=i+1;return rows[i] end
+    local rows=names(path);local i=0
+    open_directories=open_directories+1
+    local handle={close=function() open_directories=open_directories-1 end}
+    return function()
+        i=i+1
+        if not rows[i] then handle:close() end
+        return rows[i]
+    end,handle
 end,rmdir=function(path) if #names(path)>0 then return nil end;files[path]=nil;return true end} end
 package.preload['weread.lib.book_operation']=function() return {NAME='.weread-book-operation',
     path=function(path) return type(path)=='string' and path:sub(1,1)=='/' and not path:find('..',1,true) and path..'/.weread-book-operation' or nil end,
@@ -57,7 +64,7 @@ local root='/cache/900001'
 local checks=0
 local function expect(value,message) checks=checks+1;assert(value,message) end
 local function fixture()
-    files={};held={};remove_failed=false
+    files={};held={};remove_failed=false;open_directories=0
     put(root,nil,'directory')
     put(root..'/metadata.json','valid')
     tokens.valid={book_id='900001',cached_full_book=root..'/full.epub',cached_chapters={['2']=root..'/chapter.epub'}}
@@ -149,6 +156,20 @@ plan=Model.scan(root,'900001');local lease,fresh=Model.acquire(root,'900001')
 expect(lease and Model.same_plan(plan,fresh),'new MP item gate invalidated an unchanged preview');lease:release()
 held[parent..'/.mp-cleanup']=true
 expect(not Model.acquire(root,'900001') and not held[root],'busy MP article did not release book gate')
+held[parent..'/.mp-cleanup']=false
+local second_parent=root..'/mp-articles/'..string.rep('b',64)
+put(second_parent,nil,'directory');put(second_parent..'/article.html','second article')
+local running=coroutine.create(function()
+    return Model.acquire(root,'900001',nil,nil,function()
+        if held[parent..'/.mp-cleanup'] and not coroutine.yield() then error('cancelled') end
+    end)
+end)
+expect(coroutine.resume(running) and coroutine.status(running)=='suspended' and held[root] and open_directories==1,
+    'article gate preparation could not pause inside the open directory')
+local resumed,cancelled=coroutine.resume(running,false)
+expect(resumed and not cancelled and not held[root] and not held[parent..'/.mp-cleanup'] and open_directories==0,
+    'aborting preparation leaked a book gate, article gate or directory')
+expect(files[parent..'/article.html'] and files[second_parent..'/article.html'],'aborting preparation removed an article')
 fixture();put(root..'/.mp-quarantine-test',nil,'directory');put(root..'/.mp-quarantine-test/unknown','protected')
 plan=Model.scan(root,'900001');job=begin(plan);ok=Model.step(job);job.lease:release()
 expect(ok and files[root..'/.mp-quarantine-test/unknown'],'quarantined recovery data erased')

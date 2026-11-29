@@ -118,15 +118,16 @@ end
 local function release(job)
     for _i,item in ipairs(job.items) do if item.lease then item.lease:release();item.lease=nil end end
 end
-function M.begin(host,job)
+function M.begin(host,job,checkpoint)
     if not M.current(host,job) then return false,'changed' end
     local copy=job.copy
     local books,indexed=book_indexes(host)
     for _i,item in ipairs(job.items) do
-        local called,lease,plan=pcall(Model.acquire,item.root,item.id,copy and copy.path,copy and copy.chapter_uid)
+        if checkpoint then checkpoint() end
+        local called,lease,plan=pcall(Model.acquire,item.root,item.id,copy and copy.path,copy and copy.chapter_uid,checkpoint)
         if not called or not lease then release(job);return false,'busy' end
         item.lease=lease
-        local valid,fingerprint=pcall(Model.fingerprint,plan)
+        local valid,fingerprint=pcall(Model.fingerprint,plan,checkpoint)
         if not valid or fingerprint~=item.preview.fingerprint then release(job);return false,'changed' end
         local loaded,book=pcall(function()
             local index=books[item.id]
@@ -175,6 +176,13 @@ local function finalize(host,job,item,complete)
     return ok
 end
 function M.stop(host,job)
+    if job.task then UIManager:unschedule(job.task);job.task=nil end
+    if job.validation then
+        local thread=job.validation;job.validation=nil
+        -- Unwind a paused scan so it closes its iterator and releases any
+        -- book or article lease it has not yet returned to the job.
+        coroutine.resume(thread,false)
+    end
     -- Never rewrite reading_state.json, including after cancellation or an error.
     finalize(host,job,job.items[job.index],false)
     release(job)
@@ -237,6 +245,49 @@ function M.cancel(host)
     if host.busy_message==job.busy then host:closeBusy() end
 end
 
+local function start_cleanup(host,job)
+    job.validation=coroutine.create(function(proceed)
+        if not proceed then return false end
+        local Time=require('ui/time')
+        local deadline=Time.to_s(Time.monotonic())+.02
+        local operations=0
+        return M.begin(host,job,function()
+            operations=operations+1
+            if operations<16 then return end
+            operations=0
+            if Time.to_s(Time.monotonic())>=deadline then
+                if not coroutine.yield() then error('book_cleanup/cancelled',0) end
+                deadline=Time.to_s(Time.monotonic())+.02
+            end
+        end)
+    end)
+    host:showBusy(_('Clearing cache…\nTap or press a key to stop.'),function()
+        if job.validation then M.cancel(host) else end_ui(host,job,false) end
+    end)
+    job.busy=host.busy_message
+    local function advance()
+        job.task=nil
+        if host.book_cache_cleanup_job~=job then return end
+        local delay=.1
+        if job.validation then
+            if not M.current(host,job) then M.cancel(host);return end
+            local ok,ready=coroutine.resume(job.validation,true)
+            if coroutine.status(job.validation)=='dead' then
+                job.validation=nil
+                if not ok or not ready then M.cancel(host);failure(host);return end
+            else delay=.02 end
+        else
+            local good,more,reason=pcall(M.step,host,job)
+            if not good or not more then end_ui(host,job,false);return end
+            if reason=='done' then end_ui(host,job,true);return end
+        end
+        job.task=advance
+        UIManager:scheduleIn(delay,advance)
+    end
+    job.task=advance
+    UIManager:scheduleIn(.1,advance)
+end
+
 local function confirm(host,job,title)
     local copy=job.copy
     local chapter=copy and copy.chapter_uid
@@ -271,20 +322,9 @@ local function confirm(host,job,title)
     dialog=require('ui/widget/confirmbox'):new{text=text,ok_text=_('Clear'),keep_dialog_open=true,
         cancel_callback=function() if host.book_cache_cleanup_job==job then M.cancel(host) end end,
         ok_callback=function()
-            if host.book_cache_cleanup_job~=job then return end
+            if host.book_cache_cleanup_job~=job or job.dialog~=dialog then return end
             job.dialog=nil;UIManager:close(dialog)
-            local started=M.begin(host,job)
-            if not started then host.book_cache_cleanup_job=nil;M.stop(host,job);failure(host);return end
-            host:showBusy(_('Clearing cache…\nTap or press a key to stop.'),function() end_ui(host,job,false) end)
-            job.busy=host.busy_message
-            local function step()
-                if host.book_cache_cleanup_job~=job then return end
-                local good,more,reason=pcall(M.step,host,job)
-                if not good or not more then end_ui(host,job,false)
-                elseif reason=='done' then end_ui(host,job,true)
-                else UIManager:scheduleIn(.1,step) end
-            end
-            UIManager:scheduleIn(.1,step)
+            start_cleanup(host,job)
         end}
     job.dialog=dialog
     local on_close=dialog.onCloseWidget

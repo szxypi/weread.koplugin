@@ -2,7 +2,7 @@
 package.path='./?.lua;'..package.path
 local scheduled,shown,removed,patches,released={},nil,0,0,0
 local changed,fail_step,patched_path=false,false
-local delay_preview=false
+local delay_preview,clock,slow_root,changed_root=false,0
 local root='/cache/900001'
 local full=root..'/full.epub'
 local metadata={mode='directory',dev=1,ino=1}
@@ -14,23 +14,33 @@ end} end
 package.preload['weread.lib.plugin_util']=function() return {
     tr=function(value) return value end,T=function(value) return value end,file_exists=function() return true end,
 } end
+package.preload['ui/time']=function() return {monotonic=function() return clock end,to_s=function(value) return value end} end
 package.preload['ui/uimanager']=function() return {
     show=function(_self,widget) shown=widget end,
     close=function(_self,widget) if widget.onCloseWidget then widget:onCloseWidget() end end,
-    scheduleIn=function(_self,delay,callback) assert(delay>=.1);scheduled[#scheduled+1]=callback end,
+    scheduleIn=function(_self,delay,callback) assert(delay>=.02);scheduled[#scheduled+1]=callback end,
     unschedule=function(_self,callback)
         for i=#scheduled,1,-1 do if scheduled[i]==callback then table.remove(scheduled,i) end end
     end,
 } end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_self,options) return options end} end
-local function scan(_root,_id,path,chapter)
+local function scan(folder,_id,path,chapter)
     local files=(path==full or path==root..'/chapter.epub' and chapter=='2') and 1 or path and 0 or 70
-    return {files=files,bytes=files,metadata='fixture',owner=metadata,selected_path=path}
+    return {root=folder,files=files,bytes=files,metadata='fixture',owner=metadata,selected_path=path}
 end
 package.preload['weread.lib.book_cache_cleanup']=function() return {
     scan=scan,
-    fingerprint=function() return string.rep(changed and 'b' or 'a',64) end,
-    acquire=function(...) return {owns=function() return true end,release=function() released=released+1 end},scan(...) end,
+    fingerprint=function(plan) return string.rep((changed or plan.root==changed_root) and 'b' or 'a',64) end,
+    acquire=function(folder,id,path,chapter,checkpoint)
+        local lease={owns=function() return true end,release=function() released=released+1 end}
+        if folder==slow_root then
+            local ok=pcall(function()
+                for _=1,48 do clock=clock+.002;checkpoint() end
+            end)
+            if not ok then lease:release();return end
+        end
+        return lease,scan(folder,id,path,chapter)
+    end,
     step=function(job,limit)
         if fail_step then return false end
         local amount=math.min(limit,job.plan.files-job.files);removed=removed+amount;job.files=job.files+amount
@@ -53,9 +63,11 @@ end} end
 local Model=require('weread.ui.book_cache_cleanup')
 local checks=0
 local function expect(value,message) checks=checks+1;assert(value,message) end
+local function tick() table.remove(scheduled,1)() end
+local function drain() while #scheduled>0 do tick() end end
 local function fixture()
     scheduled={};shown=nil;removed=0;patches=0;released=0;changed=false;fail_step=false
-    delay_preview=false
+    delay_preview,clock,slow_root,changed_root=false,0,nil,nil
     patched_path=nil
     package.loaded['apps/reader/readerui']=nil
     local books={['900001']={book_id='900001',cache_dir=root}}
@@ -101,26 +113,43 @@ for _,change in ipairs({'account','epoch','session','view','document','global_re
         local job={book={book_id='900001'}}
         host.downloader=change=='active' and {_active_job=job} or change=='queued' and {_pending_start=job} or {_scheduled_start={pending=job}}
     end
-    shown.ok_callback();expect(removed==0 and not host.book_cache_cleanup_job,'stale confirmation applied: '..change)
+    shown.ok_callback();drain();expect(removed==0 and not host.book_cache_cleanup_job,'stale confirmation applied: '..change)
 end
 host=fixture();host.ui.document={file=root..'/full.epub'}
 expect(not Model.show(host,{'900001'}) and removed==0,'open document accepted for cleanup')
-host=fixture();Model.show(host,{'900001'});changed=true;shown.ok_callback()
+host=fixture();Model.show(host,{'900001'});changed=true;shown.ok_callback();drain()
 expect(released==1 and removed==0 and not host.book_cache_cleanup_job,'changed preview held lease or deleted new cache')
+local books;host,books=fixture()
+books['900002']={book_id='900002',cache_dir='/cache/900002'}
+Model.show(host,{'900001','900002'});slow_root=books['900002'].cache_dir
+shown.ok_callback();tick()
+expect(host.book_cache_cleanup_job.validation and removed==0 and released==0 and #scheduled==1,
+    'slow validation did not yield with the first book leased and no removal')
+host.stop()
+expect(removed==0 and released==2 and #scheduled==0 and not host.book_cache_cleanup_job and #host.info==0,
+    'cancelled validation leaked a lease or started removal')
+host,books=fixture();books['900002']={book_id='900002',cache_dir='/cache/900002'}
+Model.show(host,{'900001','900002'});slow_root=books['900002'].cache_dir
+shown.ok_callback();tick();changed_root=slow_root;drain()
+expect(removed==0 and released==2 and not host.book_cache_cleanup_job,'late validation mismatch removed a previously verified book')
 host=fixture();Model.show(host,{'900001'},nil,function() host.done=host.done+1 end);shown.ok_callback()
 expect(#scheduled==1 and removed==0,'confirmation blocked instead of scheduling')
-table.remove(scheduled,1)();expect(removed==32 and #scheduled==1,'first chunk did not yield')
+tick();expect(removed==0 and #scheduled==1,'validation deleted before the next scheduled step')
+tick();expect(removed==32 and #scheduled==1,'first chunk did not yield')
+local late=scheduled[1]
 host.stop();expect(removed==32 and patches==1 and released==1 and not host.annotation_cleared,'cancellation erased annotations or lost metadata reconciliation')
-table.remove(scheduled,1)();expect(removed==32 and host.done==0,'cancelled scheduled chunk continued')
+expect(#scheduled==0,'cancelled deletion left a callback queued');late()
+expect(removed==32 and host.done==0,'cancelled scheduled chunk continued')
 host=fixture();Model.show(host,{'900001'},nil,function() host.done=host.done+1 end);shown.ok_callback()
 while #scheduled>0 do table.remove(scheduled,1)() end
 expect(removed==70 and released==1 and patches==1 and host.done==1 and host.annotation_cleared,'completed cleanup failed to reconcile or signal success')
-host=fixture();Model.show(host,{'900001'});shown.ok_callback();fail_step=true;table.remove(scheduled,1)()
+host=fixture();Model.show(host,{'900001'});shown.ok_callback();fail_step=true;drain()
 expect(released==1 and removed==0 and not host.book_cache_cleanup_job and not host.annotation_cleared,'deletion failure leaked lease or claimed success')
-host=fixture();Model.show(host,{'900001'});shown.ok_callback();table.remove(scheduled,1)();host.discovery_epoch=1
-table.remove(scheduled,1)();expect(removed==32 and released==1 and patches==1 and #host.info==0,'context change continued deletion or showed stale result')
+host=fixture();Model.show(host,{'900001'});shown.ok_callback();tick();tick();host.discovery_epoch=1
+drain();expect(removed==32 and released==1 and patches==1 and #host.info==0,'context change continued deletion or showed stale result')
 host=fixture();Model.show(host,{'900001'});shown.ok_callback();Model.cancel(host)
-expect(released==1 and removed==0 and not host.book_cache_cleanup_job and not host.busy_message,'leaving UI leaked cleanup task')
+expect(released==0 and removed==0 and not host.book_cache_cleanup_job and not host.busy_message and #scheduled==0,
+    'leaving UI before validation acquired a lease or leaked a cleanup task')
 local generation,clears='first',0
 package.loaded['weread.lib.translation_resume']={new=function() return {
     tokens=function() return {['900001']={book_id='900001',generation=generation}} end,
@@ -128,7 +157,7 @@ package.loaded['weread.lib.translation_resume']={new=function() return {
 } end}
 host=fixture();host.client={};host.library_db={accountKey=function() return 'account' end,open=function() end}
 Model.show(host,{'900001'});expect(shown.text:find('Interrupted translation',1,true),'preview omitted pending translated chapters')
-shown.ok_callback();table.remove(scheduled,1)();host.stop()
+shown.ok_callback();tick();tick();host.stop()
 expect(clears==0,'cancelled cleanup removed resumable chapters')
 host=fixture();host.client={};host.library_db={accountKey=function() return 'account' end,open=function() end}
 Model.show(host,{'900001'});shown.ok_callback();while #scheduled>0 do table.remove(scheduled,1)() end
@@ -155,11 +184,11 @@ expect(not Model.show(host,{'900001'},'Synthetic chapter',nil,{chapter_uid='2'})
     'chapter cleanup with no path offered to clear the whole book')
 expect(Model.show(host,{'900001'},'Synthetic chapter',nil,chapter),'chapter preview did not open')
 expect(shown.text:find('Other downloads',1,true),'chapter confirmation omitted retained content')
-host._saved_chapter_menu={};shown.ok_callback()
+host._saved_chapter_menu={};shown.ok_callback();drain()
 expect(removed==0 and not host.book_cache_cleanup_job,'replacement picker could confirm an old removal')
 host=fixture();host._saved_chapter_menu={}
 Model.show(host,{'900001'},'Synthetic chapter',function() host.done=host.done+1 end,chapter)
-shown.ok_callback();table.remove(scheduled,1)()
+shown.ok_callback();drain()
 expect(removed==1 and patches==1 and patched_path==chapter.path and host.done==1
     and not host.annotation_cleared and host.info[#host.info]=='Chapter copy removed',
     'chapter cleanup lost the selected path or cleared other content')

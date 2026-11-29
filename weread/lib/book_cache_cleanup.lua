@@ -10,6 +10,21 @@ end
 local function unchanged(a,b)
     return same(a,b) and (a.mode=='directory' or a.size==b.size and a.modification==b.modification)
 end
+local function each_child(path,visit,checkpoint)
+    local next_name,directory=fs().dir(path)
+    local ok,reason=pcall(function()
+        for name in next_name,directory do
+            if name~='.' and name~='..' then
+                if checkpoint then checkpoint() end
+                visit(name)
+            end
+        end
+    end)
+    if not ok then
+        if directory then directory:close() end
+        error(reason,0)
+    end
+end
 local function codec()
     local ok,json=pcall(require,'json');return ok and json or require('rapidjson')
 end
@@ -22,7 +37,7 @@ function M.retained(name, directory)
     if name:match('%.lua') or name:match('%.json') and name~='catalog.json' and name~='articles.json' then return true end
     return false
 end
-local function read_metadata(root,id)
+local function read_metadata(root,id,checkpoint)
     local path=root..'/metadata.json';local info=fs().symlinkattributes(path)
     if not info or info.mode~='file' or info.size>M.MAX_METADATA then fail('unavailable') end
     local file=io.open(path,'rb');if not file then fail('unavailable') end
@@ -41,9 +56,11 @@ local function read_metadata(root,id)
     if data.cached_chapters~=nil and type(data.cached_chapters)~='table'
         or data.annotation_documents~=nil and type(data.annotation_documents)~='table' then fail('ownership') end
     for _uid,target in pairs(data.cached_chapters or {}) do
+        if checkpoint then checkpoint() end
         if not inside(target) then fail('ownership') end
     end
     for target in pairs(data.annotation_documents or {}) do
+        if checkpoint then checkpoint() end
         if not inside(target) then fail('ownership') end
     end
     return raw,info,data
@@ -75,16 +92,16 @@ local function select_copy(plan,book)
     plan.entries[1]={path=path,info=info}
     plan.files,plan.bytes=1,info.size
 end
-function M.scan(root,id,selected_path,chapter_uid)
+function M.scan(root,id,selected_path,chapter_uid,checkpoint)
     if not Operation.path(root) then fail('ownership') end
     root=root:gsub('/+$','')
     local basename=tostring(id):gsub('[^%w%._-]','_')
     if basename=='' or basename=='.' or basename=='..' or root:match('/([^/]+)$')~=basename then fail('ownership') end
     local owner=fs().symlinkattributes(root)
     if not owner or owner.mode~='directory' then fail('unavailable') end
-    local metadata,meta_info,book=read_metadata(root,id)
+    local metadata,meta_info,book=read_metadata(root,id,checkpoint)
     local plan={root=root,id=tostring(id),owner=owner,metadata=metadata,meta_info=meta_info,
-        entries={},retained=0,files=0,bytes=0,names={},directories={[root]=owner},selected_path=selected_path,chapter_uid=chapter_uid}
+        entries={},retained=0,files=0,bytes=0,directories={[root]=owner},selected_path=selected_path,chapter_uid=chapter_uid}
     if selected_path~=nil or chapter_uid~=nil then
         select_copy(plan,book)
         if not same(owner,fs().symlinkattributes(root)) then fail('changed') end
@@ -105,14 +122,13 @@ function M.scan(root,id,selected_path,chapter_uid)
     local function walk(path,depth)
         if depth>M.MAX_DEPTH then fail('capacity') end
         local names={}
-        for name in fs().dir(path) do
-            if name~='.' and name~='..' then
-                count=count+1;if count>M.MAX_ENTRIES or name:find('[%z%c]') then fail('capacity') end
-                names[#names+1]=name
-            end
-        end
-        table.sort(names);plan.names[path]=names
+        each_child(path,function(name)
+            count=count+1;if count>M.MAX_ENTRIES or name:find('[%z%c]') then fail('capacity') end
+            names[#names+1]=name
+        end,checkpoint)
+        table.sort(names)
         for _i,name in ipairs(names) do
+            if checkpoint then checkpoint() end
             local child=path..'/'..name;local info=fs().symlinkattributes(child)
             if not info or info.mode~='file' and info.mode~='directory' then fail('ownership') end
             if name:match('^%.mp%-pending%-') or name:match('^%.mp%-download%-') then fail('busy') end
@@ -136,31 +152,29 @@ function M.scan(root,id,selected_path,chapter_uid)
     if not same(owner,fs().symlinkattributes(root)) then fail('changed') end
     return plan
 end
-function M.acquire(root,id,selected_path,chapter_uid)
+function M.acquire(root,id,selected_path,chapter_uid,checkpoint)
     if not Operation.path(root) then return nil,'ownership' end
     root=root:gsub('/+$','')
     local lease,reason=Operation.open(root,true)
     if not lease then return nil,reason end
     if selected_path~=nil or chapter_uid~=nil then
-        local ok,plan=pcall(M.scan,root,id,selected_path,chapter_uid)
+        local ok,plan=pcall(M.scan,root,id,selected_path,chapter_uid,checkpoint)
         if not ok then lease:release();return nil,'changed' end
         return lease,plan
     end
     local locks={lease}
     local ok=pcall(function()
-        M.scan(root,id)
         local parent=root..'/mp-articles';local info=fs().symlinkattributes(parent)
         if info then
             if info.mode~='directory' then fail('ownership')
             else
-                for key in fs().dir(parent) do
-                    if key~='.' and key~='..' then
-                        if #key~=64 or not key:match('^[a-f0-9]+$') then fail('ownership') end
-                        local lock=require('weread.lib.mp_cache_cleanup').open_lock(root,key,true)
-                        if not lock then fail('busy') end
-                        locks[#locks+1]=lock
-                    end
-                end
+                M.scan(root,id,nil,nil,checkpoint)
+                each_child(parent,function(key)
+                    if #key~=64 or not key:match('^[a-f0-9]+$') then fail('ownership') end
+                    local lock=require('weread.lib.mp_cache_cleanup').open_lock(root,key,true)
+                    if not lock then fail('busy') end
+                    locks[#locks+1]=lock
+                end,checkpoint)
             end
         end
     end)
@@ -174,13 +188,13 @@ function M.acquire(root,id,selected_path,chapter_uid)
     -- Item gates may have been newly created. Take the authoritative snapshot
     -- only after all writers have been excluded.
     local plan
-    ok,plan=pcall(M.scan,root,id)
+    ok,plan=pcall(M.scan,root,id,nil,nil,checkpoint)
     if not ok then group:release();return nil,'changed' end
     return group,plan
 end
 -- Bind the preview to the same file and directory attributes used by step().
 -- The interface only needs the digest and counts until the user confirms.
-function M.fingerprint(plan)
+function M.fingerprint(plan,checkpoint)
     local fields={}
     local function add(value)
         local kind=type(value)
@@ -195,12 +209,21 @@ function M.fingerprint(plan)
     add(plan.resume_downloads==true)
     attributes(plan.owner)
     local paths={}
-    for path in pairs(plan.directories) do paths[#paths+1]=path end
+    for path in pairs(plan.directories) do
+        if checkpoint then checkpoint() end
+        paths[#paths+1]=path
+    end
     table.sort(paths)
     add(#paths)
-    for _,path in ipairs(paths) do add(path);attributes(plan.directories[path]) end
+    for _,path in ipairs(paths) do
+        if checkpoint then checkpoint() end
+        add(path);attributes(plan.directories[path])
+    end
     add(#plan.entries)
-    for _,entry in ipairs(plan.entries) do add(entry.path);attributes(entry.info) end
+    for _,entry in ipairs(plan.entries) do
+        if checkpoint then checkpoint() end
+        add(entry.path);attributes(entry.info)
+    end
     return require('weread.lib.crypto').sha256_hex(table.concat(fields))
 end
 

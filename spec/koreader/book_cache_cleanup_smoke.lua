@@ -161,8 +161,32 @@ return function(reader,current,id,report,pump,tick,press,evidence,detail,close_r
     local extra=root..'/cache-changed-after-preview.bin'
     write(extra,'new resource after confirmation preview')
     job.dialog.ok_callback()
+    pump(function() return not host.book_cache_cleanup_job end)
     assert(not host.book_cache_cleanup_job and read(full)==full_bytes and lfs.attributes(extra))
     assert(os.remove(extra));dismiss(view)
+    host:confirmClearBookCache(id,'Synthetic cache');job=preview(host)
+    local checks=0
+    Model.scan=function(folder,book_id,path,uid,checkpoint)
+        assert(coroutine.running() and checkpoint,'confirmed verification ran without checkpoints')
+        return scan(folder,book_id,path,uid,function()
+            checks=checks+1
+            if checks==10 then require('socket').sleep(.025) end
+            checkpoint()
+        end)
+    end
+    job.dialog.ok_callback()
+    assert(checks==0,'confirmation scanned files before the busy message could paint')
+    pump(function() return checks>=15 end)
+    assert(job.validation and not job.items[1].deletion,'large cache verification did not yield before deletion')
+    local Operation=require('weread.lib.book_operation')
+    local held,reason=Operation.open(root,false)
+    assert(not held and reason=='busy','verification lost ownership while paused')
+    assert(UI:getTopmostVisibleWidget()==job.busy)
+    job.busy:onTapClose()
+    Model.scan=scan
+    assert(not host.book_cache_cleanup_job and read(full)==full_bytes and pending:get(token,'1'))
+    assert(Operation.open(root,false)):release()
+    report.cache_confirmed_verification_cancelled=true
     host:confirmClearBookCache(id,'Synthetic cache');job=preview(host)
     job.dialog.ok_callback()
     pump(function() return job.items[1].deletion and job.items[1].deletion.files>=32 end)
