@@ -24,7 +24,8 @@ function M.save(store,codec,book,operation,value)
     if existing then return M.decode(codec,existing,book,operation)~=nil end
     local ok,content=pcall(codec.json_encode,codec,value)
     if not ok or type(content)~='string' or #content>32768 then return false end
-    return store:save_draft(book,operation,row.bookmarkId,Crypto.sha256_hex(content),content,false)~=nil
+    local saved=store:save_draft(book,operation,row.bookmarkId,Crypto.sha256_hex(content),content,false)~=nil
+    return saved,saved
 end
 
 function M.decode(codec,draft,book,operation)
@@ -34,6 +35,20 @@ function M.decode(codec,draft,book,operation)
     local ok,value=pcall(codec.json_decode,codec,draft.content)
     if not ok or not valid(value,book,operation) or value.reference.bookmarkId~=draft.reference_id then return nil end
     return value
+end
+
+function M.highlights(library,codec,book,direct)
+    local journal=require('weread.lib.mark_edit_service').new_journal(library,codec,{highlights=true})
+    local rows={}
+    for _,draft in ipairs(journal:drafts() or {}) do
+        local value=M.decode(codec,draft,book,'create')
+        if value and value.direct==direct then
+            local row=value.reference
+            row.style=value.style
+            rows[#rows+1]={row=row,draft_key=draft.draft_key,token=draft.token}
+        end
+    end
+    return rows
 end
 
 function M.source_file(settings,scope,reference)

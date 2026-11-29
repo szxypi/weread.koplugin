@@ -26,6 +26,7 @@ assert(#loader.enabled_plugins==1)
 local UI,socket,Reader=require('ui/uimanager'),require('socket'),require('apps/reader/readerui')
 local Selection=require('weread.ui.selection_thought')
 local Marks=require('weread.lib.mark_edit_service')
+local Display=require('weread.ui.personal_marks')
 local tr=require('weread.lib.plugin_util').tr
 local function wait(predicate)
     local deadline=socket.gettime()+45
@@ -79,6 +80,13 @@ local function tap(owner,id)
     UI:forceRePaint()
     assert(owner.menu._shelf_popup.button_table:getButtonById(id)):onTapSelectButton()
 end
+local function draft_overlay(host,count)
+    local lane=assert(host._personal_marks).local_marks
+    wait(function() return lane.complete and #lane.overlay.records==count end)
+    UI:forceRePaint()
+    assert((#lane.overlay.visible>0)==(count>0))
+    return lane.overlay
+end
 Reader:showReader(input.stage=='save' and input.first or input.second)
 wait(function() return Reader.instance and Reader.instance.weread end)
 local reader=assert(Reader.instance);local host=assert(reader.weread)
@@ -89,7 +97,12 @@ if input.stage=='save' then
     local anchor=reader.document:getXPointer()
     action(owner,highlight and 'Save highlight locally' or 'Save bookmark locally')
     assert(#assert(journal(host):drafts())==1)
-    Selection.cancel(host);reader:onClose(false)
+    Selection.cancel(host)
+    if highlight then
+        local overlay=draft_overlay(host,1)
+        assert(overlay.records[1].draft and #reader.annotation.annotations==0)
+    end
+    reader:onClose(false)
     print('WEREAD_BOOKMARK_DRAFT='..json.encode{ok=true,anchor=anchor})
 elseif input.stage=='reopen' then
     local owner=open_notes(host)
@@ -100,9 +113,25 @@ elseif input.stage=='reopen' then
     end)
     local current=Reader.instance
     assert(current.document:isXPointerInCurrentPage(input.anchor),'saved annotation moved to the wrong page')
-    host=current.weread;owner=open_notes(host)
-    draft_view(owner);tap(owner,highlight and 'delete_highlight_draft' or 'delete_bookmark_draft')
+    host=current.weread
+    if highlight then
+        local overlay=draft_overlay(host,1)
+        Display.suspend(host);assert(not overlay.enabled and #overlay.visible==0)
+        Display.wake(host);draft_overlay(host,1)
+        local box=overlay.visible[1].rect
+        assert(host:_onXPointerOverlayTap{pos={x=box.x+box.w/2,y=box.y+box.h/2}})
+        wait(function()
+            local marks=host._my_marks_owner
+            return marks and marks.mark_editor and marks.mark_editor.dialog
+        end)
+        owner=assert(host._my_marks_owner)
+    else
+        owner=open_notes(host);draft_view(owner)
+    end
+    tap(owner,highlight and 'delete_highlight_draft' or 'delete_bookmark_draft')
     assert(#assert(journal(host):drafts())==0)
-    host:closeWeReadUI();current:onClose(false)
+    host:closeWeReadUI()
+    if highlight then draft_overlay(host,0);assert(#current.annotation.annotations==0) end
+    current:onClose(false)
     print('WEREAD_BOOKMARK_DRAFT='..json.encode{ok=true,network_blocked=true,cross_chapter=true})
 else error('unexpected bookmark stage') end

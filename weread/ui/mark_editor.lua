@@ -114,7 +114,9 @@ function M.start(host,owner,operation,reference,current,redraw,style,color,draft
             busy(ctx,bookmark and 'Saving cloud bookmark…' or 'Saving this highlight…')
             local sent,err=ctx.service:commit(plan,function(result,finished)
                 if not alive(ctx) then return end
-                if finished and result.kind=='confirmed' then reload(ctx,result.snapshot);message(ctx,bookmark and 'Cloud bookmark change verified.' or 'Cloud highlight change verified.')
+                if finished and result.kind=='confirmed' then
+                    if draft and operation=='create' then display(host,'drafts_changed',owner.id) end
+                    reload(ctx,result.snapshot);message(ctx,bookmark and 'Cloud bookmark change verified.' or 'Cloud highlight change verified.')
                 else failure(ctx,finished and result.kind or 'unconfirmed') end
             end)
             if not sent then failure(ctx,err) end
@@ -132,14 +134,16 @@ function M.save_draft(host,owner,current)
         lease=require('weread.lib.native_direct_cache').acquire(host.settings,owner.scope.vid,owner.id)
         if not lease then host:showInfo(_(kind.save_error));return false end
     end
-    local ok,saved=pcall(function()
+    local ok,saved,added=pcall(function()
+        if not current(host,owner) then return false end
         local value={reference=owner.reference,direct=owner.direct==true}
         local highlights=kind==highlight_draft
         if highlights then value.style,value.color=Style.default(host.settings),Color.default(host.settings) end
-        return current(host,owner) and Draft.save(Service.new_journal(host.library_db,host.client,{highlights=highlights}),
+        return Draft.save(Service.new_journal(host.library_db,host.client,{highlights=highlights}),
             host.client,owner.id,kind.operation,value)
     end)
     if lease then lease:release() end
+    if ok and added and kind==highlight_draft then display(host,'drafts_changed',owner.id) end
     host:showInfo(_(ok and saved and kind.saved or kind.save_error))
     return ok and saved==true
 end
@@ -164,7 +168,7 @@ local function open_draft(ctx,draft)
     local kind=ctx.draft_kind
     local latest=ctx.journal:draft(draft.draft_key)
     local saved=latest and latest.token==draft.token and Draft.decode(host.client,latest,owner.id,kind.operation)
-    if not saved then message(ctx,'This annotation draft changed or is unavailable.');return end
+    if not saved then message(ctx,'This annotation draft changed or is unavailable.');return false end
     local row=saved.reference
     local dialog
     local function valid() return alive(ctx) and Popup.current(owner.menu,dialog) end
@@ -195,12 +199,22 @@ local function open_draft(ctx,draft)
     end}}
     buttons[#buttons+1]={{id=kind.delete_id,text=_('Delete local draft'),callback=function()
         if not valid() then return end
-        if ctx.journal:delete_draft(draft) then message(ctx,kind.deleted)
+        if ctx.journal:delete_draft(draft) then
+            if kind==highlight_draft then display(host,'drafts_changed',owner.id) end
+            message(ctx,kind.deleted)
         else message(ctx,'Could not remove the draft. Check any pending cloud mark change first.') end
     end}}
     local text=row.markText
     if kind==highlight_draft then text=text..'\n\n'.._(Style.labels[saved.style])..' · '.._(Color.labels[saved.color]) end
     dialog=show(ctx,kind.title,text,buttons)
+    return true
+end
+
+function M.open_highlight_draft(host,owner,current,redraw,draft)
+    if not current(host,owner) or owner.thoughts or owner.bookmarks then return false end
+    local ctx=context(host,owner,current,redraw,true)
+    ctx.draft_kind=highlight_draft
+    return open_draft(ctx,draft)
 end
 
 function M.drafts(host,owner,current,redraw)
@@ -248,7 +262,9 @@ function M.check(host,owner,current,redraw)
             {{{id='resolve_highlight_change',text=_('Keep current cloud state'),callback=function()
                 if not alive(ctx) or not Popup.current(owner.menu,dialog) then return end
                 local finished,snapshot=ctx.service:resolve(plan,true)
-                if finished then reload(ctx,snapshot);message(ctx,'Cloud mark check finished. No change was sent again.')
+                if finished then
+                    if plan.confirmed and plan.operation=='create' then display(host,'drafts_changed',plan.book_id) end
+                    reload(ctx,snapshot);message(ctx,'Cloud mark check finished. No change was sent again.')
                 else failure(ctx,'unconfirmed') end
             end}}})
     end,true)

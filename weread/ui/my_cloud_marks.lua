@@ -559,7 +559,7 @@ local function new_owner(host,id,variant)
         store=Store:new(host.library_db,host.client,thoughts and 'thoughts' or nil)}
 end
 
-local function present(host,owner,request,saved_note_id)
+local function present(host,owner,request,saved_note_id,highlight_draft)
     if not same_scope(host,owner) then return false end
     local thoughts=owner.thoughts
     local saved_note
@@ -588,6 +588,9 @@ local function present(host,owner,request,saved_note_id)
         if on_close then return on_close(instance,...) end
     end
     render(host,owner)
+    if highlight_draft then
+        return require('weread.ui.mark_editor').open_highlight_draft(host,owner,current,render,highlight_draft)
+    end
     if saved_note then
         show_note(host,owner,saved_note,owner.generation)
         if current(host,owner) and menu._shelf_popup then return true end
@@ -675,6 +678,12 @@ function M.open(host,id,variant,options)
     if not Data.display_id(id) or not host.library_db
         or variant~=nil and variant~='thoughts' and variant~='bookmarks' then return false end
     options=options or {}
+    local highlight_draft=options.local_draft
+    if highlight_draft~=nil and (variant~=nil or type(highlight_draft)~='table'
+        or not require('weread.lib.thought_edit_contract').hash(highlight_draft.draft_key)
+        or type(highlight_draft.token)~='string' or #highlight_draft.token~=32 or not highlight_draft.token:match('^[a-f0-9]+$')) then
+        return false
+    end
     local request=options.resume_draft
     if request~=nil and (type(request)~='table' or request.book_id~=id
         or not require('weread.lib.thought_edit_contract').hash(request.key)
@@ -693,7 +702,7 @@ function M.open(host,id,variant,options)
                 or 'Could not open saved notes.'))
             return
         end
-        if present(host,owner,request) and options.on_open then options.on_open(owner) end
+        if present(host,owner,request,nil,highlight_draft) and options.on_open then options.on_open(owner) end
     end)
 end
 

@@ -9,7 +9,7 @@ local Task=require('weread.lib.personal_mark_task')
 local Contract=require('weread.lib.mark_edit_contract')
 local Overlay=require('weread.ui.xpointer_overlay')
 local Chapters=require('weread.lib.personal_mark_chapters')
-local M={KEY='weread_personal_marks',BOOKMARK_KEY='weread_cloud_bookmarks'}
+local M={KEY='weread_personal_marks',BOOKMARK_KEY='weread_cloud_bookmarks',DRAFT_KEY='weread_highlight_drafts'}
 local NETWORK_RECHECK_SECONDS=30
 local function current(host,s)
     return host._personal_marks==s and host.ui and host.ui.document==s.document and s.document.file==s.file
@@ -24,26 +24,46 @@ end
 local function cancel_note_open(host,s)
     if s.saved_note_open then require('weread.ui.my_cloud_marks').cancel_saved(host,s) end
 end
+local function cancel_lane(lane)
+    lane.generation=lane.generation+1;lane.job=nil;lane.loading=false
+    if lane.task then UI:unschedule(lane.task);lane.task=nil end
+    if lane.worker then lane.worker:cancel() end
+end
 local function cancel_work(host,s)
     cancel_note_open(host,s)
-    s.generation=s.generation+1;s.job=nil
-    if s.task then UI:unschedule(s.task);s.task=nil end
-    if s.worker then s.worker:cancel() end
+    cancel_lane(s)
     if s.probe_worker then s.probe_worker:cancel();s.probing=false end
 end
 local function close_picker(s)
     local picker=s.picker;s.picker=nil
     if picker then UI:close(picker) end
 end
+local function publish_drafts(s)
+    local lane=s.local_marks
+    local old=lane.overlay.records
+    if #old==0 and #lane.records==0 then return false end
+    local records={}
+    local changed=false
+    for _,row in ipairs(lane.records) do
+        if not (lane.metadata==s.metadata and s.painted_ranges[row.range]) then
+            records[#records+1]=row
+            if old[#records]~=row then changed=true end
+        end
+    end
+    if not changed and #old==#records then return false end
+    lane.overlay:setRecords(records,true)
+    return true
+end
 local function clear(host,s)
     close_picker(s)
     s.indicator.allow_page_index=false
-    s.records={};s.bookmarks={};s.overlay:setRecords({},true);s.indicator:setRecords({});dirty(host)
+    s.records={};s.bookmarks={};s.painted_ranges={}
+    s.overlay:setRecords({},true);s.indicator:setRecords({});publish_drafts(s);dirty(host)
 end
-local function metadata(host,s)
+local function metadata(host,s,entry)
     local ok,value=pcall(function()
         if s.direct then
-            local e=s.entry;local identity=require('weread.lib.book_file_identity').read_document(s.document,s.book)
+            local e=entry or s.entry;local identity=require('weread.lib.book_file_identity').read_document(s.document,s.book)
             if not e or identity.file_id~=e.file_id or identity.book_version~=e.book_version then return nil end
             return {metadata=e.file_id..e.source_sha256..e.key,chapter_uid=e.chapter_uid,record={format=s.source_format or 'web_xhtml'}}
         end
@@ -56,22 +76,24 @@ local function selected(host)
     local h=host.ui and host.ui.highlight
     return h and (h.selected_text or h.hold_pos or h.select_mode==true)
 end
-local function schedule(host,s,callback)
-    if s.task then UI:unschedule(s.task) end
+local function schedule(host,s,callback,lane)
+    lane=lane or s
+    if lane.task then UI:unschedule(lane.task) end
     local task
     task=function()
-        if s.task~=task then return end;s.task=nil
+        if lane.task~=task then return end;lane.task=nil
         if not current(host,s) or s.suspended then return end
-        if selected(host) then schedule(host,s,callback);return end
+        if selected(host) then schedule(host,s,callback,lane);return end
         callback()
     end
-    s.task=task;UI:scheduleIn(.1,task)
+    lane.task=task;UI:scheduleIn(.1,task)
 end
-local function worker(host,s,task,callback)
-    s.worker=s.worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=8*1024*1024}
-    local generation=s.generation
-    local ok,started=pcall(s.worker.start,s.worker,task,function(result)
-        if current(host,s) and not s.suspended and generation==s.generation then callback(result) end
+local function worker(host,s,task,callback,lane)
+    lane=lane or s
+    lane.worker=lane.worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=8*1024*1024}
+    local generation=lane.generation
+    local ok,started=pcall(lane.worker.start,lane.worker,task,function(result)
+        if current(host,s) and not s.suspended and generation==lane.generation then callback(result) end
     end)
     return ok and started
 end
@@ -87,27 +109,36 @@ local function insert(s,records,row)
 end
 local batch,load
 local function same_job(host,s,job)
-    if not enabled(host,s) or s.editing or s.job~=job then return false end
-    local m=metadata(host,s)
+    if not enabled(host,s) or not job.drafts and s.editing or job.lane.job~=job then return false end
+    local m=metadata(host,s,job.entry)
     return m and m.metadata==job.metadata
 end
 batch=function(host,s,job)
     if not same_job(host,s,job) then return end
-    if job.cursor>#job.rows then s.job=nil;s.complete=true;s.indicator.allow_page_index=true;return end
+    local lane=job.lane
+    if job.cursor>#job.rows then
+        lane.job=nil;lane.complete=true
+        if not job.drafts then s.indicator.allow_page_index=true end
+        return
+    end
     local rows={};for i=job.cursor,math.min(#job.rows,job.cursor+Task.BATCH-1) do rows[#rows+1]=job.rows[i] end
     job.cursor=job.cursor+#rows
     local started=worker(host,s,function()
-        if s.direct then return Task.prepare_direct(host.client,host.settings,host.library_db,s.file,s.entry,job.metadata,rows,
-            function() return host.isNetworkOnline and host:isNetworkOnline() or false end) end
+        if s.direct then
+            local online
+            if not job.drafts then online=function() return host.isNetworkOnline and host:isNetworkOnline() or false end end
+            return Task.prepare_direct(host.client,host.settings,host.library_db,s.file,job.entry,job.metadata,rows,online,
+                job.drafts and job.entry.source_sha256 or nil)
+        end
         return Task.prepare(s.file,s.book,job.metadata,rows)
     end,function(result)
         if not same_job(host,s,job) then return end
-        if type(result)~='table' or result.metadata~=job.metadata or type(result.rows)~='table' then s.job=nil;return end
+        if type(result)~='table' or result.metadata~=job.metadata or type(result.rows)~='table' then lane.job=nil;return end
         if s.direct then
-            if result.format~='web_xhtml' and result.format~='web_txt' or s.source_format and result.format~=s.source_format then
-                s.job=nil;return
+            if result.format~='web_xhtml' and result.format~='web_txt' or lane.source_format and result.format~=lane.source_format then
+                lane.job=nil;return
             end
-            s.source_format=result.format
+            lane.source_format=result.format
         end
         local originals={}
         for _,row in ipairs(rows) do
@@ -115,10 +146,10 @@ batch=function(host,s,job)
                 note=job.thoughts[row.bookmarkId] or row}
         end
         local expected={}
-        if #result.rows>Task.BATCH then s.job=nil;return end
+        if #result.rows>Task.BATCH then lane.job=nil;return end
         for _i,row in ipairs(result.rows) do
             local original=type(row)=='table' and originals[row.bookmarkId]
-            if not original or expected[row.bookmarkId] or original.hash~=row.reference_hash or original.bookmark~=row.bookmark then s.job=nil;return end
+            if not original or expected[row.bookmarkId] or original.hash~=row.reference_hash or original.bookmark~=row.bookmark then lane.job=nil;return end
             expected[row.bookmarkId]=row
         end
         local pending,points,verify={},{},{}
@@ -153,7 +184,8 @@ batch=function(host,s,job)
                     if span then
                         pending[row.bookmarkId]={bookmarkId=row.bookmarkId,thoughtId=original.note.reviewId,note=original.note,
                             pos0=span.pos0,pos1=span.pos1,chapter_uid=job.uid,
-                            range=job.ranges[row.bookmarkId],style=job.styles[row.bookmarkId]}
+                            range=job.ranges[row.bookmarkId],style=job.styles[row.bookmarkId],
+                            draft=job.drafts and job.drafts[row.bookmarkId] or nil}
                         verify[#verify+1]={bookmarkId=row.bookmarkId,text=span.text,normalized_sha256=expected[row.bookmarkId].normalized_sha256}
                     end
                 end
@@ -165,28 +197,30 @@ batch=function(host,s,job)
         advance=function()
             if not same_job(host,s,job) then return end
             local ok,value=coroutine.resume(thread)
-            if not ok then s.job=nil;return end
-            if coroutine.status(thread)~='dead' then schedule(host,s,advance);return end
-            if not value then s.job=nil;return end
+            if not ok then lane.job=nil;return end
+            if coroutine.status(thread)~='dead' then schedule(host,s,advance,lane);return end
+            if not value then lane.job=nil;return end
             local function finish(ids)
                 if not same_job(host,s,job) then return end
-                if type(ids)~='table' then s.job=nil;return end
+                if type(ids)~='table' then lane.job=nil;return end
                 local seen,first_changed={}
                 for _i,id in ipairs(ids) do if pending[id] and not seen[id] then
-                    local at=insert(s,s.records,pending[id]);first_changed=math.min(first_changed or at,at);seen[id]=true
+                    local at=insert(s,lane.records,pending[id]);first_changed=math.min(first_changed or at,at);seen[id]=true
+                    if not job.drafts and not pending[id].thoughtId then s.painted_ranges[pending[id].range]=true end
                 end end
                 for _i,row in ipairs(points) do insert(s,s.bookmarks,row) end
-                if first_changed then s.overlay:setRecords(s.records,true,first_changed) end
+                if first_changed and not job.drafts then s.overlay:setRecords(s.records,true,first_changed) end
                 if #points>0 then s.indicator:setRecords(s.bookmarks) end
-                if first_changed or #points>0 then dirty(host) end
-                schedule(host,s,function() batch(host,s,job) end)
+                local changed=first_changed and publish_drafts(s)
+                if changed or first_changed and not job.drafts or #points>0 then dirty(host) end
+                schedule(host,s,function() batch(host,s,job) end,lane)
             end
             if #verify==0 then finish({})
-            elseif not worker(host,s,function() return Task.verify(verify) end,finish) then s.job=nil end
+            elseif not worker(host,s,function() return Task.verify(verify) end,finish,lane) then lane.job=nil end
         end
-        schedule(host,s,advance)
-    end)
-    if not started then s.job=nil end
+        schedule(host,s,advance,lane)
+    end,lane)
+    if not started then lane.job=nil end
 end
 -- DNS resolution may block even when Wi-Fi is connected. Probe in a separate
 -- worker, without cancelling the currently visible notes or their preparation.
@@ -208,17 +242,81 @@ local function probe_network(host,s)
     end)
     if not ok or not started then s.probing=false end
 end
+local function update_drafts(host,s)
+    if not enabled(host,s) then return end
+    local lane=s.local_marks
+    if not lane.loaded then
+        if lane.loading then return end
+        lane.loading=true
+        local started=worker(host,s,function()
+            local rows=require('weread.lib.mark_draft').highlights(host.library_db,host.client,s.book,s.direct)
+            local entry
+            if s.direct and #rows>0 then
+                entry=require('weread.lib.native_direct_cache').identify(host.settings,s.scope.vid,s.file,function()
+                    return host.settings:auth_scope_matches(s.scope)
+                end)
+            end
+            return {rows=rows,entry=entry}
+        end,function(result)
+            lane.loading=false;lane.loaded=true
+            lane.rows=type(result)=='table' and result.rows or {}
+            lane.entry=type(result)=='table' and result.entry or nil
+            update_drafts(host,s)
+        end,lane)
+        if not started then lane.loading=false end
+        return
+    end
+    local m=#lane.rows>0 and (not s.direct or lane.entry) and metadata(host,s,lane.entry) or nil
+    local next_metadata=m and m.metadata
+    if lane.metadata==next_metadata and (lane.job or lane.complete) then return end
+    cancel_lane(lane)
+    if lane.metadata~=next_metadata then lane.records={};lane.metadata=next_metadata end
+    local sha=m and (s.direct and lane.entry.source_sha256 or m.record.raw_sha256)
+    local drafts,rows,ranges,styles={},{},{},{}
+    if sha then for _,draft in ipairs(lane.rows) do
+        local row=draft.row
+        if row.source.chapter_uid==m.chapter_uid and row.source.raw_sha256==sha then
+            drafts[row.bookmarkId]={draft_key=draft.draft_key,token=draft.token}
+        end
+    end end
+    local current_ids={}
+    for index=#lane.records,1,-1 do
+        local record=lane.records[index]
+        local draft=drafts[record.bookmarkId]
+        if draft and draft.token==record.draft.token then current_ids[record.bookmarkId]=true
+        else table.remove(lane.records,index) end
+    end
+    if publish_drafts(s) then dirty(host) end
+    for _,draft in ipairs(lane.rows) do
+        local row=draft.row
+        local id=row.bookmarkId
+        if drafts[id] and not current_ids[id] then
+            rows[#rows+1]=row;ranges[id]=row.range;styles[id]=row.style
+        end
+    end
+    lane.complete=#rows==0
+    if lane.complete then return end
+    local job={lane=lane,entry=lane.entry,metadata=m.metadata,uid=m.chapter_uid,rows=rows,ranges=ranges,styles=styles,
+        thoughts={},drafts=drafts,cursor=1}
+    lane.job=job
+    schedule(host,s,function() batch(host,s,job) end,lane)
+end
 function M.update(host)
     local s=host._personal_marks;if not s then return end
     local show=enabled(host,s)
     if s.overlay.enabled~=show then s.overlay:setEnabled(show);dirty(host) end
     if s.indicator.enabled~=show then s.indicator:setEnabled(show);dirty(host) end
+    local lane=s.local_marks
+    if lane.overlay.enabled~=show then lane.overlay:setEnabled(show);dirty(host) end
     if not show then
         close_picker(s)
         cancel_note_open(host,s)
+        cancel_note_open(host,lane)
         if s.job or s.task or s.loading or s.probing then cancel_work(host,s);s.loading=false;s.metadata=nil;s.complete=false end
+        if lane.job or lane.loading or lane.task then cancel_lane(lane);lane.complete=false end
         return
     end
+    update_drafts(host,s)
     if s.editing or s.loading then return end
     if s.direct and s.loaded and not s.remote_attempted then probe_network(host,s) end
     if not s.snapshot and not s.loaded then
@@ -248,7 +346,7 @@ function M.update(host)
         end
     end end
     table.sort(rows,function(a,b) return a.bookmarkId<b.bookmarkId end)
-    local job={metadata=m.metadata,uid=uid,rows=rows,ranges=ranges,styles=styles,thoughts=thoughts,cursor=1};s.job=job
+    local job={lane=s,entry=s.entry,metadata=m.metadata,uid=uid,rows=rows,ranges=ranges,styles=styles,thoughts=thoughts,cursor=1};s.job=job
     schedule(host,s,function() batch(host,s,job) end)
 end
 load=function(host,s,online)
@@ -348,15 +446,16 @@ function M.attach(host)
     if not document or not book or not account or not scope or not host.settings:auth_scope_matches(scope)
         or not document.info or document.info.has_pages or not host.ui.view or not host.ui.view.registerViewModule then return false end
     local s={book=book,document=document,file=document.file,scope=scope,account=account,session=host._reader_session_gen,generation=0,
-        records={},bookmarks={},loading=true,direct=direct,identity=identity}
+        records={},bookmarks={},painted_ranges={},loading=true,direct=direct,identity=identity}
     local screen=require('device').screen;local BB=require('ffi/blitbuffer')
     local painter=require('weread.ui.personal_mark_painter')
-    local overlay=Overlay:new{records={},painter=painter.paint,prepare_painter=painter.prepare,
-        style={width=math.max(1,screen:scaleBySize(1)),wave_step=math.max(1,screen:scaleBySize(1)),color=BB.Color8(0)}}
+    local style={width=math.max(1,screen:scaleBySize(1)),wave_step=math.max(1,screen:scaleBySize(1)),color=BB.Color8(0)}
+    local overlay=Overlay:new{records={},painter=painter.paint,prepare_painter=painter.prepare,style=style}
+    local drafts=Overlay:new{records={},painter=painter.paint,prepare_painter=painter.prepare,style=style}
     local indicator=require('weread.ui.bookmark_indicator'):new{scale=function(n) return screen:scaleBySize(n) end,
         color=BB.Color8(0),allow_page_index=false}
-    s.overlay=overlay;s.indicator=indicator;host._personal_marks=s
-    for _i,layer in ipairs({overlay,indicator}) do
+    s.overlay=overlay;s.indicator=indicator;s.local_marks={overlay=drafts,records={},generation=0};host._personal_marks=s
+    for _i,layer in ipairs({overlay,indicator,drafts}) do
         local paint=layer.paintTo
         function layer:paintTo(...)
             local show=enabled(host,s);if self.enabled~=show then self:setEnabled(show) end;return paint(self,...)
@@ -364,18 +463,22 @@ function M.attach(host)
     end
     host.ui.view:registerViewModule(M.KEY,overlay)
     host.ui.view:registerViewModule(M.BOOKMARK_KEY,indicator)
+    host.ui.view:registerViewModule(M.DRAFT_KEY,drafts)
     schedule(host,s,function()
         load(host,s,enabled(host,s) and 'detect' or false)
     end)
+    schedule(host,s,function() update_drafts(host,s) end,s.local_marks)
     return true
 end
 function M.detach(host)
     local s=host._personal_marks;host._personal_marks=nil
     if not s then return end
-    cancel_work(host,s);close_picker(s)
+    cancel_work(host,s);cancel_note_open(host,s.local_marks);cancel_lane(s.local_marks);close_picker(s)
     s.overlay:setEnabled(false);s.indicator:setEnabled(false)
+    s.local_marks.overlay:setEnabled(false)
     if host.ui and host.ui.view and host.ui.view.view_modules then
         host.ui.view.view_modules[M.KEY]=nil;host.ui.view.view_modules[M.BOOKMARK_KEY]=nil
+        host.ui.view.view_modules[M.DRAFT_KEY]=nil
     end
     dirty(host)
 end
@@ -388,6 +491,14 @@ function M.changed(host,snapshot)
     if not s or not current(host,s) or type(snapshot)~='table' or snapshot.book_id~=s.book then return end
     local ok,value=pcall(Marks.validate,host.client,snapshot,s.book);if not ok then return end
     cancel_work(host,s);s.loading=false;s.loaded=true;s.snapshot=value;s._mark_chapters=nil;s.metadata=nil;s.editing=false;s.complete=false;clear(host,s);M.update(host)
+end
+function M.drafts_changed(host,book)
+    local s=host._personal_marks
+    if not s or not current(host,s) or s.book~=book then return end
+    local lane=s.local_marks
+    cancel_lane(lane);cancel_note_open(host,lane);close_picker(s)
+    lane.loaded=false;lane.complete=false
+    if enabled(host,s) then update_drafts(host,s) end
 end
 function M.thoughts_changed(host,snapshot)
     local s=host._personal_marks
@@ -403,12 +514,15 @@ function M.resume(host)
 end
 function M.suspend(host)
     local s=host._personal_marks;if not s then return end
-    s.suspended=true;s.loading=false;cancel_work(host,s);close_picker(s);s.overlay:setEnabled(false);s.indicator:setEnabled(false)
+    s.suspended=true;s.loading=false;cancel_work(host,s);cancel_note_open(host,s.local_marks);cancel_lane(s.local_marks);close_picker(s)
+    s.overlay:setEnabled(false);s.indicator:setEnabled(false);s.local_marks.overlay:setEnabled(false)
 end
 function M.wake(host)
     local s=host._personal_marks;if not s then return end
     s.suspended=false;s.metadata=nil;s.complete=false
-    if not s.snapshot then load(host,s,false) else M.update(host) end
+    s.local_marks.loaded=false;s.local_marks.complete=false
+    if enabled(host,s) and not s.snapshot then load(host,s,false) end
+    M.update(host)
 end
 function M.network_connected(host)
     local s=host._personal_marks
@@ -417,11 +531,11 @@ function M.network_connected(host)
 end
 function M.invalidate(host)
     local s=host._personal_marks;if not s then return end
-    s.overlay:invalidate();s.indicator:invalidate();M.update(host)
+    s.overlay:invalidate();s.indicator:invalidate();s.local_marks.overlay:invalidate();M.update(host)
 end
 function M.available(host)
     local s=host._personal_marks;if not s or not current(host,s) then return false end
-    if #s.records>0 or #s.bookmarks>0 then return true end
+    if #s.records>0 or #s.bookmarks>0 or #s.local_marks.records>0 then return true end
     if s.complete then return false end
     local m=metadata(host,s);if not m or not m.record or m.record.format~='web_xhtml' and m.record.format~='web_txt' then return false end
     for _i,row in ipairs(Chapters.rows(s,'snapshot',m.chapter_uid)) do
@@ -434,6 +548,9 @@ function M.available(host)
     return false
 end
 local function open_record(host,s,record,bookmark,view_current)
+    if record.draft then
+        return host:showMyCloudMarks(s.book,{source=s.local_marks,current=view_current,local_draft=record.draft})
+    end
     local method=bookmark and 'showMyCloudBookmarks' or record.thoughtId and 'showMyCloudThoughts' or 'showMyCloudMarks'
     return host[method](host,s.book,{source=s,current=view_current,on_open=function(owner)
         for _,item in ipairs(owner.menu.item_table) do
@@ -455,30 +572,37 @@ local function note_preview(row,thought)
 end
 local function choose_records(host,s,records,bookmarks,pos)
     local generation,position=s.generation,s.document:getXPointer()
-    local function view_current()
-        return enabled(host,s) and s.generation==generation and s.document:getXPointer()==position
+    local draft_generation=s.local_marks.generation
+    local function view_current(record)
+        return enabled(host,s) and s.document:getXPointer()==position
+            and (record.draft and s.local_marks.generation==draft_generation or not record.draft and s.generation==generation)
     end
-    if #records==1 then return open_record(host,s,records[1],bookmarks,view_current) end
+    local function open(record)
+        return open_record(host,s,record,bookmarks,function() return view_current(record) end)
+    end
+    if #records==1 then return open(records[1]) end
     if type(host.showList)~='function' then return false end
     cancel_note_open(host,s)
+    cancel_note_open(host,s.local_marks)
     close_picker(s)
     local _=require('weread.lib.i18n').tr
     local items,menu={}
     for index,record in ipairs(records) do
         local preview=note_preview(record.note,record.thoughtId~=nil)
-        local label=_(bookmarks and 'Bookmark' or record.thoughtId and 'Thought' or 'Highlight')..' '..index
+        local label=_(bookmarks and 'Bookmark' or record.thoughtId and 'Thought'
+            or record.draft and 'Local highlight draft' or 'Highlight')..' '..index
         items[#items+1]={text=preview~='' and label..': '..preview or label,my_note_id=record.thoughtId or record.bookmarkId,
             my_note_kind=bookmarks and 'bookmark' or record.thoughtId and 'thought' or 'mark',
             callback=function()
                 if s.picker~=menu then return end
                 close_picker(s)
-                if not view_current() then return end
+                if not view_current(record) then return end
                 if bookmarks then
                     local still_visible=false
                     for _,item in ipairs(s.indicator:hitTestAll(pos)) do if item==record then still_visible=true;break end end
                     if not still_visible then return end
                 end
-                open_record(host,s,record,bookmarks,view_current)
+                open(record)
             end}
     end
     menu=host:showList(_('WeRead notes'),items,nil,{thought_text=true})
@@ -498,6 +622,7 @@ function M.tap(host,ges,bookmarks_only)
     if #bookmarks>0 then return choose_records(host,s,bookmarks,true,ges.pos) end
     if bookmarks_only then return false end
     local records=s.overlay:hitTestAll(ges.pos)
+    for _,record in ipairs(s.local_marks.overlay:hitTestAll(ges.pos)) do records[#records+1]=record end
     if #records==0 then return false end
     return choose_records(host,s,records,false,ges.pos)
 end

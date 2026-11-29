@@ -13,8 +13,22 @@ from urllib.parse import parse_qs, urlsplit
 import test_native_full_book_runtime as fixture
 from run_persistent_ui_probe import extract_candidate
 from process_loss_runtime import enable_subreaper, kill_reader_session
+from test_native_chapter_archive_runtime import plain_tar
+
+def paragraph(uid,index):
+    return f'Chapter {uid} native marker, paragraph {index}. Synthetic reader text for pagination.'
 
 class Handler(fixture.Handler):
+    def book_format(self):
+        return 'txt' if self.server.plain_text else 'epub'
+
+    def chapter_archive(self,uid):
+        if not self.server.plain_text:
+            return super().chapter_archive(uid)
+        manifest=json.dumps(dict(bookId='42',chapters=[dict(chapterUid=int(uid))])).encode()
+        text='\ufeff'+'\r\n\t'.join(paragraph(uid,index) for index in range(1,101))
+        return plain_tar([('info.txt',manifest),('chapter-body',text.encode())])
+
     def dispatch(self):
         target = urlsplit(parse_qs(urlsplit(self.path).query).get('url', [''])[0])
         if (self.server.hierarchical and self.command == 'POST'
@@ -48,7 +62,7 @@ class Handler(fixture.Handler):
         super().dispatch()
 
 fixture.body=lambda uid: '<html><body>' + ''.join(
-    f'<p>Chapter {uid} native marker, paragraph {index}. Synthetic reader text for pagination.</p>'
+    f'<p>{paragraph(uid,index)}</p>'
     for index in range(1,101)) + '</body></html>'
 
 REPO=Path(__file__).resolve().parent.parent
@@ -119,7 +133,8 @@ def run_cases(runtime,server,candidate,selected):
                     server.interrupt_catalog=Path(root)/'interrupt-catalog'
                     server.catalog_interruptions=0
                     server.hierarchical=mode in ('online','legacy','gap_online')
-                    drafts=mode in ('bookmark_drafts','highlight_drafts')
+                    server.plain_text=mode=='highlight_drafts_txt'
+                    drafts=mode in ('bookmark_drafts','highlight_drafts_epub','highlight_drafts_txt')
                     installed = mode in ('full','adjacent_resume') or drafts
                     payload=dict(credentials=credentials,mock_endpoint=endpoint,mode='full' if installed else mode,plugin_profile=installed)
                     if installed or mode in ('online','legacy','gap_online'):
@@ -131,7 +146,7 @@ def run_cases(runtime,server,candidate,selected):
                     assert '37' in saved and (('38' in saved)==(installed or mode in ('two','copies'))) and (('39' in saved)==(mode in ('gap','gap_online')))
                     if drafts:
                         command=[str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_mark_draft_probe.lua'),str(REPO)]
-                        options=dict(first=saved['37'],second=saved['38'],highlight=mode=='highlight_drafts')
+                        options=dict(first=saved['37'],second=saved['38'],highlight=mode!='bookmark_drafts')
                         child=subprocess.run(command,input=json.dumps(dict(options,stage='save')),text=True,
                                              env=env,cwd=runtime,capture_output=True,timeout=100)
                         result=frame(child,'WEREAD_BOOKMARK_DRAFT=')
@@ -194,4 +209,5 @@ if __name__=='__main__':
     group.add_argument('--highlight-drafts-only',action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(),('full',) if args.full_only else ('adjacent_resume',) if args.adjacent_resume_only
-        else ('bookmark_drafts',) if args.bookmark_drafts_only else ('highlight_drafts',) if args.highlight_drafts_only else None)
+        else ('bookmark_drafts',) if args.bookmark_drafts_only
+        else ('highlight_drafts_epub','highlight_drafts_txt') if args.highlight_drafts_only else None)
