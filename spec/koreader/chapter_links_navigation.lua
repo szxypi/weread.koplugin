@@ -66,7 +66,8 @@ local history_count
 local receipts={}
 local checkpoint_kind=os.getenv('WEREAD_TEST_CHAPTER_LINK_CHECKPOINT') or 'standard'
 local checkpoint,receipt_path,checkpoint_bytes,checkpoint_copy
-local native_path,native_bytes
+local native_path,native_bytes,native_reference
+local native_origin
 local offline=true
 local network=require('ui/network/manager')
 local connected=network.isConnected
@@ -94,12 +95,12 @@ local function checkpoint_store(host)
     return require('weread.lib.native_direct_batch_plan'):new(host.library_db,host.settings:get_auth_scope(),checkpoint_kind)
 end
 local function live() return true end
-local function save_native_link_target(host,version,html)
+local function save_native_link_target(host,index,version,html)
     local digest=require('weread.lib.crypto').sha256_hex
     local catalog=digest('synthetic native link catalog')
-    local uid=tostring(chapters[4].chapterUid)
+    local uid=tostring(chapters[index].chapterUid)
     local native_book={book_id=book.bookId,title=book.title,author='Fixture'}
-    local chapter={chapterUid=uid,chapterIdx=4,title=chapters[4].title}
+    local chapter={chapterUid=uid,chapterIdx=index,title=chapters[index].title}
     local prepared={book_id=book.bookId,chapter_uid=uid,book_version=version,catalog_sha256=catalog,
         reading_catalog_sha256=catalog,source_sha256=digest(html),source_channel='eink',
         coordinate_source_authoritative=false,missing_images=0,xhtml=html,css='',assets={}}
@@ -436,9 +437,9 @@ end,function()
     host.settings:flush()
     assert(checkpoint_store(host):remove(book.bookId,checkpoint,live))
     assert(os.remove(checkpoint_copy))
-    save_native_link_target(host,book.bookVersion+1,'<p id="note1">不同版本的锚点</p>')
-    save_native_link_target(host,book.bookVersion,'<p id="note1">重复一</p><p id="note1">重复二</p>')
-    save_native_link_target(host,book.bookVersion,'<p id="different">另一版本的排版</p>')
+    save_native_link_target(host,4,book.bookVersion+1,'<p id="note1">不同版本的锚点</p>')
+    save_native_link_target(host,4,book.bookVersion,'<p id="note1">重复一</p><p id="note1">重复二</p>')
+    save_native_link_target(host,4,book.bookVersion,'<p id="different">另一版本的排版</p>')
     missing=false
     local show=host.showTransientInfo
     function host:showTransientInfo(message,...)
@@ -452,8 +453,9 @@ end,function()
     assert(missing and reader.document.file==path and reader.rolling.xpointer==origin)
     receipts.native_link_requires_matching_version_and_unique_anchor=true
     while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
-    native_path=save_native_link_target(host,book.bookVersion,string.rep('<p>离线缓存原文。</p>',100)
-        ..'<p id="note1">墨水屏缓存中的注释原文</p>')
+    native_path=save_native_link_target(host,4,book.bookVersion,string.rep('<p>离线缓存原文。</p>',100)
+        ..'<p id="note1">墨水屏缓存中的注释原文</p><p><a href="body.xhtml#ref">返回原文</a> '
+        ..'<a href="%E8%B5%84%E6%96%99%20100%25.xhtml#资料">墨水屏资料</a></p>')
     native_bytes=bytes(native_path)
     local client,decode=host.client,host.client.json_decode
     function client:json_decode(payload)
@@ -504,6 +506,45 @@ end,function()
     if not arrived(path) then return false end
     assert(reader.rolling.xpointer==origin)
     receipts.native_link_history_exact=true
+    local host=reader.weread
+    native_reference=save_native_link_target(host,3,book.bookVersion,'<p id="资料">墨水屏资料独立副本</p>')
+    local books=host.settings:get('books',{})
+    books[book.bookId].cached_chapters['3']=nil
+    host.settings:set('books',books);host.settings:flush()
+    -- Open the saved chapter independently, without a chapter-link handoff.
+    host:openFile(native_path)
+end,function()
+    if not arrived(native_path) then return false end
+    assert(reader.weread._chapter_links.native and not reader.weread._current_weread_book_id)
+    native_origin='#_doc_fragment_0_ note1'
+    reader.rolling:onGotoXPointer(native_origin)
+    tap(1)
+end,function()
+    if not arrived(path) then return false end
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ ref')
+    receipts.native_source_links_to_standard_offline=true
+    backward()
+end,function()
+    if not arrived(native_path) then return false end
+    assert(reader.rolling.xpointer==native_origin)
+    tap(2)
+end,function()
+    if not arrived(native_reference) then return false end
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ 资料' and not reader.weread._current_weread_book_id)
+    receipts.native_source_links_to_native_offline=true
+    backward()
+end,function()
+    if not arrived(native_path) then return false end
+    assert(reader.rolling.xpointer==native_origin)
+    receipts.native_source_return_exact=true
+    local host=reader.weread
+    local books=host.settings:get('books',{})
+    books[book.bookId].cached_chapters['3']=reference_path
+    host.settings:set('books',books);host.settings:flush()
+    host:openFile(path)
+end,function()
+    if not arrived(path) then return false end
+    reader.rolling:onGotoXPointer(origin)
     offline=false
     local position,_,context=reader.weread.progress_sync:capture_local()
     assert(position and #context.chapters==4 and not reader.weread.progress_sync.document_context.compact,

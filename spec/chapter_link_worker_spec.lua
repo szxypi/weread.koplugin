@@ -67,6 +67,23 @@ expect(native_problem=='anchor_missing','saved native chapter cannot authorize a
 native.book_version=8
 _,native_problem=Worker.bind_saved(result,native,rendered)
 expect(native_problem=='version_mismatch','saved native chapter must match the known source version')
+input,read,reads=fresh()
+input.cached_chapters['191']=nil
+local function read_saved_source(path,file_id)
+    expect(path==input.file and file_id==input.file_id,'native source provider receives the pinned document identity')
+    return {identity={file_id=file_id,book_version=7},html=body,sha256=Crypto.sha256_hex(body)}
+end
+local native_source=Worker.prepare(input,read,read_saved_source)
+expect(native_source.kind=='ready' and native_source.target_uid=='192' and native_source.anchor=='note'
+    and #reads==1 and reads[1]=='/target.epub','native source resolves the same catalog without a standard source mapping')
+expect(Worker.prepare(input,read,function() return nil,'source_unavailable' end).reason=='source_unavailable',
+    'native source must be verified before reading the target')
+expect(Worker.prepare(input,read,function() return {identity={file_id=string.rep('b',64)}} end).reason=='file_changed',
+    'native source proof for a replaced file cannot authorize a link')
+input.cached_chapters['192']=nil
+result=Worker.prepare(input,read,read_saved_source)
+expect(result.kind=='needs_download' and result.target_uid=='192' and not result.anchor_verified,
+    'unmapped target from a native source still needs independent anchor proof')
 local function staged_archive(uid,html,version)
     return function() return package_for(uid,html,version) end
 end

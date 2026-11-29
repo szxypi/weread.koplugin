@@ -54,7 +54,7 @@ function M.bind_saved(link,opened,html)
         html=html})
 end
 
-function M.prepare(input,reader)
+function M.prepare(input,reader,read_saved_source)
     if type(input)~='table' or not text(input.book_id,256) or not text(input.chapter_uid,256)
         or not text(input.file,4096) or not hash(input.file_id) or not text(input.native_uri,8192)
         or type(input.chapters)~='table' or #input.chapters==0 or #input.chapters>M.MAX_CATALOG
@@ -75,9 +75,16 @@ function M.prepare(input,reader)
         seen[key]=true
         if key==input.chapter_uid then current=chapter end
     end
-    if not current or Access.cached_chapter(input.cached_chapters,input.chapter_uid)~=input.file then return failure('source_unavailable') end
-    local source,reason=read(input.file,input.book_id,input.chapter_uid,input.file_id,reader)
-    if not source then return failure(reason) end
+    if not current then return failure('source_unavailable') end
+    local source,reason
+    if read_saved_source then
+        source,reason=read_saved_source(input.file,input.file_id)
+        if source and source.identity.file_id~=input.file_id then return failure('file_changed') end
+    else
+        if Access.cached_chapter(input.cached_chapters,input.chapter_uid)~=input.file then return failure('source_unavailable') end
+        source,reason=read(input.file,input.book_id,input.chapter_uid,input.file_id,reader)
+    end
+    if not source then return failure(reason or 'source_unavailable') end
     local native=Links.native_uri_key(M.RENDER_PATH,input.native_uri)
     if not native then return failure('link_unsupported') end
     local scan=Footnotes.scan_links(source.html,current)

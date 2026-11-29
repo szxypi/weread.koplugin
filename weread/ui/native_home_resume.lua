@@ -113,6 +113,7 @@ function M.for_verified_open(path,entry,scope,after_open)
                 host._native_home_verified_open={reader=reader,document=document,path=path,scope=scope,owner=owner,
                     session=host._reader_session_gen or 0,entry=entry,
                     at=recording and recording.recording and recording.at or os.time()}
+                require('weread.ui.chapter_links').attach(host,entry)
                 -- The copy is verified, but the prior reminder is only loaded
                 -- by the background job. A checkpoint must preserve any row
                 -- that the session has not read yet.
@@ -160,6 +161,7 @@ local function record(host,opened_at)
         local entry=type(value)=='table' and value.entry
         if type(entry)~='table' or not Cache.valid_entry(entry,entry.book_id,scope.vid) then M.cancel(host);return end
         if not matches_document(document,entry) then M.cancel(host);return end
+        require('weread.ui.chapter_links').attach(host,entry)
         local reconnect=package.loaded['weread.ui.native_direct_reconnect']
         if reconnect and host._native_direct_reconnect then reconnect.bind(host,entry,value.pending,value.weights,true) end
         if save_recent(host,host.settings:get_book(entry.book_id),entry,owner,ctx.at) then

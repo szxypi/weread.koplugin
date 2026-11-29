@@ -350,7 +350,9 @@ end
 local function follow(host,job,result,book)
     if result.kind=='ready' then return open(host,job,result,book) end
     local function unavailable(latest)
-        if job.offline or host.isNetworkLinkAvailable and not host:isNetworkLinkAvailable() then
+        local disconnected=host.isNetworkLinkAvailable and not host:isNetworkLinkAvailable()
+        if job.native and not disconnected then return fail(host,job) end
+        if job.offline or disconnected then
             return fail(host,job,_('The linked chapter is unavailable offline. Connect to download it.'))
         end
         if latest then return download(host,job,result,latest) end
@@ -446,14 +448,19 @@ local function prepare_offline(host,job)
             function() return host.settings:auth_scope_matches(job.auth) end)
         if opened and opened.path==path and opened.file_id==file_id and Open.stamp(path)==stamp then
             stamps[path]=stamp
-            return {sha256=Crypto.sha256_hex(html)}
+            return {identity=opened,html=html,sha256=Crypto.sha256_hex(html)}
         end
+        return nil,'source_unavailable'
     end
     local result
     if destination then
         result=prepare_history(job,uid,archive,read_saved)
     else
-        result=Task.prepare(link_input(job,book,chapters,uid),archive)
+        local read_source
+        if job.native then
+            read_source=function(path,file_id) return read_saved(job.native,path,file_id) end
+        end
+        result=Task.prepare(link_input(job,book,chapters,uid),archive,read_source)
         find_saved_target(host,job,result,job.source_stamp)
     end
     result.uid,result.catalog,result.snapshot=uid,digest,snapshot
@@ -512,6 +519,12 @@ function M.detach(host)
     end
 end
 function M.attach(host,native)
+    local previous=host._chapter_links
+    local saved=previous and previous.native
+    if native and saved and host.ui and previous.document==host.ui.document and previous.link==host.ui.link
+        and saved.owner==native.owner and saved.file_id==native.file_id and saved.key==native.key and saved.copy==native.copy then
+        return true
+    end
     M.detach(host)
     -- Document identity is already pinned when the reader opens. Defer the
     -- catalog and account checks until a candidate crosses a file boundary.
@@ -532,12 +545,11 @@ function M.attach(host,native)
         state.wrappers[name]=wrapper;link[name]=wrapper
     end
     install('onGotoLink',function(target)
-        if native then return false end
         if type(target)~='table' or type(target.xpointer)~='string' then return false end
         local pointer=BookLinks.native_xpointer(state.document,target.xpointer)
         if state.document:isXPointerInDocument(pointer) then return false end
         if not BookLinks.native_uri_key(Task.RENDER_PATH,target.xpointer) then return false end
-        if use_offline(host) then
+        if native or use_offline(host) then
             local current=describe_reader(host)
             if not current then return false end
             current.native_uri,current.from_xpointer,current.direction=target.xpointer,target.from_xpointer,'new'
