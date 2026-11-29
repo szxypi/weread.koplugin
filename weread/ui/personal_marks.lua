@@ -182,7 +182,7 @@ batch=function(host,s,job)
                     end
                     if point and point.co==row.anchor.co then
                         points[#points+1]={bookmarkId=row.bookmarkId,pos0=point.xpointer,chapter_uid=job.uid,
-                            range=job.ranges[row.bookmarkId],note=original.note}
+                            range=job.ranges[row.bookmarkId],note=original.note,draft=job.drafts and job.drafts[row.bookmarkId] or nil}
                     end
                 else
                     local span,reason
@@ -218,9 +218,11 @@ batch=function(host,s,job)
                     local at=insert(s,lane.records,pending[id]);first_changed=math.min(first_changed or at,at);seen[id]=true
                     if not job.drafts and not pending[id].thoughtId then s.painted_ranges[pending[id].range]=true end
                 end end
-                for _i,row in ipairs(points) do insert(s,s.bookmarks,row) end
+                for _,row in ipairs(points) do insert(s,lane.bookmarks,row) end
                 if first_changed and not job.drafts then s.overlay:setRecords(s.records,true,first_changed) end
-                if #points>0 then s.indicator:setRecords(s.bookmarks) end
+                if #points>0 then
+                    if job.drafts then s.indicator:setDrafts(lane.bookmarks) else s.indicator:setRecords(s.bookmarks) end
+                end
                 local changed=first_changed and publish_drafts(s)
                 if changed or first_changed and not job.drafts or #points>0 then dirty(host) end
                 schedule(host,s,function() batch(host,s,job) end,lane)
@@ -252,6 +254,16 @@ local function probe_network(host,s)
     end)
     if not ok or not started then s.probing=false end
 end
+local function retain_drafts(records,drafts,current_ids)
+    local count=#records
+    for index=count,1,-1 do
+        local record=records[index]
+        local draft=drafts[record.bookmarkId]
+        if draft and draft.token==record.draft.token then current_ids[record.bookmarkId]=true
+        else table.remove(records,index) end
+    end
+    return #records~=count
+end
 local function update_drafts(host,s)
     if not enabled(host,s) then return end
     local lane=s.local_marks
@@ -259,7 +271,7 @@ local function update_drafts(host,s)
         if lane.loading then return end
         lane.loading=true
         local started=worker(host,s,function()
-            local rows=require('weread.lib.mark_draft').highlights(host.library_db,host.client,s.book,s.direct)
+            local rows=require('weread.lib.mark_draft').rows(host.library_db,host.client,s.book,s.direct)
             local journal=require('weread.lib.thought_edit_store'):new(host.library_db,host.client)
             local Selection=require('weread.lib.selection_reference')
             for _,draft in ipairs(journal:selection_previews(s.book) or {}) do
@@ -290,7 +302,8 @@ local function update_drafts(host,s)
     local next_metadata=m and m.metadata
     if lane.metadata==next_metadata and (lane.job or lane.complete) then return end
     cancel_lane(lane)
-    if lane.metadata~=next_metadata then lane.records={};lane.metadata=next_metadata end
+    local moved=lane.metadata~=next_metadata
+    if moved then lane.records={};lane.bookmarks={};lane.metadata=next_metadata end
     local sha=m and (s.direct and lane.entry.source_sha256 or m.record.raw_sha256)
     local drafts,rows,ranges,styles,thoughts={},{},{},{},{}
     if sha then for _,draft in ipairs(lane.rows) do
@@ -301,13 +314,13 @@ local function update_drafts(host,s)
         end
     end end
     local current_ids={}
-    for index=#lane.records,1,-1 do
-        local record=lane.records[index]
-        local draft=drafts[record.bookmarkId]
-        if draft and draft.token==record.draft.token then current_ids[record.bookmarkId]=true
-        else table.remove(lane.records,index) end
+    retain_drafts(lane.records,drafts,current_ids)
+    local changed=publish_drafts(s)
+    if retain_drafts(lane.bookmarks,drafts,current_ids) or moved and #s.indicator.drafts>0 then
+        s.indicator:setDrafts(lane.bookmarks)
+        changed=true
     end
-    if publish_drafts(s) then dirty(host) end
+    if changed then dirty(host) end
     for _,draft in ipairs(lane.rows) do
         local row=draft.row
         local id=row.bookmarkId
@@ -475,7 +488,7 @@ function M.attach(host)
     local drafts=Overlay:new{records={},painter=painter.paint,prepare_painter=painter.prepare,style=style}
     local indicator=require('weread.ui.bookmark_indicator'):new{scale=function(n) return screen:scaleBySize(n) end,
         color=BB.Color8(0),allow_page_index=false}
-    s.overlay=overlay;s.indicator=indicator;s.local_marks={overlay=drafts,records={},generation=0};host._personal_marks=s
+    s.overlay=overlay;s.indicator=indicator;s.local_marks={overlay=drafts,records={},bookmarks={},generation=0};host._personal_marks=s
     for _i,layer in ipairs({overlay,indicator,drafts}) do
         local paint=layer.paintTo
         function layer:paintTo(...)
@@ -556,7 +569,7 @@ function M.invalidate(host)
 end
 function M.available(host)
     local s=host._personal_marks;if not s or not current(host,s) then return false end
-    if #s.records>0 or #s.bookmarks>0 or #s.local_marks.records>0 then return true end
+    if #s.records>0 or #s.bookmarks>0 or #s.local_marks.records>0 or #s.local_marks.bookmarks>0 then return true end
     if s.complete then return false end
     local m=metadata(host,s);if not m or not m.record or m.record.format~='web_xhtml' and m.record.format~='web_txt' then return false end
     for _i,row in ipairs(Chapters.rows(s,'snapshot',m.chapter_uid)) do
@@ -570,6 +583,9 @@ function M.available(host)
 end
 local function open_record(host,s,record,bookmark,view_current)
     if record.draft then
+        if bookmark then
+            return host:showMyCloudBookmarks(s.book,{source=s.local_marks,current=view_current,local_draft=record.draft})
+        end
         if record.draft.thought then
             local request={book_id=s.book,key=record.draft.draft_key,token=record.draft.token,operation='create',selection=true,
                 local_source={file=s.file,entry=s.local_marks.entry}}
@@ -616,10 +632,12 @@ local function choose_records(host,s,records,bookmarks,pos)
     for index,record in ipairs(records) do
         local local_thought=record.draft and record.draft.thought
         local preview=note_preview(record.note,record.thoughtId~=nil or local_thought)
-        local label=_(bookmarks and 'Bookmark' or record.thoughtId and 'Thought' or local_thought and 'Local thought draft'
+        local label=_(bookmarks and (record.draft and 'Local bookmark draft' or 'Bookmark')
+            or record.thoughtId and 'Thought' or local_thought and 'Local thought draft'
             or record.draft and 'Local highlight draft' or 'Highlight')..' '..index
         items[#items+1]={text=preview~='' and label..': '..preview or label,my_note_id=record.thoughtId or record.bookmarkId,
-            my_note_kind=bookmarks and 'bookmark' or record.thoughtId and 'thought' or local_thought and 'thought_draft' or 'mark',
+            my_note_kind=bookmarks and (record.draft and 'bookmark_draft' or 'bookmark')
+                or record.thoughtId and 'thought' or local_thought and 'thought_draft' or 'mark',
             callback=function()
                 if s.picker~=menu then return end
                 close_picker(s)

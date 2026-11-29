@@ -1,13 +1,14 @@
--- Independent cloud bookmark corner. Receives only source/DOM-verified points;
+-- Independent WeRead bookmark corner. Receives only source/DOM-verified points;
 -- never sets ReaderDogear state, native annotations or a reading position.
 local M={};M.__index=M
 local PAGE_CACHE_LIMIT=4
 function M:new(options)
     options=options or {}
-    return setmetatable({records={},enabled=true,visible={},scale=options.scale or function(n) return n end,
+    return setmetatable({records={},drafts={},enabled=true,visible={},scale=options.scale or function(n) return n end,
         color=options.color,allow_page_index=options.allow_page_index~=false},self)
 end
 function M:setRecords(records) self.records=records or {};self:invalidate() end
+function M:setDrafts(drafts) self.drafts=drafts;self:invalidate() end
 function M:setEnabled(value) self.enabled=value~=false;self:invalidate() end
 local function clear_visible(self) self.visible={};self.rect=nil;self.origin=nil end
 function M:invalidate() clear_visible(self);self.page_cache=nil;self.page_index=nil end
@@ -15,7 +16,7 @@ function M:resetLayout() self:invalidate() end
 -- Only reuse a result when the native renderer can identify the entire
 -- viewport. Scroll mode and incomplete/failed document APIs always rescan.
 local function page_key(self,document)
-    if self.view.view_mode~='page' or #self.records<8 then return end
+    if self.view.view_mode~='page' or #self.records+#self.drafts<8 then return end
     if type(self.ui.dimen.w)~='number' or type(self.ui.dimen.h)~='number' then return end
     local names={'getCurrentPage','getPageCount','getVisiblePageCount','getCurrentPos','getPageXPointer'}
     for _,name in ipairs(names) do if type(document[name])~='function' then return end end
@@ -147,6 +148,10 @@ function M:paintTo(bb,x,y)
                 if not ok then complete=false elseif visible then self.visible[#self.visible+1]=row end
             end
         end
+        for _,row in ipairs(self.drafts) do
+            local ok,visible=pcall(onscreen,self,document,row.pos0)
+            if not ok then complete=false elseif visible then self.visible[#self.visible+1]=row end
+        end
         if key_ok and key and complete then
             self.page_cache=self.page_cache or {}
             table.insert(self.page_cache,1,{key=key,visible=self.visible})
@@ -169,6 +174,12 @@ function M:paintTo(bb,x,y)
     for at=line,r.w-line-1 do
         local rise=math.floor((half-math.abs(at-half))*depth/math.max(1,half))
         bb:paintRect(left+at,top+r.h-line-rise,1,line,color)
+    end
+    -- Viewport results append local drafts after the cloud records.
+    if self.visible[#self.visible].draft then
+        local dot=math.max(1,math.min(line,math.floor(r.w/6)))
+        bb:paintRect(left+math.floor(r.w/3),top+math.floor(r.h/2),dot,dot,color)
+        bb:paintRect(left+math.floor(r.w*2/3),top+math.floor(r.h/2),dot,dot,color)
     end
 end
 function M:hitTestAll(pos)

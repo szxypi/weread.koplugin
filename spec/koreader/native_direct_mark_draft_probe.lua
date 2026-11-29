@@ -87,6 +87,13 @@ local function draft_overlay(host,count)
     assert((#lane.overlay.visible>0)==(count>0))
     return lane.overlay
 end
+local function bookmark_corner(host,count)
+    local display=assert(host._personal_marks)
+    wait(function() return display.local_marks.complete and #display.indicator.drafts==count end)
+    UI:forceRePaint()
+    assert(#display.indicator.visible==count and (display.indicator.rect~=nil)==(count>0))
+    return display.indicator
+end
 Reader:showReader(input.stage=='save' and input.first or input.second)
 wait(function() return Reader.instance and Reader.instance.weread end)
 local reader=assert(Reader.instance);local host=assert(reader.weread)
@@ -101,10 +108,14 @@ if input.stage=='save' then
     if highlight then
         local overlay=draft_overlay(host,1)
         assert(overlay.records[1].draft and #reader.annotation.annotations==0)
+    else
+        local indicator=bookmark_corner(host,1)
+        assert(indicator.visible[1].draft and #reader.annotation.annotations==0)
     end
     reader:onClose(false)
     print('WEREAD_BOOKMARK_DRAFT='..json.encode{ok=true,anchor=anchor})
 elseif input.stage=='reopen' then
+    if not highlight then bookmark_corner(host,0) end
     local owner=open_notes(host)
     draft_view(owner);tap(owner,highlight and 'open_local_highlight' or 'open_local_bookmark')
     wait(function()
@@ -126,12 +137,22 @@ elseif input.stage=='reopen' then
         end)
         owner=assert(host._my_marks_owner)
     else
-        owner=open_notes(host);draft_view(owner)
+        local indicator=bookmark_corner(host,1)
+        Display.suspend(host);assert(not indicator.enabled and not indicator.rect)
+        Display.wake(host);bookmark_corner(host,1)
+        local box=assert(indicator.rect)
+        assert(host:_onXPointerOverlayTap{pos={x=box.x+box.w/2,y=box.y+box.h/2}})
+        wait(function()
+            local notes=host._my_marks_owner
+            return notes and notes.mark_editor and notes.mark_editor.dialog
+        end)
+        owner=assert(host._my_marks_owner);assert(owner.bookmarks)
     end
     tap(owner,highlight and 'delete_highlight_draft' or 'delete_bookmark_draft')
     assert(#assert(journal(host):drafts())==0)
     host:closeWeReadUI()
-    if highlight then draft_overlay(host,0);assert(#current.annotation.annotations==0) end
+    if highlight then draft_overlay(host,0) else bookmark_corner(host,0) end
+    assert(#current.annotation.annotations==0)
     current:onClose(false)
     print('WEREAD_BOOKMARK_DRAFT='..json.encode{ok=true,network_blocked=true,cross_chapter=true})
 else error('unexpected bookmark stage') end

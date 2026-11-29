@@ -115,7 +115,7 @@ function M.start(host,owner,operation,reference,current,redraw,style,color,draft
             local sent,err=ctx.service:commit(plan,function(result,finished)
                 if not alive(ctx) then return end
                 if finished and result.kind=='confirmed' then
-                    if draft and operation=='create' then display(host,'drafts_changed',owner.id) end
+                    if draft then display(host,'drafts_changed',owner.id) end
                     reload(ctx,result.snapshot);message(ctx,bookmark and 'Cloud bookmark change verified.' or 'Cloud highlight change verified.')
                 else failure(ctx,finished and result.kind or 'unconfirmed') end
             end)
@@ -143,7 +143,7 @@ function M.save_draft(host,owner,current)
             host.client,owner.id,kind.operation,value)
     end)
     if lease then lease:release() end
-    if ok and added and kind==highlight_draft then display(host,'drafts_changed',owner.id) end
+    if ok and added then display(host,'drafts_changed',owner.id) end
     host:showInfo(_(ok and saved and kind.saved or kind.save_error))
     return ok and saved==true
 end
@@ -200,7 +200,7 @@ local function open_draft(ctx,draft)
     buttons[#buttons+1]={{id=kind.delete_id,text=_('Delete local draft'),callback=function()
         if not valid() then return end
         if ctx.journal:delete_draft(draft) then
-            if kind==highlight_draft then display(host,'drafts_changed',owner.id) end
+            display(host,'drafts_changed',owner.id)
             message(ctx,kind.deleted)
         else message(ctx,'Could not remove the draft. Check any pending cloud mark change first.') end
     end}}
@@ -210,10 +210,11 @@ local function open_draft(ctx,draft)
     return true
 end
 
-function M.open_highlight_draft(host,owner,current,redraw,draft)
-    if not current(host,owner) or owner.thoughts or owner.bookmarks then return false end
-    local ctx=context(host,owner,current,redraw,true)
-    ctx.draft_kind=highlight_draft
+function M.open_local_draft(host,owner,current,redraw,draft)
+    if not current(host,owner) or owner.thoughts then return false end
+    local kind=owner.bookmarks and bookmark_draft or highlight_draft
+    local ctx=context(host,owner,current,redraw,kind==highlight_draft)
+    ctx.draft_kind=kind
     return open_draft(ctx,draft)
 end
 
@@ -224,7 +225,7 @@ function M.drafts(host,owner,current,redraw)
     ctx.draft_kind=kind
     busy(ctx,'Loading local annotation drafts…')
     return draft_worker(ctx,function()
-        local drafts=ctx.journal:drafts()
+        local drafts=ctx.journal:drafts(owner.id)
         if not drafts then return nil end
         local values={}
         for _,draft in ipairs(drafts) do
@@ -263,7 +264,9 @@ function M.check(host,owner,current,redraw)
                 if not alive(ctx) or not Popup.current(owner.menu,dialog) then return end
                 local finished,snapshot=ctx.service:resolve(plan,true)
                 if finished then
-                    if plan.confirmed and plan.operation=='create' then display(host,'drafts_changed',plan.book_id) end
+                    if plan.confirmed and (plan.operation=='create' or plan.operation=='bookmark_create') then
+                        display(host,'drafts_changed',plan.book_id)
+                    end
                     reload(ctx,snapshot);message(ctx,'Cloud mark check finished. No change was sent again.')
                 else failure(ctx,'unconfirmed') end
             end}}})

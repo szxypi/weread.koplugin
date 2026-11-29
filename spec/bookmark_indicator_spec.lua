@@ -16,6 +16,14 @@ local first={bookmarkId='first',pos0=1};local second={bookmarkId='second',pos0=2
 layer:setRecords({{pos0='bad'},first,second});layer:paintTo(bb,0,0)
 expect(#layer.visible==1 and layer.visible[1]==first and layer.rect.y==17,'page membership/invalid point handling failed')
 local r=layer.rect;expect(layer:hitTest{x=r.x+1,y=r.y+1}==first)
+local cloud_paint_calls=#calls;calls={}
+local draft={bookmarkId='draft',pos0=1,draft={token='draft-version'}}
+layer:setDrafts({draft});layer:paintTo(bb,0,0)
+local draft_hits=layer:hitTestAll{x=r.x+1,y=r.y+1}
+expect(#calls==cloud_paint_calls+2 and #draft_hits==2 and draft_hits[1]==first and draft_hits[2]==draft,
+    'mixed corner did not distinguish the local draft from the cloud bookmark')
+expect(calls[#calls].y==r.y+math.floor(r.h/2) and calls[#calls].w==1,'draft dot strokes were misplaced')
+layer:setDrafts({});expect(not layer.rect,'removing a draft retained a stale hit region')
 local same_page={bookmarkId='same-page',pos0=1}
 layer:setRecords({first,same_page,first,second});layer:paintTo(bb,0,0);r=layer.rect
 local hits=layer:hitTestAll{x=r.x+1,y=r.y+1}

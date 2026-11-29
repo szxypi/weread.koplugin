@@ -230,12 +230,16 @@ expect(not Display.available(host) and not host._personal_marks.overlay.enabled,
 state.account='owner-a';Display.detach(host)
 state.book='MP_WXS_synthetic';expect(not Display.attach(host),'unsupported publication attached personal marks')
 state.book='900001';snapshot=value('matching-cloud')
+snapshot.updated[2]={bookmarkId='cloud-point',type=0,chapterUid=7,range='15',markText='Cloud point'}
 local local_row=Fixture.clone(snapshot.updated[1])
 local_row.bookmarkId='local-selection';local_row.style=2
 local_row.source={chapter_uid='7',raw_sha256=source_hash}
-local drafts={{row=local_row,draft_key=string.rep('d',64),token=string.rep('b',32)}}
+local local_point=Fixture.clone(snapshot.updated[2])
+local_point.bookmarkId='local-point';local_point.markText='Saved offline bookmark';local_point.source=local_row.source
+local point_draft={row=local_point,draft_key=string.rep('f',64),token=string.rep('a',32)}
+local drafts={{row=local_row,draft_key=string.rep('d',64),token=string.rep('b',32)},point_draft}
 local draft_loads=0
-package.loaded['weread.lib.mark_draft']={highlights=function()
+package.loaded['weread.lib.mark_draft']={rows=function()
     assert(in_worker,'local draft read blocked the renderer')
     draft_loads=draft_loads+1;return drafts
 end}
@@ -245,18 +249,31 @@ drain()
 s=host._personal_marks
 expect(#s.local_marks.overlay.records==1 and s.local_marks.overlay.records[1].style==2 and not s.snapshot,
     'the local draft waited for the cloud snapshot')
+expect(#s.indicator.drafts==1 and #s.indicator.records==0 and s.indicator.drafts[1].draft.token==point_draft.token,
+    'offline bookmark waited for the cloud snapshot')
 for _=1,100 do Display.update(host) end
 expect(draft_loads==1,'page turns repeatedly read the draft store')
 deferred_cloud.callback(deferred_cloud.value);drain()
 expect(#s.records==1 and #s.local_marks.overlay.records==0,'matching cloud highlight drew over the draft')
+expect(#s.indicator.records==1 and #s.indicator.drafts==1,'matching cloud bookmark hid the draft')
+s.indicator.hitTestAll=function() return {s.indicator.records[1],s.indicator.drafts[1]} end
+host.showMyCloudBookmarks=function(_,book,options)
+    expect(book==state.book and options.source==s.local_marks and options.current()
+        and options.local_draft.draft_key==point_draft.draft_key and options.local_draft.token==point_draft.token)
+    clicked=true;return true
+end
+expect(Display.tap(host,{pos={x=1,y=1}},true));picker=s.picker;clicked=false
+expect(#picker.item_table==2 and picker.item_table[2].my_note_kind=='bookmark_draft'
+    and picker.item_table[2].text:find(local_point.markText,1,true),'draft choice missing its preview')
+picker.item_table[2].callback();expect(picker.closed and clicked,'mixed corner did not open the chosen local draft')
 Display.changed(host,{schema=1,book_id=state.book,fetched_at=1000,updated=codec:json_decode('[]'),chapters=codec:json_decode('[]')})
 drain()
 expect(#s.local_marks.overlay.records==1,'cloud removal discarded the local draft')
 source_hash=string.rep('c',64);meta='different-source';Display.update(host);drain()
-expect(#s.local_marks.overlay.records==0,'draft displayed on a changed edition')
+expect(#s.local_marks.overlay.records==0 and #s.indicator.drafts==0,'draft displayed on a changed edition')
 source_hash=local_row.source.raw_sha256;meta='metadata-1';Display.update(host);drain()
-expect(#s.local_marks.overlay.records==1,'draft missing after returning to the source edition')
+expect(#s.local_marks.overlay.records==1 and #s.indicator.drafts==1,'draft missing after returning to the source edition')
 drafts={};Display.drafts_changed(host,state.book);drain()
-expect(#s.local_marks.overlay.records==0,'deleted draft stayed on the screen')
+expect(#s.local_marks.overlay.records==0 and #s.indicator.drafts==0,'deleted draft stayed on the screen')
 Display.detach(host);expect(host.ui.view.view_modules[Display.DRAFT_KEY]==nil,'draft layer survived reader close')
 print('personal_marks_spec: '..checks..' checks passed')

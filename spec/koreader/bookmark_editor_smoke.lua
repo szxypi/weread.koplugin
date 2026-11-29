@@ -4,7 +4,7 @@ return function(reader,plugin,pump,shot,clean_popups,row,tap,request,same)
     local C=require('weread.lib.mark_edit_contract');local Journal=require('weread.lib.mark_edit_service').new_journal(plugin.library_db,plugin.client)
     local before=request('/__state');local origin=reader.document:getXPointer();local notes=Json.decode(Json.encode(reader.annotation.annotations))
     local file=assert(io.open(reader.document.file,'rb'));local original_bytes=file:read('*a');file:close()
-    local owner;local parent=tonumber(require('ffi').C.getpid());local transport=plugin.client.request
+    local owner,saved_range;local parent=tonumber(require('ffi').C.getpid());local transport=plugin.client.request
     function plugin.client:request(options)
         if options.url=='https://i.weread.qq.com/book/addBookmark' or options.url=='https://i.weread.qq.com/book/removeBookmark' then
             assert(tonumber(require('ffi').C.getpid())~=parent,'bookmark POST blocked native UI')
@@ -12,7 +12,7 @@ return function(reader,plugin,pump,shot,clean_popups,row,tap,request,same)
             assert(intent.phase=='pending' and intent.metadata.request_hash==C.body_hash(body))
             assert(intent.metadata.operation==(options.url:find('addBookmark',1,true) and 'bookmark_create' or 'bookmark_delete'))
             if intent.metadata.operation=='bookmark_create' then
-                assert(body.type==0 and body.style==0 and not body.colorStyle and not body.chapterIdx and body.range==owner.reference.range)
+                assert(body.type==0 and body.style==0 and not body.colorStyle and not body.chapterIdx and body.range==saved_range)
             end
             assert(not options.headers.Cookie and options.sensitive and options.skip_cookie and not options.persist_response_cookies)
         end
@@ -37,11 +37,26 @@ return function(reader,plugin,pump,shot,clean_popups,row,tap,request,same)
     plugin.isNetworkConnected=function() return false end
     plugin.isNetworkOnline=plugin.isNetworkConnected
     open();assert(owner.offline_source);row(owner,'Save bookmark locally')
+    saved_range=owner.reference.range
     assert(#assert(Journal:drafts())==1 and request('/__state').bookmark_posts==before.bookmark_posts)
     Selection.cancel(plugin);clean_popups(reader)
-    open();row(owner,'Local bookmark drafts')
-    pump(function() local popup=owner.menu._shelf_popup;return popup and popup.item_table end)
-    assert(#owner.menu._shelf_popup.item_table==1);owner.menu._shelf_popup.item_table[1].callback()
+    local display=assert(plugin._personal_marks)
+    pump(function() return display.local_marks.complete and #display.indicator.drafts==1 end)
+    UI:forceRePaint()
+    local corner=assert(display.indicator.rect)
+    shot('bookmark-offline-draft-corner')
+    assert(plugin:_onXPointerOverlayTap{pos={x=corner.x+corner.w/2,y=corner.y+corner.h/2}})
+    if display.picker then
+        local found
+        for _,item in ipairs(display.picker.item_table) do
+            if item.my_note_kind=='bookmark_draft' then
+                found=true;item.callback();break
+            end
+        end
+        assert(found,'bookmarks on the same page hid the local draft')
+    end
+    pump(function() return plugin._my_marks_owner and plugin._my_marks_owner.mark_editor end)
+    owner=assert(plugin._my_marks_owner);assert(owner.bookmarks)
     plugin.isNetworkConnected,plugin.isNetworkOnline=connectivity,network
     tap(owner,'submit_bookmark_draft');wait_preview();shot('bookmark-native-confirmation')
     assert(owner.mark_editor.service.preview.operation=='bookmark_create')
@@ -51,9 +66,10 @@ return function(reader,plugin,pump,shot,clean_popups,row,tap,request,same)
     for key,value in pairs(state.selection_marks) do if not before.selection_marks[key] then assert(not id and value.type==0);id=key end end
     assert(id and state.bookmark_posts==1 and Journal:read().phase=='idle')
     assert(#assert(Journal:drafts())==0,'confirmed bookmark left its submitted draft')
+    pump(function() return display.local_marks.complete and #display.indicator.drafts==0 end)
     plugin._bookmark_offline_fixture=Json.decode(Json.encode(state.selection_marks[id]))
     plugin._bookmark_offline_fixture.bookmarkId='synthetic-bookmark-offline'
-    Selection.cancel(plugin);clean_popups(reader)
+    plugin:cancelMyCloudMarks();clean_popups(reader)
     dofile('/source/spec/koreader/bookmark_indicator_smoke.lua')(reader,plugin,pump,shot,clean_popups,id)
     -- Duplicate point refusal happens before any second creation dispatch.
     Selection.cancel(plugin);clean_popups(reader);open();row(owner,'Save cloud bookmark');notice()

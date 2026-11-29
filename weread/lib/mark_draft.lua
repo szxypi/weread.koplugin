@@ -37,17 +37,22 @@ function M.decode(codec,draft,book,operation)
     return value
 end
 
-function M.highlights(library,codec,book,direct)
-    local journal=require('weread.lib.mark_edit_service').new_journal(library,codec,{highlights=true})
+function M.rows(library,codec,book,direct)
+    local Service=require('weread.lib.mark_edit_service')
     local rows={}
-    for _,draft in ipairs(journal:drafts() or {}) do
-        local value=M.decode(codec,draft,book,'create')
-        if value and value.direct==direct then
-            local row=value.reference
-            row.style=value.style
-            rows[#rows+1]={row=row,draft_key=draft.draft_key,token=draft.token}
+    local function append(operation,highlights)
+        local journal=Service.new_journal(library,codec,{highlights=highlights})
+        for _,draft in ipairs(journal:drafts(book) or {}) do
+            local value=M.decode(codec,draft,book,operation)
+            if value and value.direct==direct then
+                local row=value.reference
+                row.style=value.style
+                rows[#rows+1]={row=row,draft_key=draft.draft_key,token=draft.token}
+            end
         end
     end
+    append('create',true)
+    append('bookmark_create',false)
     return rows
 end
 
