@@ -354,9 +354,23 @@ for _,stale in ipairs({'account','file','network','return','close','suspend'}) d
 end
 saved=nil;host=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
 page=2;Reconnect.view_changed(host);save_fails=true;pump();save_fails=false
-expect(not saved and save_calls==1 and #tasks==0 and host._native_direct_reconnect.dirty,
-    'failed idle save changed the reminder or left a retry running')
+expect(not saved and save_calls==1 and #tasks==1 and delays[tasks[1]]==15 and host._native_direct_reconnect.dirty,
+    'failed idle save changed the reminder or missed the retry')
+pump()
+expect(saved and saved.xpointer=='xp2' and save_calls==2 and #tasks==0 and not invoked,
+    'automatic retry did not save the offline page or triggered cloud activity')
+Reconnect.cancel(host)
+
+saved=nil;host=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
+page=2;Reconnect.view_changed(host);save_fails=true;pump();pump();pump();save_fails=false
+expect(not saved and #tasks==0 and save_calls==3 and idle_timeout==0,'persistent failure still had an automatic retry')
 page=3;Reconnect.view_changed(host);pump()
-expect(saved and saved.xpointer=='xp3' and save_calls==2,'next offline page did not recover from a temporary storage failure')
+expect(saved and saved.xpointer=='xp3' and save_calls==4,'next offline page could not begin a new checkpoint cycle')
+Reconnect.cancel(host)
+
+saved=nil;host,s=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
+page=2;Reconnect.view_changed(host);save_fails=true;pump();save_fails=false
+s.account='other';pump()
+expect(not saved and #tasks==0 and save_calls==1,'retry wrote after the account changed')
 Reconnect.cancel(host)
 print('PASS: native offline reconnect choices and session guards ('..checks..' checks)')

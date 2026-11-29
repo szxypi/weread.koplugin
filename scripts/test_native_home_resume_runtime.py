@@ -196,7 +196,7 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
             assert server.chapters == chapter_requests
 
 
-def run(runtime, read_entries_only=False, offline_fallback_only=False):
+def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoint_retry_only=False):
     standard_modes = ('standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads')
     fallback_modes = ('fallback_eink_web_unavailable', 'fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
                       'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
@@ -215,7 +215,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
             subprocess.run(['bash', str(REPO/'scripts/package_release.sh'), str(candidate)], cwd=REPO,
                            check=True, capture_output=True)
             for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
-                if not offline_fallback_only:
+                if not offline_fallback_only and not checkpoint_retry_only:
                     for entry in ('details_txt_start', 'shelf_txt_start', 'details_txt_exact', 'shelf_txt_exact',
                                   'shelf_txt_missing', 'details_txt_wrong', 'details_txt', 'shelf_txt', 'details_preferred',
                                   'shelf_preferred', 'details', 'details_exact', 'details_new', 'catalog', 'catalog_pending',
@@ -258,7 +258,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
                         'downloads_repair_unwritable', 'downloads_missing_all', 'downloads_pending', 'downloads_discard',
                         'record_standard', 'select_standard_detail', 'select_standard_downloads', 'select_native_downloads',
                         'select_removed_downloads', *standard_modes)
-                    for mode in (*modes, *fallback_modes, 'switch'):
+                    cases = ('record_retry',) if checkpoint_retry_only else (*modes, *fallback_modes, 'switch')
+                    for mode in cases:
                         standard = mode.startswith('standard_')
                         fallback = mode in fallback_modes
                         damaged_standard = fallback and mode not in (
@@ -311,6 +312,9 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False):
                             assert marker.read_text() == expected
                     assert standard_path.read_bytes() == standard_bytes
                     assert server.chapters == ['37', '38'] and server.valid and not server.leaked
+        if checkpoint_retry_only:
+            print('PASS: installed E-Ink reader recovered the timed offline position after SQLite contention at both sizes')
+            return
         if not read_entries_only:
             print('PASS: E-Ink recovery offers a checked standard download, cancels a slow check and reopens its saved page at both sizes')
             print('PASS: standard reading outages and missing or damaged downloads offer saved E-Ink chapters at both sizes')
@@ -350,5 +354,6 @@ if __name__ == '__main__':
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--read-entries-only', action='store_true')
     modes.add_argument('--offline-fallback-only', action='store_true')
+    modes.add_argument('--checkpoint-retry-only', action='store_true')
     args=parser.parse_args()
-    run(args.koreader.resolve(), args.read_entries_only, args.offline_fallback_only)
+    run(args.koreader.resolve(), args.read_entries_only, args.offline_fallback_only, args.checkpoint_retry_only)

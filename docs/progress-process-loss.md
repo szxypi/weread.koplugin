@@ -67,4 +67,6 @@ xvfb-run -a python3 scripts/test_discovery_runtime.py \
 
 普通下载章节与合并 EPUB 在翻页或滚动后共用一个约一分钟的定时器。到期时检查设备连接。遇到离线状态时，插件为当前账号和缓存文件保存准确页，同时记录本机进度供重新联网后比较。翻页本身无需探测连接或写入文件。仍未确认归属的旧页码、其他账号的位置以及已有的共享页码保持原样。休眠、关书和正常退出仍使用原来的保存流程。
 
-原生 KOReader 回归可用 `test_discovery_runtime.py --reading-flow --offline-checkpoint-crash` 测试单章，也可用 `--cached-resume --offline-checkpoint-crash` 测试合并 EPUB。合并 TXT 来源可再加 `--content-format txt`。测试等待实际一分钟、强制结束隔离阅读器，然后从插件界面离线重开，核对原生页与本机进度且要求整个恢复过程零 HTTP。定时保存完成前的翻页仍可能丢失，实体 Kindle 断电待验收。
+如果暂时无法写入 KOReader 的页面记录或插件的本机进度，插件每隔 15 秒再试一次，最多重试两次。已保存的页码无需重写。切换账号、休眠、关书或重连后，旧任务不会继续离线重试。
+
+原生 KOReader 回归可用 `test_discovery_runtime.py --reading-flow --offline-checkpoint-crash` 测试单章，也可用 `--cached-resume --offline-checkpoint-crash` 测试合并 EPUB。合并 TXT 来源可再加 `--content-format txt`。测试等待实际一分钟并模拟本机进度暂不可用，停在原页等待重试后强制结束隔离阅读器，再从插件界面离线重开，核对页码和本机待同步记录。整个恢复过程零 HTTP。定时保存完成前的翻页仍可能丢失，实体 Kindle 断电待验收。

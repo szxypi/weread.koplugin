@@ -180,8 +180,10 @@ local function offline_reader(settings)
     host.isNetworkConnected=function() link_checks=link_checks+1;return online end
     host.progress_sync={checkpoint_local=function(_,reason)
         expect(reason=='offline_reading','timer used the wrong checkpoint mode')
-        if progress_fault then error('synthetic reading state failure') end
+        if progress_fault=='storage' then error('synthetic reading state failure') end
+        if progress_fault=='unavailable' then return end
         checkpoints=checkpoints+1
+        return {book_id='900001'}
     end}
     document.getXPointer=function() return saved_pointer end
     document.isXPointerInCurrentPage=function(_,value) return value==saved_pointer end
@@ -207,14 +209,31 @@ expect(flushes==1 and checkpoints==1,'timed save did not persist both positions 
 Location.schedule_checkpoint(host);fire()
 expect(flushes==1 and checkpoints==1,'unchanged page was written again')
 saved_pointer='/page21';Location.schedule_checkpoint(host);flush_ok=false;fire()
-expect(stored.data[key].entries[a].xpointer=='/page20' and checkpoints==1,'failed native flush replaced a saved checkpoint')
-flush_ok=true;Location.schedule_checkpoint(host);fire()
-expect(stored.data[key].entries[a].xpointer=='/page21' and checkpoints==2,'next attempt did not recover after a failed flush')
-saved_pointer='/page22';progress_fault=true;Location.schedule_checkpoint(host);fire()
+expect(stored.data[key].entries[a].xpointer=='/page20' and checkpoints==1 and #tasks==1 and tasks[1].delay==15,
+    'failed sidecar flush changed an old checkpoint or missed a retry')
+flush_ok=true;fire()
+expect(stored.data[key].entries[a].xpointer=='/page21' and checkpoints==2,'retry did not recover without another page turn')
+saved_pointer='/page22';progress_fault='storage';Location.schedule_checkpoint(host);fire()
 expect(stored.data[key].entries[a].xpointer=='/page22' and checkpoints==2,'reading state failure lost the native checkpoint')
 local previous_flushes=flushes
-progress_fault=false;Location.schedule_checkpoint(host);fire()
-expect(checkpoints==3 and flushes==previous_flushes,'reading state retry rewrote already-saved metadata')
+progress_fault='unavailable';fire()
+expect(checkpoints==2 and #tasks==1 and tasks[1].delay==15,'a nil checkpoint result was treated as saved')
+progress_fault=false;fire()
+expect(checkpoints==3 and flushes==previous_flushes and #tasks==0,'sync checkpoint retry rewrote already-saved metadata')
+
+stored=offline_reader();flush_ok=false
+Location.schedule_checkpoint(host);fire();fire();fire()
+expect(flushes==3 and checkpoints==0 and #tasks==0 and not stored.data[key],
+    'persistent sidecar failure still had an automatic retry')
+stored=offline_reader();progress_fault='unavailable'
+Location.schedule_checkpoint(host);fire()
+auth_valid=false;fire()
+expect(stored.data[key].entries[a].xpointer=='/first' and flushes==1 and checkpoints==0 and #tasks==0,
+    'retry ran after the account authorization changed')
+stored=offline_reader();host._native_account_location.retained=true
+Location.schedule_checkpoint(host);fire()
+expect(stored.data[key].entries[a].xpointer=='/first' and flushes==1 and checkpoints==0 and #tasks==0,
+    'a retained edition attempted to checkpoint its sync position')
 
 for _,stale in ipairs({'account','epoch','file','view','sleep','network','close'}) do
     stored=offline_reader();saved_pointer='/stale';Location.schedule_checkpoint(host)

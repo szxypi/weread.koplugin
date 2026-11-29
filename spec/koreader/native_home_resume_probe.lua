@@ -16,7 +16,8 @@ local suspend_record=input.mode=='record_suspended'
 local record_alternative=input.mode=='record_alternative'
 local close_home=input.mode=='close_home'
 local adjacent_close=input.mode=='adjacent_close'
-local record=input.mode=='record' or record_alternative or suspend_record or close_home or adjacent_close
+local retry_record=input.mode=='record_retry'
+local record=input.mode=='record' or record_alternative or suspend_record or close_home or adjacent_close or retry_record
 local downloads_inventory=input.mode=='downloads_inventory'
 if record or downloads_inventory then
     settings:set('account',{user_vid=vid,name='Synthetic',login_method='qr'})
@@ -57,7 +58,7 @@ if record then
         G_reader_settings:saveSetting('lastdir',home)
         require('weread.ui.native_home_resume').record=function() return false end
     end
-    if adjacent_close then require('ui/network/manager').isConnected=function() return false end end
+    if adjacent_close or retry_record then require('ui/network/manager').isConnected=function() return false end end
     Reader:showReader(input.path)
     pump(function() return Reader.instance and Reader.instance.weread end)
     local reader=Reader.instance
@@ -111,6 +112,30 @@ if record then
     end
     if not close_home then
         pump(function() local b=reader.weread.settings:get_book(id);return b and b.native_home_resume end)
+    end
+    if retry_record then
+        local active=reader.weread
+        local ctx=assert(active._native_direct_reconnect)
+        pump(function() return ctx.entry and ctx.reminder_loaded end)
+        local pending=require('weread.lib.native_direct_pending')
+        local function current() return Reader.instance==reader and active._native_direct_reconnect==ctx end
+        local function saved() return pending.read(active.library_db,active.settings,ctx.scope,ctx.entry,current) end
+        assert(not saved() and reader.document:getPageCount()>1)
+        local next_page=reader:getCurrentPage()==2 and 1 or 2
+        reader.rolling:onGotoPage(next_page);UI:forceRePaint()
+        local task=assert(ctx.autosave_task)
+        local blocker=assert(active.library_db:open())
+        blocker:exec('BEGIN IMMEDIATE')
+        UI:unschedule(task);task()
+        assert(ctx.autosave_task==task and not ctx.record,'a busy SQLite database lost its retry')
+        blocker:exec('ROLLBACK');blocker:close()
+        UI:unschedule(task);task()
+        local point=assert(saved())
+        assert(ctx.autosave_task==nil and reader:getCurrentPage()==next_page
+            and reader.document:isXPointerInCurrentPage(point.xpointer))
+        reader:onClose(false)
+        print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
+        return
     end
     assert(not reader.weread:detectWeReadBook())
     if reader.document:getPageCount()<2 then

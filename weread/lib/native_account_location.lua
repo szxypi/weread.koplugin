@@ -11,6 +11,8 @@ local lfs=require('libs/libkoreader-lfs')
 local M={}
 local KEY='weread_account_locations'
 local CHECKPOINT_DELAY=60
+local CHECKPOINT_RETRY_DELAY=15
+local CHECKPOINT_RETRIES=2
 local function hash(value,n) return type(value)=='string' and #value==n and value:match('^[a-f0-9]+$')~=nil end
 local function pointer(value) return type(value)=='string' and #value>0 and #value<=4096 and not value:find('[%z%c]') end
 local function owner(value) return value=='anonymous' or hash(value,20) end
@@ -321,6 +323,7 @@ function M.schedule_checkpoint(host)
     local session=host._native_account_location
     if not session or not session.allowed or not session.auth or session.checkpoint_task or host._weread_suspended
         or not host.isNetworkConnected then return end
+    local remaining=CHECKPOINT_RETRIES
     local function checkpoint()
         if session.checkpoint_task~=checkpoint then return end
         session.checkpoint_task=nil
@@ -328,14 +331,23 @@ function M.schedule_checkpoint(host)
             or not host.ui or host.ui.document~=session.document or session.document.file~=session.path
             or host:isNetworkConnected() or not save_allowed(host,session) or not auth_current(host,session) then return end
         local value=current_pointer(host,session.document)
+        if not value then return end
         local entry=session.map and session.map.entries[session.owner]
+        local function retry()
+            if remaining==0 then return end
+            remaining=remaining-1
+            session.checkpoint_task=checkpoint
+            require('ui/uimanager'):scheduleIn(CHECKPOINT_RETRY_DELAY,checkpoint)
+        end
         if not entry or entry.xpointer~=value then
-            if not flush_position(session,value) then return end
-            session.progress_checkpoint_pending=true
+            if not flush_position(session,value) then retry();return end
+            session.progress_checkpoint_pending=not session.retained and host.progress_sync~=nil or nil
         end
         if session.progress_checkpoint_pending and host.progress_sync then
-            local saved=pcall(host.progress_sync.checkpoint_local,host.progress_sync,'offline_reading')
-            session.progress_checkpoint_pending=not saved or nil
+            local called,position=pcall(host.progress_sync.checkpoint_local,host.progress_sync,'offline_reading')
+            if called and type(position)=='table' and position.book_id==session.id then
+                session.progress_checkpoint_pending=nil
+            else retry() end
         end
     end
     session.checkpoint_task=checkpoint

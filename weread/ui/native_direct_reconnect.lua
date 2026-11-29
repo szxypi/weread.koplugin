@@ -7,6 +7,8 @@ local Contract=require('weread.lib.native_position_contract')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local CHECKPOINT_DELAY=60
+local CHECKPOINT_RETRY_DELAY=15
+local CHECKPOINT_RETRIES=2
 local function same_entry(entry,record)
     return type(entry)=='table' and type(record)=='table' and record.file_id==entry.file_id
         and record.book_id==entry.book_id and record.chapter_uid==entry.chapter_uid
@@ -101,14 +103,22 @@ local function can_autosave(ctx)
 end
 local function schedule_autosave(host,ctx)
     if ctx.autosave_task or not can_autosave(ctx) then return end
-    -- Keep one deadline across repeated page turns. Read the latest page once
-    -- when it expires, and leave a busy database to the normal checkpoints.
+    -- Keep one deadline across repeated page turns and a bounded retry when
+    -- the local store is temporarily busy.
+    local remaining=CHECKPOINT_RETRIES
     local function save()
         if ctx.autosave_task~=save then return end
         ctx.autosave_task=nil
-        if not same_reader(host,ctx) or host._weread_suspended or ctx.dialog or ctx.task
+        if not current(host,ctx) or host._weread_suspended or ctx.dialog or ctx.task
             or not can_autosave(ctx) or online(host) then return end
-        if M.checkpoint(host,false,false,0)==true then ctx.dismissed=nil end
+        local saved=M.checkpoint(host,false,false,0)
+        if saved==true then
+            ctx.dismissed=nil
+        elseif saved==false and remaining>0 then
+            remaining=remaining-1
+            ctx.autosave_task=save
+            UI:scheduleIn(CHECKPOINT_RETRY_DELAY,save)
+        end
     end
     ctx.autosave_task=save
     UI:scheduleIn(CHECKPOINT_DELAY,save)

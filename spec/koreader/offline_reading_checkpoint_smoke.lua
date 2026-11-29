@@ -43,16 +43,29 @@ return function(reader,host,stage,evidence)
     local count=reader.document:getPageCount()
     assert(count>1)
     local new_page=old_page==count and 1 or count
+    local sync=host.progress_sync
+    local original_checkpoint,attempts=sync.checkpoint_local,0
+    sync.checkpoint_local=function(self,reason,...)
+        if reason=='offline_reading' then
+            attempts=attempts+1
+            if attempts==1 then return end
+        end
+        return original_checkpoint(self,reason,...)
+    end
     local started=socket.gettime()
     reader.rolling:onGotoPage(new_page)
     local task=assert(session.checkpoint_task,'page turn did not schedule an offline checkpoint')
     reader.rolling:onGotoPage(old_page);reader.rolling:onGotoPage(new_page)
     assert(session.checkpoint_task==task and map_point()==prior,'rapid turns wrote or deferred the pending checkpoint')
     local point=assert(host.progress_sync:capture_local(true))
-    wait(function() return session.checkpoint_task==nil end,started+80)
+    wait(function() return attempts>0 end,started+80)
+    local first_saved=assert(map_point())
+    assert(attempts==1 and session.checkpoint_task==task and first_saved~=prior
+        and reader.document:isXPointerInCurrentPage(first_saved),'temporary failure did not keep the native page and queue a retry')
+    wait(function() return session.checkpoint_task==nil end,started+92)
     local anchor=assert(map_point())
-    assert(socket.gettime()-started>=59 and anchor~=prior and reader.document:isXPointerInCurrentPage(anchor),
-        'timer did not save the latest page')
+    assert(attempts==2 and socket.gettime()-started>=74 and anchor==first_saved and reader.document:isXPointerInCurrentPage(anchor),
+        'the automatic retry did not save the latest page')
     check_position(point)
     local file=assert(io.open(marker..'.tmp','wb'))
     assert(file:write(json.encode{xpointer=anchor,position=point}));assert(file:close())
