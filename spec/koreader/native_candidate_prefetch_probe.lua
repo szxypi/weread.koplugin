@@ -20,12 +20,11 @@ local scope={vid=input.credentials.vid,epoch=1}
 local book_id,uid=owner and assert(input.book_id) or '42',owner and assert(input.uid) or '37'
 local book={book_id=book_id,bookVersion=owner and input.book_version or 1,title='Temporary book',author='Fixture'}
 local chapter={chapterUid=uid,chapterIdx=1,title='Temporary chapter'}
-local values={cache={download_book_images=true,native_chapter_resources=true},books={[book_id]=book}}
-local settings={mock_endpoint=not owner and input.mock_endpoint or nil,cache_dir=home..'/books',data_dir=home,
-    get=function(_,key,default) return values[key] or default end,
-    set=function(_,key,value) values[key]=value end,flush=function() end,
+local settings=setmetatable({mock_endpoint=not owner and input.mock_endpoint or nil,cache_dir=home..'/books',data_dir=home,
+    store=require('luasettings'):open(home..'/weread-prefetch.lua'),
     is_cookie_configured=function() return true end,
-    get_auth_scope=function() return scope end,auth_scope_matches=function(_,s) return s==scope end}
+    get_auth_scope=function() return scope end,auth_scope_matches=function(_,s) return s==scope end},require('weread.lib.settings'))
+settings:set('cache',{download_book_images=true,native_chapter_resources=true})
 local lfs=require('libs/libkoreader-lfs')
 assert(lfs.mkdir(settings.cache_dir));assert(lfs.mkdir(home..'/workers'))
 local store={read=function() return input.credentials,1,nil,false end}
@@ -103,7 +102,8 @@ elseif input.expired then
 elseif input.rejected then
     assert(not success and result=='native_resource_failed' and not book.cached_chapters and fallback==0)
 else
-    assert(success and type(result)=='string' and book.cached_chapters[uid]==result)
+    assert(success and type(result)=='string',tostring(result))
+    assert(book.cached_chapters[uid]==result and settings:get_book(book_id).cached_chapters[uid]==result)
     assert(fallback==(input.mismatch and 1 or 0))
     client.request=function() error('offline request forbidden') end
     require('socket.http').request=function() error('offline request forbidden') end
