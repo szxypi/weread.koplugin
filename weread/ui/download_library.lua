@@ -217,6 +217,33 @@ local function confirm_plan_action(host, entry, view, menu, current, changed)
     Popup.show(menu,dialog)
 end
 
+local function confirm_discard(host,entry,view,menu,current,changed)
+    local dialog
+    local title=_('Delete unfinished download')
+    local function active()
+        return current() and Popup.current(view,menu)
+    end
+    dialog=require('ui/widget/confirmbox'):new{
+        text=_('Delete this task’s temporary chapters, images, catalog, and resume record? Finished EPUB files and their reading positions and notes are kept.'),
+        ok_text=title,cancel_text=_('Cancel'),keep_dialog_open=true,
+        ok_callback=function()
+            if not active() or not Popup.current(menu,dialog) then return end
+            Popup.close(menu)
+            run(host,active,_('Deleting unfinished download…'),function()
+                local removed,reason=require('weread.ui.download_recovery').discard(host,entry,active)
+                return {removed=removed,reason=reason}
+            end,function(result)
+                if result and result.removed then changed(entry,view,menu);return end
+                local reason=result and result.reason
+                host:showInfo(_(reason=='busy' and 'This download is in use. Try again after the other task finishes.'
+                    or reason=='files' and 'Some temporary files could not be removed. The task is kept so you can retry.'
+                    or 'Could not delete this download. Refresh the list and try again.'))
+            end)
+        end,
+    }
+    Popup.show(menu,dialog)
+end
+
 local function show_plan_actions(host, entry, view, menu, current, changed, reload)
     if menu._shelf_popup then return end
     local dialog
@@ -310,6 +337,10 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
     end
     buttons[#buttons+1]={{text=_(plan_action(entry)),
         callback=action(function() confirm_plan_action(host,entry,view,menu,current,changed) end)}}
+    if entry.kind~='eink' and entry.record.slot then
+        buttons[#buttons+1]={{text=_('Delete unfinished download'),
+            callback=action(function() confirm_discard(host,entry,view,menu,current,changed) end)}}
+    end
     buttons[#buttons+1]={{text=_('Cancel'),callback=action()}}
     dialog=require('ui/widget/buttondialog'):new{title=entry.book.title,buttons=buttons}
     Popup.show(menu,dialog)

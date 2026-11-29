@@ -1855,6 +1855,13 @@ local zh = {
     ["Return this task to Unfinished downloads? You can resume it when connected."] =
         "移回「未完成的下载」？联网后可继续下载。",
     ["Could not move this download. Refresh the list and try again."] = "无法移动此下载。请刷新列表后重试。",
+    ["Delete unfinished download"] = "删除未完成的下载",
+    ["Delete this task’s temporary chapters, images, catalog, and resume record? Finished EPUB files and their reading positions and notes are kept."] =
+        "删除此任务的暂存章节、图片、目录和续传记录？已生成的 EPUB、阅读位置和笔记会保留。",
+    ["Deleting unfinished download…"] = "正在删除未完成的下载……",
+    ["This download is in use. Try again after the other task finishes."] = "此下载正在使用。请等待另一项操作结束后重试。",
+    ["Some temporary files could not be removed. The task is kept so you can retry."] = "部分暂存文件无法删除。任务已保留，可再次清理。",
+    ["Could not delete this download. Refresh the list and try again."] = "无法删除此下载。请刷新列表后重试。",
     ["Full EPUB · %1 chapters"] = "整书 EPUB · %1 章",
     ["Selected EPUBs · %1 chapters"] = "选章 EPUB · %1 章",
     ["Continue downloading %1 selected chapters as separate EPUBs?"] = "继续将所选 %1 章分别下载为 EPUB？",

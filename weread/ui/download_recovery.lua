@@ -12,6 +12,7 @@ local M = {}
 local resume_changed='The saved download or its catalog changed. Refresh the list or start a new full-book download.'
 local selection_changed='The saved selection or its catalog changed. Choose the chapters again.'
 local Plan=require('weread.lib.native_direct_batch_plan')
+local ENOENT=2 -- POSIX: no such file or directory.
 
 local function matches_plan(store,plan,catalog,current)
     if not store or not catalog or not store:range(plan,catalog) or plan.saved_only then return false end
@@ -108,6 +109,49 @@ function M.checkpointWorkspace(host,entry,target)
         workspace.offline_version=target.plan.version
     end
     return workspace
+end
+
+-- Only scoped EPUB workspaces have a path bound to one account and plan.
+-- Keep the plan until all its working files are gone so a retry can finish
+-- an interrupted cleanup, including an interruption before the database write.
+function M.discard(host,entry,page_current)
+    local scope=host.settings:get_auth_scope()
+    local id=Access.display_book_id(entry.book.bookId)
+    local reference=entry.record
+    if not scope or not id or not reference.slot or (entry.kind~='standard' and entry.kind~='selected') then
+        return false
+    end
+    local book,conflict=Access.load_cached_book(host.settings,id)
+    if conflict then return false end
+    local root=Content.book_resolved_dir(host.settings,id,book or entry.book):gsub('/+$','')
+    if root:match('/([^/]+)$')~=id then return false end
+    local lease,reason=require('weread.lib.book_operation').open(root,true)
+    if not lease then return false,reason end
+    local function current()
+        return page_current() and host.settings:auth_scope_matches(scope) and lease:owns()
+    end
+    local ok,removed,failure=pcall(function()
+        local store=Plan:new(host.library_db,scope,entry.kind)
+        local latest=store:read(id,current,reference.slot)
+        if not latest or latest.revision~=reference.revision or store:checkpointScope(latest)~=reference.slot then
+            return false
+        end
+        local fs=require('libs/libkoreader-lfs')
+        local parent=Content.full_download_workspace_parent(root)
+        local mode,_,errno=fs.symlinkattributes(parent,'mode')
+        if mode~='directory' and errno~=ENOENT then return false end
+        local path=Content.full_download_workspace_dir(root,entry.kind=='selected',latest.slot)
+        mode,_,errno=fs.symlinkattributes(path,'mode')
+        if mode~='directory' and errno~=ENOENT then return false end
+        if not current() then return false end
+        if mode and not Content.cleanup_download_workspace(path) then return false,'files' end
+        local remaining,_,stat_error=fs.symlinkattributes(path,'mode')
+        if remaining or stat_error~=ENOENT then return false,'files' end
+        return store:remove(id,latest,current)
+    end)
+    lease:release()
+    if ok then return removed,failure end
+    return false
 end
 
 local function same_catalog(left,right)

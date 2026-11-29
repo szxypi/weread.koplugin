@@ -21,7 +21,8 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     local expired=os.getenv('WEREAD_TEST_DOWNLOAD_AUTH_EXPIRY')=='1'
     local interruption=os.getenv('WEREAD_TEST_DOWNLOAD_INTERRUPTION')
     local search_test=interruption=='search' or interruption=='search-selection'
-    local isolation=interruption=='selection-isolation'
+    local discard=interruption=='discard-selection' or interruption=='discard-archived-selection'
+    local isolation=interruption=='selection-isolation' or discard
     local historical=interruption=='previous-version' or interruption=='previous-version-selection'
     local restart=interruption=='restart' or interruption=='restart-selection' or isolation
     local selected=interruption=='selection' or interruption=='search-selection' or interruption=='restart-selection'
@@ -106,12 +107,14 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             assert(plan.first==1 and plan.last==plan.count,'resume scope did not cover the full book')
         end
         local tr=require('weread.lib.i18n').tr
-        local function actions(saved_only)
-            host:closeWeReadUI()
-            require('weread.ui.download_library').show(host)
-            pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
-            local downloads=host.shelf_view
-            local label=tr(saved_only and 'Saved partial downloads · %1' or 'Unfinished downloads · %1'):gsub('%%1','1')
+        local function actions(saved_only,count_expected,description,viewer)
+            viewer=viewer or host
+            count_expected=count_expected or 1
+            viewer:closeWeReadUI()
+            require('weread.ui.download_library').show(viewer)
+            pump(function() return viewer.shelf_view and viewer.shelf_view._discovery_tab=='downloads' end)
+            local downloads=viewer.shelf_view
+            local label=tr(saved_only and 'Saved partial downloads · %1' or 'Unfinished downloads · %1'):gsub('%%1',tostring(count_expected))
             local queue
             for _,button in ipairs(downloads._action_buttons or {}) do
                 if button.text==label then queue=button;break end
@@ -121,8 +124,12 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             pump(function() return downloads._shelf_popup and downloads._shelf_popup.item_table end)
             local menu=downloads._shelf_popup
             assert(menu.title==tr(saved_only and 'Saved partial downloads' or 'Unfinished downloads'))
-            local row=assert(menu.item_table[1]);assert(#menu.item_table==1 and row.text:find('EPUB',1,true))
-            menu:onMenuSelect(row)
+            assert(#menu.item_table==count_expected)
+            local row
+            for _,item in ipairs(menu.item_table) do
+                if item.text:find('EPUB',1,true) and (not description or item.text:find(description,1,true)) then row=item;break end
+            end
+            menu:onMenuSelect(assert(row))
             return assert(menu._shelf_popup),menu
         end
         if interruption then
@@ -149,6 +156,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 os.exit(0)
             end
             local Reader=require('apps/reader/readerui')
+            local kept_download
             local lfs=require('libs/libkoreader-lfs')
             local uid=tostring(job.chapters[1].chapterUid)
             local receipt_path=Content.full_download_checkpoint_path(job.workspace,job.chapters[1],1)
@@ -240,6 +248,21 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                     assert(#assert(store:list(current,id))==2)
                     set_offline(true)
                     host:closeWeReadUI()
+                    if discard then
+                        local archived=interruption=='discard-archived-selection'
+                        if archived then
+                            assert(store:setSavedOnly(id,second_plan,true,current))
+                            second_plan=assert(store:read(id,current,second.workspace.slot))
+                        end
+                        local before_discard=server_requests()
+                        local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+                        host,kept_download=dofile(fixtures..'checkpoint_discard_case.lua')(
+                            host,book,pump,tick,close_reader,actions,second,second_plan,store,archived)
+                        assert(server_requests()==before_discard,'deletion or offline reading used the network')
+                        assert(read(body_path)==body and read(receipt_path)==receipt
+                            and read(job.workspace.path..'/catalog.json')==old_catalog
+                            and assert(store:read(id,current,slot)).revision==plan.revision)
+                    end
                     assert(host.library_db:putChapters(id,{}) and not host.library_db:getChapters(id))
                     assert(os.remove(catalog_path))
                     original_requests=server_requests()
@@ -329,6 +352,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 assert(server_requests()==original_requests,'preparing offline restart contacted the server')
                 write(assert(os.getenv('WEREAD_EVIDENCE'))..'/checkpoint-restart-input.json',
                     Json.encode({position=saved_position,path=filename,book_id=id,selected=selected,revision=plan.revision,slot=slot,
+                        kept_download=kept_download,
                         target_receipt=Content.full_download_checkpoint_path(job.workspace,job.chapters[3],3),
                         body=Content.full_download_chapter_path(job.workspace,job.chapters[3],3)}))
                 os.exit(0)

@@ -67,8 +67,21 @@ return function(host,book,pump,tick,close_reader,evidence)
     assert(not plugin.progress_sync.verified and read(fixture.target_receipt)==receipt
         and assert(store:read(id,current,fixture.slot)).revision==fixture.revision)
     close_reader()
+    if fixture.kept_download then
+        host=assert(require('apps/filemanager/filemanager').instance.weread)
+        local kept=fixture.kept_download
+        assert(not store:read(id,current,kept.discarded_slot) and book(host).cached_chapters[kept.uid]==kept.path)
+        assert(require('weread.lib.crypto').sha256_hex(read(kept.path))==kept.sha256)
+        host:openFile(kept.path)
+        pump(function() return Reader.instance and Reader.instance.weread.progress_sync.current_book_id==id end)
+        local opened=Reader.instance
+        assert(opened.document.file==kept.path and opened.document:isXPointerInCurrentPage(kept.point))
+        assert(opened.annotation.annotations[1] and opened.annotation.annotations[1].note==kept.note)
+        close_reader()
+    end
     write(evidence..'/checkpoint-restart-result.json',Json.encode({
         result='PASS',fresh_process=true,exact_source_offset=true,task_preserved=true,saved_outside_queue=true,
+        discarded_task_epub_retained=fixture.kept_download~=nil,
         no_neighbor_available=not fixture.selected,damaged_target_preserved=fixture.selected,
     }))
 end

@@ -287,4 +287,67 @@ assert(earlier.previous_version and earlier.book.bookVersion==7 and not earlier.
 Content.load_download_catalog=function() return {chapters[1]},true end
 assert(not Recovery.cachedTargets(host,entry,current,true),'a mismatched earlier catalog passed verification')
 
+local root='/fixture/900001'
+local parent=root..'/.weread-download-resume'
+local workspace_path=parent..'/'..scoped
+local directory='directory'
+local releases,cleanups,removals=0,0,0
+local busy,failed_files,failed_record=false,false,false
+local stored=saved
+package.loaded['weread.lib.book_operation']={open=function(path,create)
+    assert(path==root and create)
+    if busy then return nil,'busy' end
+    return {owns=function() return true end,release=function() releases=releases+1 end}
+end}
+package.loaded['libs/libkoreader-lfs']={symlinkattributes=function(path,attr)
+    assert(attr=='mode' and (path==parent or path==workspace_path))
+    if path==parent then return 'directory' end
+    if directory then return directory end
+    return nil,'missing',2
+end}
+Content.book_resolved_dir=function() return root..'/' end
+Content.full_download_workspace_parent=function() return parent end
+Content.full_download_workspace_dir=function(path,selected,slot)
+    assert(path==root and not selected and slot==scoped)
+    return workspace_path
+end
+Content.cleanup_download_workspace=function(path)
+    assert(path==workspace_path and directory=='directory')
+    cleanups=cleanups+1
+    if failed_files then return false end
+    directory=nil
+    return true
+end
+function host.library_db:getProfileState(key)
+    assert(key=='standard_full_v1:900001:'..scoped)
+    return stored
+end
+function host.library_db:deleteProfileStateIf(key,record)
+    assert(key=='standard_full_v1:900001:'..scoped and record==stored and not directory)
+    removals=removals+1
+    if failed_record then return false end
+    stored=nil
+    return true
+end
+local legacy_entry={kind='standard',book=entry.book,record={revision=saved.revision}}
+assert(not Recovery.discard(host,legacy_entry,current) and releases==0,'legacy workspace was eligible for deletion')
+busy=true
+local removed,reason=Recovery.discard(host,entry,current)
+assert(not removed and reason=='busy' and cleanups==0 and releases==0)
+busy=false
+local stale_discard={kind='standard',book=entry.book,record={slot=scoped,revision=string.rep('b',32)}}
+assert(not Recovery.discard(host,stale_discard,current) and cleanups==0 and releases==1,'stale confirmation deleted a task')
+directory='link'
+assert(not Recovery.discard(host,entry,current) and cleanups==0 and releases==2,'substituted path was touched')
+directory='directory'
+failed_files=true
+removed,reason=Recovery.discard(host,entry,current)
+assert(not removed and reason=='files' and cleanups==1 and releases==3 and removals==0 and stored==saved)
+failed_files=false
+failed_record=true
+assert(not Recovery.discard(host,entry,current) and not directory and stored==saved and removals==1)
+failed_record=false
+assert(Recovery.discard(host,entry,current) and cleanups==2 and removals==2 and not stored and releases==5,
+    'a retry after removing the workspace did not finish the task')
+
 print('download_recovery_spec: scoped manual-download renewal and offline build passed')

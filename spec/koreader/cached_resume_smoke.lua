@@ -467,7 +467,8 @@ if offline and (restart=='previous-version' or restart=='previous-version-select
     dofile(fixtures..'checkpoint_previous_version_case.lua')(host,book,pump,tick,close_reader,evidence)
     os.exit(0)
 end
-if offline and (restart=='restart' or restart=='restart-selection' or restart=='selection-isolation') then
+if offline and (restart=='restart' or restart=='restart-selection' or restart=='selection-isolation'
+    or restart=='discard-selection' or restart=='discard-archived-selection') then
     local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
     dofile(fixtures..'checkpoint_restart_case.lua')(host,book,pump,tick,close_reader,evidence)
     os.exit(0)
