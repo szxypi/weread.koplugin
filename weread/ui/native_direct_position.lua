@@ -84,6 +84,11 @@ function M.start(host,entry,options)
         return NativeAccess.matches(host.settings,ctx.native) and Currentness.matches(host.settings,ctx.web)
     end
     ctx.is_current=function() return page_current() and access_current() and (not automatic or automatic.current()) end
+    local function service_unavailable(result)
+        if type(result)~='table' or result.error~='service_unavailable' then return end
+        local reconnect=package.loaded['weread.ui.native_direct_reconnect']
+        if reconnect then reconnect.service_unavailable(host,entry) end
+    end
     local function fail(message)
         if host._native_direct_position~=ctx then return end
         local live=page_current()
@@ -220,13 +225,14 @@ function M.start(host,entry,options)
             elseif ctx.compare then p=type(comparison)=='table' and comparison.position
             else p=type(result)=='table' and result.position end
             if not require('weread.lib.native_direct_position').matches_point(entry,p) then
+                service_unavailable(result)
                 local message=type(result)=='table' and result.error=='source_changed'
                     and 'The chapter source changed, so the reading position could not be checked.'
                     or type(result)=='table' and result.error=='cloud_changed'
                     and 'The cloud position changed during the check. Your current page is kept.'
                     or type(result)=='table' and result.error=='rate_limited'
                     and 'WeRead is limiting requests. Please try again later.'
-                    or type(result)=='table' and result.error=='baseline_unavailable'
+                    or type(result)=='table' and (result.error=='baseline_unavailable' or result.error=='service_unavailable')
                     and 'The cloud position could not be safely checked. Your current page is kept.' or nil
                 fail(message);return
             end
@@ -442,6 +448,7 @@ function M.start(host,entry,options)
                             end,function(fresh)
                                 if host._native_direct_position~=ctx then return end
                                 if not page_current() or not access_current() then M.cancel(host);return end
+                                service_unavailable(fresh)
                                 local next_value=type(fresh)=='table' and fresh.comparison
                                 local next_point=type(next_value)=='table' and next_value.position
                                 local next_anchor=type(next_value)=='table' and next_value.anchor

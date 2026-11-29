@@ -81,6 +81,8 @@ function M.prepare(client,settings,entry,file,context,native,web,current)
             or result=='native_auth/shelf/http_401' then return nil,'auth_expired' end
         if result=='native_auth/position_progress/http_429' or result=='native_auth/position_metadata/http_429'
             or result=='native_auth/shelf/http_429' then return nil,'rate_limited' end
+        if Auth.read_error(result,'position_progress','position_metadata')=='temporary'
+            or Auth.read_error(result,'shelf')=='temporary' then return nil,'service_unavailable' end
         if result=='native_position/response' or result=='native_position/point' then return nil,'baseline_unavailable' end
         return nil,'unavailable'
     end

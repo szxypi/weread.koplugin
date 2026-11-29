@@ -17,7 +17,8 @@ local record_alternative=input.mode=='record_alternative'
 local close_home=input.mode=='close_home'
 local adjacent_close=input.mode=='adjacent_close'
 local retry_record=input.mode=='record_retry'
-local record=input.mode=='record' or record_alternative or suspend_record or close_home or adjacent_close or retry_record
+local outage_record=input.mode=='record_outage'
+local record=input.mode=='record' or record_alternative or suspend_record or close_home or adjacent_close or retry_record or outage_record
 local downloads_inventory=input.mode=='downloads_inventory'
 if record or downloads_inventory then
     settings:set('account',{user_vid=vid,name='Synthetic',login_method='qr'})
@@ -58,7 +59,7 @@ if record then
         G_reader_settings:saveSetting('lastdir',home)
         require('weread.ui.native_home_resume').record=function() return false end
     end
-    if adjacent_close or retry_record then require('ui/network/manager').isConnected=function() return false end end
+    if adjacent_close or retry_record or outage_record then require('ui/network/manager').isConnected=function() return false end end
     Reader:showReader(input.path)
     pump(function() return Reader.instance and Reader.instance.weread end)
     local reader=Reader.instance
@@ -112,6 +113,47 @@ if record then
     end
     if not close_home then
         pump(function() local b=reader.weread.settings:get_book(id);return b and b.native_home_resume end)
+    end
+    if outage_record then
+        local active=reader.weread
+        local ctx=assert(active._native_direct_reconnect)
+        pump(function() return ctx.entry and ctx.reminder_loaded end)
+        local pending=require('weread.lib.native_direct_pending')
+        local function current() return Reader.instance==reader and active._native_direct_reconnect==ctx end
+        assert(not pending.read(active.library_db,active.settings,ctx.scope,ctx.entry,current))
+        assert(reader.document:getPageCount()>1)
+        active.isNetworkConnected=function() return true end
+        active.isNetworkOnline=active.isNetworkConnected
+        require('weread.ui.native_direct_reconnect').connected(active)
+        assert(not ctx.offline)
+        local Access=require('weread.lib.native_read_access')
+        local capture=Access.capture
+        local store={read=function()
+            return {vid=vid,accessToken='synthetic-access',refreshToken='synthetic-refresh'},1
+        end}
+        Access.capture=function(config,existing) return capture(config,existing or store) end
+        active.client.request=function(_,request)
+            assert(request.method=='GET' and request.sensitive and request.skip_cookie
+                and request.diagnostic_api=='native_direct_progress'
+                and request.url=='https://i.weread.qq.com/book/getProgress?bookId='..id)
+            local seen=assert(io.open(home..'/outage-requests','ab'));assert(seen:write('503\n'));assert(seen:close())
+            return nil,503
+        end
+        local page=reader:getCurrentPage()==2 and 1 or 2
+        reader.rolling:onGotoPage(page);UI:forceRePaint()
+        assert(reader:getCurrentPage()==page and not ctx.autosave_task)
+        assert(require('weread.ui.native_direct_position').start(active,ctx.entry,{cloud=true}))
+        pump(function() return not active._native_direct_position end)
+        assert(ctx.service_unavailable and ctx.autosave_task and not ctx.dialog
+            and active:isNetworkConnected() and reader:getCurrentPage()==page,
+            'connected progress failure did not leave the page available for saving')
+        pump(function() return ctx.autosave_task==nil end)
+        local saved=assert(pending.read(active.library_db,active.settings,ctx.scope,ctx.entry,current))
+        assert(reader.doc_settings:readSetting('last_xpointer')==saved.xpointer
+            and reader.document:isXPointerInCurrentPage(saved.xpointer) and not ctx.dirty and not ctx.dialog)
+        local file=assert(io.open(home..'/anchor','wb'));assert(file:write(saved.xpointer));assert(file:close())
+        print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
+        os.exit(0)
     end
     if retry_record then
         local active=reader.weread
@@ -1011,6 +1053,13 @@ else
     local file=assert(io.open(home..'/anchor','rb'));local anchor=assert(file:read('*a'));file:close()
     assert(reader.document:isXPointerInCurrentPage(anchor),'native page was not restored')
     assert(not reader.weread:detectWeReadBook(),'native resume gained Web position authority')
+    if input.mode=='reopen_outage' then
+        local active=reader.weread
+        local ctx=assert(active._native_direct_reconnect)
+        pump(function() return ctx.reminder_loaded end)
+        assert(ctx.record and ctx.record.xpointer==anchor and not ctx.autosave_task and not ctx.dialog,
+            'fresh offline process did not restore the exact reminder')
+    end
     if input.progress_estimate then
         local expected=input.progress_estimate;local active=reader.weread
         assert(input.mode=='reopen' and type(expected)=='table')

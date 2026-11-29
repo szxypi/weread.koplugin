@@ -9,7 +9,9 @@ local function snapshot(uid,index,offset,progress)
 end
 package.preload['weread.lib.native_read_access']=function() return {matches=function() return live end} end
 package.preload['weread.lib.source_currentness']=function() return {matches=function() return live end} end
-package.preload['weread.lib.native_authorization']=function() return {new=function(_,_,options) return {
+local read_error=require('weread.lib.native_authorization').read_error
+package.loaded['weread.lib.native_authorization']=nil
+package.preload['weread.lib.native_authorization']=function() return {read_error=read_error,new=function(_,_,options) return {
     _request=function(_,stage,url,body,credentials)
         calls=calls+1;assert(stage=='direct_progress' and url=='https://i.weread.qq.com/book/getProgress?bookId=42'
             and body==nil and credentials==native.credentials and options.is_current())
@@ -59,6 +61,12 @@ source_error=nil;fail_at=1;fail_reason='native_auth/direct_progress/http_401';va
 expect(not value and why=='auth_expired' and calls==1,'expired auth was not classified')
 fail_reason='native_auth/direct_progress/http_429';value,why=check(same)
 expect(not value and why=='rate_limited' and calls==1,'limited request was retried')
+for _,kind in ipairs({'http_503','timeout','transport'}) do
+    fail_reason='native_auth/direct_progress/'..kind;value,why=check(same)
+    expect(not value and why=='service_unavailable' and calls==1,'temporary outage was not classified: '..kind)
+end
+fail_reason='native_auth/direct_progress/invalid_json';value,why=check(same)
+expect(not value and why=='unavailable' and calls==1,'invalid response was treated as a service outage')
 fail_at=nil;live=false;value,why=check(same);expect(not value and why=='invalid' and calls==0,'stale account reached network')
 
 local checked={book_id='42',chapter_uid='38',book_version=7,source_sha256='raw',catalog_sha256='catalog',file_id='file'}

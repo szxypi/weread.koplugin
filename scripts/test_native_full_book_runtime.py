@@ -38,6 +38,9 @@ class Handler(BaseHTTPRequestHandler):
     def book_format(self):
         return 'epub'
 
+    def chapter_rows(self):
+        return [dict(chapterUid=uid, wordCount=250, price=0) for uid in (37, 38, 39)]
+
     def chapter_archive(self, uid):
         color = 'black' if uid == '37' else 'gray'
         css = ('html,body{font-size:0}' if uid == '37' else '') + f'p{{color:{color}}}'
@@ -78,8 +81,7 @@ class Handler(BaseHTTPRequestHandler):
         elif target.hostname == 'i.weread.qq.com' and target.path == '/book/chapterInfos' and self.command == 'POST':
             incoming = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))))
             server.valid &= incoming == dict(bookIds=['42'], synckeys=[0], updateTimes=[0], maxfreeIdx=[0])
-            rows = [dict(chapterUid=int(uid), wordCount=250, price=0) for uid in ('37', '38', '39')]
-            data = json.dumps({'data': [dict(bookId='42', updated=rows)]}).encode()
+            data = json.dumps({'data': [dict(bookId='42', updated=self.chapter_rows())]}).encode()
         elif target.hostname == 'i.weread.qq.com' and target.path == '/book/chapterdownload' and self.command == 'GET':
             query = parse_qs(target.query, keep_blank_values=True)
             book_format = self.book_format()

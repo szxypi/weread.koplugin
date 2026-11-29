@@ -95,6 +95,7 @@ function M.prepare(client,settings,entry,file,context,native,web,current)
         if not active() then return nil,'session_changed' end
         if value=='native_auth/direct_progress/http_401' then return nil,'auth_expired' end
         if value=='native_auth/direct_progress/http_429' then return nil,'rate_limited' end
+        if Auth.read_error(value,'direct_progress')=='temporary' then return nil,'service_unavailable' end
         return nil,'unavailable'
     end
     if value.error then return nil,value.error end

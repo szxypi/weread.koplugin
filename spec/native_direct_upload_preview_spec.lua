@@ -11,11 +11,15 @@ end
 package.preload['weread.lib.native_read_access']=function() return {matches=function() return live end} end
 package.preload['weread.lib.source_currentness']=function() return {matches=function() return live end} end
 package.preload['weread.lib.shelf_flag_change_contract']=function() return {state_hash=function(s) return s.hash end} end
-package.preload['weread.lib.native_authorization']=function() return {new=function(_,_,options) return {
+local read_error=require('weread.lib.native_authorization').read_error
+package.loaded['weread.lib.native_authorization']=nil
+package.preload['weread.lib.native_authorization']=function() return {read_error=read_error,new=function(_,_,options) return {
     _request=function(_,stage)
         assert(options.is_current())
         if stage=='position_metadata' then return {bookId='42',version=mode=='version' and 8 or 7} end
-        assert(stage=='position_progress');reads=reads+1;local p=point()
+        assert(stage=='position_progress');reads=reads+1
+        if mode=='outage' then error('native_auth/position_progress/http_503',0) end
+        local p=point()
         if mode=='initial' or mode=='initial_counts' or mode=='initial_recorded' or mode=='initial_tts' or mode=='initial_changed_counts' then
             p.chapterUid,p.chapterIdx,p.chapterOffset,p.progress,p.summary=0,0,0,0,''
             p.readingTime,p.recordReadingTime,p.ttsTime=(mode=='initial_counts' or mode=='initial_changed_counts') and 2 or 0,
@@ -75,4 +79,6 @@ for _,case in ipairs({{'changed','cloud_changed'},{'counts','cloud_changed'},
     value,why=prepare(case[1]);expect(not value and why==case[2],'invalid preview accepted: '..case[1])
 end
 live=false;value,why=prepare();expect(not value and why=='invalid' and reads==0,'stale account reached the network')
+live=true;value,why=prepare('outage')
+expect(not value and why=='service_unavailable' and reads==1 and shelves==0,'failed read preflight did not stop before dispatch')
 print('PASS: native direct upload preview is source-bound and read-only ('..n..' checks)')

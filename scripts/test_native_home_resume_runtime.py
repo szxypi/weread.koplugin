@@ -32,6 +32,13 @@ class ResumeHandler(fixture.Handler):
     def book_format(self):
         return 'txt' if self.server.txt_chapter else 'epub'
 
+    def chapter_rows(self):
+        rows = super().chapter_rows()
+        if self.server.checkpoint_outage:
+            for index, row in enumerate(rows, start=1):
+                row['chapterIdx'] = index
+        return rows
+
     def chapter_archive(self, uid):
         if self.server.txt_chapter:
             manifest = json.dumps(dict(bookId='42', chapters=[dict(chapterUid=int(uid))])).encode()
@@ -205,6 +212,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
     server = ThreadingHTTPServer(('127.0.0.1', 0), ResumeHandler)
     server.cloud_chapter = None
     server.txt_chapter = False
+    server.checkpoint_outage = checkpoint_retry_only
     server.exact_resume = False
     server.progress_requests = 0
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -258,7 +266,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                         'downloads_repair_unwritable', 'downloads_missing_all', 'downloads_pending', 'downloads_discard',
                         'record_standard', 'select_standard_detail', 'select_standard_downloads', 'select_native_downloads',
                         'select_removed_downloads', *standard_modes)
-                    cases = ('record_retry',) if checkpoint_retry_only else (*modes, *fallback_modes, 'switch')
+                    cases = ('record_retry', 'record_outage', 'reopen_outage') if checkpoint_retry_only else (*modes, *fallback_modes, 'switch')
                     for mode in cases:
                         standard = mode.startswith('standard_')
                         fallback = mode in fallback_modes
@@ -286,7 +294,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                             receipt.write_bytes(original+b'corrupt')
                         for hidden in missing:
                             hidden.rename(hidden.with_suffix('.hidden'))
-                        case = dict(mode=mode, path=str(alternative if mode == 'record_alternative' else path),
+                        case = dict(mode=mode, path=str(alternative if mode in ('record_alternative', 'record_outage', 'reopen_outage') else path),
                                     alternative=str(alternative))
                         if mode == 'record_standard':
                             case['path'] = str(standard_path)
@@ -297,6 +305,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                                                env=env, cwd=runtime, capture_output=True, timeout=150)
                         assert frame(child, 'WEREAD_NATIVE_HOME=', f'{width}x{height} {mode}') == dict(
                             ok=True, mode=mode, network_blocked=True)
+                        if mode == 'reopen_outage':
+                            assert (root/'outage-requests').read_text() == '503\n'
                         if damaged_standard:
                             assert standard_path.read_bytes() == b'damaged EPUB fixture'
                             standard_path.write_bytes(standard_bytes)
@@ -314,6 +324,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                     assert server.chapters == ['37', '38'] and server.valid and not server.leaked
         if checkpoint_retry_only:
             print('PASS: installed E-Ink reader recovered offline positions after SQLite contention during reading and sleep at both sizes')
+            print('PASS: installed E-Ink reader saved the page and reminder after a connected progress outage and reopened offline at both sizes')
             return
         if not read_entries_only:
             print('PASS: E-Ink recovery offers a checked standard download, cancels a slow check and reopens its saved page at both sizes')

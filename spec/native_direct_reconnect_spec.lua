@@ -53,6 +53,12 @@ local function fixture(connected,enabled)
             state.account_checks=state.account_checks+1;return state.scope==scope end,
             get=function() return {pull_on_open=state.enabled} end},isNetworkConnected=function() return state.online end,
         showInfo=function(_,message) state.message=message end}
+    host.ui.doc_settings={
+        readSetting=function(_,key) assert(key=='last_xpointer');return state.pointer end,
+        saveSetting=function(_,key,value) assert(key=='last_xpointer');state.pointer=value end,
+        delSetting=function(_,key) assert(key=='last_xpointer');state.pointer=nil end,
+        flush=function(_,data,skip_custom) assert(data==nil and skip_custom);return not state.flush_failed end,
+    }
     return host,state
 end
 local function pump() local task=table.remove(tasks,1);assert(task);task() end
@@ -328,9 +334,13 @@ page=21;Reconnect.view_changed(host);pump()
 expect(saved.xpointer=='xp21' and save_calls==2,'same session could not advance its checkpoint')
 Reconnect.cancel(host)
 
-host=offline_reader()
+host,s=offline_reader()
 Reconnect.bind(host,entry,saved,nil,true);page=2;Reconnect.view_changed(host)
-expect(#tasks==0 and saved.xpointer=='xp21','automatic checkpoint replaced a reminder from a different page')
+pump()
+expect(s.pointer=='xp2' and saved.xpointer=='xp21' and save_calls==0,
+    'automatic checkpoint did not keep the native page separate from a prior reminder')
+Reconnect.view_changed(host)
+expect(#tasks==0,'a preserved reminder kept scheduling the same page')
 Reconnect.cancel(host)
 host=offline_reader(21)
 Reconnect.bind(host,entry,saved,nil,true);page=22;Reconnect.view_changed(host);pump()
@@ -391,6 +401,23 @@ Reconnect.cancel(host)
 host=offline_reader();Reconnect.bind(host,entry,saved,nil,true)
 page=3;Reconnect.view_changed(host);save_fails=true;Reconnect.suspend(host);save_fails=false
 Reconnect.resume(host)
-expect(#tasks==0 and saved.xpointer=='xp2','wake queued replacement of an earlier reminder')
+pump()
+expect(#tasks==0 and saved.xpointer=='xp2','wake replaced an earlier reminder')
+Reconnect.cancel(host)
+
+saved=nil;host,s=offline_reader();s.online=true;Reconnect.ready(host);Reconnect.bind(host,entry,nil,nil,true)
+page=2;Reconnect.view_changed(host)
+expect(#tasks==0,'ordinary online movement scheduled an offline reminder')
+Reconnect.service_unavailable(host,entry)
+expect(#tasks==1 and delays[tasks[1]]==60 and not shown,'connected outage did not queue local saving')
+page=3;Reconnect.view_changed(host);Reconnect.connected(host)
+expect(#tasks==1 and not shown,'link notification interrupted an active service outage')
+s.flush_failed=true;pump()
+expect(not s.pointer and not saved and #tasks==1,'failed page flush created an offline reminder')
+s.flush_failed=false;pump()
+expect(saved and saved.xpointer=='xp3' and s.pointer=='xp3' and not invoked,'outage did not save the latest page and reminder')
+Reconnect.synced(host,entry,{xpointer='xp3'})
+page=4;Reconnect.view_changed(host)
+expect(not saved and #tasks==0,'confirmed synchronization did not leave outage mode')
 Reconnect.cancel(host)
 print('PASS: native offline reconnect choices and session guards ('..checks..' checks)')
