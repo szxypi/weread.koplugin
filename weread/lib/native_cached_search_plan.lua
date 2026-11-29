@@ -1,0 +1,93 @@
+-- Shared plan and cursor for bounded searches over saved E-Ink chapters.
+local Cache=require('weread.lib.native_direct_cache')
+local Coordinates=require('weread.lib.source_coordinates')
+local NativeProtocol=require('weread.lib.native_position_protocol')
+local Search=require('weread.lib.native_direct_search')
+local M={}
+
+-- Copies with identical source text only need one search. An optional
+-- originating chapter limits native-reader searches to its saved edition.
+function M.group(rows,book_id,account,anchor)
+    if type(rows)~='table' or #rows>Cache.MAX_ENTRIES then return nil end
+    local groups,by_key={},{}
+    local count=0
+    for index in pairs(rows) do
+        if not NativeProtocol.integer(index,1,#rows) then return nil end
+        count=count+1
+    end
+    if count~=#rows then return nil end
+    for _,row in ipairs(rows) do
+        if not Cache.valid_entry(row,book_id,account) then return nil end
+        if not anchor or row.book_version==anchor.book_version
+            and (not anchor.catalog_sha256 or row.catalog_sha256==anchor.catalog_sha256) then
+            local key=row.chapter_uid..'\0'..row.source_sha256
+            local chapter=by_key[key]
+            if not chapter then
+                chapter={title=row.title,uid=row.chapter_uid,copies={}};by_key[key]=chapter;groups[#groups+1]=chapter
+            end
+            chapter.copies[#chapter.copies+1]=row
+        end
+    end
+    return groups
+end
+
+function M.requests(state,limit)
+    local chapter=state.queue[state.index]
+    local requests={{entry=chapter.copies[state.copy],from=state.from}}
+    for index=state.index+1,math.min(#state.queue,state.index+limit-1) do
+        requests[#requests+1]={entry=state.queue[index].copies[1],from=1}
+    end
+    return requests
+end
+
+local function valid_result(result,entry,from,room)
+    if type(result)~='table' or result.error or type(result.hits)~='table' or #result.hits>room
+        or not NativeProtocol.integer(result.unresolved,0,Search.MAX_EXAMINED)
+        or type(result.complete)~='boolean'
+        or not result.complete and not NativeProtocol.integer(result.next_byte,from+1,Coordinates.MAX_BYTES*4+1)
+        or result.complete and result.next_byte~=nil then return false end
+    local last=from-1
+    for _,hit in ipairs(result.hits) do
+        if type(hit)~='table' or hit.chapter_uid~=entry.chapter_uid
+            or not NativeProtocol.integer(hit.byte,last+1,Coordinates.MAX_BYTES*4)
+            or result.next_byte and hit.byte>=result.next_byte
+            or type(hit.file_id)~='string' or #hit.file_id~=64
+            or not hit.file_id:match('^[a-f0-9]+$') or type(hit.context)~='string' or #hit.context>1024
+            or type(hit.anchor)~='table' then return false end
+        last=hit.byte
+    end
+    return true
+end
+
+function M.accept(state,request,result,room)
+    local chapter=state.queue[state.index]
+    if not chapter or chapter.copies[state.copy]~=request.entry or state.from~=request.from then return nil end
+    if not valid_result(result,request.entry,request.from,math.min(Search.MAX_HITS,room)) then
+        if state.from==1 and state.copy<#chapter.copies then state.copy=state.copy+1
+        else
+            state.unavailable=state.unavailable+1
+            state.index,state.copy,state.from=state.index+1,1,1
+        end
+        return nil
+    end
+    if result.complete then
+        state.checked=state.checked+1
+        state.index,state.copy,state.from=state.index+1,1,1
+    else state.from=result.next_byte end
+    return chapter
+end
+
+function M.scan_batch(settings,account,keyword,ignore_case,current,requests,room,time_limit_reached)
+    local results={}
+    for index,request in ipairs(requests) do
+        local result=Search.scan(settings,account,request.entry,keyword,request.from,ignore_case,current,
+            {max_hits=math.min(Search.MAX_HITS,room)})
+        results[index]=type(result)=='table' and result or {error='unavailable'}
+        if type(result)~='table' or result.error or type(result.hits)~='table' then break end
+        room=room-#result.hits
+        if result.complete~=true or room<=0 or time_limit_reached() then break end
+    end
+    return {results=results}
+end
+
+return M

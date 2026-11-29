@@ -552,4 +552,51 @@ expect(owner.checked==257 and widths[2]==256 and owner.value[2].chapter_uid=='2'
 next_task();worker:complete();next_task()
 expect(owner.finished and owner.checked==260 and owner.value[260].chapter_uid=='260','adapted batch lost the last chapter')
 Cached.cancel(host)
+do
+    host.getFullBookCachePath=nil
+    book={book_id='42',cached_chapters={['1']='/one.epub'}}
+    local cache=require('weread.lib.native_direct_cache')
+    local native=require('weread.lib.native_direct_search')
+    local entry={book_id='42',chapter_uid='2',chapter_idx=2,book_version=1,title='E-Ink chapter',
+        source_sha256=string.rep('a',64)}
+    cache.book_directory=function() return '/native-search' end
+    cache.list=function(_,vid,id,live)
+        assert(vid==scope.vid and id=='42' and live())
+        return {entry}
+    end
+    cache.valid_entry=function(value,id,vid) return value==entry and id=='42' and vid==scope.vid end
+    local native_reads=0
+    native.scan=function(_,_,value,keyword,from,ignore,live)
+        assert(value==entry and keyword=='needle' and from==1 and ignore and live())
+        native_reads=native_reads+1
+        return {hits={{chapter_uid='2',byte=8,context='native result',file_id=string.rep('b',64),anchor={co=8}}},
+            complete=true,unresolved=0}
+    end
+    local navigation
+    package.loaded['weread.ui.native_direct_search_open']={
+        start=function(_,value,hit,keyword,ignore,callbacks)
+            assert(value==entry and hit.byte==8 and keyword=='needle' and ignore and callbacks.is_current())
+            navigation=callbacks;return true
+        end,
+        cancel=function()
+            assert(not navigation.is_current(),'cancelled result remained current')
+            navigation.on_finish()
+        end,
+    }
+    Cached.MAX_RESULTS=1
+    assert(Cached.open(host,'42',{chapters[1]}))
+    displayed.input='needle';displayed.buttons[2][1].callback()
+    local both=assert(host._cached_book_search_owner)
+    worker:complete()
+    local first=both.value
+    expect(both.limit and #first==1 and native_reads==0,'only the standard scan consumed the first result batch')
+    assert(find_item(both.menu,'Search next batch (keeps only the previous batch)')).callback()
+    worker:complete();next_task();worker:complete();next_task()
+    expect(both.finished and both.previous==first and #both.value==1 and native_reads==1,
+        'the next batch lost or repeated a result from the other format')
+    assert(find_item(both.menu,'E-Ink chapter · E-Ink download · native result')).callback()
+    expect(navigation and navigation.is_current(),'native result did not receive its scoped locator')
+    Cached.cancel(host)
+    expect(not both.navigation and not host._cached_book_search_owner,'closing mixed results left a locator running')
+end
 print(('cached_book_search_ui_spec: %d checks'):format(checks))

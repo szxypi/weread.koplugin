@@ -3,7 +3,7 @@ local UI=require('ui/uimanager')
 local Time=require('ui/time')
 local Popup=require('weread.ui.shelf_popup')
 local Cache=require('weread.lib.native_direct_cache')
-local Search=require('weread.lib.native_direct_search')
+local Plan=require('weread.lib.native_cached_search_plan')
 local Context=require('weread.lib.source_context')
 local _=require('weread.lib.plugin_util').tr
 local T=require('ffi/util').template
@@ -38,22 +38,6 @@ end
 function M.on_view_changed(host)
     local owner=host._native_direct_search
     if owner and not current(host,owner) then M.cancel(host) end
-end
-local function group(rows,entry,vid)
-    if type(rows)~='table' or #rows>Cache.MAX_ENTRIES then return nil end
-    local groups,by_key={},{}
-    for _,row in ipairs(rows) do
-        if not Cache.valid_entry(row,entry.book_id,vid) then return nil end
-        if row.book_version==entry.book_version and (not entry.catalog_sha256 or row.catalog_sha256==entry.catalog_sha256) then
-            local key=row.chapter_uid..'\0'..row.source_sha256
-            local chapter=by_key[key]
-            if not chapter then
-                chapter={title=row.title,uid=row.chapter_uid,copies={}};by_key[key]=chapter;groups[#groups+1]=chapter
-            end
-            chapter.copies[#chapter.copies+1]=row
-        end
-    end
-    return groups
 end
 local render,start
 render=function(host,owner)
@@ -114,36 +98,6 @@ render=function(host,owner)
         owner.menu:switchItemTable(nil,items)
     end)
 end
-local function valid_result(result,entry,from,room)
-    if type(result)~='table' or result.error or type(result.hits)~='table' or #result.hits>room
-        or type(result.unresolved)~='number' or result.unresolved%1~=0 or result.unresolved<0 or result.unresolved>Search.MAX_EXAMINED
-        or type(result.complete)~='boolean'
-        or result.complete~=true and (type(result.next_byte)~='number' or result.next_byte%1~=0 or result.next_byte<=from)
-        or result.complete==true and result.next_byte~=nil then return false end
-    local last=from-1
-    for _,hit in ipairs(result.hits) do
-        if type(hit)~='table' or hit.chapter_uid~=entry.chapter_uid or type(hit.byte)~='number'
-            or hit.byte%1~=0 or hit.byte<=last or result.next_byte and hit.byte>=result.next_byte
-            or type(hit.file_id)~='string' or #hit.file_id~=64
-            or not hit.file_id:match('^[a-f0-9]+$') or type(hit.context)~='string' or #hit.context>1024
-            or type(hit.anchor)~='table' then return false end
-        last=hit.byte
-    end
-    return true
-end
-local function scan_batch(settings,vid,keyword,ignore_case,is_current,requests,room)
-    local deadline=Time.now()+BATCH_TIME
-    local results={}
-    for index,request in ipairs(requests) do
-        local result=Search.scan(settings,vid,request.entry,keyword,request.from,ignore_case,is_current,
-            {max_hits=math.min(Search.MAX_HITS,room)})
-        results[index]=type(result)=='table' and result or {error='unavailable'}
-        if type(result)~='table' or result.error or type(result.hits)~='table' then break end
-        room=room-#result.hits
-        if result.complete~=true or room<=0 or Time.now()>=deadline then break end
-    end
-    return {results=results}
-end
 start=function(host,owner)
     if not current(host,owner) or owner.job or owner.navigation or owner.finished or owner.limit or owner.show_previous then return end
     local ok,worker=pcall(function() return owner.worker or require('weread.lib.memory_worker'):new{
@@ -168,7 +122,7 @@ start=function(host,owner)
             end,function(result)
                 if owner.job~=job then return end
                 if not current(host,owner) then M.cancel(host);return end
-                local queue=type(result)=='table' and group(result.rows,owner.entry,owner.scope.vid)
+                local queue=type(result)=='table' and Plan.group(result.rows,owner.entry.book_id,owner.scope.vid,owner.entry)
                 if not queue then stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.'));return end
                 owner.queue,owner.loaded=queue,true;later()
             end)
@@ -179,15 +133,13 @@ start=function(host,owner)
         if not chapter then
             owner.finished=true;owner.next_batch=nil;stop(host,owner);render(host,owner);return
         end
-        local requests={{entry=chapter.copies[owner.copy],from=owner.from}}
-        if not job.single_scan then
-            local last=math.min(#owner.queue,owner.index+M.MAX_SCANS_PER_WORKER-1)
-            for index=owner.index+1,last do requests[#requests+1]={entry=owner.queue[index].copies[1],from=1} end
-        end
+        local requests=Plan.requests(owner,job.single_scan and 1 or M.MAX_SCANS_PER_WORKER)
         local used=owner.next_batch and 0 or #owner.value
         local room=M.MAX_RESULTS-used
         local called,started=pcall(worker.start,worker,function()
-            return scan_batch(host.settings,owner.scope.vid,owner.keyword,owner.ignore_case,auth_current,requests,room)
+            local deadline=Time.now()+BATCH_TIME
+            return Plan.scan_batch(host.settings,owner.scope.vid,owner.keyword,owner.ignore_case,auth_current,requests,room,
+                function() return Time.now()>=deadline end)
         end,function(result)
             if owner.job~=job then return end
             if not current(host,owner) then M.cancel(host);return end
@@ -198,12 +150,8 @@ start=function(host,owner)
             end
             for index,scan in ipairs(results) do
                 local request=requests[index]
-                local current_chapter=owner.queue[owner.index]
-                if not valid_result(scan,request.entry,request.from,math.min(Search.MAX_HITS,room)) then
-                    if owner.from==1 and owner.copy<#current_chapter.copies then owner.copy=owner.copy+1
-                    else owner.unavailable=owner.unavailable+1;owner.index=owner.index+1;owner.copy=1;owner.from=1 end
-                    break
-                end
+                local current_chapter=Plan.accept(owner,request,scan,room)
+                if not current_chapter then break end
                 owner.unresolved=owner.unresolved+scan.unresolved
                 if owner.next_batch and #scan.hits>0 then
                     owner.previous,owner.value=owner.value,{}
@@ -213,8 +161,7 @@ start=function(host,owner)
                     owner.value[#owner.value+1]={entry=request.entry,hit=hit,title=current_chapter.title}
                 end
                 room=room-#scan.hits
-                if scan.complete then owner.checked=owner.checked+1;owner.index=owner.index+1;owner.copy=1;owner.from=1
-                else owner.from=scan.next_byte;break end
+                if not scan.complete then break end
                 if room<=0 then break end
             end
             if not owner.next_batch and #owner.value>=M.MAX_RESULTS then
@@ -235,6 +182,12 @@ function M.open(host,entry,initial_keyword)
     local at=doc and location(reader,doc)
     if not at or not scope or not host.settings:auth_scope_matches(scope) or not host.library_db
         or not host.library_db:accountKey() or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid) then return false end
+    local book=host.settings.get_book and require('weread.lib.read_access').load_cached_book(host.settings,entry.book_id)
+    if book and (not book._library_account_key or book._library_account_key==host.library_db:accountKey())
+        and (book.cached_full_book or book.cached_file or type(book.cached_chapters)=='table' and next(book.cached_chapters)) then
+        local function catalog(saved) return host:ensureChaptersLoaded(saved,true) end
+        if require('weread.ui.cached_book_search').open(host,entry.book_id,catalog,initial_keyword,entry) then return true end
+    end
     if host.cancelBookSearch then host:cancelBookSearch() else M.cancel(host) end
     local owner={reader=reader,document=doc,file=doc.file,scope=scope,account=host.library_db:accountKey(),
         location=at,session=host._reader_session_gen or 0,entry=entry,queue={},index=1,copy=1,from=1,

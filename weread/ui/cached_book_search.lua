@@ -43,14 +43,54 @@ function M.cancel(host)
     local owner=host._cached_book_search_owner
     if not owner then return end
     host._cached_book_search_owner=nil;owner.closed=true
-    stop(host,owner);stop_download(host,owner);Navigation.cancel(host,owner)
+    stop(host,owner);stop_download(host,owner)
+    if owner.navigation and owner.navigation.cancel_native then owner.navigation.cancel_native()
+    else Navigation.cancel(host,owner) end
     local input,menu=owner.input,owner.menu;owner.input=nil;owner.menu=nil
     if input then UI:close(input) end
     if menu then menu._shelf_closed=true;Popup.close(menu);UI:close(menu) end
 end
 
+function M.on_view_changed(host)
+    local owner=host._cached_book_search_owner
+    if not owner or not owner.native_location then return end
+    local Context=require('weread.lib.source_context')
+    if not current(host,owner) or not Context.same_location(owner.native_location,
+        Context.location(owner.document,host.ui.view and host.ui.view.view_mode)) then M.cancel(host) end
+end
+
 local function nonempty_path(value)
     return type(value)=='string' and value~='' and value or nil
+end
+
+local function native_pending(owner)
+    return owner.native and not owner.native.finished
+end
+
+local function reset_native(owner)
+    if owner.native then owner.native={index=1,copy=1,from=1,checked=0,unavailable=0} end
+end
+
+local function locate_native(host,owner,hit,visible)
+    local Open=require('weread.ui.native_direct_search_open')
+    local navigation={}
+    owner.navigation=navigation
+    local function release()
+        if owner.navigation==navigation then owner.navigation=nil end
+    end
+    local function cancel()
+        release()
+        Open.cancel(host)
+    end
+    navigation.cancel_native=cancel
+    if not Open.start(host,hit.entry,hit.match,owner.keyword,owner.ignore_ascii_case,{
+        is_current=function()
+            return current(host,owner) and owner.navigation==navigation
+                and (owner.show_previous and owner.previous or owner.value)==visible
+        end,
+        on_commit=function() release();M.cancel(host) end,
+        on_finish=release,
+    }) then release() end
 end
 
 local function catalog_covers_downloads(chapters,book,checkpoints)
@@ -169,10 +209,12 @@ render=function(host,owner)
         if owner.page>1 then
             items[#items+1]={text=T(_('Downloaded search results: batch %1.'),owner.show_previous and owner.page-1 or owner.page),select_enabled=false}
         end
-        if incomplete then
-            items[#items+1]={text=T(_('Downloaded search: %1 of %2 chapters checked; %3 unavailable.'),
-                owner.checked,owner.total,owner.missing),select_enabled=false}
-        end
+        local native=owner.native
+        local mixed=native and native.queue and #native.queue>0
+        local coverage={text=T(_(mixed and 'Standard downloads: %1 of %2 chapters checked; %3 unavailable.'
+            or 'Downloaded search: %1 of %2 chapters checked; %3 unavailable.'),
+            owner.checked,owner.total,owner.missing),select_enabled=false}
+        if incomplete then items[#items+1]=coverage end
         if owner.source_changed then
             items[#items+1]={text=_('Some chapter text changed during this search. Search again to include the updated text.'),
                 select_enabled=false}
@@ -188,6 +230,15 @@ render=function(host,owner)
         end
         if owner.discovery_incomplete then
             items[#items+1]={text=_('Some chapters in the downloaded book could not be indexed.'),select_enabled=false}
+        end
+        if owner.regular_unreadable then
+            items[#items+1]={text=_('Could not check the standard downloads.'),select_enabled=false}
+        end
+        if mixed then
+            items[#items+1]={text=T(_('E-Ink downloads: %1 of %2 sources checked; %3 unavailable.'),
+                native.checked,#native.queue,native.unavailable),select_enabled=false}
+        elseif native and native.unreadable then
+            items[#items+1]={text=_('Could not check the saved E-Ink chapters.'),select_enabled=false}
         end
         if (owner.finished or owner.limit) and owner.missing>0 and owner.catalog
             and not owner.catalog_from_download and not owner.download then
@@ -207,22 +258,24 @@ render=function(host,owner)
         end
         local visible=owner.show_previous and owner.previous or owner.value
         for _i,hit in ipairs(visible) do
-            local row=Target.row(owner.id,owner.keyword,hit)
-            items[#items+1]={text=(owner.titles[hit.chapter_uid] or _('Chapter unavailable'))..' · '..hit.context,
-                select_enabled=row~=nil,callback=function()
+            local row=not hit.entry and Target.row(owner.id,owner.keyword,hit)
+            local title=hit.title or owner.titles[hit.chapter_uid] or _('Chapter unavailable')
+            if mixed then
+                title=title..' · '.._(hit.entry and 'E-Ink download' or 'Standard download')
+            end
+            items[#items+1]={text=title..' · '..(hit.context or hit.match.context),
+                select_enabled=hit.entry~=nil or row~=nil,callback=function()
                     if current(host,owner) and (owner.show_previous and owner.previous or owner.value)==visible
-                        and not owner.job and not owner.navigation and not owner.download and row then
-                        Navigation.start(host,owner,row,current)
+                        and not owner.job and not owner.navigation and not owner.download then
+                        if hit.entry then locate_native(host,owner,hit,visible)
+                        elseif row then Navigation.start(host,owner,row,current) end
                     end
                 end}
         end
         if owner.finished and #visible==0 then
             items[#items+1]={text=_('No locatable matches in downloaded chapters.'),select_enabled=false}
         end
-        if not incomplete then
-            items[#items+1]={text=T(_('Downloaded search: %1 of %2 chapters checked; %3 unavailable.'),
-                owner.checked,owner.total,owner.missing),select_enabled=false}
-        end
+        if not incomplete then items[#items+1]=coverage end
         owner.menu:switchItemTable(nil,items)
     end)
 end
@@ -259,6 +312,62 @@ local function append_hits(owner,hits)
         else overflow[#overflow+1]=hit end
     end
     owner.overflow=#overflow>0 and overflow or nil
+end
+
+local function scan_native(host,owner,job,worker,later)
+    local native=owner.native
+    local Plan=require('weread.lib.native_cached_search_plan')
+    local function authorized()
+        return host.settings:auth_scope_matches(owner.scope) and host.library_db:accountKey()==owner.account
+    end
+    local function run(task,done)
+        local called,started=pcall(worker.start,worker,task,function(result)
+            if owner.job~=job then return end
+            if not current(host,owner) then M.cancel(host);return end
+            done(result)
+        end)
+        if not called or not started then
+            native.finished,native.unreadable=true,true
+            later()
+        end
+    end
+    if not native.queue then
+        run(function()
+            return {rows=require('weread.lib.native_direct_cache').list(host.settings,owner.scope.vid,owner.id,authorized)}
+        end,function(result)
+            native.queue=type(result)=='table' and Plan.group(result.rows,owner.id,owner.scope.vid,owner.native_entry)
+            native.finished=not native.queue or #native.queue==0
+            native.unreadable=not native.queue
+            later()
+        end)
+        return
+    end
+    local requests=Plan.requests(native,native.single_scan and 1 or M.MAX_SCANS_PER_WORKER)
+    local room=M.MAX_RESULTS-(owner.next_batch and 0 or #owner.value)
+    run(function()
+        local deadline=Time.now()+BATCH_TIME
+        return Plan.scan_batch(host.settings,owner.scope.vid,owner.keyword,owner.ignore_ascii_case,authorized,
+            requests,room,function() return Time.now()>=deadline end)
+    end,function(result)
+        local scans=type(result)=='table' and result.results
+        if type(scans)~='table' or #scans==0 or #scans>#requests then
+            if #requests>1 then native.single_scan=true;later();return end
+            scans={{error='unavailable'}}
+        end
+        for index,scan in ipairs(scans) do
+            local request=requests[index]
+            local chapter=Plan.accept(native,request,scan,room)
+            if not chapter then break end
+            owner.unresolved=owner.unresolved+scan.unresolved
+            local hits={}
+            for i,hit in ipairs(scan.hits) do hits[i]={entry=request.entry,match=hit,title=chapter.title} end
+            append_hits(owner,hits)
+            room=room-#hits
+            if room<=0 or not scan.complete then break end
+        end
+        native.finished=not native.queue[native.index]
+        later()
+    end)
 end
 
 local function accept_scan(owner,result,request)
@@ -312,7 +421,12 @@ local function prepare_plan(host,owner,job)
         if owner.job~=job then return end
         if not current(host,owner) then M.cancel(host);return end
         local result=finish(success)
-        if not result or not result.queue then
+        if not result and owner.native then
+            owner.queue,owner.catalog_missing,owner.regular_unreadable={},true,true
+            owner.missing,owner.total=0,0
+            start(host,owner,job)
+            return
+        elseif not result or not result.queue then
             stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.'));return
         end
         owner.queue,owner.titles,owner.catalog=result.queue,result.titles,result.chapters
@@ -326,7 +440,7 @@ local function prepare_plan(host,owner,job)
     end
     local called,started=pcall(worker.start_stream,worker,function(send)
         local book=Access.load_cached_book(host.settings,owner.id)
-        if not book then return end
+        if not book or owner.native_entry and book._library_account_key and book._library_account_key~=owner.account then return end
         local chapters=owner.initial_catalog
         if type(chapters)=='function' then chapters=chapters(book) end
         chapters=Reading.catalog(chapters)
@@ -344,7 +458,9 @@ local function prepare_plan(host,owner,job)
         end
         local from_download=not chapters and catalog_covers_downloads(saved_catalog,book,checkpoints)
         if from_download then chapters=saved_catalog end
-        local entries,missing,total=queue(book,chapters,owner.file,full,checkpoints)
+        local file=owner.file
+        if owner.native_entry then file=nil end
+        local entries,missing,total=queue(book,chapters,file,full,checkpoints)
         if entries then
             Transfer.write(host.client,{chapters=chapters,queue=entries,full=full,missing=missing,total=total,
                 catalog_from_download=from_download or nil},send)
@@ -365,7 +481,8 @@ start=function(host,owner,job)
     end
     if not owner.queue then return prepare_plan(host,owner,job) end
     local ok,worker=pcall(function()
-        return owner.worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=4*1024*1024}
+        return owner.worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,
+            max_bytes=(owner.native and 8 or 4)*1024*1024,timeout=owner.native and 180 or nil}
     end)
     if not ok or not worker then
         stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.'));return false
@@ -379,6 +496,21 @@ start=function(host,owner,job)
         local function later()
             local task;task=function() if owner.task==task then step() end end
             owner.task=task;UI:scheduleIn(.01,task)
+        end
+        local function failed_scan()
+            if owner.native then
+                owner.regular_unreadable=true;owner.index=#owner.queue+1
+                later()
+            else
+                stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.'))
+            end
+        end
+        if not owner.next_batch and #owner.value>=M.MAX_RESULTS then
+            owner.finished=not owner.overflow and not owner.queue[owner.index] and not native_pending(owner)
+            owner.limit=not owner.finished;stop(host,owner);render(host,owner);return
+        end
+        if owner.native_entry and native_pending(owner) then
+            scan_native(host,owner,job,worker,later);return
         end
         if owner.discovery_pending then
             local request={book=owner.id,file=owner.full}
@@ -446,11 +578,12 @@ start=function(host,owner,job)
         if owner.overflow then
             append_hits(owner,owner.overflow)
             if #owner.value>=M.MAX_RESULTS then
-                owner.finished=not owner.overflow and not owner.queue[owner.index]
+                owner.finished=not owner.overflow and not owner.queue[owner.index] and not native_pending(owner)
                 owner.limit=not owner.finished;stop(host,owner);render(host,owner);return
             end
         end
         if not owner.queue[owner.index] then
+            if native_pending(owner) then scan_native(host,owner,job,worker,later);return end
             owner.finished=true;owner.next_batch=nil;stop(host,owner);render(host,owner);return
         end
         local requests={}
@@ -490,11 +623,11 @@ start=function(host,owner,job)
             local results=type(result)=='table' and result.results
             if type(results)~='table' or #results==0 or #results>#requests then
                 if #requests>1 then job.single_scan=true;later();return end
-                stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.'));return
+                failed_scan();return
             end
             for index,scan in ipairs(results) do
                 if (not owner.next_batch and #owner.value>=M.MAX_RESULTS) or not accept_scan(owner,scan,requests[index]) then
-                    stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.'));return
+                    failed_scan();return
                 end
             end
             if archive and result.time_limited==true and #results < #requests then
@@ -504,14 +637,14 @@ start=function(host,owner,job)
                 if smaller<limit then job.archive_batch_limit=smaller end
             end
             if not owner.next_batch and #owner.value>=M.MAX_RESULTS then
-                owner.finished=not owner.overflow and not owner.queue[owner.index]
+                owner.finished=not owner.overflow and not owner.queue[owner.index] and not native_pending(owner)
                 owner.limit=not owner.finished;stop(host,owner);render(host,owner);return
             end
             -- The stop dialog owns input. Publish the accumulated results when
             -- it closes so each worker batch does not repaint the list below it.
             later()
         end)
-        if not called or not started then stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.')) end
+        if not called or not started then failed_scan() end
     end
     step();return true
 end
@@ -575,6 +708,8 @@ fetch_catalog=function(host,owner)
         owner.finished,owner.limit,owner.value,owner.titles=false,false,{},{}
         owner.previous,owner.overflow,owner.show_previous,owner.page=nil,nil,false,1
         owner.next_batch=nil
+        owner.regular_unreadable=nil
+        reset_native(owner)
         for _i,entry in ipairs(entries) do owner.titles[entry.uid]=entry.title end
         render(host,owner);start(host,owner)
     end)
@@ -639,6 +774,8 @@ download_missing=function(host,owner)
                     owner.finished,owner.limit,owner.value,owner.titles=false,false,{},{}
                     owner.previous,owner.overflow,owner.show_previous,owner.page=nil,nil,false,1
                     owner.next_batch=nil
+                    owner.regular_unreadable=nil
+                    reset_native(owner)
                     for _i,entry in ipairs(entries) do owner.titles[entry.uid]=entry.title end
                     render(host,owner);start(host,owner)
                 end
@@ -662,7 +799,7 @@ download_missing=function(host,owner)
     download.confirm=confirm;Popup.show(owner.menu,confirm);render(host,owner)
 end
 
-function M.open(host,id,chapters,initial_keyword)
+function M.open(host,id,chapters,initial_keyword,native_entry)
     if type(id)~='string' or not Access.display_book_id(id) then return false end
     if initial_keyword~=nil and (type(initial_keyword)~='string' or #initial_keyword>160
         or initial_keyword:find('[%z%c]')) then return false end
@@ -670,15 +807,25 @@ function M.open(host,id,chapters,initial_keyword)
     if not document or not document.file or not host.library_db then return false end
     local scope=host.settings:get_auth_scope()
     if scope and not host.settings:auth_scope_matches(scope) then return false end
+    local account=host.library_db:accountKey()
+    if native_entry and (not scope or not account
+        or not require('weread.lib.native_direct_cache').valid_entry(native_entry,id,scope.vid)) then return false end
     local indexes=host.settings.get_book_indexes and host.settings:get_book_indexes()
     if indexes then
         if not Access.cached_book(indexes,id) then return false end
     elseif type(host.settings:get_book(id))~='table' then return false end
     if host.cancelBookSearch then host:cancelBookSearch() else M.cancel(host) end
-    local owner={id=id,scope=scope,auth_epoch=host.settings:get('auth_epoch',0),account=host.library_db:accountKey(),
+    local owner={id=id,scope=scope,auth_epoch=host.settings:get('auth_epoch',0),account=account,native_entry=native_entry,
         document=document,file=document.file,session=host._reader_session_gen or 0,local_search=true,search_results=true,
         initial_catalog=chapters,
         checked=0,index=1,from=1,unresolved=0,value={},titles={},page=1}
+    if native_entry then
+        owner.native_location=require('weread.lib.source_context').location(document,host.ui.view and host.ui.view.view_mode)
+    end
+    if scope and account and Access.book_id(id)
+        and require('weread.lib.native_direct_cache').book_directory(host.settings,scope.vid,id) then
+        owner.native=true;reset_native(owner)
+    end
     host._cached_book_search_owner=owner
     local Input=require('ui/widget/inputdialog');local input
     local function search(ignore_ascii_case)

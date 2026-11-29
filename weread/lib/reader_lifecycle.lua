@@ -326,6 +326,7 @@ function M:onPageUpdate()
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.view_changed(self) end
     local direct_online_search=package.loaded['weread.ui.native_direct_online_navigation'];if direct_online_search then direct_online_search.on_view_changed(self) end
     local direct_search=package.loaded['weread.ui.native_direct_search'];if direct_search then direct_search.on_view_changed(self) end
+    local cached_search=package.loaded['weread.ui.cached_book_search'];if cached_search then cached_search.on_view_changed(self) end
     local direct_search_open=package.loaded['weread.ui.native_direct_search_open'];if direct_search_open then direct_search_open.on_view_changed(self) end
     local direct_note=package.loaded['weread.ui.my_mark_navigation'];if direct_note and direct_note.on_view_changed then direct_note.on_view_changed(self) end
     local direct_position=package.loaded['weread.ui.native_direct_position'];if direct_position then direct_position.on_view_changed(self) end
@@ -358,6 +359,7 @@ function M:onPosUpdate()
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.view_changed(self) end
     local direct_online_search=package.loaded['weread.ui.native_direct_online_navigation'];if direct_online_search then direct_online_search.on_view_changed(self) end
     local direct_search=package.loaded['weread.ui.native_direct_search'];if direct_search then direct_search.on_view_changed(self) end
+    local cached_search=package.loaded['weread.ui.cached_book_search'];if cached_search then cached_search.on_view_changed(self) end
     local direct_search_open=package.loaded['weread.ui.native_direct_search_open'];if direct_search_open then direct_search_open.on_view_changed(self) end
     local direct_note=package.loaded['weread.ui.my_mark_navigation'];if direct_note and direct_note.on_view_changed then direct_note.on_view_changed(self) end
     local direct_position=package.loaded['weread.ui.native_direct_position'];if direct_position then direct_position.on_view_changed(self) end

@@ -4,6 +4,7 @@ return function(input,id,host,home,pump)
     local Reader=require('apps/reader/readerui')
     local Content=require('weread.lib.content')
     local Identity=require('weread.lib.book_file_identity')
+    local Source=require('weread.lib.position_source')
     local tr=require('weread.lib.plugin_util').tr
     require('ui/network/manager').isConnected=function() return false end
     -- Keep the selected native copy's original page from the preceding process.
@@ -17,7 +18,12 @@ return function(input,id,host,home,pump)
         catalog[#catalog+1]=chapter
         if uid==35 or uid==36 or uid==38 or uid==39 then
             local text='<p>'..string.rep('Synthetic sentence in chapter '..key..'. ',450)..'</p>'
-            paths[key]=assert(Content.save_chapter_epub(host.settings,book,chapter,text,{},'',Identity.capture(book)))
+            local reference
+            if uid==39 then
+                text='<html><body>'..text..'<p>Standard chapter paragraph 50 has a distinct source.</p></body></html>'
+                reference=assert(Source.capture(book,chapter,text,'web_xhtml'))
+            end
+            paths[key]=assert(Content.save_chapter_epub(host.settings,book,chapter,text,{},'',Identity.capture(book),reference))
         end
     end
     local combined=assert(Content.save_book_epub(host.settings,book,{catalog[6],catalog[7]},{
@@ -148,4 +154,67 @@ return function(input,id,host,home,pump)
     local Dom=require('weread.lib.source_dom')
     local target=assert(Dom.chapter_start(Reader.instance.document,id,'39'))
     pump(function() return Reader.instance.document:isXPointerInCurrentPage(target) end)
+
+    -- Search from each kind of reader using actual EPUB source records.
+    local mixed=Reader.instance.weread
+    local stored=mixed.settings:get('books',{})
+    stored[id].cached_chapters['39']=paths['39']
+    mixed.settings:set('books',stored);mixed.settings:flush()
+    local Search=require('weread.ui.cached_book_search')
+    local old_limit=Search.MAX_RESULTS
+    local function search(plugin)
+        quick(plugin,'search_cached')
+        pump(function() return plugin._cached_book_search_owner and plugin._cached_book_search_owner.input end)
+        local owner=assert(plugin._cached_book_search_owner,'mixed reader did not start the shared search')
+        local input_widget=assert(owner.input)
+        input_widget:setInputText('paragraph 50');input_widget.buttons[1][2].callback()
+        pump(function() return not owner.job and (owner.finished or owner.limit) end)
+        return owner
+    end
+    local function row(owner,needle)
+        for _,item in ipairs(owner.menu.item_table) do if item.text:find(needle,1,true) then return item end end
+        error('missing mixed search result or action: '..needle)
+    end
+    local standard_label=' · '..tr('Standard download')..' · '
+    local eink_label=' · '..tr('E-Ink download')..' · '
+    Search.MAX_RESULTS=2
+    local results=search(mixed)
+    assert(#results.value==2 and results.limit and results.value[1].chapter_uid=='39'
+        and results.value[2].entry.chapter_uid=='37')
+    assert(row(results,standard_label) and row(results,eink_label))
+    local first=results.value
+    results.menu:onMenuSelect(row(results,tr('Search next batch (keeps only the previous batch)')))
+    pump(function() return not results.job and results.finished end)
+    assert(results.previous==first and #results.value==1 and results.value[1].entry.chapter_uid=='38')
+    results.menu:onMenuSelect(row(results,tr('Show previous result batch')))
+    results.menu:onMenuSelect(row(results,eink_label))
+    pump(function() return Reader.instance and Reader.instance.document.file==input.path end)
+    local native_reader=Reader.instance
+    local native_host=native_reader.weread
+    pump(function() return not native_host._native_direct_search_incoming and not native_host._native_direct_search_open end)
+    local hit=first[2]
+    local identity=Identity.read_document(native_reader.document,id)
+    local index=assert(Dom.open_direct_prepared(native_reader.document,id,hit.entry.chapter_uid,identity,{
+        is_current=function() return Reader.instance==native_reader and native_reader.document.file==input.path end,
+    }))
+    local point=assert(index:locate_anchor(hit.match.anchor))
+    assert(native_reader.document:isXPointerInCurrentPage(point.xpointer),'mixed result missed the E-Ink text')
+
+    Search.MAX_RESULTS=old_limit
+    quick(native_host,'search_cached')
+    pump(function() return native_host._cached_book_search_owner and native_host._cached_book_search_owner.input end)
+    local waiting=native_host._cached_book_search_owner
+    waiting.input:setInputText('paragraph 50');waiting.input.buttons[1][2].callback()
+    native_reader.rolling:onGotoPage(native_reader:getCurrentPage()==1 and 2 or 1)
+    assert(not native_host._cached_book_search_owner,'turning the E-Ink page left an old mixed search running')
+    results=search(native_host)
+    assert(#results.value==3 and results.value[1].entry and results.value[3].chapter_uid=='39',
+        'search from an E-Ink chapter omitted its regular download')
+    results.menu:onMenuSelect(row(results,standard_label))
+    pump(function() return Reader.instance and Reader.instance.document.file==paths['39'] end)
+    local found=Reader.instance
+    pump(function() return found.weread.progress_sync.source_anchor~=nil end)
+    local anchor_record=assert(found.weread.progress_sync.source_anchor)
+    assert(found.document:isXPointerInCurrentPage(anchor_record.xpointer)
+        and found.document:getCurrentPage()>2,'mixed result missed the regular chapter text')
 end
