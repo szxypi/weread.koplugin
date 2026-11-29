@@ -49,6 +49,7 @@ function M.cancel(host)
     local input,menu=owner.input,owner.menu;owner.input=nil;owner.menu=nil
     if input then UI:close(input) end
     if menu then menu._shelf_closed=true;Popup.close(menu);UI:close(menu) end
+    if owner.online_owner then require('weread.ui.book_search').downloaded_closed(host,owner.online_owner) end
 end
 
 function M.on_view_changed(host)
@@ -88,7 +89,12 @@ local function locate_native(host,owner,hit,visible)
             return current(host,owner) and owner.navigation==navigation
                 and (owner.show_previous and owner.previous or owner.value)==visible
         end,
-        on_commit=function() release();M.cancel(host) end,
+        on_commit=function()
+            release()
+            if owner.online_owner and host._book_search_owner==owner.online_owner then
+                require('weread.ui.book_search').cancel(host)
+            else M.cancel(host) end
+        end,
         on_finish=release,
     }) then release() end
 end
@@ -810,7 +816,7 @@ download_missing=function(host,owner)
     download.confirm=confirm;Popup.show(owner.menu,confirm);render(host,owner)
 end
 
-function M.open(host,id,chapters,initial_keyword,native_entry)
+function M.open(host,id,chapters,initial_keyword,native_entry,online_owner)
     if type(id)~='string' or not Access.display_book_id(id) then return false end
     if initial_keyword~=nil and (type(initial_keyword)~='string' or #initial_keyword>160
         or initial_keyword:find('[%z%c]')) then return false end
@@ -825,9 +831,11 @@ function M.open(host,id,chapters,initial_keyword,native_entry)
     if indexes then
         if not Access.cached_book(indexes,id) then return false end
     elseif type(host.settings:get_book(id))~='table' then return false end
-    if host.cancelBookSearch then host:cancelBookSearch() else M.cancel(host) end
+    if online_owner then
+        if host._book_search_owner~=online_owner or host._cached_book_search_owner or host._native_direct_search then return false end
+    elseif host.cancelBookSearch then host:cancelBookSearch() else M.cancel(host) end
     local owner={id=id,scope=scope,auth_epoch=host.settings:get('auth_epoch',0),account=account,native_entry=native_entry,
-        document=document,file=document.file,session=host._reader_session_gen or 0,local_search=true,search_results=true,
+        document=document,file=document.file,session=host._reader_session_gen or 0,local_search=true,search_results=true,online_owner=online_owner,
         initial_catalog=chapters,
         checked=0,index=1,from=1,unresolved=0,value={},titles={},page=1}
     if native_entry then

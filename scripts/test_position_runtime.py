@@ -605,8 +605,6 @@ def main():
                               if event['path']=='/web/book/search_v2' and event['status']!=200]
                     assert failures==[503,429], 'pagination faults did not reach the search request'
                 if args.search_fallback_early:search_requests=3
-                if not args.search_missing and not args.search_renewal and not args.search_current_fallback and not args.search_select_chapter:
-                    search_requests+=1 # reopen the online results after the offline handoff
                 if args.search_offline_fallback:search_requests=2
                 if args.search_no_login_fallback:search_requests=0
                 if args.search_empty_local:search_requests=1

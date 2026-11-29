@@ -240,7 +240,7 @@ if input.case=='disconnect_input' then link=false end
 owner.input.buttons[1][2].callback()
 if input.case=='service_down' or input.case=='disconnect_input' then
     wait(function() return host.checked_message or host._native_direct_search and host._native_direct_search.input end)
-    assert(not host.checked_message and not host._book_search_owner)
+    assert(not host.checked_message and host._book_search_owner==owner)
     local local_owner=assert(host._native_direct_search)
     assert(local_owner.input:getInputText()==input.keyword,'automatic fallback lost the query')
     local_owner.input.buttons[1][2].callback()
@@ -248,7 +248,8 @@ if input.case=='service_down' or input.case=='disconnect_input' then
     assert(not host.checked_message and #local_owner.value==1 and local_owner.value[1].entry.chapter_uid=='37',
         'automatic fallback could not search the downloaded content')
     local_owner.menu:onClose()
-    assert(not host._native_direct_search and Reader.instance==reader and reader.document:getXPointer()==anchor,
+    assert(not host._native_direct_search and host._book_search_owner==owner
+        and UI:getTopmostVisibleWidget()==owner.menu and Reader.instance==reader and reader.document:getXPointer()==anchor,
         'automatic fallback moved the original reading page')
     print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,offline_fallback=true});return
 end
@@ -259,12 +260,39 @@ if input.case=='fallback' then
     for _,candidate in ipairs(owner.menu.item_table) do
         if candidate.text==require('weread.lib.plugin_util').tr('Search downloaded chapters') then action=candidate end
     end
-    assert(action);local before=requests;owner.menu:onMenuSelect(action)
+    assert(action);local before=requests
+    local state,menu=owner.state,owner.menu
+    local items=menu.item_table
+    menu:onMenuSelect(action)
     wait(function() return host._native_direct_search and host._native_direct_search.input end)
     local local_owner=host._native_direct_search
     assert(local_owner.input:getInputText()==input.keyword and requests==before,'fallback lost query or used network')
     local_owner.input.buttons[1][1].callback()
-    assert(not host._native_direct_search and Reader.instance==reader)
+    assert(not host._native_direct_search and host._book_search_owner==owner and owner.state==state
+        and owner.menu==menu and menu.item_table==items and UI:getTopmostVisibleWidget()==menu and Reader.instance==reader)
+    local function search_downloaded()
+        menu:onMenuSelect(action)
+        local cached=assert(host._native_direct_search)
+        cached.input.buttons[1][2].callback()
+        wait(function() return cached.finished and not cached.job end)
+        assert(#cached.value==1 and requests==before)
+        return cached
+    end
+    local results=search_downloaded()
+    results.menu:onClose()
+    assert(host._book_search_owner==owner and owner.state==state and menu.item_table==items
+        and UI:getTopmostVisibleWidget()==menu and reader.document:getXPointer()==anchor)
+    results=search_downloaded()
+    local hit=results.value[1]
+    for _,choice in ipairs(results.menu.item_table) do
+        if choice.text==hit.title..' · '..hit.hit.context then results.menu:onMenuSelect(choice);break end
+    end
+    wait(function() return not host._native_direct_search_open and not host._native_direct_search end)
+    local matches=assert(reader.document:findAllText(input.keyword,false,0,5,false,0))
+    assert(not host._book_search_owner and Reader.instance==reader and requests==before
+        and UI:getTopmostVisibleWidget()==reader and not host.checked_message
+        and matches[1] and reader.document:isXPointerInCurrentPage(matches[1].start),
+        'opening a downloaded result kept old search screens, lost the target or used network')
     print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,offline_fallback=true});return
 end
 local target=owner.value[1];assert(target.chapter_uid==input.uid)

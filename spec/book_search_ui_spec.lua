@@ -153,9 +153,17 @@ end} end
 
 local Search=require('weread.ui.book_search')
 local cached_calls,cached_request,cached_available=0,nil,true
-package.preload['weread.ui.cached_book_search']=function() return {open=function(target,id,rows,keyword)
-    cached_calls=cached_calls+1;cached_request={host=target,id=id,rows=rows,keyword=keyword};return cached_available
-end} end
+package.preload['weread.ui.cached_book_search']=function() return {
+    open=function(target,id,rows,keyword,_,parent)
+        cached_calls=cached_calls+1;cached_request={host=target,id=id,rows=rows,keyword=keyword}
+        if cached_available and parent then target._cached_book_search_owner={online_owner=parent} end
+        return cached_available
+    end,
+    cancel=function(target)
+        local child=target._cached_book_search_owner;target._cached_book_search_owner=nil
+        if child then Search.downloaded_closed(target,child.online_owner) end
+    end,
+} end
 local checks=0
 local function expect(value,label) checks=checks+1;if not value then error(label) end end
 local account='123';local online=true;local scope_valid=true;local has_scope=true
@@ -211,7 +219,8 @@ local web_access=access.web;access.web=nil
 expect(Search.open(host,'100',chapters) and cached_calls==1,'missing Web credentials did not open downloaded chapters')
 cached_calls=0;access.web=web_access
 fetch_mode='network';local unavailable_owner=open_and_submit();active_worker:complete()
-expect(not host._book_search_owner and unavailable_owner.state.pages==0 and cached_calls==1
+expect(host._book_search_owner==unavailable_owner and host._cached_book_search_owner.online_owner==unavailable_owner
+    and unavailable_owner.state.pages==0 and cached_calls==1
     and cached_request.keyword=='term' and cached_request.rows==chapters,
     'first-page transport failure did not move the query to the local search')
 cached_calls=0;cached_available=false
@@ -223,7 +232,8 @@ for _,catalog in ipairs({chapters,false}) do
     expect(Search.open(host,'100',catalog or nil),'linked search did not open before disconnect')
     local input=assert(displayed);input.input='typed while linked'
     online=false;local before_worker=active_worker;input.buttons[1][2].callback()
-    expect(not host._book_search_owner and active_worker==before_worker and cached_request.keyword=='typed while linked',
+    expect(host._cached_book_search_owner.online_owner==host._book_search_owner
+        and active_worker==before_worker and cached_request.keyword=='typed while linked',
         'disconnect after typing started remote work or lost the query')
     online=true
 end
@@ -248,10 +258,18 @@ expect(not active_worker.transmitted_order and owner.state.order==search_order,
     'the worker sent a copy of the existing chapter order')
 expect(owner.menu.items[3].text:find('term',1,true)~=nil,'a long excerpt hid the search term')
 local successful_local=owner.menu.items[2]
+local original_menu,original_state=owner.menu.items,owner.state
 expect(successful_local.text=='Search downloaded chapters','ordinary results did not offer downloaded search')
 successful_local.callback()
 expect(cached_calls==1 and cached_request.id=='100' and cached_request.keyword=='term' and #owner.value==1,
     'local search lost the query or changed the online results')
+local before_child=fetches
+owner.menu.items[1].callback();Search.network_disconnected(host)
+expect(not owner.job and fetches==before_child and host._book_search_owner==owner,
+    'the covered online menu accepted an action or closed while searching local files')
+require('weread.ui.cached_book_search').cancel(host)
+expect(host._book_search_owner==owner and owner.menu.items==original_menu and owner.state==original_state,
+    'cancelling the local search rebuilt the original result screen')
 cached_calls=0
 owner.menu.items[1].callback();expect(owner.state.pages==1 and owner.job~=nil,'pagination changed state before its worker returned')
 successful_local.callback();expect(cached_calls==0,'local search started while pagination was active')
@@ -263,6 +281,12 @@ expect(navigation_calls==1 and owner.navigation.row.bookId=='100','search result
 Search.cancel(host)
 expect(not host._book_search_owner and not owner.navigation,'closing search did not cancel navigation')
 successful_local.callback();expect(cached_calls==0,'closed search started downloaded search')
+
+owner=open_and_submit();active_worker:complete();downloaded_action(owner).callback()
+account='456';require('weread.ui.cached_book_search').cancel(host);account='123'
+expect(not host._book_search_owner and not host._cached_book_search_owner,
+    'returning from local search revealed a different account’s results')
+cached_calls=0
 
 fetch_mode='empty';owner=open_and_submit();active_worker:complete()
 expect(owner.state.finished and #owner.value==0 and owner.menu.items[1].text=='No matching text found.'
@@ -303,7 +327,7 @@ offline_action.callback();expect(cached_calls==1 and cached_request.keyword=='te
 cached_calls=0;online=true;Search.cancel(host)
 owner=open_and_submit();local lost_worker=active_worker;online=false
 Search.network_disconnected(host)
-expect(not host._book_search_owner and not owner.job and cached_calls==1 and cached_request.keyword=='term',
+expect(host._book_search_owner==owner and not owner.job and cached_calls==1 and cached_request.keyword=='term',
     'network event did not preserve an in-flight first query')
 lost_worker:complete()
 expect(owner.state.pages==0 and #owner.value==0,'disconnected first worker committed a late result')
@@ -352,7 +376,7 @@ expect(owner.state.finished and #owner.value==2,'explicit retry did not resume f
 Search.cancel(host)
 fetch_mode='expired';owner=open_and_submit();active_worker:complete();renewal=pending_renewal
 online=false;renewal.callback(false,'session_changed')
-expect(not host._book_search_owner and owner.state.pages==0 and cached_request.keyword=='term' and cached_calls==1,
+expect(host._book_search_owner==owner and owner.state.pages==0 and cached_request.keyword=='term' and cached_calls==1,
     'offline renewal completion without a disconnect event lost the original query')
 cached_calls=0;online=true
 fetch_mode='expired';synchronous_renewal=true;owner=open_and_submit();active_worker:complete();synchronous_renewal=false
@@ -773,8 +797,9 @@ allow_db_save=true;Search.cancel(host)
 local stored_catalog=fetched_catalog
 fetched_catalog=nil
 expect(Search.open(host,'CB_Synthetic',nil,'2'),'unavailable catalog search did not open')
-cb_input=assert(displayed);cb_input.input='term';cb_input.buttons[1][2].callback();active_worker:complete()
-expect(not host._book_search_owner and cached_request.id=='CB_Synthetic' and cached_request.keyword=='term',
+cb_input=assert(displayed);cb_input.input='term';cb_input.buttons[1][2].callback()
+cb_owner=assert(host._book_search_owner);active_worker:complete()
+expect(host._book_search_owner==cb_owner and cached_request.id=='CB_Synthetic' and cached_request.keyword=='term',
     'missing online catalog did not fall back to the local query')
 fetched_catalog=stored_catalog
 expect(Search.open(host,'CB_Synthetic',nil,'2'),'stale-catalog search did not open')

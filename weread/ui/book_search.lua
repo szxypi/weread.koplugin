@@ -13,10 +13,10 @@ local UI=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
-local function open_downloaded(host,book,chapters,keyword,native_entry)
+local function open_downloaded(host,book,chapters,keyword,native_entry,online_owner)
     local ok,opened=pcall(function()
-        if native_entry then return require('weread.ui.native_direct_search').open(host,native_entry,keyword) end
-        return require('weread.ui.cached_book_search').open(host,book,chapters,keyword)
+        if native_entry then return require('weread.ui.native_direct_search').open(host,native_entry,keyword,online_owner) end
+        return require('weread.ui.cached_book_search').open(host,book,chapters,keyword,nil,online_owner)
     end)
     return ok and opened==true
 end
@@ -40,9 +40,15 @@ local function preview(context,keyword)
     return Protocol.utf8_substr(context,90)
 end
 
+local function downloaded_module(host,owner)
+    local cached,direct=host._cached_book_search_owner,host._native_direct_search
+    if cached and cached.online_owner==owner then return 'weread.ui.cached_book_search' end
+    if direct and direct.online_owner==owner then return 'weread.ui.native_direct_search' end
+end
+
 local function current(host,owner)
     local document=host.ui and host.ui.document
-    return host._book_search_owner==owner and not owner.closed and document==owner.document
+    return host._book_search_owner==owner and not owner.closed and not downloaded_module(host,owner) and document==owner.document
         and document and document.file==owner.file and (host._reader_session_gen or 0)==owner.session
         and host.library_db and host.library_db:accountKey()==owner.account
         and host.settings:auth_scope_matches(owner.scope)
@@ -67,16 +73,15 @@ function M.cancel(host)
     if not owner then return end
     host._book_search_owner=nil;owner.closed=true
     stop_work(host,owner);stop_recovery(host,owner);Navigation.cancel(host,owner)
+    local downloaded=downloaded_module(host,owner)
+    if downloaded then require(downloaded).cancel(host) end
     local input,menu=owner.input,owner.menu;owner.input=nil;owner.menu=nil
     if input then UI:close(input) end
     if menu then menu._shelf_closed=true;Popup.close(menu);UI:close(menu) end
 end
 
-local function try_downloaded(host,owner)
-    if not current(host,owner) or owner.state and owner.state.pages>0 then return false end
-    if not open_downloaded(host,owner.id,owner.chapters,owner.keyword,owner.native_entry) then return false end
-    if current(host,owner) then M.cancel(host) end
-    return true
+function M.downloaded_closed(host,owner)
+    if host._book_search_owner==owner and not current(host,owner) then M.cancel(host) end
 end
 
 local render,fetch_page,switch_search,choose_chapter,restore_search
@@ -87,6 +92,11 @@ local function offer_downloaded(host,owner)
     -- Rebuilding it would reset KOReader's page and focus.
     if not owner.state or owner.state.pages==0 then render(host,owner) end
 end
+local function try_downloaded(host,owner)
+    if not current(host,owner) or owner.state and owner.state.pages>0 then return false end
+    offer_downloaded(host,owner)
+    return open_downloaded(host,owner.id,owner.chapters,owner.keyword,owner.native_entry,owner)
+end
 local function offline_search(host,owner)
     if try_downloaded(host,owner) then return true end
     offer_downloaded(host,owner)
@@ -96,7 +106,7 @@ end
 
 function M.network_disconnected(host)
     local owner=host._book_search_owner
-    if not owner then return end
+    if not owner or downloaded_module(host,owner) then return end
     if not current(host,owner) then M.cancel(host);return end
     if owner.navigation and owner.navigation.on_disconnect then owner.navigation.on_disconnect() end
     if not (owner.job or owner.recovery) then return end
@@ -148,7 +158,7 @@ render=function(host,owner)
             cached_added=true
             items[#items+1]={text=_('Search downloaded chapters'),callback=function()
                 if not current(host,owner) or owner.job or owner.recovery or owner.navigation then return end
-                local opened=open_downloaded(host,owner.id,owner.chapters,owner.keyword,owner.native_entry)
+                local opened=open_downloaded(host,owner.id,owner.chapters,owner.keyword,owner.native_entry,owner)
                 if not opened and current(host,owner) then host:showInfo(_('Could not search downloaded chapters.')) end
             end}
         end

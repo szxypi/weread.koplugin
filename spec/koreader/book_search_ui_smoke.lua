@@ -155,7 +155,7 @@ if empty_local then
     local before=tonumber(network[0]);owner.menu:onMenuSelect(action)
     wait(function() return plugin._cached_book_search_owner and plugin._cached_book_search_owner.input end)
     local cached=assert(plugin._cached_book_search_owner)
-    assert(not plugin._book_search_owner and cached.input:getInputText()=='amberneedle')
+    assert(plugin._book_search_owner==owner and cached.input:getInputText()=='amberneedle')
     cached.input.buttons[1][2].callback();wait(function() return cached.finished and not cached.job end)
     assert(#cached.value==2 and tonumber(network[0])==before,'local search missed results or used network')
     plugin:cancelBookSearch()
@@ -249,9 +249,12 @@ if offline_fallback then
     assert(fallback,'disconnect did not offer cached search');owner.menu:onMenuSelect(fallback)
     wait(function() return plugin._cached_book_search_owner and plugin._cached_book_search_owner.input end)
     cached=assert(plugin._cached_book_search_owner)
-    assert(not plugin._book_search_owner and cached.input:getInputText()=='amberneedle')
+    assert(plugin._book_search_owner==owner and cached.input:getInputText()=='amberneedle')
     cached.input.buttons[1][2].callback();wait(function() return cached.finished and not cached.job end)
     assert(#cached.value==2 and tonumber(network[0])==before_disconnect,'disconnect fallback made a request or missed results')
+    cached.menu:onClose()
+    assert(plugin._book_search_owner==owner and owner.state==state and owner.menu.item_table==items
+        and UI:getTopmostVisibleWidget()==owner.menu,'closing downloaded results did not restore the original disconnected list')
     plugin:cancelBookSearch()
     print('\nWEREAD_BOOK_SEARCH_UI='..require('json').encode({result='PASS',offline_entry=true,disconnect_fallback=true,
         cloud_results_preserved=true,offline_results=2,offline_network_requests=0,renewal_pending_preserved=true}))
@@ -297,13 +300,16 @@ if cancel_only or cancel_resume then
     owner.menu:onMenuSelect(cancelled_local)
     wait(function() return plugin._cached_book_search_owner and plugin._cached_book_search_owner.input end)
     local cancelled_cached=assert(plugin._cached_book_search_owner)
-    assert(not plugin._book_search_owner and cancelled_cached.input:getInputText()=='amberneedle')
+    assert(plugin._book_search_owner==owner and cancelled_cached.input:getInputText()=='amberneedle')
     cancelled_cached.input.buttons[1][2].callback()
     wait(function() return cancelled_cached.finished and not cancelled_cached.job end)
     assert(#cancelled_cached.value==2 and tonumber(network[0])==before_cancel,
         'cancelled search fallback lost downloaded results or made a request')
-    plugin:cancelBookSearch()
+    cancelled_cached.menu:onClose()
+    assert(plugin._book_search_owner==owner and UI:getTopmostVisibleWidget()==owner.menu
+        and tonumber(network[0])==before_cancel,'cancelled query was lost when closing the downloaded results')
     if cancel_only then
+        plugin:cancelBookSearch()
         print('\nWEREAD_BOOK_SEARCH_UI='..require('json').encode({result='PASS',cancelled_search=true,
             catalog_missing=catalog_missing,local_results=2,network_requests=0}))
         os.exit(0)
@@ -312,16 +318,10 @@ end
 if renewal_test then
     control{match='/web/book/search_v2',times=1,status=401,web_renewal_mode='rotate'}
 end
-if cancel_resume then
-    local restart_chapters
-    if not catalog_missing then restart_chapters=chapters end
-    assert(require('weread.ui.book_search').open(plugin,book_id,restart_chapters))
-    owner=assert(plugin._book_search_owner);owner.input:setInputText('amberneedle');owner.input.buttons[1][2].callback()
-else
+do
     local retry
-    local retry_label=owner.state and 'Load more results' or 'Retry search'
     for _i,item in ipairs(owner.menu.item_table) do
-        if item.text==require('weread.lib.i18n').tr(retry_label) then retry=item end
+        if item.text==require('weread.lib.i18n').tr('Retry search') then retry=item end
     end
     assert(retry,'cancelled search could not be retried');owner.menu:onMenuSelect(retry)
 end
@@ -398,6 +398,14 @@ if select_chapter then
             local warning=UI:getTopmostVisibleWidget()
             if warning and warning~=menu then UI:close(warning) end
         end
+        local before=tonumber(network[0])
+        menu:onMenuSelect(item('Search downloaded chapters'))
+        local cached=assert(plugin._cached_book_search_owner)
+        assert(cached.input:getInputText()=='amberneedle')
+        cached.input.buttons[1][1].callback()
+        assert(UI:getTopmostVisibleWidget()==menu and menu.item_table==items and menu.layout==layout and menu.page==2
+            and menu.selected.x==x and menu.selected.y==y and owner.state==state and tonumber(network[0])==before,
+            'closing downloaded search changed the online result page or retried a request')
         menu:onGotoPage(1)
     end
     local original=owner.state;owner.menu:onMenuSelect(item('Search from another chapter'))
@@ -544,18 +552,25 @@ if not missing and not renewal_test then
             if item.text==require('weread.lib.i18n').tr('Search downloaded chapters') then local_action=item end
         end
         assert(local_action,'online results have no local search action')
-        local network_before=tonumber(network[0]);owner.menu:onMenuSelect(local_action)
+        local network_before=tonumber(network[0])
+        local state,menu=owner.state,owner.menu
+        local items,page,x,y=menu.item_table,menu.page,menu.selected.x,menu.selected.y
+        owner.menu:onMenuSelect(local_action)
         wait(function() return plugin._cached_book_search_owner and plugin._cached_book_search_owner.input end)
         local cached=plugin._cached_book_search_owner
-        assert(not plugin._book_search_owner and cached.input:getInputText()=='amberneedle','local search lost the query')
+        assert(plugin._book_search_owner==owner and cached.input:getInputText()=='amberneedle','local search lost the query')
+        cached.input.buttons[1][1].callback()
+        assert(UI:getTopmostVisibleWidget()==menu and not plugin._cached_book_search_owner)
+        menu:onMenuSelect(local_action)
+        cached=assert(plugin._cached_book_search_owner)
         cached.input.buttons[1][2].callback()
         wait(function() return cached.finished and not cached.job end)
         assert(#cached.value==2 and tonumber(network[0])==network_before,'downloaded search missed results or used network')
-        plugin:cancelBookSearch()
-        assert(require('weread.ui.book_search').open(plugin,book_id,chapters))
-        owner=assert(plugin._book_search_owner);owner.input:setInputText('amberneedle');owner.input.buttons[1][2].callback()
-        wait(function() return owner.state and owner.state.pages==1 and not owner.job end)
-        assert(#owner.value==1,'online search did not reopen after downloaded search')
+        cached.menu:onClose()
+        assert(plugin._book_search_owner==owner and not plugin._cached_book_search_owner and owner.state==state
+            and owner.menu==menu and menu.item_table==items and menu.page==page and menu.selected.x==x and menu.selected.y==y
+            and UI:getTopmostVisibleWidget()==menu and tonumber(network[0])==network_before,
+            'returning from downloaded search lost the online results, focus or cursor')
 end
 if renewal_test then
     assert(not owner.recovery and count('/web/login/renewal')==1 and count('/web/book/search_v2')==2)

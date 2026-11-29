@@ -93,7 +93,7 @@ def main():
                             prepare=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_position_prepare.lua'),str(REPO)],
                                 input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
                             ready=frame(prepare,'WEREAD_POSITION_PREPARED=');payload.update(path=ready['path'],second=ready.get('second'))
-                        uid='37' if case in ('same','mismatch','offline','disconnect_input','service_down',
+                        uid='37' if case in ('same','mismatch','offline','disconnect_input','service_down','fallback',
                                             'target_web_down','target_offline') else '38'
                         keyword='Unique paragraph 0100' if uid=='37' else 'Target paragraph 0100'
                         payload.update(uid=uid,keyword=keyword);server.uid,server.keyword=uid,keyword

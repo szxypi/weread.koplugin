@@ -34,6 +34,7 @@ function M.cancel(host)
     local input,menu=owner.input,owner.menu;owner.input=nil;owner.menu=nil
     if input then UI:close(input) end
     if menu then menu._shelf_closed=true;Popup.close(menu);UI:close(menu) end
+    if owner.online_owner then require('weread.ui.book_search').downloaded_closed(host,owner.online_owner) end
 end
 function M.on_view_changed(host)
     local owner=host._native_direct_search
@@ -89,7 +90,12 @@ render=function(host,owner)
                 end
                 if not Open.start(host,value.entry,hit,owner.keyword,owner.ignore_case,{
                     is_current=function() return host._native_direct_search==owner and owner.navigation==navigation end,
-                    on_commit=function() release();M.cancel(host) end,
+                    on_commit=function()
+                        release()
+                        if owner.online_owner and host._book_search_owner==owner.online_owner then
+                            require('weread.ui.book_search').cancel(host)
+                        else M.cancel(host) end
+                    end,
                     on_finish=release,
                 }) then release() end
             end}
@@ -175,7 +181,7 @@ start=function(host,owner)
     end
     step()
 end
-function M.open(host,entry,initial_keyword)
+function M.open(host,entry,initial_keyword,online_owner)
     if initial_keyword~=nil and (type(initial_keyword)~='string' or #initial_keyword>160
         or initial_keyword:find('[%z%c]')) then return false end
     local reader=host.ui;local doc=reader and reader.document;local scope=host.settings:get_auth_scope()
@@ -186,11 +192,13 @@ function M.open(host,entry,initial_keyword)
     if book and (not book._library_account_key or book._library_account_key==host.library_db:accountKey())
         and (book.cached_full_book or book.cached_file or type(book.cached_chapters)=='table' and next(book.cached_chapters)) then
         local function catalog(saved) return host:ensureChaptersLoaded(saved,true) end
-        if require('weread.ui.cached_book_search').open(host,entry.book_id,catalog,initial_keyword,entry) then return true end
+        if require('weread.ui.cached_book_search').open(host,entry.book_id,catalog,initial_keyword,entry,online_owner) then return true end
     end
-    if host.cancelBookSearch then host:cancelBookSearch() else M.cancel(host) end
+    if online_owner then
+        if host._book_search_owner~=online_owner or host._cached_book_search_owner or host._native_direct_search then return false end
+    elseif host.cancelBookSearch then host:cancelBookSearch() else M.cancel(host) end
     local owner={reader=reader,document=doc,file=doc.file,scope=scope,account=host.library_db:accountKey(),
-        location=at,session=host._reader_session_gen or 0,entry=entry,queue={},index=1,copy=1,from=1,
+        location=at,session=host._reader_session_gen or 0,entry=entry,online_owner=online_owner,queue={},index=1,copy=1,from=1,
         checked=0,unavailable=0,unresolved=0,value={},batch=1}
     host._native_direct_search=owner
     local input
