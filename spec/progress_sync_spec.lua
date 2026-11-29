@@ -556,8 +556,11 @@ end)
 
 test('imported reconnect choice expires on a second disconnect',function()
     local f=cb_manual_fixture();local id=f.source.book_id
+    local chapter_generation=f.sync.chapter_navigation_generation
     f.sync.checkpoint_account=f.sync:_account_key();f.sync:on_network_disconnected()
+    eq(f.sync.chapter_navigation_generation,chapter_generation,'disconnect invalidated saved chapter navigation')
     eq(f.sync:on_network_connected(),true,'first reconnect did not compare');f.drain()
+    eq(f.sync.chapter_navigation_generation,chapter_generation+1,'fresh cloud comparison did not supersede the old chapter action')
     eq(#f.choices,1,'first reconnect did not offer a choice')
     local old=f.choices[1];f.sync:on_network_disconnected();old.keep_local();old.use_remote()
     eq(f.prepares,0,'stale imported choice prepared an upload')

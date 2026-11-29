@@ -646,7 +646,65 @@ if os.getenv('WEREAD_TEST_DUPLICATE_CHAPTER_TITLES')=='1' then
     assert(first~=second and Source.read_document(reader.document,id,4),'duplicate-title chapters shared a file or source')
 end
 local second_checkpoint={page=reader:getCurrentPage(),xpointer=reader.document:getXPointer()}
-current:showChapterList(book(current));view=assert(current._chapter_list_view);view._chapter_rows[2].callback()
+if os.getenv('WEREAD_TEST_READER_PROGRESS')=='1' then
+    local Chapters=require('weread.lib.reader_progress_chapter')
+    local Archive=require('weread.lib.source_archive')
+    local lfs,ffi=require('libs/libkoreader-lfs'),require('ffi')
+    local pid=tonumber(ffi.C.getpid())
+    local function touch(path) assert(assert(io.open(path,'wb')):close()) end
+    local function hold(label)
+        local reached,release=home..'/'..label..'-reached',home..'/'..label..'-release'
+        return function()
+            assert(tonumber(ffi.C.getpid())~=pid,'chapter check blocked the UI')
+            touch(reached)
+            local deadline=socket.gettime()+10
+            while not lfs.attributes(release) do assert(socket.gettime()<deadline);socket.sleep(.01) end
+        end,function()
+            pump(function() return lfs.attributes(reached)~=nil end)
+            offline=true
+            current:onNetworkDisconnected()
+            touch(release)
+        end
+    end
+    current.isNetworkLinkAvailable=function() return not offline end
+    local transport=Client.request
+    Client.request=function()
+        touch(home..'/chapter-switch-request')
+        error('unexpected chapter switch request',0)
+    end
+    assert(current:onShowWeReadQuickMenu())
+    pump(function() return not current._cached_chapter_open end)
+    local menu=assert(UI:getTopmostVisibleWidget())
+    local wait,disconnect=hold('chapter-order')
+    local prepare=Chapters.prepare_adjacent
+    Chapters.prepare_adjacent=function(...) wait();return prepare(...) end
+    UI:forceRePaint()
+    assert(menu:getButtonById('previous_chapter')):onTapSelectButton()
+    disconnect()
+    pump(function() return current._saved_chapter_menu~=nil end)
+    Chapters.prepare_adjacent=prepare
+    menu=current._saved_chapter_menu
+    assert(menu.subtitle==tr('Chapter unavailable offline') and Reader.instance==reader
+        and reader.document.file==second and reader:getCurrentPage()==second_checkpoint.page
+        and reader.document:isXPointerInCurrentPage(second_checkpoint.xpointer),'disconnect lost the current chapter')
+    local next_saved
+    for _,entry in ipairs(menu.item_table) do if entry.chapter_id=='2' then next_saved=entry;break end end
+    assert(next_saved,'the other saved chapter is unavailable after disconnection')
+    wait,disconnect=hold('chapter-epub')
+    local readable=Archive.epub_container_readable
+    Archive.epub_container_readable=function(path) if path==first then wait() end;return readable(path) end
+    offline=false
+    menu:onMenuSelect(next_saved)
+    disconnect()
+    pump(function() return Reader.instance and Reader.instance.document.file==first end)
+    Archive.epub_container_readable=readable
+    assert(not lfs.attributes(home..'/chapter-switch-request'),'local switch tried to use the network')
+    Client.request=transport
+    offline=false
+    print('PASS: disconnection during chapter order and EPUB checks preserved the offline action')
+else
+    current:showChapterList(book(current));view=assert(current._chapter_list_view);view._chapter_rows[2].callback()
+end
 pump(function() return Reader.instance and Reader.instance.document.file==first end)
 reader,current=Reader.instance,Reader.instance.weread
 pump(function() return current.progress_sync.current_book_id==id end)

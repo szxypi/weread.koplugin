@@ -3814,7 +3814,7 @@ function M:openChapter(book, chapter, on_downloaded, options)
     if view and view._catalog_closed then view=nil end
     local scope=self.settings.get_auth_scope and self.settings:get_auth_scope()
     local sync=self.progress_sync
-    local navigation=sync and sync.navigation_generation
+    local navigation=sync and sync.chapter_navigation_generation
     local Context=require('weread.lib.source_context')
     local location=document and Context.location(document,self.ui.view and self.ui.view.view_mode)
     local book_id=tostring(book.book_id or book.bookId or '')
@@ -3833,7 +3833,7 @@ function M:openChapter(book, chapter, on_downloaded, options)
     local function current()
         if not origin_current() or (self.ui and self.ui.document)~=document
             or self._reader_session_gen~=session or self.progress_sync~=sync
-            or sync and sync.navigation_generation~=navigation
+            or sync and sync.chapter_navigation_generation~=navigation
             or tostring(book.book_id or book.bookId or '')~=book_id
             or tostring(chapter.chapterUid or chapter.chapterId or '')~=chapter_id then return false end
         if scope and not self.settings:auth_scope_matches(scope) then return false end

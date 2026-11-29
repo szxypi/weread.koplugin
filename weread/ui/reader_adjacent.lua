@@ -15,13 +15,13 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
     if not stamp then return false end
     local cached_only=host.isNetworkLinkAvailable and not host:isNetworkLinkAvailable()
     local sync=host.progress_sync
-    local generation,nav=sync and sync.generation,sync and sync.navigation_generation
+    local generation,nav=sync and sync.generation,sync and sync.chapter_navigation_generation
     local epoch=host.settings:get('auth_epoch',0)
     local function current()
         return not host._weread_suspended and (not still_current or still_current())
             and Scope.current(host,viewport) and Open.stamp(viewport.file)==stamp
             and host.settings:get('auth_epoch',0)==epoch and host.progress_sync==sync
-            and (not sync or sync.generation==generation and sync.navigation_generation==nav)
+            and (not sync or sync.generation==generation and sync.chapter_navigation_generation==nav)
     end
     if not current() then return true end
     local request={book_id=tostring(book_id),file=viewport.file,direction=direction}

@@ -108,6 +108,7 @@ function ProgressSync:new(options)
         state = "idle",
         generation = 0,
         navigation_generation = 0,
+        chapter_navigation_generation = 0,
         pull_retry_token = 0,
         account_generation = 0,
         dirty = false,
@@ -156,11 +157,16 @@ function ProgressSync:_invalidate_pull()
     self.pull_job, self.pulling = nil, false
 end
 
+function ProgressSync:_advance_navigation()
+    self.navigation_generation = self.navigation_generation + 1
+    self.chapter_navigation_generation = self.chapter_navigation_generation + 1
+end
+
 -- A local source request supersedes older cloud comparisons and decisions,
 -- without changing the reading session or granting upload verification.
 function ProgressSync:begin_local_navigation()
     self.interval:halt()
-    self.navigation_generation = self.navigation_generation + 1
+    self:_advance_navigation()
     self:_invalidate_pull()
     self.pending_jump = nil
     if self.state == "pulling" or self.state == "awaiting_choice" or self.state == "switching_chapter" then
@@ -1586,7 +1592,7 @@ function ProgressSync:_pull(options)
     if self.pulling then return false end
     local retry_token = options.retry_token
     if retry_token == nil then
-        self.navigation_generation = self.navigation_generation + 1
+        self:_advance_navigation()
         self.pull_retry_token = self.pull_retry_token + 1
         retry_token = self.pull_retry_token
         local book_id = tostring(self.detect_book() or "")
@@ -2028,6 +2034,7 @@ function ProgressSync:on_network_disconnected()
     -- Suspend already saved the live source point before pausing its collector.
     -- A later network event must not replace it with a source-less checkpoint.
     if self.suspended_at == nil then self:checkpoint_local("network_disconnected") end
+    -- Invalidate cloud work without dropping the reader's cached chapter action.
     self.navigation_generation = self.navigation_generation + 1
     self:_invalidate_pull()
     self.upload_job, self.uploading = nil, false

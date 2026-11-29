@@ -134,7 +134,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     -- A suspend and resume can leave the viewport unchanged.
     local progress_sync = self.progress_sync
     local sync_generation = progress_sync and progress_sync.generation
-    local navigation_generation = progress_sync and progress_sync.navigation_generation
+    local chapter_navigation = progress_sync and progress_sync.chapter_navigation_generation
     local search_scope = self.settings.get_auth_scope and self.settings:get_auth_scope()
     local search_epoch = self.settings:get('auth_epoch', 0)
 
@@ -185,7 +185,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             is_load_current = function()
                 return self.progress_sync==progress_sync and (not progress_sync
                     or progress_sync.generation==sync_generation
-                        and progress_sync.navigation_generation==navigation_generation)
+                        and progress_sync.chapter_navigation_generation==chapter_navigation)
             end,
             subtitle = downloads and downloads.subtitle,
             unavailable_chapter = downloads and downloads.unavailable_chapter,
@@ -203,7 +203,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             return require('weread.ui.reader_quick_catalog').start(self,book,start_viewport,at_end,function()
                 return not self._weread_suspended and valid_reader() and ProgressContext.current(self,start_viewport)
                     and self.progress_sync==progress_sync and (not progress_sync
-                        or progress_sync.generation==sync_generation and progress_sync.navigation_generation==navigation_generation)
+                        or progress_sync.generation==sync_generation and progress_sync.chapter_navigation_generation==chapter_navigation)
             end,function(result)
                 return self:showEndOfBookDialog(book_id,at_end,downloads,{book=book,result=result})
             end)
@@ -293,7 +293,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         return not self._weread_suspended and valid_reader()
             and self.progress_sync==progress_sync
             and (not progress_sync or progress_sync.generation==sync_generation
-                and progress_sync.navigation_generation==navigation_generation)
+                and progress_sync.chapter_navigation_generation==chapter_navigation)
             and (not viewport or ProgressContext.current(self,viewport))
             and (not projection or require('weread.ui.cached_chapter_open').stamp(file_path)==projection.file_stamp)
     end

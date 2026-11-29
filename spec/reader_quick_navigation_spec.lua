@@ -190,9 +190,14 @@ do
     assert(#events==2,'a changed native chapter target was used')
     actions=menu();host._weread_suspended=true;actions.on_previous();host._weread_suspended=false
     assert(#events==2,'a suspended reader accepted the deferred chapter action')
-    host.progress_sync={generation=1,navigation_generation=0}
+    host.progress_sync={generation=1,navigation_generation=0,chapter_navigation_generation=0}
     actions=menu();host.progress_sync.generation=2;actions.on_previous()
     assert(#events==2,'a quick action survived a suspend and resume on the same page')
+    actions=menu();host.progress_sync.navigation_generation=1;actions.on_previous()
+    assert(events[3]=='GotoPrevChapter' and #events==3,'losing Wi-Fi invalidated a local chapter action')
+    actions=menu();host.progress_sync.navigation_generation=2;host.progress_sync.chapter_navigation_generation=1
+    actions.on_previous()
+    assert(#events==3,'a new navigation accepted the previous quick chapter action')
     host.progress_sync=nil
     page=1;menu();assert(not options.enable_previous_chapter)
     page=10;menu();assert(not options.enable_next_chapter)

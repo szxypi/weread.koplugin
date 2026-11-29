@@ -879,7 +879,7 @@ package.loaded['weread.lib.source_context']={location=function(document) return 
 local promoted
 host.downloader={promotePrefetch=function(_,_,_,guard) promoted=guard;return true end}
 host.ui={document={file='/current.epub',page=1},view={view_mode='page'}}
-host._reader_session_gen=1;host.progress_sync={navigation_generation=1};host._chapter_list_view={}
+host._reader_session_gen=1;host.progress_sync={navigation_generation=1,chapter_navigation_generation=1};host._chapter_list_view={}
 local epoch=1
 host.settings.get_auth_scope=function() return {vid='42',epoch=epoch} end
 host.settings.auth_scope_matches=function(_,scope) return scope.epoch==epoch end
@@ -916,7 +916,9 @@ end
 host:openChapter(selected_book,selected_chapter)
 local first_intent=assert(promoted);expect(first_intent(),'current promoted chapter lost its guard')
 host.ui.document.page=2;expect(not first_intent(),'page change retained old promoted chapter');host.ui.document.page=1
-host.progress_sync.navigation_generation=2;expect(not first_intent(),'new navigation retained old promoted chapter');host.progress_sync.navigation_generation=1
+host.progress_sync.navigation_generation=2;expect(first_intent(),'Wi-Fi loss invalidated the local fallback for a promoted chapter')
+host.progress_sync.chapter_navigation_generation=2
+expect(not first_intent(),'new navigation retained old promoted chapter');host.progress_sync.chapter_navigation_generation=1
 epoch=2;expect(not first_intent(),'account change retained old promoted chapter');epoch=1
 host._chapter_list_view._catalog_closed=true;expect(not first_intent(),'closed chapter list retained old promoted chapter');host._chapter_list_view._catalog_closed=false
 selected_chapter.chapterUid=3;expect(not first_intent(),'changed selected chapter retained old promotion');selected_chapter.chapterUid=2
