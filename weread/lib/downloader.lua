@@ -130,6 +130,21 @@ function Downloader:_preserveWorkspace(dl, reason)
     self:_finishJob(dl)
 end
 
+function Downloader:_pauseForNetwork(dl)
+    if self._active_job~=dl then return end
+    dl.cancelled,dl.cancel_reason=true,"network_unavailable"
+    local message
+    if dl.workspace and dl.checkpoint_scope then
+        message="Connection interrupted. Download paused. Reconnect and continue from Unfinished downloads."
+    elseif dl.workspace then
+        message="Connection interrupted. Download paused. Reconnect and choose Download full book to continue."
+    else
+        message="Could not connect to WeRead. Reconnect and try the download again."
+    end
+    self:_preserveWorkspace(dl, "network_unavailable")
+    self.show_info(_(message))
+end
+
 function Downloader:_stopOfflineBuild(dl)
     self:_preserveWorkspace(dl, "offline_checkpoints_incomplete")
     self.show_info(_("The saved download needs verification. Connect to continue."))
@@ -376,6 +391,14 @@ function Downloader:cancelJob(dl,reason)
     if dismiss then dismiss() end
     if self:discardPausedSelection(dl) then self:_notifyCompletion(dl,false,dl.cancel_reason) end
     return true
+end
+
+function Downloader:networkDisconnected()
+    local dl=self._active_job
+    if dl and dl.pause_on_network_unavailable and not dl.awaiting_renewal
+        and dl.index<=dl.total and dl.completed_count<dl.total then
+        return self:cancelJob(dl,"network_unavailable")
+    end
 end
 
 -- Only the owner of the paused request can release or resume its workspace.
@@ -629,7 +652,7 @@ function Downloader:_runInterruptible(dl, task)
     local function scoped_client()
         if dl.detect_expired_login or dl.reading_auth_recovery then
             return require('weread.lib.book_reading_client').wrap(self.client,dl.book,dl.chapters[dl.index or 1],
-                dl.reading_cached_fallback)
+                dl.reading_cached_fallback or dl.pause_on_network_unavailable)
         end
         return self.client
     end
@@ -828,6 +851,7 @@ function Downloader:start(book, chapters, suffix, options)
         full_auth_scope = full_auth_scope,
         reading_auth_recovery = options.reading_auth_recovery == true and options.single_chapter == true,
         reading_cached_fallback = options.reading_cached_fallback == true and options.single_chapter == true,
+        pause_on_network_unavailable = resumable and not local_only,
         full_auth_recovery = options.full_auth_recovery == true and resumable,
         manual_auth_recovery = options.manual_auth_recovery == true and options.prefetch ~= true,
         detect_expired_login = options.prefetch ~= true and not local_only,
@@ -864,7 +888,7 @@ function Downloader:start(book, chapters, suffix, options)
         or options.separate_chapters and _("Download selected chapters") or _("Download full book")
     local task_runner = function(callback)
         return self.run_online_task(task_label, callback,
-            dl.reading_cached_fallback and {link_only=true,silent_offline=true} or nil)
+            (dl.reading_cached_fallback or dl.pause_on_network_unavailable) and {link_only=true,silent_offline=true} or nil)
     end
     local function notifyStart()
         if dl.start_notified or type(dl.on_start) ~= "function" then return end
@@ -895,7 +919,9 @@ function Downloader:start(book, chapters, suffix, options)
         return true
     end
     local function initializeDownload()
+        if self._active_job~=dl then return end
         if dl.cancelled then
+            if dl.cancel_reason=="network_unavailable" then self:_pauseForNetwork(dl);return end
             self:_notifyCompletion(dl, false, dl.cancel_reason or "cancelled")
             self:_finishJob(dl)
             return
@@ -961,8 +987,9 @@ function Downloader:start(book, chapters, suffix, options)
             dl.workspace_verified=true
         end
         if not ok_init then
-            if dl.reading_cached_fallback and require('weread.lib.book_reading_client').is_unavailable(err_init) then
-                self:_stopReadingUnavailable(dl);return
+            if require('weread.lib.book_reading_client').is_unavailable(err_init) then
+                if dl.pause_on_network_unavailable then self:_pauseForNetwork(dl);return end
+                if dl.reading_cached_fallback then self:_stopReadingUnavailable(dl);return end
             end
             logger.err("initialize book download failed:", log_error(err_init))
             if not dl.selection_checkpoint then self:_cleanupWorkspace(dl) end
@@ -1013,6 +1040,7 @@ function Downloader:start(book, chapters, suffix, options)
     end
     local started = task_runner(initialize)
     if started == false then
+        if dl.pause_on_network_unavailable then self:_pauseForNetwork(dl);return false end
         if dl.reading_cached_fallback then self:_stopReadingUnavailable(dl);return false end
         if dl.progress_dialog then
             dl.progress_dialog:close()
@@ -1106,9 +1134,9 @@ function Downloader:_rateLimit(dl)
 end
 
 function Downloader:_retryChapterSource(dl, err)
-    if dl.reading_cached_fallback and require('weread.lib.book_reading_client').is_unavailable(err) then
-        self:_stopReadingUnavailable(dl)
-        return false
+    if require('weread.lib.book_reading_client').is_unavailable(err) then
+        if dl.pause_on_network_unavailable then self:_pauseForNetwork(dl);return false end
+        if dl.reading_cached_fallback then self:_stopReadingUnavailable(dl);return false end
     end
     if (dl.detect_expired_login or dl.reading_auth_recovery) and type(err)=='string' and
         (err=='book_reading/web_expired' or err:match('^book_reading/web_expired[\r\n]')) then
@@ -1436,6 +1464,7 @@ end
 
 function Downloader:_step(dl)
     if dl.cancelled then
+        if dl.cancel_reason=="network_unavailable" then self:_pauseForNetwork(dl);return end
         if dl.resumable then
             self:_preserveWorkspace(dl, dl.cancel_reason or "cancelled")
         else
@@ -1573,7 +1602,7 @@ function Downloader:_step(dl)
                         and not require('weread.lib.native_read_access').matches(self.settings, dl.native_selected) then
                         error('native_candidate/session_changed', 0)
                     end
-                    if dl.local_only then
+                    if dl.local_only or dl.pause_on_network_unavailable and self.is_connected and not self.is_connected() then
                         local mode=require("libs/libkoreader-lfs").symlinkattributes(target,"mode")
                         if mode then
                             local entries=mode=="file" and require("weread.lib.source_archive").read(target,
@@ -1808,6 +1837,10 @@ function Downloader:_step(dl)
 
     if dl.local_only then self:_stopOfflineBuild(dl);return end
     if (dl.resumable or dl.separate_chapters) and self:_skipCompletedChapterBatch(dl) then return end
+    if dl.pause_on_network_unavailable and self.is_connected and not self.is_connected() then
+        self:_pauseForNetwork(dl)
+        return
+    end
 
     local chapter = dl.chapters[dl.index]
     self:_setStage(dl,

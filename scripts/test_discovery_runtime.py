@@ -68,6 +68,8 @@ def main():
     parser.add_argument('--cache-cleanup',action='store_true',help='Verify native cache cleanup keeps local reading records')
     parser.add_argument('--download-pacing',action='store_true',help='Cancel a paced source worker and preserve the existing full book')
     parser.add_argument('--download-rate-limit',action='store_true',help='Pause a limited full-book download and resume completed chapters')
+    parser.add_argument('--download-interruption',choices=('service','disconnect','selection'),
+                        help='Resume a standard EPUB batch after a service outage or link loss')
     parser.add_argument('--download-auth-expiry',action='store_true',help='Pause an expired full-book download and resume completed chapters')
     parser.add_argument('--download-auth-renewal',choices=('reader','chapter','repeat401'),help='Renew an expired full-book download once')
     parser.add_argument('--catalog-auth-recovery',choices=('reader','catalog','repeat401','limited','refresh'),help='Renew an expired catalog before full download')
@@ -140,6 +142,9 @@ def main():
     if args.cache_cleanup and not args.cached_resume:parser.error('--cache-cleanup requires --cached-resume')
     if args.download_pacing and not args.cached_resume:parser.error('--download-pacing requires --cached-resume')
     if args.download_rate_limit and not args.cached_resume:parser.error('--download-rate-limit requires --cached-resume')
+    if args.download_interruption and (not args.cached_resume or any((args.download_rate_limit,args.download_auth_expiry,
+            args.download_auth_renewal,args.catalog_auth_recovery,args.manual_auth_recovery,args.prefetch_condition))):
+        parser.error('--download-interruption requires --cached-resume and excludes other download failure fixtures')
     if args.download_auth_expiry and (not args.cached_resume or args.download_rate_limit):parser.error('--download-auth-expiry requires --cached-resume and excludes --download-rate-limit')
     if args.download_auth_renewal and (not args.cached_resume or args.download_auth_expiry or args.download_rate_limit):
         parser.error('--download-auth-renewal requires --cached-resume and excludes other download failure fixtures')
@@ -224,6 +229,7 @@ def main():
     if args.cache_cleanup:environment['WEREAD_TEST_CACHE_CLEANUP']='1'
     if args.download_pacing:environment['WEREAD_TEST_DOWNLOAD_PACING']='1'
     if args.download_rate_limit:environment['WEREAD_TEST_DOWNLOAD_RATE_LIMIT']='1'
+    if args.download_interruption:environment['WEREAD_TEST_DOWNLOAD_INTERRUPTION']=args.download_interruption
     if args.download_auth_expiry:environment['WEREAD_TEST_DOWNLOAD_AUTH_EXPIRY']='1'
     if args.download_auth_renewal:environment['WEREAD_TEST_DOWNLOAD_AUTH_RENEWAL']=args.download_auth_renewal
     if args.catalog_auth_recovery:environment['WEREAD_TEST_CATALOG_AUTH_RECOVERY']=args.catalog_auth_recovery
@@ -303,7 +309,7 @@ def main():
             else:
                 result = subprocess.run(["./luajit", str(REPO / "spec/koreader" / fixture), *fixture_args],
                                         cwd=runtime, env=environment, stdout=log, stderr=subprocess.STDOUT,
-                                        timeout=240 if args.cache_cleanup or args.download_rate_limit or args.download_auth_expiry or args.download_auth_renewal or args.catalog_auth_recovery or args.manual_auth_recovery or args.prefetch_condition else 120)
+                                        timeout=240 if args.cache_cleanup or args.download_rate_limit or args.download_interruption or args.download_auth_expiry or args.download_auth_renewal or args.catalog_auth_recovery or args.manual_auth_recovery or args.prefetch_condition else 120)
             if args.prefetch_condition=='identity-conflict' and result.returncode==0:
                 observed=json.loads((root/'evidence/prefetch-condition.json').read_text())
                 assert observed==dict(result='PASS',scenario='identity-conflict',record_preserved=True,

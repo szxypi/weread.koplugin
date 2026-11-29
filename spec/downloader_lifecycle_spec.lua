@@ -612,4 +612,36 @@ expect(gated:cancelRequest(cancelled_pause.on_complete,'download_cancelled') and
     'cancelling a paused selection left resources or missed its only completion')
 expect(not gated:resumePausedSelection(cancelled_pause,7),
     'a stale verified version resumed an already cancelled selection')
+for _,simulation in ipairs({'response','event','link','complete'}) do
+    local notified,released,shown,dismissed=0,0,0,0
+    local fixture=Downloader:new{settings={},is_connected=function() return false end,
+        show_info=function(message)
+            shown=shown+1;expect(message:find('Unfinished downloads',1,true),'paused download lost its resume entry')
+        end}
+    local saved={book={},pause_on_network_unavailable=true,resumable=true,workspace={sentinel=true},checkpoint_scope='local plan',
+        index=2,total=3,completed_count=simulation=='complete' and 3 or 1,completed={[1]=true},standby_guard=true,
+        operation_lease={release=function() released=released+1 end},
+        progress_dialog={close=function() end,dismiss_callback=function() dismissed=dismissed+1 end},
+        on_complete=function(ok,reason)
+            notified=notified+1;expect(not ok and reason=='network_unavailable','download reported the wrong pause')
+        end}
+    fixture._active_job=saved;fixture:_beginStandby()
+    local before=#scheduled
+    if simulation=='event' then
+        expect(fixture:networkDisconnected() and dismissed==1,'disconnect did not cancel an in-flight request')
+        fixture:_step(saved)
+        fixture:_step(saved)
+    elseif simulation=='response' then
+        expect(fixture:_retryChapterSource(saved,'book_reading/unavailable\ntrace')==false,'unavailable source did not stop the batch')
+    elseif simulation=='link' then
+        fixture:_step(saved)
+    else
+        expect(not fixture:networkDisconnected() and not saved.cancelled,'disconnect cancelled a completely cached batch')
+        fixture:_finishJob(saved);fixture:_releaseStandby(saved)
+    end
+    local expected=simulation=='complete' and 0 or 1
+    expect(notified==expected and shown==expected and released==1 and saved.workspace.sentinel
+        and saved.completed[1] and #scheduled==before and not fixture._active_job and fixture._standby_ref==0,
+        'network pause retried, skipped, or discarded a verified checkpoint')
+end
 print(("downloader_lifecycle_spec: %d checks"):format(checks))
