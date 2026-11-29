@@ -2983,7 +2983,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
     local selected, selected_count = {}, 0
     local menu, current_items
     local search = ""
-    local unfiltered_item
+    local unfiltered_position
     local selecting_range, range_start
     local chapter_view=self._chapter_list_view
     local page_current=require('weread.ui.page_scope').capture(self,self.shelf_view)
@@ -3167,13 +3167,19 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
     if menu then
         menu.onLeftButtonTap = function()
             ChapterSearch.prompt(self, menu, search, current, filter_titles, function(query, indices, title_counts)
-                if search == "" and menu.getFirstVisibleItemIndex then unfiltered_item = menu:getFirstVisibleItemIndex() end
+                if search == "" then
+                    local focus = menu:getFocusItem()
+                    unfiltered_position = { first = menu:getFirstVisibleItemIndex(),
+                        focus = focus and focus.entry and focus.idx }
+                end
                 search = query
                 matches, counts = indices, title_counts
                 menu.subtitle = search ~= "" and T(_("Chapter filter: %1"), search) or ""
-                local position = search == "" and unfiltered_item or nil
-                if search == "" then unfiltered_item = nil end
-                menu:switchItemTable(nil, buildItems(), position, nil, menu.subtitle)
+                local position = search == "" and unfiltered_position or nil
+                if position then unfiltered_position = nil end
+                menu.itemnumber = position and position.focus
+                menu:switchItemTable(nil, buildItems(), position and (position.focus or position.first), nil, menu.subtitle)
+                menu.itemnumber = nil
             end)
             return true
         end

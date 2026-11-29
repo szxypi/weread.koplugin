@@ -63,8 +63,19 @@ return function(reader,host,book,id,pump,clean,set_offline)
     for index,item in ipairs(catalog_view.chapters) do
         assert((item.status==cached)==(present[index]==true),'partial combined cache status was incorrect')
     end
-    host:showChapterDownloadSelection(latest,chapters)
-    local menu=assert(require('ui/uimanager'):getTopmostVisibleWidget())
+    local Device=require('device')
+    local Event,Key=require('ui/event'),require('device/key')
+    local function press_key(key)
+        UI:forceRePaint(); UI:sendEvent(Event:new('KeyPress',Key:new(key,{})))
+    end
+    local perpage=G_reader_settings:readSetting('items_per_page')
+    G_reader_settings:saveSetting('items_per_page',4)
+    if Device:hasDPad() then
+        press_key('Up');press_key('Right')
+        assert(catalog_view:getFocusItem()==catalog_view._toolbar_buttons[2])
+        press_key('Press')
+    else host:showChapterDownloadSelection(latest,chapters) end
+    local menu=assert(UI:getTopmostVisibleWidget())
     local row_index=0
     for _,item in ipairs(menu.item_table) do
         if not item.separator then
@@ -74,6 +85,62 @@ return function(reader,host,book,id,pump,clean,set_offline)
         end
     end
     assert(row_index==#chapters,'download selection omitted a chapter')
+    if Device:hasDPad() then
+        local current_page,current_point=reader:getCurrentPage(),reader.document:getXPointer()
+        local function focus(predicate)
+            for _=1,#menu.layout do
+                local widget=menu:getFocusItem()
+                if widget.entry and predicate(widget.entry) then return widget end
+                press_key('Down')
+            end
+            error('chapter selection action was unreachable')
+        end
+        local function toggle(index)
+            local item=focus(function(entry) return entry.chapter_index==index end).entry
+            press_key('Press')
+            assert(menu:getFocusItem().entry==item,'toggling lost the chapter focus')
+            return item
+        end
+        local tr=require('weread.lib.plugin_util').tr
+        assert(toggle(2).mandatory==tr('Selected'))
+        press_key('RPgFwd');assert(menu.page==2)
+        press_key('LPgFwd');assert(menu.page==3)
+        assert(toggle(5).mandatory==tr('Selected'))
+        local before_search=menu:getFocusItem().entry
+        local function search_input()
+            press_key('Menu')
+            return assert(menu._shelf_popup,'keyboard did not open the chapter filter')
+        end
+        local input=search_input()
+        input:setInputText('unsubmitted filter')
+        press_key('Back')
+        assert(not menu._shelf_popup and UI:getTopmostVisibleWidget()==menu and menu.page==3
+            and menu:getFocusItem().entry==before_search,'Back did not discard the unsubmitted filter')
+        input=search_input();input:setInputText(chapters[2].title);input.buttons[1][2].callback()
+        assert(toggle(4).mandatory==tr('Selected'))
+        search_input().buttons[1][1].callback()
+        local restored=menu:getFocusItem().entry
+        assert(menu.page==3 and restored.chapter_index==5 and restored.mandatory==tr('Selected'),
+            'clearing the filter reset the original chapter focus or selection')
+
+        local confirm=host.confirmAndDownloadChapters
+        local confirmed
+        host.confirmAndDownloadChapters=function(self,download_book,targets,...)
+            confirmed=targets
+            return confirm(self,download_book,targets,...)
+        end
+        focus(function(entry) return entry.download end);press_key('Press')
+        host.confirmAndDownloadChapters=confirm
+        assert(confirmed and #confirmed==3 and confirmed[1]==chapters[2] and confirmed[2]==chapters[4]
+            and confirmed[3]==chapters[5],'filter changed the chapter set sent to confirmation')
+        assert(UI:getTopmostVisibleWidget()~=menu,'download confirmation did not open')
+        press_key('Back');assert(UI:getTopmostVisibleWidget()==menu and restored.mandatory==tr('Selected'))
+        press_key('Back');assert(UI:getTopmostVisibleWidget()==catalog_view)
+        assert(not host.downloader._active_job and reader:getCurrentPage()==current_page
+            and reader.document:getXPointer()==current_point,'offline selection changed the reader or started a download')
+        print('PASS: offline keypad chapter selection, search cancel, focus restore and download cancel')
+    end
+    G_reader_settings:saveSetting('items_per_page',perpage)
     select_chapter(host,latest,2);pump(function() return reader.document:isXPointerInCurrentPage(first) end)
     local function press(button_id)
         UI:forceRePaint()
@@ -104,7 +171,6 @@ return function(reader,host,book,id,pump,clean,set_offline)
         and Reader.instance==original_reader and reader.document:isXPointerInCurrentPage(first),
         'the progress panel skipped the missing chapter or replaced the reader')
     clean(reader)
-    local Event=require('ui/event')
     local view_mode=reader.view.view_mode
     reader:handleEvent(Event:new('SetViewMode','scroll'))
     reader.rolling:onGotoXPointer(first)

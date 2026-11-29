@@ -139,6 +139,9 @@ function M.prompt(host, view, query, current, filter, apply)
         buttons = {{
             { text = _("Clear"), callback = function() submit("") end },
             { text = _("Search"), is_enter_default = true, callback = function() submit(dialog:getInputText()) end },
+            { text = _("Cancel"), id = "close", callback = function()
+                if Popup.current(view, dialog) then Popup.close(view) end
+            end },
         }},
     }
     Popup.show(view, dialog, function(widget) host:showInputDialog(widget) end)

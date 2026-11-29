@@ -126,8 +126,9 @@ local host = {
                 state.updates=(state.updates or 0)+1
                 state.focus,state.skip_layout=focus,skip_layout
             end,
-            switchItemTable = function(_menu, _title, next_items, number, _match, subtitle)
+            switchItemTable = function(menu, _title, next_items, number, _match, subtitle)
                 state.items, state.subtitle, state.restore_item = next_items, subtitle, number
+                state.restore_focus = menu.itemnumber
             end,
         }
         return fake_menu
@@ -356,6 +357,9 @@ catalog_view_callbacks.on_select_download()
 local filtered_selection = shown[#shown]
 expect(filtered_selection.options.left_icon == "appbar.search", "download selection has a search entry")
 filtered_selection.first_visible_item=6
+local original_focus=chapter_item(filtered_selection,5)
+fake_menu.item_group[2].entry=original_focus
+fake_menu.item_group[2].idx=original_focus.idx
 choose_chapter(filtered_selection,2)
 local old_item = chapter_item(filtered_selection,3)
 local function filter_selection(query)
@@ -369,6 +373,14 @@ expect(#filtered_selection.items == 4 and filtered_selection.items[3].text == "[
 filtered_selection.options.on_choice(old_item)
 choose(filtered_selection,4)
 expect(filtered_selection.items[1].text == "[Download] Selected chapters (2)", "hidden selection counts toward download")
+fake_menu:onLeftButtonTap()
+input.input = "unsubmitted"
+local cancel = assert(input.buttons[1][3])
+expect(cancel.id == "close", "chapter search binds Cancel to the native Back key")
+local before_cancel = filtered_selection.items
+cancel.callback()
+expect(not fake_menu._shelf_popup and filtered_selection.items == before_cancel,
+    "cancelling search preserved the active filter and its selections")
 filter_selection("not a chapter title")
 expect(#filtered_selection.items == 3 and filtered_selection.items[3].select_enabled == false
     and filtered_selection.items[3].text == "No matching chapters.", "empty selection filter has a visible message")
@@ -378,8 +390,9 @@ expect(#downloaded_targets == 2 and downloaded_targets[1] == chapters[2] and dow
 fake_menu:onLeftButtonTap()
 input.buttons[1][1].callback()
 expect(filtered_selection.subtitle == "" and chapter_item(filtered_selection,2).mandatory == "Selected"
-    and chapter_item(filtered_selection,4).mandatory == "Selected" and filtered_selection.restore_item==6,
-    "clearing the filter kept the selected chapters and original page")
+    and chapter_item(filtered_selection,4).mandatory == "Selected" and filtered_selection.restore_item==original_focus.idx
+    and filtered_selection.restore_focus==original_focus.idx and fake_menu.itemnumber==nil,
+    "clearing the filter kept the selected chapters, original page and focused chapter")
 filtered_selection.options.on_choice(old_item)
 expect(filtered_selection.items[1].text=="[Download] Selected chapters (2)",
     "returning to the full list revived a stale chapter action")
