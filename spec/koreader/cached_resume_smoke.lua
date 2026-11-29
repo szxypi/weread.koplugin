@@ -459,7 +459,7 @@ end
 FM:showFiles(home)
 local host=assert(FM.instance.weread)
 local restart=os.getenv('WEREAD_TEST_DOWNLOAD_INTERRUPTION')
-if offline and (restart=='restart' or restart=='restart-selection') then
+if offline and (restart=='restart' or restart=='restart-selection' or restart=='selection-isolation') then
     local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
     dofile(fixtures..'checkpoint_restart_case.lua')(host,book,pump,tick,close_reader,evidence)
     os.exit(0)

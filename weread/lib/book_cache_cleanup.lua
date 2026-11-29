@@ -93,8 +93,8 @@ function M.scan(root,id,selected_path,chapter_uid)
     -- Staged EPUB chapters belong to download recovery. Their saved catalog
     -- may be the only copy available when the database has no chapter list.
     local resume_paths={}
-    for _,selected in ipairs({false,true}) do
-        local path=Content.full_download_workspace_dir(root,selected)
+    for _,path in ipairs({Content.full_download_workspace_dir(root,false),Content.full_download_workspace_dir(root,true),
+        Content.full_download_workspace_parent(root)}) do
         if fs().symlinkattributes(path,'mode')=='directory' then
             resume_paths[path]=true
             plan.resume_downloads=true

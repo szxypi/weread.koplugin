@@ -21,8 +21,9 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     local expired=os.getenv('WEREAD_TEST_DOWNLOAD_AUTH_EXPIRY')=='1'
     local interruption=os.getenv('WEREAD_TEST_DOWNLOAD_INTERRUPTION')
     local search_test=interruption=='search' or interruption=='search-selection'
-    local restart=interruption=='restart' or interruption=='restart-selection'
-    local selected=interruption=='selection' or interruption=='search-selection' or interruption=='restart-selection'
+    local isolation=interruption=='selection-isolation'
+    local restart=interruption=='restart' or interruption=='restart-selection' or isolation
+    local selected=interruption=='selection' or interruption=='search-selection' or interruption=='restart-selection' or isolation
     local disconnect=interruption=='disconnect'
     local committed=(selected or interruption=='service' or search_test or restart) and 3 or 1
     local verify_images=interruption=='service' and os.getenv('WEREAD_TEST_CONTENT_FORMAT')~='txt'
@@ -78,6 +79,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     local store=require('weread.lib.native_direct_batch_plan'):new(host.library_db,host.settings:get_auth_scope(),
         selected and 'selected' or 'standard')
     local id=tostring(job.book.book_id or job.book.bookId)
+    local slot=job.workspace.slot
     local function current() return true end
     local opened_copy,copy_bytes,offline_adjacent,adjacent_cancelled,list_jump,checkpoint_search
     local function write(filename,bytes)
@@ -92,7 +94,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         while UI:getTopmostVisibleWidget() and UI:getTopmostVisibleWidget()~=view do UI:close(UI:getTopmostVisibleWidget()) end
         tick();press(view,'⇩ Download full book')
     else
-        local plan=assert(store:read(id,current),'paused full EPUB did not leave a resume record')
+        local plan=assert(store:read(id,current,slot),'paused EPUB did not leave a resume record')
         assert(plan.count==#job.chapters,'resume scope did not cover the paused selection')
         if selected then
             assert(job.separate_chapters and #job.chapters==4 and tostring(job.chapters[1].chapterUid)=='1'
@@ -107,7 +109,12 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             require('weread.ui.download_library').show(host)
             pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
             local downloads=host.shelf_view
-            local queue=assert(downloads._action_buttons and downloads._action_buttons[1],'missing unfinished downloads entry')
+            local label=tr(saved_only and 'Saved partial downloads · %1' or 'Unfinished downloads · %1'):gsub('%%1','1')
+            local queue
+            for _,button in ipairs(downloads._action_buttons or {}) do
+                if button.text==label then queue=button;break end
+            end
+            assert(queue,'missing download task entry')
             UI:forceRePaint();queue:onTapSelectButton()
             pump(function() return downloads._shelf_popup and downloads._shelf_popup.item_table end)
             local menu=downloads._shelf_popup
@@ -156,7 +163,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 local revision=plan.revision
                 confirm.ok_callback()
                 pump(function() return host.shelf_view~=previous_view and host.shelf_view._discovery_tab=='downloads' end)
-                plan=assert(store:read(id,current))
+                plan=assert(store:read(id,current,slot))
                 assert(plan.revision~=revision and (plan.saved_only==true)==save_only)
             end
             if restart then
@@ -176,7 +183,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 pump(function() return not host.book_cache_cleanup_job end)
                 assert(cleared and not lfs.symlinkattributes(scratch) and read(catalog_path)==catalog
                     and read(body_path)==body and read(receipt_path)==receipt
-                    and assert(store:read(id,current)).revision==plan.revision,
+                    and assert(store:read(id,current,slot)).revision==plan.revision,
                     'clearing offline cache removed or changed a paused download')
                 assert(server_requests()==original_requests,'offline cache cleanup contacted the server')
                 move_plan(true)
@@ -184,6 +191,44 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 move_plan(true)
                 assert(read(body_path)==body and read(receipt_path)==receipt and read(catalog_path)==catalog)
                 assert(server_requests()==original_requests,'moving the paused download contacted the server')
+                if isolation then
+                    assert(slot and read(job.workspace.path..'/catalog.json')~='')
+                    local old_catalog=read(job.workspace.path..'/catalog.json')
+                    host:closeWeReadUI()
+                    set_offline(false)
+                    host=detail()
+                    request('/__control',{catalog_source_version=7,match=path,times=-1,skip=1,status=503})
+                    local range,show_list=nil,host.showList
+                    host.showList=function(self,title,...)
+                        local menu=show_list(self,title,...)
+                        if title==tr('Select chapters to download') then range=menu end
+                        return menu
+                    end
+                    local chapters=assert(Content.load_catalog_cache(host.client,host.settings,saved_book))
+                    host:showChapterDownloadSelection(saved_book,chapters)
+                    host.showList=show_list
+                    assert(range and range.item_table[1].download)
+                    for _,item in ipairs(range.item_table) do
+                        if item.chapter_index==3 or item.chapter_index==4 then range:onMenuSelect(item) end
+                    end
+                    assert(range.item_table[1].select_enabled)
+                    range:onMenuSelect(range.item_table[1])
+                    local second
+                    pump(function() second=host.downloader._active_job;return second~=nil end)
+                    pump(function() return not host.downloader._active_job end)
+                    assert(second.workspace and second.workspace.slot and second.workspace.slot~=slot and second.completed_count==1)
+                    local second_plan=assert(store:read(id,current,second.workspace.slot))
+                    assert(second_plan.selection=='3,4' and not second_plan.saved_only)
+                    assert(read(body_path)==body and read(receipt_path)==receipt
+                        and read(job.workspace.path..'/catalog.json')==old_catalog
+                        and assert(store:read(id,current,slot)).revision==plan.revision)
+                    assert(#assert(store:list(current,id))==2)
+                    set_offline(true)
+                    host:closeWeReadUI()
+                    assert(host.library_db:putChapters(id,{}) and not host.library_db:getChapters(id))
+                    assert(os.remove(catalog_path))
+                    original_requests=server_requests()
+                end
             elseif interruption=='selection' then
                 move_plan(true)
                 move_plan(false)
@@ -222,7 +267,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 store=require('weread.lib.native_direct_batch_plan'):new(host.library_db,host.settings:get_auth_scope(),
                     selected and 'selected' or 'standard')
                 assert(read(receipt_path)==receipt,'reading changed the resume workspace')
-                assert(assert(store:read(id,current)).revision==plan.revision,'reading changed the saved plan')
+                assert(assert(store:read(id,current,slot)).revision==plan.revision,'reading changed the saved plan')
             end
             if restart then
                 if selected then
@@ -262,7 +307,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 end
                 assert(server_requests()==original_requests,'preparing offline restart contacted the server')
                 write(assert(os.getenv('WEREAD_EVIDENCE'))..'/checkpoint-restart-input.json',
-                    Json.encode({position=saved_position,path=filename,book_id=id,selected=selected,revision=plan.revision,
+                    Json.encode({position=saved_position,path=filename,book_id=id,selected=selected,revision=plan.revision,slot=slot,
                         target_receipt=Content.full_download_checkpoint_path(job.workspace,job.chapters[3],3),
                         body=Content.full_download_chapter_path(job.workspace,job.chapters[3],3)}))
                 os.exit(0)
@@ -476,7 +521,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         local files=book(Reader.instance.weread).cached_chapters
         assert(files['1'] and files['2'] and files['5'] and files['6'] and count(path)-before==5,
             'selected resume did not publish exactly the chosen chapters or reused the wrong checkpoints')
-        assert(not store:read(id,current),'completed selection remained in unfinished downloads')
+        assert(not store:read(id,current,slot),'completed selection remained in unfinished downloads')
         assert(files['1']~=opened_copy and read(opened_copy)==copy_bytes,'selected resume replaced the offline reading copy')
         assert(book(Reader.instance.weread).annotation_documents[opened_copy],'offline reading copy lost its notes registration')
         close_reader()
@@ -488,7 +533,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     end
     return function()
         assert(count(path)-before==7, 'resume redownloaded a completed chapter or skipped a remaining chapter')
-        assert(not store:read(id,current),'completed full EPUB remained in unfinished downloads')
+        assert(not store:read(id,current,slot),'completed full EPUB remained in unfinished downloads')
         if opened_copy then
             assert(read(opened_copy)==copy_bytes,'full resume replaced the offline reading copy')
             assert(book(host).annotation_documents[opened_copy],'offline reading copy lost its notes registration')

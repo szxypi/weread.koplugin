@@ -31,6 +31,7 @@ end
 function M.valid_checkpoint(value)
     return type(value)=='table' and (value.kind=='standard' or value.kind=='selected')
         and type(value.revision)=='string' and #value.revision==32 and value.revision:match('^[0-9a-f]+$')~=nil
+        and (value.slot==nil or M.valid_capture_id(value.slot))
         and type(value.index)=='number' and value.index%1==0 and value.index>=1 and value.index<=Catalog.MAX_CHAPTERS
 end
 

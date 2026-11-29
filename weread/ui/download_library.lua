@@ -257,7 +257,8 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
                     end
                     if not choice_current() or type(item)~='table' or rows[item.row]~=item then return end
                     reading.open(host,entry.book,item.uid,
-                        {{kind=entry.kind,revision=entry.record.revision,index=item.index}},choice_current,{owner=picker})
+                        {{kind=entry.kind,revision=entry.record.revision,index=item.index,slot=entry.record.slot}},
+                        choice_current,{owner=picker})
                 end})
             if picker then Popup.show(menu,picker,function() end) end
         end,true)
@@ -322,7 +323,8 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
             or entry.kind=='standard' and T(_('Full EPUB · %1 chapters'),entry.record.count)
             or entry.kind=='selected' and T(_('Selected EPUBs · %1 chapters'),entry.record.count)
             or T(_('Chapters %1–%2'),entry.record.first,entry.record.last)
-        items[index]={text=text..' · '..entry.book.title,index=index}
+        local label=entry.record.chapter_label
+        items[index]={text=text..' · '..entry.book.title..(label and ' · '..label or ''),index=index}
     end
     menu=host:showList(_(saved_only and 'Saved partial downloads' or 'Unfinished downloads'),items,nil,{on_choice=function(item)
         if type(item)~='table' or not item.index or items[item.index]~=item or not current()

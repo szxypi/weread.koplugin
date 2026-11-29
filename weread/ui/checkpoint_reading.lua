@@ -19,6 +19,7 @@ local function has_workspace(host,book)
     local fs=require('libs/libkoreader-lfs')
     return fs.symlinkattributes(Content.full_download_workspace_dir(dir,false),'mode')=='directory'
         or fs.symlinkattributes(Content.full_download_workspace_dir(dir,true),'mode')=='directory'
+        or fs.symlinkattributes(Content.full_download_workspace_parent(dir),'mode')=='directory'
 end
 
 function M.list(host,entry,current,skip_uids,probe_receipts)
@@ -73,9 +74,17 @@ function M.find(host,id,uid,scope,current)
     if not host.library_db or not scope or not Access.display_book_id(id) or uid and not Access.book_id(uid) then return end
     local result={}
     for _,kind in ipairs({'standard','selected'}) do
-        local record=Plan:new(host.library_db,scope,kind):read(id,current)
-        if record and (not uid or kind=='standard' or (','..record.selection..','):find(','..uid..',',1,true)) then
-            result[#result+1]={kind=kind,revision=record.revision}
+        local store=Plan:new(host.library_db,scope,kind)
+        local records=store:list(current,id) or {store:read(id,current)}
+        table.sort(records,function(a,b)
+            if a.version~=b.version then return a.version>b.version end
+            if a.saved_only~=b.saved_only then return not a.saved_only end
+            return (a.slot or '')<(b.slot or '')
+        end)
+        for _,record in ipairs(records) do
+            if not uid or kind=='standard' or (','..record.selection..','):find(','..uid..',',1,true) then
+                result[#result+1]={kind=kind,revision=record.revision,slot=record.slot}
+            end
         end
     end
     if #result>0 then return result end
@@ -104,10 +113,10 @@ function M.available(host,book_id,book,current,already_cached,probe_receipts)
     probe_receipts=probe_receipts and plans and #plans==1
     for _,plan in ipairs(plans or {}) do
         local entry={kind=plan.kind,book={bookId=id,title=book.title,author=book.author,
-            intro=book.intro,cover=book.cover},record={revision=plan.revision}}
+            intro=book.intro,cover=book.cover},record={revision=plan.revision,slot=plan.slot}}
         local result=M.list(host,entry,live,skip,probe_receipts)
         for _,row in ipairs(result and result.rows or {}) do
-            chapters[row.uid]={title=row.text,kind=plan.kind,revision=plan.revision,index=row.index}
+            chapters[row.uid]={title=row.text,kind=plan.kind,revision=plan.revision,index=row.index,slot=plan.slot}
             skip[row.uid]=true
         end
     end
@@ -116,7 +125,7 @@ end
 
 local function entry_for(book,id,candidate)
     return {kind=candidate.kind,book={bookId=id,title=book.title,author=book.author,
-        intro=book.intro,cover=book.cover},record={revision=candidate.revision}}
+        intro=book.intro,cover=book.cover},record={revision=candidate.revision,slot=candidate.slot}}
 end
 
 -- Reuse the checked catalog within a search batch. A matched file will be
@@ -226,7 +235,7 @@ function M.open(host,metadata,uid,candidates,current,options)
     end,function(result)
         local candidate=result and candidates[result.candidate]
         if not candidate then return fail() end
-        local latest=Plan:new(host.library_db,scope,candidate.kind):read(id,live)
+        local latest=Plan:new(host.library_db,scope,candidate.kind):read(id,live,candidate.slot)
         local saved,changed=Access.load_cached_book(host.settings,id)
         local first,second=Access.cached_chapter_candidates(saved and saved.cached_chapters,uid)
         if not latest or latest.revision~=candidate.revision or changed or first~=previous

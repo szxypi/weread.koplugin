@@ -12,10 +12,12 @@ local function hex(value,length)
     return type(value)=='string' and #value==length and value:match('^[a-f0-9]+$')~=nil
 end
 
-local function key(kind,id)
+local function key(kind,id,slot)
     if not PREFIX[kind] or type(id)~='string' then return end
     local valid=kind=='eink' and Protocol.id(id) or kind~='eink' and Access.display_book_id(id)
-    if valid==id then return PREFIX[kind]..id end
+    if valid==id and (slot==nil or kind~='eink' and hex(slot,64)) then
+        return PREFIX[kind]..id..(slot and ':'..slot or '')
+    end
 end
 
 local fields={schema=true,account=true,book_id=true,version=true,digest=true,count=true,first=true,last=true,revision=true}
@@ -27,6 +29,9 @@ local function valid(record,id,account,kind)
         or not Protocol.integer(record.last,record.first,record.count) then return false end
     for field in pairs(record) do
         if not fields[field] and (kind~='selected' or field~='selection')
+            and (kind=='eink' or field~='slot' or not hex(record.slot,64))
+            and (kind~='selected' or field~='chapter_label' or type(record.chapter_label)~='string'
+                or #record.chapter_label>256 or record.chapter_label:find('[%z%c]'))
             and (kind=='eink' or field~='saved_only' or record.saved_only~=true) then return false end
     end
     if kind=='selected' then
@@ -69,15 +74,17 @@ function M:verified(record,id)
         and (self.kind=='eink' or record.first==1 and record.last==record.count)
 end
 
-function M:read(id,guard)
-    local name=key(self.kind,id)
+function M:read(id,guard,slot)
+    local name=key(self.kind,id,slot)
     if not name or not self:_current(guard) or type(self.library.getProfileState)~='function' then return end
     local ok,value=pcall(self.library.getProfileState,self.library,name)
-    if ok and self:verified(value,id) and self:_current(guard) then return value end
+    if ok and self:verified(value,id) and value.slot==slot and self:_current(guard) then return value end
 end
 
-function M:list(guard)
+function M:list(guard,book_id)
     if not self:_current(guard) or type(self.library.openRead)~='function' then return end
+    local prefix=book_id and key(self.kind,book_id) or PREFIX[self.kind]
+    if not prefix then return end
     local opened,db=pcall(self.library.openRead,self.library)
     if not opened or not db then return end
     local statement
@@ -85,18 +92,19 @@ function M:list(guard)
         local json=require('json')
         statement=db:prepare([[SELECT name,CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload END
             FROM profile_state WHERE name GLOB ? ORDER BY name]])
-        local prefix=PREFIX[self.kind]
         statement:bind(self.kind=='selected' and MAX_SELECTION_BYTES+1024 or 1024,prefix..'*')
         local result={}
         while true do
             local row=statement:step()
             if not row then break end
-            local id=row[1]:sub(#prefix+1)
             if type(row[2])=='string' then
                 local decoded,record=pcall(json.decode,row[2])
-                if decoded and self:verified(record,id) then
-                    result[#result+1]=self.kind=='selected'
-                        and {book_id=id,count=record.count,revision=record.revision,saved_only=record.saved_only} or record
+                local id=decoded and type(record)=='table' and record.book_id
+                if id and (not book_id or id==book_id) and self:verified(record,id)
+                    and key(self.kind,id,record.slot)==row[1] then
+                    result[#result+1]=self.kind=='selected' and not book_id and {book_id=id,count=record.count,
+                        revision=record.revision,saved_only=record.saved_only,slot=record.slot,
+                        chapter_label=record.chapter_label} or record
                 end
             end
         end
@@ -117,10 +125,16 @@ function M:range(record,catalog)
     end
 end
 
-function M:checkpointScope(record)
-    if self.kind=='eink' or type(record)~='table' or not self:verified(record,record.book_id) then return end
-    local parts={'weread-standard-checkpoint-v1',self.kind,record.account,record.book_id,record.digest,tostring(record.version)}
+function M:catalogSlot(catalog)
+    if self.kind=='eink' or not self.account or not key(self.kind,catalog.book_id)
+        or not hex(catalog.reading_digest,64) or not Protocol.integer(catalog.version,0,2147483647) then return end
+    local parts={'weread-standard-checkpoint-v1',self.kind,self.account,catalog.book_id,catalog.reading_digest,tostring(catalog.version)}
     return require('weread.lib.crypto').sha256_hex(table.concat(parts,'\0'))
+end
+
+function M:checkpointScope(record)
+    if type(record)~='table' or not self:verified(record,record.book_id) then return end
+    return self:catalogSlot({book_id=record.book_id,reading_digest=record.digest,version=record.version})
 end
 
 -- The ordered UIDs and ordinals define the whole EPUB's chapter scope.
@@ -138,7 +152,7 @@ end
 
 function M:selectChapters(id,version,chapters,reference,guard)
     if self.kind~='selected' or type(reference)~='table' then return end
-    local record=reference.book_id==id and self:read(id,guard)
+    local record=reference.book_id==id and self:read(id,guard,reference.slot)
     if not record or record.revision~=reference.revision then return end
     local selected={}
     local uids=record.selection:gmatch('%d+')
@@ -152,17 +166,28 @@ function M:selectChapters(id,version,chapters,reference,guard)
     if not uid and self:range(record,M.standard_catalog(id,version,selected)) then return selected,record end
 end
 
-function M:begin(catalog,range,expected,guard)
+function M:begin(catalog,range,expected,guard,slot)
     local id=catalog.book_id
-    local name=key(self.kind,id)
+    local name=key(self.kind,id,slot)
     if not name or not self:_current(guard) or type(self.library.compareProfileState)~='function'
         or range~=nil and type(range)~='table'
-        or expected~=nil and not self:verified(expected,id) then return end
+        or slot~=nil and slot~=self:catalogSlot(catalog)
+        or expected~=nil and (not self:verified(expected,id) or expected.slot~=slot) then return end
     local first,last=1,#catalog.chapters
     if range then first,last=range.first,range.last end
     local record={schema=1,account=self.account,book_id=id,version=catalog.version,digest=catalog.reading_digest,
-        count=#catalog.chapters,first=first,last=last,revision=revision()}
-    if self.kind=='selected' then record.selection=catalog.selection end
+        count=#catalog.chapters,first=first,last=last,revision=revision(),slot=slot}
+    if self.kind=='selected' then
+        record.selection=catalog.selection
+        if slot and #catalog.chapters>0 then
+            local clip=require('weread.lib.protocol').utf8_substr
+            local start_title=clip(catalog.chapters[1].title,24)
+            local end_title=clip(catalog.chapters[#catalog.chapters].title,24)
+            if start_title~='' and end_title~='' then
+                record.chapter_label=#catalog.chapters==1 and start_title or start_title..' – '..end_title
+            end
+        end
+    end
     if not self:verified(record,id) or expected and expected.revision==record.revision then return end
     local ok,saved=pcall(self.library.compareProfileState,self.library,name,expected,record)
     if ok and saved==true and self:_current(guard) then return record end
@@ -173,27 +198,27 @@ end
 function M:setSavedOnly(id,reference,saved_only,guard)
     if self.kind=='eink' or type(reference)~='table'
         or type(saved_only)~='boolean' or type(self.library.compareProfileState)~='function' then return false end
-    local latest=self:read(id,guard)
+    local latest=self:read(id,guard,reference.slot)
     if not latest or (latest.saved_only==true)==saved_only or latest.revision~=reference.revision then return false end
     local saved={}
     for field,value in pairs(latest) do saved[field]=value end
     saved.saved_only=saved_only or nil
     saved.revision=revision()
     if not self:verified(saved,id) or saved.revision==latest.revision or not self:_current(guard) then return false end
-    local ok,written=pcall(self.library.compareProfileState,self.library,key(self.kind,id),latest,saved)
+    local ok,written=pcall(self.library.compareProfileState,self.library,key(self.kind,id,saved.slot),latest,saved)
     return ok and written==true and self:_current(guard)
 end
 
 function M:remove(id,record,guard)
     if type(record)~='table' then return false end
     if self.kind=='selected' then
-        local latest=self:read(id,guard)
+        local latest=self:read(id,guard,record.slot)
         if not latest or latest.revision~=record.revision then return false end
         record=latest
     end
     if not self:verified(record,id) or not self:_current(guard)
         or type(self.library.deleteProfileStateIf)~='function' then return false end
-    local ok,removed=pcall(self.library.deleteProfileStateIf,self.library,key(self.kind,id),record)
+    local ok,removed=pcall(self.library.deleteProfileStateIf,self.library,key(self.kind,id,record.slot),record)
     return ok and removed==true and self:_current(guard)
 end
 return M

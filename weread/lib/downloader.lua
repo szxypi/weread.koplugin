@@ -893,12 +893,15 @@ function Downloader:start(book, chapters, suffix, options)
     local function notifyStart()
         if dl.start_notified or type(dl.on_start) ~= "function" then return end
         dl.start_notified = true
-        local called, result = pcall(dl.on_start)
+        local called, result, slot = pcall(dl.on_start)
         if not called then
             logger.warn("download start callback failed:", log_error(result))
-            if dl.selection_checkpoint or dl.local_only then self:cancelJob(dl, "download_cache_unavailable") end
+            if options.bind_checkpoint_scope or dl.selection_checkpoint or dl.local_only then
+                self:cancelJob(dl, "download_cache_unavailable")
+            end
         elseif options.bind_checkpoint_scope and type(result)=="string" then
             dl.checkpoint_scope=result
+            dl.workspace_slot=slot
         end
     end
     if dl.prefetch then
@@ -959,8 +962,12 @@ function Downloader:start(book, chapters, suffix, options)
             end
             if dl.resumable and Content.open_full_download_workspace then
                 dl.workspace = Content.open_full_download_workspace(
-                    self.settings, book, dl.selection_checkpoint, options.reset_selection, dl.local_only)
+                    self.settings, book, dl.selection_checkpoint, options.reset_selection, dl.local_only, dl.workspace_slot)
+                if dl.workspace_slot and not dl.workspace then error("download workspace is unavailable", 0) end
                 if not dl.workspace then return end
+                if dl.workspace_slot and not dl.local_only and not Content.save_download_catalog(dl.workspace, chapters) then
+                    error("could not save download catalog", 0)
+                end
                 dl.workspace.checkpoint_scope = dl.checkpoint_scope
                 if dl.local_only then dl.workspace.offline_version = dl.source_identity.book_version end
                 dl.state.workspace = dl.workspace
@@ -992,7 +999,7 @@ function Downloader:start(book, chapters, suffix, options)
                 if dl.reading_cached_fallback then self:_stopReadingUnavailable(dl);return end
             end
             logger.err("initialize book download failed:", log_error(err_init))
-            if not dl.selection_checkpoint then self:_cleanupWorkspace(dl) end
+            if not dl.selection_checkpoint and not dl.workspace_slot then self:_cleanupWorkspace(dl) end
             if dl.progress_dialog then
                 dl.progress_dialog:close()
                 dl.progress_dialog = nil

@@ -15,7 +15,8 @@ local Plan=require('weread.lib.native_direct_batch_plan')
 
 local function matches_plan(store,plan,catalog,current)
     if not store or not catalog or not store:range(plan,catalog) or plan.saved_only then return false end
-    local latest=store:read(catalog.book_id,current)
+    if plan.slot and plan.version~=catalog.version then return false end
+    local latest=store:read(catalog.book_id,current,plan.slot)
     return latest and not latest.saved_only and latest.revision==plan.revision and store:range(latest,catalog)~=nil
 end
 
@@ -50,7 +51,7 @@ function M.cachedTargets(host,entry,page_current)
         return page_current() and host.settings:auth_scope_matches(scope)
     end
     local store=Plan:new(host.library_db,scope,entry.kind)
-    local record=store:read(id,current)
+    local record=store:read(id,current,entry.record.slot)
     if not record or record.revision~=entry.record.revision then return end
     local saved, conflict=Access.load_cached_book(host.settings,id)
     if conflict then return end
@@ -63,12 +64,17 @@ function M.cachedTargets(host,entry,page_current)
     local function match(raw)
         local chapters=Reading.catalog(raw)
         if not chapters or not current() then return end
+        if store:range(record,Plan.standard_catalog(id,record.version,chapters)) then return chapters end
         if entry.kind=='selected' then
             return store:selectChapters(id,record.version,chapters,record,current)
         end
-        if store:range(record,Plan.standard_catalog(id,record.version,chapters)) then return chapters end
     end
-    local chapters=match(host.library_db:getChapters(id))
+    local chapters
+    if record.slot then
+        local workspace=M.checkpointWorkspace(host,entry,{book=book,plan=record})
+        if workspace then chapters=match(Content.load_download_catalog(workspace)) end
+    end
+    chapters=chapters or match(host.library_db:getChapters(id))
     if not chapters and current() then
         chapters=match(Content.load_catalog_cache(host.client,host.settings,book))
         book.chapters=nil
@@ -84,7 +90,7 @@ function M.checkpointWorkspace(host,entry,target)
     if not receipt then return end
     local selection=entry.kind=='selected'
         and require('weread.lib.crypto').sha256_hex(store.account..':'..target.plan.digest)
-    local workspace=Content.open_full_download_workspace(host.settings,target.book,selection,false,true)
+    local workspace=Content.open_full_download_workspace(host.settings,target.book,selection,false,true,target.plan.slot)
     if workspace then
         workspace.checkpoint_scope=receipt
         workspace.offline_version=target.plan.version
@@ -338,23 +344,38 @@ function M.start(host,book,chapters,suffix,options)
                     return
                 end
                 identity.version=FileIdentity.version(download_book.bookVersion)
+                if ctx.plan and ctx.plan.slot and not resume and ctx.plan.version~=identity.version then
+                    ctx.plan=nil
+                end
                 if selected and ctx.plan and not matches_plan(plan_store,ctx.plan,identity,current) then
                     host.downloader:cancelRequest(ctx.complete,'catalog_changed')
                     finish(false,'catalog_changed',resume_message)
                     return
                 end
                 if not ctx.plan then
-                    if not resume or matches_plan(plan_store,resume,identity,current) then
-                        ctx.plan=local_only and resume or plan_store:begin(identity,nil,resume or plan_store:read(id,current),current)
+                    if resume then
+                        if matches_plan(plan_store,resume,identity,current) then
+                            ctx.plan=(local_only or resume.slot) and resume or plan_store:begin(identity,nil,resume,current)
+                        end
+                    else
+                        local slot=plan_store:catalogSlot(identity)
+                        local expected=plan_store:read(id,current,slot)
+                        if not expected then
+                            local legacy=plan_store:read(id,current)
+                            if plan_store:range(legacy,identity) and not legacy.saved_only and legacy.version==identity.version then
+                                expected,slot=legacy,nil
+                            end
+                        end
+                        ctx.plan=plan_store:begin(identity,nil,expected,current,slot)
                     end
-                    if (resume or selected) and not ctx.plan then
+                    if not ctx.plan and (resume or selected or type(host.library_db.compareProfileState)=='function') then
                         host.downloader:cancelRequest(ctx.complete,'catalog_changed')
                         finish(false,'catalog_changed',resume and resume_message or 'Could not save book information. Check storage and try again.')
                         return
                     end
                 end
                 if type(options.on_start)=='function' then options.on_start() end
-                return plan_store:checkpointScope(ctx.plan)
+                return plan_store:checkpointScope(ctx.plan),ctx.plan and ctx.plan.slot
             end
         end
         if options.separate_chapters and not local_only then

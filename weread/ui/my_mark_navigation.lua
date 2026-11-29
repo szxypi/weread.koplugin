@@ -199,7 +199,9 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
             or 'Could not locate this highlight in the original text. Try downloading the chapter again.'}
     owner.navigation=job
     local checkpoint=owner.local_search and row.checkpoint
-    if checkpoint then job.checkpoint={kind=checkpoint.kind,revision=checkpoint.revision,index=checkpoint.index} end
+    if checkpoint then
+        job.checkpoint={kind=checkpoint.kind,revision=checkpoint.revision,index=checkpoint.index,slot=checkpoint.slot}
+    end
     local function current()
         local age=os.time()-job.started
         local at=reader_location(host)

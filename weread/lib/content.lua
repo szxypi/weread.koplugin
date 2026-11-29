@@ -270,6 +270,15 @@ local function make_path(path)
 end
 
 local atomic_write
+local DOWNLOAD_WORKSPACES = ".weread-download-resume"
+local DOWNLOAD_CATALOG_LIMIT = 32 * 1024 * 1024
+
+local function scoped_workspace(path)
+    local parent, slot, tail = path:match("(.*%/%.weread%-download%-resume)/([0-9a-f]+)(.*)$")
+    if slot and #slot == 64 and (tail == "" or tail == "/rendered-text" or tail == "/package-images") then
+        return parent, tail
+    end
+end
 
 local function remove_selection_tree(path)
     local lfs = require("libs/libkoreader-lfs")
@@ -287,8 +296,9 @@ local function remove_selection_tree(path)
 end
 
 local function remove_tree(path)
-    if type(path) ~= "string"
-        or (not path:match("/%.weread%-download%-%d+%-%d+$")
+    if type(path) ~= "string" then return nil, "invalid download workspace" end
+    local parent, tail = scoped_workspace(path)
+    if not parent and (not path:match("/%.weread%-download%-%d+%-%d+$")
             and not path:match("/%.weread%-download%-resume%-full$")
             and not path:match("/%.weread%-download%-resume%-full/rendered%-text$")
             and not path:match("/%.weread%-download%-resume%-full/package%-images$")
@@ -296,9 +306,15 @@ local function remove_tree(path)
             and not path:match("/%.weread%-download%-resume%-selected/rendered%-text$")) then
         return nil, "refusing to remove an invalid download workspace"
     end
-    if path:match("/%.weread%-download%-resume%-selected") then
+    if parent or path:match("/%.weread%-download%-resume%-selected") then
+        if parent then
+            local mode = require("libs/libkoreader-lfs").symlinkattributes(parent, "mode")
+            if not mode then return true end
+            if mode ~= "directory" then return nil, "invalid download workspace parent" end
+        end
         local called, removed, err = pcall(remove_selection_tree, path)
         if not called then return nil, removed end
+        if removed and tail == "" then os.remove(parent) end
         return removed, err
     end
     local ok, ffiutil = pcall(require, "ffi/util")
@@ -311,18 +327,36 @@ local function remove_tree(path)
     return true
 end
 
-function Content.full_download_workspace_dir(book_dir, selected)
+function Content.full_download_workspace_parent(book_dir)
+    return book_dir .. "/" .. DOWNLOAD_WORKSPACES
+end
+
+function Content.full_download_workspace_dir(book_dir, selected, slot)
+    if slot ~= nil then
+        if type(slot) == "string" and #slot == 64 and slot:match("^[0-9a-f]+$") then
+            return Content.full_download_workspace_parent(book_dir) .. "/" .. slot
+        end
+        return nil
+    end
     return book_dir .. (selected and "/.weread-download-resume-selected" or "/.weread-download-resume-full")
 end
 
 -- Keep working files outside the settings database for restart recovery.
-function Content.open_full_download_workspace(settings, book, selection, reset_selection, existing_only)
+function Content.open_full_download_workspace(settings, book, selection, reset_selection, existing_only, slot)
     local book_id = book.book_id or book.bookId
     local book_dir = Content.book_resolved_dir(settings, book_id, book)
-    local workspace = Content.full_download_workspace_dir(book_dir, selection)
+    local workspace = Content.full_download_workspace_dir(book_dir, selection, slot)
+    if not workspace then return end
     local lfs
-    if existing_only then
+    if slot then
         lfs = require("libs/libkoreader-lfs")
+        for _, path in ipairs({book_dir, Content.full_download_workspace_parent(book_dir), workspace}) do
+            local mode = lfs.symlinkattributes(path, "mode")
+            if mode ~= "directory" and (existing_only or mode) then return end
+        end
+    end
+    if existing_only then
+        lfs = lfs or require("libs/libkoreader-lfs")
         if lfs.symlinkattributes(book_dir, "mode") ~= "directory"
             or lfs.symlinkattributes(workspace, "mode") ~= "directory" then return end
     else
@@ -356,12 +390,11 @@ function Content.open_full_download_workspace(settings, book, selection, reset_s
     local web_asset_receipt_dir = workspace .. "/web-asset-receipts"
     for _, directory in ipairs({incoming_dir, asset_dir, text_dir, checkpoint_dir, rendered_text_dir,
         style_dir, asset_receipt_dir, web_asset_receipt_dir}) do
-        if existing_only then
+        if existing_only or slot then
             local mode = lfs.symlinkattributes(directory, "mode")
-            if mode ~= "directory" and (mode or directory ~= rendered_text_dir) then return end
-        else
-            make_path(directory)
+            if mode ~= "directory" and (mode or existing_only and directory ~= rendered_text_dir) then return end
         end
+        if not existing_only then make_path(directory) end
     end
     book.cache_dir = book_dir
     -- A killed worker can leave a native image's temporary file. The full
@@ -389,6 +422,7 @@ function Content.open_full_download_workspace(settings, book, selection, reset_s
     end
     return {
         path = workspace,
+        slot = slot,
         incoming_dir = incoming_dir,
         asset_dir = asset_dir,
         text_dir = text_dir,
@@ -401,6 +435,26 @@ function Content.open_full_download_workspace(settings, book, selection, reset_s
         book_id = tostring(book_id),
         resumable = true,
     }
+end
+
+function Content.save_download_catalog(workspace, chapters)
+    local path = workspace.path .. "/catalog.json"
+    local mode = require("libs/libkoreader-lfs").symlinkattributes(path .. ".part", "mode")
+    if mode and mode ~= "file" then return false end
+    local ok, encoded = pcall(require("json").encode, chapters)
+    return ok and type(encoded) == "string" and #encoded <= DOWNLOAD_CATALOG_LIMIT and atomic_write(path, encoded)
+end
+
+function Content.load_download_catalog(workspace)
+    local path = workspace.path .. "/catalog.json"
+    if require("libs/libkoreader-lfs").symlinkattributes(path, "mode") ~= "file" then return end
+    local file = io.open(path, "rb")
+    if not file then return end
+    local encoded = file:read(DOWNLOAD_CATALOG_LIMIT + 1)
+    file:close()
+    if not encoded or #encoded > DOWNLOAD_CATALOG_LIMIT then return end
+    local ok, chapters = pcall(require("json").decode, encoded)
+    if ok and type(chapters) == "table" then return chapters end
 end
 
 local function workspace_chapter_name(chapter_index)

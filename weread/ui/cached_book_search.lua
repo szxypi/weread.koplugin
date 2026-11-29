@@ -90,7 +90,7 @@ local function queue(book,chapters,file,full,checkpoints)
             local paths={first or current_only}
             if second and second~=first then paths[#paths+1]=second end
             if first and current_only and current_only~=first and current_only~=second then paths[#paths+1]=current_only end
-            local checkpoint=saved and {kind=saved.kind,revision=saved.revision,index=saved.index}
+            local checkpoint=saved and {kind=saved.kind,revision=saved.revision,index=saved.index,slot=saved.slot}
             result[#result+1]={uid=uid,title=chapter.title,paths=paths,checkpoint=checkpoint}
         else
             missing=missing+1
@@ -266,7 +266,8 @@ local function accept_scan(owner,result,request)
         if hit.checkpoint then
             local target=request.checkpoint
             if not target or not Search.valid_checkpoint(hit.checkpoint) or hit.checkpoint.kind~=target.kind
-                or hit.checkpoint.revision~=target.revision or hit.checkpoint.index~=target.index then return false end
+                or hit.checkpoint.revision~=target.revision or hit.checkpoint.index~=target.index
+                or hit.checkpoint.slot~=target.slot then return false end
         end
     end
     owner.unresolved=owner.unresolved+(result.unresolved or 0)

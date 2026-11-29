@@ -697,6 +697,28 @@ expect(not pcall(Content.save_book_epub,settings,offline_book,single,staged,"ful
     and read_all(saved_epub)==previous_epub,"missing rendered chapter replaced an existing EPUB")
 Content.cleanup_download_workspace(scoped)
 
+package.preload["json"] = function()
+    return {
+        encode = function(rows) return string.format('[%d]', rows[1].chapterUid) end,
+        decode = function(bytes) return {{chapterUid=tonumber(assert(bytes:match('^%[(%d+)%]$')))}} end,
+    }
+end
+local isolated_book={book_id="88",title="Different selections"}
+local first_slot,second_slot=string.rep("a",64),string.rep("b",64)
+local first_selection=assert(Content.open_full_download_workspace(settings,isolated_book,first_slot,false,false,first_slot))
+local second_selection=assert(Content.open_full_download_workspace(settings,isolated_book,second_slot,false,false,second_slot))
+expect(first_selection.path~=second_selection.path and second_selection.slot==second_slot,
+    "different chapter selections share a workspace")
+expect(Content.save_download_catalog(first_selection,{chapters[1]})
+    and Content.save_download_catalog(second_selection,{chapters[2]}),"could not save separate catalogs")
+expect(Content.load_download_catalog(first_selection)[1].chapterUid==11
+    and Content.load_download_catalog(second_selection)[1].chapterUid==22,"the saved catalogs overlapped")
+expect(Content.cleanup_download_workspace(second_selection)
+    and Content.load_download_catalog(first_selection)[1].chapterUid==11
+    and not Content.open_full_download_workspace(settings,isolated_book,second_slot,false,true,second_slot),
+    "completing one selection erased or recreated another workspace")
+expect(Content.cleanup_download_workspace(first_selection),"could not clean the last selection")
+
 Content.cleanup_download_workspace(workspace)
 expect(not io.open(workspace.text_dir .. "/chapter-001.xhtml", "rb"),
     "successful cleanup did not remove the resumable workspace")
