@@ -436,17 +436,20 @@ local function presence_path(book_dir)
     local parent,book_hash=book_dir:match('^(.*)/([^/]+)$')
     return parent and hash(book_hash) and parent..'/.native-presence-'..book_hash or nil,parent
 end
+local function receipt_matches_file(lfs,dir,entry,file)
+    if not is_chapter_file(file) then return false end
+    local receipt=read_file(lfs,dir..'/receipt.txt',256)
+    local key,size,digest
+    if receipt then key,size,digest=receipt:match('^native%-direct%-v1\ncontent=([a-f0-9]+)\nsize=(%d+)\ndigest=([a-f0-9]+)\n$') end
+    return key==entry.key and size==tostring(file.size) and hash(digest) or false
+end
 local function candidate_present(lfs,book_dir,entry)
     local dir=book_dir..'/'..name_of(entry)
     local attr=mode(lfs,dir)
     if not attr or attr.mode~='directory' then return false end
     if mode(lfs,dir..'/'..RETIRING) then return false end
     local file=mode(lfs,dir..'/'..filename(entry.book_id,entry.chapter_uid))
-    local receipt=read_file(lfs,dir..'/receipt.txt',256)
-    local key,size,digest
-    if receipt then key,size,digest=receipt:match('^native%-direct%-v1\ncontent=([a-f0-9]+)\nsize=(%d+)\ndigest=([a-f0-9]+)\n$') end
-    return is_chapter_file(file)
-        and key==entry.key and size==tostring(file.size) and hash(digest) or false
+    return receipt_matches_file(lfs,dir,entry,file)
 end
 local function presence_copy(lfs,book_dir)
     local marker=presence_path(book_dir)
@@ -696,7 +699,9 @@ end
 -- full listing also returns whether it found a copy, even if its marker failed to save.
 -- Missing/corrupt sidecars and old pre-index files are left untouched.
 -- A single chapter uses its filename; a set is matched against entry records.
-function M.list(settings,account,book_id,current,selection)
+-- Filters for a download task use the catalog reference and require a receipt
+-- with the matching file size before showing a saved chapter.
+function M.list(settings,account,book_id,current,selection,matches)
     local chapter_uid=type(selection)=='string' and selection
     local chapter_set=type(selection)=='table' and selection
     if selection~=nil and not chapter_set and (not chapter_uid or NativeProtocol.id(chapter_uid)~=chapter_uid) then
@@ -710,11 +715,15 @@ function M.list(settings,account,book_id,current,selection)
         local complete=scan_list_entries(lfs,book_dir,account,book_id,current,selected_file,chapter_set,function(entry,dir)
             if not chapter_uid or entry.chapter_uid==chapter_uid then
                 local file=mode(lfs,dir..(selected_file or '/'..filename(book_id,entry.chapter_uid)))
-                if is_chapter_file(file) then rows[#rows+1]=attach_ref(entry,read_ref(lfs,dir,entry)) end
+                if is_chapter_file(file) then
+                    attach_ref(entry,read_ref(lfs,dir,entry))
+                    if not matches or matches(entry) and receipt_matches_file(lfs,dir,entry,file) then rows[#rows+1]=entry end
+                end
             end
         end)
         if not complete then return nil end
         table.sort(rows,function(a,b)
+            if matches and a.catalog_order~=b.catalog_order then return (a.catalog_order or math.huge)<(b.catalog_order or math.huge) end
             if a.chapter_idx~=b.chapter_idx then return (a.chapter_idx or 1000001)<(b.chapter_idx or 1000001) end
             if a.title~=b.title then return a.title<b.title end
             if a.chapter_uid~=b.chapter_uid then return a.chapter_uid<b.chapter_uid end
@@ -725,7 +734,7 @@ function M.list(settings,account,book_id,current,selection)
         -- A full listing can repair the badge from any usable chapter.
         -- Opening a verified result can also repair its presence marker.
         local present
-        if selection==nil then
+        if selection==nil and not matches then
             present=M.present(settings,account,book_id)
             if not present then
                 if current()~=true then return nil end

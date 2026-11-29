@@ -128,6 +128,7 @@ def run_publication_cases(runtime, server, candidate, width, height, dpi, payloa
         assert process.returncode == -signal.SIGKILL and server.hold_done.wait(10)
         assert server.chapters == ['37', '38']
         launch('offline_partial', offline=True)
+        launch('offline_task_range', offline=True)
         assert server.chapters == ['37', '38']
         server.catalog_faults = ['transport', 429]
         launch('range_reopen')

@@ -130,6 +130,14 @@ function M:range(record,catalog)
     end
 end
 
+-- A chapter's saved reference can prove membership even without a copy of
+-- the full catalog. Both the plan and the cache entry are validated by callers.
+function M.matches_saved_chapter(record,entry)
+    return entry.book_id==record.book_id and entry.book_version==record.version
+        and entry.catalog_sha256==record.digest and entry.catalog_count==record.count
+        and entry.catalog_order~=nil and entry.catalog_order>=record.first and entry.catalog_order<=record.last
+end
+
 function M:catalogSlot(catalog)
     if self.kind=='eink' or not self.account or not key(self.kind,catalog.book_id)
         or not hex(catalog.reading_digest,64) or not Protocol.integer(catalog.version,0,2147483647) then return end

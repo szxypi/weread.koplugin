@@ -13,6 +13,7 @@ local M={}
 local catalog_errors={http_401='auth_expired',http_429='rate_limited',transport='transport',timeout='transport',
     http_500='server_unavailable',http_502='server_unavailable',http_503='server_unavailable',http_504='server_unavailable'}
 local expired_notice='E-Ink authorization expired. Please authorize again.'
+local plan_changed='This download plan changed. Reopen the unfinished downloads list.'
 
 local function capture(settings,store)
     local native=Access.capture(settings,store)
@@ -141,7 +142,7 @@ local function matches_catalog(entry,chapter,catalog)
         and entry.catalog_next==chapter.catalog_next
 end
 
-local function valid_saved_rows(rows,id,vid,chapter_uid)
+local function valid_saved_rows(rows,id,vid,chapter_uid,matches)
     local cache=require('weread.lib.native_direct_cache')
     if type(rows)~='table' or #rows>cache.MAX_ENTRIES then return false end
     local count,seen=0,{}
@@ -152,6 +153,7 @@ local function valid_saved_rows(rows,id,vid,chapter_uid)
     if count~=#rows then return false end
     for _,entry in ipairs(rows) do
         if not cache.valid_entry(entry,id,vid) or chapter_uid and entry.chapter_uid~=chapter_uid
+            or matches and not matches(entry)
             or entry.pending_offline~=nil and entry.pending_offline~=true then
             return false
         end
@@ -216,6 +218,7 @@ function M.start(host,book,view,options)
     local repair_images=type(options)=='table' and options.repair_images==true
     local batch=repair_images or type(options)=='table' and options.batch==true
     local resume_plan=type(options)=='table' and options.resume_plan or nil
+    local saved_plan=type(options)=='table' and options.saved_plan or nil
     local batch_title=_(repair_images and 'Recover missing images in downloaded chapters' or 'Download E-Ink chapters')
     if batch and offline then host:showOffline(batch_title);return false end
     local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
@@ -223,6 +226,14 @@ function M.start(host,book,view,options)
         if catalog_uid then return false end
         host:showInfo(_('Sign in to the account that saved these E-Ink chapters.'))
         return false
+    end
+    local plan_store,matches_saved_plan
+    if saved_plan then
+        if not cached or not from_shelf or batch or catalog_uid or not host.library_db then return false end
+        local Plan=require('weread.lib.native_direct_batch_plan')
+        plan_store=Plan:new(host.library_db,scope)
+        if not plan_store:verified(saved_plan,id) then host:showInfo(_(plan_changed));return false end
+        matches_saved_plan=function(entry) return Plan.matches_saved_chapter(saved_plan,entry) end
     end
     local Cache=require('weread.lib.native_direct_cache')
     if catalog_uid and not Cache.book_directory(host.settings,scope.vid,id) then return false end
@@ -281,6 +292,12 @@ function M.start(host,book,view,options)
     end
     local function worker_view_current()
         return host._native_direct_reading==ctx and origin_current()
+    end
+    local function saved_plan_current(is_current)
+        local latest=plan_store:read(id,is_current)
+        return latest and latest.revision==saved_plan.revision and latest.digest==saved_plan.digest
+            and latest.version==saved_plan.version and latest.count==saved_plan.count
+            and latest.first==saved_plan.first and latest.last==saved_plan.last
     end
     local function view_current()
         return worker_view_current() and (not reader_current or reader_current())
@@ -478,6 +495,7 @@ function M.start(host,book,view,options)
     end
     show_chapter_menu=function(rows,picker,saved_catalog,cloud_chapter,standard_available)
         if #rows==0 then
+            if saved_plan then fail('No saved E-Ink chapters are available in this download range.');return end
             if catalog_uid then
                 if saved_fallback then
                     return saved_unavailable()
@@ -542,6 +560,7 @@ function M.start(host,book,view,options)
             or offline_notice and _(offline_notice)
             or (failed_copy or resume_fallback) and _('The last E-Ink chapter is unavailable. Choose another saved chapter.')
             or fallback_reason and _('The online catalog is unavailable. Showing saved chapters.')
+            or saved_plan and T(_('Download range · %1–%2'),saved_plan.first,saved_plan.last)
             or offline and _('Each copy keeps its own reading position. Reopen online to retry missing images.')
             or catalog_notice or adjacent_notice or _('Online: sync position or save selected highlights and private thoughts.')
         local cloud_index=not current_index and cloud_row(rows,cloud_chapter) or nil
@@ -901,7 +920,8 @@ function M.start(host,book,view,options)
                 return result
             end
             if phase=='offline_list' then
-                local rows=Cache.list(host.settings,scope.vid,id,task_current,catalog_uid or nil)
+                if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
+                local rows=Cache.list(host.settings,scope.vid,id,task_current,catalog_uid or nil,matches_saved_plan)
                 local catalog
                 if rows and host.library_db then
                     pcall(require('weread.lib.native_direct_pending').mark,host.library_db,host.settings,scope,id,rows,task_current)
@@ -912,10 +932,15 @@ function M.start(host,book,view,options)
                         if ok and snapshot and snapshot.schema==2 then catalog=snapshot end
                     end
                 end
+                if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
                 return rows and {rows=rows,catalog=catalog,standard_available=cached_standard_copy()~=nil}
                     or {error='storage'}
             elseif phase=='offline_open' then
+                if saved_plan and (not matches_saved_plan(saved_entry) or not saved_plan_current(task_current)) then
+                    return {error='saved_plan_changed'}
+                end
                 local result=open_saved(saved_entry,task_current)
+                if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
                 return result or {error='damaged'}
             elseif phase=='saved_matches' then
                 local saved,reason=lookup_saved(task_current,false)
@@ -965,6 +990,7 @@ function M.start(host,book,view,options)
                 ctx.batch_record=result.batch_record
             end
             local reason=type(result)=='table' and result.error
+            if reason=='saved_plan_changed' then fail(plan_changed,true);return end
             if reason=='new_book_position_changed' and ctx.auto_open and ctx.auto_open.unstarted==true then
                 ctx.auto_open=result.cloud_chapter or ctx.auto_open
                 show_resume_catalog();return
@@ -1040,7 +1066,7 @@ function M.start(host,book,view,options)
             end
             if phase=='offline_list' then
                 local rows=type(result)=='table' and result.rows
-                if not valid_saved_rows(rows,id,scope.vid,catalog_uid) then fail(fallback_reason);return end
+                if not valid_saved_rows(rows,id,scope.vid,catalog_uid,matches_saved_plan) then fail(fallback_reason);return end
                 if failed_copy then
                     for index,row in ipairs(rows) do
                         if row.key==failed_copy.key and row.copy==failed_copy.copy then table.remove(rows,index);break end
@@ -1073,7 +1099,7 @@ function M.start(host,book,view,options)
                                 or ctx.batch_record.first~=resume_plan.first or ctx.batch_record.last~=resume_plan.last
                                 or ctx.batch_record.digest~=resume_plan.digest or ctx.batch_record.version~=resume_plan.version
                                 or ctx.batch_record.count~=resume_plan.count then
-                                fail('This download plan changed. Reopen the unfinished downloads list.');return
+                                fail(plan_changed);return
                             end
                             if not range then fail('The chapter list changed. Please open it again.');return end
                         end

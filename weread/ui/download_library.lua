@@ -419,7 +419,7 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
             {{text=_('Continue download'),callback=action(open({
                 batch=true,resume_plan=entry.record,on_batch_complete=finished,
             }),true)}},
-            {{text=_('Saved E-Ink chapters'),callback=action(open({cached=true}))}},
+            {{text=_('Saved E-Ink chapters'),callback=action(open({cached=true,saved_plan=entry.record}))}},
         }
     end
     buttons[#buttons+1]={{text=_(plan_action(entry)),

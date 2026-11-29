@@ -22,6 +22,11 @@ local function pump(predicate)
         UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
     end
 end
+if input.mode=='offline_task_range' then
+    assert(dofile(assert(arg[1])..'/spec/koreader/offline_network_guard.lua')())
+    dofile(arg[1]..'/spec/koreader/native_direct_task_range_case.lua')(home,scope,settings,pump)
+    print('WEREAD_DIRECT_BATCH='..json.encode{ok=true,mode=input.mode,network_blocked=true});os.exit(0)
+end
 if input.mode=='publication_sync' then
     assert(dofile(assert(arg[1])..'/spec/koreader/offline_network_guard.lua')())
     local cache,crypto=require('weread.lib.native_direct_cache'),require('weread.lib.crypto')

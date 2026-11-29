@@ -26,6 +26,16 @@ local persisted=assert(reopened:read('42',current))
 assert(persisted.revision==initial.revision)
 local range=assert(reopened:range(persisted,catalog))
 assert(range.first==2 and range.last==3)
+local matching={book_id='42',book_version=persisted.version,catalog_sha256=persisted.digest,catalog_count=3,catalog_order=2}
+assert(Plan.matches_saved_chapter(persisted,matching))
+for field,wrong in pairs({book_id='43',book_version=2,catalog_sha256=string.rep('b',64),catalog_count=4,catalog_order=1}) do
+    local previous=matching[field]
+    matching[field]=wrong
+    assert(not Plan.matches_saved_chapter(persisted,matching),'chapter with mismatched '..field..' joined the range')
+    matching[field]=previous
+end
+matching.catalog_order=nil
+assert(not Plan.matches_saved_chapter(persisted,matching),'a chapter with no verified catalog slot joined the range')
 catalog.reading_digest=string.rep('b',64)
 assert(not reopened:range(persisted,catalog),'a changed catalog inherited the saved range')
 assert(not reopened:begin(catalog,nil,nil,current),'an unobserved write replaced the saved plan')
