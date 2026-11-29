@@ -120,6 +120,32 @@ local function held_book(action)
     button.callback();flush_tasks()
     return owner
 end
+local function check_book_menu_key()
+    if not Device:hasDPad() then return end
+    local view = assert(plugin.shelf_view)
+    view:moveFocusTo(1, 1)
+    page_key('Menu')
+    assert(plugin.shelf_view == view and not view._shelf_popup, 'Menu acted on a non-book control')
+    for _ = 1, #view.layout do
+        if view:getFocusedBookId() then break end
+        page_key('Down')
+    end
+    local book = assert(view:getFocusItem().book, 'direction keys could not reach a book')
+    UIManager:forceRePaint()
+    page_key('Menu')
+    local dialog = assert(view._shelf_popup, 'Menu did not open actions for the focused book')
+    assert(dialog.title == book.title, 'Menu acted on the wrong book')
+    page_key('Back')
+    assert(plugin.shelf_view == view and not view._shelf_popup and view:getFocusItem().book == book,
+        'Back did not return to the selected book')
+
+    local cell = view:getFocusItem()
+    local select, opened = cell.callback, false
+    cell.callback = function() opened = true end
+    page_key('Press')
+    cell.callback = select
+    assert(opened and not view._shelf_popup, 'center key did not select the same book after closing its menu')
+end
 local function press(view, label)
     for _, button in ipairs(view._action_buttons) do
         if button.text == require("weread.lib.plugin_util").tr(label) then
@@ -218,6 +244,7 @@ UIManager:forceRePaint()
 store_cell=assert(plugin.shelf_view._item_rows[1])
 assert(store_cell._store_details[1].text:find('8.6',1,true)
     and store_cell._store_details[2].text=='合成推荐理由','offline store lost its cover details')
+check_book_menu_key()
 plugin:closeWeReadUI();plugin.discovery_state=nil
 local category_cache=require('weread.lib.public_discovery_cache'):new(plugin.settings,plugin.client)
 local guest_position=assert(category_cache:read())
@@ -679,6 +706,7 @@ plugin.isNetworkConnected = function() return false end
 plugin.shelf_view.on_display_change("view_mode", "list")
 assert(plugin.shelf_view:itemStatus(plugin.shelf_view.books[1]):find("83%%"), "offline list lost pending progress")
 paint("shelf-progress-list")
+check_book_menu_key()
 local list_owner=held_book('Cancel')
 assert(not list_owner._shelf_popup, 'list hold cancel left its menu open')
 plugin.isNetworkOnline = function() return true end
@@ -812,6 +840,7 @@ plugin.library_db:cacheShelf(books, response.archive)
 plugin:showHome()
 assert(plugin.shelf_view.books[1]._shelf_progress == 83, "home lost account-bound pending progress")
 paint("home-recent")
+check_book_menu_key()
 local home_owner=held_book('Cancel')
 assert(not home_owner._shelf_popup, 'home cover hold cancel left its menu open')
 home_owner=held_book('Shelf status')

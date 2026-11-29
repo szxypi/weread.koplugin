@@ -1650,7 +1650,12 @@ function LibraryView:init()
     self.outer_margin = 0
     self.content_width = self.screen_w
     self.list_width = self.screen_w - 3 * Screen:scaleBySize(6)
-    if Device:hasKeys() then self.key_events.Close = { { Device.input.group.Back } } end
+    if Device:hasKeys() then
+        self.key_events.Close = { { Device.input.group.Back } }
+        if self.mode == "books" and self.on_hold and Device:hasDPad() then
+            self.key_events.BookActions = { { "Menu" } }
+        end
+    end
 
     local header = self:headerBar()
     local actions = self:actionBar(self.actions)
@@ -1788,6 +1793,14 @@ function LibraryView:init()
         self.onNextPage = function(view) return view:turnShelfPage(1) end
         self.onPrevPage = function(view) return view:turnShelfPage(-1) end
     end
+end
+
+function LibraryView:onBookActions()
+    if self._shelf_closed or self._shelf_popup then return false end
+    local item = self:getFocusItem()
+    if not item or not item.book or not item.hold_callback then return false end
+    item.hold_callback()
+    return true
 end
 
 function LibraryView:turnShelfPage(direction)

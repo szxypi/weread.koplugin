@@ -52,6 +52,27 @@ local function button(dialog,label)
     for _,row in ipairs(dialog.buttons or {}) do for _,item in ipairs(row) do if item.text==label then return item end end end
     error('button missing: '..label)
 end
+local function choose_book_action_by_key(book,action)
+    local Event,Key=require('ui/event'),require('device/key')
+    local function press(name) UI:sendEvent(Event:new('KeyPress',Key:new(name,{}))) end
+    local view=assert(host.shelf_view)
+    for _=1,#view.layout do
+        if view:getFocusedBookId()==book.bookId then break end
+        press('Down')
+    end
+    assert(view:getFocusedBookId()==book.bookId,'direction keys did not reach the chosen shelf book')
+    press('Menu')
+    local dialog=assert(view._shelf_popup,'offline book menu did not open')
+    assert(dialog.title==book.title)
+    local label=text(action)
+    for _=1,#dialog.layout do
+        if dialog:getFocusItem().text==label then break end
+        press('Down')
+    end
+    assert(dialog:getFocusItem().text==label,'direction keys did not reach '..action)
+    UI:forceRePaint();press('Press')
+    return view,dialog,press
+end
 local function quick_groups(book)
     local view=assert(host.shelf_view);view.on_hold(book,'books');local dialog=assert(view._shelf_popup)
     assert(dialog:getSize().h<=Device.screen:getHeight(),'book actions exceed the screen')
@@ -122,6 +143,22 @@ if phase=='live' then
     picker:onMenuSelect(entry(picker,text('Save local group books')));pump(function() return host.shelf_view~=view end)
     assert_shelf_cloud();local local_group=host.shelf_groups[#host.shelf_groups]
     assert(local_group.key=='local:1' and #local_group.books==2 and local_group.books[1].bookId=='101' and local_group.books[2].bookId==third_id)
+    if Device:hasDPad() then
+        local key_owner,dialog,press=choose_book_action_by_key(shelf[1],'Local groups for this book')
+        pump(function() return key_owner._shelf_popup and key_owner._shelf_popup~=dialog end)
+        local key_picker=key_owner._shelf_popup
+        assert(entry(key_picker,'本机测试').mandatory=='✓','keyboard picker opened for a different book')
+        press('Back')
+        assert(host.shelf_view==key_owner and not key_owner._shelf_popup and key_owner:getFocusedBookId()=='101',
+            'Back did not restore keyboard navigation on the offline shelf')
+        local Pins=require('weread.lib.local_shelf_pins')
+        key_owner=choose_book_action_by_key(shelf[1],'Pin on this device')
+        pump(function() return host.shelf_view~=key_owner end)
+        assert(Pins.contains(host.library_db:getProfileState(Pins.KEY),shelf[1]),'keyboard pin was not saved')
+        key_owner=choose_book_action_by_key(shelf[1],'Remove local pin')
+        pump(function() return host.shelf_view~=key_owner end)
+        assert(not Pins.contains(host.library_db:getProfileState(Pins.KEY),shelf[1]),'keyboard unpin was not saved')
+    end
     if third_id~='103' then
         -- The same per-book action must work for imported as well as ordinary books.
         view,picker=quick_groups(shelf[3]);assert(entry(picker,'本机测试').mandatory=='✓')
