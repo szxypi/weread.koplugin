@@ -1848,17 +1848,37 @@ function M:showBookMenu(book, options)
     local open_chapter_list = self:safeCallback(_("Chapter list"), function()
         if not footer_current() then return end
         local saved_native=options and options.read_saved_native==true
-        local no_ordinary_catalog=type(book.chapters)~='table' or #book.chapters==0
-        if native_book and (native_only or saved_native
-            or direct_cached and no_ordinary_catalog and not book_link_connected(self)) then
+        if native_book and (native_only or saved_native) then
             return require('weread.ui.native_direct_reading').start(self,book,view,{cached=saved_native or not native_only})
+        end
+        local function show_downloads(message)
+            if not footer_current() or self._weread_suspended then return true end
+            local record,identity_conflict=ReadAccess.load_cached_book(self.settings,book_id)
+            if identity_conflict then return false end
+            local function show_eink()
+                local scope=native_book and self.settings.get_auth_scope and self.settings:get_auth_scope()
+                if not scope or not require('weread.lib.native_direct_cache').book_directory(self.settings,scope.vid,book_id) then return false end
+                return require('weread.ui.native_direct_reading').start(self,book,view,{
+                    cached=true,offline_notice='The online catalog is unavailable. Showing saved chapters.',
+                })
+            end
+            local local_book=record or book
+            if local_book.cached_full_book or local_book.cached_file
+                or type(local_book.cached_chapters)=='table' and next(local_book.cached_chapters)
+                or require('weread.ui.checkpoint_reading').has_plan(self,local_book) then
+                self:showSavedChapters(book_id,view,nil,function()
+                    if not show_eink() then self:showInfo(message) end
+                end)
+                return true
+            end
+            return show_eink()
         end
         self:showChapterList(book, function()
             if not footer_current() then return end
             local latest = ReadAccess.load_cached_book(self.settings,book_id) or book
             if view then UIManager:close(view) end
             self:showBookMenu(latest)
-        end)
+        end,show_downloads)
     end)
     local imported = type(book_id) == "string" and book_id:sub(1, 3) == "CB_"
     local review_action = {
@@ -2460,26 +2480,30 @@ function M:cancelMPDownloadRecovery()
     return require('weread.ui.mp_download_recovery').cancel(self)
 end
 
-local function fetch_chapter_list(self, book, callback, force_refresh, request_current)
+local function fetch_chapter_list(self, book, callback, force_refresh, request_current, on_unavailable)
     if request_current and not request_current() then return end
+    local failed_label=_("Could not load this book’s chapter list. Check your connection and login, then try again.")
+    if on_unavailable and not require('weread.lib.shelf_source').web_access(self.settings)
+        and on_unavailable(failed_label) then return end
     if not self:requireLogin(true, false) then
         return
     end
     local reader_context=require('weread.lib.reader_context')
     local valid_id,requested_id=pcall(reader_context.book_id,book)
     if not valid_id then
-        self:showInfo(_("Could not load this book’s chapter list. Check your connection and login, then try again."))
+        self:showInfo(failed_label)
         return
     end
     local page_current = require('weread.ui.page_scope').capture(self,self.shelf_view)
     local function current() return page_current() and (not request_current or request_current()) end
     local link_only=request_current~=nil
     local chapter_view = force_refresh and self._chapter_list_view or nil
-    self:runOnlineTask(_("Loading chapter list..."), function()
+    local queued=self:runOnlineTask(_("Loading chapter list..."), function()
         local same_id,current_id=pcall(reader_context.book_id,book)
         if not same_id or current_id~=requested_id or not current()
             or chapter_view and (self._chapter_list_view~=chapter_view or chapter_view._catalog_closed) then return end
         require('weread.ui.catalog_request').start(self,book,function(chapters,version)
+            if #chapters==0 and on_unavailable and on_unavailable(failed_label) then return end
             local indexes = self.settings:get_book_indexes()
             local index, conflict = ReadAccess.cached_book_for_update(indexes, requested_id)
             local latest = index and ReadAccess.load_cached_book(self.settings, requested_id)
@@ -2508,11 +2532,15 @@ local function fetch_chapter_list(self, book, callback, force_refresh, request_c
             book.cache_dir = target.cache_dir
             book.chapters = chapters
             callback(chapters,version)
-        end,{current=current,chapter_view=chapter_view,link_only=link_only})
-    end,nil,link_only and {link_only=true} or nil)
+        end,{current=current,chapter_view=chapter_view,link_only=link_only,on_unavailable=on_unavailable})
+    end,nil,link_only and {link_only=true,silent_offline=on_unavailable~=nil} or nil)
+    if queued==false and on_unavailable and current() then
+        local message=_('No saved chapter list. Connect to load it.')
+        if not on_unavailable(message) then self:showInfo(message) end
+    end
 end
 
-function M:loadChapters(book, callback, force_refresh, read_only_cache, request_current)
+function M:loadChapters(book, callback, force_refresh, read_only_cache, request_current, on_unavailable)
     if not force_refresh then
         local book_id = book.book_id or book.bookId
         local cached, source = book.chapters, "inline"
@@ -2545,17 +2573,22 @@ function M:loadChapters(book, callback, force_refresh, read_only_cache, request_
             local in_scope=require('weread.ui.page_scope').capture(self,self.shelf_view)
             local previous=self._chapter_list_view
             local function current()
-                return in_scope() and self._chapter_list_view==previous
+                return not self._weread_suspended and in_scope() and self._chapter_list_view==previous
+                    and (not request_current or request_current())
             end
             local function on_missing()
-                if require('weread.lib.network_link').available(self) then fetch_chapter_list(self,book,callback,false)
-                else self:showInfo(_('No saved chapter list. Connect to load it.')) end
+                if not current() then return end
+                if require('weread.lib.network_link').available(self) then
+                    return fetch_chapter_list(self,book,callback,false,current,on_unavailable)
+                end
+                local message=_('No saved chapter list. Connect to load it.')
+                if not on_unavailable or not on_unavailable(message) then self:showInfo(message) end
             end
             if require('weread.ui.catalog_request').start_saved(self,book,current,callback,on_missing) then return end
             return on_missing()
         end
     end
-    fetch_chapter_list(self,book,callback,force_refresh,request_current)
+    fetch_chapter_list(self,book,callback,force_refresh,request_current,on_unavailable)
 end
 
 -- Match the chapter-opening rules when presenting offline availability.
@@ -2813,7 +2846,7 @@ function M:cancelSavedChapterLoad()
     if job.busy and self.busy_message == job.busy then self:closeBusy() end
 end
 
-function M:showSavedChapters(book_id, detail, reader)
+function M:showSavedChapters(book_id, detail, reader, on_empty)
     if not reader and self._book_detail_view ~= detail then return end
     local page_current = reader and reader.is_current
         or require('weread.ui.page_scope').capture(self, detail, '_book_detail_view')
@@ -2883,6 +2916,7 @@ function M:showSavedChapters(book_id, detail, reader)
         if not request_current() then return end
         local result=finish(success)
         if not result then failed()
+        elseif on_empty and (result.missing or #result.rows==0) then on_empty()
         elseif result.missing then source.missing()
         else show_saved_chapter_list(self,source,result.rows) end
     end
@@ -2892,7 +2926,7 @@ function M:showSavedChapters(book_id, detail, reader)
     if not called or not started then complete(false) end
 end
 
-function M:showChapterList(book, on_close)
+function M:showChapterList(book, on_close, on_unavailable)
     local ChapterListView = require("weread.ui.chapter_list_view")
     local ChapterSearch = require("weread.ui.chapter_search")
     local Popup = require("weread.ui.shelf_popup")
@@ -3049,11 +3083,11 @@ function M:showChapterList(book, on_close)
                 local has_eink=scope and require('weread.lib.native_direct_cache').book_directory(self.settings,scope.vid,id)
                 local local_first=cached_only or has_eink or require('weread.ui.checkpoint_reading').has_plan(self,book)
                 local tested_eink=false
-                local function try_saved_eink(on_unavailable,offer_download)
+                local function try_saved_eink(on_missing,offer_download)
                     if not current() or tested_eink or not uid then return false end
                     tested_eink=true
                     return require('weread.ui.native_direct_reading').start(self,book,view,{
-                        cached=true,saved_chapter_uid=uid,on_saved_unavailable=on_unavailable,
+                        cached=true,saved_chapter_uid=uid,on_saved_unavailable=on_missing,
                         offer_standard_download=offer_download,
                     })
                 end
@@ -3112,7 +3146,7 @@ function M:showChapterList(book, on_close)
     end
     self:loadChapters(book, function(chapters,_,saved_text)
         showCatalog(chapters,nil,saved_text and project(chapters,saved_text))
-    end, false, true)
+    end, false, true, nil, on_unavailable)
 end
 
 function M:showChapterDownloadSelection(book, chapters, on_downloaded)

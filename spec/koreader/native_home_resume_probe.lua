@@ -297,6 +297,50 @@ else
         print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
         return
     end
+    if input.mode=='fallback_eink_catalog_unavailable' or input.mode=='fallback_eink_catalog_limited' then
+        local tr=require('weread.lib.plugin_util').tr
+        assert(require('weread.lib.shelf_source').web_access(host.settings))
+        host.isNetworkConnected=function() return true end
+        host.isNetworkLinkAvailable=host.isNetworkConnected
+        local status=input.mode=='fallback_eink_catalog_limited' and 429 or 503
+        local request_log=home..'/catalog-outage-'..status
+        local reader_url=require('weread.lib.protocol').reader_url(id)
+        host.client.request=function(_,request)
+            assert(request.method=='GET' and request.url==reader_url
+                and request.diagnostic_api=='reader_context' and request.sensitive)
+            local log=assert(io.open(request_log,'a'));assert(log:write(status..'\n'));assert(log:close())
+            return nil,status
+        end
+        local books=host.settings:get('books',{})
+        local book=assert(books[id])
+        book.chapters=nil
+        book.cached_file,book.cached_full_book=nil,nil
+        book.cached_chapters={['37']=home..'/missing-standard-37.epub'}
+        host.settings:set('books',books);assert(host.settings:flush())
+        assert(host.library_db:putChapters(id,{}))
+        assert(not require('weread.lib.content').load_catalog_cache(host.client,host.settings,book))
+        local detail=assert(host:showBookMenu(book))
+        local function open_catalog()
+            for _,button in ipairs(detail._footer_actions) do
+                if button.text==tr('☷ Chapter list') then button:onTapFooterAction();return end
+            end
+            error('book detail omitted the chapter catalog')
+        end
+        UI:forceRePaint();open_catalog()
+        local notice
+        host.showInfo=function(_,message) notice=message end
+        pump(function() return notice or host._native_direct_reading and host._native_direct_reading.menu end)
+        local saved=assert(host._native_direct_reading,notice or 'no alternate chapter list')
+        assert(saved.offline and #saved.menu.item_table==2 and not host._catalog_request and not host._saved_chapter_load
+            and host._book_detail_view==detail and not Reader.instance and not notice)
+        saved.menu:onMenuSelect(saved.menu.item_table[1])
+        pump(function() return Reader.instance and Reader.instance.document.file==input.path end)
+        local anchor_file=assert(io.open(home..'/anchor','rb'));local anchor=anchor_file:read('*a');anchor_file:close()
+        assert(Reader.instance.document:isXPointerInCurrentPage(anchor))
+        local log=assert(io.open(request_log,'r'));assert(log:read('*a')==status..'\n');assert(log:close())
+        print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
+        os.exit(0)
+    end
     if downloads_inventory then
         require('ui/network/manager').isConnected=function() return false end
         host.client.request=function() error('download inventory attempted a network request') end

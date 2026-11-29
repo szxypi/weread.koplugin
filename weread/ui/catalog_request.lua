@@ -105,11 +105,15 @@ end
 
 function M.start(host,book,callback,options)
     options=options or {}
+    local function report_unavailable(message)
+        local notice=_(message or 'Could not load this book’s chapter list. Check your connection and login, then try again.')
+        if not options.on_unavailable or not options.on_unavailable(notice) then host:showInfo(notice) end
+    end
     M.cancel(host)
     local valid,id=pcall(ReaderContext.book_id,book)
     local scope=host.settings:get_auth_scope()
     if not valid or not scope or not Source.web_access(host.settings) then
-        host:showInfo(_('Could not load this book’s chapter list. Check your connection and login, then try again.'))
+        report_unavailable()
         return false
     end
     local ctx={scope=scope,chapter_view=options.chapter_view,api_key=host.settings:get('api_key',''),
@@ -126,7 +130,7 @@ function M.start(host,book,callback,options)
     local function fail(message)
         if host._catalog_request~=ctx then return end
         local live=current();M.cancel(host)
-        if live then host:showInfo(_(message or 'Could not load this book’s chapter list. Check your connection and login, then try again.')) end
+        if live then report_unavailable(message) end
     end
     host:showBusy(_('Loading chapter list...'),function() M.cancel(host) end)
     ctx.busy=host.busy_message

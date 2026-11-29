@@ -208,7 +208,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
     standard_modes = ('standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads')
     fallback_modes = ('fallback_eink_web_unavailable', 'fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
                       'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
-                      'fallback_eink_catalog_online', 'fallback_eink_catalog_badges', 'fallback_eink_catalog_badges_invalid',
+                      'fallback_eink_catalog_online', 'fallback_eink_catalog_unavailable', 'fallback_eink_catalog_limited',
+                      'fallback_eink_catalog_badges', 'fallback_eink_catalog_badges_invalid',
                       'fallback_eink_catalog_badges_standard', 'fallback_eink_reader')
     server = ThreadingHTTPServer(('127.0.0.1', 0), ResumeHandler)
     server.cloud_chapter = None
@@ -270,7 +271,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                     cases = ('record_retry', 'record_outage', 'reopen_outage') if checkpoint_retry_only else (*modes, *fallback_modes, 'switch')
                     if catalog_selection_only:
                         cases = ('record', 'record_standard', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
-                                 'fallback_eink_catalog_online')
+                                 'fallback_eink_catalog_online', 'fallback_eink_catalog_unavailable', 'fallback_eink_catalog_limited')
                     for mode in cases:
                         standard = mode.startswith('standard_')
                         fallback = mode in fallback_modes
@@ -332,6 +333,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
             return
         if catalog_selection_only:
             print('PASS: ordinary chapter catalog opens saved E-Ink copies online and offline at both sizes')
+            print('PASS: missing ordinary catalog falls back to saved E-Ink chapters after HTTP 503 or 429 at both sizes')
             return
         if not read_entries_only:
             print('PASS: E-Ink recovery offers a checked standard download, cancels a slow check and reopens its saved page at both sizes')

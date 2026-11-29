@@ -173,13 +173,17 @@ local function check_saved_chapter_picker(reader, with_standalone)
     assert(not current._saved_chapter_load and not current._saved_chapter_menu)
     current.library_db.getChapterTitlePositions=read_catalog
     assert(reader:getCurrentPage()==before_page)
-    local function picker()
+    local function picker(from_catalog)
         clean(reader)
         local detail_view=assert(current:showBookMenu(book(current)))
-        press(detail_view,'Downloaded chapters')
+        press(detail_view,from_catalog and '☷ Chapter list' or 'Downloaded chapters')
         pump(function() return not current._saved_chapter_load end)
         local menu=assert(current._saved_chapter_menu)
         assert(menu.title==tr('Downloaded chapters'))
+        if from_catalog then
+            assert(current._book_detail_view==detail_view and not current._chapter_list_view and Reader.instance==reader,
+                'the missing catalog did not return the saved list over the same detail')
+        end
         local has_separate_copy=false
         for _,item in ipairs(menu.item_table) do
             if item.chapter and item.chapter.cached_path then has_separate_copy=true;break end
@@ -363,7 +367,7 @@ local function check_saved_chapter_picker(reader, with_standalone)
         local ChapterSearch=require('weread.ui.chapter_search')
         local label,labels=ChapterSearch.label,0
         ChapterSearch.label=function(...) labels=labels+1;return label(...) end
-        menu=picker()
+        menu=picker(true)
         ChapterSearch.label=label
         assert(labels==menu.perpage and labels<#menu.item_table,
             'opening downloaded chapters formatted labels outside its visible page')

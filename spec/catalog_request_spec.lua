@@ -19,7 +19,7 @@ package.loaded['weread.lib.web_authorization']={capture=function() return {
     revision=string.rep(state.cookies.wr_skey=='renewed-synthetic' and 'a' or 'b',64),
     scope={vid='900000',epoch=state.epoch}} end}
 local Catalog=require('weread.ui.catalog_request')
-local function fixture(view)
+local function fixture(view,on_unavailable)
     request,renewals=nil,0
     state={epoch=1,valid=true,catalog=chapters,errors=0,callbacks=0,cancels=0,starts=0}
     state.cookies={wr_vid='900000',wr_skey='synthetic-only'}
@@ -36,7 +36,8 @@ local function fixture(view)
     local book={book_id='900001',title='Book',chapters={{chapterUid='9',title='Old'}}}
     local old=book.chapters
     local function done(result) state.callbacks=state.callbacks+1;state.result=result end
-    assert(Catalog.start(host,book,done,{current=function() return state.valid end,chapter_view=view}))
+    assert(Catalog.start(host,book,done,{current=function() return state.valid end,chapter_view=view,
+        on_unavailable=on_unavailable}))
     return host,book,old
 end
 local function run() local work=state.worker;work.done(work.task()) end
@@ -62,6 +63,16 @@ for _,reason in ipairs({'download_read/rate_limited','sensitive_http_unavailable
     assert(renewals==0 and state.callbacks==0 and state.errors==1 and book.chapters==old,
         'non-401 failure renewed or changed the existing catalog')
 end
+local unavailable
+host,book,old=fixture(nil,function(message) unavailable=message;return true end)
+state.reader_error='download_read/rate_limited';run()
+assert(unavailable=='WeRead is limiting requests. Download stopped. Please try again later.' and state.errors==0
+    and state.callbacks==0 and not host._catalog_request and not host.busy_message and book.chapters==old)
+unavailable=nil
+host=fixture(nil,function(message) unavailable=message;return true end)
+state.reader_error='sensitive_http_unavailable';state.valid=false;run()
+assert(not unavailable and state.errors==0 and state.callbacks==0 and not host._catalog_request,
+    'a stale request offered local downloads on the wrong view')
 local view={}
 host=fixture(view);Catalog.cancel(host,{})
 assert(host._catalog_request,'closing an unrelated chapter view cancelled the request')
