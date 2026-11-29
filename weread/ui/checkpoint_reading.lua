@@ -26,8 +26,8 @@ end
 
 -- Inventory runs in a worker. Stop at the first chapter the reader can
 -- materialize and leave the workspace and its plan untouched.
-function M.has_saved_text(host,entry,current)
-    local target=Recovery.cachedTargets(host,entry,current)
+function M.has_saved_text(host,entry,current,allow_previous_version)
+    local target=Recovery.cachedTargets(host,entry,current,allow_previous_version)
     if not target then return false end
     local lease=Operations.open(root(host,target.book),false)
     if not lease then return false end
@@ -56,7 +56,7 @@ function M.has_saved_text(host,entry,current)
     end)
     local authorized=live()
     lease:release()
-    return authorized and ok and found
+    return authorized and ok and found, target.previous_version==true
 end
 
 function M.list(host,entry,current,skip_uids,probe_receipts,allow_previous_version)

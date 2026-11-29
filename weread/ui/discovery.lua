@@ -173,7 +173,7 @@ function M:showDiscoveryPage(tab, books, options)
         end or home and function() self:showHomeQuickSettings() end),
         on_summary = home and Scope.guard(current, function() self:closeWeReadUI() self:showProfile() end) or nil,
         on_select = Scope.guard(current, function(book)
-            if options.on_select then options.on_select(book)
+            if options.on_select then options.on_select(book, view, current)
             elseif tab == "home" then
                 local id=ShelfSnapshot.persisted_id(book)
                 local stored=id and ReadAccess.cached_book(ReadAccess.book_lookup(self.settings),id)

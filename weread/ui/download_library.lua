@@ -91,10 +91,17 @@ local function collect(host, current)
             end
         end
     end
-    local plans={}
+    local plans,earlier_plans={},{}
     local Checkpoint=require('weread.ui.checkpoint_reading')
     local function live()
         return current() and host.settings:auth_scope_matches(scope)
+    end
+    local function append_text(plan,previous_version)
+        local row=Data.book(plan.book)
+        row._saved_text=true
+        if previous_version then row._saved_text_plan=plan.record.revision end
+        rows[#rows+1]=row
+        listed[row.bookId]=true
     end
     for _entry_index,entry in ipairs(records) do
         local id=entry.record.book_id
@@ -104,12 +111,19 @@ local function collect(host, current)
         books[id]=book
         local plan={book=book,kind=entry.kind,record=entry.record}
         plans[#plans+1]=plan
-        if entry.kind~='eink' and not listed[id] and live() and Checkpoint.has_saved_text(host,plan,live) then
-            local row=Data.book(book)
-            row._saved_text=true
-            rows[#rows+1]=row
-            listed[id]=true
+        if entry.kind~='eink' and not listed[id] and live() then
+            local found,previous_version=Checkpoint.has_saved_text(host,plan,live,true)
+            if found then
+                if not previous_version then
+                    append_text(plan)
+                elseif not earlier_plans[id] or entry.record.version>earlier_plans[id].record.version then
+                    earlier_plans[id]=plan
+                end
+            end
         end
+    end
+    for id,plan in pairs(earlier_plans) do
+        if not listed[id] then append_text(plan,true) end
     end
     local titles = {}
     for _, row in ipairs(rows) do titles[row] = Search.prepare(row.title) or row.bookId end
@@ -143,12 +157,50 @@ local function show_detail(host, book, choose_native)
     return menu
 end
 
-local function open_saved_text(host,book)
+local function show_plan_chapters(host,entry,owner,current,previous_only)
+    local reading=require('weread.ui.checkpoint_reading')
+    local function waiting() return current() and Popup.current(owner,nil) end
+    if not waiting() then return end
+    run(host,waiting,_('Checking saved chapters…'),function()
+        return reading.list(host,entry,waiting,nil,true,true)
+    end,function(result)
+        if not result or not result.rows or previous_only and not result.previous_version then
+            host:showInfo(_('The saved download needs verification. Connect to continue.'))
+            return
+        end
+        local picker
+        local rows=result.rows
+        for i,row in ipairs(rows) do row.row=i end
+        local title=result.previous_version and _('Read saved chapters · Earlier version') or _('Read saved chapters')
+        picker=host:showList(title,rows,
+            _('No verified chapters are available to read offline.'),{
+            subtitle=result.previous_version and _('Reading position is saved for this copy.')
+                or _('Chapter files are checked when opened.'),
+            on_choice=function(item)
+                local function choice_current()
+                    return current() and Popup.current(owner,picker)
+                end
+                if not choice_current() or type(item)~='table' or rows[item.row]~=item then return end
+                reading.open(host,entry.book,item.uid,
+                    {{kind=entry.kind,revision=entry.record.revision,index=item.index,slot=entry.record.slot}},
+                    choice_current,{owner=picker,previous_version=result.previous_version==true})
+            end})
+        if picker then Popup.show(owner,picker,function() end) end
+    end,{cancellable=true})
+end
+
+local function open_saved_text(host,book,previous,view,current)
+    if book._saved_text_plan then
+        if previous and previous.book.bookId==book.bookId then
+            show_plan_chapters(host,previous,view,current,true)
+        else host:showInfo(_('The saved download needs verification. Connect to continue.')) end
+        return
+    end
     local detail=show_detail(host,book)
     if detail then host:showSavedChapters(book.bookId,detail) end
 end
 
-local function show_actions(host, book, view, current, reload)
+local function show_actions(host, book, view, current, reload, previous)
     if view._shelf_popup then return end
     local dialog
     local function action(callback)
@@ -164,7 +216,9 @@ local function show_actions(host, book, view, current, reload)
     local both=standard and native
     local buttons
     if book._saved_text then
-        buttons={{{text=_('Downloaded chapters'),callback=action(function() open_saved_text(host,book) end)}}}
+        buttons={{{text=_('Downloaded chapters'),callback=action(function()
+            open_saved_text(host,book,previous,view,current)
+        end)}}}
     else
         buttons={{{text=_(both and 'Continue reading' or 'Read downloaded copy'),callback=action(function()
             host:readFromBookList(Data.book(book),view,current,true,book._download_eink)
@@ -306,34 +360,7 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
         end
     end
     local function read_saved()
-        local reading=require('weread.ui.checkpoint_reading')
-        local function plan_current() return current() and Popup.current(view,menu) end
-        run(host,plan_current,_('Checking saved chapters…'),function()
-            return reading.list(host,entry,plan_current,nil,true,true)
-        end,function(result)
-            if not result or not result.rows then
-                host:showInfo(_('The saved download needs verification. Connect to continue.'))
-                return
-            end
-            local picker
-            local rows=result.rows
-            for i,row in ipairs(rows) do row.row=i end
-            local title=result.previous_version and _('Read saved chapters · Earlier version') or _('Read saved chapters')
-            picker=host:showList(title,rows,
-                _('No verified chapters are available to read offline.'),{
-                subtitle=result.previous_version and _('Reading position is saved for this copy.')
-                    or _('Chapter files are checked when opened.'),
-                on_choice=function(item)
-                    local function choice_current()
-                        return plan_current() and Popup.current(menu,picker)
-                    end
-                    if not choice_current() or type(item)~='table' or rows[item.row]~=item then return end
-                    reading.open(host,entry.book,item.uid,
-                        {{kind=entry.kind,revision=entry.record.revision,index=item.index,slot=entry.record.slot}},
-                        choice_current,{owner=picker,previous_version=result.previous_version==true})
-                end})
-            if picker then Popup.show(menu,picker,function() end) end
-        end,{cancellable=true})
+        show_plan_chapters(host,entry,menu,function() return current() and Popup.current(view,menu) end)
     end
     local buttons
     if entry.record.saved_only then
@@ -512,10 +539,11 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
         return browse
     end
     local function reload(next_position) load(host, at(next_position)) end
-    local unfinished,saved_plans={},{}
+    local unfinished,saved_plans,by_revision={},{},{}
     for _,entry in ipairs(plans) do
         local list=entry.record.saved_only and saved_plans or unfinished
         list[#list+1]=entry
+        if entry.kind~='eink' then by_revision[entry.record.revision]=entry end
     end
     local function plan_changed(entry,view,menu)
         local browse_position=view:getBrowsePosition()
@@ -656,13 +684,15 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
             }
             Popup.show(view, dialog, function(widget) host:showInputDialog(widget) end)
         end,
-        on_select = function(book)
+        on_select = function(book, view, current)
             cancel_search(host)
-            if book._saved_text then open_saved_text(host,book) else show_detail(host,book) end
+            if book._saved_text then
+                open_saved_text(host,book,by_revision[book._saved_text_plan],view,current)
+            else show_detail(host,book) end
         end,
         on_hold = function(book, view, current)
             cancel_search(host)
-            show_actions(host, book, view, current, reload)
+            show_actions(host, book, view, current, reload, by_revision[book._saved_text_plan])
         end,
     })
     if plan_page and #unfinished>0 then open_plans() end

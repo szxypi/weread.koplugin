@@ -30,10 +30,16 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         return assert(Plan:new(host.library_db,scope,fixture.kind):read(id,current,fixture.slot))
     end
     local plan=task()
-    local function open_task_picker()
+    local function inventory()
         require('weread.ui.download_library').show(host)
         pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
-        local view=host.shelf_view
+        return host.shelf_view
+    end
+    local function book_row(view)
+        for _,row in ipairs(view.books) do if row.bookId==id then return row end end
+    end
+    local function open_task_picker()
+        local view=inventory()
         local label=T(tr(plan.saved_only and 'Saved partial downloads · %1' or 'Unfinished downloads · %1'),1)
         local action
         for _,button in ipairs(view._action_buttons) do if button.text==label then action=button;break end end
@@ -99,7 +105,46 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         preferences.pull_on_open=true
         host.settings:set('sync',preferences);host.settings:flush()
     end
-    local menu=open_task_picker()
+    local regular=book_row(inventory())
+    assert(regular and regular._download_standard and not regular._saved_text,
+        'earlier partial text displaced a standard download')
+    local hidden={}
+    local current_book=book(host)
+    local fs=require('libs/libkoreader-lfs')
+    local function hide(path)
+        if type(path)=='string' and fs.attributes(path,'mode')=='file' then
+            assert(os.rename(path,path..'.hidden'))
+            hidden[#hidden+1]=path
+        end
+    end
+    hide(current_book.cached_full_book)
+    hide(current_book.cached_file)
+    for _,path in pairs(current_book.cached_chapters) do hide(path) end
+    assert(#hidden>0)
+    if setup then
+        local catalog=read(fixture.catalog_backup)
+        write(fixture.catalog_backup,'damaged catalog')
+        assert(not book_row(inventory()),'the inventory offered an earlier task with a damaged catalog')
+        write(fixture.catalog_backup,catalog)
+    end
+    local view=inventory()
+    local download=assert(book_row(view),'the inventory did not offer the verified earlier partial download')
+    assert(download._saved_text and not download._download_standard and not download._download_eink)
+    view.on_search()
+    local search=assert(view._shelf_popup)
+    search:setInputText(setup and download.title or id)
+    search.buttons[1][2].callback()
+    pump(function() return host.shelf_view~=view end)
+    local menu=host.shelf_view
+    assert(#menu.books==1 and menu.books[1].bookId==id,'offline search did not find the earlier partial download')
+    if setup then
+        menu.on_select(menu.books[1])
+    else
+        menu.on_hold(menu.books[1])
+        local action=assert(menu._shelf_popup).buttons[1][1]
+        assert(action.text==tr('Downloaded chapters'))
+        action.callback()
+    end
     pump(function()
         local picker=menu._shelf_popup
         return picker and picker.title==tr('Read saved chapters · Earlier version')
@@ -110,6 +155,7 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
     for _,item in ipairs(picker.item_table) do if item.uid==uid then row=item;break end end
     picker:onMenuSelect(assert(row))
     pump(function() return Reader.instance and Reader.instance.weread:isRetainedChapter() end)
+    for _,path in ipairs(hidden) do assert(os.rename(path..'.hidden',path)) end
     local reader=Reader.instance
     local plugin,document=reader.weread,reader.document
     local function preserved()
@@ -157,6 +203,7 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
     else
         write(evidence..'/checkpoint-previous-version-result.json',Json.encode({
             result='PASS',earlier_epub=true,current_edition_preserved=true,native_page_and_note_restored=true,
+            offline_download_search=true,download_hold_action=true,
         }))
     end
 end
