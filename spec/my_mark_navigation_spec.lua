@@ -181,4 +181,64 @@ end
 local missing_host,missing_owner,missing_f,missing_start=fixture(true,true)
 missing_f.row.abstract=nil;missing_f.row.markText='Fallback highlight';missing_f.row.content='Fallback thought'
 expect(not missing_start() and missing_f.starts==0 and not missing_owner.navigation and not missing_host.busy_message,'missing thought quote fell back to other text')
+-- Going from a native chapter to a verification-ready ordinary checkpoint
+-- must use the same book edition before starting the network fallback.
+local native_entry={book_id='41',chapter_uid='1',book_version=7,file_id='native-origin'}
+package.loaded['weread.lib.native_direct_path']={contains=function() return true end}
+package.loaded['weread.lib.native_direct_cache']={
+    identify=function() return native_entry end,valid_entry=function(value) return value==native_entry end,
+}
+package.loaded['weread.lib.book_file_identity']={read_document=function() return native_entry end}
+package.loaded['weread.lib.personal_mark_task']={}
+package.loaded['weread.lib.mark_edit_contract']={}
+local candidate={kind='standard',revision=string.rep('1',32),index=2}
+for _,version in ipairs({7,6}) do
+    host,owner,f,start,complete=fixture(true)
+    host.library_db.getProfileState=function() return nil end
+    owner.scope.vid='42'
+    owner.menu={}
+    local transport={}
+    package.loaded['weread.lib.native_direct_note_target']={resolve=function(_,_,_,entry,_,_,_,online)
+        assert(entry==native_entry)
+        transport[#transport+1]=online
+        return nil,online and 'unavailable' or 'not_saved'
+    end}
+    package.loaded['weread.ui.checkpoint_reading']={
+        find=function(_,id,uid,scope,guard)
+            assert(id==owner.id and uid=='2' and scope==owner.scope and guard())
+            return {candidate}
+        end,
+        open=function(_,book,uid,plans,current,options)
+            assert(book.book_id==owner.id and uid=='2' and plans[1]==candidate and current())
+            local result=options.bind('/checkpoint.epub.pending')
+            if result then return options.on_ready('/checkpoint.epub',result) end
+            return options.on_unavailable()
+        end,
+    }
+    Target.bind_file=function(path)
+        local result=bound(path);result.identity.book_version=version
+        return result
+    end
+    expect(start(),'native cross-chapter lookup did not start')
+    complete();complete()
+    expect(transport[1]==false,'native note tried a network request before the local checkpoint')
+    if version==7 then
+        expect(#transport==1 and f.opened=='/checkpoint.epub','an exact checkpoint did not open across readers')
+    else
+        expect(not f.opened,'a different checkpoint edition was accepted')
+        complete()
+        expect(transport[2]==true and not f.opened and not owner.navigation,'native fallback did not keep its original behavior')
+    end
+end
+host,owner,f,start,complete=fixture(false)
+owner.scope.vid='42'
+host.library_db.getProfileState=function() return nil end
+f.row={type=0,chapterUid=2,range='15',bookmarkId='synthetic-point'}
+f.missing,f.online=true,false
+local probed=false
+package.loaded['weread.ui.checkpoint_reading']={find=function() probed=true end}
+expect(start(),'bookmark lookup did not start')
+complete()
+expect(not probed and not f.opened and not owner.navigation,
+    'a bare bookmark offset was applied to a newly generated EPUB')
 print('my_mark_navigation_spec: '..checks..' ownership, local navigation, handoff and download checks passed')

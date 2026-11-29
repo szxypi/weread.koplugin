@@ -30,6 +30,13 @@ local ok,reason=pcall(function()
     local synthetic=os.getenv('WEREAD_MARKNAV_SYNTHETIC')=='1'
     local no_catalog=input.no_catalog==true
     local partial_book=input.partial_book==true
+    local checkpoint=input.checkpoint
+    assert(checkpoint==os.getenv('WEREAD_NOTE_CHECKPOINT'))
+    if checkpoint then
+        assert((checkpoint=='standard' or checkpoint=='selected') and synthetic and not downloading
+            and not personal and not no_catalog and not partial_book)
+        report.checkpoint_verified,report.unmatched_note_preserved=false,false
+    end
     assert(not (no_catalog or partial_book) or synthetic and not downloading and not personal)
     assert((input.synthetic==true)==synthetic)
     if synthetic then assert(input.owner=='900000' and (input.book_id=='900001' or input.book_id=='CB_SyntheticNotes')) end
@@ -96,7 +103,7 @@ local ok,reason=pcall(function()
         if not index then dom_reason=why;return index,why end
         local locate=index.locate_anchor
         local endpoints=index._endpoints
-        local checkpoint=index._page_checkpoint
+        local page_checkpoint=index._page_checkpoint
         local extract=index._extract
         index._extract=function(self,...)
             local text=extract(self,...)
@@ -130,7 +137,7 @@ local ok,reason=pcall(function()
         end
         index._page_checkpoint=function(self,...)
             dom_phase='checkpoint'
-            local value=checkpoint(self,...)
+            local value=page_checkpoint(self,...)
             dom_phase='endpoints'
             return value
         end
@@ -178,6 +185,14 @@ local ok,reason=pcall(function()
     end
     local Content=require('weread.lib.content');local Source=require('weread.lib.position_source');local Identity=require('weread.lib.book_file_identity')
     local id=input.book_id;local book=plugin.settings:get_book(id)
+    local plan_store,plan_revision
+    local function unchanged_plan()
+        return assert(plan_store:read(id,function() return true end)).revision==plan_revision
+    end
+    if checkpoint then
+        plan_store=require('weread.lib.native_direct_batch_plan'):new(
+            plugin.library_db,assert(plugin.settings:get_auth_scope()),checkpoint)
+    end
     local prior={book_id=id,chapter_uid='1',chapter_offset=19,percent=12}
     local function seed_pending(record)
         record.pending_upload_account=plugin.library_db:accountKey()
@@ -215,11 +230,36 @@ local ok,reason=pcall(function()
                 book.chapters={chapters[1],chapters[2],{chapterUid='3',chapterIdx=3,title='未下载章节',wordCount=1000}}
             end
         end
-        book.cached_full_book=Content.save_book_epub(plugin.settings,book,chapters,bodies,'navigation-full',{},nil,nil,Identity.capture(book),sources)
-        report.source_files=1
-        for index,chapter in ipairs(chapters) do
-            local path=Content.save_book_epub(plugin.settings,book,{chapter},bodies,'navigation-'..index,{},nil,nil,Identity.capture(book),sources)
-            book.cached_chapters[tostring(chapter.chapterUid)]=path;report.source_files=report.source_files+1
+        if checkpoint then
+            local Plan=require('weread.lib.native_direct_batch_plan')
+            local missing={chapterUid='3',chapterIdx=3,title='未完成的合成章节',wordCount=1000}
+            local selection={chapters[1],chapters[2],missing}
+            book.chapters=checkpoint=='selected'
+                and {chapters[1],{chapterUid='4',chapterIdx=4,title='未选择章节'},chapters[2],missing} or selection
+            local candidate=assert(Plan.standard_catalog(id,book.bookVersion,selection))
+            local lease=assert(require('weread.lib.book_operation').prepare(Content.book_resolved_dir(plugin.settings,id,book)))
+            local record=assert(plan_store:begin(candidate,nil,nil,function() return true end))
+            plan_revision=record.revision
+            local marker=checkpoint=='selected'
+                and require('weread.lib.crypto').sha256_hex(plan_store.account..':'..candidate.reading_digest)
+            local workspace=assert(Content.open_full_download_workspace(plugin.settings,book,marker))
+            workspace.checkpoint_scope=assert(plan_store:checkpointScope(record))
+            assert(Content.save_full_download_css(workspace,''))
+            for index,chapter in ipairs(chapters) do
+                local uid=chapter.chapterUid
+                local source=assert(Content.store_position_source(workspace,book,chapter,sources[uid]))
+                assert(Content.save_full_download_chapter(workspace,chapter,index,bodies[uid],book.bookVersion,source))
+            end
+            lease:release()
+            assert(plugin.library_db:putChapters(id,book.chapters))
+            assert(not plugin:bookRecordHasDownload(book))
+        else
+            book.cached_full_book=Content.save_book_epub(plugin.settings,book,chapters,bodies,'navigation-full',{},nil,nil,Identity.capture(book),sources)
+            report.source_files=1
+            for index,chapter in ipairs(chapters) do
+                local path=Content.save_book_epub(plugin.settings,book,{chapter},bodies,'navigation-'..index,{},nil,nil,Identity.capture(book),sources)
+                book.cached_chapters[tostring(chapter.chapterUid)]=path;report.source_files=report.source_files+1
+            end
         end
         if no_catalog then
             seed_pending(book)
@@ -228,8 +268,9 @@ local ok,reason=pcall(function()
         end
         local books=plugin.settings:get('books',{});books[id]=book;plugin.settings:set('books',books);plugin.settings:flush()
         assert(require('weread.lib.my_cloud_marks_store'):new(plugin.library_db,plugin.client,thoughts and 'thoughts' or nil):write(input.model))
-    elseif downloading then
+    elseif downloading or checkpoint then
         assert(book and not book.cached_full_book and type(book.cached_chapters)=='table')
+        if checkpoint then plan_revision=assert(plan_store:read(id,function() return true end)).revision end
         report.source_files=#input.chapters
     else
         assert(book and book.cached_full_book)
@@ -280,6 +321,7 @@ local ok,reason=pcall(function()
     local function file_bytes(path) local f=assert(io.open(path,'rb'));local bytes=f:read('*a');f:close();return bytes end
     for _i,row in ipairs(entries) do
         local requests_before=tonumber(counters[0]);local uid=tostring(row.chapterUid)
+        local old_copy=checkpoint and assert(plugin.settings:get_book(id)).cached_chapters[uid]
         if not reader then
             plugin:showBookMenu(book)
             local detail=assert(plugin._book_detail_view);local entry
@@ -293,6 +335,23 @@ local ok,reason=pcall(function()
         assert(index);menu:onGotoPage(menu:getPageNumber(index));menu:onMenuSelect(menu.item_table[index]);UI:forceRePaint()
         local popup=assert(menu._shelf_popup);local button=assert(popup.button_table:getButtonById(thoughts and 'open_thought_quote' or bookmarks and 'open_bookmark' or 'open_highlight'))
         if _i==1 then shot('highlight') end
+        if checkpoint and mode=='live' and _i==1 then
+            local displayed=assert(menu.item_table[index].note)
+            local key=thoughts and 'abstract' or 'markText'
+            local original=displayed[key]
+            local notice
+            local show=plugin.showInfo
+            plugin.showInfo=function(_,value) notice=value end
+            displayed[key]='这一段合成引用与原来的文字不一致，定位应停在当前页面。'
+            button:onTapSelectButton()
+            wait(function() return notice and not owner.navigation end)
+            assert(not require('apps/reader/readerui').instance
+                and not next(assert(plugin.settings:get_book(id)).cached_chapters)
+                and unchanged_plan() and counters[0]==0)
+            displayed[key]=original
+            plugin.showInfo=show
+            report.unmatched_note_preserved=true
+        end
         if downloading then
             button:onTapSelectButton()
             if mode=='live' and not downloaded[uid] then
@@ -382,6 +441,13 @@ local ok,reason=pcall(function()
                 assert(path==reader.document.file and not record.cached_full_book);report.source_files=report.source_files+1
             else assert(tonumber(counters[0])==requests_before) end
         else assert(counters[0]==0) end
+        if checkpoint then
+            local record=assert(plugin.settings:get_book(id))
+            local path=assert(record.cached_chapters[uid])
+            assert(path==reader.document.file and path:find('-saved-',1,true)
+                and not record.cached_full_book and unchanged_plan())
+            if old_copy then assert(old_copy==path) else report.source_files=report.source_files+1 end
+        end
         if personal then
             local origin=reader.document:getXPointer();local native_notes=json.encode(reader.annotation.annotations)
             local bytes=file_bytes(reader.document.file)
@@ -424,6 +490,7 @@ local ok,reason=pcall(function()
         if _i==1 then shot('located') end
     end
     report.exact_targets=true;report.phase='close'
+    if checkpoint then report.checkpoint_verified=unchanged_plan() and report.source_files==#input.chapters end
     if personal then
         assert(report.personal_spans==#entries)
         report.personal_display=true;report.personal_native_text=true;report.personal_position_notes_unchanged=true;report.personal_file_unchanged=true

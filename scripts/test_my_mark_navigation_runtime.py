@@ -22,11 +22,12 @@ def main():
     cached=parser.add_mutually_exclusive_group()
     cached.add_argument('--no-catalog',action='store_true',help='locate saved notes using only the downloaded EPUB source')
     cached.add_argument('--partial-book',action='store_true',help='locate saved notes in a book with some chapters downloaded')
+    cached.add_argument('--checkpoint',choices=('standard','selected'),help='locate notes from a paused download without an EPUB')
     parser.add_argument('--download-missing',action='store_true');parser.add_argument('--variant',choices=['thoughts','bookmarks']);parser.add_argument('--personal-display',action='store_true');parser.add_argument('--txt',action='store_true');parser.add_argument('--txt-utf16',action='store_true');parser.add_argument('--width',type=int,default=600);parser.add_argument('--height',type=int,default=800);parser.add_argument('--dpi',type=int,default=167);args=parser.parse_args()
     if args.imported and args.download_missing:parser.error('imported fixture uses cached navigation')
     if args.txt and not args.imported:parser.error('TXT fixture requires an imported book')
     if args.txt_utf16 and not args.txt:parser.error('UTF-16 range requires TXT')
-    if (args.no_catalog or args.partial_book) and (args.download_missing or args.personal_display):
+    if (args.no_catalog or args.partial_book or args.checkpoint) and (args.download_missing or args.personal_display):
         parser.error('incomplete book fixtures use cached note navigation')
     root=args.run_dir.resolve();root.mkdir(parents=True,exist_ok=False);repo=Path(__file__).resolve().parent.parent
     candidate=root/'candidate.zip';subprocess.run(['bash',str(repo/'scripts/package_release.sh'),str(candidate)],capture_output=True,check=True)
@@ -67,10 +68,12 @@ def main():
     payload=dict(book_id=book_id,owner='900000',synthetic=True,model=model,chapters=chapters)
     if args.no_catalog:payload['no_catalog']=True
     if args.partial_book:payload['partial_book']=True
+    if args.checkpoint:payload['checkpoint']=args.checkpoint
     command=['python3',str(repo/'scripts/run_my_mark_navigation_ui.py'),'--koreader',str(args.koreader),'--candidate',str(candidate),'--synthetic',
         '--screenshots',str(root/'screenshots'),'--width',str(args.width),'--height',str(args.height),'--dpi',str(args.dpi)]
     if args.variant:payload['variant']=args.variant;command.extend(['--variant',args.variant])
     if args.personal_display:command.append('--personal-display')
+    if args.checkpoint:command.extend(['--checkpoint',args.checkpoint])
     server=None
     try:
         if args.download_missing:
@@ -88,7 +91,7 @@ def main():
     result=json.loads(child.stdout.split(frame)[1]);result=result['report'] if args.download_missing else result
     (root/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
     assert child.returncode==0 and result['result']=='PASS' and result['profile_removed'] and result['installed_bytes_match'],result
-    for row,mode in zip(result['stages'],('live','reopen')):validate(row,mode,6,2,shots=True,download=args.download_missing,personal=args.personal_display)
+    for row,mode in zip(result['stages'],('live','reopen')):validate(row,mode,6,2,shots=True,download=args.download_missing,personal=args.personal_display,checkpoint=bool(args.checkpoint))
     if server:assert not any(path in {'/web/book/read','/login','/web/login/renewal','/review/add','/review/useredit','/review/delete'} for path,_query in server.request_totals)
     print(json.dumps(result))
 

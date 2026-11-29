@@ -280,29 +280,37 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
             if not called or not accepted then fail() end
         end)
     end
-    handle=function(result)
-        if type(result)~='table' or result.request_id~=job.request_id then fail();return end
-        if local_source_sha and (not result.position or result.position.raw_sha256~=local_source_sha) then fail();return end
-        if result.position and result.identity and result.file then open_bound(host,owner,job,result,current);return end
-        if owner.local_search then
-            if not job.checkpoint or job.checkpoint_owner or not owner.menu then fail();return end
-            close_busy(host,job)
-            job.checkpoint_owner=owner.menu
-            return require('weread.ui.checkpoint_reading').open(host,book,tostring(job.row.chapterUid),
-                {job.checkpoint},current,{
-                    owner=job.checkpoint_owner,
-                    on_cancel=function() if owner.navigation==job then M.cancel(host,owner) end end,
-                    on_unavailable=fail,
-                    bind=function(path)
-                        local bound=Target.bind_file(path,owner.id,job.row,job.request_id)
-                        if bound.position then return bound end
-                    end,
-                    on_ready=function(path,bound)
-                        bound.file=path
-                        return handle(bound)
-                    end,
-                })
-        end
+    local function usable(result)
+        return type(result)=='table' and result.position and result.identity and result.file
+            and (not local_source_sha or result.position.raw_sha256==local_source_sha)
+    end
+    local function find_checkpoints()
+        if owner.search_results or local_direct or not owner.scope or not host.library_db
+            or not host.library_db.getProfileState
+            or frozen.type==0 and not local_source_sha and not BookmarkTarget.can_locate(frozen,true) then return end
+        return require('weread.ui.checkpoint_reading').find(host,owner.id,tostring(frozen.chapterUid),owner.scope,
+            function() return scope_current(host,owner) and owner_key(host)==owner.account end)
+    end
+    local function open_checkpoint(candidates,on_unavailable,version)
+        close_busy(host,job)
+        job.checkpoint_owner=owner.menu or owner
+        return require('weread.ui.checkpoint_reading').open(host,book,tostring(frozen.chapterUid),
+            candidates,current,{
+                owner=job.checkpoint_owner,
+                on_cancel=function() if owner.navigation==job then M.cancel(host,owner) end end,
+                on_unavailable=on_unavailable,
+                bind=function(path)
+                    local bound=Target.bind_file(path,owner.id,frozen,job.request_id)
+                    if usable(bound) and (not version or bound.identity.book_version==version) then return bound end
+                end,
+                on_ready=function(path,bound)
+                    bound.file=path
+                    return open_bound(host,owner,job,bound,current)
+                end,
+            })
+    end
+    local function unavailable()
+        if owner.local_search or local_source_sha then fail();return end
         if job.download_attempted or not host:isNetworkOnline() then fail();return end
         close_busy(host,job)
         local confirm
@@ -319,12 +327,21 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
             cancel_callback=function() if owner.navigation==job and job.confirm==confirm then job.confirm=nil;M.cancel(host,owner) end end}
         job.confirm=confirm;UI:show(confirm)
     end
+    handle=function(result)
+        if type(result)~='table' or result.request_id~=job.request_id then fail();return end
+        if usable(result) then return open_bound(host,owner,job,result,current) end
+        local candidates=job.checkpoint and {job.checkpoint} or result.checkpoints
+        if candidates and not job.checkpoint_owner then return open_checkpoint(candidates,unavailable) end
+        return unavailable()
+    end
     launch=function(file)
         return run(function()
-            if file then return Target.bind_file(file,owner.id,job.row,job.request_id) end
+            if file then return Target.bind_file(file,owner.id,frozen,job.request_id) end
             local doc=host.ui and host.ui.document
             local path=doc and tostring(host:detectWeReadBook() or '')==owner.id and doc.file or nil
-            return Target.resolve(book,path,job.row,job.request_id)
+            local result=Target.resolve(book,path,frozen,job.request_id)
+            if type(result)=='table' and not usable(result) then result.checkpoints=find_checkpoints() end
+            return result
         end,handle)
     end
     -- Native single-chapter files do not carry the Web archive metadata used
@@ -420,30 +437,43 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct)
                     and require('weread.lib.protocol').utf8_substr(value,#value)==value and value or ''
             end
             local target_book={book_id=owner.id,title=safe_text(book.title),author=safe_text(book.author)}
-            local online=not local_source_sha and host.isNetworkOnline and host:isNetworkOnline() or false
-            run(function()
-                local resolved,why=require('weread.lib.native_direct_note_target').resolve(host.client,host.settings,
-                    host.library_db,entry,file,target_book,mark,online,function() return host.settings:auth_scope_matches(owner.scope) end,
-                    local_source_sha)
-                return resolved or {error=why or 'unavailable'}
-            end,function(result)
-                if not file_current(entry) then fail();return end
-                local target=type(result)=='table' and result.entry
-                if not target or not Cache.valid_entry(target,owner.id,owner.scope.vid)
-                    or target.chapter_uid~=tostring(mark.chapterUid) or target.book_version~=entry.book_version
-                    or target.catalog_sha256~=entry.catalog_sha256 or target.catalog_count~=entry.catalog_count
-                    or not require('weread.lib.native_direct_path').contains(host.settings,result.path) then
-                    local reason=type(result)=='table' and result.error
-                    fail(reason=='not_saved' and 'The target chapter or its verified source is unavailable offline. Connect and try again.'
-                        or reason=='ambiguous' and 'Multiple saved versions of the target chapter disagree. Connect and try again.'
-                        or reason=='catalog_missing' and 'Chapter order is unavailable. Reopen this chapter online to update it.'
-                        or reason=='catalog_changed' and 'The chapter list changed. Please open it again.'
-                        or reason=='not_entitled' and 'The cloud chapter is not available to this account.'
-                        or reason=='rate_limited' and 'WeRead is limiting requests. Please try again later.'
-                        or reason=='auth_expired' and 'E-Ink authorization expired. Please authorize again.' or nil);return
-                end
-                open_direct_target(host,owner,job,result,current,local_source_sha)
-            end)
+            local Resolver=require('weread.lib.native_direct_note_target')
+            local function resolve(check_saved)
+                run(function()
+                    local candidates=check_saved and entry.book_version>0 and find_checkpoints()
+                    -- Resolve the native cache first and permit online work
+                    -- only once the local copies have been tried.
+                    local online=not candidates and not local_source_sha
+                        and host.isNetworkOnline and host:isNetworkOnline() or false
+                    local resolved,why=Resolver.resolve(host.client,host.settings,
+                        host.library_db,entry,file,target_book,mark,online,function() return scope_current(host,owner) end,
+                        local_source_sha)
+                    return resolved or {error=why or 'unavailable',checkpoints=why=='not_saved' and candidates or nil}
+                end,function(result)
+                    if not file_current(entry) then fail();return end
+                    local target=type(result)=='table' and result.entry
+                    if not target or not Cache.valid_entry(target,owner.id,owner.scope.vid)
+                        or target.chapter_uid~=tostring(mark.chapterUid) or target.book_version~=entry.book_version
+                        or target.catalog_sha256~=entry.catalog_sha256 or target.catalog_count~=entry.catalog_count
+                        or not require('weread.lib.native_direct_path').contains(host.settings,result.path) then
+                        local reason=type(result)=='table' and result.error
+                        if reason=='not_saved' and result.checkpoints and not job.checkpoint_owner then
+                            return open_checkpoint(result.checkpoints,function()
+                                if file_current(entry) then busy();resolve(false) else M.cancel(host,owner) end
+                            end,entry.book_version)
+                        end
+                        fail(reason=='not_saved' and 'The target chapter or its verified source is unavailable offline. Connect and try again.'
+                            or reason=='ambiguous' and 'Multiple saved versions of the target chapter disagree. Connect and try again.'
+                            or reason=='catalog_missing' and 'Chapter order is unavailable. Reopen this chapter online to update it.'
+                            or reason=='catalog_changed' and 'The chapter list changed. Please open it again.'
+                            or reason=='not_entitled' and 'The cloud chapter is not available to this account.'
+                            or reason=='rate_limited' and 'WeRead is limiting requests. Please try again later.'
+                            or reason=='auth_expired' and 'E-Ink authorization expired. Please authorize again.' or nil);return
+                    end
+                    open_direct_target(host,owner,job,result,current,local_source_sha)
+                end)
+            end
+            resolve(true)
         end
         busy()
         if local_direct then
