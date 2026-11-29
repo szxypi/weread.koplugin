@@ -1,0 +1,98 @@
+package.path='./?.lua;'..package.path
+local Transfer=require('weread.lib.search_catalog_transfer')
+
+-- Fixture tokens let the ordinary Lua suite check framing without KOReader's
+-- JSON module. The long-book integration uses the real JSON codec.
+local codec,objects={},{}
+function codec:json_encode(value)
+    objects[#objects+1]=value
+    local padding=type(value.title)=='string' and #value.title or 0
+    for _,row in ipairs(value) do
+        padding=padding+(type(row)=='table' and type(row.title)=='string' and #row.title or 0)
+    end
+    return tostring(#objects)..('x'):rep(padding)
+end
+function codec:json_decode(token)
+    return objects[tonumber(token:match('^%d+'))]
+end
+local function record(tag,value) return tag..codec:json_encode(value)..'\n' end
+local function drain(result)
+    while type(result)=='function' do result=result() end
+    return result
+end
+local function write(result,previous)
+    local blocks={}
+    assert(Transfer.write(codec,result,function(block) blocks[#blocks+1]=block;return true end,previous))
+    return table.concat(blocks)
+end
+local function read(wire,step,previous)
+    local receive,finish=Transfer.reader(codec,previous)
+    for offset=1,#wire,step do assert(drain(receive(wire:sub(offset,offset+step-1)))) end
+    assert(not finish(false))
+    return assert(finish(true))
+end
+
+local catalog,entries={},{}
+for index=1,70 do
+    local uid=index==70 and '9007199254740993' or tostring(index)
+    catalog[index]={chapterUid=uid,title='标题 📖 '..index,level=1,saved_text=index==1 or nil}
+    entries[index]={uid=uid,paths={'/book.epub'},title=catalog[index].title}
+end
+catalog[1].title=('a'):rep(20000)
+catalog[2].title=('b'):rep(9000)
+catalog[3].title=('c'):rep(9000)
+entries[1].checkpoint={kind='selected',revision=('a'):rep(32),index=1}
+local payload={chapters=catalog,queue=entries,full='/book.epub',missing=2,total=72,catalog_from_download=true}
+local wire=write(payload)
+assert(wire:find('\nC',1,true) and wire:find('\nc',1,true) and wire:find('\nQ',1,true))
+for line in wire:gmatch('[^\n]+\n') do
+    if line:match('^[CQ]') then assert(#line<=Transfer.MAX_BATCH_LINE) end
+end
+local receive,finish=Transfer.reader(codec)
+local continuation=receive(wire)
+assert(type(continuation)=='function' and not finish(true),'published a catalog without yielding')
+assert(drain(continuation) and #finish(true).queue==#entries)
+for _,step in ipairs({29,16384,65536}) do
+    local received=read(wire,step)
+    assert(received.chapters[1].saved_text and received.chapters[1].title==catalog[1].title)
+    assert(#received.queue==70 and received.total==72 and received.catalog_from_download)
+    for index,entry in ipairs(received.queue) do
+        assert(entry.uid==entries[index].uid and entry.title==catalog[index].title)
+        assert(entry.paths[1]=='/book.epub' and received.titles[entry.uid]==entry.title)
+    end
+    assert(received.queue[1].checkpoint.revision==entries[1].checkpoint.revision)
+end
+
+local previous={{uid='1',title='Old chapter',paths={'/legacy.epub'},checkpoint=entries[1].checkpoint}}
+local discovered={queue={{uid='1',title='Old chapter',archive={uid='1'}},
+    {uid='2',title='New chapter',archive={uid='2'}}},
+    full='/book.epub',missing=0,total=2,discovered=true,discovery_incomplete=false}
+local restored=read(write(discovered,previous),3,previous)
+assert(restored.discovered and restored.queue[1].archive.uid=='1' and restored.queue[1].paths==previous[1].paths)
+assert(restored.queue[2].title=='New chapter' and restored.queue[2].paths[1]=='/book.epub')
+
+local valid_header=record('h',{chapters=1})
+local valid_row=record('c',catalog[2])
+local too_many={}
+for i=1,Transfer.MAX_BATCH_ROWS+1 do too_many[i]=catalog[i+3] end
+local header=record('h',{entries=2,missing=0,total=2})
+local one={uid='1',title='Chapter',paths={'/book.epub'}}
+for _,invalid in ipairs({
+    valid_header..valid_row,
+    valid_header..'end\n',
+    valid_header..valid_row..'end\ntrailing',
+    valid_header..record('C',{})..'end\n',
+    valid_header..record('C',{catalog[2],extra=true})..'end\n',
+    valid_header..record('C',too_many)..'end\n',
+    valid_header..record('C',{catalog[1]})..'end\n',
+    valid_header..record('C',{false})..'end\n',
+    header..record('Q',{one,one})..'end\n',
+}) do
+    receive,finish=Transfer.reader(codec)
+    drain(receive(invalid))
+    assert(not finish(true),'an invalid stream published a catalog')
+end
+assert(read(write({chapters={catalog[2]}}),7).queue==nil)
+assert(not Transfer.write(codec,{chapters={{title=('x'):rep(128*1024)}}},function() return true end))
+assert(not Transfer.write(codec,payload,function() return false end))
+print('search_catalog_transfer_spec: bounded batches, fragmented frames and cancellation')

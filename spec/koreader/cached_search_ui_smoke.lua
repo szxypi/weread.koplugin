@@ -433,6 +433,7 @@ if full then Search.discover=function(...) socket.sleep(.8);return original_disc
 else Search.scan=function(...) socket.sleep(.8);return original(...) end end
 local owner=plugin._cached_book_search_owner
 local discovery_frames,max_discovery_frame=0,0
+local transfer=require('weread.lib.search_catalog_transfer')
 local decode=Client.json_decode
 if long_full then
     function Client:json_decode(bytes,...)
@@ -471,8 +472,9 @@ assert(plugin.busy_message==resumed_busy,'preparation and scanning repainted the
 plugin.ensureChaptersLoaded,plugin.getFullBookCachePath=ensure,full_path
 local initial_queue=owner.queue
 if long_full then
-    wait(function() return discovery_frames>=64 end)
-    assert(discovery_frames<long_full and owner.discovery_pending and owner.queue==initial_queue,
+    wait(function() return discovery_frames>=4 end)
+    assert(discovery_frames<math.ceil(long_full/transfer.MAX_BATCH_ROWS)
+        and owner.discovery_pending and owner.queue==initial_queue,
         'archive index was applied before the full stream was delivered')
 end
 local scan_pid=owner.worker.job.pid;assert(plugin.busy_message);plugin.busy_message:onTapClose()
