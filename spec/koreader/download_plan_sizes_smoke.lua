@@ -58,12 +58,15 @@ return function(host,evidence)
     host.showInfo=original_info
     local view=host.shelf_view
     assert(view and view._discovery_tab=='downloads','queue inventory did not publish a view')
-    local label=Util.T(tr('Unfinished downloads · %1'),count)
-    local queue
-    for _,button in ipairs(view._action_buttons) do if button.text==label then queue=button;break end end
-    UI:forceRePaint();assert(queue):onTapSelectButton()
-    pump(function() return view._shelf_popup~=nil or #read_scans()>0 end)
-    local menu=assert(view._shelf_popup,'queue waited for size measurement')
+    local function open_queue(owner,total)
+        local label=Util.T(tr('Unfinished downloads · %1'),total)
+        local queue
+        for _,button in ipairs(owner._action_buttons) do if button.text==label then queue=button;break end end
+        UI:forceRePaint();assert(queue):onTapSelectButton()
+        pump(function() return owner._shelf_popup~=nil end)
+        return owner._shelf_popup
+    end
+    local menu=assert(open_queue(view,count),'queue waited for size measurement')
     assert(menu.title==tr('Unfinished downloads') and #menu.item_table==count and menu.page_num>2)
     assert(menu.item_table[1].text:find(Util.T(tr('Book ID: %1'),records[1].book_id),1,true),
         'the queue lost a task without cached book metadata')
@@ -120,6 +123,35 @@ return function(host,evidence)
     local closing=assert(host._download_library_job)
     Popup.close(view)
     assert(not closing.worker.job and not host._download_library_job)
+
+    Plans.list=function(store)
+        return store.kind=='eink' and {{book_id='42',count=3,first=1,last=2}} or {}
+    end
+    local Native=require('weread.ui.native_direct_reading')
+    local original_start,original_detail,original_transient=Native.start,host.showBookMenu,host.showTransientInfo
+    local native_notice,opened
+    local detail={}
+    Native.start=function(_,book,owner,options)
+        assert(owner==detail and book.bookId=='42' and options.cached==true)
+        opened=true
+    end
+    host.showBookMenu=function(_,book,options)
+        assert(book.bookId=='42' and options.read_saved_native==true)
+        return detail
+    end
+    host.showTransientInfo=function(_,text) native_notice=text end
+    Downloads.show(host)
+    pump(function() return not host._download_library_job end)
+    view=assert(host.shelf_view)
+    menu=open_queue(view,1)
+    actions=action(1,'Continue download')
+    pump(function() return native_notice or view._shelf_popup~=menu end)
+    assert(native_notice==tr('Connect to continue the download. You can still read saved chapters.')
+        and view._shelf_popup==menu and menu._shelf_popup==actions and not opened)
+    assert(actions.buttons[2][1].text==tr('Saved E-Ink chapters'))
+    actions.buttons[2][1].callback()
+    pump(function() return opened end)
+    Native.start,host.showBookMenu,host.showTransientInfo=original_start,original_detail,original_transient
 
     host:closeWeReadUI()
     host.isNetworkConnected,host.client.request=connected,request

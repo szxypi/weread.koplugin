@@ -24,11 +24,14 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     local discard=interruption=='discard-selection' or interruption=='discard-archived-selection'
     local isolation=interruption=='selection-isolation' or discard
     local historical=interruption=='previous-version' or interruption=='previous-version-selection'
+    local build_selection=interruption=='offline-build-selection'
+    local offline_build=interruption=='offline-build' or build_selection
     local restart=interruption=='restart' or interruption=='restart-selection' or isolation
     local selected=interruption=='selection' or interruption=='search-selection' or interruption=='restart-selection'
-        or interruption=='previous-version-selection' or isolation
+        or interruption=='previous-version-selection' or isolation or build_selection
     local disconnect=interruption=='disconnect'
-    local committed=(selected or interruption=='service' or search_test or restart or historical) and 3 or 1
+    local committed=offline_build and (build_selection and 4 or 6)
+        or (selected or interruption=='service' or search_test or restart or historical) and 3 or 1
     local verify_images=interruption=='service' and os.getenv('WEREAD_TEST_CONTENT_FORMAT')~='txt'
     if verify_images then
         local cache=host.settings:get('cache',{})
@@ -46,6 +49,17 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         recovery.start=old_start
         return target.downloader:start(...)
     end end
+    if offline_build then
+        -- Stop after committing every chapter but before packaging the EPUB.
+        local step=host.downloader._step
+        host.downloader._step=function(downloader,job)
+            if job.index>job.total and not job.cancelled then
+                downloader._step=step
+                job.cancelled,job.cancel_reason=true,'network_unavailable'
+            end
+            return step(downloader,job)
+        end
+    end
     if selected then
         local saved=book(host)
         saved.bookVersion=7
@@ -71,7 +85,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         or expired and 'WeRead login expired. Download paused; completed chapters are kept. Sign in again and choose Download full book to resume.'
         or 'WeRead is limiting requests. Download paused; completed chapters are kept. Try Download full book again later.'
     assert(notice==require('weread.lib.i18n').tr(expected))
-    assert(count(path)-before==committed+1, 'paused download retried or read another chapter')
+    assert(count(path)-before==committed+(offline_build and 0 or 1), 'paused download retried or read another chapter')
     assert(job.workspace and not host.downloader._standby_token)
     local saved=Content.full_download_completed_chapters(job.workspace,job.chapters,job.source_identity.book_version)
     for index=1,committed do assert(saved[index],'completed chapter was not retained') end
@@ -155,6 +169,75 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                     })
                 os.exit(0)
             end
+            local function task_action(dialog,title)
+                for _,row in ipairs(dialog.buttons) do
+                    if row[1].text==tr(title) then return row[1].callback end
+                end
+                error('missing download task action '..title)
+            end
+            local task_actions,task_menu=actions()
+            local task_view=host.shelf_view
+            local original_transient,original_info=host.showTransientInfo,host.showInfo
+            local offline_notice
+            host.showTransientInfo=function(_,text) offline_notice=text end
+            task_action(task_actions,'Continue download')()
+            pump(function() return offline_notice or task_view._shelf_popup~=task_menu end)
+            assert(offline_notice==tr('Connect to continue the download. You can still read saved chapters.')
+                and task_view._shelf_popup==task_menu and task_menu._shelf_popup==task_actions,
+                'trying to resume offline closed the task actions')
+            host.showTransientInfo=original_transient
+            if offline_build then
+                local function confirm_build(actions_dialog)
+                    task_action(actions_dialog,'Build EPUB offline')()
+                    local confirm
+                    pump(function()
+                        confirm=UI:getTopmostVisibleWidget()
+                        return confirm and confirm.ok_text==tr('Build EPUB')
+                    end)
+                    assert(host.shelf_view==task_view and task_view._shelf_popup==task_menu
+                        and not host.downloader._active_job)
+                    return confirm
+                end
+                UI:close(confirm_build(task_actions))
+                assert(store:read(id,current,slot).revision==plan.revision)
+                task_menu:onMenuSelect(task_menu.item_table[1])
+                local confirm=confirm_build(assert(task_menu._shelf_popup))
+                confirm.ok_callback()
+                UI:close(confirm)
+                pump(function()
+                    if host.downloader._active_job then return false end
+                    local downloaded=book(host)
+                    if not build_selection then return downloaded.cached_full_book end
+                    local files=downloaded.cached_chapters
+                    return files['1'] and files['2'] and files['5'] and files['6']
+                end)
+                local reader=require('apps/reader/readerui')
+                local downloaded=book(host)
+                local path_to_open=build_selection and downloaded.cached_chapters['1'] or downloaded.cached_full_book
+                pump(function() return reader.instance and reader.instance.document.file==path_to_open end)
+                assert(not store:read(id,current,slot) and task_view._shelf_popup~=task_menu
+                    and server_requests()==original_requests,'offline EPUB build contacted the server or did not finish the task')
+                if build_selection then
+                    close_reader()
+                    set_offline(false)
+                    local next_host,next_view=detail()
+                    press(next_view,'⇩ Download full book')
+                    host=next_host
+                else set_offline(false) end
+                return function()
+                    return {offline_build=true,kept_queue_on_cancel=true,offline_http_requests=0,selected=build_selection}
+                end,host
+            end
+            local build_notice
+            host.showInfo=function(_,text) build_notice=text end
+            task_action(task_actions,'Build EPUB offline')()
+            pump(function() return build_notice or task_view._shelf_popup~=task_menu end)
+            assert(build_notice==tr('Some chapters are missing or unusable. Read saved chapters or reconnect to finish the download.')
+                and task_view._shelf_popup==task_menu and not task_menu._shelf_popup
+                and not host.downloader._active_job and server_requests()==original_requests,
+                'checking an incomplete offline build started a download or lost the task list')
+            assert(store:read(id,current,slot).revision==plan.revision)
+            host.showInfo=original_info
             local Reader=require('apps/reader/readerui')
             local kept_download
             local lfs=require('libs/libkoreader-lfs')

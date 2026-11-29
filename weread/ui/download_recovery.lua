@@ -120,6 +120,22 @@ function M.checkpointWorkspace(host,entry,target)
     return workspace
 end
 
+function M.offlineBuildTargets(host,entry,page_current)
+    local target=M.cachedTargets(host,entry,page_current)
+    if not target then return end
+    local dir=Content.book_resolved_dir(host.settings,target.book.book_id,target.book)
+    local lease=require('weread.lib.book_operation').open(dir,false)
+    if not lease then return end
+    local function current() return page_current() and lease:owns() end
+    local ok,complete=pcall(function()
+        local workspace=M.checkpointWorkspace(host,entry,target)
+        return workspace and #Content.preview_download_chapters(workspace,target.chapters,nil,current)==target.plan.count
+    end)
+    local authorized=current()
+    lease:release()
+    if ok and authorized then return complete and target or {incomplete=true} end
+end
+
 -- Only scoped EPUB workspaces have a path bound to one account and plan.
 local function with_workspace(host,entry,page_current,create,action)
     local scope=host.settings:get_auth_scope()

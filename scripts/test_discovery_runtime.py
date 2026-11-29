@@ -72,8 +72,8 @@ def main():
     parser.add_argument('--download-rate-limit',action='store_true',help='Pause a limited full-book download and resume completed chapters')
     parser.add_argument('--download-interruption',choices=('service','disconnect','selection','search','search-selection',
         'restart','restart-selection','selection-isolation','previous-version','previous-version-selection',
-        'discard-selection','discard-archived-selection'),
-                        help='Resume a standard EPUB batch after a service outage or link loss')
+        'discard-selection','discard-archived-selection','offline-build','offline-build-selection'),
+                        help='Exercise an interrupted standard EPUB batch and saved checkpoints')
     parser.add_argument('--download-auth-expiry',action='store_true',help='Pause an expired full-book download and resume completed chapters')
     parser.add_argument('--download-auth-renewal',choices=('reader','chapter','repeat401'),help='Renew an expired full-book download once')
     parser.add_argument('--catalog-auth-recovery',choices=('reader','catalog','repeat401','limited','refresh'),help='Renew an expired catalog before full download')
