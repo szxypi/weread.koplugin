@@ -3076,6 +3076,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
         if #targets == 0 then return end
         self:confirmAndDownloadChapters(book, targets, "chapters", {
             separate_chapters = true,
+            download_catalog = chapters,
             recovery_owner = menu,
             recovery_parent_owner = chapter_view,
             recovery_current = current,
@@ -3852,7 +3853,7 @@ function M:confirmResumeSelectedChapters(book, reference, on_complete)
         local selected,plan=require('weread.ui.download_recovery').resumeSelection(self,target,chapters,reference,current)
         if not selected then return end
         self:confirmAndDownloadChapters(target,selected,"chapters",{
-            separate_chapters=true,resume_plan=plan,on_complete=on_complete,
+            separate_chapters=true,download_catalog=chapters,resume_plan=plan,on_complete=on_complete,
             confirmation_text=T(_('Continue downloading %1 selected chapters as separate EPUBs?'),tostring(#selected)),
         })
     end,true)

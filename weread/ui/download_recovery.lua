@@ -69,17 +69,21 @@ function M.cachedTargets(host,entry,page_current)
             return store:selectChapters(id,record.version,chapters,record,current)
         end
     end
-    local chapters
+    local chapters,position_catalog
     if record.slot then
         local workspace=M.checkpointWorkspace(host,entry,{book=book,plan=record})
-        if workspace then chapters=match(Content.load_download_catalog(workspace)) end
+        if workspace then
+            local raw,complete=Content.load_download_catalog(workspace)
+            chapters=match(raw)
+            if chapters and (complete or entry.kind=='standard') then position_catalog=Reading.catalog(raw) end
+        end
     end
     chapters=chapters or match(host.library_db:getChapters(id))
     if not chapters and current() then
         chapters=match(Content.load_catalog_cache(host.client,host.settings,book))
         book.chapters=nil
     end
-    if chapters and current() then return {book=book,chapters=chapters,plan=record} end
+    if chapters and current() then return {book=book,chapters=chapters,position_catalog=position_catalog,plan=record} end
 end
 
 function M.checkpointWorkspace(host,entry,target)
@@ -265,6 +269,7 @@ function M.start(host,book,chapters,suffix,options)
             -- existing resumable behavior but mark the new source as unknown.
             download_book={};for key,value in pairs(book) do download_book[key]=value end
             download_book.bookVersion=version
+            ctx.download_catalog=fresh
             -- An unknown version after renewal cannot verify chapters from the
             -- old session. Keep the saved UIDs and restart their transfer.
             ctx.reset_selection=selected and version==0
@@ -329,6 +334,8 @@ function M.start(host,book,chapters,suffix,options)
             finish(false,'catalog_changed',resume_message);return false
         end
         local copy={};for key,value in pairs(options) do copy[key]=value end
+        local complete=selected and Reading.catalog(ctx.download_catalog or options.download_catalog)
+        copy.download_catalog=complete and same_selection(catalog,complete) and complete or nil
         copy.full_auth_recovery=full and not local_only
         copy.manual_auth_recovery=not full and not local_only
         copy.on_complete=ctx.complete

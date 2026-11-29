@@ -210,6 +210,13 @@ function M.open(host,metadata,uid,candidates,current,options)
         cleanup()
         return unavailable()
     end
+    local function restore_missing_catalog(target)
+        if not target.position_catalog or not live() then return end
+        local path=Content.catalog_cache_path(host.settings,target.book)
+        if path and not require('libs/libkoreader-lfs').symlinkattributes(path,'mode') then
+            Content.save_catalog_cache(host.client,host.settings,target.book,target.position_catalog)
+        end
+    end
     return Open.start(host,options.owner,live,function()
         for i,candidate in ipairs(candidates) do
             local target,chapter,html,assets,css,source=load_chapter(host,metadata,id,uid,candidate,dir,live)
@@ -220,13 +227,17 @@ function M.open(host,metadata,uid,candidates,current,options)
                     or existing_copy(target.book,alternate,uid,version,rendered,css,source)
                 if existing then
                     local bound=options.bind and options.bind(existing)
-                    if not options.bind or bound then return {path=existing,candidate=i,bound=bound} end
+                    if not options.bind or bound then
+                        restore_missing_catalog(target)
+                        return {path=existing,candidate=i,bound=bound}
+                    end
                 end
                 local _,staged=Content.save_chapter_epub(host.settings,target.book,chapter,html,assets,css,
                     {book_id=id,book_version=version},source,nil,live,stage)
                 local bound=options.bind and options.bind(staged.path)
                 -- The click must still refer to the same captured chapter.
                 if not options.bind or bound then
+                    restore_missing_catalog(target)
                     return {copy=staged,chapter=chapter,candidate=i,bound=bound}
                 end
                 Cache.discard_copy(staged)

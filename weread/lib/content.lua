@@ -437,11 +437,15 @@ function Content.open_full_download_workspace(settings, book, selection, reset_s
     }
 end
 
-function Content.save_download_catalog(workspace, chapters)
+function Content.save_download_catalog(workspace, chapters, complete)
+    if not complete then
+        local _, saved_complete = Content.load_download_catalog(workspace)
+        if saved_complete then return true end
+    end
     local path = workspace.path .. "/catalog.json"
     local mode = require("libs/libkoreader-lfs").symlinkattributes(path .. ".part", "mode")
     if mode and mode ~= "file" then return false end
-    local ok, encoded = pcall(require("json").encode, chapters)
+    local ok, encoded = pcall(require("json").encode, {chapters=chapters, complete=complete==true})
     return ok and type(encoded) == "string" and #encoded <= DOWNLOAD_CATALOG_LIMIT and atomic_write(path, encoded)
 end
 
@@ -453,8 +457,10 @@ function Content.load_download_catalog(workspace)
     local encoded = file:read(DOWNLOAD_CATALOG_LIMIT + 1)
     file:close()
     if not encoded or #encoded > DOWNLOAD_CATALOG_LIMIT then return end
-    local ok, chapters = pcall(require("json").decode, encoded)
-    if ok and type(chapters) == "table" then return chapters end
+    local ok, catalog = pcall(require("json").decode, encoded)
+    if not ok or type(catalog) ~= "table" then return end
+    if type(catalog.chapters) == "table" then return catalog.chapters, catalog.complete == true end
+    return catalog
 end
 
 local function workspace_chapter_name(chapter_index)

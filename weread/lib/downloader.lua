@@ -965,7 +965,9 @@ function Downloader:start(book, chapters, suffix, options)
                     self.settings, book, dl.selection_checkpoint, options.reset_selection, dl.local_only, dl.workspace_slot)
                 if dl.workspace_slot and not dl.workspace then error("download workspace is unavailable", 0) end
                 if not dl.workspace then return end
-                if dl.workspace_slot and not dl.local_only and not Content.save_download_catalog(dl.workspace, chapters) then
+                local download_catalog=options.download_catalog or chapters
+                if dl.workspace_slot and not dl.local_only
+                    and not Content.save_download_catalog(dl.workspace,download_catalog,full or options.download_catalog~=nil) then
                     error("could not save download catalog", 0)
                 end
                 dl.workspace.checkpoint_scope = dl.checkpoint_scope

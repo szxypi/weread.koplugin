@@ -699,8 +699,13 @@ Content.cleanup_download_workspace(scoped)
 
 package.preload["json"] = function()
     return {
-        encode = function(rows) return string.format('[%d]', rows[1].chapterUid) end,
-        decode = function(serialized) return {{chapterUid=tonumber(assert(serialized:match('^%[(%d+)%]$')))}} end,
+        encode = function(catalog)
+            return string.format('[%d,%s]', catalog.chapters[1].chapterUid, tostring(catalog.complete))
+        end,
+        decode = function(serialized)
+            local uid,complete=serialized:match('^%[(%d+),(%a+)%]$')
+            return {chapters={{chapterUid=tonumber(assert(uid))}},complete=complete=='true'}
+        end,
     }
 end
 local isolated_book={book_id="88",title="Different selections"}
@@ -709,9 +714,11 @@ local first_selection=assert(Content.open_full_download_workspace(settings,isola
 local second_selection=assert(Content.open_full_download_workspace(settings,isolated_book,second_slot,false,false,second_slot))
 expect(first_selection.path~=second_selection.path and second_selection.slot==second_slot,
     "different chapter selections share a workspace")
-expect(Content.save_download_catalog(first_selection,{chapters[1]})
+expect(Content.save_download_catalog(first_selection,{chapters[1]},true)
     and Content.save_download_catalog(second_selection,{chapters[2]}),"could not save separate catalogs")
-expect(Content.load_download_catalog(first_selection)[1].chapterUid==11
+expect(Content.save_download_catalog(first_selection,{chapters[2]},false),"could not reuse a complete catalog")
+local first_catalog,first_complete=Content.load_download_catalog(first_selection)
+expect(first_complete and first_catalog[1].chapterUid==11
     and Content.load_download_catalog(second_selection)[1].chapterUid==22,"the saved catalogs overlapped")
 expect(Content.cleanup_download_workspace(second_selection)
     and Content.load_download_catalog(first_selection)[1].chapterUid==11
