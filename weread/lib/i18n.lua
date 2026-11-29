@@ -1947,6 +1947,7 @@ local zh = {
     ["Background prefetch is unavailable"] = "当前设备不支持后台预下载",
     ["Background prefetch timed out"] = "后台预下载超时",
     ["No chapters were downloaded."] = "没有成功下载任何章节。",
+    ["No new chapters were downloaded. Previously saved chapters are kept."] = "本次没有下载新章节。之前保存的章节已保留。",
     ["Full-book download stopped: %1 of %2 chapters failed.\n\nNo incomplete EPUB was saved. Please retry the download."] = "整本下载已停止：共 %2 章，其中 %1 章失败。\n\n未保存残缺的 EPUB，请重试下载。",
     ["Full-book download paused: %1 of %2 chapters failed.\n\nCompleted chapters were kept. Choose Download full book again to continue."] = "整本下载已暂停：共 %2 章，其中 %1 章失败。\n\n已完成章节已保留，再次选择“下载全书”即可继续。",
     ["Resuming downloaded chapter %1/%2"] = "跳过已下载章节 %1/%2",

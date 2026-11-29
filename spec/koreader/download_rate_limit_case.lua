@@ -26,6 +26,8 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     local historical=interruption=='previous-version' or interruption=='previous-version-selection'
     local build_selection=interruption=='offline-build-selection'
     local offline_build=interruption=='offline-build' or build_selection
+    local failed_resume=interruption=='resume-no-chapters'
+    local failed_resume_requests=0
     local restart=interruption=='restart' or interruption=='restart-selection' or isolation
     local selected=interruption=='selection' or interruption=='search-selection' or interruption=='restart-selection'
         or interruption=='previous-version-selection' or isolation or build_selection
@@ -190,6 +192,33 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                     and store:read(id,current,slot).revision==plan.revision,'closed download queue accepted a later resume')
                 request('/__control',{match='',times=0,delay=0})
                 host.showInfo,host.isNetworkOnline=original_info,original_online
+            end
+            if failed_resume then
+                local first_chapter=job.chapters[1]
+                local receipt_path=Content.full_download_checkpoint_path(job.workspace,first_chapter,1)
+                local receipt=read(receipt_path)
+                local cache=host.settings:get('cache',{})
+                assert(not cache.download_book_images)
+                cache.download_book_images=true
+                host.settings:set('cache',cache);host.settings:flush()
+                request('/__control',{match=path,times=-1,skip=0,status=404})
+                local requests_before=count(path)
+                local resume_actions,queue=actions()
+                local owner=host.shelf_view
+                resume_actions.buttons[1][1].callback()
+                local attempt
+                pump(function() attempt=host.downloader._active_job;return attempt~=nil end)
+                pump(function() return not host.downloader._active_job end)
+                failed_resume_requests=count(path)-requests_before
+                assert(failed_resume_requests>0 and #attempt.failed==attempt.total and #attempt.selected==0,
+                    'the failed resume did not exercise the zero-chapter completion path')
+                assert(host.shelf_view==owner and owner._shelf_popup==queue and store:read(id,current,slot).revision==plan.revision,
+                    'an unsuccessful resume hid or removed the unfinished task')
+                assert(read(receipt_path)==receipt and Content.full_download_chapter_exists(job.workspace,first_chapter,1),
+                    'an unsuccessful resume removed or modified a readable checkpoint')
+                cache.download_book_images=false
+                host.settings:set('cache',cache);host.settings:flush()
+                request('/__control',{match='',times=0,skip=0})
             end
             local original_requests=server_requests()
             set_offline(true)
@@ -801,7 +830,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         end,next_host
     end
     return function()
-        assert(count(path)-before==7, 'resume redownloaded a completed chapter or skipped a remaining chapter')
+        assert(count(path)-before-failed_resume_requests==7, 'resume redownloaded a completed chapter or skipped a remaining chapter')
         assert(not store:read(id,current,slot),'completed full EPUB remained in unfinished downloads')
         if opened_copy then
             assert(read(opened_copy)==copy_bytes,'full resume replaced the offline reading copy')
@@ -811,6 +840,6 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             or expired and 'login_expired' or 'rate_limited',
             limited_after_one=true,no_automatic_retry=true,checkpoint_reused=true,complete_book_only=true,
             read_saved_offline=opened_copy~=nil,offline_adjacent=offline_adjacent,adjacent_cancelled=adjacent_cancelled,checkpoint_search=checkpoint_search,
-            verified_local_images=verify_images}
+            verified_local_images=verify_images,failed_resume_preserved=failed_resume or nil}
     end,host
 end

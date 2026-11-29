@@ -239,6 +239,20 @@ downloader:_step{
 expect(cleanup_count == cleanup_before_failure,
     "failed EPUB packaging removed resumable chapter checkpoints")
 
+local failed_resume={book={book_id="book"},chapters=chapters,selected={},failed={"1","2"},
+    state={},resumable=true,index=3,total=2,workspace={path="/cache/book/.weread-download-resume-full"}}
+local saved_workspace=failed_resume.workspace
+local failure_callbacks=0
+failed_resume.on_complete=function(ok,reason)
+    expect(not ok and reason=="no_chapters_downloaded","failed resume reported an unexpected outcome")
+    failure_callbacks=failure_callbacks+1
+end
+downloader._active_job=failed_resume
+downloader:_step(failed_resume)
+expect(failed_resume.workspace==saved_workspace and cleanup_count==cleanup_before_failure,
+    "an unsuccessful resume deleted the existing chapter workspace")
+expect(failure_callbacks==1 and not downloader._active_job,"failed resume did not release its job")
+
 local saves_before_missing_rendered = save_book_calls
 rendered_chapters_complete = false
 downloader:_step{

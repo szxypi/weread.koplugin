@@ -1547,20 +1547,28 @@ function Downloader:_step(dl)
             return
         end
         if #dl.selected == 0 then
-            if dl.progress_dialog then
-                dl.progress_dialog:close()
-                dl.progress_dialog = nil
+            if dl.resumable then
+                -- A checkpoint can still be readable offline even when it
+                -- does not meet the current download's resource settings.
+                self:_preserveWorkspace(dl, "no_chapters_downloaded")
+            else
+                if dl.progress_dialog then
+                    dl.progress_dialog:close()
+                    dl.progress_dialog = nil
+                end
+                self:_releaseStandby(dl)
+                self:_cleanupWorkspace(dl)
+                self:_notifyCompletion(dl, false, "no_chapters_downloaded")
+                self:_finishJob(dl)
             end
-            self:_releaseStandby(dl)
-            self:_cleanupWorkspace(dl)
             logger.err("book download failed: no chapters downloaded")
-            self:_notifyCompletion(dl, false, "no_chapters_downloaded")
-            self:_finishJob(dl)
             if not dl.prefetch then
                 if dl.native_failure == 'auth_expired' then
                     self.show_info(_('E-Ink authorization expired. Sign in again or turn off experimental E-Ink resources.'))
                 elseif dl.native_failure then
                     self.show_info(_('Experimental E-Ink resources could not be downloaded. Try again later or turn them off.'))
+                elseif dl.resumable then
+                    self.show_info(_('No new chapters were downloaded. Previously saved chapters are kept.'))
                 else
                     self.show_info(_("No chapters were downloaded."))
                 end
