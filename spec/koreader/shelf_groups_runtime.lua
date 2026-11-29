@@ -451,9 +451,19 @@ plugin.settings.set=function(self,key,value)
 end
 plugin.showBookRecord=detail;plugin:showBookRecord(target)
 assert(notice and cached_records[42].book_id=='44','book details did not preserve conflicting cache')
-plugin.showInfo=show_info;plugin.settings.set=set_settings;plugin.showBookRecord=function(_,book) shown=book end
-cached_records[42].book_id='42';shown=nil;assert(os.remove(downloaded_path));home_view.on_select(target,'books')
-assert(not opened and shown==target,'home opened a cache file removed after drawing')
+plugin.settings.set=set_settings;plugin.showBookRecord=function(_,book) shown=book end
+local link=plugin.isNetworkLinkAvailable
+plugin.isNetworkLinkAvailable=function() return false end
+cached_records[42].book_id='42';shown=nil;notice=nil;assert(os.remove(downloaded_path));home_view.on_select(target,'books')
+assert(plugin._cached_chapter_open,'home did not check the missing copy in the background')
+local removed_deadline=socket.gettime()+8
+while plugin._cached_chapter_open do
+    assert(socket.gettime()<removed_deadline,'checking the removed download did not finish')
+    UI:handleInput();socket.sleep(.01)
+end
+assert(not opened and not shown and notice==require('weread.lib.plugin_util').tr('No cached file.'),
+    'home did not report the removed download as unavailable')
+plugin.showInfo=show_info;plugin.isNetworkLinkAvailable=link
 plugin.startBookReading=read;plugin.showBookRecord=detail;plugin:closeWeReadUI()
 plugin.settings.get=settings_read;plugin.settings.book_lookup=settings_lookup
 plugin.settings.get_book_indexes=settings_indexes;plugin.settings.get_book=settings_book;plugin.settings.account_state_scope=state_scope
