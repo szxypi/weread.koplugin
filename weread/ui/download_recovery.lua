@@ -76,6 +76,22 @@ function M.cachedTargets(host,entry,page_current)
     if chapters and current() then return {book=book,chapters=chapters,plan=record} end
 end
 
+function M.checkpointWorkspace(host,entry,target)
+    local scope=host.settings:get_auth_scope()
+    if not scope or not host.settings:auth_scope_matches(scope) then return end
+    local store=Plan:new(host.library_db,scope,entry.kind)
+    local receipt=store:checkpointScope(target.plan)
+    if not receipt then return end
+    local selection=entry.kind=='selected'
+        and require('weread.lib.crypto').sha256_hex(store.account..':'..target.plan.digest)
+    local workspace=Content.open_full_download_workspace(host.settings,target.book,selection,false,true)
+    if workspace then
+        workspace.checkpoint_scope=receipt
+        workspace.offline_version=target.plan.version
+    end
+    return workspace
+end
+
 local function same_catalog(left,right)
     if not left or not right or #left~=#right then return false end
     for i,row in ipairs(left) do

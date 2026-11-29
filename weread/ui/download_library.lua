@@ -239,12 +239,36 @@ local function show_plan_actions(host, entry, view, menu, current, removed, relo
                 })
             end,true)
         end
+        local function read_saved()
+            local reading=require('weread.ui.checkpoint_reading')
+            local function plan_current() return current() and Popup.current(view,menu) end
+            run(host,plan_current,_('Checking saved chapters…'),function()
+                return reading.list(host,entry,plan_current)
+            end,function(result)
+                if not result or not result.rows then
+                    host:showInfo(_('The saved download needs verification. Connect to continue.'))
+                    return
+                end
+                local picker
+                local rows=result.rows
+                picker=host:showList(_('Read saved chapters'),rows,
+                    _('No verified chapters are available to read offline.'),{on_choice=function(item)
+                        local function choice_current()
+                            return plan_current() and Popup.current(menu,picker)
+                        end
+                        if not choice_current() then return end
+                        reading.open(host,entry,item,choice_current,run)
+                    end})
+                if picker then Popup.show(menu,picker,function() end) end
+            end,true)
+        end
         buttons={
             {{text=_('Continue download'),callback=action(function()
                 Popup.close(view)
                 local resume=entry.kind=='selected' and host.confirmResumeSelectedChapters or host.confirmDownloadAllChapters
                 if current() then resume(host,entry.book,entry.record,finished) end
             end)}},
+            {{text=_('Read saved chapters'),callback=action(read_saved)}},
             {{text=_('Build EPUB offline'),callback=action(build_offline)}},
         }
     else
@@ -450,9 +474,10 @@ function M.cancel(host)
     if job.notice then UI:unschedule(job.notice) end
     job.worker:cancel()
     if job.busy and host.busy_message == job.busy then host:closeBusy() end
+    if job.cleanup then job.cleanup() end
 end
 
-run = function(host,current,label,task,done,cancellable,search)
+run = function(host,current,label,task,done,cancellable,search,cleanup)
     M.cancel(host)
     local ok, worker = pcall(function()
         return require('weread.lib.memory_worker'):new{
@@ -461,9 +486,10 @@ run = function(host,current,label,task,done,cancellable,search)
     end)
     if not ok or not worker then
         if current() then done() end
+        if cleanup then cleanup() end
         return
     end
-    local job = { worker=worker,search=search }
+    local job = { worker=worker,search=search,cleanup=cleanup }
     host._download_library_job = job
     local cancel=cancellable and function()
         if host._download_library_job==job then M.cancel(host) end
@@ -483,8 +509,14 @@ run = function(host,current,label,task,done,cancellable,search)
     local function complete(result)
         if host._download_library_job ~= job then return end
         local live = not host._weread_suspended and current()
+        if live then job.cleanup=nil end
         M.cancel(host)
-        if live then done(result) end
+        if live then
+            if not cleanup then done(result);return end
+            local called,err=pcall(done,result)
+            cleanup()
+            if not called then error(err,0) end
+        end
     end
     local called,started=pcall(worker.start,worker,task,complete)
     if not called or not started then complete() end

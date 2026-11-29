@@ -45,7 +45,18 @@ local function owned(path,book_id,uid)
     end)
     return ok and result==true
 end
-function M.plan(book,chapter,dir,stage_copy)
+local function saved_prefix(dir,id,uid)
+    return dir..'/wr-chapter-'..Crypto.sha256_hex(id..'\0'..uid)..'-saved-'
+end
+
+function M.is_saved_copy(path,dir,id,uid)
+    local prefix=saved_prefix(dir,id,uid)
+    if type(path)~='string' or path:sub(1,#prefix)~=prefix then return false end
+    local nonce=path:sub(#prefix+1):match('^([0-9a-f]+)%.epub$')
+    return nonce and #nonce==32
+end
+
+function M.plan(book,chapter,dir,stage_copy,preserve_copy)
     local id=Context.book_id(book)
     if type(chapter)~='table' then error('chapter_cache/identity',0) end
     local a=chapter.chapterUid~=nil and Context.identifier(chapter.chapterUid,true)
@@ -58,7 +69,7 @@ function M.plan(book,chapter,dir,stage_copy)
         local bytes=random:read(16)
         assert(random:close() and bytes and #bytes==16,'chapter_cache/nonce')
         local nonce=Crypto.sha256_hex(bytes)
-        local target=base..'-'..nonce:sub(1,32)..'.epub'
+        local target=base..(preserve_copy and '-saved-' or '-')..nonce:sub(1,32)..'.epub'
         local path=target..'.pending'
         if stat(path) or stat(target) then error('chapter_cache/conflict',0) end
         return {path=path,target=target,nonce=nonce,book=id,uid=uid}
@@ -71,7 +82,8 @@ function M.plan(book,chapter,dir,stage_copy)
             return {path=path,book=id,uid=uid,prior=state}
         end
     end
-    if inside(old,dir) then
+    -- Completing a batch must leave offline reading copies and their sidecars intact.
+    if inside(old,dir) and not M.is_saved_copy(old,dir,id,uid) then
         local value=plan(old)
         -- A missing legacy file is not evidence of ownership: use a fresh name.
         if value and value.prior then return value end

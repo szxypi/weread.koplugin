@@ -334,7 +334,7 @@ function Content.open_full_download_workspace(settings, book, selection, reset_s
         if existing_only and previous ~= selection then return end
         -- The caller claims the plan before opening its workspace. The scope
         -- binds the shared stylesheet and chapter indexes to this account.
-        if reset_selection or previous ~= selection then
+        if not existing_only and (reset_selection or previous ~= selection) then
             local ok, err = remove_tree(workspace)
             if not ok then error(err or "could not reset selected chapter workspace", 0) end
             make_path(workspace)
@@ -365,7 +365,7 @@ function Content.open_full_download_workspace(settings, book, selection, reset_s
     -- regular partials so they cannot be swept into the streamed EPUB.
     local has_lfs,fs=pcall(require,'libs/libkoreader-lfs')
     if not has_lfs then has_lfs,fs=pcall(require,'lfs') end
-    if has_lfs and fs.symlinkattributes then
+    if not existing_only and has_lfs and fs.symlinkattributes then
         if fs.symlinkattributes(asset_dir,'mode')~='directory' then error('invalid download image directory',0) end
         for name in fs.dir(asset_dir) do
             local digest,extension=name:match('^eink%-([0-9a-f]+)%.([a-z]+)%.part$')
@@ -435,13 +435,19 @@ local function full_style_path(workspace, digest)
         or not workspace or type(workspace.style_dir)~='string' then return nil end
     return workspace.style_dir..'/eink-'..digest..'.css'
 end
-local function resource_digest(path, maximum)
+local MAX_CHAPTER_IMAGE_BYTES = 8 * 1024 * 1024
+local function read_bounded_resource(path, maximum)
     local file=io.open(path,'rb')
     if not file then return end
     local data,read_error=file:read(maximum+1)
     local closed=file:close()
     data=data or ''
-    if closed and not read_error and #data<=maximum then return #data,Crypto.sha256_hex(data) end
+    if closed and not read_error and #data<=maximum then return data end
+end
+
+local function resource_digest(path, maximum)
+    local data=read_bounded_resource(path,maximum)
+    if data then return #data,Crypto.sha256_hex(data) end
 end
 
 local function stylesheet_digest(path)
@@ -449,7 +455,7 @@ local function stylesheet_digest(path)
 end
 
 local function image_digest(path)
-    return resource_digest(path,8*1024*1024)
+    return resource_digest(path,MAX_CHAPTER_IMAGE_BYTES)
 end
 
 local function full_style_valid(workspace,digest,checks)
@@ -626,7 +632,7 @@ local function verified_download_chapter(workspace, chapter, chapter_index, expe
         if not source then return end
     end
     local valid,names=verify_checkpoint_resources(workspace,checkpoint,checks)
-    if valid then return checkpoint,names,source end
+    if valid then return checkpoint,names,source,xhtml end
 end
 
 function Content.full_download_chapter_exists(workspace, chapter, chapter_index, expected_version, require_web_images)
@@ -915,15 +921,41 @@ function Content.load_full_download_css(workspace)
     return css
 end
 
-function Content.full_download_completed_chapters(workspace, chapters, expected_version, require_web_images)
+function Content.full_download_completed_chapters(workspace, chapters, expected_version, require_web_images, require_styles)
     local completed = {}
     local checks=resource_checks(workspace)
+    local shared_css_valid=not require_styles or Content.load_full_download_css(workspace)~=nil
     for chapter_index, chapter in ipairs(chapters or {}) do
-        if verified_download_chapter(workspace,chapter,chapter_index,expected_version,require_web_images,checks) then
+        local receipt=verified_download_chapter(workspace,chapter,chapter_index,expected_version,require_web_images,checks)
+        if receipt and (shared_css_valid or receipt[7]) then
             completed[chapter_index] = true
         end
     end
     return completed
+end
+
+-- Build a standalone copy from the original, verified checkpoint. The
+-- rendered-text files belong to final batch packaging and need not exist yet.
+function Content.load_completed_download_chapter(workspace, chapter, index, shared_css)
+    if workspace.offline_version==nil then return end
+    local checkpoint,names,_,xhtml=verified_download_chapter(workspace,chapter,index)
+    if not checkpoint then return end
+    local style=checkpoint[7]
+    local css=shared_css
+    if style then
+        css=read_bounded_resource(full_style_path(workspace,style),MAX_FULL_STYLE_BYTES)
+        if not css or Crypto.sha256_hex(css)~=style then return end
+    end
+    if css==nil then return end
+    local assets={}
+    for _,name in ipairs(names or {}) do
+        local path=workspace.asset_dir..'/'..name
+        local _,media_type=media_type_for_file(path)
+        if not media_type or not media_type:match('^image/') then return end
+        assets[#assets+1]={href='images/'..name,image_file=path,media_type=media_type}
+    end
+    local source=checkpoint[6] and {workspace=workspace,receipt=checkpoint[6]}
+    return xhtml,assets,css,source
 end
 
 function Content.load_selected_download_chapter(workspace, chapter, index)
@@ -1270,6 +1302,12 @@ local function write_epub(path, entries, output, before_commit)
                     -- while leaving err unset. A real libarchive failure sets
                     -- err, so accept only this error-free EOF case.
                     if not added and archive.err == nil then added = true end
+                elseif entry.image_file then
+                    -- Write only this chapter's verified images and keep one
+                    -- image in memory at a time on low-memory readers.
+                    local data=assert(read_bounded_resource(entry.image_file,MAX_CHAPTER_IMAGE_BYTES),
+                        'could not read a saved chapter image')
+                    added = archive:addFileFromMemory(entry.name, data, mtime)
                 else
                     added = archive:addFileFromMemory(entry.name, entry.data or "", mtime)
                 end
@@ -1312,6 +1350,7 @@ local function append_asset_entries(entries, assets)
             table.insert(entries, {
                 name = "OEBPS/" .. asset.href,
                 data = asset.data,
+                image_file = asset.image_file,
                 store = asset.store,
             })
         end
@@ -1554,7 +1593,11 @@ function Content.save_chapter_epub(settings, book, chapter, xhtml, assets, css, 
     os.execute("mkdir -p " .. string.format("%q", dir))
     book.cache_dir = dir
     local book_title = book.title or "WeRead"
-    local plan=not output and require('weread.lib.chapter_cache_path').plan(book,chapter,dir,stage_copy)
+    local plan
+    if not output then
+        plan=type(stage_copy)=='table' and stage_copy
+            or require('weread.lib.chapter_cache_path').plan(book,chapter,dir,stage_copy)
+    end
     local path = output and output.path or plan.path
     local chapter_uid=chapter.chapterUid or chapter.chapterId
     local title = chapter.title or book.title or "WeRead"
