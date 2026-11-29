@@ -133,5 +133,5 @@ assert(result.book_id=='42' and result.schema==1 and result.fetched_at==1000
     and #result.reviews==130 and result.reviews[130].padding==padding
     and getmetatable(result.title_rows)==array_mt and not result.updated)
 receive,finish=Transfer.reader(codec,'fixture',nil,'notes')
-assert(not receive('r\nh'..codec:json_encode({account='fixture',counts={v=5001}})..'\n'))
+assert(not receive('r\nh'..codec:json_encode({account='fixture',counts={v=5001}})..'\n') and not finish(true))
 print('PASS: shelf snapshot framing, bounded decoding, raw fallback and account scope')
