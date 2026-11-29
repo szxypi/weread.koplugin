@@ -2534,6 +2534,90 @@ test("network loss revokes queued writes and old conflict decisions", function()
     eq(#g.choices, 2, "reconnect creates a current comparison")
 end)
 
+test("disconnect with failed local storage revokes queued writes and gates reconnection", function()
+    local callbacks, online = {}, true
+    local f = fixture({ bookId="book", progress=70 },
+        { is_online=function() return online end,
+            run_online=function(_,callback) callbacks[#callbacks+1]=callback;return true end })
+    f.values.sync.pull_on_open = false
+    f.sync:on_reader_ready(); f.drain()
+    f.sync.verified = true
+    f.document.page = 54; f.sync:on_page_update()
+    f.sync:_upload_snapshot(assert(f.sync:capture_local()),"manual_sync",false)
+    local persist = f.sync._persist
+    f.sync._persist = function() error("synthetic unavailable storage",0) end
+    online = false
+    eq(f.sync:on_network_disconnected(),true,"disconnect completed")
+    callbacks[1]()
+    eq(#f.uploads,0,"stale upload was revoked")
+    eq(f.sync.verified,false,"failed checkpoint did not retain report access")
+    eq(f.sync.state,"offline","failed checkpoint did not interrupt the offline transition")
+    f.document.page = 66; f.sync:on_page_update()
+    online = true
+    f.values.sync.pull_on_open = true
+    eq(f.sync:on_network_connected(),false,"still cannot save before reconnecting")
+    eq(f.sync:sync_now(),false,"manual compare also waits for the local save")
+    eq(f.notifications[#f.notifications].code,"local_checkpoint_failed","manual sync explains the storage error")
+    eq(#callbacks,1,"no cloud work started with an unsaved page")
+    f.sync._persist = persist
+    eq(f.sync:on_network_connected(),true,"cloud comparison starts once local storage recovers")
+    eq(f.values.books.book.pending_upload_position.percent,66,"recovered the latest live page")
+    eq(#callbacks,2,"read-only comparison was queued")
+    eq(#f.uploads,0,"recovery did not upload")
+end)
+
+test("suspend recovers a failed checkpoint before resuming and close releases ownership", function()
+    local f = fixture({})
+    f.values.sync.pull_on_open = false
+    f.sync:on_reader_ready(); f.drain()
+    f.document.page = 71; f.sync:on_page_update()
+    local persist = f.sync._persist
+    f.sync._persist = function() error("synthetic unavailable storage",0) end
+    f.sync.verified = true
+    f.sync:on_suspend()
+    eq(f.sync.suspended_at ~= nil,true,"sleep recorded even if storage rejects the checkpoint")
+    eq(f.sync.verified,false,"sleep revoked verification after a storage failure")
+    f.sync._persist = persist
+    f.sync:on_resume()
+    eq(f.values.books.book.pending_upload_position.percent,71,"wake retries even in manual-only mode")
+    eq(#f.uploads,0,"wake did not enable an upload")
+
+    f.document.page = 82; f.sync:on_page_update()
+    f.sync.verified = true
+    f.sync._persist = function() error("synthetic unavailable storage",0) end
+    local freezes = 0
+    f.sync.freeze_close = function() freezes=freezes+1;return {} end
+    local token,position = f.sync:prepare_close()
+    eq(token,nil,"failed close save did not freeze an upload token")
+    f.sync:on_close_document(nil,token,position)
+    eq(f.sync.current_book_id,nil,"close released the reader session")
+    eq(f.sync.lifecycle_checkpoint_pending,nil,"close released the deferred save")
+    eq(freezes,0,"no close upload prepared")
+    eq(#f.uploads,0,"no close upload")
+    eq(f.values.books.book.pending_upload_position.percent,71,"close preserved the previous durable position")
+    eq(f.notifications[#f.notifications].code,"local_checkpoint_failed","close reported the failed save")
+end)
+
+test("storage errors cannot preserve or grant progress verification", function()
+    local f = fixture({})
+    f.values.sync.pull_on_open = false
+    f.sync:on_reader_ready(); f.drain()
+    local persist = f.sync._persist
+    f.sync._persist = function(self,book_id,patch)
+        if patch.verified_source then error("synthetic verification write error",0) end
+        return persist(self,book_id,patch)
+    end
+    f.sync.verified = true
+    f.document.page = 62; f.sync:on_page_update()
+    eq(f.sync:on_network_disconnected(),true,"revoke metadata failure did not stop the transition")
+    eq(f.sync.verified,false,"revoke applies in memory even if metadata failed")
+    eq(f.values.books.book.pending_upload_position.percent,62,"page was saved before revoke failed")
+    local position = assert(f.sync:capture_local(true))
+    local ok = pcall(f.sync._mark_verified,f.sync,"book","positions_match",position,{})
+    eq(ok,false,"failed to persist new verification")
+    eq(f.sync.verified,false,"failed persistence did not grant report access")
+end)
+
 test("reconnect respects source navigation and session ownership", function()
     local f = fixture({})
     f.values.sync.pull_on_open = false

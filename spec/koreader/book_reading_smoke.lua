@@ -120,16 +120,39 @@ if offline then
     if os.getenv('WEREAD_TEST_EXCERPT_CARD')=='1' and reopen then
         dofile(debug.getinfo(1,'S').source:match('^@(.*/)')..'excerpt_card_reader_smoke.lua')(reader,current,pump,shot,clean_popups,true)
     end
+    local function fail_local_checkpoint()
+        local patch=current.settings.patch_reading_state
+        local failed=0
+        current.settings.patch_reading_state=function(self,id,change)
+            if id==expected.book_id and change.last_local_position then
+                failed=failed+1
+                return false,'synthetic storage failure'
+            end
+            return patch(self,id,change)
+        end
+        return function()
+            current.settings.patch_reading_state=patch
+            return failed
+        end
+    end
     if offline_progress and reopen then
         assert(not current.progress_sync.verified, "offline reopen was marked cloud-verified")
         reader.rolling:onGotoPage(reader.document:getPageCount()); tick()
         local position = assert(current.progress_sync:capture_local())
         assert(reader:getCurrentPage() ~= expected.page, "offline test did not move")
-        current:onNetworkDisconnected(); current:onFlushSettings()
+        local restore_storage=fail_local_checkpoint()
+        current:onNetworkDisconnected()
+        assert(current.progress_sync.state=='offline' and not current.progress_sync.verified)
+        current:onFlushSettings()
+        current:onSuspend()
+        assert(current.progress_sync.suspended_at and current.read_report.suspended
+            and current.progress_sync.lifecycle_checkpoint_pending,'storage failure interrupted suspend')
+        assert(restore_storage()>=3)
+        current:onResume()
         local saved = current.settings:get_book(expected.book_id)
         assert(require("weread.lib.position_mapper").same_position(saved.pending_upload_position, position)
-            and saved.pending_upload_account == current.library_db:accountKey(), "flush lost unverified offline movement")
-        current:onSuspend(); current:onResume()
+            and saved.pending_upload_account == current.library_db:accountKey()
+            and not current.progress_sync.lifecycle_checkpoint_pending, "wake lost unverified offline movement")
         assert(not current.progress_sync.verified and not current.progress_sync.uploading, "offline checkpoint granted upload access")
         shot("reading-offline-pending")
         current:showHome()
@@ -188,10 +211,16 @@ if offline then
         -- uploading it or recreating it when the native document closes.
         clean_popups(reader)
         reader.rolling:onGotoPage(1); tick()
+        local restore_storage=fail_local_checkpoint()
         offline = true; current:onNetworkDisconnected()
+        offline = false; current:onNetworkConnected()
+        assert(current.progress_sync.lifecycle_checkpoint_pending and not current.progress_sync.pulling
+            and not current.progress_sync.verified and wire_posts()==before+2,
+            'reconnection compared or uploaded before the local save')
+        assert(restore_storage()>=2)
+        current:onNetworkConnected()
         assert(current.settings:get_book(expected.book_id).pending_upload_position,
             "second offline move was not preserved")
-        offline = false; current:onNetworkConnected()
         pump(function() return current.progress_sync.state == "awaiting_choice" end)
         choice = assert(UI:getTopmostVisibleWidget())
         shot("reading-reconnect-remote-choice")
@@ -218,12 +247,19 @@ if offline then
             native_position_restored = true, local_home_progress = true, reconnect_compared_before_write = true,
             explicit_choice_required = true, duplicate_link_event_safe = true, mock_readback = true,
             remote_choice_clears_pending = true, remote_choice_no_upload = true, flush_preserves_remote_choice = true,
+            storage_failure_blocks_reconnect = true, recovery_saves_before_comparing = true,
             offline_new_requests = 0, chosen_updates = 1, session_entry_and_progress_posts = 2 })); output:close()
     end
     if os.getenv('WEREAD_TEST_SELECTION_THOUGHT')=='1' then
         dofile(debug.getinfo(1,'S').source:match('^@(.*/)')..'selection_thought_smoke.lua')(reader,current,pump,shot,clean_popups,true)
     end
-    clean_popups(reader); reader:onClose(false)
+    clean_popups(reader)
+    if reconnect then
+        local restore_storage=fail_local_checkpoint()
+        reader:onClose(false)
+        assert(restore_storage()>=1 and not Reader.instance and not current.progress_sync.current_book_id,
+            'storage failure interrupted closing the reader')
+    else reader:onClose(false) end
     if reconnect then print("PASS: fresh process -> restored offline intent -> reconnect read-only comparison -> explicit local choice -> one upload sequence and mock readback")
     elseif shelf_tap_layout then print('PASS: fresh process -> bookshelf tap -> native reader restored position; zero HTTP')
     else print("PASS: fresh process -> plugin Home cached selection -> native reader restored position; zero HTTP") end

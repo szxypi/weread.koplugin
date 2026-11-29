@@ -56,6 +56,8 @@ function ProgressSyncDialog.notify(code, data)
     elseif code == "upload_local_save_failed" then
         text=data.acknowledged and _("WeRead confirmed the upload, but the local result could not be saved. The confirmed record is kept. Check storage, then sync again to review it.")
             or _("The cloud position matches, but the local result could not be saved. Check storage, then sync again.")
+    elseif code == "local_checkpoint_failed" then
+        text = _("Could not save the local reading progress. Check the device storage before syncing again.")
     elseif code == "upload_unconfirmed" then
         text = _("The cloud position could not be confirmed.\nYour local position is kept. This upload will not be sent again automatically. Please sync again later to compare positions.")
     elseif code == "upload_failed" then

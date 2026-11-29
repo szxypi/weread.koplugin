@@ -1697,6 +1697,7 @@ local zh = {
     ["WeRead confirmed the position, but it could not be saved locally. The pending sync record is kept. Check storage, then sync again to review the cloud position."] = "微信读书已确认位置，但本机结果未能保存。已保留待核同步记录，请检查存储后再次同步以核对云端位置。",
     ["WeRead confirmed the upload, but the local result could not be saved. The confirmed record is kept. Check storage, then sync again to review it."] = "微信读书已确认上传，但本机结果未能保存。已保留确认记录，请检查存储后再次同步以核对。",
     ["The cloud position matches, but the local result could not be saved. Check storage, then sync again."] = "云端位置已核对一致，但本机结果未能保存。请检查存储后再次同步。",
+    ["Could not save the local reading progress. Check the device storage before syncing again."] = "无法保存本机阅读进度。请检查设备存储后再同步。",
     ["Cloud position sync is not available for this file format yet. Your local position is kept."] = "此文件格式暂不支持云端位置同步，已保留本机位置。",
     ["The original reading position is not ready to sync. Your local position is kept. Please try again shortly."] = "原文位置尚未准备好同步，已保留本机位置，请稍后重试。",
     ["The cloud position could not be confirmed.\nYour local position is kept. This upload will not be sent again automatically. Please sync again later to compare positions."] = "暂时无法确认云端位置。\n已保留本机位置，本次上传不会自动重发。请稍后重新同步以核对位置。",

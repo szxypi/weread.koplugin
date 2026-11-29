@@ -1126,7 +1126,7 @@ end
 
 function M:onFlushSettings()
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
-    if self.progress_sync then self.progress_sync:checkpoint_local("settings_flush") end
+    if self.progress_sync then self.progress_sync:checkpoint_for_lifecycle("settings_flush") end
     if self.settings then
         self.settings:flush()
     end

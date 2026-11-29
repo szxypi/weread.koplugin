@@ -372,6 +372,7 @@ function ProgressSync:on_account_changed()
     self._suspend_pending_upload = nil
     self._suspend_was_offline, self._reconnect_while_suspended = nil, nil
     self.checkpoint_account, self.network_disconnected = nil, nil
+    self.lifecycle_checkpoint_pending = nil
     self.current_book_id, self.local_position, self.remote_position = nil, nil, nil
     self.verified, self.dirty, self.state = false, false, "unverified"
 end
@@ -698,22 +699,23 @@ function ProgressSync:_mark_verified(book_id, reason, local_position, remote, re
             return self:_unsupported_book(book_id,local_position,false)
         end
     end
-    self.current_book_id = tostring(book_id)
-    self.checkpoint_account = self:_account_key()
-    self.verified = true
-    self.verified_at = self.now()
-    self.verified_reason = reason
-    self.local_position = copy(resume_position or local_position)
-    if self.prepare_upload and local_position and local_position.source_position then self.source_local_anchor=copy(local_position.source_position) end
-    self.remote_position = copy(remote)
-    self.state = "verified"
+    local verified_at = self.now()
     self:_persist(book_id, {
-        verified_at = self.verified_at,
+        verified_at = verified_at,
         verified_source = reason,
         last_local_position = resume_position or local_position,
         last_remote_position = remote,
         last_sync_error = false,
     })
+    self.current_book_id = tostring(book_id)
+    self.checkpoint_account = self:_account_key()
+    self.verified = true
+    self.verified_at = verified_at
+    self.verified_reason = reason
+    self.local_position = copy(resume_position or local_position)
+    if self.prepare_upload and local_position and local_position.source_position then self.source_local_anchor=copy(local_position.source_position) end
+    self.remote_position = copy(remote)
+    self.state = "verified"
     log("info", "verified:",
         "book=", tostring(book_id),
         "reason=", tostring(reason),
@@ -722,17 +724,20 @@ function ProgressSync:_mark_verified(book_id, reason, local_position, remote, re
     self.interval:refresh()
 end
 
-function ProgressSync:_clear_verified(reason)
+function ProgressSync:_clear_verified(reason, memory_only)
     self.interval:halt()
     self.verified = false
     self.verified_at = nil
     self.verified_reason = reason
-    if self.current_book_id then
-        self:_persist(self.current_book_id, {
+    if self.current_book_id and not memory_only then
+        local ok = pcall(self._persist, self, self.current_book_id, {
             verified_at = false,
             verified_source = reason or "cleared",
         })
+        if not ok then log("warn", "could not persist progress verification reset") end
+        return ok
     end
+    return true
 end
 
 function ProgressSync:_fetch_remote(book_id, chapters, is_current)
@@ -1590,6 +1595,10 @@ function ProgressSync:_pull(options)
         return false
     end
     if self.pulling then return false end
+    if self.lifecycle_checkpoint_pending and not self:checkpoint_for_lifecycle("local_save_retry") then
+        if options.manual then self.notify("local_checkpoint_failed") end
+        return false
+    end
     local retry_token = options.retry_token
     if retry_token == nil then
         self:_advance_navigation()
@@ -1601,7 +1610,11 @@ function ProgressSync:_pull(options)
         end
         -- A new comparison replaces the previous decision, including when the
         -- server returns malformed/foreign data. Keep the local checkpoint.
-        self:_clear_verified("progress_recheck")
+        if not self:_clear_verified("progress_recheck") then
+            self.state = "unverified"
+            if options.manual then self.notify("local_checkpoint_failed") end
+            return false
+        end
     elseif retry_token ~= self.pull_retry_token then
         return false
     end
@@ -1811,6 +1824,7 @@ function ProgressSync:on_reader_ready()
     local navigation_generation = self.navigation_generation
     self.current_book_id = nil
     self.checkpoint_account = self:_account_key()
+    self.lifecycle_checkpoint_pending = nil
     self.network_disconnected = nil
     self._suspend_was_offline, self._reconnect_while_suspended, self._suspend_session_invalid = nil, nil, nil
     self.local_position = nil
@@ -1959,13 +1973,28 @@ function ProgressSync:_checkpoint_position(position,reason,source_position,openi
         patch.pending_upload_account = account
     end
     self:_persist(position.book_id, patch)
+    self.lifecycle_checkpoint_pending = nil
     self.local_position = copy(position)
     return position
 end
 
+-- A failed save must not interrupt sleep, close, or network invalidation.
+-- Retry the live page in this session before using a cloud comparison.
+function ProgressSync:checkpoint_for_lifecycle(reason, source_position)
+    local ok, position = pcall(self.checkpoint_local, self, reason, source_position)
+    if ok then return position end
+    self.lifecycle_checkpoint_pending = true
+    self.navigation_generation = self.navigation_generation + 1
+    self:_invalidate_pull()
+    self.upload_job, self.uploading = nil, false
+    self:_clear_verified("local_checkpoint_failed", true)
+    self.state = "unverified"
+    log("warn", "could not save local reading checkpoint:", reason)
+end
+
 function ProgressSync:prepare_close(source_position)
     self.interval:halt()
-    local position = self:checkpoint_local("document_close", source_position)
+    local position = self:checkpoint_for_lifecycle("document_close", source_position)
     local saved=position and (self.get_book(position.book_id) or {})
     local imported=position and cb_book(position.book_id)
     local cb_ready=not imported or self.source_dispatch and self.prepare_closed
@@ -1984,8 +2013,9 @@ end
 
 function ProgressSync:on_close_document(source_position, close_token, close_position)
     self.interval:halt()
-    local position = close_position or self:checkpoint_local("document_close", source_position)
-        or self:capture_local(true) or self.local_position
+    local position = close_position or self:checkpoint_for_lifecycle("document_close", source_position)
+    local unsaved = self.lifecycle_checkpoint_pending
+    if not position and not unsaved then position = self:capture_local(true) or self.local_position end
     cancel_offline_open(self)
     if position and self.verified
         and self:_config().upload_on_close == true then
@@ -2001,6 +2031,7 @@ function ProgressSync:on_close_document(source_position, close_token, close_posi
     self:_invalidate_pull()
     self.current_book_id = nil
     self.checkpoint_account, self.network_disconnected = nil, nil
+    self.lifecycle_checkpoint_pending = nil
     self._suspend_was_offline, self._reconnect_while_suspended, self._suspend_session_invalid = nil, nil, nil
     self.verified = false
     self.local_position = nil
@@ -2009,13 +2040,14 @@ function ProgressSync:on_close_document(source_position, close_token, close_posi
     self.remote_anchor, self.source_anchor = nil, nil
     self.cb_cloud_view_target=nil
     self.file_resume=nil
+    if unsaved then self.notify("local_checkpoint_failed") end
 end
 
 function ProgressSync:on_suspend(source_position)
     if self.suspended_at ~= nil then return end
     self._suspend_was_offline = self._suspend_was_offline or self.network_disconnected == true or not self.is_online()
     self.interval:halt()
-    local position = self:checkpoint_local("suspend", source_position)
+    local position = self:checkpoint_for_lifecycle("suspend", source_position)
     cancel_offline_open(self)
     self.generation = self.generation + 1
     if self.file_resume then self.file_resume.scope.generation=self.generation end
@@ -2033,12 +2065,12 @@ function ProgressSync:on_network_disconnected()
     if not self.current_book_id or self.offline_open and not self.local_position then return false end
     -- Suspend already saved the live source point before pausing its collector.
     -- A later network event must not replace it with a source-less checkpoint.
-    if self.suspended_at == nil then self:checkpoint_local("network_disconnected") end
+    if self.suspended_at == nil then self:checkpoint_for_lifecycle("network_disconnected") end
     -- Invalidate cloud work without dropping the reader's cached chapter action.
     self.navigation_generation = self.navigation_generation + 1
     self:_invalidate_pull()
     self.upload_job, self.uploading = nil, false
-    self:_clear_verified("network_disconnected")
+    self:_clear_verified("network_disconnected", self.lifecycle_checkpoint_pending)
     self.network_disconnected, self.state = true, "offline"
     return true
 end
@@ -2048,9 +2080,10 @@ function ProgressSync:on_network_connected()
         self._reconnect_while_suspended = true
         return false
     end
-    if self.file_resume or self:_config().pull_on_open ~= true or not self.current_book_id or self.pulling
-        or self.state == "awaiting_choice" or self.pending_jump or self:current_source_target() then return false end
-    if self.checkpoint_account ~= self:_account_key() then return false end
+    if self.file_resume or not self.current_book_id or self.checkpoint_account ~= self:_account_key() then return false end
+    if self.lifecycle_checkpoint_pending and not self:checkpoint_for_lifecycle("network_connected") then return false end
+    if self:_config().pull_on_open ~= true or self.pulling or self.state == "awaiting_choice"
+        or self.pending_jump or self:current_source_target() then return false end
     if self.verified and not self.network_disconnected then return false end
     self.network_disconnected = nil
     self:_clear_verified("network_recheck")
@@ -2074,8 +2107,10 @@ function ProgressSync:on_resume()
         self.verified, self.state = false, "unverified"
         return
     end
+    local deferred = self.lifecycle_checkpoint_pending
+    if deferred and not self:checkpoint_for_lifecycle("resume") then return end
     local automatic = self:_config().pull_on_open == true
-    if pending or (automatic and (slept >= RESUME_RECHECK_SECONDS or not self.verified)) then
+    if deferred or pending or (automatic and (slept >= RESUME_RECHECK_SECONDS or not self.verified)) then
         self:_clear_verified("resume_recheck")
         if automatic then
             if reconnect and (self.pending_jump or self:current_source_target()) then return end
