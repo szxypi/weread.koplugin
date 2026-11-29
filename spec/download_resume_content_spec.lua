@@ -113,6 +113,23 @@ Content.save_full_download_chapter(workspace, chapters[2], 2, "<p>second</p>")
 
 local completed = Content.full_download_completed_chapters(workspace, chapters)
 expect(completed[1] and completed[2], "checkpointed chapters were not found")
+do
+    local sparse = {chapters[1], chapters[2]}
+    for index = 3, 10000 do sparse[index] = {chapterUid=tostring(100000+index)} end
+    local last = #sparse
+    Content.save_full_download_chapter(workspace, sparse[last], last, '<p>Last saved chapter</p>')
+    local open, reads = io.open, 0
+    rawset(io, 'open', function(path, mode)
+        if mode == 'rb' and path:match('/checkpoints/[^/]+%.meta$') then reads=reads+1 end
+        return open(path, mode)
+    end)
+    local verified = Content.full_download_completed_chapters(workspace, sparse)
+    rawset(io, 'open', open)
+    expect(verified[1] and verified[2] and verified[last] and not verified[3] and reads==3,
+        'verifying sparse downloads probed receipts for chapters that were never saved')
+    assert(os.remove(Content.full_download_checkpoint_path(workspace, sparse[last], last)))
+    assert(os.remove(Content.full_download_chapter_path(workspace, sparse[last], last)))
+end
 local changed_catalog = {
     chapters[1], { chapterUid = 33, title = "Changed chapter" },
 }

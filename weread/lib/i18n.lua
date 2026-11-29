@@ -1857,6 +1857,7 @@ local zh = {
     ["Saved partial downloads"] = "已保留的未完成下载",
     ["Read saved chapters · Earlier version"] = "阅读已保存章节 · 旧版本",
     ["Reading position is saved for this copy."] = "阅读位置保存在这份副本中。",
+    ["Chapter files are checked when opened."] = "打开时会核对章节文件。",
     ["Saved partial downloads · %1"] = "已保留的未完成下载 · %1",
     ["Full EPUB"] = "整书 EPUB",
     ["Selected EPUBs"] = "选章 EPUB",

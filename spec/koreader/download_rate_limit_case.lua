@@ -161,10 +161,11 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             local uid=tostring(job.chapters[1].chapterUid)
             local receipt_path=Content.full_download_checkpoint_path(job.workspace,job.chapters[1],1)
             local receipt=read(receipt_path)
-            local function open_picker()
+            local function open_picker(before_listing)
                 local dialog,menu=actions(restart)
                 for _,row in ipairs(dialog.buttons) do
                     if row[1].text==require('weread.lib.i18n').tr('Read saved chapters') then
+                        if before_listing then before_listing() end
                         row[1].callback()
                         tick()
                         return menu
@@ -273,10 +274,22 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 move_plan(false)
                 assert(read(body_path)==body and read(receipt_path)==receipt)
             end
-            local stale_parent=open_picker()
+            local original_open=io.open
+            local stale_parent=open_picker(function()
+                -- In-place damage of the same size remains a candidate. The
+                -- reader must reject it before publishing an EPUB.
+                local last=body:sub(-1)=='x' and 'y' or 'x'
+                write(body_path,body:sub(1,-2)..last)
+                rawset(io,'open',function(pathname,mode)
+                    assert(mode~='rb' or not pathname:match('/text/chapter%-%d+%.xhtml$'),
+                        'the paused-task picker opened a chapter body before selection')
+                    return original_open(pathname,mode)
+                end)
+            end)
             pump(function() return stale_parent._shelf_popup and stale_parent._shelf_popup.item_table end)
+            rawset(io,'open',original_open)
             local stale=stale_parent._shelf_popup
-            write(body_path,body..'<!-- broken checkpoint -->')
+            assert(#stale.item_table==committed and stale.item_table[1].uid==uid)
             local info
             local show=host.showInfo
             host.showInfo=function(_,message) info=message end
@@ -287,6 +300,14 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             assert(not Reader.instance and not (book(host).cached_chapters or {})[uid],'corrupt chapter was published')
             host.showInfo=show
             write(body_path,body)
+            if committed>1 then
+                local reduced=open_picker(function() write(body_path,body:sub(1,-2)) end)
+                pump(function() return reduced._shelf_popup and reduced._shelf_popup.item_table end)
+                local rows=reduced._shelf_popup.item_table
+                assert(#rows==committed-1 and rows[1].uid==tostring(job.chapters[2].chapterUid),
+                    'a truncated body hid other chapters or stayed in the picker')
+                write(body_path,body)
+            end
             local stray=job.workspace.asset_dir..'/unreferenced-image.part'
             if verify_images then write(stray,'This temporary file does not belong in the EPUB.') end
             local function read_saved(chapter_index)

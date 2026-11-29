@@ -490,6 +490,39 @@ function Content.full_download_checkpoint_path(workspace, _chapter, chapter_inde
     return workspace.checkpoint_dir .. "/" .. workspace_chapter_name(chapter_index) .. ".meta"
 end
 
+-- A paused task can have a long catalog and very few completed chapters.
+-- Enumerate its committed receipt names before opening any chapter files.
+function Content.full_download_checkpoint_indices(workspace, chapters, current)
+    local directory=workspace and workspace.checkpoint_dir
+    if not directory or not chapters or #chapters==0 then return {} end
+    local ok,fs=pcall(require,'libs/libkoreader-lfs')
+    if not ok then ok,fs=pcall(require,'lfs') end
+    if ok and fs.dir then
+        local scanned,indices=pcall(function()
+            local found,visited={},0
+            local next_name,handle=fs.dir(directory)
+            for name in next_name,handle do
+                visited=visited+1
+                if current and visited%32==1 and not current() then
+                    if handle then handle:close() end
+                    return {}
+                end
+                local index=tonumber(name:match('^chapter%-(%d+)%.xhtml%.meta$'))
+                if index and chapters[index] and name==workspace_chapter_name(index)..'.meta' then
+                    found[#found+1]=index
+                end
+            end
+            table.sort(found)
+            return found
+        end)
+        if scanned then return indices end
+    end
+    -- Direct lookups are still allowed if a filesystem cannot list the directory.
+    local indices={}
+    for index in ipairs(chapters) do indices[index]=index end
+    return indices
+end
+
 function Content.full_download_rendered_chapter_path(workspace, _chapter, chapter_index)
     if not workspace or not workspace.rendered_text_dir then return nil end
     return workspace.rendered_text_dir .. "/" .. workspace_chapter_name(chapter_index)
@@ -678,15 +711,23 @@ read_full_download_checkpoint = function(path)
         receipt, style, assets, owner, web_images, web_owner, scope
 end
 
-local function verified_download_chapter(workspace, chapter, chapter_index, expected_version, require_web_images, checks, retain_source)
-    local checkpoint={read_full_download_checkpoint(Content.full_download_checkpoint_path(workspace,chapter,chapter_index))}
-    local uid,length,digest,version,book_id,receipt,style=unpack(checkpoint,1,7)
+local function matching_download_checkpoint(workspace, chapter, path, expected_version, require_web_images)
+    local checkpoint={read_full_download_checkpoint(path)}
+    local uid,version,book_id,style=checkpoint[1],checkpoint[4],checkpoint[5],checkpoint[7]
     if uid~=basename_safe(chapter and chapter.chapterUid or "unknown")
         or book_id and book_id~=workspace.book_id
         or expected_version and expected_version~=0 and version~=expected_version
         or workspace.offline_version~=nil and (not workspace.checkpoint_scope or checkpoint[12]~=workspace.checkpoint_scope
             or book_id~=workspace.book_id or version~=workspace.offline_version)
         or require_web_images and not (style or checkpoint[10]) then return end
+    return checkpoint
+end
+
+local function verified_download_chapter(workspace, chapter, chapter_index, expected_version, require_web_images, checks, retain_source)
+    local checkpoint=matching_download_checkpoint(workspace,chapter,
+        Content.full_download_checkpoint_path(workspace,chapter,chapter_index),expected_version,require_web_images)
+    if not checkpoint then return end
+    local length,digest,receipt,style=checkpoint[2],checkpoint[3],checkpoint[6],checkpoint[7]
     local path = Content.full_download_chapter_path(workspace, chapter, chapter_index)
     local file = path and io.open(path, "rb")
     if not file then return end
@@ -990,11 +1031,13 @@ function Content.load_full_download_css(workspace)
     return css
 end
 
-function Content.full_download_completed_chapters(workspace, chapters, expected_version, require_web_images, require_styles, skip_uids)
+function Content.full_download_completed_chapters(workspace, chapters, expected_version, require_web_images, require_styles, skip_uids, current)
     local completed = {}
     local checks=resource_checks(workspace)
     local shared_css_valid=not require_styles or Content.load_full_download_css(workspace)~=nil
-    for chapter_index, chapter in ipairs(chapters or {}) do
+    for offset,chapter_index in ipairs(Content.full_download_checkpoint_indices(workspace,chapters,current)) do
+        if current and offset%32==1 and not current() then return {} end
+        local chapter=chapters[chapter_index]
         if not skip_uids or not skip_uids[chapter.chapterUid] then
             local receipt=verified_download_chapter(workspace,chapter,chapter_index,expected_version,require_web_images,checks)
             if receipt and (shared_css_valid or receipt[7]) then
@@ -1003,6 +1046,34 @@ function Content.full_download_completed_chapters(workspace, chapters, expected_
         end
     end
     return completed
+end
+
+-- Preview one task without opening chapter bodies. The reader validates the
+-- content digest, source and all resources again for the selected chapter.
+function Content.preview_download_chapters(workspace, chapters, skip_uids, current)
+    if workspace.offline_version==nil or not workspace.checkpoint_scope then return {} end
+    local fs=require('libs/libkoreader-lfs')
+    local rows,shared_style={},nil
+    for offset,index in ipairs(Content.full_download_checkpoint_indices(workspace,chapters,current)) do
+        if offset%32==1 and not current() then return {} end
+        local chapter=chapters[index]
+        if not (skip_uids and skip_uids[chapter.chapterUid]) then
+            local receipt=Content.full_download_checkpoint_path(workspace,chapter,index)
+            local checkpoint=fs.symlinkattributes(receipt,'mode')=='file'
+                and matching_download_checkpoint(workspace,chapter,receipt)
+            local body=checkpoint and fs.symlinkattributes(Content.full_download_chapter_path(workspace,chapter,index))
+            if body and body.mode=='file' and body.size==checkpoint[2] and #checkpoint[3]==64
+                and (not checkpoint[9] or checkpoint[9]==workspace.native_owner)
+                and (not checkpoint[11] or checkpoint[11]==workspace.native_owner) then
+                local style=full_style_path(workspace,checkpoint[7])
+                if not style and shared_style==nil then shared_style=Content.load_full_download_css(workspace)~=nil end
+                if style and fs.symlinkattributes(style,'mode')=='file' or not style and shared_style then
+                    rows[#rows+1]={index=index,uid=chapter.chapterUid,text=chapter.title}
+                end
+            end
+        end
+    end
+    return rows
 end
 
 -- Build a standalone copy from the original, verified checkpoint. The

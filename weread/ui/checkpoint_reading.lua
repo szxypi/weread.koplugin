@@ -31,18 +31,32 @@ function M.has_saved_text(host,entry,current)
     if not target then return false end
     local lease=Operations.open(root(host,target.book),false)
     if not lease then return false end
+    local function live() return current() and lease:owns() end
     local ok,found=pcall(function()
         local workspace=Recovery.checkpointWorkspace(host,entry,target)
         if not workspace then return false end
-        local css=Content.load_full_download_css(workspace)
-        for index,chapter in ipairs(target.chapters) do
-            if Content.load_completed_download_chapter(workspace,chapter,index,css) then return true end
+        local first=target.chapters[1]
+        local first_receipt=first and Content.full_download_checkpoint_path(workspace,first,1)
+        local first_saved=first_receipt and require('libs/libkoreader-lfs').symlinkattributes(first_receipt,'mode')=='file'
+        local css
+        if first_saved and live() then
+            css=Content.load_full_download_css(workspace)
+            if Content.load_completed_download_chapter(workspace,first,1,css) then return true end
+        end
+        local indices=Content.full_download_checkpoint_indices(workspace,target.chapters,live)
+        if #indices==0 then return false end
+        if not first_saved then css=Content.load_full_download_css(workspace) end
+        for offset,index in ipairs(indices) do
+            if offset%32==1 and not live() then return false end
+            if (not first_saved or index~=1) and Content.load_completed_download_chapter(workspace,target.chapters[index],index,css) then
+                return true
+            end
         end
         return false
     end)
-    local live=current() and lease:owns()
+    local authorized=live()
     lease:release()
-    return live and ok and found
+    return authorized and ok and found
 end
 
 function M.list(host,entry,current,skip_uids,probe_receipts,allow_previous_version)
@@ -50,20 +64,15 @@ function M.list(host,entry,current,skip_uids,probe_receipts,allow_previous_versi
     if not target then return end
     local lease,reason=Operations.open(root(host,target.book),false)
     if not lease then return reason=='absent' and {rows={}} or nil end
+    local function live() return current() and lease:owns() end
     local ok,rows=pcall(function()
         local workspace=Recovery.checkpointWorkspace(host,entry,target)
         if not workspace then return {} end
-        local complete=not probe_receipts
-            and Content.full_download_completed_chapters(workspace,target.chapters,nil,false,true,skip_uids)
-        local fs=probe_receipts and require('libs/libkoreader-lfs')
+        if probe_receipts then return Content.preview_download_chapters(workspace,target.chapters,skip_uids,live) end
+        local complete=Content.full_download_completed_chapters(workspace,target.chapters,nil,false,true,skip_uids,live)
         local result={}
         for index,chapter in ipairs(target.chapters) do
-            local ready=complete and complete[index]
-            if fs and not (skip_uids and skip_uids[chapter.chapterUid]) then
-                local path=Content.full_download_checkpoint_path(workspace,chapter,index)
-                ready=path and fs.symlinkattributes(path,'mode')=='file'
-            end
-            if ready then
+            if complete[index] then
                 result[#result+1]={index=index,uid=chapter.chapterUid,text=chapter.title}
             end
         end

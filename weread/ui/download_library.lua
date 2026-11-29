@@ -309,7 +309,7 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
         local reading=require('weread.ui.checkpoint_reading')
         local function plan_current() return current() and Popup.current(view,menu) end
         run(host,plan_current,_('Checking saved chapters…'),function()
-            return reading.list(host,entry,plan_current,nil,nil,true)
+            return reading.list(host,entry,plan_current,nil,true,true)
         end,function(result)
             if not result or not result.rows then
                 host:showInfo(_('The saved download needs verification. Connect to continue.'))
@@ -321,7 +321,8 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
             local title=result.previous_version and _('Read saved chapters · Earlier version') or _('Read saved chapters')
             picker=host:showList(title,rows,
                 _('No verified chapters are available to read offline.'),{
-                subtitle=result.previous_version and _('Reading position is saved for this copy.') or nil,
+                subtitle=result.previous_version and _('Reading position is saved for this copy.')
+                    or _('Chapter files are checked when opened.'),
                 on_choice=function(item)
                     local function choice_current()
                         return plan_current() and Popup.current(menu,picker)
