@@ -176,10 +176,12 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         if not fresh and valid_reader() then show_book_changed() end
         return fresh
     end
-    local function show_downloaded_chapters(current_chapter)
+    local function show_downloaded_chapters(current_chapter, is_current)
         local function picker_current()
-            return valid_reader() and (not downloads or not downloads.is_current or downloads.is_current())
+            return not self._weread_suspended and valid_reader() and (not is_current or is_current())
+                and (not downloads or not downloads.is_current or downloads.is_current())
         end
+        if not picker_current() then return end
         self:showSavedChapters(book_id, nil, {
             is_current = picker_current, load_book = read_current_book,
             on_book_changed = show_book_changed,
@@ -212,6 +214,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     end
     local projection=prepared and prepared.result
     local chapters,current_idx,current_chapter,is_full_book,partial,proof,viewport,next_chapter,previous_chapter,tail_preview
+    local saved_current_id
     if projection then
         local nearby=projection.nearby
         is_full_book,proof=projection.combined,projection.proof
@@ -219,24 +222,26 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         if is_full_book then
             local matches=proof and Claims.document_matches(proof,document,book_id)
             partial=not (projection.complete and matches)
-            if matches and Chapters.combined_main_flow(document) then tail_preview=projection.tail
+            if matches and Chapters.combined_main_flow(document) then
+                tail_preview,saved_current_id=projection.tail,projection.file_uid
             else nearby=nil end
-        elseif nearby and projection.retained and not Claims.document_single(document,book_id,nearby.current) then
-            nearby=nil
+        elseif projection.file_uid and (has_saved_chapters or projection.retained) then
+            if Claims.document_single(document,book_id,projection.file_uid) then saved_current_id=projection.file_uid
+            elseif projection.retained then nearby=nil end
         end
         if nearby then
             local function chapter(uid) return uid and {chapterUid=uid} end
             current_idx,current_chapter=nearby.index,chapter(nearby.current)
             previous_chapter,next_chapter=chapter(nearby.previous),chapter(nearby.next)
         end
-        viewport=(current_idx or is_full_book) and ProgressContext.capture(self)
+        viewport=(current_idx or is_full_book or has_saved_chapters) and ProgressContext.capture(self)
     else
         chapters=is_regular_weread_book and self:ensureChaptersLoaded(book,true) or nil
         if chapters then
             book.chapters=chapters
             current_idx,current_chapter,is_full_book,partial,proof=self:getChapterInfoFromFile(book,file_path)
         end
-        viewport=(current_idx or is_full_book) and ProgressContext.capture(self)
+        viewport=(current_idx or is_full_book or has_saved_chapters) and ProgressContext.capture(self)
         if partial then
             current_idx=Chapters.combined_current(book,viewport,proof)
             current_chapter=current_idx and chapters[current_idx]
@@ -252,6 +257,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     end
     local function chapter_id(ch) return ch and tostring(ch.chapterUid or ch.chapterId or '') or nil end
     local current_id,previous_id,next_id=chapter_id(current_chapter),chapter_id(previous_chapter),chapter_id(next_chapter)
+    if not projection then saved_current_id=current_id end
     local expected_chapter={book=identity,book_id=tostring(book_id),file=file_path,index=current_idx,
         current=current_id,previous=previous_id,next=next_id,from_download=projection and projection.from_download}
     if partial and current_idx then
@@ -297,6 +303,9 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
                 and progress_sync.chapter_navigation_generation==chapter_navigation)
             and (not viewport or ProgressContext.current(self,viewport))
             and (not projection or require('weread.ui.cached_chapter_open').stamp(file_path)==projection.file_stamp)
+    end
+    local function show_menu_saved_chapters()
+        return show_downloaded_chapters(saved_current_id,chapter_action_current)
     end
     local function move_adjacent(expected,direction,current,changed)
         if not current() then return end
@@ -360,9 +369,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         annotations_visible = annotations_visible,
         close_to_home = close_scope~=nil,
     }, {
-        on_saved_chapters = has_saved_chapters and not downloaded_only and function()
-            return show_downloaded_chapters(current_id)
-        end or nil,
+        on_saved_chapters = has_saved_chapters and not downloaded_only and show_menu_saved_chapters or nil,
         on_bookshelf = function()
             self:openBookshelf()
         end,
@@ -419,7 +426,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
                 local fresh = load_current_book()
                 if fresh then self:showChapterList(fresh) end
             elseif downloaded_only then
-                show_downloaded_chapters()
+                show_menu_saved_chapters()
             else
                 show_context_required()
             end
@@ -471,6 +478,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
                 end
                 return require('weread.ui.reader_progress').show(self,{
                     previous_action=previous_chapter and progress_chapter(-1),next_action=next_chapter and progress_chapter(1),
+                    saved_chapters_action=has_saved_chapters and not current_idx and show_menu_saved_chapters or nil,
                     single_chapter=current_idx~=nil and not is_full_book,
                     book=book,chapters=chapters,chapter_index=current_idx,chapter_uid=current_id,estimate=estimate,
                     native_chapters=not partial and (is_full_book or not is_regular_weread_book),is_current=still_current})

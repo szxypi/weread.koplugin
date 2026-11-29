@@ -202,6 +202,16 @@ do
     actions.on_previous()
     assert(#events==3,'a new navigation accepted the previous quick chapter action')
     host.progress_sync=nil
+    local previous_catalog=original.chapters
+    original.chapters=nil
+    actions=menu();saved_picker=nil
+    actions.on_chapter_list();assert(saved_picker and saved_picker.is_current())
+    page=6;assert(not saved_picker.is_current(),'saved list survived a viewport change')
+    saved_picker=nil;actions.on_chapter_list()
+    assert(not saved_picker,'an old quick menu could still open the saved list')
+    actions=menu();host._weread_suspended=true;actions.on_chapter_list();host._weread_suspended=false
+    assert(not saved_picker,'a suspended reader opened the saved list')
+    original.chapters=previous_catalog
     page=1;menu();assert(not options.enable_previous_chapter)
     page=10;menu();assert(not options.enable_next_chapter)
     function host:getChapterInfoFromFile() return nil,nil,true,true end

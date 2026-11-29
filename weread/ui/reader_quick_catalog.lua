@@ -29,33 +29,35 @@ function M.start(host, book, viewport, at_end, current, done)
     return Open.start(host,viewport.ui,current,function()
         local chapters,source=Catalog.navigation(host,book,Open.stamp)
         local result={has_catalog=chapters~=nil,download_version=source and source.kind=='download' and source.version or nil}
-        if not chapters then return result end
-        book.chapters=chapters
         local evidence=host:getChapterFileEvidence(book,file,viewport_path)
         result.combined=evidence.combined
         if evidence.combined then
             local proof=evidence.proof
             if proof then
                 result.proof={kind=proof.kind,file_id=proof.file_id,opf_hash=proof.opf_hash}
-                result.complete=Claims.complete(proof,chapters)
-                if not result.complete then
+                local member=proof.viewport_member
+                result.file_uid=member and proof.items[member] and member:match('^chapter_(.+)$') or nil
+                if chapters then result.complete=Claims.complete(proof,chapters) end
+                if chapters and not result.complete then
+                    book.chapters=chapters
                     local index,tail=Chapters.combined_catalog_positions(book,proof,proof.viewport_member)
                     result.nearby=preview(chapters,index)
                     if at_end then result.tail=preview(chapters,tail) end
                 end
             end
         elseif evidence.uid then
+            result.file_uid=evidence.uid
             result.retained=evidence.retained
-            for i,row in ipairs(chapters) do
-                if chapter_id(row)==tostring(evidence.uid) then result.nearby=preview(chapters,i);break end
-            end
+            result.nearby=preview(chapters,Chapters.index_of(chapters or {},evidence.uid))
         end
         return result
     end,function(result)
         if Open.stamp(file)~=stamp then return false end
         if type(result)~='table' or type(result.has_catalog)~='boolean' then return done(nil) end
         if result.download_version and not Catalog.matches_document(viewport.document,book.book_id or book.bookId,
-            result.download_version) then result={has_catalog=false} end
+            result.download_version) then
+            result={has_catalog=false,combined=result.combined,proof=result.proof,file_uid=result.file_uid}
+        end
         result.from_download=result.download_version~=nil
         result.file_stamp=stamp
         return done(result)

@@ -337,6 +337,15 @@ local function check_saved_chapter_picker(reader, with_standalone)
         assert(#menu.item_table==1 and menu.item_table[1].chapter_id=='2',
             'catalog-free single EPUB did not restore its own title')
         patch(current,{cached_chapters={['2']=reader.document.file,['4']=standalone_next}})
+        clean(reader);assert(current:onShowWeReadQuickMenu())
+        pump(function() return not current._cached_chapter_open end)
+        local shortcuts=assert(UI:getTopmostVisibleWidget());UI:forceRePaint()
+        assert(shortcuts:getButtonById('chapter_list')):onTapSelectButton()
+        pump(function() return current._saved_chapter_menu~=nil end)
+        menu=assert(current._saved_chapter_menu)
+        assert(menu:getFocusItem().entry.chapter_id=='2'
+            and menu.item_table[1].text:find(tr('Current chapter'),1,true)==1,
+            'catalog-free single EPUB shortcuts lost the current chapter')
         turn_past_end('next_file')
         pump(function() return not current._cached_chapter_open and not current._saved_chapter_load end)
         menu=assert(current._saved_chapter_menu,'automatic advance did not show the offline chapter picker')
@@ -382,6 +391,22 @@ local function check_saved_chapter_picker(reader, with_standalone)
         downloaded:onTapSelectButton()
         pump(function() return current._saved_chapter_menu~=nil end)
         menu=assert(current._saved_chapter_menu)
+        assert(menu.page==menu:getPageNumber(6) and menu.page>1 and menu:getFocusItem().entry.chapter_id=='6'
+            and menu.item_table[6].text:find(tr('Current chapter'),1,true)==1,
+            'catalog-free combined EPUB shortcuts lost the current chapter')
+        clean(reader);assert(current:onShowWeReadQuickMenu())
+        pump(function() return not current._cached_chapter_open end)
+        quick=assert(UI:getTopmostVisibleWidget());UI:forceRePaint()
+        assert(quick:getButtonById('reader_progress')):onTapSelectButton()
+        pump(function() return current._weread_reader_progress~=nil end)
+        local progress=current._weread_reader_progress.dialog;UI:forceRePaint()
+        local page=reader:getCurrentPage()
+        assert(progress:getButtonById('progress_saved_chapters')):onTapSelectButton()
+        pump(function() return current._saved_chapter_menu~=nil end)
+        menu=assert(current._saved_chapter_menu)
+        assert(menu.page==menu:getPageNumber(6) and menu:getFocusItem().entry.chapter_id=='6'
+            and reader:getCurrentPage()==page and Reader.instance==reader,
+            'catalog-free progress panel lost the current chapter or moved the reader')
     end
     pump(function() return menu.item_table[4].text=='4. 合成重复章节' end)
     assert(#menu.item_table==6 and menu.item_table[2].text=='2. 合成重复章节',

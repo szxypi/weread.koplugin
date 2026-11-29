@@ -169,9 +169,16 @@ function M.show(host,options)
         end
     end
     local built,dialog=pcall(function()
+        local chapter_buttons={
+            {id='progress_previous_chapter',text=_('Previous chapter'),enabled=prev_action~=nil,callback=prev_action},
+            {id='progress_next_chapter',text=_('Next chapter'),enabled=next_action~=nil,callback=next_action},
+        }
+        if not prev_action and not next_action and type(options.saved_chapters_action)=='function' then
+            chapter_buttons={{id='progress_saved_chapters',text=_('Downloaded chapters'),
+                callback=function() finish(options.saved_chapters_action) end}}
+        end
         local window=ButtonDialog:new{title=heading,buttons={
-            {{id='progress_previous_chapter',text=_('Previous chapter'),enabled=prev_action~=nil,callback=prev_action},
-             {id='progress_next_chapter',text=_('Next chapter'),enabled=next_action~=nil,callback=next_action}},
+            chapter_buttons,
             {{id='progress_back_10',text='−10%',callback=function() step(-1) end},
              {id='progress_forward_10',text='+10%',callback=function() step(1) end}},
             {{id='progress_input',text=_('Enter page or percentage'),enabled=can_input and true or false,
