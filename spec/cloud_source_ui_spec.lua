@@ -202,6 +202,23 @@ local function need_chapter(fixture_value)
         remote={book_id='900001',chapter_uid='2'},chapter={chapterUid='2',title='Target'}})
     return assert(dialogs[#dialogs])
 end
+f=fixture();assert(Request.start(f.host,nil,{sync_choice=true}))
+local previous_navigation=f.host.progress_sync.navigation_generation
+f.host.progress_sync.navigation_generation=previous_navigation+1
+f.state.online=false;Request.network_disconnected(f.host,previous_navigation)
+expect(f.host.cloud_source_request and not f.host.cloud_source_request.sync_choice,
+    'disconnect discarded the held position or retained permission to verify sync')
+f.deliver();f.complete(true)
+expect(f.state.moves==1 and not f.host.cloud_source_request,'a checked cloud position could not finish locally after disconnect')
+f=fixture();assert(Request.start(f.host));local newer=f.host.progress_sync.navigation_generation+1
+f.host.progress_sync.navigation_generation=newer+1
+Request.network_disconnected(f.host,newer)
+expect(not f.host.cloud_source_request and not f.state.paused,'disconnect revived an older navigation')
+f=fixture();local old_confirmation=need_chapter(f)
+f.state.online=false;Request.network_disconnected(f.host,f.host.progress_sync.navigation_generation)
+old_confirmation.ok_callback()
+expect(not f.host.cloud_source_request and f.state.info:find('unavailable offline',1,true)
+    and #f.jobs==1,'disconnect left a stale download confirmation')
 f=fixture();local prompt=need_chapter(f)
 expect(f.host.cloud_source_request and not f.host.busy_message and f.state.paused,'missing cache did not yield native confirmation')
 prompt.cancel_callback()

@@ -184,6 +184,11 @@ resolved=Cloud.resolve(client,input,target,selected,candidates)
 local bad_count=0;for _,file in ipairs(attempts) do if file=='/bad' then bad_count=bad_count+1 end end
 expect(not resolved.position and resolved.chapter.chapterUid==uid and resolved.request_id==input.request_id
     and bad_count==1,'missing matching cache did not yield bounded download target/deduplicate paths')
+rows=nil
+local before_catalog=#state.requests
+resolved=Cloud.resolve(client,input,target,selected,candidates,true)
+expect(not resolved.position and not resolved.chapter and resolved.remote.raw_sha256==target.raw_sha256
+    and #state.requests==before_catalog,'local resolution lost the checked source or requested a catalog')
 local txt_target={};for key,value in pairs(target) do txt_target[key]=value end
 txt_target.basis='raw_txt_utf16'
 expect(Cloud.remote(txt_target) and not Cloud.bind(input,txt_target,archive).position,'TXT basis matched an XHTML archive')

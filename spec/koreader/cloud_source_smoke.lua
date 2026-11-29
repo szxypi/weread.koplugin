@@ -165,9 +165,11 @@ control{match='',times=0,delay=0}
 -- Offline and rate failures preserve the current native viewport.
 reader.rolling:onGotoPage(1)
 plugin.isNetworkOnline=function() return false end
+plugin.isNetworkConnected=plugin.isNetworkOnline
 local before=count('/web/book/getProgress')
 assert(not plugin:showCloudSourcePosition() and count('/web/book/getProgress')==before)
 close_info();plugin.isNetworkOnline=function() return true end
+plugin.isNetworkConnected=plugin.isNetworkOnline
 control{match='/web/book/getProgress',times=1,status=429,delay=0}
 assert(plugin:showCloudSourcePosition());pump(function() return not plugin.cloud_source_request end)
 assert(count('/web/book/getProgress')==before+1 and document:getCurrentPage()==1 and not plugin.busy_message,'429 retried or moved viewport')
@@ -253,6 +255,104 @@ local function clear_candidates()
     plugin.settings:set('books',saved);plugin.settings:flush()
 end
 clear_candidates();reader:onClose();open(single)
+local checkpoint_kind=os.getenv('WEREAD_TEST_CLOUD_CHECKPOINT')
+if checkpoint_kind and checkpoint_kind~='' then
+    local id,uid='900001','6'
+    local saved=assert(plugin.settings:get_book(id))
+    local local_chapters=assert(require('weread.ui.book_reading').catalog(chapters))
+    local Plan=require('weread.lib.native_direct_batch_plan')
+    local function scoped() return plugin.settings:auth_scope_matches(plugin.settings:get_auth_scope()) end
+    local store=Plan:new(plugin.library_db,assert(plugin.settings:get_auth_scope()),checkpoint_kind)
+    local selected=checkpoint_kind=='selected'
+    local version=Identity.version(saved.bookVersion)
+    local catalog=assert(Plan.standard_catalog(id,version,selected and {local_chapters[6]} or local_chapters))
+    local plan=assert(store:begin(catalog,nil,nil,scoped))
+    local selection=selected and require('weread.lib.crypto').sha256_hex(store.account..':'..catalog.reading_digest)
+    local index=selected and 1 or 6
+    local function save_checkpoint(raw)
+        local dir=Content.book_resolved_dir(plugin.settings,id,saved)
+        local lease=assert(require('weread.lib.book_operation').prepare(dir))
+        local workspace=assert(Content.open_full_download_workspace(plugin.settings,saved,selection))
+        workspace.checkpoint_scope=assert(store:checkpointScope(plan))
+        assert(Content.save_full_download_css(workspace,''))
+        local chapter=local_chapters[6]
+        local proof=assert(Source.capture(saved,chapter,raw,source.format))
+        local receipt=assert(Content.store_position_source(workspace,saved,chapter,proof))
+        assert(Content.save_full_download_chapter(workspace,chapter,index,raw,version,receipt))
+        lease:release()
+        return assert(Content.full_download_checkpoint_path(workspace,chapter,index))
+    end
+    local network=require('ui/network/manager')
+    local linked=true
+    network.isOnline=function() return linked end
+    network.isConnected=network.isOnline
+    plugin.isNetworkLinkAvailable=function() return linked end
+    local original_reader,origin=reader,document:getXPointer()
+    local last_info
+    plugin.showInfo=function(_,message) last_info=message end
+    local compare=assert(require('weread.lib.read_access').load_cached_book(plugin.settings,id))
+    assert(not compare.cached_full_book and not next(compare.cached_chapters or {}))
+    local function snapshot()
+        return count('/web/book/getProgress'),count('/web/book/chapter/e_0'),count('/web/book/chapter/e_1'),count('/web/book/chapter/e_3')
+    end
+    local function check_requests(progress,e0,e1,e3)
+        local now_p,now_0,now_1,now_3=snapshot()
+        assert(now_p-progress==2 and now_0-e0==1 and now_1-e1==1 and now_3-e3==1,
+            'saved target repeated cloud reads or started a chapter download')
+    end
+    local function begin()
+        linked=true
+        local decode=plugin.client.json_decode
+        plugin.client.json_decode=function(self,raw)
+            local result=decode(self,raw)
+            if type(result)=='table' and result.remote and result.checkpoints then
+                assert(result.remote.chapter_uid==uid and result.remote.raw_sha256==source.raw_sha256)
+                self.json_decode=decode
+                linked=false
+                plugin:onNetworkDisconnected()
+            end
+            return result
+        end
+        assert(plugin:showCloudSourcePosition(true))
+    end
+    local pending={book_id=id,chapter_uid='1',chapter_offset=1234,percent=12}
+    assert(plugin.settings:patch_reading_state(id,{pending_upload_account=plugin.library_db:accountKey(),
+        pending_upload_position=pending,pending_upload_reason='synthetic_checkpoint'}))
+    local altered,replacements=source.raw:gsub('</body>', '<p>Changed raw source.</p></body>',1)
+    assert(replacements==1)
+    save_checkpoint(altered)
+    local progress,e0,e1,e3=snapshot()
+    begin()
+    pump(function() return not plugin.cloud_source_request end)
+    assert(not linked and last_info==require('weread.lib.i18n').tr(
+        'The chapter for the cloud position is unavailable offline. Your current location is kept.'))
+    local after=assert(plugin.settings:get_book(id))
+    assert(reader==original_reader and document.file==single and document:getXPointer()==origin
+        and not (after.cached_chapters and after.cached_chapters[uid])
+        and after.pending_upload_position.chapter_offset==pending.chapter_offset)
+    check_requests(progress,e0,e1,e3)
+
+    local receipt_path=save_checkpoint(source.raw)
+    local file=assert(io.open(receipt_path,'rb'))
+    local receipt_bytes=file:read('*a');assert(file:close())
+    progress,e0,e1,e3=snapshot()
+    begin();adopt_target(original_reader)
+    check_requests(progress,e0,e1,e3)
+    local captured=assert(plugin.source_position:current())
+    assert(not linked and not plugin.progress_sync.verified and captured.raw_sha256==source.raw_sha256
+        and captured.chapter_offset==remote.chapterOffset and captured.upload_verified==false
+        and plugin.settings:get_book(id).cached_chapters[uid]==document.file)
+    store=Plan:new(plugin.library_db,assert(plugin.settings:get_auth_scope()),checkpoint_kind)
+    assert(store:read(id,scoped).revision==plan.revision)
+    file=assert(io.open(receipt_path,'rb'));assert(file:read('*a')==receipt_bytes and file:close())
+    assert(count('/web/book/read')==writes)
+    reader:onClose()
+    local out=assert(io.open(evidence..'/cloud-source.json','w'))
+    assert(out:write(client:json_encode{result='PASS',checkpoint=checkpoint_kind,mismatch_preserved=true,
+        disconnected_handoff=true,checkpoint_preserved=true,repeat_downloads=0,reading_writes=0}))
+    assert(out:close())
+    return
+end
 assert(plugin:showCloudSourcePosition())
 pump(function() return plugin.cloud_source_request and plugin.cloud_source_request.confirm end)
 local confirmation=plugin.cloud_source_request.confirm

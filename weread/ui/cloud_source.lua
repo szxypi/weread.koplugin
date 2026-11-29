@@ -5,10 +5,12 @@ local Access=require('weread.lib.read_access')
 local Context=require('weread.lib.source_context')
 local Handoff=require('weread.lib.cloud_source_handoff')
 local Identity=require('weread.lib.book_file_identity')
+local NetworkLink=require('weread.lib.network_link')
 local Source=require('weread.lib.position_source')
 local UIManager=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
 local M={}
+local offline_target='The chapter for the cloud position is unavailable offline. Your current location is kept.'
 local function location(host,document)
     return Context.location(document,host.ui and host.ui.view and host.ui.view.view_mode)
 end
@@ -35,6 +37,7 @@ function M.cancel(host)
     host.cloud_source_request=nil
     if not job then return end
     if host.cloud_source_worker then host.cloud_source_worker:cancel() end
+    if job.checkpoint_attempted then require('weread.ui.cached_chapter_open').cancel(host,job) end
     if job.renewal then require('weread.ui.web_renewal').cancel(host,job.renewal) end
     if job.task then UIManager:unschedule(job.task) end
     if job.confirm then UIManager:close(job.confirm) end
@@ -46,6 +49,20 @@ function M.cancel(host)
     if job.navigation and host.source_navigation and host.source_navigation.job==job.navigation then host.source_navigation:cancel() end
     close_busy(host,job)
     if host.source_position then host.source_position:resume('cloud_source') end
+end
+function M.network_disconnected(host,previous_navigation)
+    local job=host.cloud_source_request
+    if not job then return end
+    local sync=host.progress_sync
+    if sync and previous_navigation~=nil and job.navigation_generation==previous_navigation
+        and sync.navigation_generation==previous_navigation+1 and not job.navigating and not job.downloading then
+        -- The link event closes the report gate. It does not move the
+        -- document or invalidate an already-read cloud target.
+        job.navigation_generation=sync.navigation_generation
+    end
+    if not current(host,job) or job.renewal then M.cancel(host);return end
+    job.sync_choice=false
+    if job.confirm then M.cancel(host);host:showInfo(_(offline_target)) end
 end
 function M.on_view_changed(host)
     local incoming=host.cloud_source_incoming
@@ -91,7 +108,7 @@ function M.start(host,resume,options)
         else host:requireLogin(true,false) end
         return false
     end
-    if not resume and not host:isNetworkOnline() then host:showOffline(_('Cloud reading position'));return false end
+    if not resume and not NetworkLink.available(host) then host:showOffline(_('Cloud reading position'));return false end
     local identity=document and Identity.read_document(document,id)
     local at=document and location(host,document)
     if not identity or not identity.file_id or not at or not host.source_navigation then
@@ -129,6 +146,7 @@ function M.start(host,resume,options)
             host:showTransientInfo(id:sub(1,3)=='CB_' and _('Approximate cloud position opened. Sync again to compare positions.')
                 or verified and _('Cloud reading position opened and sync comparison saved.')
                 or _('Cloud reading position opened. Progress reporting is waiting for verification.'),3)
+        elseif reason=='offline_target' then host:showInfo(_(offline_target))
         elseif reason=='cloud_changed' then host:showInfo(_('Cloud reading chapter changed during download. Please try again.'))
         elseif reason=='web_expired' then host:showInfo(_('WeRead login expired. Please sign in again and retry.'))
         elseif reason=='rate_limited' then host:showInfo(_('WeRead is limiting requests. Please try again later.'))
@@ -160,7 +178,7 @@ function M.start(host,resume,options)
         job.busy=host.busy_message
         local Renewal=require('weread.ui.web_renewal')
         local called,started,request=pcall(Renewal.run,host,{is_current=function()
-            return scoped() and host:isNetworkOnline()
+            return scoped() and NetworkLink.available(host)
         end},function(ok,receipt)
             if host.cloud_source_request~=job then return end
             job.renewal=nil
@@ -214,6 +232,8 @@ function M.start(host,resume,options)
             end,
             ok_callback=function()
                 if not current(host,job) then if host.cloud_source_request==job then M.cancel(host) end return end
+                if job.confirm~=confirm then return end
+                if not NetworkLink.available(host) then finish('offline_target');return end
                 UIManager:close(confirm);job.confirm=nil
                 local downloader=host.downloader
                 if not downloader or downloader._active_job or downloader._scheduled_start or downloader._pending_start then
@@ -272,6 +292,37 @@ function M.start(host,resume,options)
         job.confirm=confirm
         UIManager:show(confirm)
     end
+    local function lookup_chapter(result)
+        if not NetworkLink.available(host) then result.error='offline_target';return result end
+        result.chapter=Cloud.download_chapter(host.client,result.remote,job.access)
+        return result
+    end
+    local function open_checkpoint(result)
+        job.checkpoint_attempted=true
+        close_busy(host,job)
+        local candidates=result.checkpoints
+        result.checkpoints=nil
+        local function active() return current(host,job) end
+        local function cancel() if host.cloud_source_request==job then M.cancel(host) end end
+        local started=require('weread.ui.checkpoint_reading').open(host,{book_id=id},result.remote.chapter_uid,candidates,active,{
+            owner=job,on_cancel=cancel,on_stale=cancel,
+            on_unavailable=function()
+                if not NetworkLink.available(host) then return finish('offline_target') end
+                busy()
+                return run(function() return lookup_chapter(result) end)
+            end,
+            bind=function(path)
+                local bound=Cloud.bind_file(path,result.remote,job.sequence)
+                if bound.position and bound.identity then return bound end
+            end,
+            on_ready=function(path,bound)
+                bound.file,bound.remote=path,result.remote
+                return handle(bound)
+            end,
+        })
+        if started==false then cancel() end
+        return started
+    end
     handle=function(result)
         if type(result)~='table' or result.request_id~=job.sequence then finish('target_unavailable');return end
         local position=result.position
@@ -280,7 +331,7 @@ function M.start(host,resume,options)
             if staged and result.file~=staged.path then finish('source_changed');return end
             local path=staged and staged.target or result.file
             local transfer=Handoff.prepare(host,job,path,result.identity,result.remote,function(next_host,selected_remote,file_id,selected_access)
-                return receive(next_host,selected_remote,file_id,selected_access,job.sync_choice)
+                return receive(next_host,selected_remote,file_id,selected_access,job.sync_choice and NetworkLink.available(next_host))
             end)
             if not transfer then finish('source_changed');return end
             if staged then
@@ -298,9 +349,10 @@ function M.start(host,resume,options)
             if not called then host:showInfo(_('Could not locate the cloud position in this file. Please check the current page.')) end
             return
         end
-        if not position and not resume and not job.downloading and not job.download_attempted
-            and result.chapter and Cloud.remote(result.remote) then
-            job.download_attempted=true;download(result);return
+        if not position and not resume and not job.downloading and not job.download_attempted and Cloud.remote(result.remote) then
+            if result.checkpoints and not job.checkpoint_attempted then return open_checkpoint(result) end
+            if not NetworkLink.available(host) then return finish('offline_target') end
+            if result.chapter then job.download_attempted=true;download(result);return end
         end
         local snapshot=type(position)=='table' and Source.document_metadata(document,id,position.chapter_uid,position.render_path)
         if not snapshot or snapshot.metadata~=result.metadata then finish(result.error or 'target_unavailable');return end
@@ -308,7 +360,8 @@ function M.start(host,resume,options)
         local called,opened=pcall(host.openSourcePosition,host,position,function(applied,reason)
             if not current(host,job,true) then if host.cloud_source_request==job then M.cancel(host) end return end
             if applied and host.progress_sync then
-                local saved,accepted=pcall(host.progress_sync.accept_cloud_source_target,host.progress_sync,applied,job.sync_choice,result.remote)
+                local saved,accepted=pcall(host.progress_sync.accept_cloud_source_target,host.progress_sync,applied,
+                    job.sync_choice and NetworkLink.available(host),result.remote)
                 if not saved or accepted~=true then
                     job.navigation=nil;M.cancel(host)
                     host:showInfo(_('Cloud position opened, but sync state could not be saved. Check storage before syncing.'));return
@@ -326,7 +379,15 @@ function M.start(host,resume,options)
     busy()
     return run(function()
         if resume then return Cloud.bind(input,remote) end
-        return Cloud.resolve(host.client,input,Cloud.fetch(host.client,id,job.access),job.access)
+        local latest=Cloud.fetch(host.client,id,job.access)
+        local result=Cloud.resolve(host.client,input,latest,job.access,nil,true)
+        if result.position or not result.remote then return result end
+        if job.auth_scope and host.library_db and host.library_db.getProfileState then
+            result.checkpoints=require('weread.ui.checkpoint_reading').find(host,id,result.remote.chapter_uid,job.auth_scope,
+                function() return Cloud.matches(host.settings,job.access) end)
+        end
+        if result.checkpoints then return result end
+        return lookup_chapter(result)
     end)
 end
 return M

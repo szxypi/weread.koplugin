@@ -139,6 +139,8 @@ def main():
     parser.add_argument('--search-long-catalog', action='store_true', help='Find and open results in chapter 20,000')
     parser.add_argument('--search-renewal', action='store_true')
     parser.add_argument('--cloud-download-renewal', action='store_true', help='Expire the confirmed cloud target chapter download')
+    parser.add_argument('--cloud-checkpoint', choices=('standard','selected'),
+                        help='Open an already-read cloud position from a paused download after disconnecting')
     parser.add_argument('--cloud-renewal-cancel', action='store_true', help='Cancel while cloud target download renewal is pending')
     parser.add_argument('--cloud-read-renewal', choices=('progress','reader','chapter','repeat','cancel','post-download'),
                         help='Expire a read in cloud source navigation')
@@ -181,10 +183,11 @@ def main():
     parser.add_argument('--cb-sync-time', choices=('confirmed','changed','unknown'), default='')
     parser.add_argument('--cb-cloud-gap', action='store_true')
     args = parser.parse_args()
-    if (args.cloud_download_renewal or args.cloud_renewal_cancel or args.cloud_read_renewal) and args.probe!='cloud-source':
-        parser.error('cloud download renewal options require --probe cloud-source')
-    if sum(bool(x) for x in (args.cloud_download_renewal,args.cloud_renewal_cancel,args.cloud_read_renewal))>1:
-        parser.error('select one cloud download renewal scenario')
+    cloud_scenarios=(args.cloud_download_renewal,args.cloud_renewal_cancel,args.cloud_read_renewal,args.cloud_checkpoint)
+    if any(cloud_scenarios) and args.probe!='cloud-source':
+        parser.error('cloud download options require --probe cloud-source')
+    if sum(bool(x) for x in cloud_scenarios)>1:
+        parser.error('select one cloud download scenario')
     if (args.search_cancel_only or args.search_cancel_resume) and (args.probe!='book-search' or args.search_missing or args.search_renewal
             or args.search_current_fallback or args.search_offline_fallback or args.search_no_login_fallback
             or args.search_empty_local or args.search_local_download or args.search_cancel_only and args.search_cancel_resume):
@@ -298,6 +301,7 @@ def main():
                                         XDG_RUNTIME_DIR=str(root / "xdg"),
                                         WEREAD_TEST_SOURCE_FORMAT=args.source_format,
                                         WEREAD_TEST_CLOUD_DOWNLOAD_RENEWAL='1' if args.cloud_download_renewal else '0',
+                                        WEREAD_TEST_CLOUD_CHECKPOINT=args.cloud_checkpoint or '',
                                         WEREAD_TEST_CLOUD_RENEWAL_CANCEL='1' if args.cloud_renewal_cancel else '0',
                                         WEREAD_TEST_CLOUD_READ_RENEWAL=args.cloud_read_renewal or '',
                                         WEREAD_TEST_SEARCH_SCOPE=args.search_scope,
@@ -416,6 +420,10 @@ def main():
             if thread.is_alive():server.shutdown();thread.join()
         if result.returncode == 0:
             raw=log.read_bytes()
+            if args.cloud_checkpoint:
+                receipt=json.loads((root/'evidence/cloud-source.json').read_text())
+                assert receipt==dict(result='PASS',checkpoint=args.cloud_checkpoint,mismatch_preserved=True,
+                                     disconnected_handoff=True,checkpoint_preserved=True,repeat_downloads=0,reading_writes=0)
             assert b'[WeRead] forceRePaint failed:' not in raw, 'native repaint failed; inspect the isolated runtime log'
             if args.probe == 'home-local-recent':
                 marker=b'\nWEREAD_HOME_LOCAL_RECENT='

@@ -191,7 +191,7 @@ function M.download_chapter(client,remote,selected)
 end
 
 -- Inspect only the requested chapter and explicit full/legacy cache candidates.
-function M.resolve(client,input,remote,selected,read_archive)
+function M.resolve(client,input,remote,selected,read_archive,defer_catalog)
     remote=M.remote(remote)
     if type(input)~='table' or not valid_path(input.file) or not remote or remote.book_id~=input.book_id then return {error='target_invalid'} end
     local bound=input.retained and {error='source_changed'} or M.bind(input,remote,read_archive)
@@ -207,7 +207,7 @@ function M.resolve(client,input,remote,selected,read_archive)
             if result.position then result.remote=remote;return result end
         end
     end
-    local target=M.download_chapter(client,remote,selected)
+    local target=not defer_catalog and M.download_chapter(client,remote,selected) or nil
     return {error=bound.error or 'source_changed',remote=remote,chapter=target,request_id=input.request_id}
 end
 

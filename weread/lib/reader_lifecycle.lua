@@ -907,7 +907,9 @@ function M:onNetworkDisconnected()
     local offline=package.loaded['weread.ui.finish_offline'];if offline then offline.cancel_sync(self) end
     local member=package.loaded['weread.ui.membership_offline'];if member then member.cancel_sync(self) end
     local review=package.loaded['weread.ui.native_position_review'];if review then review.cancel(self) end
+    local before=self.progress_sync and self.progress_sync.navigation_generation
     if self.progress_sync then self.progress_sync:on_network_disconnected() end
+    local cloud=package.loaded['weread.ui.cloud_source'];if cloud then cloud.network_disconnected(self,before) end
     if self.offline_time then self.offline_time:update("network_disconnected", false) end
 end
 
