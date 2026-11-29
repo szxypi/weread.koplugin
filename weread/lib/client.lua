@@ -646,9 +646,12 @@ function Client:gateway(api_name, params)
     if api_key == "" then
         error("WeRead API key is not configured")
     end
+    local shelf_sync = api_name == "/shelf/sync"
     return self:post_json("https://i.weread.qq.com/api/agent/gateway", payload, {
         diagnostic_api = api_name,
         skip_cookie = true,
+        sensitive = shelf_sync or nil,
+        rate_limit_signal = shelf_sync or nil,
         headers = {
             ["Authorization"] = "Bearer " .. api_key,
         },
@@ -679,6 +682,7 @@ function Client:get_gateway_shelf()
         {}
     )
     if not ok then
+        if result == "download_read/rate_limited" then error("shelf_source/rate_limited", 0) end
         logger.err(
             "shelf sync failed:",
             "api=/shelf/sync",
@@ -718,6 +722,7 @@ function Client:get_web_shelf(cookies)
         timeout = { 10, 20 }, headers = { ["Cookie"] = Cookie.to_header(cookies or {}),
             ["Referer"] = "https://weread.qq.com/web/shelf", ["Accept"] = "application/json" },
     }
+    if tonumber(code) == 429 then error("shelf_source/rate_limited", 0) end
     if exceeded or code ~= 200 then error("shelf_source/web_unavailable", 0) end
     local data = self:decode_http_json(table.concat(chunks), { method = "GET", code = code, headers = headers,
         sensitive = true, api_name = "web_shelf" })

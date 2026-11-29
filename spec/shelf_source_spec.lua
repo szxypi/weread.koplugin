@@ -164,6 +164,25 @@ f = fixture("native"); result = f.fetch({ skip_native = true })
 expect(result._shelf_source == "native", "native-only policy cannot be bypassed by fallback options")
 
 local jar = {wr_vid="123",wr_skey="synthetic-web-access"}
+f=fixture();f.change{cookies=jar}
+local request_native=f.client.request
+f.client.request=function(...)
+    request_native(...)
+    return nil,429
+end
+ok,err=pcall(f.fetch,{recover_auth=true})
+local limited_native,limited_gateway,limited_web=f.counts()
+expect(not ok and err=='shelf_source/rate_limited' and limited_native==1 and limited_gateway==0 and limited_web==0,
+    'native rate limit fell through to another bookshelf source')
+f=fixture('gateway');f.change{cookies=jar}
+f.client.get_gateway_shelf=function() error('shelf_source/rate_limited',0) end
+ok,err=pcall(f.fetch)
+expect(not ok and err=='shelf_source/rate_limited' and select(3,f.counts())==0,
+    'gateway rate limit fell through to Web bookshelf')
+f=fixture('gateway');f.change{api_key='',cookies=jar}
+f.client.get_web_shelf=function() error('shelf_source/rate_limited',0) end
+ok,err=pcall(f.fetch)
+expect(not ok and err=='shelf_source/rate_limited','Web rate limit lost its reason')
 -- The gateway must not publish a malformed or partial book/group list merely
 -- because its outer JSON values are arrays. A valid Web snapshot is still a
 -- usable fallback; without one, leave the previous shelf untouched.

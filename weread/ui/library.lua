@@ -552,7 +552,12 @@ end
 
 function M:refreshBookshelf(old_view, view_options)
     cancel_shelf_open(self)
-    if self.shelf_refreshing or not self:requireShelfLogin() then return end
+    if self.shelf_refreshing then return end
+    if self.client.shelf_authentication and not require('weread.lib.network_link').available(self) then
+        self:showOffline(_("Bookshelf"))
+        return
+    end
+    if not self:requireShelfLogin() then return end
     self.shelf_refreshing = true
     local context = { old_view = old_view }
     self.shelf_refresh_context = context
@@ -605,6 +610,11 @@ function M:refreshBookshelf(old_view, view_options)
             and require("weread.lib.shelf_source").web_revision(self.settings) ~= result._web_revision then return end
         if not ok then
             logger.err("load bookshelf failed:", log_error(result))
+            if result == "shelf_source/rate_limited" then
+                local message = _("WeRead is limiting requests. Please try again later.")
+                if old_view and self.showTransientInfo then self:showTransientInfo(message, 3) else self:showInfo(message) end
+                return
+            end
             if result == "shelf_source/native_unavailable" or result == "shelf_source/native_required" then
                 self:showInfo(_("E-Ink bookshelf could not be read. Authorize again, or choose Automatic or Standard bookshelf."))
                 return
@@ -690,11 +700,6 @@ function M:refreshBookshelf(old_view, view_options)
     end
     local started
     if self.client.shelf_authentication then
-        if not self:isNetworkConnected() then
-            done()
-            self:showOffline(_("Bookshelf"))
-            return
-        end
         if not self.shelf_refresh_worker then
             self.shelf_refresh_worker = require("weread.lib.memory_worker"):new{
                 scheduler = UIManager, codec = self.client, max_bytes = 8 * 1024 * 1024,
@@ -724,7 +729,7 @@ function M:refreshBookshelf(old_view, view_options)
             complete(ok, result)
         end)
     end
-    if started == false then
+    if started == false and self.shelf_refresh_context == context then
         done()
         if self.client.shelf_authentication then self:showInfo(_("Could not start bookshelf refresh. Please try again.")) end
     end

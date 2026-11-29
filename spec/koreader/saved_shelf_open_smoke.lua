@@ -50,11 +50,17 @@ return function(host)
     host:closeWeReadUI()
     local settings,db=host.settings,host.library_db
     local prior_account,prior_home=settings:get('account'),settings:get('home')
+    local prior_key,prior_cookies=settings:get('api_key'),settings:get('cookies')
+    local prefs=settings:get('shelf')
+    local prior_source=prefs.source
     local function account(vid)
         settings:set('account',vid and {user_vid=vid} or prior_account);settings:flush()
         host:onWeReadAccountChanged()
     end
     account('900098')
+    settings:set('cookies',{wr_vid='900098',wr_skey='synthetic-shelf-web'})
+    settings:set('api_key','synthetic-shelf-key')
+    prefs.source='gateway';settings:set('shelf',prefs);settings:flush()
     settings:set('home',{recent_limit=24,view_mode='cover'})
     local books,members={},{}
     local intro=('Offline cache metadata for this synthetic volume.\n'):rep(125)..'离线书籍资料'
@@ -167,6 +173,45 @@ return function(host)
     same(host.shelf_regular[1498].extras,books[1498].extras)
     same(host.shelf_regular[1499].extras,books[1499].extras)
 
+    do
+        local request,authenticate=host.client.request,host.client.shelf_authentication
+        local connected,offline=host.isNetworkConnected,host.showOffline
+        local info,transient=host.showInfo,host.showTransientInfo
+        local cache_shelf=db.cacheShelf
+        local original_page,original_books,original_groups=shelf.page,shelf.books,host.shelf_groups
+        local status,message=429
+        local attempts=assert(os.getenv('KO_HOME'))..'/shelf-refresh-attempts'
+        function host.client:request(options)
+            local log=assert(io.open(attempts,'a'))
+            assert(log:write(options.diagnostic_api or 'unexpected','\n'));assert(log:close())
+            return nil,status,{}
+        end
+        host.showInfo=function(_,value) message=value end
+        host.showTransientInfo=host.showInfo
+        db.cacheShelf=function() error('failed refresh replaced the saved bookshelf') end
+        host.isNetworkConnected=function() return true end
+        for _,failure in ipairs({429,503}) do
+            status=failure;message=nil
+            shelf.on_refresh()
+            assert(host.shelf_refreshing and host.shelf_view==shelf,'refresh displaced its source page')
+            pump(function() return not host.shelf_refreshing end)
+            assert(host.shelf_view==shelf and shelf.page==original_page and shelf.books==original_books
+                and host.shelf_groups==original_groups and shelf:getFocusedBookId()=='710016' and not host.busy_message,
+                'failed refresh changed the group, search, page, or focused book')
+            assert(message and (failure~=429 or message==tr('WeRead is limiting requests. Please try again later.')))
+        end
+        host.isNetworkConnected=function() return false end
+        host.client.shelf_authentication=function() error('offline refresh tried to authenticate') end
+        host.showOffline=function(_,label) message=label end
+        message=nil;shelf.on_refresh()
+        assert(not host.shelf_refreshing and host.shelf_view==shelf and message==tr('Bookshelf'))
+        local log=assert(io.open(attempts,'r'));assert(log:read('*a')=='/shelf/sync\n/shelf/sync\nweb_shelf\n');assert(log:close())
+        host.isNetworkConnected,host.showOffline=connected,offline
+        host.client.request,host.client.shelf_authentication=request,authenticate
+        host.showInfo,host.showTransientInfo=info,transient
+        db.cacheShelf=cache_shelf
+    end
+
     local show_info,message=host.showInfo,nil
     host.showInfo=function(_,value) message=value end
     Transfer.write=function(codec,snapshot,send)
@@ -234,5 +279,7 @@ return function(host)
     assert(host.shelf_view._discovery_tab=='home' and #host.shelf_view.books==0 and not host._saved_shelf_open)
     host.showInfo,host.refreshBookshelf=show_info,refresh
     settings:set('home',prior_home)
+    settings:set('api_key',prior_key);settings:set('cookies',prior_cookies)
+    prefs.source=prior_source;settings:set('shelf',prefs)
     account()
 end

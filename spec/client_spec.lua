@@ -530,6 +530,12 @@ for _,web_code in ipairs({302,401,403,503}) do
     ok,err=pcall(client.get_web_shelf,client,{})
     expect(not ok and err=="shelf_source/web_unavailable","Web shelf HTTP failure exposed private data")
 end
+responses[#responses+1]={code=429,body='private-limited-shelf'}
+ok,err=pcall(client.get_web_shelf,client,{})
+expect(not ok and err=='shelf_source/rate_limited','Web shelf hid the HTTP 429 signal')
+responses[#responses+1]={code=429,body='private-limited-shelf'}
+ok,err=pcall(gateway_client.get_gateway_shelf,gateway_client)
+expect(not ok and err=='shelf_source/rate_limited','Skill shelf hid the HTTP 429 signal')
 responses[#responses+1]={code=200,body=string.rep("x",4*1024*1024+1)}
 expect(not pcall(client.get_web_shelf,client,{}),"oversized shelf was accepted")
 responses[#responses+1]={code=200,body="broken"}

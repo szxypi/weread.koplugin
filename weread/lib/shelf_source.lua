@@ -211,6 +211,7 @@ function M.fetch(client, options)
             result._shelf_source, result._native_revision = "native", selected.revision
             return result, 200, {}
         end
+        if result == "native_auth/shelf/http_429" then fail("rate_limited") end
         if result == "native_auth/shelf/http_401" and options.recover_auth and not selected.renewal_pending then
             fail("native_expired")
         end
@@ -225,6 +226,7 @@ function M.fetch(client, options)
         attempted_gateway = true
         local ok, result, code, headers = pcall(client.get_gateway_shelf, client)
         if not current(true) then fail("session_changed") end
+        if not ok and result == "shelf_source/rate_limited" then fail("rate_limited") end
         -- Validate members and groups as well as the outer arrays before the
         -- gateway result can replace a complete local shelf. Preserve its
         -- additional fields, which other parts of the plugin use.
@@ -244,7 +246,7 @@ function M.fetch(client, options)
         if not current(true, true) then fail("session_changed") end
         local ok, result = pcall(function() return M.normalize(client:get_web_shelf(selected.web_cookies), "web") end)
         if not current(true, true) then fail("session_changed") end
-        if not ok then fail("web_unavailable") end
+        if not ok then fail(result == "shelf_source/rate_limited" and "rate_limited" or "web_unavailable") end
         result._shelf_source, result._web_revision = "web", selected.web_revision
         result._native_fallback, result._gateway_fallback = fallback, attempted_gateway
         result._native_revision = selected.credentials and selected.revision or nil
