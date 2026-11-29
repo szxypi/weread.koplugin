@@ -175,7 +175,7 @@ return function(host,evidence)
     assert(actions.buttons[2][1].text==tr('Saved E-Ink chapters'))
     actions.buttons[2][1].callback()
     pump(function() return native_notice end)
-    assert(native_notice==tr('No usable saved E-Ink chapters for this book and account. Existing files are kept.')
+    assert(native_notice==tr('No saved E-Ink chapters are available in this download range.')
         and view._shelf_popup==menu and not menu._shelf_popup)
 
     Catalog.read=function() return catalog end
