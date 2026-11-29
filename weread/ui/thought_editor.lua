@@ -29,10 +29,11 @@ local function save(ctx,text)
     if ctx.operation=='delete' then return true end
     if not Contract.valid_content(text) then return false,'invalid_content' end
     if not local_current(ctx) then return false end
-    local draft=ctx.journal:save_draft(ctx.owner.id,ctx.operation,ctx.reference_id,ctx.base_hash,text,ctx.draft and ctx.draft.token or false)
+    local book_id=ctx.draft_only and ctx.draft.book_id or ctx.owner.id
+    local draft=ctx.journal:save_draft(book_id,ctx.operation,ctx.reference_id,ctx.base_hash,text,ctx.draft and ctx.draft.token or false)
     if not draft then return false end
     ctx.draft,ctx.text,ctx.saved_input=draft,text,text
-    if ctx.reference.selection then drafts_changed(ctx.host,ctx.owner.id) end
+    if ctx.draft_only or ctx.reference.selection then drafts_changed(ctx.host,book_id) end
     return true
 end
 local function save_on_close(ctx,input)
@@ -156,6 +157,24 @@ local function submit(ctx)
     end)
     if not started then failure(ctx,reason) end
 end
+local function show_input(ctx,title,input)
+    ctx.saved_input=input
+    local dialog
+    local function valid() return alive(ctx) and Popup.current(ctx.owner.menu,dialog) end
+    local buttons={{id='save_thought_draft',text=_('Save local draft'),callback=function()
+        if not valid() then return end
+        if save(ctx,dialog:getInputText()) then message(ctx,'Thought draft saved on this device.')
+        else ctx.host:showInfo(_('Could not save this draft. It may have changed elsewhere, or storage is full.')) end
+    end}}
+    if not ctx.draft_only then
+        buttons[#buttons+1]={id='submit_thought',text=_('Continue'),callback=function()
+            if valid() then submit(ctx) end
+        end}
+    end
+    dialog=require('weread.ui.thought_text').input{title=_(title),input=input,
+        input_type='text',allow_newline=true,use_available_height=true,buttons={buttons}}
+    show(ctx,dialog,true)
+end
 local function new_context(host,owner,current,redraw)
     require('weread.ui.mark_editor').cancel(host,owner)
     M.cancel(host,owner)
@@ -193,23 +212,11 @@ function M.start(host,owner,operation,reference,current,redraw,restore,source)
         if why then message(ctx,'Could not load local thought drafts.');return end
     end
     if draft and draft.base_hash~=ctx.base_hash then
-        message(ctx,'This draft refers to an older cloud version. View or delete it in Local thought drafts; refresh before editing again.');return
+        message(ctx,'This draft refers to an older cloud version. You can still edit its text in Local thought drafts.');return
     end
     ctx.draft=draft
     local input=draft and draft.content or operation=='edit' and reference.content or ''
-    ctx.saved_input=input
-    local dialog
-    dialog=require('weread.ui.thought_text').input{title=_(operation=='create' and 'Write private thought' or 'Edit this thought'),input=input,
-        input_type='text',allow_newline=true,use_available_height=true,
-        buttons={{{id='save_thought_draft',text=_('Save local draft'),callback=function()
-            if alive(ctx) and Popup.current(owner.menu,dialog) then
-                if save(ctx,dialog:getInputText()) then message(ctx,'Thought draft saved on this device.')
-                else host:showInfo(_('Could not save this draft. It may have changed elsewhere, or storage is full.')) end
-            end
-        end},{id='submit_thought',text=_('Continue'),callback=function()
-            if alive(ctx) and Popup.current(owner.menu,dialog) then submit(ctx) end
-        end}}}}
-    show(ctx,dialog,true)
+    show_input(ctx,operation=='create' and 'Write private thought' or 'Edit this thought',input)
     end
     local expected_file=source and source.file_id or not source and owner.direct_entry and owner.direct_entry.file_id
     if source and source.file_id and (not direct or not Contract.hash(source.file_id)) then
@@ -439,6 +446,12 @@ local function open_draft(ctx,preview)
             if valid() then cross_book(host,owner,ctx.current,draft,ctx) end
         end}
     end
+    buttons[2]={{id='edit_local_thought_text',text=_('Edit draft text'),callback=function()
+        if not valid() or not local_current(ctx) then return end
+        ctx.draft_only=true
+        ctx.draft,ctx.operation,ctx.reference_id,ctx.base_hash=draft,draft.operation,draft.reference_id,draft.base_hash
+        show_input(ctx,'Edit draft text',draft.content)
+    end}}
     dialog=require('weread.ui.thought_text').viewer{title=_('Local thought draft'),text=draft.content,buttons_table=buttons,add_default_buttons=true}
     show(ctx,dialog)
 end

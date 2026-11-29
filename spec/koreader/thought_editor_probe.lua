@@ -110,6 +110,7 @@ local ok,reason=pcall(function()
     local Cache=require('weread.lib.my_cloud_marks_store');local cache=Cache:new(plugin.library_db,plugin.client,'thoughts')
     local Journal=require('weread.lib.thought_edit_store');local journal=Journal:new(plugin.library_db,plugin.client)
     local mark_journal=require('weread.lib.mark_edit_service').new_journal(plugin.library_db,plugin.client)
+    local edited_pending_text='合成离线正文修改 😀\n保留原引用。'
     if mode=='live' then
         expect(plugin.library_db:putBook{bookId='900001',title='合成测试书籍'})
         expect(cache:write(F.snapshot(codec)))
@@ -341,10 +342,34 @@ local ok,reason=pcall(function()
         UI:close(owner.menu._shelf_popup)
         expect(not owner.editor and journal:read().phase=='pending' and #journal:drafts()==1)
         shot('pending');fault('normal')
+        local pending=journal:drafts()[1]
+        local requests=state().requests
+        online=false;plugin:closeWeReadUI()
+        expect(Catalog.show(plugin))
+        local local_notebook=assert(plugin._notebook_owner)
+        wait(function() return not local_notebook.context end)
+        local read_cache=Cache.read
+        Cache.read=function() error('editing draft text consulted the quote cache',0) end
+        local local_list=draft_list(local_notebook)
+        local_list:onMenuSelect(local_list.item_table[1])
+        tap(local_notebook,'edit_local_thought_text')
+        local input=assert(local_notebook.editor.input)
+        expect(input:getInputText()==pending.content and not input.button_table:getButtonById('submit_thought'))
+        input:setInputText(edited_pending_text)
+        expect(TextSmoke.input(input,{['😀']=true})==1);shot('draft-text-offline')
+        tap(local_notebook,'save_thought_draft');notice(local_notebook)
+        Cache.read=read_cache
+        local edited=journal:drafts()[1]
+        expect(edited.content==edited_pending_text and edited.token~=pending.token
+            and edited.draft_key==pending.draft_key and edited.base_hash==pending.base_hash
+            and edited.reference_id==pending.reference_id and journal:read().draft_token==pending.token
+            and journal:read().phase=='pending' and state().requests==requests)
+        report.offline_draft_text_saved=true
         expect(state().forbidden==0)
     else
         report.phase='reconcile-restart'
-        expect(journal:read().phase=='pending' and #journal:drafts()==1 and state().posts==5)
+        expect(journal:read().phase=='pending' and #journal:drafts()==1
+            and journal:drafts()[1].content==edited_pending_text and state().posts==5)
         online=false;local reads=state().requests
         local menu=offline_changes();review(menu,'mark','pending');confirm_offline_note(menu);refresh_done(menu)
         expect(state().requests==reads and mark_journal:read().phase=='pending')
@@ -358,10 +383,15 @@ local ok,reason=pcall(function()
         expect(mark_journal:read().phase=='idle' and #mark_journal:drafts()==1 and state().posts==5 and state().requests>reads)
         review(menu,'thought','pending');confirm_offline_note(menu)
         wait(function() return journal:read().phase=='idle' end);refresh_done(menu)
-        expect(journal:read().phase=='idle' and #journal:drafts()==0 and state().posts==5)
+        expect(journal:read().phase=='idle' and #journal:drafts()==1
+            and journal:drafts()[1].content==edited_pending_text and state().posts==5)
         expect(cache:read('900001').reviews[2].content=='合成中断提交后的想法')
+        report.newer_draft_preserved=true
         -- Cleanup is synthetic only. The original thought remains exact.
         plugin:closeWeReadUI();local owner=open(true)
+        local remaining=draft_list(owner)
+        remaining:onMenuSelect(remaining.item_table[1]);tap(owner,'delete_thought_draft');notice(owner)
+        expect(#journal:drafts()==0 and state().posts==5)
         select(owner,'synthetic-created');tap(owner,'thought_delete');confirm(owner);notice(owner)
         expect(state().posts==6 and #state().snapshot.reviews==1 and state().snapshot.reviews[1].content==F.row().content)
         shot('restored')

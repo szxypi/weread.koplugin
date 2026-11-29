@@ -33,9 +33,10 @@ package.preload['weread.lib.thought_edit_store']=function() return {new=function
         end
         return values
     end,
-    save_draft=function(_self,_book,_operation,_reference,_base,content,expected)
+    save_draft=function(_self,book,operation,reference,base,content,expected)
         if state.require_lease then assert(state.lease_held,'chapter lease missing while saving draft') end
         state.saves=(state.saves or 0)+1
+        state.saved_binding={book,operation,reference,base}
         state.save_expected=expected;if state.save_failed then return nil end
         state.saved_body=content;return {token='new'} end,
     delete_draft=function() return false end,
@@ -172,6 +173,37 @@ expect(state.opened.options.source==owner.menu and host._notebook_owner.child==o
 state.apply()
 expect(state.opened and state.opened.id=='42' and state.opened.variant==nil and state.opened.options.resume_draft.token=='v1'
     and host._notebook_owner.child==host._my_marks_owner,'cross-book handoff lost target or parent ownership')
+for _,case in ipairs({{operation='create',reference='selection'},{operation='edit',reference='review'}}) do
+    host,owner,current=fixture()
+    owner.id,owner.value=nil,nil
+    state.draft.operation,state.draft.reference_id=case.operation,case.reference
+    assert(open_list(host,owner,current))
+    owner.editor.dialog.item_table[1].callback()
+    local action=owner.editor.dialog.buttons_table[2][1]
+    expect(action.id=='edit_local_thought_text','local text action missing')
+    action.callback()
+    local editor=owner.editor.input
+    expect(editor.input=='Saved draft' and #editor.buttons[1]==1 and not state.opened,
+        'local editor lost the text or opened a source')
+    editor.input='Offline changes 😀'
+    state.save_failed=true
+    editor.buttons[1][1].callback()
+    expect(owner.editor.input==editor and editor.input=='Offline changes 😀','failed local save discarded the current text')
+    state.save_failed=false
+    editor.buttons[1][1].callback()
+    expect(not owner.editor and state.saved_body=='Offline changes 😀' and state.save_expected=='v1'
+        and table.concat(state.saved_binding,':')=='42:'..case.operation..':'..case.reference..':original',
+        'local edit did not keep the exact draft reference or version')
+    editor.buttons[1][1].callback()
+    expect(state.saves==2,'closed text editor saved again')
+end
+host,owner,current=fixture()
+assert(open_list(host,owner,current))
+owner.editor.dialog.item_table[1].callback();owner.editor.dialog.buttons_table[2][1].callback()
+owner.editor.input.input='Old account text'
+host.settings.auth_scope_matches=function() return false end
+UI:close(owner.editor.input)
+expect(not state.saves and not owner.editor,'text from an old account was saved on close')
 host,owner,current=fixture();owner.id='41'
 state.drafts={copy(state.draft),copy(state.draft)}
 local prefix=string.rep('字',57)..'\n😀🙂'
