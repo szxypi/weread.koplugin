@@ -206,6 +206,16 @@ starts={};scheduled={};host:maybePrefetchNextChapter('book')
 starts[1].options.on_complete(false,'rate_limited')
 expect(#scheduled==0 and information and information:find('limiting requests',1,true),
     'promoted rate-limited prefetch reopened download or hid the failure')
+local original_promotion=downloader.isPromotedPrefetch
+local cached_failure
+downloader.isPromotedPrefetch=function()
+    return true,function() return true end,function(reason) cached_failure=reason end
+end
+starts={};scheduled={};information=nil;host:maybePrefetchNextChapter('book')
+starts[1].options.on_complete(false,'rate_limited')
+expect(cached_failure=='rate_limited' and #scheduled==0 and not information,
+    'promoted prefetch lost its saved chapters or scheduled another request')
+downloader.isPromotedPrefetch=original_promotion
 for _,reason in ipairs({'native_auth_expired','native_resource_failed'}) do
     starts={};scheduled={};information=nil;host:maybePrefetchNextChapter('book')
     starts[1].options.on_complete(false,reason)

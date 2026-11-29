@@ -3034,14 +3034,15 @@ function M:showChapterList(book, on_close)
                 local direct=package.loaded['weread.ui.native_direct_reading']
                 if direct then direct.cancel(self,view) end
                 local offline=self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
-                local function unavailable(damaged)
+                local function unavailable(reason)
                     if not current() then return end
                     local link_down=self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
                     local uid=require('weread.lib.native_position_protocol').id(chapter.chapterUid or chapter.chapterId)
                     if link_down and uid and require('weread.ui.native_direct_reading').start(self,book,view,{
                         cached=true,saved_chapter_uid=uid,
                     }) then return true end
-                    self:showInfo(_(damaged and 'The downloaded chapter is unavailable or could not be verified.'
+                    self:showInfo(_(reason=='rate_limited' and 'WeRead is limiting requests. Please try again later.'
+                        or reason==true and 'The downloaded chapter is unavailable or could not be verified.'
                         or catalog.recovered and not link_down and 'Refresh the chapter list to download this chapter.'
                         or 'This chapter is not saved on this device. Connect to download it.'))
                 end
@@ -3849,8 +3850,8 @@ function M:openChapter(book, chapter, on_downloaded, options)
     end
     local network_unavailable
     if options and options.on_network_unavailable then
-        network_unavailable=function()
-            if current() then return options.on_network_unavailable() end
+        network_unavailable=function(reason)
+            if current() then return options.on_network_unavailable(reason) end
         end
     end
     local function download(confirmation_text)
@@ -4003,7 +4004,9 @@ function M:downloadChapterAndRead(book, chapter, on_downloaded, current, confirm
         reading_cached_fallback = on_unavailable~=nil,
         on_complete = function(ok, path)
             if ok and on_downloaded and (not current or current()) then on_downloaded(path) end
-            if not ok and path=='reading_unavailable' and on_unavailable then on_unavailable() end
+            if not ok and on_unavailable and (path=='reading_unavailable' or path=='rate_limited') then
+                on_unavailable(path)
+            end
         end,
     })
 end

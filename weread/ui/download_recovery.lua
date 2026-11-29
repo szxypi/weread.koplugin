@@ -328,7 +328,7 @@ function M.start(host,book,chapters,suffix,options)
                 finish(false,'web_expired',expired_message);return
             end
             if type(result)=='table' and result.error=='rate_limited' then
-                finish(false,'rate_limited',limit_message);return
+                finish(false,'rate_limited',not options.reading_cached_fallback and limit_message or nil);return
             end
             local version=type(result)=='table' and result.version
             local fresh=type(result)=='table' and Reading.catalog(result.chapters)

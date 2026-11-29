@@ -250,12 +250,12 @@ function Downloader:_finishJob(dl)
     end
 end
 
-function Downloader:_stopReadingUnavailable(dl)
+function Downloader:_stopReadingUnavailable(dl, reason)
     self:_releaseStandby(dl)
     self:_cleanupWorkspace(dl)
     if dl.progress_dialog then dl.progress_dialog:close();dl.progress_dialog=nil end
     self:_finishJob(dl)
-    self:_notifyCompletion(dl,false,'reading_unavailable')
+    self:_notifyCompletion(dl,false,reason or 'reading_unavailable')
 end
 
 function Downloader:_cancelScheduledPrefetch(reason)
@@ -1025,6 +1025,7 @@ function Downloader:start(book, chapters, suffix, options)
             dl.workspace_verified=true
         end
         if not ok_init then
+            if dl.reading_cached_fallback and rate_limited(err_init) then self:_rateLimit(dl);return end
             if require('weread.lib.book_reading_client').is_unavailable(err_init) then
                 if dl.pause_on_network_unavailable then self:_pauseForNetwork(dl);return end
                 if dl.reading_cached_fallback then self:_stopReadingUnavailable(dl);return end
@@ -1153,7 +1154,9 @@ function Downloader:_skipCompletedChapterBatch(dl)
 end
 
 function Downloader:_rateLimit(dl)
-    if dl.resumable then
+    if dl.reading_cached_fallback then
+        self:_stopReadingUnavailable(dl,'rate_limited');return
+    elseif dl.resumable then
         self:_preserveWorkspace(dl, "rate_limited")
     else
         self:_releaseStandby(dl)

@@ -11,10 +11,11 @@ return function(input,id,host,home,pump)
     local Client=require('weread.lib.client')
     local request=Client.request
     local attempts=home..'/chapter-service-attempts'
+    local response_status=503
     function Client:request(...)
         if not link_connected then return request(self,...) end
         local log=assert(io.open(attempts,'ab'));assert(log:write('attempt\n'));log:close()
-        return nil,503,{}
+        return nil,response_status,{}
     end
     local function expect_local_handoff()
         assert(link_connected and not require('libs/libkoreader-lfs').attributes(attempts),
@@ -256,5 +257,37 @@ return function(input,id,host,home,pump)
     local anchor_record=assert(found.weread.progress_sync.source_anchor)
     assert(found.document:isXPointerInCurrentPage(anchor_record.xpointer)
         and found.document:getCurrentPage()>2,'mixed result missed the regular chapter text')
+
+    -- The next chapter only exists in the combined file. Take it away and
+    -- rate-limit a confirmed request while the current chapter stays open.
+    assert(os.rename(combined,combined..'.hidden'))
+    response_status=429;link_connected=true
+    found.rolling:onGotoPage(found.document:getPageCount())
+    local end_page=found:getCurrentPage()
+    found.rolling:onGotoViewRel(1)
+    local confirm
+    pump(function()
+        local top=UI:getTopmostVisibleWidget()
+        if top and top.ok_text==tr('Download') then confirm=top;return true end
+    end)
+    assert(Reader.instance==found and found:getCurrentPage()==end_page)
+    confirm.ok_callback();UI:close(confirm)
+    local found_host=found.weread
+    pump(function() return found_host._saved_chapter_menu~=nil end)
+    local picker=found_host._saved_chapter_menu
+    assert(UI:getTopmostVisibleWidget()==picker and Reader.instance==found and found:getCurrentPage()==end_page
+        and not found_host.downloader._active_job and not found_host._full_download_recovery
+        and picker.subtitle==tr('WeRead is limiting requests. Please try again later.'),
+        'limited next chapter hid the downloaded choices or changed the current page')
+    local alternatives=0
+    for _,entry in ipairs(picker.item_table) do
+        assert(entry.chapter_id~='40','the unavailable chapter appeared among saved chapters')
+        if entry.chapter_id and entry.chapter_id~='39' and entry.select_enabled then alternatives=alternatives+1 end
+    end
+    assert(alternatives>0,'the fallback lost the other available chapters')
+    UI:close(picker)
+    assert(Reader.instance==found and found:getCurrentPage()==end_page)
+    local log=assert(io.open(attempts,'r'));assert(log:read('*a')=='attempt\n');assert(log:close())
+    assert(os.rename(combined..'.hidden',combined))
     Client.request=request
 end

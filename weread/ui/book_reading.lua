@@ -7,6 +7,7 @@ local WorkerSettings = require("weread.lib.worker_settings")
 local UIManager = require("ui/uimanager")
 local _ = require("weread.lib.plugin_util").tr
 local M = {}
+local rate_limit_message='WeRead is limiting requests. Download stopped. Please try again later.'
 
 local function integer(value, maximum)
     local n = tonumber(value)
@@ -277,7 +278,7 @@ function M.start(host, book, view, origin, cached_fallback)
             if not current() or WorkerSettings.fingerprint(host.settings)~=context.fingerprint then M.cancel(host);return end
             if type(result)=='table' and result.error=='web_expired' then recover();return end
             if type(result)=='table' and result.error=='rate_limited' then
-                fail('WeRead is limiting requests. Download stopped. Please try again later.');return
+                fail(rate_limit_message,true);return
             end
             if type(result)=='table' and result.error=='reading_unavailable' then fail(nil,true);return end
             local chapters=type(result)=='table' and result.book_id==id and M.catalog(result.chapters)
@@ -306,6 +307,7 @@ function M.start(host, book, view, origin, cached_fallback)
                         context.recovery_schedule=function() if host.book_reading_context==context then recover() end end
                         UIManager:scheduleIn(0.1,context.recovery_schedule)
                     elseif path=='reading_unavailable' then fail(nil,true)
+                    elseif path=='rate_limited' and cached_fallback then fail(rate_limit_message,true)
                     else M.cancel(host) end
                     return
                 end

@@ -715,12 +715,13 @@ function M:maybePrefetchNextChapter(book_id, recovered)
                     "reason=", tostring(value))
                 return
             end
-            if value == 'rate_limited' and retry_requested then
-                self:showInfo(_('WeRead is limiting requests. Download stopped. Please try again later.'))
+            if show_cached and (value=='reading_unavailable' or value=='offline' or value=='worker_timeout'
+                or value=='rate_limited') then
+                show_cached(value)
                 return
             end
-            if show_cached and (value=='reading_unavailable' or value=='offline' or value=='worker_timeout') then
-                show_cached()
+            if value == 'rate_limited' and retry_requested then
+                self:showInfo(_('WeRead is limiting requests. Download stopped. Please try again later.'))
                 return
             end
             if value=='book_identity_conflict' or value=='download_cache_unavailable' then

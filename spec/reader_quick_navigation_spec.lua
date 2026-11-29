@@ -81,6 +81,9 @@ do
 end
 assert(opened.options.on_network_unavailable() and saved_picker.unavailable_chapter=='3'
     and saved_picker.current_chapter=='2','unavailable service did not offer saved chapters from the current page')
+assert(opened.options.on_network_unavailable('rate_limited') and saved_picker.unavailable_chapter=='3'
+    and saved_picker.current_chapter=='2' and saved_picker.subtitle=='WeRead is limiting requests. Please try again later.',
+    'rate limiting did not show the saved picker with the right status')
 saved_picker=nil
 c.on_previous()
 assert(options.show_previous_chapter and options.enable_previous_chapter and opened.chapter==catalog[1],

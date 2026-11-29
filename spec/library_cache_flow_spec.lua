@@ -594,6 +594,10 @@ expect(single_download_options and single_download_options.single_chapter == tru
 single_download_options.on_complete(true, "/cache/3.epub")
 expect(single_download_refreshed,
     "single chapter completion did not notify the chapter list")
+local single_failure
+host:downloadChapterAndRead(partial,partial.chapters[3],nil,nil,nil,function(failure) single_failure=failure end)
+single_download_options.on_complete(false,'rate_limited')
+expect(single_failure=='rate_limited','chapter download did not return the limit to the reader')
 
 db_detail,auto_refresh,shown_book=nil,nil,nil
 books['43']={book_id='43',progress=84,cached_chapters={['1']='/kept.epub'},pending_upload_position={percent=84}}

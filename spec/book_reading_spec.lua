@@ -193,6 +193,22 @@ expect(state.opened == 0, "opened before downloader released its job")
 tasks[1]()
 expect(state.path == "/cache/chapter.epub" and not host.book_reading_context, "native reader was not opened")
 
+for _,phase in ipairs({'preparation','download'}) do
+    host,state=fixture()
+    local offered=0
+    expect(Reading.start(host,book,nil,nil,function()
+        offered=offered+1
+        assert(not host.book_reading_context and not host.busy_message)
+        return true
+    end),'reading with saved chapters did not start')
+    if phase=='preparation' then state.job.complete({error='rate_limited'})
+    else
+        state.job.complete(state.job.task())
+        state.download.options.on_complete(false,'rate_limited')
+    end
+    expect(offered==1 and state.errors==0 and state.opened==0,'limited reading lost the local choice')
+end
+
 do
     local previous=catalog
     catalog={{chapterUid=1,chapterIdx=0,title='One'}, {chapterUid=2,chapterIdx=0,title='Two'},

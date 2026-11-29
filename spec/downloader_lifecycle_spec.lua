@@ -349,6 +349,19 @@ expect(init_reason=="rate_limited" and not dialog.visible and downloader._active
     and downloader._standby_ref==0 and messages[#messages]:find("limiting requests",1,true),
     "rate-limited initialization leaked its job or exposed an internal error")
 
+local before_messages=#messages
+init_reason=nil;painted=false
+expect(downloader:start({book_id='900001',title='Book'},{chapters[1]},'chapter',{
+    single_chapter=true,reading_cached_fallback=true,on_complete=function(ok,reason)
+        expect(not ok and not downloader._active_job and not dialog.visible,
+            'reading fallback ran before releasing the download')
+        init_reason=reason
+    end,
+}),'rate-limited reader initialization did not start')
+pending_init()
+expect(init_reason=='rate_limited' and #messages==before_messages and downloader._standby_ref==0,
+    'rate limiting did not leave the saved-chapter UI to the reader')
+
 Content.ensure_reader_state = function() error('book_reading/web_expired',0) end
 init_reason=nil;painted=false
 expect(downloader:start({book_id='900001',title='Book'},chapters,'full',{on_complete=function(ok,reason)

@@ -72,10 +72,11 @@ function M:openReaderChapter(book, chapter, options)
         return picker_current() and (not options.catalog_current or options.catalog_current())
     end
     local chapter_uid=chapter.chapterUid or chapter.chapterId
-    local function show_downloads()
+    local function show_downloads(reason)
         if not picker_current() then return false end
         return self:showEndOfBookDialog(book.book_id or book.bookId, nil, {
-            subtitle = _('Chapter unavailable offline'),
+            subtitle = _(reason=='rate_limited' and 'WeRead is limiting requests. Please try again later.'
+                or 'Chapter unavailable offline'),
             unavailable_chapter = tostring(chapter_uid),
             current_chapter = options.get_current_chapter and options.get_current_chapter(),
             is_current = picker_current,
@@ -96,8 +97,8 @@ function M:openReaderChapter(book, chapter, options)
         end
         return false
     end
-    local function show_available()
-        return try_saved_eink(show_downloads) or show_downloads()
+    local function show_available(reason)
+        return try_saved_eink(function() return show_downloads(reason) end) or show_downloads(reason)
     end
     return self:openChapter(book, chapter, nil, {
         cached_only = cached_only,
