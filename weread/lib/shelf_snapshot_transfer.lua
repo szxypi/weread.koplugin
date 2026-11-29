@@ -1,12 +1,17 @@
--- A shelf snapshot travels as individual JSON records over the worker pipe.
+-- Shelf and download snapshots travel as individual JSON records over the worker pipe.
 -- Preserve the distinction between absent lists and known empty lists.
 local Blocks = require('weread.lib.shelf_snapshot_blocks')
 local SnapshotJSON = require('weread.lib.shelf_snapshot_json')
 local M = {compression=Blocks.compression}
-local lists = {b='books', a='archives', r='recent'}
-local native_tags = {B='b', A='a', R='r', H='h'}
+local formats = {
+    shelf = {lists={b='books', a='archives', r='recent'}, fields={'preferences', 'recent_limit'}},
+    downloads = {lists={d='rows', p='plans'}, fields={'matches'}, max_record=4*1024*1024},
+}
+local native_tags = {B='b', A='a', R='r', H='h', D='d', P='p'}
 
-function M.write(codec, snapshot, send, compression, native_decode)
+function M.write(codec, snapshot, send, compression, native_decode, kind)
+    local format = assert(formats[kind or 'shelf'])
+    local lists = format.lists
     local parts, size = {}, 0
     local packed_stream
     local function write(bytes)
@@ -31,6 +36,7 @@ function M.write(codec, snapshot, send, compression, native_decode)
     end
     local function record(key, value)
         local encoded = codec:json_encode(value)
+        if format.max_record and #encoded + 1 > format.max_record then return false end
         if native_decode and SnapshotJSON.eligible(value) then key = key:upper() end
         return append(key .. encoded .. '\n')
     end
@@ -38,8 +44,8 @@ function M.write(codec, snapshot, send, compression, native_decode)
     for key, name in pairs(lists) do
         if snapshot[name] then counts[key] = #snapshot[name] end
     end
-    local header = {account=snapshot.account,preferences=snapshot.preferences,
-        recent_limit=snapshot.recent_limit,counts=counts}
+    local header = {account=snapshot.account,counts=counts}
+    for _, name in ipairs(format.fields) do header[name] = snapshot[name] end
     if not record('h', header) then return false end
     for key, name in pairs(lists) do
         for _, entry in ipairs(snapshot[name] or {}) do
@@ -49,9 +55,12 @@ function M.write(codec, snapshot, send, compression, native_decode)
     return append('end\n') and write(table.concat(parts))
 end
 
-function M.reader(codec, account, compression)
+function M.reader(codec, account, compression, kind)
+    local format = assert(formats[kind or 'shelf'])
+    local lists = format.lists
     local decode, native_decode = SnapshotJSON.decoder(codec)
     local fragments, snapshot, counts = {}, nil, nil
+    local fragment_bytes = 0
     local finished = false
     local function read_value(line, tag)
         local bytes = line:sub(2)
@@ -77,7 +86,8 @@ function M.reader(codec, account, compression)
                 return false
             end
             counts = value.counts
-            snapshot = {account=account, preferences=value.preferences, recent_limit=value.recent_limit}
+            snapshot = {account=account}
+            for _, name in ipairs(format.fields) do snapshot[name] = value[name] end
             for name, count in pairs(counts) do
                 if not lists[name] or type(count) ~= 'number' or count < 0 or count % 1 ~= 0 then return false end
                 snapshot[lists[name]] = {}
@@ -96,14 +106,17 @@ function M.reader(codec, account, compression)
         while offset <= #bytes do
             if finished then finished = false; return false end
             local newline = bytes:find('\n', offset, true)
+            local last = newline and newline - 1 or #bytes
+            local line = bytes:sub(offset, last)
+            if format.max_record and fragment_bytes + #line > format.max_record then return false end
             if not newline then
-                fragments[#fragments + 1] = bytes:sub(offset)
+                fragments[#fragments + 1] = line
+                fragment_bytes = fragment_bytes + #line
                 return true
             end
-            local line = bytes:sub(offset, newline - 1)
             if #fragments > 0 then
                 fragments[#fragments + 1] = line
-                line, fragments = table.concat(fragments), {}
+                line, fragments, fragment_bytes = table.concat(fragments), {}, 0
             end
             if not frame(line) then return false end
             offset = newline + 1

@@ -126,6 +126,69 @@ return function(host,path,evidence)
     assert(not host._download_library_job and not closing_job.worker.job and not host.shelf_view)
     Browse.match=match
     Cache.list_books=list_books
+
+    local small_inventory=settings.download_books
+    local large_count,padding=3200,('合成分类'):rep(130)
+    assert(large_count * #padding > 4*1024*1024)
+    settings.download_books=function()
+        local rows={}
+        for index=1,large_count do
+            local id=tostring(970000+index)
+            rows[id]={book_id=id,title=('ZZ 下载大书库 %04d'):format(index),author='Large library fixture',
+                category=padding,cached_full_book=path,_library_account_key=account}
+        end
+        return rows
+    end
+    assert(db:putProfileState(Browse.KEY,Browse.new()));Downloads.clearBrowsePosition()
+    message=nil
+    host.showInfo=function(_,value) message=value end
+    Downloads.show(host)
+    pump(function() return not host._download_library_job end)
+    assert(not message,message)
+    host.showInfo=info
+    local large=ready()
+    assert(#large.books==large_count and large.books[large_count].bookId=='973200')
+    local transfer=require('weread.lib.shelf_snapshot_transfer')
+    local write=transfer.write
+    local partial=evidence..'/large-downloads-partial'
+    transfer.write=function(codec,snapshot,send,compression,native_decode,kind)
+        assert(kind=='downloads' and tonumber(ffi.C.getpid())~=parent)
+        local blocks=0
+        return write(codec,snapshot,function(bytes)
+            local sent=send(bytes)
+            blocks=blocks+1
+            if sent and blocks==3 then
+                assert(assert(io.open(partial,'wb')):close())
+                while true do socket.sleep(.1) end
+            end
+            return sent
+        end,compression,native_decode,kind)
+    end
+    large.on_refresh(large:getBrowsePosition())
+    local loading=assert(host._download_library_job)
+    local refresh_heartbeat=false;UI:nextTick(function() refresh_heartbeat=true end)
+    pump(function()
+        local marker=io.open(partial,'rb')
+        if marker then marker:close();return refresh_heartbeat and host.busy_message~=nil end
+    end)
+    assert(host.shelf_view==large and loading.worker.job,'partial transfer replaced the download list')
+    host.busy_message:onTapClose()
+    assert(host.shelf_view==large and not host._download_library_job and not loading.worker.job)
+    transfer.write=write;assert(os.remove(partial))
+    large.on_page_changed(large.page_count)
+    pump(function() return host.shelf_view~=large end)
+    local last=host.shelf_view
+    local visible=last:getVisibleBooks()
+    assert(last.page==large.page_count and visible[#visible].bookId=='973200')
+    submit(last,'下载大书库 3200')
+    local tail=ready()
+    assert(#tail.books==1 and tail.books[1].bookId=='973200' and tail.books[1].category==padding)
+    host:checkpointShelfBrowse();Downloads.clearBrowsePosition();Downloads.show(host)
+    local reopened=ready()
+    assert(#reopened.books==1 and reopened.books[1].bookId=='973200' and reopened.title==tail.title)
+    host:closeWeReadUI()
+    settings.download_books=small_inventory
+
     local scope=assert(settings:get_auth_scope())
     local digest=require('weread.lib.crypto').sha256_hex
     local function current() return settings:auth_scope_matches(scope) end
@@ -179,7 +242,8 @@ return function(host,path,evidence)
     report:write(host.client:json_encode{result='PASS',synthetic_only=true,matches=512,both=256,
         worker=true,heartbeat=true,cancel_preserved_page=true,failed_search_preserved_results=true,
         return_reused_results=true,offline_reopen=true,close_stopped_search=true,network_requests=0,
-        bulk_inventory=true,over_limit_fallback=true,presence_repaired=true,foreign_account_empty=true})
+        bulk_inventory=true,over_limit_fallback=true,presence_repaired=true,foreign_account_empty=true,
+        large_inventory=large_count,reopened_large_search=true,partial_inventory_cancelled=true})
     report:close()
     print('PASS: cancellable download search in child, paging, copy filters, return and offline reopen')
 end

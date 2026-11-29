@@ -18,9 +18,9 @@ end
 local input={account='fixture', books={{bookId='9007199254740993'}, {bookId='CB_Saved'}},
     archives={false,{archiveId='2',bookIds={'9007199254740993'}}}, recent={},
     recent_limit=24, preferences={account='fixture',values={home_browse_v1={anchor=2}}}}
-local function encode(snapshot, compression, native_decode)
+local function encode(snapshot, compression, native_decode, kind)
     local blocks={}
-    assert(Transfer.write(codec,snapshot,function(bytes) blocks[#blocks+1]=bytes;return true end,compression,native_decode))
+    assert(Transfer.write(codec,snapshot,function(bytes) blocks[#blocks+1]=bytes;return true end,compression,native_decode,kind))
     return table.concat(blocks)
 end
 local function drain(result)
@@ -95,4 +95,26 @@ assert(wire:match('^r\nH%d+\nB%d+\nb%d+\nb%d+\nend\n$'),
     'sender did not distinguish exact-integer records from legacy values')
 receive,finish=Transfer.reader(codec,'fixture')
 assert(receive(wire) and #finish(true).books==3)
+
+local downloads={account='fixture',rows={},plans={{kind='selected',record={count=3,saved_only=true}}},matches=('10'):rep(12)}
+local padding=('x'):rep(200000)
+for i=1,24 do downloads.rows[i]={bookId=tostring(i),padding=padding,_download_standard=true} end
+wire=encode(downloads,nil,true,'downloads')
+assert(#wire>4*1024*1024 and wire:sub(1,2)=='r\n')
+receive,finish=Transfer.reader(codec,'fixture',nil,'downloads')
+for offset=1,#wire-4,65536 do
+    assert(receive(wire:sub(offset,math.min(offset+65535,#wire-4))))
+end
+assert(not finish(true),'an incomplete download inventory was displayed')
+assert(receive(wire:sub(-4)))
+local result=assert(finish(true))
+assert(#result.rows==24 and result.rows[24].bookId=='24' and result.rows[24].padding==padding
+    and result.plans[1].record.saved_only and result.matches==downloads.matches and not finish(false))
+receive,finish=Transfer.reader(codec,'other',nil,'downloads')
+assert(not receive(wire:sub(1,1000)) and not finish(true),'download inventory crossed accounts')
+receive,finish=Transfer.reader(codec,'fixture',nil,'downloads')
+assert(receive('r\nh'..codec:json_encode({account='fixture',counts={d=1,p=0}})..'\n'))
+local oversize_piece=('x'):rep(65536)
+for _=1,64 do assert(receive(oversize_piece)) end
+assert(not receive('x') and not finish(true),'oversized download record was accepted')
 print('PASS: shelf snapshot framing, bounded decoding, raw fallback and account scope')

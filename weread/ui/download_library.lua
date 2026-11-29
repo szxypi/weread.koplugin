@@ -332,7 +332,7 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
                         choice_current,{owner=picker,previous_version=result.previous_version==true})
                 end})
             if picker then Popup.show(menu,picker,function() end) end
-        end,true)
+        end,{cancellable=true})
     end
     local buttons
     if entry.record.saved_only then
@@ -359,7 +359,7 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
                     separate_chapters=selected,local_only=true,resume_plan=result.plan,on_complete=finished,
                     confirmation_text=T(prompt,result.plan.count), recovery_current=current,
                 })
-            end,true)
+            end,{cancellable=true})
         end
         buttons={
             {{text=_('Continue download'),callback=action(function()
@@ -404,7 +404,7 @@ local function show_plans(host,plans,changed,reload,page,saved_only,sizes)
                     return {sizes=measured}
                 end,function(result)
                     show_plans(host,plans,changed,reload,page,saved_only,result and result.sizes or {})
-                end,true,true)
+                end,{cancellable=true,search=true})
             end
         end
     end
@@ -590,7 +590,7 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
                 end
                 run(host,live,_('Searching downloaded books…\nTap or press a key to cancel.'),function()
                     return {matches=Browse.match(rows,next_query)}
-                end,function(result) show_matches(result and result.matches) end,true,true)
+                end,function(result) show_matches(result and result.matches) end,{cancellable=true,search=true})
             end
             dialog = require('ui/widget/inputdialog'):new{
                 title = _('Search downloaded books'), input = query, input_type = 'text', buttons = {{
@@ -621,27 +621,29 @@ function M.cancel(host)
     if job.busy and host.busy_message == job.busy then host:closeBusy() end
 end
 
-run = function(host,current,label,task,done,cancellable,search)
+run = function(host,current,label,task,done,options)
     M.cancel(host)
+    options=options or {}
+    local delayed=options.search or options.receive~=nil
     local ok, worker = pcall(function()
         return require('weread.lib.memory_worker'):new{
-            scheduler=UI,codec=host.client,max_bytes=4*1024*1024,fast_start=search,
+            scheduler=UI,codec=host.client,max_bytes=4*1024*1024,fast_start=delayed,
         }
     end)
     if not ok or not worker then
         if current() then done() end
         return
     end
-    local job = { worker=worker,search=search }
+    local job = { worker=worker,search=options.search }
     host._download_library_job = job
-    local cancel=cancellable and function()
+    local cancel=options.cancellable and function()
         if host._download_library_job==job then M.cancel(host) end
     end or nil
     local function show_busy()
         host:showBusy(label,cancel)
         job.busy=host.busy_message
     end
-    if search then
+    if delayed then
         job.notice=function()
             if host._download_library_job~=job then return end
             if host._weread_suspended or not current() then M.cancel(host);return end
@@ -655,21 +657,33 @@ run = function(host,current,label,task,done,cancellable,search)
         M.cancel(host)
         if live then done(result) end
     end
-    local called,started=pcall(worker.start,worker,task,complete)
+    local called,started
+    if options.receive then
+        called,started=pcall(worker.start_stream,worker,task,options.receive,function(success)
+            complete(options.finish(success))
+        end)
+    else
+        called,started=pcall(worker.start,worker,task,complete)
+    end
     if not called or not started then complete() end
 end
 
 load = function(host, browse)
     local current = Scope.capture(host, host.shelf_view)
-    run(host,current,_('Loading downloaded books…'),function()
+    local account=host.library_db and host.library_db:accountKey()
+    local transfer=require('weread.lib.shelf_snapshot_transfer')
+    local compression=transfer.compression()
+    local receive,finish,native_decode=transfer.reader(host.client,account,compression,'downloads')
+    run(host,current,_('Loading downloaded books…'),function(send)
         local rows,plans=collect(host,current)
-        return {rows=rows,plans=plans,matches=Browse.match(rows,browse.query)}
+        local snapshot={account=account,rows=rows,plans=plans,matches=Browse.match(rows,browse.query)}
+        transfer.write(host.client,snapshot,send,compression,native_decode,'downloads')
     end,function(result)
         local matches=result and type(result.rows)=='table' and type(result.plans)=='table'
             and Browse.matching(result.rows,browse.query,result.matches)
         if not matches then host:showInfo(_('Could not load downloaded books.'));return end
         render(host,result.rows,result.plans,browse,matches)
-    end,true)
+    end,{cancellable=true,receive=receive,finish=finish})
 end
 
 function M.show(host)
