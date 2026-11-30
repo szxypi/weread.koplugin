@@ -178,23 +178,47 @@ if offline then
         local Mapper = require("weread.lib.position_mapper")
         assert(Mapper.same_position(saved.pending_upload_position, expected.position), "fresh process lost offline intent")
         offline = false
-        local function wire_posts()
+        local function wire_requests(path)
             local chunks = {}
             local _, code = require("socket.http").request{ url = current.settings.mock_endpoint .. "/__state",
                 proxy = current.settings.mock_endpoint, sink = require("ltn12").sink.table(chunks) }
             assert(code == 200, "mock lifetime counters unavailable")
             local count = 0
             for _, row in ipairs(json.decode(table.concat(chunks)).totals) do
-                if row.path == "/web/book/read" then count = count + row.count end
+                if row.path == path then count = count + row.count end
             end
             return count
         end
+        local function wire_posts() return wire_requests('/web/book/read') end
         local before = wire_posts()
+        local reads_before=wire_requests('/web/book/getProgress')
+        local sync=current.progress_sync
         current:onNetworkConnected()
-        pump(function() return current.progress_sync.state == "awaiting_choice" end)
+        pump(function() return sync.reconnect_source_scope or sync.state=='awaiting_choice' end)
+        local selected_position=expected.position
+        if sync.reconnect_source_scope then
+            assert(os.getenv('WEREAD_TEST_READER_TYPOGRAPHY')=='1' and os.getenv('WEREAD_TEST_READER_MARGINS')=='1',
+                'ordinary text unexpectedly lost its source position')
+            assert(reader.document:isXPointerInCurrentPage(expected.xpointer) and wire_posts()==before
+                and wire_requests('/web/book/getProgress')==reads_before
+                and Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position,expected.position),
+                'reconnect moved or changed the unsynced page while original text was unavailable')
+            local guidance=require('weread.lib.plugin_util').tr(
+                'Your offline position is kept. Open a page with original text to resume comparing progress.')
+            local notice=assert(UI:getTopmostVisibleWidget())
+            assert(notice.text==guidance,'reconnect did not explain why it was waiting for a text page')
+            shot('reading-reconnect-source-unavailable')
+            UI:close(notice)
+            reader.rolling:onGotoPage(reader:getCurrentPage()-1)
+            selected_position=assert(sync:checkpoint_local('local_checkpoint'))
+            pump(function() return sync.state=='awaiting_choice' end)
+            assert(not Mapper.same_position(selected_position,expected.position) and not sync.reconnect_source_scope,
+                'automatic comparison did not use the new original text page')
+            print('PASS: reconnect kept the image page offline and resumed read-only comparison after returning to original text')
+        end
         local choice = assert(UI:getTopmostVisibleWidget())
         assert(choice.cancel_text == require("weread.lib.plugin_util").tr("Keep KOReader progress"), "reconnect lost conflict choice")
-        assert(Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position, expected.position),
+        assert(Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position, selected_position),
             "cloud comparison erased offline movement before a choice")
         assert(wire_posts() == before, "reconnect wrote before the local/cloud decision")
         shot("reading-reconnect-choice")
@@ -204,13 +228,13 @@ if offline then
         saved = current.settings:get_book(expected.book_id)
         local uploaded=assert(saved.last_uploaded_position)
         local source=assert(current.source_position:current())
-        assert(not saved.pending_upload_position and Mapper.same_position(saved.last_local_position,expected.position)
+        assert(not saved.pending_upload_position and Mapper.same_position(saved.last_local_position,selected_position)
             and uploaded.wire_basis=='filtered_xhtml_utf16' and uploaded.chapter_uid==source.chapter_uid
             and uploaded.chapter_offset==source.chapter_offset and not uploaded.summary
             and uploaded.source_position.raw_sha256==source.raw_sha256,
             "chosen offline position was not acknowledged")
         local remote = current.client:get_progress(expected.book_id)
-        assert(remote.book.progress == expected.position.percent, "reconnected synthetic cloud readback differs")
+        assert(remote.book.progress == selected_position.percent, "reconnected synthetic cloud readback differs")
         assert(wire_posts() == before + 2, "chosen upload repeated the session-entry/progress sequence")
         shot("reading-reconnect-result")
         -- A later cloud choice must discard the new local checkpoint without

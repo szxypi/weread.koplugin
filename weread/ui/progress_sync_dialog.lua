@@ -47,6 +47,13 @@ end
 
 function ProgressSyncDialog.notify(code, data)
     data = data or {}
+    if code == 'reconnect_source_unavailable' then
+        UIManager:show(InfoMessage:new{
+            text = _("Your offline position is kept. Open a page with original text to resume comparing progress."),
+            timeout = 4,
+        })
+        return
+    end
     local text
     if code == "upload_success" then
         text = T(_("Progress uploaded to WeRead: %1%"),

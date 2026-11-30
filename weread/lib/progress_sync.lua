@@ -163,6 +163,7 @@ end
 function ProgressSync:_invalidate_pull()
     local job=self.pull_job
     self.pull_retry_token = self.pull_retry_token + 1
+    self.reconnect_source_scope = nil
     self.pull_job, self.pulling = nil, false
     if job then
         SourceWait.cancel(self,job)
@@ -1794,6 +1795,11 @@ function ProgressSync:_capture_comparison_page(resume,offline)
     return position,reason,context,reason=='catalog_unavailable'
 end
 
+function ProgressSync:_has_pending_reconnect(scope)
+    local saved=scope.account and self.get_book(scope.book_id)
+    return saved and saved.pending_upload_account==scope.account and type(saved.pending_upload_position)=='table'
+end
+
 function ProgressSync:_pull(options)
     options = options or {}
     local resume=options.local_resume
@@ -1813,6 +1819,7 @@ function ProgressSync:_pull(options)
     end
     local retry_token = options.retry_token
     if retry_token == nil then
+        self.reconnect_source_scope=nil
         self:_advance_navigation()
         self.pull_retry_token = self.pull_retry_token + 1
         retry_token = self.pull_retry_token
@@ -1914,11 +1921,22 @@ function ProgressSync:_pull(options)
         local function unavailable(why,quiet)
             if not current() then return end
             self.pull_job,self.pulling=nil,false
+            if options.reconnect and not options.manual and why=='source_position_unavailable'
+                and self:_has_pending_reconnect(scope) then
+                self.reconnect_source_scope=scope
+                self.state='unverified'
+                self.notify('reconnect_source_unavailable')
+                return
+            end
             self.state=quiet and 'unverified' or 'error'
             if not quiet then
                 self:_persist(context.book_id,{last_sync_error=why})
                 if options.manual then self.notify('local_unavailable',{error=why}) end
             end
+        end
+        if options.reconnect and self.prepare_upload and self.get_source_position
+            and self.source_state=='unavailable' and not self.get_source_position() and self:_has_pending_reconnect(scope) then
+            unavailable('source_position_unavailable');return
         end
         if not SourceWait.start(self,job,current,fetch,unavailable,options.resume==true) then fetch() end
     end
@@ -2281,19 +2299,20 @@ function ProgressSync:on_network_disconnected()
     return true
 end
 
-function ProgressSync:on_network_connected()
+function ProgressSync:on_network_connected(force_choice)
     if self.suspended_at ~= nil then
         self._reconnect_while_suspended = true
         return false
     end
-    if self.file_resume or not self.current_book_id or self.checkpoint_account ~= self:_account_key() then return false end
+    if self.file_resume or self.reconnect_source_scope or not self.current_book_id
+        or self.checkpoint_account ~= self:_account_key() then return false end
     if self.lifecycle_checkpoint_pending and not self:checkpoint_for_lifecycle("network_connected") then return false end
     if self:_config().pull_on_open ~= true or self.pulling or self.state == "awaiting_choice"
         or self.pending_jump or self:current_source_target() then return false end
     if self.verified and not self.network_disconnected then return false end
     self.network_disconnected = nil
     self:_clear_verified("network_recheck")
-    return self:_pull({ manual = false, reconnect = true })
+    return self:_pull({ manual = false, reconnect = true, force_choice = force_choice==true })
 end
 
 function ProgressSync:on_resume()
@@ -2461,6 +2480,14 @@ function ProgressSync:on_source_position_changed(state, position)
             and copy(position) or nil
     end
     SourceWait.changed(self)
+    local scope=self.reconnect_source_scope
+    if scope and state=='ready' and position and position.book_id==scope.book_id then
+        self.reconnect_source_scope=nil
+        if self:_session_current(scope) and self.navigation_generation==scope.navigation_generation
+            and self:_has_pending_reconnect(scope) and self.is_online() then
+            self:on_network_connected(true)
+        end
+    end
     self.interval:refresh()
 end
 

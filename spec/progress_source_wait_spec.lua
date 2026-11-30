@@ -97,4 +97,38 @@ f=fixture();f.sync:sync_now();f.clock=99;table.remove(f.queue,1).callback()
 expect(not f.sync.pulling and f.gets==0,'clock rollback extended waiting indefinitely')
 f=fixture();f.sync:sync_now();f:ready(50,'other')
 expect(f.gets==0 and not f.sync.pulling and not f.sync.verified,'foreign source point was used for cloud comparison')
+
+local function reconnect_fixture(settled)
+    local state=fixture()
+    local sync=state.sync
+    sync.current_book_id,sync.checkpoint_account='900001',sync:_account_key()
+    sync.settings:get('sync').ask_on_conflict=false
+    state.book.pending_upload_account=sync.checkpoint_account
+    if settled then sync.source_state='unavailable' end
+    expect(sync:on_network_connected(),'reconnect did not start')
+    if not settled then sync:on_source_position_changed('unavailable',nil) end
+    expect(sync.reconnect_source_scope and not sync.pulling and #state.queue==0
+        and state.notices[1]=='reconnect_source_unavailable' and state.gets==0 and state.posts==0,
+        'unverifiable page did not defer comparison and explain how to resume')
+    return state
+end
+for _,settled in ipairs({true,false}) do
+    f=reconnect_fixture(settled)
+    expect(not f.sync:on_network_connected() and #f.notices==1,'a repeated reconnect restarted a deferred comparison')
+    f:ready(70,'other')
+    expect(f.gets==0 and f.sync.reconnect_source_scope,'a foreign source consumed the pending reconnect')
+    f:ready(70);f:ready(70)
+    expect(f.gets==1 and f.choices==1 and f.posts==0 and not f.sync.reconnect_source_scope
+        and f.book.pending_upload_position.chapter_offset==999,
+        'the first valid text page did not resume one read-only comparison with a choice')
+end
+for _,event in ipairs({'account','navigation','disconnect','pending_cleared'}) do
+    f=reconnect_fixture(true)
+    if event=='account' then f.account='two';f.sync:on_account_changed()
+    elseif event=='navigation' then f.sync:begin_local_navigation()
+    elseif event=='disconnect' then f.sync:on_network_disconnected()
+    else f.book.pending_upload_position=nil end
+    f:ready(70)
+    expect(f.gets==0 and f.posts==0 and not f.sync.reconnect_source_scope,event..' kept an obsolete deferred comparison')
+end
 print('progress_source_wait_spec: '..checks..' checks')

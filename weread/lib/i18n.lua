@@ -996,6 +996,7 @@ local zh = {
     ["This file has no original position data. Download the chapter again to check its position."] = "当前文件缺少定位所需的原文，请重新下载本章后再检查。",
     ["The position data could not be verified. Download the chapter again."] = "无法核验当前文件的定位数据，请重新下载本章。",
     ["Reading position is temporarily unavailable. Please try again shortly."] = "暂时无法检查阅读位置，请稍后再试。",
+    ["Your offline position is kept. Open a page with original text to resume comparing progress."] = "已保留离线阅读位置。翻到有原文的页面后，将继续比较阅读进度。",
     ["This page could not be matched to the original text."] = "暂时无法将当前页与原文对应。",
 
     ["Could not save the original chapter data. Check storage and try again."] = "无法保存章节原文，请检查存储空间后重试。",
