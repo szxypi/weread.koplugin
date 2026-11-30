@@ -91,6 +91,7 @@ fixture.body=lambda uid: '<html><body>' + ''.join(
 
 REPO=Path(__file__).resolve().parent.parent
 DRAFT_COPY_MODES=('bookmark_copy_epub','bookmark_copy_txt','highlight_copy_epub','highlight_copy_txt')
+CATALOG_CHOICE_MODES=('catalog_choice_epub','catalog_choice_txt')
 
 def frame(child,marker):
     if child.returncode:raise AssertionError(child.stdout[-6000:]+child.stderr[-6000:])
@@ -153,7 +154,7 @@ def run(runtime, selected=None):
 def run_cases(runtime,server,candidate,selected):
         modes = selected or ('disconnect_catalog','disconnect_chapter','gap_online','legacy','two','gap','online',
                              'full','copies','adjacent_resume','catalog_recovery_epub','catalog_recovery_txt',
-                             'search_recovery_epub','search_recovery_txt')
+                             'search_recovery_epub','search_recovery_txt',*CATALOG_CHOICE_MODES)
         for width,height,dpi in ((600,800,167),(1264,1680,300)):
             for mode in modes:
                 with tempfile.TemporaryDirectory(prefix='weread-native-nav-',dir='/dev/shm') as root:
@@ -165,6 +166,7 @@ def run_cases(runtime,server,candidate,selected):
                                      deviceId='eink334691225'+'0'*19)
                     endpoint='http://127.0.0.1:'+str(server.server_port)
                     disconnected=mode in ('disconnect_catalog','disconnect_chapter')
+                    catalog_choice=mode in CATALOG_CHOICE_MODES
                     server.hold_stage=None
                     server.resume=server.expired=False;server.resume_marker=Path(root)/'resume';server.chapters=[]
                     server.valid=True;server.leaked=False;server.image_requests=server.tar_requests=0
@@ -173,12 +175,12 @@ def run_cases(runtime,server,candidate,selected):
                     server.interruptions=0
                     server.interrupt_catalog=Path(root)/'interrupt-catalog'
                     server.catalog_interruptions=0
-                    server.hierarchical=disconnected or mode in ('online','legacy','gap_online')
+                    server.hierarchical=disconnected or catalog_choice or mode in ('online','legacy','gap_online')
                     recover_catalog=mode in ('catalog_recovery_epub','catalog_recovery_txt')
                     recover_search=mode in ('search_recovery_epub','search_recovery_txt')
                     recover_draft=mode in DRAFT_COPY_MODES
                     server.plain_text=(mode in ('bookmark_drafts_txt','highlight_drafts_txt','catalog_recovery_txt','search_recovery_txt')
-                                       or recover_draft and mode.endswith('_txt'))
+                                       or (recover_draft or catalog_choice) and mode.endswith('_txt'))
                     server.catalog_without_weights=mode=='catalog_recovery_txt'
                     drafts=mode in ('bookmark_drafts','bookmark_drafts_txt','highlight_drafts_epub','highlight_drafts_txt') or recover_draft
                     installed = mode in ('full','adjacent_resume') or mode.startswith('checkpoint') or drafts or recover_catalog or recover_search
@@ -187,15 +189,15 @@ def run_cases(runtime,server,candidate,selected):
                         payload['search_recovery']=True
                     if recover_draft:
                         payload['draft_copies']=True
-                    if installed or disconnected or mode in ('online','legacy','gap_online','copies'):
+                    if installed or disconnected or catalog_choice or mode in ('online','legacy','gap_online','copies'):
                         (Path(root)/'settings').mkdir();(Path(root)/'plugins').mkdir()
                         extract_candidate(candidate,Path(root)/'plugins')
                     child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_nav_prepare.lua'),str(REPO)],
-                        input=json.dumps(dict(payload,mode='gap_online') if disconnected else payload),
+                        input=json.dumps(dict(payload,mode='gap_online') if disconnected or catalog_choice else payload),
                         text=True,env=env,cwd=runtime,capture_output=True,timeout=150)
                     saved=frame(child,'WEREAD_DIRECT_NAV_PREPARED=')
                     assert '37' in saved and (('38' in saved)==(installed or mode in ('two','copies')))
-                    assert ('39' in saved)==(disconnected or mode in ('gap','gap_online'))
+                    assert ('39' in saved)==(disconnected or catalog_choice or mode in ('gap','gap_online'))
                     if drafts:
                         command=[str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_mark_draft_probe.lua'),str(REPO)]
                         options=dict(first=saved['37'],second=saved['38'],highlight=mode.startswith('highlight_'))
@@ -231,7 +233,7 @@ def run_cases(runtime,server,candidate,selected):
                         assert server.chapters==['37','38'] and server.valid and not server.leaked
                         continue
                     payload.update(first=saved['37'],second=saved.get('38'),missing_copy=saved.get('missing_copy'),last=saved.get('39'))
-                    if not disconnected and mode not in ('online','legacy','gap_online'):payload.pop('credentials')
+                    if not disconnected and not catalog_choice and mode not in ('online','legacy','gap_online'):payload.pop('credentials')
                     if mode.startswith('checkpoint'):
                         backup_modes={'checkpoint_backup':'timed','checkpoint_suspend':'suspend','checkpoint_wake':'wake'}
                         verify_offline_process_loss(runtime,env,payload,Path(root),return_to_opening=mode=='checkpoint_return',
@@ -279,6 +281,10 @@ def run_cases(runtime,server,candidate,selected):
                         if disconnected:
                             assert result['path']==saved['39'] and result['network_blocked']
                             print(f'PASS: {mode} cancelled the live request and opened a saved chapter at {width}x{height}',flush=True)
+                        if catalog_choice:
+                            assert result['path']==saved['39'] and result['network_blocked']
+                            assert not Path(saved['39']).with_name('catalog.txt').exists()
+                            print(f'PASS: {mode} opened from the filtered catalog after disconnect at {width}x{height}',flush=True)
                         if mode=='copies':
                             assert result['path']==saved['missing_copy']
                             payload['choose']='complete'
@@ -293,7 +299,7 @@ def run_cases(runtime,server,candidate,selected):
                               'online':['37','37','38','39','37'],
                               'gap':['37','39'],'gap_online':['37','39','38','38'],'disconnect_catalog':['37','39'],
                               'disconnect_chapter':['37','39','38']}.get(mode,['37','38'])
-                    assert server.chapters==expected and server.valid and not server.leaked
+                    assert server.chapters==(['37','39'] if catalog_choice else expected) and server.valid and not server.leaked
                     assert server.interruptions=={'gap_online':2,'online':1}.get(mode,0)
                     assert server.catalog_interruptions==int(mode in ('online','legacy','gap_online'))
 
@@ -309,6 +315,7 @@ if __name__=='__main__':
     group.add_argument('--draft-copy-only',action='store_true')
     group.add_argument('--disconnect-only',action='store_true')
     group.add_argument('--catalog-recovery-only',action='store_true')
+    group.add_argument('--catalog-choice-only',action='store_true')
     group.add_argument('--search-recovery-only',action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(),('full',) if args.full_only else ('adjacent_resume',) if args.adjacent_resume_only
@@ -319,4 +326,5 @@ if __name__=='__main__':
         else DRAFT_COPY_MODES if args.draft_copy_only
         else ('disconnect_catalog','disconnect_chapter') if args.disconnect_only
         else ('catalog_recovery_epub','catalog_recovery_txt') if args.catalog_recovery_only
+        else CATALOG_CHOICE_MODES if args.catalog_choice_only
         else ('search_recovery_epub','search_recovery_txt') if args.search_recovery_only else None)

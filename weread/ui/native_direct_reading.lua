@@ -137,8 +137,13 @@ local function connected(host)
 end
 
 local function matches_catalog(entry,chapter,catalog)
-    return entry.chapter_uid==chapter.chapterUid and entry.book_version==catalog.version
-        and entry.catalog_sha256==catalog.reading_digest and entry.catalog_order==chapter.catalog_order
+    if entry.chapter_uid~=chapter.chapterUid or entry.book_version~=catalog.version
+        or entry.source_catalog_sha256 and entry.source_catalog_sha256~=catalog.reading_digest then return false end
+    if not entry.catalog_sha256 then
+        return entry.source_catalog_sha256==catalog.reading_digest
+            and (entry.chapter_idx==nil or chapter.chapterIdx==nil or entry.chapter_idx==chapter.chapterIdx)
+    end
+    return entry.catalog_sha256==catalog.reading_digest and entry.catalog_order==chapter.catalog_order
         and entry.catalog_count==chapter.catalog_count and entry.catalog_prev==chapter.catalog_prev
         and entry.catalog_next==chapter.catalog_next
 end
@@ -935,7 +940,11 @@ function M.start(host,book,view,options)
     end
     local function open_saved(entry,is_current)
         local result,verified=Cache.open(host.settings,scope.vid,id,entry,is_current,true)
-        if result then result.saved_entry=verified or entry end
+        if result then
+            local saved=verified or entry
+            if ctx.catalog and ctx.chapter and not matches_catalog(saved,ctx.chapter,ctx.catalog) then return nil end
+            result.saved_entry=saved
+        end
         return result
     end
     local function lookup_saved(is_current,complete_only)

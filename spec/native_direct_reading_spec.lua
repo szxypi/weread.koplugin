@@ -733,6 +733,37 @@ build_error='network must not be used'
 s.select(1);s.finish(2)
 expect(s.opened==1 and s.path:find('/other.epub',1,true) and not host._native_direct_reading,
     'the online catalog could not open its matching saved chapter after disconnecting')
+local no_sidecar={}
+for _,key in ipairs({'book_id','book_version','chapter_uid','chapter_idx','key','copy','source_sha256',
+    'text_digest','owner','title','missing_images'}) do no_sidecar[key]=matching[key] end
+no_sidecar.source_catalog_sha256=digest
+local opened_file={path='/tmp/settings/native-reader-v1/account/book/bound.epub',book_version=7,
+    source_sha256=digest,missing_images=1}
+cache.list=function() return {no_sidecar} end
+local pinned=no_sidecar
+cache.open=function(_,_,_,entry) if entry==no_sidecar then return opened_file,pinned end end
+local function from_disconnected_catalog()
+    local reader,state=fixture();assert(UI.start(reader,{book_id='456'},state.view));state.finish(1)
+    reader.isNetworkConnected=function() return false end
+    state.select(1);state.finish(2)
+    return reader,state
+end
+host,s=from_disconnected_catalog()
+expect(s.opened==1 and s.path==opened_file.path,'a proved catalog could not open the copy without a sidecar')
+no_sidecar.source_catalog_sha256=fingerprint
+host,s=from_disconnected_catalog()
+expect(s.opened==0 and host._native_direct_reading.menu,'a different bound catalog could open from the saved selection')
+no_sidecar.source_catalog_sha256=digest
+no_sidecar.chapter_idx=2
+host,s=from_disconnected_catalog()
+expect(s.opened==0 and host._native_direct_reading.menu,'an inconsistent saved chapter index could open')
+no_sidecar.chapter_idx=1
+pinned={}
+for key,value in pairs(no_sidecar) do pinned[key]=value end
+pinned.catalog_sha256,pinned.catalog_order,pinned.catalog_count,pinned.catalog_next=fingerprint,1,2,'2'
+host,s=from_disconnected_catalog()
+expect(s.opened==0 and host._native_direct_reading.menu,'a conflicting sidecar appearing during the file check was accepted')
+cache.list,cache.open=matching_list,open_copy
 host,s=fixture();UI.start(host,{book_id='456'},s.view);s.finish(1)
 selected=nil
 s.select(1)

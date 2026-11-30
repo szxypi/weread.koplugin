@@ -4,7 +4,8 @@ assert(os.getenv('WEREAD_SYNTHETIC')=='1')
 local repo=assert(arg[1]);local home=assert(os.getenv('KO_HOME'))
 local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
 local disconnect=input.mode=='disconnect_catalog' or input.mode=='disconnect_chapter'
-local online=disconnect or input.mode=='online' or input.mode=='legacy' or input.mode=='gap_online'
+local catalog_choice=input.mode=='catalog_choice_epub' or input.mode=='catalog_choice_txt'
+local online=disconnect or catalog_choice or input.mode=='online' or input.mode=='legacy' or input.mode=='gap_online'
 local packaged=online or input.mode=='copies'
 package.path=(packaged and home..'/plugins/weread.koplugin' or repo)..'/?.lua;'..package.path
 if not online then assert(dofile(repo..'/spec/koreader/offline_network_guard.lua')()) end
@@ -109,6 +110,35 @@ if disconnect then
     menu:onMenuSelect(menu.item_table[2])
     wait(function() return host.opened or host.message end)
     assert(host.opened==input.last and not host.message)
+    local opened=assert(require('document/documentregistry'):openDocument(host.opened))
+    assert(opened:loadDocument());opened:setFontFace('Noto Sans');opened:render()
+    assert(assert(opened:findAllText('Chapter 39 native marker',false,0,8,false,0))[1]);opened:close()
+    print('WEREAD_DIRECT_NAV_RESULT='..json.encode({ok=true,mode=input.mode,path=host.opened,network_blocked=true}))
+    os.exit(0)
+end
+if catalog_choice then
+    press('chapter_list')
+    wait(function() return saved_menu() or host.message end)
+    local menu=assert(saved_menu(),host.message)
+    menu:onLeftButtonTap()
+    local actions=assert(menu._shelf_popup)
+    actions.buttons[1][1].callback()
+    wait(function() return menu._shelf_popup and menu._shelf_popup~=actions end)
+    local filter=assert(menu._shelf_popup)
+    filter:setInputText('outside');filter.buttons[1][2].callback()
+    assert(#menu.item_table==1 and menu.item_table[1].chapter_index==3,'title filter did not identify the saved target')
+    local row=menu.item_table[1]
+    local ref=input.last:gsub('[^/]+$','catalog.txt')
+    assert(os.remove(ref))
+    connected=false
+    assert(dofile(repo..'/spec/koreader/offline_network_guard.lua')())
+    require('weread.lib.reader_lifecycle').onNetworkDisconnected(host)
+    assert(saved_menu()==menu and menu.item_table[1]==row and UI:getTopmostVisibleWidget()==menu
+        and host.ui.document==document and not host.opened,'disconnect reset the filtered catalog')
+    menu:onMenuSelect(row)
+    wait(function() return host.opened or host.message end)
+    assert(host.opened==input.last and not host.message and not host._native_direct_reading,
+        'the selected download could not open without its catalog record')
     local opened=assert(require('document/documentregistry'):openDocument(host.opened))
     assert(opened:loadDocument());opened:setFontFace('Noto Sans');opened:render()
     assert(assert(opened:findAllText('Chapter 39 native marker',false,0,8,false,0))[1]);opened:close()
