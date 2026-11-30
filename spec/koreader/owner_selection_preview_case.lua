@@ -80,7 +80,13 @@ return function(input,mode,counters)
         self.capture.reference,self.capture.native_text=owner.reference,text
         assert(not reader.highlight.selected_text)
         local function row(label)
-            for _i,item in ipairs(owner.menu.item_table) do if item.text==tr(label) then item.callback();return end end
+            for _i,item in ipairs(owner.menu.item_table) do
+                if item.text==tr(label) then
+                    item.callback()
+                    if label=='Write private thought' then pump(function() return not owner.editor or owner.editor.input end) end
+                    return
+                end
+            end
             error('selection_preview/missing_row',0)
         end
         local function tap(key)

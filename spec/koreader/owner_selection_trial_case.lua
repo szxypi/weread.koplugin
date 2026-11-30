@@ -68,7 +68,10 @@ return function(input,mode,counters)
             UI:forceRePaint();assert(owner.menu._shelf_popup.button_table:getButtonById(key)):onTapSelectButton()
         end
         local function operation(kind,content)
-            if kind~='delete' then owner.editor.input:setInputText(content);tap('submit_thought') end
+            if kind~='delete' then
+                pump(function() return not owner.editor or owner.editor.input end)
+                owner.editor.input:setInputText(content);tap('submit_thought')
+            end
             pump(function() return not owner.editor or owner.editor.service.preview end);assert(owner.editor)
             if kind=='create' then
                 assert(owner.editor.dialog.text:find(cfg.body.abstract,1,true) and owner.editor.dialog.text:find(cfg.body.content,1,true))

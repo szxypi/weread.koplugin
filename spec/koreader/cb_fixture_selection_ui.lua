@@ -142,7 +142,10 @@ local ok,reason=pcall(function()
     local function row(label) for _i,item in ipairs(owner.menu.item_table) do if item.text==tr(label) then item.callback();return end end;error('cb_selection/action',0) end
     local function tap(key) UI:forceRePaint();assert(owner.menu._shelf_popup.button_table:getButtonById(key)):onTapSelectButton() end
     local function operate(kind,content)
-        if kind~='delete' then owner.editor.input:setInputText(content);tap('submit_thought') end
+        if kind~='delete' then
+            wait(function() return not owner.editor or owner.editor.input end)
+            owner.editor.input:setInputText(content);tap('submit_thought')
+        end
         wait(function() return not owner.editor or owner.editor.service.preview end);assert(owner.editor)
         tap('confirm_thought_change');wait(function() return not owner.editor end)
         local top=UI:getTopmostVisibleWidget();if top~=owner.menu then UI:close(top) end

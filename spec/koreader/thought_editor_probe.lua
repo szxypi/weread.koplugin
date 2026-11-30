@@ -143,9 +143,12 @@ local ok,reason=pcall(function()
         end end
         error('missing personal row')
     end
-    local function tap(owner,id)
+    local function tap(owner,id,measure)
         UI:forceRePaint()
         local dialog=assert(owner.menu._shelf_popup);local button=assert(dialog.button_table:getButtonById(id));button:onTapSelectButton()
+        if not measure and (id=='thought_create' or id=='thought_edit') then
+            wait(function() return not owner.editor or owner.editor.input end)
+        end
     end
     local function notice(owner) wait(function() return not owner.editor end);local top=UI:getTopmostVisibleWidget();if top~=owner.menu then UI:close(top) end end
     local function draft_list(owner)
@@ -194,12 +197,34 @@ local ok,reason=pcall(function()
         end end
         TextSmoke.menu_emoji(notes.menu,'😀')
         plugin:cancelMyCloudMarks()
-        local owner=open(false);select(owner,'synthetic-mark');tap(owner,'thought_create')
+        local owner=open(false)
+        local original_draft=Journal.draft
+        Journal.draft=function() return nil,'storage' end
+        select(owner,'synthetic-mark');tap(owner,'thought_create')
+        expect(not owner.editor and #journal:drafts()==0 and state().posts==0)
+        expect(UI:getTopmostVisibleWidget().text==tr('Could not load local thought drafts.'))
+        notice(owner)
+        Journal.draft=function(...)
+            socket.sleep(.7)
+            return original_draft(...)
+        end
+        local create_pulse=false
+        UI:scheduleIn(.1,function() create_pulse=true end)
+        select(owner,'synthetic-mark')
+        local create_started=socket.gettime()
+        tap(owner,'thought_create',true)
+        report.thought_create_click_ms=math.floor((socket.gettime()-create_started)*1000)
+        assert(owner.editor and owner.editor.draft_job and not owner.editor.input,
+            'creating a thought read its draft in the click handler')
+        wait(function() return create_pulse end)
+        expect(owner.editor and owner.editor.draft_job and not owner.editor.input)
+        wait(function() return owner.editor and owner.editor.input end)
+        Journal.draft=original_draft
+        report.thought_create_background=true
         owner.editor.input:setInputText('合成本机草稿 😀\n可在离线后继续。');expect(TextSmoke.input(owner.editor.input,{['😀']=true})==1);shot('draft')
         tap(owner,'save_thought_draft');notice(owner);expect(#journal:drafts()==1 and state().posts==0)
         local initial=assert(journal:drafts()[1])
         local list=draft_list(owner);select_draft(owner,list)
-        local original_draft=Journal.draft
         Journal.draft=function(...)
             socket.sleep(.7)
             return original_draft(...)

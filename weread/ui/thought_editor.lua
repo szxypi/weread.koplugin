@@ -205,7 +205,8 @@ local function read_drafts(ctx,read,complete)
 end
 
 local function read_draft(journal,key)
-    return {draft=journal:draft(key)}
+    local draft,reason=journal:draft(key)
+    return {draft=draft,readable=reason==nil}
 end
 
 local function new_context(host,owner,current,redraw)
@@ -230,19 +231,19 @@ local function start_editor(host,owner,operation,reference,current,redraw,restor
     ctx.source_file=source_file
     ctx.reference_id=operation=='create' and reference.bookmarkId or reference.reviewId
     ctx.base_hash=Contract.reference_hash(operation,reference)
+    local draft_key=operation~='delete' and (restore and restore.draft_key
+        or Store.draft_key(owner.id,operation,ctx.reference_id))
     local function open_editor(result)
         if not alive(ctx) then return end
         if operation=='delete' then submit(ctx);return end
-        local draft,why
+        local draft=result and result.draft
         if restore then
-            draft=result and result.draft
             if not draft or draft.draft_key~=restore.draft_key or draft.token~=restore.token or draft.book_id~=owner.id
                 or draft.operation~=operation or draft.reference_id~=ctx.reference_id then
                 message(ctx,'This draft changed or is unavailable. Open local thought drafts again.');return
             end
-        else
-            draft,why=ctx.journal:draft(Store.draft_key(owner.id,operation,ctx.reference_id))
-            if why then message(ctx,'Could not load local thought drafts.');return end
+        elseif not result or result.readable~=true then
+            message(ctx,'Could not load local thought drafts.');return
         end
         if draft and draft.base_hash~=ctx.base_hash then
             message(ctx,'This draft refers to an older cloud version. You can still edit its text in Local thought drafts.');return
@@ -272,7 +273,7 @@ local function start_editor(host,owner,operation,reference,current,redraw,restor
             local entry=cache.identify(host.settings,vid,ctx.source_file,function()
                 return local_current(ctx) and lease:owns()
             end)
-            return {entry=entry,draft=entry and restore and read_draft(ctx.journal,restore.draft_key)}
+            return {entry=entry,draft=entry and draft_key and read_draft(ctx.journal,draft_key)}
         end,function(result)
             if not alive(ctx) or not local_current(ctx) then
                 if owner.editor==ctx then M.cancel(host,owner) end;return
@@ -288,8 +289,9 @@ local function start_editor(host,owner,operation,reference,current,redraw,restor
         if not started_ok or not started then message(ctx,'The selected source is unavailable or changed. Your local draft is kept.');return false end
         return true
     end
-    if restore and not loaded then
-        return read_drafts(ctx,function() return read_draft(ctx.journal,restore.draft_key) end,open_editor)
+    if draft_key and not loaded then
+        Popup.close(owner.menu)
+        return read_drafts(ctx,function() return read_draft(ctx.journal,draft_key) end,open_editor)
     end
     open_editor(loaded and {draft=loaded})
     return owner.editor==ctx

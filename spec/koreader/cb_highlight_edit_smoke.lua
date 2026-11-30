@@ -25,11 +25,20 @@ return function(reader,plugin,pump,clean,offline)
         assert(status==200);return Json.decode(table.concat(chunks))
     end
     local function row(owner,label)
-        for _i,item in ipairs(owner.menu.item_table) do if item.text==tr(label) then item.callback();return end end
+        for _i,item in ipairs(owner.menu.item_table) do
+            if item.text==tr(label) then
+                item.callback()
+                if label=='Write private thought' then pump(function() return not owner.editor or owner.editor.input end) end
+                return
+            end
+        end
         error('missing selection action',0)
     end
     local function tap(owner,key)
         UI:forceRePaint();assert(owner.menu._shelf_popup.button_table:getButtonById(key)):onTapSelectButton()
+        if key=='thought_create' or key=='thought_edit' then
+            pump(function() return not owner.editor or owner.editor.input end)
+        end
     end
     local function preview(owner)
         pump(function() return not owner.mark_editor or owner.mark_editor.service.preview end)

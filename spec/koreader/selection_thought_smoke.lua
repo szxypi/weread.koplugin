@@ -139,11 +139,18 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
         return client_request(self,options)
     end
     local function row(owner,label)
-        for _i,item in ipairs(owner.menu.item_table) do if item.text==tr(label) then item.callback();return end end
+        for _i,item in ipairs(owner.menu.item_table) do
+            if item.text==tr(label) then
+                item.callback()
+                if label=='Write private thought' then pump(function() return not owner.editor or owner.editor.input end) end
+                return
+            end
+        end
         error('missing native selection row: '..label)
     end
     local function tap(owner,key)
         UI:forceRePaint();assert(owner.menu._shelf_popup.button_table:getButtonById(key),'missing editor button '..key):onTapSelectButton()
+        if key=='thought_edit' then pump(function() return not owner.editor or owner.editor.input end) end
     end
     local function open(highlight_only)
         clean_popups(reader);reader.highlight.selected_text=copy(selected);reader.highlight:onShowHighlightMenu()

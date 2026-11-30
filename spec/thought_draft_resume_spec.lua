@@ -102,6 +102,12 @@ local function resume_loaded(host,owner,current)
     state.complete(state.task())
     return owner.editor~=nil
 end
+local function start_loaded(host,owner,operation,reference,current)
+    if not Editor.start(host,owner,operation,reference,current) then return false end
+    expect(owner.editor.draft_job and not owner.editor.input,'editor draft lookup ran inline')
+    state.complete(state.task())
+    return owner.editor~=nil
+end
 local host,owner,current=fixture()
 expect(resume_loaded(host,owner,current),'matching draft did not resume')
 expect(owner.editor and owner.editor.input.input=='Saved draft' and state.draft_reads==1,
@@ -125,7 +131,7 @@ for _,path in ipairs({'cancel','widget'}) do
     expect(not owner.editor and not state.saves and state.draft.token=='v1','unchanged draft was rewritten on '..path)
 end
 host,owner,current=fixture();state.draft=nil;owner.thoughts=true
-expect(Editor.start(host,owner,'edit',{reviewId='thought',isPrivate=1,content='Original thought',hash='original'},current),
+expect(start_loaded(host,owner,'edit',{reviewId='thought',isPrivate=1,content='Original thought',hash='original'},current),
     'existing thought did not open for editing')
 UI:close(owner.editor.input)
 expect(not owner.editor and not state.saves,'closing an unedited thought created a draft')
@@ -147,7 +153,7 @@ expect(not Editor.check(host,owner,current) and state.record.phase=='pending' an
 expect(not Editor.check(host,owner,current) and state.record.phase=='pending' and state.offline_label=='Thought',
     'offline check of a pending dispatch attempted cloud work or lost the pending operation')
 host,owner,current=fixture();state.draft=nil
-expect(Editor.start(host,owner,'create',owner.value.updated[1],current),'new draft editor did not open')
+expect(start_loaded(host,owner,'create',owner.value.updated[1],current),'new draft editor did not open')
 owner.editor.input.input='New draft';owner.editor.input.buttons[1][1].callback()
 expect(state.save_expected==false and not owner.editor,'new draft save did not require an empty slot')
 host,owner,current=fixture();resume_loaded(host,owner,current);state.save_failed=true
@@ -161,8 +167,22 @@ host,owner,current=fixture();owner.value.updated[1].hash='different'
 expect(not resume_loaded(host,owner,current) and not owner.editor and state.message:find('unavailable',1,true),'changed reference accepted')
 host,owner,current=fixture();state.error=true
 expect(not resume_loaded(host,owner,current) and not owner.editor,'unreadable draft was opened')
-expect(not Editor.start(host,owner,'create',owner.value.updated[1],current) and not owner.editor
+expect(not start_loaded(host,owner,'create',owner.value.updated[1],current) and not owner.editor
     and state.message=='Could not load local thought drafts.','unreadable draft opened an empty editor')
+host,owner,current=fixture();state.draft=nil
+owner.menu._shelf_popup={title='Saved highlight'}
+expect(Editor.start(host,owner,'create',owner.value.updated[1],current) and not state.draft_reads,
+    'creating a thought read storage on the interface thread')
+expect(not owner.menu._shelf_popup,'the previous note viewer continued to own the editor')
+state.complete({error='worker_failed'})
+expect(not owner.editor and state.message=='Could not load local thought drafts.',
+    'failed worker opened an empty draft as if no saved state existed')
+host,owner,current=fixture()
+expect(Editor.start(host,owner,'create',owner.value.updated[1],current))
+local draft_done,draft_result=state.complete,state.task()
+host.settings.auth_scope_matches=function() return false end
+draft_done(draft_result)
+expect(not owner.editor,'draft from the earlier account opened in a newer editor')
 host,owner,current=fixture();state.draft.reference_id='selection';state.draft.base_hash='source';owner.value=nil
 expect(resume_loaded(host,owner,current) and state.complete,'selection did not start source validation')
 state.complete({});expect(not owner.editor and state.message:find('unavailable',1,true),'missing source opened editor')
