@@ -221,8 +221,24 @@ local ok,reason=pcall(function()
         wait(function() return owner.editor and owner.editor.input end)
         Journal.draft=original_draft
         report.thought_create_background=true
-        owner.editor.input:setInputText('合成本机草稿 😀\n可在离线后继续。');expect(TextSmoke.input(owner.editor.input,{['😀']=true})==1);shot('draft')
-        tap(owner,'save_thought_draft');notice(owner);expect(#journal:drafts()==1 and state().posts==0)
+        local draft_text='合成本机草稿 😀\n可在离线后继续。'
+        local draft_input=owner.editor.input
+        draft_input:setInputText(draft_text);expect(TextSmoke.input(draft_input,{['😀']=true})==1);shot('draft')
+        local original_save=Journal.save_draft
+        local offline_requests=state().requests
+        online=false
+        Journal.save_draft=function() return nil,'storage' end
+        assert(draft_input:onCloseDialog(),'Back did not reach a guarded close action')
+        local prompt=UI:getTopmostVisibleWidget()
+        expect(owner.editor.input==draft_input and prompt.cancel_text==tr('Keep editing')
+            and draft_input:getInputText()==draft_text and #journal:drafts()==0)
+        prompt:onClose()
+        expect(owner.editor.input==draft_input and draft_input:getInputText()==draft_text)
+        Journal.save_draft=original_save
+        tap(owner,'close');expect(not owner.editor and state().requests==offline_requests and #journal:drafts()==1)
+        expect(journal:drafts()[1].content==draft_text and state().posts==0)
+        online=true
+        report.close_save_retry_preserved_text=true
         local initial=assert(journal:drafts()[1])
         local list=draft_list(owner);select_draft(owner,list)
         Journal.draft=function(...)
@@ -245,7 +261,16 @@ local ok,reason=pcall(function()
         expect(owner.editor.input:getInputText():find('合成本机草稿',1,true))
         -- Reopen the same saved draft through the account-wide notebook with
         -- no current book and no network. The exact cached mark must match.
-        UI:close(owner.editor.input);expect(not owner.editor and #journal:drafts()==1)
+        owner.editor.input:setInputText('不覆盖已保存的原稿')
+        online=false
+        Journal.save_draft=function() return nil,'storage' end
+        tap(owner,'close')
+        prompt=UI:getTopmostVisibleWidget()
+        expect(prompt.ok_text==tr('Discard unsaved changes') and owner.editor.input:getInputText()=='不覆盖已保存的原稿')
+        prompt.ok_callback();UI:close(prompt)
+        Journal.save_draft=original_save
+        expect(not owner.editor and #journal:drafts()==1 and journal:drafts()[1].content==draft_text)
+        report.discard_keeps_saved_draft=true
         expect(journal:drafts()[1].token==initial.token and journal:drafts()[1].serial==initial.serial)
         online=false;local before=state().requests
         local Catalog=require('weread.ui.notebook_catalog')

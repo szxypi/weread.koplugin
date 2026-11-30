@@ -6,6 +6,7 @@ function UI:scheduleIn(_,callback) self.notice=callback end
 function UI:unschedule(callback) if self.notice==callback then self.notice=nil end end
 package.preload['ui/uimanager']=function() return UI end
 package.preload['ui/widget/menu']=function() return {new=function(_self,v) return v end} end
+package.preload['ui/widget/confirmbox']=function() return {new=function(_self,v) return v end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(v) return v end} end
 package.preload['weread.lib.thought_edit_contract']=function() return {
     reference_hash=function(_op,row) return row.hash end,valid_content=function(v) return type(v)=='string' and v~='' end,
@@ -125,9 +126,11 @@ local account_result=state.task()
 host.settings.auth_scope_matches=function() return false end
 state.complete(account_result)
 expect(not owner.editor,'draft resumed after the account changed')
-for _,path in ipairs({'cancel','widget'}) do
+for _,path in ipairs({'cancel','widget','button'}) do
     host,owner,current=fixture();assert(resume_loaded(host,owner,current))
-    if path=='cancel' then Editor.cancel(host,owner) else UI:close(owner.editor.input) end
+    if path=='cancel' then Editor.cancel(host,owner)
+    elseif path=='widget' then UI:close(owner.editor.input)
+    else owner.editor.input.buttons[1][3].callback() end
     expect(not owner.editor and not state.saves and state.draft.token=='v1','unchanged draft was rewritten on '..path)
 end
 host,owner,current=fixture();state.draft=nil;owner.thoughts=true
@@ -159,6 +162,37 @@ expect(state.save_expected==false and not owner.editor,'new draft save did not r
 host,owner,current=fixture();resume_loaded(host,owner,current);state.save_failed=true
 owner.editor.input.buttons[1][1].callback()
 expect(owner.editor and state.message:find('changed elsewhere',1,true),'conflicting save closed the editor or hid the conflict')
+local current_input=owner.editor.input
+current_input.input='Keep this offline edit'
+current_input.buttons[1][3].callback()
+local retry_prompt=UI.top
+expect(owner.editor.input==current_input and current_input.input=='Keep this offline edit'
+    and retry_prompt.cancel_text=='Keep editing','failed close discarded the active edit')
+current_input.buttons[1][3].callback()
+expect(UI.top==retry_prompt and owner.editor.close_prompt==retry_prompt,'repeated close replaced the error prompt')
+UI:close(retry_prompt)
+state.save_failed=false
+current_input.buttons[1][3].callback()
+expect(not owner.editor and state.saved_body=='Keep this offline edit' and state.save_expected=='v1',
+    'closing after storage recovered failed to save the retained text')
+host,owner,current=fixture();resume_loaded(host,owner,current);state.save_failed=true
+current_input=owner.editor.input
+current_input.input='Discard only this change'
+current_input.buttons[1][3].callback()
+local discard_prompt=UI.top
+discard_prompt.ok_callback();UI:close(discard_prompt)
+expect(not owner.editor and not state.saved_body and state.saves==1 and state.draft.content=='Saved draft',
+    'confirmed close discarded the original draft or retried the rejected write')
+resume_loaded(host,owner,current)
+discard_prompt.ok_callback()
+expect(owner.editor.input.input=='Saved draft','the previous discard prompt closed a newer editor')
+current_input=owner.editor.input
+current_input.input=''
+current_input.buttons[1][3].callback()
+expect(owner.editor.input==current_input and UI.top.text=='Thought draft text is empty or invalid.',
+    'invalid content closed the editor without giving a choice')
+Editor.cancel(host,owner)
+expect(not owner.editor,'closing the owner kept the draft confirmation active')
 host,owner,current=fixture();state.draft.token='v2'
 expect(not resume_loaded(host,owner,current) and not owner.editor and state.message:find('changed',1,true),'stale token opened editor')
 host,owner,current=fixture();state.draft.book_id='43'
@@ -231,7 +265,7 @@ for _,case in ipairs({{operation='create',reference='selection'},{operation='edi
     expect(action.id=='edit_local_thought_text','local text action missing')
     action.callback()
     local editor=owner.editor.input
-    expect(editor.input=='Saved draft' and #editor.buttons[1]==1 and not state.opened,
+    expect(editor.input=='Saved draft' and #editor.buttons[1]==2 and editor.buttons[1][2].id=='close' and not state.opened,
         'local editor lost the text or opened a source')
     editor.input='Offline changes 😀'
     state.save_failed=true
@@ -346,7 +380,13 @@ state.bad_entry=false
 expect(Editor.start(host,owner,'create',row,current) and state.lease_held and not owner.editor.input,
     'chapter was not protected while checked in background')
 state.complete(state.task());expect(owner.editor and owner.editor.input,'verified chapter did not open editor')
-owner.editor.input.input='Protected draft';owner.editor.input.buttons[1][1].callback()
+local protected_input=owner.editor.input
+protected_input.input='Protected draft'
+state.save_failed=true;protected_input.buttons[1][3].callback()
+expect(owner.editor.input==protected_input and state.lease_held,
+    'failed close released the chapter while its draft was open')
+UI:close(UI.top)
+state.save_failed=false;protected_input.buttons[1][3].callback()
 expect(not owner.editor and not state.lease_held and state.save_expected==false,
     'draft did not commit before releasing its chapter lease')
 state.draft=nil

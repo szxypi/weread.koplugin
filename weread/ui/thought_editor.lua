@@ -36,10 +36,13 @@ local function save(ctx,text)
     if ctx.draft_only or ctx.reference.selection then drafts_changed(ctx.host,book_id) end
     return true
 end
-local function save_on_close(ctx,input)
+local function save_input_changes(ctx,input)
     local text=input:getInputText()
-    if text==ctx.saved_input then return end
-    local saved,reason=save(ctx,text)
+    if text==ctx.saved_input then return true end
+    return save(ctx,text)
+end
+local function save_on_close(ctx,input)
+    local saved,reason=save_input_changes(ctx,input)
     if not saved and reason~='invalid_content' and local_current(ctx) then
         ctx.host:showInfo(_('Could not save this draft. It may have changed elsewhere, or storage is full.'))
     end
@@ -54,6 +57,9 @@ end
 local function detach(ctx)
     if ctx.owner.editor~=ctx then return end
     ctx.owner.editor=nil;ctx.dialog=nil
+    local prompt=ctx.close_prompt
+    ctx.close_prompt=nil
+    if prompt then UI:close(prompt) end
     ctx.service:cancel()
     cancel_drafts_read(ctx)
     if ctx.restore_worker then ctx.restore_worker:cancel() end
@@ -171,6 +177,32 @@ local function show_input(ctx,title,input)
             if valid() then submit(ctx) end
         end}
     end
+    buttons[#buttons+1]={id='close',text=_('Close'),callback=function()
+        if not valid() or ctx.close_prompt then return end
+        if not local_current(ctx) then done(ctx);return end
+        local saved,reason=save_input_changes(ctx,dialog)
+        if saved then done(ctx);return end
+        local prompt
+        prompt=require('ui/widget/confirmbox'):new{
+            text=_(reason=='invalid_content' and 'Thought draft text is empty or invalid.'
+                or 'Could not save this draft. It may have changed elsewhere, or storage is full.'),
+            cancel_text=_('Keep editing'),
+            ok_text=_('Discard unsaved changes'),
+            flush_events_on_show=true,
+            ok_callback=function()
+                if ctx.close_prompt~=prompt or not valid() then return end
+                ctx.close_prompt=nil
+                done(ctx)
+            end,
+        }
+        local closed=prompt.onCloseWidget
+        prompt.onCloseWidget=function(instance,...)
+            if ctx.close_prompt==instance then ctx.close_prompt=nil end
+            if closed then return closed(instance,...) end
+        end
+        ctx.close_prompt=prompt
+        UI:show(prompt)
+    end}
     dialog=require('weread.ui.thought_text').input{title=_(title),input=input,
         input_type='text',allow_newline=true,use_available_height=true,buttons={buttons}}
     show(ctx,dialog,true)
