@@ -398,10 +398,20 @@ end
 
 function Downloader:networkDisconnected()
     local dl=self._active_job
+    local pending=self._pending_start or self._scheduled_start and self._scheduled_start.pending
+    local options=pending and pending.options
+    local stopped
+    if options and options.single_chapter and options.reading_cached_fallback then
+        if pending==self._pending_start then self._pending_start=nil
+        else self._scheduled_start=nil end
+        self:_notifyCompletion({on_complete=options.on_complete},false,'reading_unavailable')
+        stopped=true
+    end
     if dl and (dl.pause_on_network_unavailable or dl.reading_cached_fallback) and not dl.awaiting_renewal
         and dl.index<=dl.total and dl.completed_count<dl.total then
-        return self:cancelJob(dl,"network_unavailable")
+        return self:cancelJob(dl,"network_unavailable") or stopped
     end
+    return stopped
 end
 
 -- Only the owner of the paused request can release or resume its workspace.

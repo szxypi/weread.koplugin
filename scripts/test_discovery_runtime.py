@@ -34,6 +34,8 @@ def main():
     parser.add_argument('--reading-auth-recovery',choices=('reader','catalog','chapter','repeat401','forbidden','limited'),help='Recover once from a synthetic 401 while opening a book')
     parser.add_argument('--resume-service-recovery', action='store_true',
                         help='Check local reading fallback after a stalled catalog or failed login renewal')
+    parser.add_argument('--resume-network-disconnect', action='store_true',
+                        help='Verify that disconnect stops in-flight home and shelf resume requests')
     parser.add_argument('--reader-chapter-recovery', choices=('disconnect', 'renewal', 'catalog-timeout'),
                         help='Verify saved chapters remain available after a reader chapter request fails')
     parser.add_argument('--guest-login-read',action='store_true',help='Exercise guest public search through synthetic QR login into the native reader')
@@ -136,6 +138,10 @@ def main():
     if args.reading_auth_recovery and not args.reading_flow:parser.error('--reading-auth-recovery requires --reading-flow')
     if args.resume_service_recovery and not args.cached_resume:
         parser.error('--resume-service-recovery requires --cached-resume')
+    if args.resume_network_disconnect and (not args.cached_resume or any((args.cb_resume,args.resume_service_recovery,
+            args.reader_chapter_recovery,args.download_auth_expiry,args.download_auth_renewal,
+            args.catalog_auth_recovery,args.manual_auth_recovery))):
+        parser.error('--resume-network-disconnect requires ordinary --cached-resume and excludes other login fixtures')
     if args.reader_chapter_recovery and (not args.cached_resume or any((args.cb_resume,args.resume_service_recovery,
             args.download_auth_expiry,args.download_auth_renewal,args.catalog_auth_recovery,args.manual_auth_recovery))):
         parser.error('--reader-chapter-recovery requires ordinary --cached-resume and excludes other login fixtures')
@@ -300,6 +306,7 @@ def main():
     if args.eink_standard_fallback:environment['WEREAD_TEST_EINK_STANDARD_FALLBACK']='1'
     if args.reading_auth_recovery:environment['WEREAD_TEST_READING_AUTH_RECOVERY']=args.reading_auth_recovery
     if args.resume_service_recovery:environment['WEREAD_TEST_RESUME_SERVICE_RECOVERY']='1'
+    if args.resume_network_disconnect:environment['WEREAD_TEST_RESUME_NETWORK_DISCONNECT']='1'
     if args.reader_chapter_recovery:environment['WEREAD_TEST_READER_CHAPTER_RECOVERY']=args.reader_chapter_recovery
     if args.progress_response:
         environment["WEREAD_TEST_PROGRESS_RESPONSE"] = "1"
@@ -363,7 +370,7 @@ def main():
             else:
                 result = subprocess.run(["./luajit", str(REPO / "spec/koreader" / fixture), *fixture_args],
                                         cwd=runtime, env=environment, stdout=log, stderr=subprocess.STDOUT,
-                                        timeout=240 if args.cache_cleanup or args.download_rate_limit or args.download_interruption or args.download_auth_expiry or args.download_auth_renewal or args.catalog_auth_recovery or args.manual_auth_recovery or args.prefetch_condition or args.resume_service_recovery or args.reader_chapter_recovery else 120)
+                                        timeout=240 if args.cache_cleanup or args.download_rate_limit or args.download_interruption or args.download_auth_expiry or args.download_auth_renewal or args.catalog_auth_recovery or args.manual_auth_recovery or args.prefetch_condition or args.resume_service_recovery or args.reader_chapter_recovery or args.resume_network_disconnect else 120)
             if args.prefetch_condition=='identity-conflict' and result.returncode==0:
                 observed=json.loads((root/'evidence/prefetch-condition.json').read_text())
                 assert observed==dict(result='PASS',scenario='identity-conflict',record_preserved=True,

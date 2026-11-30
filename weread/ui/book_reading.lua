@@ -156,6 +156,11 @@ function M.cancel(host)
     if context.pending_shelf_redraw then require('weread.ui.shelf_popup').resumeMetadata(host,context) end
 end
 
+function M.network_disconnected(host)
+    local context=host.book_reading_context
+    if context and context.on_network_disconnected then context.on_network_disconnected() end
+end
+
 function M.start(host, book, view, origin, cached_fallback)
     if view and host._book_detail_view ~= view then return false end
     if origin and not origin.current() then return false end
@@ -218,6 +223,13 @@ function M.start(host, book, view, origin, cached_fallback)
         M.cancel(host)
         if use_cache and cached_fallback and cached_fallback() then return end
         host:showInfo(_(message or "Could not prepare this book for reading. Check your connection and login, then try again."))
+    end
+    context.on_network_disconnected=function()
+        -- The downloader handles a transfer in flight. A completed file can
+        -- still open on the next UI tick after the connection drops.
+        if context.complete then return end
+        if WorkerSettings.fingerprint(host.settings)~=context.fingerprint then M.cancel(host);return end
+        fail('Could not connect to WeRead.',true)
     end
     host:showBusy(_("Preparing book for reading..."), function() M.cancel(host) end)
     context.busy = host.busy_message
@@ -332,6 +344,7 @@ function M.start(host, book, view, origin, cached_fallback)
                 if not current() or WorkerSettings.fingerprint(host.settings)~=context.fingerprint then M.cancel(host);return end
                 if not success then
                     if path=='web_expired' then
+                        context.complete=nil
                         context.recovery_schedule=function() if host.book_reading_context==context then recover() end end
                         UIManager:scheduleIn(0.1,context.recovery_schedule)
                     elseif path=='reading_unavailable' or path=='offline' then fail(nil,true)

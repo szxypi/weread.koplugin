@@ -1062,6 +1062,12 @@ do
         end
         return total
     end
+    local function active_request(path)
+        for target in pairs(mock('/__state').active_requests) do
+            if target:find(path,1,true) then return true end
+        end
+        return false
+    end
     for _,path in ipairs({catalog_path,body_path}) do
         omit_target()
         host,view=detail()
@@ -1128,13 +1134,81 @@ do
     assert(count(mock('/__state').totals,body_path)==prior_body,'disconnect attempted a chapter request')
     offline=false
     report.unavailable_online_resume_fallback=true
-    if os.getenv('WEREAD_TEST_RESUME_SERVICE_RECOVERY')=='1' then
-        local function active_catalog()
-            for target in pairs(mock('/__state').active_requests) do
-                if target:find(catalog_path,1,true) then return true end
+    if os.getenv('WEREAD_TEST_RESUME_NETWORK_DISCONNECT')=='1' then
+        for _,entry in ipairs({'home','shelf'}) do
+            omit_target()
+            host,view=detail()
+            if entry=='home' then
+                host:closeWeReadUI()
+                host:showHome()
+            else UI:close(view) end
+            local owner=assert(host.shelf_view)
+            local selected
+            for _,row in ipairs(owner.books) do
+                if tostring(row.bookId or row.book_id)==id then selected=row;break end
             end
-            return false
+            assert(selected and selected._cached and not host._book_detail_view)
+            local before=mock('/__state').totals
+            local auth=require('weread.lib.web_authorization')
+            local previous=assert(auth.capture(host.settings))
+            local path=entry=='home' and catalog_path or renewal_path
+            local worker,launch
+            if entry=='home' then
+                mock('/__control',{match=path,times=1,status=503,delay=8})
+            else
+                mock('/__control',{match=catalog_path,times=1,status=401,web_renewal_mode='reject'})
+                local renewal=require('weread.ui.web_renewal').service(host)
+                worker=renewal.worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client}
+                renewal.worker=worker
+                launch=worker.start
+                worker.start=function(self,...)
+                    mock('/__control',{match=path,times=1,status=503,delay=8})
+                    return launch(self,...)
+                end
+                local shelf_options=host.settings:get('shelf')
+                local tap_to_read=shelf_options.tap_to_read
+                shelf_options.tap_to_read=true
+                host.settings:set('shelf',shelf_options)
+                owner.on_select(selected,'books')
+                shelf_options.tap_to_read=tap_to_read
+                host.settings:set('shelf',shelf_options)
+            end
+            if entry=='home' then owner.on_select(selected,'books') end
+            pump(function() return host.book_reading_context and active_request(path) end)
+            offline=true
+            host:onNetworkDisconnected()
+            assert(not host.book_reading_context and not host.book_reading_worker.job and not host._web_renewal_request
+                and not Reader.instance and host._missing_resume_confirmation and active_request(path),
+                'disconnect did not immediately reclaim the reading worker and offer a downloaded chapter')
+            if worker then
+                worker.start=launch
+                assert(not worker.job and auth.capture(host.settings).revision==previous.revision
+                    and require('weread.lib.web_renewal_store'):new(host.settings,host.client):read().phase=='pending',
+                    'disconnect lost the pending renewal or changed the active login')
+            end
+            mock('/__control',{match='',times=0,delay=0,web_renewal_mode='plain'})
+            fallback_warning(entry=='home')
+            if entry=='home' then
+                pump(function() return Reader.instance and Reader.instance.document.file==first end)
+                close_reader()
+            else
+                local kept=book(host)
+                assert(not Reader.instance and kept.pending_upload_position.chapter_uid==4
+                    and kept.pending_upload_position.percent==70,'cancelling changed the offline reading position')
+            end
+            pump(function() return not active_request(path) end)
+            local after=mock('/__state').totals
+            assert(count(after,catalog_path)==count(before,catalog_path)+1
+                and count(after,renewal_path)==count(before,renewal_path)+(entry=='shelf' and 1 or 0)
+                and count(after,body_path)==count(before,body_path),
+                'disconnect retried a request or downloaded a different chapter')
+            offline=false
+            report['disconnected_'..entry..'_resume']=true
+            print('PASS: disconnected '..entry..' resume immediately offered a downloaded chapter')
         end
+    end
+    if os.getenv('WEREAD_TEST_RESUME_SERVICE_RECOVERY')=='1' then
+        local function active_catalog() return active_request(catalog_path) end
         omit_target()
         host,view=detail()
         local before=mock('/__state').totals

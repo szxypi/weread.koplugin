@@ -5,6 +5,10 @@ local tasks = {}
 package.preload["ui/uimanager"] = function()
     return { scheduleIn = function(_self, delay, task)
         expect(delay >= 0.1, "blocking scheduling delay"); tasks[#tasks + 1] = task
+    end, unschedule = function(_self, task)
+        for index, scheduled in ipairs(tasks) do
+            if scheduled == task then table.remove(tasks, index); return end
+        end
     end }
 end
 package.preload["weread.lib.plugin_util"] = function() return { tr = function(text) return text end } end
@@ -230,6 +234,39 @@ for _,change in ipairs({'cancel','account','credential'}) do
         'an obsolete deadline offered a local copy: '..change)
 end
 
+for _,phase in ipairs({'prepare','renewal_queued','transfer','handoff','account_changed','credential_changed'}) do
+    local test_host,test_state,test_cookies=fixture()
+    local offered=0
+    Reading.start(test_host,book,nil,nil,function()
+        offered=offered+1
+        return true
+    end)
+    local preparation=test_state.job
+    local deferred=phase=='transfer' or phase=='handoff'
+    if phase=='renewal_queued' or deferred then preparation.complete(preparation.task()) end
+    if phase=='renewal_queued' then test_state.download.options.on_complete(false,'web_expired')
+    elseif phase=='handoff' then test_state.download.options.on_complete(true,'/cache/chapter.epub')
+    elseif phase=='account_changed' then test_state.owner='other'
+    elseif phase=='credential_changed' then test_cookies.wr_skey='another-login' end
+    test_state.online=false
+    Reading.network_disconnected(test_host)
+    local expected=(phase=='prepare' or phase=='renewal_queued') and 1 or 0
+    expect(offered==expected and test_state.errors==0 and #tasks==(phase=='handoff' and 1 or 0)
+        and (test_host.book_reading_context~=nil)==deferred,'disconnect did not respect the read stage: '..phase)
+    if phase=='handoff' then
+        tasks[1]()
+        expect(test_state.opened==1,'disconnect invalidated a finished download')
+    elseif phase=='transfer' then
+        test_state.download.options.on_complete(false,'reading_unavailable')
+        expect(offered==1 and not test_host.book_reading_context,'download did not own its fallback')
+    else
+        preparation.complete(preparation.task())
+        Reading.network_disconnected(test_host)
+        expect(offered==expected and test_state.opened==0 and not test_host.book_reading_context,
+            'disconnect reapplied an obsolete read result: '..phase)
+    end
+end
+
 do
     local previous=catalog
     catalog={{chapterUid=1,chapterIdx=0,title='One'}, {chapterUid=2,chapterIdx=0,title='Two'},
@@ -352,7 +389,7 @@ state.job.complete({error='web_expired'})
 expect(renew_calls==1 and not host.book_reading_context and state.errors==1 and state.downloads==0,
     'second preparation 401 retried or opened a book')
 
-for _,phase in ipairs({'before_renewal','during_renewal','renewal_failed','second_401','stale_cookie'}) do
+for _,phase in ipairs({'before_renewal','during_renewal','disconnect_event','renewal_failed','second_401','stale_cookie'}) do
     host,state,cookies=fixture();active_state=state;renew_calls=0
     local offered=0
     Reading.start(host,book,nil,nil,function()
@@ -366,7 +403,12 @@ for _,phase in ipairs({'before_renewal','during_renewal','renewal_failed','secon
         renewed(cookies)
         state.job.complete({error='web_expired'})
     elseif phase~='before_renewal' then
-        local request=assert(pending);pending=nil
+        local request=assert(pending)
+        if phase=='disconnect_event' then
+            state.online=false
+            Reading.network_disconnected(host)
+            expect(not pending,'disconnect left an owned renewal active')
+        else pending=nil end
         if phase~='renewal_failed' then
             state.online=false
             expect(not request.guard(),'disconnected renewal remained active')

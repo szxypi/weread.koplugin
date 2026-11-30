@@ -674,4 +674,16 @@ do
     expect(notified==1 and released==1 and not fixture._active_job and fixture._standby_ref==0,
         'foreground disconnect retried or leaked the download')
 end
+for _,field in ipairs({'_pending_start','_scheduled_start'}) do
+    local notified=0
+    local fixture=Downloader:new{settings={}}
+    local pending={options={single_chapter=true,reading_cached_fallback=true,on_complete=function(ok,reason)
+        expect(not ok and reason=='reading_unavailable','queued foreground request did not offer local fallback')
+        notified=notified+1
+    end}}
+    fixture[field]=field=='_pending_start' and pending or {pending=pending}
+    fixture:networkDisconnected()
+    fixture:networkDisconnected()
+    expect(notified==1 and not fixture[field],'disconnect left or repeated a queued foreground request')
+end
 print(("downloader_lifecycle_spec: %d checks"):format(checks))
