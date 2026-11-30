@@ -3,6 +3,7 @@ local UIManager = require('ui/uimanager')
 local Content = require('weread.lib.content')
 local Access = require('weread.lib.read_access')
 local FileIdentity = require('weread.lib.book_file_identity')
+local Link = require('weread.lib.network_link')
 local Source = require('weread.lib.shelf_source')
 local WorkerSettings = require('weread.lib.worker_settings')
 local Reading = require('weread.ui.book_reading')
@@ -264,6 +265,11 @@ function M.cancel(host,leave_download,owner)
     if ctx.busy and host.busy_message==ctx.busy then host:closeBusy() end
 end
 
+function M.network_disconnected(host)
+    local ctx=host._full_download_recovery
+    if ctx and ctx.on_network_disconnected then return ctx.on_network_disconnected() end
+end
+
 function M.start(host,book,chapters,suffix,options)
     options=options or {}
     if options.recovery_current then
@@ -319,6 +325,21 @@ function M.start(host,book,chapters,suffix,options)
         if valid and type(options.on_complete)=='function' then pcall(options.on_complete,ok,value) end
         if valid and message then host:showInfo(_(message)) end
     end
+    local reading_fallback=options.single_chapter and options.reading_cached_fallback
+    local function unavailable(value,message)
+        if reading_fallback then finish(false,'reading_unavailable')
+        else finish(false,value,message) end
+    end
+    if reading_fallback then
+        ctx.on_network_disconnected=function()
+            -- The downloader owns connection loss during the transfer itself.
+            if not (ctx.schedule or ctx.busy) then return end
+            if current() and WorkerSettings.fingerprint(host.settings)==ctx.fingerprint then
+                unavailable()
+            else M.cancel(host) end
+            return true
+        end
+    end
     local function adopt_auth()
         if not options.on_recovery_auth_updated then return true end
         local ok,accepted=pcall(options.on_recovery_auth_updated)
@@ -333,6 +354,7 @@ function M.start(host,book,chapters,suffix,options)
         or 'WeRead login expired. Please sign in again and retry the download.'
     local catalog_message=plan_store and selected and selection_changed
         or full and 'Could not verify the book catalog. Download paused; completed chapters are kept. Try Download full book again.'
+        or reading_fallback and 'Refresh the chapter list to download this chapter.'
         or 'Could not verify the selected chapters. Download stopped. Try again.'
     local limit_message=plan_store and selected and 'WeRead is limiting requests. Try continuing from Unfinished downloads later.'
         or full and 'WeRead is limiting requests. Download paused; completed chapters are kept. Try Download full book again later.'
@@ -343,19 +365,24 @@ function M.start(host,book,chapters,suffix,options)
             local good,value=pcall(function()
                 local auth_result=WorkerSettings.capture(host.settings)
                 local copy={book_id=id,title=book.title,author=book.author,reader_url=book.reader_url}
-                local client=require('weread.lib.book_reading_client').wrap(host.client,copy)
+                local client=require('weread.lib.book_reading_client').wrap(host.client,copy,nil,
+                    {reading_cached_fallback=reading_fallback})
                 Content.ensure_reader_state(client,copy)
                 local fresh,version=Content.fetch_catalog(client,copy)
                 return {book_id=id,chapters=Reading.catalog(fresh),version=version or 0,auth=auth_result()}
             end)
             if good then return value end
             return {error=value=='book_reading/web_expired' and 'web_expired'
-                or value=='download_read/rate_limited' and 'rate_limited' or 'unavailable'}
-        end,function(result)
+                or value=='download_read/rate_limited' and 'rate_limited'
+                or value=='book_reading/unavailable' and 'reading_unavailable' or 'unavailable'}
+        end,function(result,reason)
             if host._full_download_recovery~=ctx then return end
             if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then M.cancel(host);return end
+            if reading_fallback and (reason=='worker_timeout' or type(result)=='table' and result.error=='reading_unavailable') then
+                unavailable();return
+            end
             if type(result)=='table' and result.error=='web_expired' then
-                finish(false,'web_expired',expired_message);return
+                unavailable('web_expired',expired_message);return
             end
             if type(result)=='table' and result.error=='rate_limited' then
                 finish(false,'rate_limited',not options.reading_cached_fallback and limit_message or nil);return
@@ -403,20 +430,33 @@ function M.start(host,book,chapters,suffix,options)
     recover=function()
         ctx.schedule=nil
         if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then M.cancel(host);return end
+        if reading_fallback and not Link.available(host) then unavailable();return end
         if ctx.attempted then
-            finish(false,'web_expired',expired_message);return
+            unavailable('web_expired',expired_message);return
         end
         ctx.attempted=true
         host:showBusy(_('Renewing WeRead login…\nTap or press a key to cancel.'),function() M.cancel(host) end)
         ctx.busy=host.busy_message
         local Renewal=require('weread.ui.web_renewal')
+        local disconnected
         local called,started,request=pcall(Renewal.run,host,{is_current=function()
-            return current() and (not host.isNetworkOnline or host:isNetworkOnline())
+            if not current() then return false end
+            if reading_fallback then
+                disconnected=not Link.available(host)
+                return not disconnected
+            end
+            return not host.isNetworkOnline or host:isNetworkOnline()
         end},function(ok,receipt)
             if host._full_download_recovery~=ctx then return end
             ctx.request=nil
-            if not current() or receipt=='session_changed' then M.cancel(host);return end
-            if not ok then finish(false,receipt,Renewal.error_text(receipt));return end
+            if not current() then M.cancel(host);return end
+            if not ok then
+                if reading_fallback and WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint
+                    or receipt=='session_changed' and not disconnected then
+                    M.cancel(host)
+                else unavailable(receipt,Renewal.error_text(receipt)) end
+                return
+            end
             local verified,fresh=pcall(require('weread.lib.web_authorization').capture,host.settings)
             if not verified or type(receipt)~='table' or type(receipt.revision)~='string'
                 or #receipt.revision~=64 or not receipt.revision:match('^[0-9a-f]+$')
@@ -435,7 +475,7 @@ function M.start(host,book,chapters,suffix,options)
         end)
         if host._full_download_recovery==ctx then
             if called and started then ctx.request=request
-            else finish(false,'unavailable',Renewal.error_text('unavailable')) end
+            else unavailable('unavailable',Renewal.error_text('unavailable')) end
         elseif called and started and request then Renewal.cancel(host,request) end
     end
     local function queue_recovery()
@@ -448,6 +488,8 @@ function M.start(host,book,chapters,suffix,options)
         if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then M.cancel(host);return end
         if not ok and value=='web_expired' and not local_only then
             queue_recovery()
+        elseif not ok and reading_fallback and value=='offline' then
+            unavailable()
         else finish(ok,value) end
     end
     launch=function()

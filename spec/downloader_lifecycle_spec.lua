@@ -657,4 +657,21 @@ for _,simulation in ipairs({'response','event','link','complete'}) do
         and saved.completed[1] and #scheduled==before and not fixture._active_job and fixture._standby_ref==0,
         'network pause retried, skipped, or discarded a verified checkpoint')
 end
+do
+    local notified,released,dismissed=0,0,0
+    local fixture=Downloader:new{settings={},show_info=function() error('reading fallback showed a downloader error') end}
+    local job={book={},reading_cached_fallback=true,index=1,total=1,completed_count=0,standby_guard=true,
+        operation_lease={release=function() released=released+1 end},
+        progress_dialog={close=function() end,dismiss_callback=function() dismissed=dismissed+1 end},
+        on_complete=function(ok,reason)
+            notified=notified+1
+            expect(not ok and reason=='reading_unavailable' and not fixture._active_job,
+                'disconnect did not release the reader download before offering local chapters')
+        end}
+    fixture._active_job=job;fixture:_beginStandby()
+    expect(fixture:networkDisconnected() and dismissed==1,'foreground chapter download survived disconnect')
+    fixture:_step(job);fixture:_step(job)
+    expect(notified==1 and released==1 and not fixture._active_job and fixture._standby_ref==0,
+        'foreground disconnect retried or leaked the download')
+end
 print(("downloader_lifecycle_spec: %d checks"):format(checks))

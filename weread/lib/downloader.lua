@@ -133,6 +133,9 @@ end
 function Downloader:_pauseForNetwork(dl)
     if self._active_job~=dl then return end
     dl.cancelled,dl.cancel_reason=true,"network_unavailable"
+    if dl.reading_cached_fallback and not dl.pause_on_network_unavailable then
+        return self:_stopReadingUnavailable(dl)
+    end
     local message
     if dl.workspace and dl.checkpoint_scope then
         message="Connection interrupted. Download paused. Reconnect and continue from Unfinished downloads."
@@ -395,7 +398,7 @@ end
 
 function Downloader:networkDisconnected()
     local dl=self._active_job
-    if dl and dl.pause_on_network_unavailable and not dl.awaiting_renewal
+    if dl and (dl.pause_on_network_unavailable or dl.reading_cached_fallback) and not dl.awaiting_renewal
         and dl.index<=dl.total and dl.completed_count<dl.total then
         return self:cancelJob(dl,"network_unavailable")
     end
@@ -1901,7 +1904,7 @@ function Downloader:_step(dl)
 
     if dl.local_only then self:_stopOfflineBuild(dl);return end
     if (dl.resumable or dl.separate_chapters) and self:_skipCompletedChapterBatch(dl) then return end
-    if dl.pause_on_network_unavailable and self.is_connected and not self.is_connected() then
+    if (dl.pause_on_network_unavailable or dl.reading_cached_fallback) and self.is_connected and not self.is_connected() then
         self:_pauseForNetwork(dl)
         return
     end

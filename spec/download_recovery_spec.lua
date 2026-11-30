@@ -20,7 +20,7 @@ package.loaded['weread.lib.web_authorization']={capture=function() return {
     scope={vid='900000',epoch=state.epoch}} end}
 local Recovery=require('weread.ui.download_recovery')
 local chapters={{chapterUid='1',title='One',wordCount=100},{chapterUid='2',title='Two',wordCount=100}}
-local function fixture(version,kind,owner,guard,on_auth)
+local function fixture(version,kind,owner,guard,on_auth,reading_fallback)
     tasks,request,renewals,cancels={},nil,0,0
     state={epoch=1,owner='owner',starts=0,stops=0,info=0,completed=0}
     local cookies={wr_vid='900000',wr_skey='synthetic-only'}
@@ -30,7 +30,7 @@ local function fixture(version,kind,owner,guard,on_auth)
         get_auth_scope=function() return {vid='900000',epoch=state.epoch} end,
         auth_scope_matches=function(_,scope) return scope.epoch==state.epoch end,
     },library_db={accountKey=function() return state.owner end},
-    isNetworkOnline=function() return true end,
+    isNetworkOnline=function() return state.connected~=false end,
     showBusy=function(self,_,cancel) self.busy_message={};state.cancel=cancel end,
     closeBusy=function(self) self.busy_message=nil end,
     showInfo=function(_,message) state.info=state.info+1;state.message=message end,
@@ -58,6 +58,7 @@ local function fixture(version,kind,owner,guard,on_auth)
     if owner then options.recovery_owner=owner end
     if guard then options.recovery_current=guard end
     if on_auth then options.on_recovery_auth_updated=on_auth end
+    if reading_fallback then options.reading_cached_fallback=true end
     assert(Recovery.start(host,book,targets,suffix,options))
     return host,book,cookies
 end
@@ -157,6 +158,35 @@ for _,kind in ipairs({'single','selected'}) do
     state.job.options.on_complete(true,'/cache/selected.epub')
     assert(state.completed==1 and state.result[1] and state.stops==0 and not host._full_download_recovery,
         'renewed '..kind..' did not complete exactly once')
+end
+
+for _,failure in ipairs({'renewal','repeated_401','catalog_503','catalog_timeout','disconnect','catalog_changed','stale_page'}) do
+    local page_current=true
+    host,_,cookies=fixture(7,'single',nil,function() return page_current end,nil,true)
+    expire()
+    if failure=='renewal' or failure=='disconnect' or failure=='stale_page' then
+        local active=assert(request)
+        if failure=='disconnect' then
+            state.connected=false
+            assert(Recovery.network_disconnected(host) and not request,'disconnect did not release the renewal')
+        elseif failure=='stale_page' then page_current=false end
+        active.callback(false,'renewal_unconfirmed')
+    else
+        verify(cookies)
+        if failure=='catalog_timeout' then state.worker.complete(nil,'worker_timeout')
+        elseif failure=='catalog_503' then state.worker.complete({error='reading_unavailable'})
+        elseif failure=='repeated_401' then state.worker.complete({error='web_expired'})
+        else state.worker.complete({book_id='900001',chapters=chapters,version=8}) end
+    end
+    assert(renewals==1 and state.starts==1 and not host._full_download_recovery and not host.busy_message)
+    if failure=='stale_page' then assert(state.completed==0 and state.info==0,'stale reader received a fallback')
+    elseif failure=='catalog_changed' then
+        assert(state.completed==1 and state.result[2]=='catalog_changed' and state.info==1
+            and state.message=='Refresh the chapter list to download this chapter.')
+    else
+        assert(state.completed==1 and state.result[1]==false and state.result[2]=='reading_unavailable' and state.info==0,
+            'missing local chapter choice after '..failure)
+    end
 end
 
 for _,version in ipairs({7,0,8}) do

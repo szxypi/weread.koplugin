@@ -789,6 +789,17 @@ if os.getenv('WEREAD_TEST_DUPLICATE_CHAPTER_TITLES')=='1' then
     offline=false
     print('PASS: both chapter lists rejected a damaged EPUB body; selected repair restored its offline chapter')
 end
+local chapter_recovery=os.getenv('WEREAD_TEST_READER_CHAPTER_RECOVERY')
+if chapter_recovery then
+    local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+    local check=dofile(fixtures..'reader_chapter_recovery_smoke.lua')
+    local previous=reader.document.file
+    check(reader,current,id,first,format,chapter_recovery,pump,clean,function(value) offline=value end)
+    reader=assert(Reader.instance);current=assert(reader.weread)
+    current:openFile(previous)
+    pump(function() return Reader.instance and Reader.instance.document.file==previous end)
+    reader=assert(Reader.instance);current=assert(reader.weread)
+end
 local second_checkpoint={page=reader:getCurrentPage(),xpointer=reader.document:getXPointer()}
 if os.getenv('WEREAD_TEST_READER_PROGRESS')=='1' then
     local Chapters=require('weread.lib.reader_progress_chapter')
