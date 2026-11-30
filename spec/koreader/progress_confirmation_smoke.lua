@@ -19,7 +19,7 @@ return function(reader, plugin, pump, shot, clean_popups)
         return result
     end
     local book_id = assert(plugin:detectWeReadBook())
-    local function sync()
+    local function choose_local()
         clean_popups(reader)
         assert(plugin:onWeReadSyncProgress())
         pump(function() return not plugin.progress_sync.pulling end)
@@ -27,7 +27,32 @@ return function(reader, plugin, pump, shot, clean_popups)
         if choice and choice.cancel_text == require("weread.lib.plugin_util").tr("Keep KOReader progress") then
             choice.cancel_callback(); UI:close(choice)
         end
+    end
+    local function sync()
+        choose_local()
         pump(function() return not plugin.progress_sync.uploading end)
+    end
+    local evidence=assert(os.getenv('WEREAD_EVIDENCE'))
+    local ffi,socket=require('ffi'),require('socket')
+    local lfs=require('libs/libkoreader-lfs')
+    local parent=tonumber(ffi.C.getpid())
+    local function slow_upload(label)
+        local started,finished=evidence..'/epub-'..label..'-started',evidence..'/epub-'..label..'-finished'
+        local report=plugin.client.report_read
+        function plugin.client:report_read(...)
+            self.report_read=report
+            local marker=assert(io.open(started,'w'));marker:write(tostring(tonumber(ffi.C.getpid())));marker:close()
+            socket.sleep(.9)
+            marker=assert(io.open(finished,'w'));marker:close()
+            return report(self,...)
+        end
+        choose_local()
+        pump(function() return lfs.attributes(started) end)
+        local marker=assert(io.open(started));local worker=tonumber(marker:read('*a'));marker:close()
+        assert(worker~=parent and not lfs.attributes(finished) and plugin.progress_sync.uploading
+            and plugin.source_dispatch:pending(book_id),'the reader blocked or sent before journaling')
+        plugin.client.report_read=report
+        return worker,finished
     end
     local cases = {}
     for _i, mode in ipairs({ "delayed", "stale", "noack" }) do
@@ -35,7 +60,10 @@ return function(reader, plugin, pump, shot, clean_popups)
         reader.rolling:onGotoPage(reader:getCurrentPage() == 1 and reader.document:getPageCount() or 1)
         local before, origin = writes(), reader.document:getXPointer()
         local prior = plugin.settings:get_book(book_id).last_upload_at
-        sync()
+        if mode=='delayed' then
+            slow_upload('upload')
+            pump(function() return not plugin.progress_sync.uploading end)
+        else sync() end
         local saved = plugin.settings:get_book(book_id)
         local reads = request("/__state").confirmation_reads
         assert(writes() == before + 1, "one position report was refreshed or replayed")
@@ -64,31 +92,44 @@ return function(reader, plugin, pump, shot, clean_popups)
     sync()
     assert(not plugin.settings:get_book(book_id).pending_upload_position and plugin.progress_sync.verified,
         "explicit new comparison did not restore normal synchronization")
-    -- Move while the accepted position is waiting for delayed readback. The
-    -- newer page must already be durable when the confirmation arrives.
-    request("/__control", { progress_confirmation = "delayed" })
-    clean_popups(reader)
+    -- Disconnect before the slow worker reaches the actual request.
     reader.rolling:onGotoPage(reader:getCurrentPage() == 1 and reader.document:getPageCount() or 1)
-    local before = writes()
-    assert(plugin:onWeReadSyncProgress())
-    pump(function() return not plugin.progress_sync.pulling end)
-    local choice = UI:getTopmostVisibleWidget()
-    if choice and choice.cancel_text == require("weread.lib.plugin_util").tr("Keep KOReader progress") then
-        choice.cancel_callback(); UI:close(choice)
-    end
-    pump(function() return writes() == before + 1 or not plugin.progress_sync.uploading end)
-    assert(plugin.progress_sync.uploading, "delayed confirmation did not remain in flight")
-    reader.rolling:onGotoPage(reader:getCurrentPage() == 1 and reader.document:getPageCount() or 1)
-    plugin.progress_sync:on_page_update()
-    local moved = assert(plugin.progress_sync:capture_local())
-    pump(function() return not plugin.progress_sync.uploading end)
-    assert(writes() == before + 1, "movement during confirmation replayed the upload")
-    local reopened = require("weread.lib.settings"):new():get_book(book_id)
+    local interrupted_before=writes()
+    local worker,finished=slow_upload('disconnect')
+    plugin:onNetworkDisconnected()
+    pump(function() return require('ffi/util').isSubProcessDone(worker) end)
+    assert(not plugin.progress_sync.uploading and not lfs.attributes(finished) and writes()==interrupted_before
+        and plugin.source_dispatch:pending(book_id) and plugin.settings:get_book(book_id).pending_upload_position,
+        'network loss did not stop the writer or preserve the pending intent')
+    plugin:onNetworkConnected()
+    sync()
+    assert(plugin.progress_sync.verified and not plugin.source_dispatch:pending(book_id),'manual recheck did not recover')
     local same = require("weread.lib.position_mapper").same_position
-    assert(reopened and same(reopened.last_local_position, moved)
-        and same(reopened.pending_upload_position, moved), "newer page was not committed to durable storage")
-    assert(reopened.pending_upload_account == plugin.progress_sync:_account_key()
-        and plugin.progress_sync.dirty, "newer page lost its pending owner or dirty state")
+    local function move_during_readback(mode)
+        request('/__control',{progress_confirmation=mode})
+        reader.rolling:onGotoPage(reader:getCurrentPage()==1 and reader.document:getPageCount() or 1)
+        local before=writes()
+        choose_local()
+        pump(function() return writes()==before+1 or not plugin.progress_sync.uploading end)
+        assert(plugin.progress_sync.uploading,'delayed confirmation did not remain in flight')
+        reader.rolling:onGotoPage(reader:getCurrentPage()==1 and reader.document:getPageCount() or 1)
+        plugin.progress_sync:on_page_update()
+        local moved=assert(plugin.progress_sync:capture_local())
+        pump(function() return not plugin.progress_sync.uploading end)
+        assert(writes()==before+1,'movement during confirmation replayed the upload')
+        local reopened=assert(require('weread.lib.settings'):new():get_book(book_id))
+        assert(same(reopened.last_local_position,moved) and same(reopened.pending_upload_position,moved),
+            'newer page was not committed to durable storage')
+        assert(reopened.pending_upload_account==plugin.progress_sync:_account_key() and plugin.progress_sync.dirty,
+            'newer page lost its pending owner or dirty state')
+        assert(plugin.progress_sync.verified==(mode=='delayed') and plugin.source_dispatch:pending(book_id)==(mode=='stale'),
+            'readback did not preserve the correct confirmation state')
+        return before
+    end
+    move_during_readback('stale')
+    request('/__control',{progress_confirmation='plain'})
+    sync()
+    local before=move_during_readback('delayed')
     cases[#cases + 1] = { mode = "movement_during_confirmation", report_posts = 1, result = "PASS" }
     -- Exercise the actual native viewport and SQLite with a deliberately
     -- rounded synthetic coordinate and a no-network confirmation callback.
@@ -142,5 +183,6 @@ return function(reader, plugin, pump, shot, clean_popups)
     local out = assert(io.open(assert(os.getenv("WEREAD_EVIDENCE")) .. "/progress-confirmation-result.json", "wb"))
     out:write(Json.encode{ result = "PASS", synthetic_only = true, account_data_writes_attempted = 0,
         cases = cases, automatic_write_retries = 0, authorization_posts = 0, native_location_preserved = true,
-        pending_intent_preserved = true, explicit_recheck_recovered = true }); out:close()
+        pending_intent_preserved = true, explicit_recheck_recovered = true, background_slow_upload=true,
+        disconnect_cancels_upload=true, movement_with_unconfirmed_upload=true }); out:close()
 end

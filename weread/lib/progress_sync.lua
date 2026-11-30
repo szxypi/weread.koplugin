@@ -98,7 +98,7 @@ function ProgressSync:new(options)
         is_retained_chapter = options.is_retained_chapter,
         run_online = options.run_online,
         upload_position = options.upload_position,
-        dispatch_cb_position = options.dispatch_cb_position,
+        dispatch_web_position = options.dispatch_web_position,
         prepare_upload = options.prepare_upload,
         freeze_close = options.freeze_close,
         prepare_closed = options.prepare_closed,
@@ -1163,6 +1163,19 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
         self:_abandon_upload()
         return false
     end
+    local function page_moved(live)
+        if not live then return false end
+        if start_live and not (job.plan and ProgressReadback.same_intent(live,start_live)
+            or not job.plan and ProgressReadback.same_wire_position(live,start_live)) then return true end
+        if not start_view then return false end
+        local document=self.get_document()
+        local view=self:_viewport(document)
+        if not view or ReaderPosition.same_view(start_view,view) then return false end
+        -- Pages can round to the same server position. Repagination alone is
+        -- not movement when the original anchor remains visible.
+        return not ReaderPosition.layout_changed(start_view,view)
+            or start_view.xpointer and not ReaderPosition.contains_anchor(document,view,start_view.xpointer)
+    end
     local attempts = 0
     local attempt, finish
     finish = function(ok, accepted, outcome)
@@ -1189,7 +1202,7 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
             return
         end
         self.upload_job, self.uploading = nil, false
-        local defer_dispatch=(cb_first or job.background_cb) and job.dispatch and not (type(outcome)=='table'
+        local defer_dispatch=(cb_first or job.background_web) and job.dispatch and not (type(outcome)=='table'
             and outcome.enter_attempted==false and outcome.report_attempted==false)
         local owned=not job.dispatch or defer_dispatch and self.source_dispatch:owns(job.dispatch)
             or not defer_dispatch and self.source_dispatch:finish(job.dispatch,type(outcome)=='table' and outcome or nil)
@@ -1214,22 +1227,7 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
             local live = active and (self:capture_local() or self.local_position) or nil
             local unchanged = active and (job.plan and ProgressReadback.same_intent(live, position)
                 or not job.plan and ProgressReadback.same_wire_position(live, position))
-            local moved = active and live and start_live and not (job.plan
-                and ProgressReadback.same_intent(live, start_live)
-                or not job.plan and ProgressReadback.same_wire_position(live, start_live))
-            if active and live and start_view then
-                local document = self.get_document()
-                local view = self:_viewport(document)
-                if view and not ReaderPosition.same_view(start_view, view) then
-                    -- Different pages can round to the same server position.
-                    -- Repagination alone is not movement if the original text
-                    -- remains visible in the new layout.
-                    if not ReaderPosition.layout_changed(start_view, view)
-                        or start_view.xpointer and not ReaderPosition.contains_anchor(document, view, start_view.xpointer) then
-                        moved = true
-                    end
-                end
-            end
+            local moved = page_moved(live)
             local uploaded=copy(job.plan and job.plan.position or position)
             if job.plan then
                 uploaded.summary=nil
@@ -1262,7 +1260,7 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
             if initial_remote then
                 patch.verified_at,patch.verified_source=self.now(),'first_sync_confirmed'
             end
-            if job.plan and (job.plan.transport=='native_position' or cb_first or job.background_cb) then
+            if job.plan and (job.plan.transport=='native_position' or cb_first or job.background_web) then
                 local saved=pcall(self._persist,self,book_id,patch)
                 if not saved then
                     -- Keep the native verified receipt: the sender accepts it
@@ -1273,7 +1271,7 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
                     self.dirty,self.state=true,'error'
                     pcall(self.notify,cb_first and 'upload_initial_save_failed' or 'upload_local_save_failed',
                         {acknowledged=outcome.acknowledged==true})
-                    if cb_first or job.background_cb then return end
+                    if cb_first or job.background_web then return end
                     error('native_position/local_save_failed',0)
                 end
             else self:_persist(book_id, patch) end
@@ -1287,7 +1285,7 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
                 self.last_uploaded_position = copy(position)
                 if type(patch.last_remote_position)=='table' then self.remote_position=copy(patch.last_remote_position) end
                 if cb_authorized then
-                    if cb_first or job.background_cb then
+                    if cb_first or job.background_web then
                         local marked=pcall(self._mark_verified,self,book_id,'cb_upload_confirmed',position,self.remote_position,
                             (moved or not unchanged) and live or nil)
                         if not marked or not self.verified then
@@ -1343,6 +1341,16 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
         local saved = self.get_book(book_id) or {}
         if unconfirmed and saved.pending_upload_account == scope.account and saved.pending_upload_position then
             patch.pending_upload_reason = "upload_readback_unconfirmed"
+            if active and job.background_web then
+                local live=self:capture_local(true)
+                if page_moved(live) then
+                    patch.last_local_position=live
+                    if ProgressReadback.same_intent(saved.pending_upload_position,position) then
+                        patch.pending_upload_position=live
+                    end
+                    self.local_position,self.dirty=copy(live),true
+                end
+            end
         end
         self:_persist(book_id, patch)
         log("warn", "upload failed:", tostring(error_message))
@@ -1432,16 +1440,17 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
             if not ok or not started then finish(true,false,{error=reason_ or 'source_position_changed',error_kind='position'}) end
             return
         end
-        if cb_authorized and self.dispatch_cb_position then
-            job.background_cb=true
+        if self.dispatch_web_position and job.plan and job.plan.before_send
+            and (cb_authorized or not cb_book(book_id) and job.plan.basis=='filtered_xhtml_utf16' and not job.plan.transport) then
+            job.background_web=true
             local function live()
                 return current() and self.is_online() and (close_token or self:_session_current(scope)
                     and scope.navigation_generation==self.navigation_generation)
             end
-            local called,cancel=pcall(self.dispatch_cb_position,book_id,copy(job.plan.position),job.plan,live,
+            local called,cancel,check_view=pcall(self.dispatch_web_position,book_id,copy(job.plan.position),job.plan,live,
                 function() return self.source_dispatch:owns(job.dispatch) end,
                 function(ok,accepted,outcome)
-                    job.cancel=nil
+                    job.cancel,job.check_view=nil,nil
                     if not pcall(finish,ok,accepted,outcome) and self:_session_current(scope) then
                         self:_clear_verified('local_save_failed',true)
                         self.state='error'
@@ -1449,13 +1458,13 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
                     end
                 end)
             if not called then finish(true,false,{error_kind='unconfirmed'})
-            elseif self.upload_job==job then job.cancel=cancel end
+            elseif self.upload_job==job then job.cancel,job.check_view=cancel,check_view end
             return
         end
         finish(pcall(self.upload_position, book_id, copy(job.plan and job.plan.position or position), 0, job.plan))
     end
     local started = self.run_online("progress_upload", attempt,
-        {silent_offline=interval_cycle~=nil,link_only=cb_authorized and self.dispatch_cb_position~=nil})
+        {silent_offline=interval_cycle~=nil,link_only=self.dispatch_web_position~=nil})
     if not started and self.upload_job == job then
         self.upload_job, self.uploading = nil, false
         self.state = "offline"
@@ -2065,6 +2074,8 @@ end
 
 function ProgressSync:on_page_update()
     if not self.current_book_id or self.offline_open and not self.local_position then return end
+    local upload=self.upload_job
+    if upload and upload.check_view then upload.check_view() end
     -- Reading the live engine pointer is needed only while a recovery owns a
     -- location guard. Ordinary page turns still capture their local position.
     local pull,active_cycle=self.pull_job,self.interval.cycle

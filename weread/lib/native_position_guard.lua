@@ -1,4 +1,4 @@
--- Anonymous cancellation bit shared with one direct worker child. It stores
+-- Anonymous flags shared with one direct worker child. They store
 -- no user data; a dead parent also invalidates the child's dispatch context.
 local M={};M.__index=M
 function M:new()
@@ -17,10 +17,20 @@ function M:valid()
     if pid~=self.owner and tonumber(ffi.C.getppid())~=self.owner then return false end
     return self.cell[0]==1
 end
+function M:begin_position()
+    if not self:valid() or self.cell[1]~=0 then return false end
+    self.cell[1]=1
+    return self:valid()
+end
+function M:position_started()
+    return self.cell~=nil and self.cell[1]==1
+end
 function M:close()
     if not self.cell then return end
     local cell=self.cell;self.cell=nil;cell[0]=0;self.ffi.C.munmap(self.ffi.cast('void *',cell),4096)
 end
 -- Never hoist a shared cancellation check out of a network/settlement loop.
 require('jit').off(M.valid,true)
+require('jit').off(M.begin_position,true)
+require('jit').off(M.position_started,true)
 return M

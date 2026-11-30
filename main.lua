@@ -32,7 +32,7 @@ local _ = PluginUtil.tr
 local WeReadPlugin = WidgetContainer:extend{
     name = "weread",
     is_doc_only = false,
-    version = "1.7.16",
+    version = "1.7.17",
 }
 
 -- Stable entry point used by third-party launchers such as SimpleUI and ZenUI.
@@ -317,8 +317,8 @@ function WeReadPlugin:init()
             return self.read_report:upload_position(
                 book_id, position, elapsed_seconds, plan)
         end,
-        dispatch_cb_position = function(book_id,position,plan,current,owns,done)
-            return require('weread.lib.cb_position_dispatch').start(self.read_report,book_id,position,plan,current,owns,done)
+        dispatch_web_position = function(book_id,position,plan,current,owns,done)
+            return require('weread.lib.web_position_dispatch').start(self.read_report,book_id,position,plan,current,owns,done)
         end,
         confirm_position = function(receipt)
             return self.read_report:confirm_position(receipt)

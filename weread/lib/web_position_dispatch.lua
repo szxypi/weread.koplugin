@@ -25,7 +25,10 @@ function M.start(report,book_id,position,plan,current,owns,done)
     local fingerprint=report:_auth_fingerprint()
     local context=report:_context_fingerprint(book_id)
     local function live()
-        return current() and report:_auth_fingerprint()==fingerprint and plan.is_current()
+        -- Once the position POST has started, the old viewport is allowed to
+        -- leave. Acknowledging it must not discard the page the reader turns to.
+        return current() and report:_auth_fingerprint()==fingerprint
+            and (gate:position_started() or plan.is_current())
     end
     if not live() or not plan.before_send() then
         gate:close();done(true,false,unavailable('position','source_position_changed'));return
@@ -40,10 +43,13 @@ function M.start(report,book_id,position,plan,current,owns,done)
     local function uncertain()
         done(true,false,{error='upload_readback_unconfirmed',error_kind='unconfirmed'})
     end
-    job.poll=function()
+    local function check()
         if report.position_job~=job then return end
         if not live() or not owns() then if cancel() then uncertain() end;return end
-        report.scheduler:scheduleIn(.25,job.poll)
+        return true
+    end
+    job.poll=function()
+        if check() then report.scheduler:scheduleIn(.25,job.poll) end
     end
     local called,started=pcall(worker.start,worker,function()
         local function authorized()
@@ -53,7 +59,11 @@ function M.start(report,book_id,position,plan,current,owns,done)
         end
         -- These are separate from the parent's functions that touch CRE.
         local frozen={transport=plan.transport,position=position,source_position=plan.source_position,
-            basis=plan.basis,initial_remote=plan.initial_remote,is_current=authorized,before_send=authorized}
+            basis=plan.basis,initial_remote=plan.initial_remote,is_current=authorized,before_send=function(phase)
+                if not authorized() then return false end
+                if phase=='position' then return gate:begin_position() end
+                return true
+            end}
         report._position_worker,report._no_persist=true,true
         report.library_db=nil
         local request=report.client.request
@@ -93,7 +103,7 @@ function M.start(report,book_id,position,plan,current,owns,done)
         return
     end
     if report.position_job==job then report.scheduler:scheduleIn(.25,job.poll) end
-    return cancel
+    return cancel,check
 end
 
 return M

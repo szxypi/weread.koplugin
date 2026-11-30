@@ -1271,8 +1271,8 @@ function ReadReport:build_payload(book_id, elapsed_seconds, book, position)
 end
 
 function ReadReport:_send(book_id, book, position, elapsed_seconds, attempt, cb_position, cb_time)
-    local function dispatch_current()
-        if attempt and attempt.before_dispatch and attempt.before_dispatch()~=true then error('upload_source_changed',0) end
+    local function dispatch_current(phase)
+        if attempt and attempt.before_dispatch and attempt.before_dispatch(phase)~=true then error('upload_source_changed',0) end
     end
     apply_position(book, position)
     if book.pclts == nil or book.pclts == "" or tonumber(book.pclts) == 0 then
@@ -1329,7 +1329,7 @@ function ReadReport:_send(book_id, book, position, elapsed_seconds, attempt, cb_
         if not saved then error(_("Could not save reading-time coverage; report was not sent."), 0) end
     end
     if enter_payload then
-        dispatch_current()
+        dispatch_current('enter')
         if attempt then attempt.enter_attempted = true end
         local entered, enter_code = self.client:report_read(
             enter_payload,
@@ -1342,7 +1342,7 @@ function ReadReport:_send(book_id, book, position, elapsed_seconds, attempt, cb_
         book.read_session_entered_at = self.now()
         book.read_session_id = self.session_id
     end
-    dispatch_current()
+    dispatch_current('position')
     if attempt then attempt.report_attempted = true end
     return self.client:report_read(payload, book.reader_url or WeRead.reader_url(book_id), attempt and { sensitive = true } or nil)
 end
@@ -1444,8 +1444,8 @@ function ReadReport:_upload_position(book_id, position, elapsed_seconds, plan, c
     if not context_ok then return false, { error = "upload_context_unavailable", error_kind = "context" } end
     local original_summary=book.summary
     if plan then local snapshot={};for key,value in pairs(book) do snapshot[key]=value end;book=snapshot end
-    local attempt = {before_dispatch=function()
-        return current() and (not plan or not plan.before_send or plan.before_send()==true) and current()
+    local attempt = {before_dispatch=function(phase)
+        return current() and (not plan or not plan.before_send or plan.before_send(phase)==true) and current()
     end}
     local ok, result, code = pcall(self._send, self, tostring(book_id), book, position, 0, attempt, cb_position)
     if plan then book.summary=original_summary end
@@ -1457,7 +1457,7 @@ function ReadReport:_upload_position(book_id, position, elapsed_seconds, plan, c
     end
     if ok and position_acknowledged(result, code) then
         outcome.acknowledged = true
-        if not cb_position or current() then
+        if not (cb_position or self._position_worker) or current() then
             local receipt = {}
             self._position_confirmation = { receipt = receipt, reads = 0, target = target, auth = self:_auth_fingerprint(),
                 cb_summary = cb_position and position.summary or nil }
@@ -1526,7 +1526,7 @@ function ReadReport:_upload_cb_initial(book_id,position,plan)
             book_id=book_id,chapter_uid=book.chapter_uid,chapter_idx=tonumber(book.chapter_idx),
             chapter_offset=tonumber(book.chapter_offset),progress=tonumber(book.progress),summary=book.summary,
             psvts=book.psvts,pclts=book.pclts,token=book.token})
-        assert(Initial.current(self.settings,access,current) and plan.before_send()==true
+        assert(Initial.current(self.settings,access,current) and plan.before_send('position')==true
             and Initial.current(self.settings,access,current),'cb_initial/stale')
         attempt.enter_attempted=true
         return self.client:report_read(payload,book.reader_url or WeRead.reader_url(book_id),{sensitive=true})
