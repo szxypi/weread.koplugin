@@ -3,12 +3,26 @@
 import argparse,json,os,sqlite3,subprocess,tempfile,threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs,urlsplit
 from run_persistent_ui_probe import extract_candidate
 from test_native_direct_position_runtime import BODY,TXT,CLOUD_OFFSET,Handler,REPO,frame
 
 
+class DisconnectHandler(Handler):
+    def dispatch(self):
+        target=urlsplit(parse_qs(urlsplit(self.path).query).get('url',[''])[0])
+        if self.server.mode=='selection_direct_disconnect_prepare' and target.path=='/book/chapterdownload':
+            self.server.calls.append((self.command,target.hostname,target.path))
+            source,raw=self.server.restored_source
+            source.write_bytes(raw);source.chmod(0o600)
+            self.server.disconnect_signal.touch()
+            self.server.release.wait(30)
+            return
+        super().dispatch()
+
+
 def run(runtime,plain_text=False,unindexed=False):
-    server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+    server=ThreadingHTTPServer(('127.0.0.1',0),DisconnectHandler)
     server.plain_text=plain_text
     server.unindexed_native_catalog=unindexed
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
@@ -78,6 +92,20 @@ def run(runtime,plain_text=False,unindexed=False):
                         continue
                     native_source.unlink()
                     reader('selection_direct_offline_missing',True)
+                    server.disconnect_signal=root/'selection-request-started'
+                    server.restored_source=native_source,native_raw
+                    server.release=threading.Event()
+                    payload['disconnect_signal']=str(server.disconnect_signal)
+                    try:
+                        calls=reader('selection_direct_disconnect_prepare',False)
+                        mark_read=('GET','i.weread.qq.com','/review/list')
+                        assert calls.count(mark_read)<=1,calls
+                        assert [call for call in calls if call!=mark_read]==[
+                            ('GET','i.weread.qq.com','/book/info'),('POST','i.weread.qq.com','/book/chapterInfos'),
+                            ('GET','i.weread.qq.com','/book/chapterdownload')],calls
+                    finally:
+                        server.release.set()
+                    native_source.unlink()
                     calls=reader('selection_direct_auth_expired',False,expect_source_missing=True)
                     assert any(path=='/book/chapterdownload' for _,_,path in calls)
                     native_source.write_bytes(native_raw)

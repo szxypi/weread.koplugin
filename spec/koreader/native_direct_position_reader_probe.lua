@@ -309,7 +309,28 @@ if input.mode:find('^selection_direct') then
     end
     wait(function() return host._selection_thought_owner~=nil or host.checked_message~=nil end)
     local owner=assert(host._selection_thought_owner,host.checked_message)
-    if input.mode=='selection_direct_move' then
+    if input.mode=='selection_direct_disconnect_prepare' then
+        wait(function() return require('libs/libkoreader-lfs').attributes(input.disconnect_signal) end)
+        local online_worker=assert(owner.worker)
+        assert(online_worker.job and not owner.reference and not owner.offline_source)
+        input.offline=true
+        host:onNetworkDisconnected()
+        assert(not online_worker.job and owner.worker~=online_worker and owner.offline_source)
+        wait(function() return owner.reference or host.checked_message end)
+        assert(host._selection_thought_owner==owner and owner.reference and owner.reference.markText==quote,
+            host.checked_message or 'the original selection was lost after disconnect')
+        local tr=require('weread.lib.plugin_util').tr
+        local local_action
+        for _,item in ipairs(owner.menu.item_table) do
+            assert(item.text~=tr('Save highlight'))
+            if item.text==tr('Save highlight locally') then local_action=item.callback end
+        end
+        assert(local_action)()
+        local journal=require('weread.lib.mark_edit_service').new_journal(host.library_db,host.client,{highlights=true})
+        local drafts=assert(journal:drafts())
+        assert(#drafts==1 and journal:read().phase=='idle')
+        assert(journal:delete_draft(drafts[1]))
+    elseif input.mode=='selection_direct_move' then
         wait(function() return owner.direct_entry and owner.worker and owner.worker.job end)
         reader.rolling:onGotoPage(2);UI:forceRePaint()
         wait(function() return not host._selection_thought_owner end)

@@ -39,7 +39,9 @@ local function stop(host,owner)
     local navigation=package.loaded['weread.ui.my_mark_navigation']
     if navigation then navigation.cancel(host,owner) end
     if owner.task then UI:unschedule(owner.task);owner.task=nil end
-    if owner.worker then owner.worker:cancel() end
+    owner.verify_offline=nil
+    local worker=owner.worker;owner.worker=nil
+    if worker then worker:cancel() end
 end
 function M.cancel(host)
     local owner=host._selection_thought_owner;host._selection_thought_owner=nil
@@ -65,7 +67,9 @@ render=function(host,owner)
             or 'Save the highlight locally and submit it later when connected.'),select_enabled=false} end
         if not owner.offline_source then
         items[#items+1]={text=_(owner.bookmarks and 'Save cloud bookmark' or 'Save highlight'),callback=function()
-            if current(host,owner) then require('weread.ui.mark_editor').start(host,owner,owner.bookmarks and 'bookmark_create' or 'create',owner.reference,current,render) end
+            if current(host,owner) and not owner.offline_source then
+                require('weread.ui.mark_editor').start(host,owner,owner.bookmarks and 'bookmark_create' or 'create',owner.reference,current,render)
+            end
         end}
         end
         items[#items+1]={text=_(owner.bookmarks and 'Save bookmark locally' or 'Save highlight locally'),callback=function()
@@ -119,6 +123,20 @@ render=function(host,owner)
     owner.menu:switchItemTable(nil,items)
     end)
 end
+function M.network_disconnected(host)
+    local owner=host._selection_thought_owner
+    if not owner or owner.offline_source or not current(host,owner) then return end
+    owner.offline_source=true
+    if owner.verify_offline then owner.verify_offline()
+    elseif owner.reference then render(host,owner) end
+end
+function M.network_connected(host)
+    local owner=host._selection_thought_owner
+    if not owner or not owner.offline_source or not current(host,owner)
+        or owner.direct_entry and owner.direct_entry.chapter_idx==nil then return end
+    owner.offline_source=false
+    if owner.reference then render(host,owner) end
+end
 function M.open(host,selection,bookmark)
     M.cancel(host)
     local document=host.ui and host.ui.document;local id=host:detectWeReadBook()
@@ -159,9 +177,46 @@ function M.open(host,selection,bookmark)
             or bookmark and 'This page could not be matched to a bookmark position in the original source. Try a text page or download this chapter again.'
             or 'This selection could not be matched to the original source. Try another passage or download this chapter again.'
         if bookmark then
-            owner.error_message='This page could not be matched to a bookmark position in the original source. Try a text page or download this chapter again.'
+            owner.error_message=message
             render(host,owner)
         else M.cancel(host);host:showInfo(_(message)) end
+    end
+    local function prepare_reference(input,online)
+        local worker=require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client}
+        owner.worker=worker
+        if direct and online then
+            owner.verify_offline=function()
+                owner.verify_offline=nil;owner.worker=nil
+                worker:cancel()
+                prepare_reference(input,false)
+            end
+        end
+        local started=worker:start(function()
+            local row,reason
+            if direct then
+                local refs=require('weread.lib.native_direct_reference')
+                row,reason=refs.capture_selection(host.client,host.settings,host.library_db,owner.direct_entry,
+                    owner.source_file,input,owner.scope,bookmark,online)
+            else row,reason=(bookmark and Bookmark or Reference).capture_native(input) end
+            return {reference=row,reason=reason}
+        end,function(result)
+            if owner.worker~=worker then return end
+            if not current(host,owner) then
+                owner.error='session_changed'
+                if host._selection_thought_owner==owner then M.cancel(host) end
+                return
+            end
+            owner.worker=nil;owner.verify_offline=nil
+            local row=type(result)=='table' and result.reference
+            if not row or not (bookmark and Bookmark or Reference).valid(row,id,direct==true) then
+                unavailable(type(result)=='table' and result.reason);return
+            end
+            owner.reference=row;render(host,owner)
+        end)
+        if not started then
+            owner.worker=nil;owner.verify_offline=nil
+            unavailable()
+        end
     end
     local function begin_capture()
     local function direct_metadata(doc,book,render_path)
@@ -201,28 +256,7 @@ function M.open(host,selection,bookmark)
         if coroutine.status(owner.thread)~='dead' then owner.task=advance;UI:scheduleIn(.1,advance);return end
         owner.thread=nil
         if not input then unavailable();return end
-        owner.worker=require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client}
-        local started=owner.worker:start(function()
-            local row,reason
-            if direct then
-                local refs=require('weread.lib.native_direct_reference')
-                row,reason=refs.capture_selection(host.client,host.settings,host.library_db,owner.direct_entry,
-                    owner.source_file,input,owner.scope,bookmark,not owner.offline_source)
-            else row,reason=(bookmark and Bookmark or Reference).capture_native(input) end
-            return {reference=row,reason=reason}
-        end,function(result)
-            if not current(host,owner) then
-                owner.error='session_changed'
-                if host._selection_thought_owner==owner then M.cancel(host) end
-                return
-            end
-            local row=type(result)=='table' and result.reference
-            if not row or not (bookmark and Bookmark or Reference).valid(row,id,direct==true) then
-                unavailable(type(result)=='table' and result.reason);return
-            end
-            owner.reference=row;render(host,owner)
-        end)
-        if not started then unavailable() end
+        prepare_reference(input,not owner.offline_source)
     end
     owner.task=advance;UI:scheduleIn(.1,advance);return true
     end
@@ -238,6 +272,7 @@ function M.open(host,selection,bookmark)
             if host._selection_thought_owner==owner then M.cancel(host) end
             return
         end
+        owner.worker=nil
         local e=type(result)=='table' and result.entry
         if not e or e.book_id~=id or not require('weread.lib.native_direct_cache').valid_entry(e,id,owner.scope.vid) then unavailable();return end
         owner.offline_source=owner.offline_source or e.chapter_idx==nil

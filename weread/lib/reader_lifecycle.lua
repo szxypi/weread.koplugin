@@ -934,6 +934,7 @@ end
 function M:onNetworkConnected()
     M.cancelStartupShelfSync(self)
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.connected(self) end
+    local selection=package.loaded['weread.ui.selection_thought'];if selection then selection.network_connected(self) end
     personal_action(self,'network_connected')
     if self.progress_sync then self.progress_sync:on_network_connected() end
     if self.read_report then self.read_report:on_network_connected() end
@@ -945,6 +946,7 @@ end
 function M:onNetworkDisconnected()
     personal_action(self,'network_disconnected')
     local note_request=package.loaded['weread.ui.cloud_note_request'];if note_request then note_request.network_disconnected(self) end
+    local selection=package.loaded['weread.ui.selection_thought'];if selection then selection.network_disconnected(self) end
     M.cancelOfflineShelfChecks(self)
     if self.read_report then self.read_report:on_network_disconnected() end
     local shelf_refresh=self.shelf_refresh_context
