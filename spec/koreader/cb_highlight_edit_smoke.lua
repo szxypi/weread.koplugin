@@ -96,6 +96,12 @@ return function(reader,plugin,pump,clean,offline)
             'imported highlight preferences are missing')
         return owner
     end
+    local function notes(thoughts)
+        local show=thoughts and plugin.showMyCloudThoughts or plugin.showMyCloudMarks
+        assert(show(plugin,id))
+        pump(function() return not plugin._my_marks_loading_source end)
+        return assert(plugin._my_marks_owner)
+    end
     local before=request('/__state');local owner=open();row(owner,'Write private thought')
     local online=plugin.isNetworkOnline;plugin.isNetworkOnline=function() return false end
     owner.editor.input:setInputText('导入书选区私密想法');tap(owner,'save_thought_draft')
@@ -128,7 +134,7 @@ return function(reader,plugin,pump,clean,offline)
         and #thought_journal:drafts()==0,'imported selection thought creation failed')
     Selection.cancel(plugin);clean(reader)
     for _i,op in ipairs({'edit','delete'}) do
-        assert(plugin:showMyCloudThoughts(id));owner=assert(plugin._my_marks_owner)
+        owner=notes(true)
         local item;for _j,value in ipairs(owner.menu.item_table) do if value.my_note_id==direct then item=value end end
         assert(item);item.callback();tap(owner,'thought_'..op)
         if op=='edit' then owner.editor.input:setInputText('导入书选区想法已修改');tap(owner,'submit_thought') end
@@ -158,7 +164,7 @@ return function(reader,plugin,pump,clean,offline)
     pump(function() return plugin._personal_marks and plugin._personal_marks.complete end)
     local found=false;for _i,record in ipairs(plugin._personal_marks.records) do if record.bookmarkId==created then found=true end end
     assert(found,'created imported highlight missing from native reader')
-    assert(plugin:showMyCloudMarks(id));owner=assert(plugin._my_marks_owner)
+    owner=notes(false)
     for _i,item in ipairs(owner.menu.item_table) do if item.my_note_id==created then item.callback();break end end
     local buttons=assert(owner.menu._shelf_popup.button_table)
     assert(buttons:getButtonById('change_highlight_style') and buttons:getButtonById('change_highlight_color')
@@ -175,7 +181,7 @@ return function(reader,plugin,pump,clean,offline)
     assert(thought and thought_journal:read().phase=='idle' and state.selection_posts==4,'imported private thought was not confirmed')
     plugin:cancelMyCloudMarks();clean(reader)
     for _i,op in ipairs({'edit','delete'}) do
-        assert(plugin:showMyCloudThoughts(id));owner=assert(plugin._my_marks_owner)
+        owner=notes(true)
         local item;for _j,value in ipairs(owner.menu.item_table) do if value.my_note_id==thought then item=value end end
         assert(item,'imported private thought missing');item.callback();tap(owner,'thought_'..op)
         if op=='edit' then owner.editor.input:setInputText('合成导入书修改想法');tap(owner,'submit_thought') end
@@ -187,7 +193,7 @@ return function(reader,plugin,pump,clean,offline)
         plugin:cancelMyCloudMarks();clean(reader)
     end
     assert(state.selection_posts==6 and state.selection_thoughts['synthetic-existing-thought'],'original thought changed')
-    assert(plugin:showMyCloudMarks(id));owner=assert(plugin._my_marks_owner)
+    owner=notes(false)
     for _i,item in ipairs(owner.menu.item_table) do if item.my_note_id==created then item.callback();break end end
     tap(owner,'delete_highlight');preview(owner);tap(owner,'confirm_highlight_change');notice(owner)
     state=request('/__state');assert(state.highlight_posts==2 and not state.selection_marks[created]
