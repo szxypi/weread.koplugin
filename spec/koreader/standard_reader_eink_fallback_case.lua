@@ -10,7 +10,7 @@ return function(input,id,host,home,pump)
     require('ui/network/manager').isConnected=function() return link_connected end
     local Client=require('weread.lib.client')
     local request=Client.request
-    local attempts=home..'/chapter-service-attempts'
+    local attempts=home..'/chapter-service-attempts-'..input.mode
     local response_status=503
     function Client:request(...)
         if not link_connected then return request(self,...) end
