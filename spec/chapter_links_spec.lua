@@ -16,7 +16,7 @@ package.preload['weread.lib.cached_catalog_snapshot']=function()
         fixture.state.catalog_reads=fixture.state.catalog_reads+1
         return book.chapters,fixture.snapshot()
     end
-    return {read=read,navigation=read,current=function(_host,_book,snapshot)
+    return {read=read,current=function(_host,_book,snapshot)
         return snapshot and snapshot.revision==fixture.snapshot().revision
     end}
 end

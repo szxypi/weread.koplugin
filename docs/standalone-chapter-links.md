@@ -96,6 +96,8 @@ KO2 尺寸追加 `--width 1264 --height 1680 --dpi 300`。
 确认书籍、章节、已知版本和唯一锚点匹配后才保存副本并跳转。联网时也优先使用这份正文。
 常用目录丢失时，可用同版本暂停任务保存的完整目录核对原文件路径。已缓存的单章缺少所需锚点时，
 也会尝试暂停任务中的章节。两条路径均可在断网时使用前进和后退。
+旧目录只有章名和序号，且无法解析链接时，插件可用同版本、同章节顺序的暂停任务目录补足原文件路径。
+旧目录会保留，章节顺序冲突时会停在当前页。
 目标缺失或无法核对时，断网会保留当前页。跳转保留原下载记录，仍可从未完成下载继续。
 慢任务可以取消。常规本机进度记录使用只读目录查询。
 
@@ -117,6 +119,7 @@ xvfb-run -a python3 scripts/test_discovery_runtime.py --chapter-links \
 
 复验选章断点追加 `--chapter-link-checkpoint selected --width 1264 --height 1680 --dpi 300`。
 复验只剩暂停任务目录时，再追加 `--chapter-link-checkpoint-catalog-only`。
+复验缺少文件路径的旧目录时，追加 `--chapter-link-legacy-catalog file`、`sqlite` 或 `inline`。
 
 ## 滚动视口与会话恢复
 

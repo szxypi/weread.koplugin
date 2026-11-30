@@ -66,8 +66,11 @@ local history_count
 local receipts={}
 local checkpoint_kind=os.getenv('WEREAD_TEST_CHAPTER_LINK_CHECKPOINT') or 'standard'
 local checkpoint_catalog_only=os.getenv('WEREAD_TEST_CHAPTER_LINK_CATALOG_ONLY')=='1'
+local legacy_catalog=os.getenv('WEREAD_TEST_CHAPTER_LINK_LEGACY_CATALOG')
+local use_paused_catalog=checkpoint_catalog_only or legacy_catalog~=nil
 local checkpoint,receipt_path,checkpoint_bytes,checkpoint_copy
 local paused_catalog_path,paused_catalog_bytes
+local legacy_proof
 local wrong_anchor_path,wrong_anchor_bytes
 local native_path,native_bytes,native_reference
 local native_origin
@@ -159,6 +162,18 @@ local function save_link_checkpoint(host,html)
     receipt_path=assert(Content.full_download_checkpoint_path(workspace,catalog[4],index))
     checkpoint_bytes=bytes(receipt_path)
     lease:release()
+end
+local function install_legacy_catalog(host,catalog)
+    if legacy_catalog=='file' then
+        assert(Content.save_catalog_cache(host.client,host.settings,book,catalog))
+    elseif legacy_catalog=='sqlite' then
+        assert(host.library_db:putChapters(book.bookId,catalog))
+    else
+        local metadata_path=book.cache_dir..'/metadata.json'
+        local metadata=json.decode(bytes(metadata_path))
+        metadata.chapters=catalog
+        restore(metadata_path,json.encode(metadata))
+    end
 end
 local Library=require('weread.lib.library_db')
 local ffi,socket=require('ffi'),require('socket')
@@ -436,9 +451,9 @@ end,function()
     assert(Content.save_catalog_cache(host.client,host.settings,book,chapters))
     receipts.stale_checkpoint_not_published=true
     function host.downloader:start() error('the saved link tried to download again') end
-    offline=checkpoint_kind=='standard' or checkpoint_catalog_only
+    offline=checkpoint_kind=='standard' or use_paused_catalog
     local books=host.settings:get('books',{})
-    if checkpoint_catalog_only then
+    if use_paused_catalog then
         service_available=false
         books[book.bookId].chapters=nil
         assert(host.library_db:putChapters(book.bookId,{}))
@@ -450,7 +465,27 @@ end,function()
         books[book.bookId].cached_chapters['4']=wrong_anchor_path
     end
     host.settings:set('books',books);assert(host.settings:flush())
-    if checkpoint_catalog_only then
+    if legacy_catalog then
+        local reordered=assert(require('weread.ui.book_reading').catalog(chapters))
+        reordered[2],reordered[3]=reordered[3],reordered[2]
+        install_legacy_catalog(host,reordered)
+        tap(4)
+    end
+end,function()
+    local host=reader.weread
+    if legacy_catalog then
+        if host._chapter_link_job then return false end
+        assert(reader.document.file==path and reader.rolling.xpointer==origin and not host._cached_chapter_open
+            and not host.settings:get_book(book.bookId,true).cached_chapters['4'],
+            'a legacy catalog with a different chapter order opened the target')
+        receipts.legacy_link_order_conflict_rejected=true
+        local ordered=assert(require('weread.ui.book_reading').catalog(chapters))
+        install_legacy_catalog(host,ordered)
+        if legacy_catalog=='file' then legacy_proof=bytes(cache_file)
+        elseif legacy_catalog=='sqlite' then legacy_proof=assert(host.library_db:getChapterCatalogRevision(book.bookId))
+        else legacy_proof=ordered end
+    end
+    if use_paused_catalog then
         local client,decode=host.client,host.client.json_decode
         function client:json_decode(payload)
             local value=decode(self,payload)
@@ -465,13 +500,13 @@ end,function()
     missing=false
     tap(4)
 end,function()
-    if not checkpoint_catalog_only then return true end
+    if not use_paused_catalog then return true end
     local host=reader.weread
     if host._chapter_link_job then return false end
     assert(receipts.paused_link_catalog_replaced and not host._cached_chapter_open
         and reader.document.file==path and reader.rolling.xpointer==origin
         and not host.settings:get_book(book.bookId).cached_chapters['4'],
-        'a replaced paused catalog published a target or moved the reader')
+        'the paused catalog was not used, or its replacement published a target or moved the reader')
     restore(paused_catalog_path,paused_catalog_bytes)
     tap(4)
 end,function()
@@ -504,13 +539,31 @@ end,function()
     assert(reader.rolling.xpointer==origin)
     receipts.checkpoint_history_exact=true
     local host=reader.weread
-    if checkpoint_catalog_only then
-        assert(not require('libs/libkoreader-lfs').attributes(cache_file) and not host.library_db:getChapters(book.bookId))
+    if use_paused_catalog then
+        if legacy_catalog=='file' then
+            assert(bytes(cache_file)==legacy_proof,'the link replaced the legacy file')
+        elseif legacy_catalog~='inline' then
+            assert(not require('libs/libkoreader-lfs').attributes(cache_file))
+        end
+        if legacy_catalog=='sqlite' then
+            assert(host.library_db:getChapterCatalogRevision(book.bookId)==legacy_proof,'the link rewrote the legacy catalog')
+        elseif legacy_catalog~='inline' then
+            assert(not host.library_db:getChapters(book.bookId))
+        end
+        if legacy_catalog=='inline' then
+            local saved=assert(host.settings:get_book(book.bookId,true))
+            local order=assert(Catalog.read(host,saved))
+            assert(#order==#legacy_proof)
+            for index,chapter in ipairs(order) do
+                assert(chapter.chapterUid==legacy_proof[index].chapterUid and not chapter.files)
+            end
+        end
         assert(not require('libs/libkoreader-lfs').attributes(failed_requests),'the catalog-free link made a request')
         service_available=true
         assert(host.library_db:putChapters(book.bookId,chapters))
         assert(Content.save_catalog_cache(host.client,host.settings,book,chapters))
-        receipts.checkpoint_catalog_only=true
+        receipts.checkpoint_catalog_only=checkpoint_catalog_only or nil
+        receipts.checkpoint_legacy_catalog=legacy_catalog
     else
         assert(checkpoint_copy~=wrong_anchor_path and bytes(wrong_anchor_path)==wrong_anchor_bytes)
         assert(os.remove(wrong_anchor_path))

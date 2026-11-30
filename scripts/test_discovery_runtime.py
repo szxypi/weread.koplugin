@@ -63,8 +63,11 @@ def main():
     parser.add_argument('--chapter-links', action='store_true', help='Exercise standalone chapter taps, downloads and cross-file history')
     parser.add_argument('--chapter-link-checkpoint', choices=('standard','selected'),
                         help='Set the paused download type in the chapter link fixture')
-    parser.add_argument('--chapter-link-checkpoint-catalog-only', action='store_true',
-                        help='Resolve the link with only the paused download catalog')
+    link_catalog=parser.add_mutually_exclusive_group()
+    link_catalog.add_argument('--chapter-link-checkpoint-catalog-only', action='store_true',
+                              help='Resolve the link with only the paused download catalog')
+    link_catalog.add_argument('--chapter-link-legacy-catalog', choices=('file','sqlite','inline'),
+                              help='Resolve a link while a path-free catalog shadows the paused download catalog')
     parser.add_argument('--chapter-link-preflight', action='store_true', help='Exercise standalone archive link workers without navigation')
     parser.add_argument('--cached-resume',action='store_true',help='Exercise multiple cached chapters and full-book reading')
     parser.add_argument('--duplicate-chapter-titles',action='store_true',help='Exercise independently cached chapters with identical titles')
@@ -106,7 +109,8 @@ def main():
         parser.error('--chapter-link-scroll uses a separate fixture')
     if args.chapter_links and (args.chapter_link_preflight or args.footnotes or args.rich_footnotes or args.reading_flow or args.cached_resume):
         parser.error('--chapter-links uses a separate fixture')
-    if (args.chapter_link_checkpoint or args.chapter_link_checkpoint_catalog_only) and not args.chapter_links:
+    if (args.chapter_link_checkpoint or args.chapter_link_checkpoint_catalog_only
+            or args.chapter_link_legacy_catalog) and not args.chapter_links:
         parser.error('chapter link checkpoint options require --chapter-links')
     if args.chapter_link_preflight and (args.footnotes or args.rich_footnotes or args.reading_flow or args.cached_resume):
         parser.error('--chapter-link-preflight uses a separate fixture')
@@ -242,6 +246,7 @@ def main():
     if args.cache_cleanup:environment['WEREAD_TEST_CACHE_CLEANUP']='1'
     if args.chapter_links:environment['WEREAD_TEST_CHAPTER_LINK_CHECKPOINT']=args.chapter_link_checkpoint or 'standard'
     if args.chapter_link_checkpoint_catalog_only:environment['WEREAD_TEST_CHAPTER_LINK_CATALOG_ONLY']='1'
+    if args.chapter_link_legacy_catalog:environment['WEREAD_TEST_CHAPTER_LINK_LEGACY_CATALOG']=args.chapter_link_legacy_catalog
     if args.download_pacing:environment['WEREAD_TEST_DOWNLOAD_PACING']='1'
     if args.download_rate_limit:environment['WEREAD_TEST_DOWNLOAD_RATE_LIMIT']='1'
     if args.download_interruption:environment['WEREAD_TEST_DOWNLOAD_INTERRUPTION']=args.download_interruption

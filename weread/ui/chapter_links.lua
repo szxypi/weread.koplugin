@@ -58,6 +58,16 @@ local function capture_catalog(host,source,exact_paths)
     return chapters,Crypto.sha256_hex(host.client:json_encode(stamp))
 end
 
+local function same_order(primary,saved)
+    if #primary~=#saved then return false end
+    for index,chapter in ipairs(primary) do
+        local uid=ReadAccess.book_id(chapter.chapterUid or chapter.uid)
+        local other=saved[index]
+        if not uid or uid~=ReadAccess.book_id(other.chapterUid or other.chapterId) then return false end
+    end
+    return true
+end
+
 local function link_reader(host,native,combined)
     local ui=host.ui
     local id=native and native.book_id or host._current_weread_book_id
@@ -106,11 +116,14 @@ local function checked_book(host,job,target,cache_committed)
     if Catalog.current(host,book,job.snapshot,Open.stamp) then return book end
     -- Opening the reader can migrate an inline catalog. Publishing the
     -- saved chapter can also change the inline metadata's file stamp.
-    if (target or cache_committed) and job.snapshot.kind=='inline' then
+    local paused=job.snapshot.kind=='download' and job.snapshot
+    local inline_digest=paused and paused.regular_digest or job.snapshot.kind=='inline' and job.catalog
+    if (target or cache_committed) and inline_digest then
         local chapters=Catalog.read(host,book)
         if dense(chapters,Task.MAX_CATALOG) then
             local _,digest=capture_catalog(host,chapters)
-            if digest==job.catalog then return book end
+            if digest==inline_digest and (not paused
+                or require('weread.ui.checkpoint_reading').order_current(host,book,paused,Open.stamp)) then return book end
         end
     end
 end
@@ -429,6 +442,19 @@ local function prepare_local(host,job)
         digest,snapshot=job.native.source_catalog_sha256,{kind='native_sources'}
         return true
     end
+    local function use_download_catalog()
+        if not book or not snapshot or not job.book_version or job.book_version==0 then return false end
+        local saved,proof=Catalog.download(host,book,Open.stamp,snapshot,function(raw)
+            if not dense(raw,Task.MAX_CATALOG) or #raw==0 or chapters and not same_order(chapters,raw) then return end
+            local projected,hash=capture_catalog(host,raw,true)
+            if projected and BookLinks.has_explicit_paths(projected) then return hash end
+        end)
+        if not saved or proof.version~=job.book_version then return false end
+        if snapshot.kind=='inline' then proof.regular_digest=digest end
+        catalog,snapshot=saved,proof
+        chapters,digest=capture_catalog(host,catalog,true)
+        return true
+    end
     if destination and destination.snapshot and destination.snapshot.kind=='native_sources' then
         if not job.native or not destination.native or job.native.source_catalog_sha256~=destination.catalog
             or destination.native.source_catalog_sha256~=destination.catalog then return {changed_catalog=true} end
@@ -436,18 +462,15 @@ local function prepare_local(host,job)
     elseif destination and book and Catalog.current(host,book,destination.snapshot,Open.stamp) then
         digest,snapshot=destination.catalog,destination.snapshot
     else
-        if book then
-            catalog,snapshot=Catalog.navigation(host,book,Open.stamp,function(raw)
-                if dense(raw,Task.MAX_CATALOG) and #raw>0 then return select(2,capture_catalog(host,raw,true)) end
-            end)
-            if snapshot and snapshot.kind=='download'
-                and (snapshot.version==0 or snapshot.version~=job.book_version) then catalog,snapshot=nil,nil end
-        end
+        if book then catalog,snapshot=Catalog.read(host,book,Open.stamp,true) end
         if snapshot and dense(catalog,Task.MAX_CATALOG) and #catalog>0 then
-            chapters,digest=capture_catalog(host,catalog,snapshot.kind=='download')
-        elseif not destination then
-            use_native_catalog()
+            chapters,digest=capture_catalog(host,catalog)
+            if chapters and destination and destination.snapshot and destination.snapshot.kind=='download'
+                and not BookLinks.has_explicit_paths(chapters) then use_download_catalog() end
+        elseif not catalog then
+            use_download_catalog()
         end
+        if not chapters and not destination then use_native_catalog() end
         if not chapters then return end
         local expected=destination and destination.catalog or job.catalog
         if expected and digest~=expected then return {changed_catalog=true} end
@@ -505,11 +528,17 @@ local function prepare_local(host,job)
             end
         end
         result=Task.prepare(link_input(job,native_copies and {} or book,chapters,uid),archive,read_source)
-        if viewport then
-            result.uid,result.source_combined,result.source_sha256=viewport.uid,viewport.combined,viewport.sha256
+        -- A legacy order-only catalog can be supplemented by a matching
+        -- paused catalog after its ordinal aliases fail to resolve the link.
+        if snapshot.kind~='download' and not native_copies and result.reason=='link_unavailable'
+            and not BookLinks.has_explicit_paths(chapters) and use_download_catalog() then
+            result=Task.prepare(link_input(job,book,chapters,uid),archive,read_source)
         end
         if not native_copies and (result.reason=='source_unavailable' or result.reason=='link_unavailable') and use_native_catalog() then
             result=Task.prepare(link_input(job,{},chapters,uid),archive,read_source)
+        end
+        if viewport then
+            result.uid,result.source_combined,result.source_sha256=viewport.uid,viewport.combined,viewport.sha256
         end
         if native_copies then
             if result.kind=='needs_download' then saved_target(host,job,result,current,native_copies(result.target_uid)) end
