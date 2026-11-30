@@ -30,6 +30,7 @@ local ok,reason=pcall(function()
     local synthetic=os.getenv('WEREAD_MARKNAV_SYNTHETIC')=='1'
     local no_catalog=input.no_catalog==true
     local partial_book=input.partial_book==true
+    local retained_copy=input.retained_copy==true
     if partial_book then report.partial_offline_reopen=false;report.partial_replacement_preserved=false end
     local checkpoint=input.checkpoint
     assert(checkpoint==os.getenv('WEREAD_NOTE_CHECKPOINT'))
@@ -38,7 +39,7 @@ local ok,reason=pcall(function()
             and not personal and not partial_book)
         report.checkpoint_verified,report.unmatched_note_preserved,report.checkpoint_entry=false,false,false
     end
-    assert(not (no_catalog or partial_book) or synthetic and not downloading and not personal)
+    assert(not (no_catalog or partial_book or retained_copy) or synthetic and not downloading and not personal)
     assert((input.synthetic==true)==synthetic)
     if synthetic then assert(input.owner=='900000' and (input.book_id=='900001' or input.book_id=='CB_SyntheticNotes')) end
     G_defaults=require('luadefaults'):open();G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
@@ -278,6 +279,22 @@ local ok,reason=pcall(function()
             book.cached_file=assert(Content.save_book_epub(plugin.settings,book,chapters,bodies,
                 'navigation-alternate',{},nil,nil,Identity.capture(book),sources))
             report.source_files=2
+        elseif retained_copy then
+            for index,chapter in ipairs(chapters) do
+                local path=assert(Content.save_book_epub(plugin.settings,book,{chapter},bodies,'navigation-retained-'..index,
+                    {},nil,nil,Identity.capture(book),sources))
+                assert(require('weread.lib.chapter_cache_claim').retained_single(book,path)==chapter.chapterUid)
+            end
+            local replacements,updated_sources={},{}
+            for _i,chapter in ipairs(chapters) do
+                local uid=chapter.chapterUid
+                local replacement='<html><body><p>新下载的章节内容 '..uid..'</p></body></html>'
+                replacements[uid]=replacement
+                updated_sources[uid]=assert(Source.capture(book,chapter,replacement,'web_xhtml'))
+            end
+            book.cached_full_book=assert(Content.save_book_epub(plugin.settings,book,chapters,replacements,'navigation-current',
+                {},nil,nil,Identity.capture(book),updated_sources))
+            report.source_files=#chapters+1
         else
             book.cached_full_book=Content.save_book_epub(plugin.settings,book,chapters,bodies,'navigation-full',{},nil,nil,Identity.capture(book),sources)
             report.source_files=1
@@ -290,7 +307,7 @@ local ok,reason=pcall(function()
             seed_pending(book)
         else
             assert(Content.save_catalog_cache(plugin.client,plugin.settings,book,book.chapters))
-            if partial_book then
+            if partial_book or retained_copy then
                 seed_pending(book)
                 book.home_recent_at,book.home_recent_account=os.time(),plugin.library_db:accountKey()
             end
@@ -391,7 +408,7 @@ local ok,reason=pcall(function()
         book=assert(plugin.settings:get_book(id))
         report.checkpoint_entry=true
     end
-    local preserve_pending=no_catalog or partial_book
+    local preserve_pending=no_catalog or partial_book or retained_copy
     if no_catalog then
         assert(not book.chapters and not plugin.library_db:getChapters(id)
             and not Content.load_catalog_cache(plugin.client,plugin.settings,book))
@@ -606,7 +623,11 @@ local ok,reason=pcall(function()
             local saved=pending_preserved()
             local frame=assert(plugin.progress_sync.file_resume)
             assert(frame.local_only)
-            if no_catalog then
+            if retained_copy then
+                assert(frame.retained_chapter and not saved.unindexed_resume and plugin:isRetainedChapter())
+                assert(saved.cached_full_book~=reader.document.file and not next(saved.cached_chapters)
+                    and require('weread.lib.chapter_cache_claim').retained_single(saved,reader.document.file)==uid)
+            elseif no_catalog then
                 assert(saved.unindexed_resume and saved.unindexed_resume.chapter_uid==uid)
                 assert(not saved.chapters and not plugin.library_db:getChapters(id)
                     and not Content.load_catalog_cache(plugin.client,plugin.settings,saved),

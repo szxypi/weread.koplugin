@@ -159,25 +159,68 @@ end
 function M.bind_search_file(file,book,row,request_id,read_archive,projection)
     return bind_file(file,book,row,request_id,read_archive,projection,true)
 end
+local function resolve_retained(book,uid,seen,bind,request_id)
+    if type(book.annotation_documents)~='table' then return end
+    local Claims=require('weread.lib.chapter_cache_claim')
+    local mapped_files={}
+    for _key,file in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do
+        if type(file)=='string' then mapped_files[file]=true end
+    end
+    local candidates={}
+    for file in pairs(book.annotation_documents) do
+        if type(file)=='string' and not seen[file] and not mapped_files[file] and Claims.retained_single(book,file)==uid then
+            candidates[#candidates+1]=file
+        end
+    end
+    table.sort(candidates)
+    local match
+    for _i,file in ipairs(candidates) do
+        local value=bind(file,true)
+        local position=value.position
+        if position then
+            if not match then
+                match=value
+            elseif match.position.raw_sha256~=position.raw_sha256 or match.position.basis~=position.basis
+                or match.position.chapter_offset~=position.chapter_offset then
+                return {error='my_mark_target/ambiguous_retained_source',request_id=request_id}
+            end
+        end
+    end
+    return match
+end
 local function resolve(book,current_file,row,request_id,read_archive,projection,search)
     if type(book)~='table' then return {error='my_mark_target/scope',request_id=request_id} end
     local raw_id=tostring(book.book_id or book.bookId or '')
     local id=Data.display_id(raw_id)
-    local uid=type(row)=='table' and tostring(row.chapterUid)
+    local uid=chapter_id(row,search)
     if not id or not uid then return {error='my_mark_target/scope',request_id=request_id} end
     local seen={}
     local reason='my_mark_target/source_unavailable'
     local mapped,alternate=Access.cached_chapter_candidates(book.cached_chapters,uid)
+    local allow_retained=row.type~=0 or require('weread.lib.bookmark_point').can_locate(row,true)
+    local function bind(file,retained)
+        if retained and not allow_retained then return {error='my_mark_target/source_unavailable'} end
+        local value=bind_file(file,id,row,request_id,read_archive,projection,search)
+        if value.position and retained then
+            if value.identity.chapter_count~=1 then return {error='my_mark_target/source_changed'} end
+            value.retained=true
+        end
+        return value
+    end
     for _i,file in ipairs({current_file or false,mapped or false,
         book.cached_full_book or false,book.cached_file or false,alternate or false}) do
         if type(file)=='string' and not seen[file] then
-            seen[file]=true
-            local value=bind_file(file,id,row,request_id,read_archive,projection,search)
-            if value.position then return value end
-            reason=value.error
+            local retained=file~=mapped and file~=alternate and file~=book.cached_full_book and book.annotation_documents
+                and require('weread.lib.chapter_cache_claim').retained_single(book,file)==uid
+            if not retained or file==current_file then
+                seen[file]=true
+                local value=bind(file,retained)
+                if value.position then return value end
+                reason=value.error
+            end
         end
     end
-    return {error=reason,request_id=request_id}
+    return allow_retained and resolve_retained(book,uid,seen,bind,request_id) or {error=reason,request_id=request_id}
 end
 function M.resolve(book,current_file,row,request_id,read_archive,projection)
     return resolve(book,current_file,row,request_id,read_archive,projection,false)

@@ -115,6 +115,10 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
                     or ReadAccess.is_cached_chapter(cached.cached_chapters,result.position.chapter_uid,result.file)
             end
         end
+        if result.retained then
+            resume=resume or {}
+            resume.allow_retained_chapter=true
+        end
         if (result.identity.chapter_count or 0)>1 then
             resume=resume or {}
             resume.combined_target_uid=result.position.chapter_uid
@@ -139,6 +143,8 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
                 next_host:showInfo(_('Reading position opened, but it could not be saved. Check storage before continuing.'))
             elseif not applied then
                 failed()
+            elseif frame.retained_chapter then
+                sync.notify('local_unavailable',{error='retained_chapter'})
             elseif frame.remember_partial_page then
                 next_host:showInfo(_('This page can reopen from the bookshelf. Whole-book progress sync is paused and the previous pending position is kept.'))
             elseif frame.preserve_only then
@@ -445,6 +451,9 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
     end
     handle=function(result)
         if type(result)~='table' or result.request_id~=job.request_id then fail();return end
+        if result.error=='my_mark_target/ambiguous_retained_source' then
+            return fail('More than one saved chapter copy matches this result. Open the intended copy first.')
+        end
         if usable(result) then
             if result.repair then
                 if not same_file(result) then return fail(cache_changed) end
@@ -467,11 +476,11 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             local result=locate_in_archive(function(read) return Target.resolve(book,path,frozen,job.request_id,read) end)
             if type(result)=='table' then
                 if usable(result) then
-                    if owner.scope and host.library_db and host.library_db.getProfileState then
+                    if not result.retained and owner.scope and host.library_db and host.library_db.getProfileState then
                         result.repair=require('weread.ui.checkpoint_reading').illustration_repair_candidate(
                             host,book,tostring(frozen.chapterUid),result.file)
                     end
-                else
+                elseif result.error~='my_mark_target/ambiguous_retained_source' then
                     result.checkpoints=find_checkpoints()
                     if try_native and not result.checkpoints then result.native,result.native_error=resolve_native() end
                 end

@@ -236,7 +236,8 @@ function ProgressSync:begin_file_resume(options)
     local local_page_usable=baseline~=nil or missing_catalog or missing_weights or reason=='partial_combined_book'
     local unweighted_combined=combined_counts_unavailable and local_page_usable
     local reuse_local_page=options.reuse_local_page==true and local_page_usable
-    local anchor_only=missing_catalog and options.preserve_missing_catalog==true
+    local retained_chapter=reason=='retained_chapter' and options.allow_retained_chapter==true
+    local anchor_only=retained_chapter or missing_catalog and options.preserve_missing_catalog==true
         or (missing_catalog or missing_weights) and options.preserve_unmapped_source==true
     local local_only=preserve_only or anchor_only or missing_catalog and options.allow_missing_catalog==true
         or missing_weights and options.allow_missing_weights==true or unweighted_combined or reuse_local_page
@@ -248,7 +249,7 @@ function ProgressSync:begin_file_resume(options)
         auth_epoch=self.settings:get('auth_epoch',0),preserve_only=preserve_only or nil,anchor_only=anchor_only or nil,
         missing_weights=(missing_weights or unweighted_combined) or nil,unweighted_combined=unweighted_combined or nil,
         remember_partial_page=preserve_only and options.remember_partial_page==true or nil,
-        reuse_local_page=reuse_local_page or nil}
+        reuse_local_page=reuse_local_page or nil,retained_chapter=retained_chapter or nil}
     self.current_book_id,self.checkpoint_account=id,self:_account_key()
     self.local_position,self.dirty=copy(baseline),false
     self.file_resume=frame

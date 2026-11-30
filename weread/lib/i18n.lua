@@ -1367,6 +1367,7 @@ local zh = {
     ["Chapter word counts are unavailable. The page is saved locally and the previous pending sync is preserved."] = "目录缺少章节字数，当前页面保存在本机，原待同步进度已保留。",
     ["Could not match this page to a chapter with a word count. Refresh the chapter list before syncing. The previous pending sync is preserved."] = "无法将当前页面匹配到有字数的章节。请更新目录后再同步。原待同步进度已保留。",
     ["This is a previous chapter copy. Its position is saved on this device. Open the current download from your bookshelf to sync."] = "这是以前下载的章节副本，阅读位置保存在本机。请从书架打开当前下载版本进行同步。",
+    ["More than one saved chapter copy matches this result. Open the intended copy first."] = "多个已保存的章节副本都能匹配这处原文，请先打开要查看的章节副本。",
 
     ["WeRead · Delayed screenshot"] = "微信读书·延时截图",
     ["Screenshot in %1 seconds."] = "%1 秒后截图，可继续操作。",

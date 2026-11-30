@@ -95,6 +95,43 @@ resolved=Target.resolve(legacy,nil,row(raw,quote),19,candidates_archive)
 eq(resolved.position.chapter_offset,15);eq(resolved.file,'/cached.epub')
 reads=0;resolved=Target.resolve({book_id='41',cached_file='/cached.epub',cached_full_book='/cached.epub',cached_chapters={['2']='/cached.epub'}},'/cached.epub',row(raw,quote),20,function() reads=reads+1;error('invalid archive') end)
 eq(resolved.position,nil);eq(reads,1)
+local retained={book_id='41',cached_chapters={['2']='/new.epub'},annotation_documents={
+    ['/cached.epub']={clean=true,chapters={{chapterUid='2'}}},
+    ['/different-chapter.epub']={clean=true,chapters={{chapterUid='3'}}},
+    ['/unverified.epub']={chapters={{chapterUid='2'}}},
+}}
+candidates={}
+resolved=Target.resolve(retained,nil,row(raw,quote),20,candidates_archive)
+eq(resolved.file,'/cached.epub');eq(resolved.position and resolved.position.chapter_offset,15)
+eq(resolved.retained,true);eq(candidates[1],'/new.epub');eq(candidates[2],'/cached.epub');eq(#candidates,5)
+resolved=Target.resolve(retained,'/cached.epub',row(raw,quote),20,archive)
+eq(resolved.retained,true)
+resolved=Target.resolve(retained,nil,row(raw,'Changed quotation',15),20,archive)
+eq(resolved.position,nil)
+local Bookmark=require('weread.lib.my_bookmark_target')
+local point={type=0,chapterUid=2,range='15'}
+eq(Bookmark.resolve(retained,'/cached.epub',point,20,archive).position,nil)
+point.markText=quote
+eq(Bookmark.resolve(retained,nil,point,20,archive).retained,true)
+retained.annotation_documents['/second.epub']=retained.annotation_documents['/cached.epub']
+local second_raw=raw:gsub('content','another revision')
+local second_hash=Crypto.sha256_hex(second_raw)
+local second_root=Identity.encode(book,{chapter},Identity.capture(book),second_hash)
+local second_identity=assert(Identity.decode(second_root))
+local second_metadata=assert(Source.bind(assert(Source.capture(book,chapter,second_raw,'web_xhtml')),second_identity,path,second_hash))
+local second_members={[Identity.PATH]=second_root,[Source.meta_path('2')]=second_metadata,
+    [Source.path_meta_path(path)]=second_metadata,[Source.raw_path(second_hash)]=second_raw,[path]=second_raw}
+local function multiple_copies(file,wanted)
+    if file~='/second.epub' then return archive(file,wanted) end
+    local result={};for key,limit in pairs(wanted) do assert(second_members[key] and #second_members[key]<=limit);result[key]=second_members[key] end
+    return result
+end
+resolved=Target.resolve(retained,nil,row(raw,quote),20,multiple_copies)
+eq(resolved.position,nil);eq(resolved.error,'my_mark_target/ambiguous_retained_source');eq(resolved.request_id,20)
+eq(Target.resolve(retained,'/second.epub',row(raw,quote),20,multiple_copies).file,'/second.epub')
+retained.cached_chapters['2']='/second.epub'
+resolved=Target.resolve(retained,nil,row(raw,quote),20,multiple_copies)
+eq(resolved.file,'/second.epub');eq(resolved.retained,nil)
 local imported={book_id='CB_Synthetic',bookVersion=7,cached_chapters={['2']='/cached.epub'}}
 local imported_capture=assert(Source.capture(imported,chapter,raw,'web_xhtml'))
 local imported_root=Identity.encode(imported,{chapter},Identity.capture(imported),Crypto.sha256_hex(raw))
