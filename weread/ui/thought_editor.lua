@@ -536,33 +536,19 @@ local function resume_draft(ctx,draft,local_source)
     if not selection then
         message(ctx,'The original thought or highlight is unavailable. Refresh its notes and try again.');return false
     end
-    busy(ctx,'Checking selected text…')
-    local unavailable='The selected source is unavailable or changed. Your local draft is kept.'
-    local ok,worker=pcall(function()
-        return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client}
-    end)
-    if not ok or not worker then message(ctx,unavailable);return false end
-    ctx.restore_worker=worker
     local source_file=host.ui and host.ui.document and host.ui.document.file
     if local_source and local_source.file~=source_file then done(ctx);return false end
-    local start_ok,started=pcall(worker.start,worker,function()
-        local entry=local_source and local_source.entry or owner.direct_entry
-        if entry and (local_source or owner.direct)
-            and entry.chapter_uid==selection.chapter_uid and entry.source_sha256==selection.raw_sha256 then
+    local entry=local_source and local_source.entry or owner.direct_entry
+    local exact_direct=entry and (local_source or owner.direct) and entry.chapter_uid==selection.chapter_uid
+        and entry.source_sha256==selection.raw_sha256
+    local unavailable='The selected source is unavailable or changed. Your local draft is kept.'
+    viewer(ctx,'Checking selected text…','Closing this window stops the check.')
+    local function restore_local()
+        if exact_direct then
             local refs=require('weread.lib.native_direct_reference')
             local row,reason=refs.restore_cached(host.settings,host.library_db,entry,source_file,draft.reference_id,owner.scope)
             if local_source then return {reference=row,source={path=source_file,file_id=entry.file_id}} end
-            if row or reason~='offline_source_unavailable' or not NetworkLink.available(host) then return {reference=row} end
-            local NativeAccess=require('weread.lib.native_read_access');local Source=require('weread.lib.source_currentness')
-            local native,web=NativeAccess.capture(host.settings),Source.capture(host.settings)
-            local function current_source() return host.settings:auth_scope_matches(owner.scope)
-                and NativeAccess.matches(host.settings,native) and Source.matches(host.settings,web) end
-            if native and not native.renewal_pending and web and web.web
-                and current_source() and host:isNetworkOnline() and current_source() then
-                row=refs.restore(host.client,host.settings,entry,source_file,
-                    draft.reference_id,native,web,current_source,host.library_db)
-            end
-            return {reference=row}
+            return {reference=row,needs_online=not row and reason=='offline_source_unavailable'}
         end
         if local_source and local_source.entry then return {} end
         local book=host.settings:get_book(owner.id)
@@ -575,18 +561,48 @@ local function resume_draft(ctx,draft,local_source)
         local row,source=require('weread.lib.native_direct_reference').restore_downloaded(
             host.settings,host.library_db,owner.scope,owner.id,draft.reference_id)
         return {reference=row,source=source}
-    end,function(result)
-        if not alive(ctx) or not local_current(ctx) then
-            if owner.editor==ctx then done(ctx) end
-            return
+    end
+    local function restore_online()
+        local NativeAccess=require('weread.lib.native_read_access');local Source=require('weread.lib.source_currentness')
+        local native,web=NativeAccess.capture(host.settings),Source.capture(host.settings)
+        local function current_source() return host.settings:auth_scope_matches(owner.scope)
+            and NativeAccess.matches(host.settings,native) and Source.matches(host.settings,web) end
+        if native and not native.renewal_pending and web and web.web
+            and current_source() and host:isNetworkOnline() and current_source() then
+            local row=require('weread.lib.native_direct_reference').restore(host.client,host.settings,entry,source_file,
+                draft.reference_id,native,web,current_source,host.library_db)
+            return {reference=row}
         end
-        local row=type(result)=='table' and result.reference
-        if row and Contract.reference_hash('create',row)==draft.base_hash then
-            start_editor(host,owner,'create',row,current,redraw,draft,result.source)
-        else message(ctx,unavailable) end
-    end)
-    if not start_ok or not started then message(ctx,unavailable);return false end
-    return true
+    end
+    local function valid()
+        return alive(ctx) and local_current(ctx) and Popup.current(owner.menu,ctx.dialog)
+    end
+    local function restore(task,online)
+        local ok,worker=pcall(function()
+            return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,fast_start=true}
+        end)
+        if not ok or not worker then message(ctx,unavailable);return false end
+        ctx.restore_worker=worker
+        if online then CloudRequest.track(ctx,function()
+            if valid() then message(ctx,unavailable) else done(ctx) end
+        end) end
+        local start_ok,started=pcall(worker.start,worker,task,function(result)
+            if ctx.restore_worker~=worker then return end
+            ctx.restore_worker=nil
+            if online then CloudRequest.clear(ctx) end
+            if not valid() then done(ctx);return end
+            if not online and type(result)=='table' and result.needs_online and NetworkLink.available(host) then
+                restore(restore_online,true);return
+            end
+            local row=type(result)=='table' and result.reference
+            if row and Contract.reference_hash('create',row)==draft.base_hash then
+                start_editor(host,owner,'create',row,current,redraw,draft,result.source)
+            else message(ctx,unavailable) end
+        end)
+        if not start_ok or not started then message(ctx,unavailable);return false end
+        return true
+    end
+    return restore(restore_local,false)
 end
 -- Resume only the revision shown to the user. A source check may take time;
 -- re-read the draft after it before showing editable text.

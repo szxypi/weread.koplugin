@@ -196,6 +196,8 @@ end
 Reader:showReader(input.path)
 wait(function() return Reader.instance and Reader.instance.document and Reader.instance.weread end)
 local reader=Reader.instance;local host=reader.weread;local destination_host
+local disconnect_restore=input.mode=='selection_direct_thought_disconnect_restore'
+if disconnect_restore then input.offline=true end
 configure(host)
 local open_file=host.openFile
 host.openFile=function(self,path,callback,...)
@@ -289,7 +291,7 @@ if input.mode:find('^selection_direct') then
     })[input.mode]
     local save_draft=input.mode=='selection_direct_thought_draft'
         or input.mode=='selection_direct_thought_offline_draft' or input.mode=='selection_direct_thought_offline_locked'
-        or input.mode=='selection_direct_thought_offline_slow_check'
+        or input.mode=='selection_direct_thought_offline_slow_check' or disconnect_restore
     if bookmark then
         reader.rolling:onGotoXPointer(matches[1].start);reader.document:clearSelection();UI:forceRePaint()
         if input.mode=='selection_direct_bookmark_quick' then
@@ -541,6 +543,29 @@ if input.mode:find('^selection_direct') then
                         host.isNetworkOnline=function() error('resuming a cached selection checked the network') end
                         owner.editor.dialog.item_table[1].callback()
                         wait(function() return not (owner.editor and owner.editor.draft_job) end)
+                        if disconnect_restore then
+                            assert(os.remove(input.native_source))
+                            input.offline=false;host.isNetworkOnline=network
+                            tap('resume_thought_draft')
+                            wait(function() return require('libs/libkoreader-lfs').attributes(input.disconnect_signal) end)
+                            local check=assert(owner.editor)
+                            local worker=assert(check.restore_worker)
+                            assert(worker.job and host._cloud_note_requests[check] and not check.input)
+                            input.offline=true;host:onNetworkDisconnected()
+                            assert(not worker.job and not owner.editor and not owner.menu._shelf_popup and not host._cloud_note_requests)
+                            assert(host.checked_message==tr('The selected source is unavailable or changed. Your local draft is kept.'))
+                            drafts_action()
+                            wait(function() return owner.editor and owner.editor.dialog and owner.editor.dialog.item_table end)
+                            owner.editor.dialog.item_table[1].callback()
+                            wait(function() return not (owner.editor and owner.editor.draft_job) end)
+                            tap('edit_local_thought_text')
+                            assert(owner.editor.draft_only and owner.editor.input:getInputText()==saved.content)
+                            tap('close')
+                            local same=assert(journal:draft(saved.draft_key))
+                            assert(same.token==saved.token and same.serial==saved.serial and journal:read().phase=='idle')
+                            print('WEREAD_POSITION_READER='..json.encode{ok=true,mode=input.mode})
+                            return
+                        end
                         tap('resume_thought_draft')
                         wait(function() return owner.editor and owner.editor.input or host.checked_message end)
                         host.isNetworkOnline=network

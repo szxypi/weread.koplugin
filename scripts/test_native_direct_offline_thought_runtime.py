@@ -11,10 +11,12 @@ from test_native_direct_position_runtime import BODY,TXT,CLOUD_OFFSET,Handler,RE
 class DisconnectHandler(Handler):
     def dispatch(self):
         target=urlsplit(parse_qs(urlsplit(self.path).query).get('url',[''])[0])
-        if self.server.mode=='selection_direct_disconnect_prepare' and target.path=='/book/chapterdownload':
+        if self.server.mode in ('selection_direct_disconnect_prepare','selection_direct_thought_disconnect_restore') \
+                and target.path=='/book/chapterdownload':
             self.server.calls.append((self.command,target.hostname,target.path))
-            source,raw=self.server.restored_source
-            source.write_bytes(raw);source.chmod(0o600)
+            if self.server.mode=='selection_direct_disconnect_prepare':
+                source,raw=self.server.restored_source
+                source.write_bytes(raw);source.chmod(0o600)
             self.server.disconnect_signal.touch()
             self.server.release.wait(30)
             return
@@ -118,7 +120,16 @@ def run(runtime,plain_text=False,unindexed=False):
                     reader('selection_direct_thought_offline_draft',True,link_up=True,credential_state='missing_web')
                     reader('selection_direct_thought_offline_draft',True,link_up=True,credential_state='pending_renewal')
                     reader('selection_direct_notebook_draft',True,credential_state='missing_native')
-                    native_source.unlink()
+                    server.disconnect_signal=root/'restore-request-started'
+                    server.release=threading.Event()
+                    payload.update(disconnect_signal=str(server.disconnect_signal),native_source=str(native_source))
+                    try:
+                        calls=reader('selection_direct_thought_disconnect_restore',False)
+                        assert calls==[('GET','i.weread.qq.com','/book/info'),('POST','i.weread.qq.com','/book/chapterInfos'),
+                                       ('GET','i.weread.qq.com','/book/chapterdownload')],calls
+                    finally:
+                        server.release.set()
+                    assert not native_source.exists()
                     calls=reader('selection_direct',False)
                     assert any(path=='/book/chapterdownload' for _,_,path in calls)
                     native_source.write_bytes(native_raw)

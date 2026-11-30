@@ -530,6 +530,12 @@ do
             return state.downloaded_reference,state.downloaded_source
         end,
     }
+    local Requests=require('weread.ui.cloud_note_request')
+    local function finish_local()
+        local result=state.task()
+        expect(state.network_checks==0 and not host._cloud_note_requests,'local source check acquired network work')
+        state.complete(result)
+    end
     for _,case in ipairs({{'cached'}, {'offline_source_unavailable',true,true},
         {'offline_source_unavailable',false,true}, {'source_changed',true,true}, {'offline_source_unavailable',true,false}}) do
         host,owner,current=fixture();owner.direct=true;owner.direct_entry=entry;owner.value=nil
@@ -542,8 +548,11 @@ do
             state.network_checks=state.network_checks+1;return case[2]
         end
         expect(resume_loaded(host,owner,current) and state.network_checks==0,'resume blocked on network state')
-        state.background=true;local result=state.task();state.background=false
-        state.complete(result)
+        finish_local()
+        if host._cloud_note_requests then
+            state.background=true;local result=state.task();state.background=false
+            state.complete(result)
+        end
         if owner.editor and owner.editor.draft_job then state.complete(state.task()) end
         local fallback=case[1]=='offline_source_unavailable' and case[3]==true
         local opened=owner.editor and owner.editor.input
@@ -551,7 +560,41 @@ do
             'incorrect fallback for '..case[1])
         expect((opened~=nil)==(case[1]=='cached' or fallback and case[2]),
             'incorrect restore result for '..case[1])
+        if opened then Editor.cancel(host,owner) end
     end
+    local function direct_draft(missing)
+        host,owner,current=fixture();owner.direct=true;owner.direct_entry=entry;owner.value=nil
+        state.draft.reference_id='selection';state.draft.base_hash='source';state.network_checks=0
+        state.missing=missing;state.online=true
+        function host:isNetworkLinkAvailable() return state.online end
+        assert(resume_loaded(host,owner,current))
+    end
+    direct_draft('offline_source_unavailable')
+    finish_local()
+    local late_source=state.complete
+    expect(host._cloud_note_requests[owner.editor] and not owner.editor.input,'online fallback was not registered')
+    state.online=false;Requests.network_disconnected(host)
+    expect(not owner.editor and not owner.menu._shelf_popup and state.cancelled and not host._cloud_note_requests
+        and state.message:find('draft is kept',1,true) and not state.saves and state.draft.token=='v1',
+        'disconnect did not stop the online source check and preserve the draft')
+    assert(open_list(host,owner,current));select_draft(owner)
+    local preview=owner.editor.dialog
+    late_source({reference=row})
+    expect(owner.editor.dialog==preview and preview.text==state.draft.content,'late online response displaced the saved draft')
+    Editor.cancel(host,owner)
+    direct_draft()
+    local local_worker=owner.editor.restore_worker
+    state.online=false;Requests.network_disconnected(host)
+    expect(owner.editor.restore_worker==local_worker,'disconnect cancelled a local source check')
+    finish_local()
+    state.complete(state.task())
+    expect(owner.editor.input.input==state.draft.content,'local check lost the draft after disconnect')
+    Editor.cancel(host,owner)
+    direct_draft('offline_source_unavailable')
+    state.online=false;Requests.network_disconnected(host)
+    finish_local()
+    expect(not host._cloud_note_requests and not owner.editor and state.network_checks==0 and state.draft.token=='v1',
+        'a local cache miss launched online work after disconnect')
     host,owner,current=fixture();state.draft.reference_id='selection';state.draft.base_hash='source'
     expect(Editor.resume(host,owner,'draft','v1',current))
     state.worker_throws=true
