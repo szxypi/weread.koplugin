@@ -1059,6 +1059,13 @@ function M.publish(settings,account,book,chapter,prepared,current,capacity)
                     or not sync_directory(parent=='' and '/' or parent) then return false end
                 if capacity then capacity.parents_synced=true end
             end
+            -- Filesystems with whole-second timestamps can miss a same-size
+            -- edit while the receipt is being published. Recheck the bytes
+            -- before exposing a newly written archive in the offline list.
+            if not reused then
+                local size,digest=digest_file(lfs,path)
+                if size~=proof.size or digest~=proof.digest then return false end
+            end
             return can_publish()
         end)
         if not saved or not can_publish() then return nil end
