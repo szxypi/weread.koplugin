@@ -103,7 +103,8 @@ local function read(host,owner,modules)
         for index,queued in ipairs(records) do
             local value=queued.value
             if not queued.journal and queued.kind==intent.kind and value.phase=='dispatching'
-                and value.book_id==intent.book_id and value.before==intent.before and value.desired==intent.desired then
+                and value.book_id==intent.book_id and value.desired==intent.desired
+                and (value.id==intent.queue_token or not intent.queue_token and intent.phase=='pending' and value.before==intent.before) then
                 intent.title=value.title
                 slot=index
                 break
@@ -170,6 +171,9 @@ function M.show(host)
         return active() and not menu._offline_worker and not menu._shelf_popup and type(item)=='table' and item.offline_index
             and menu.item_table[item.offline_index]==item
     end
+    local function scoped()
+        return active() and owner.scope and host.settings:auth_scope_matches(owner.scope)
+    end
     local function stop_worker(widget)
         local worker=widget._offline_worker;widget._offline_worker=nil
         if worker then worker:cancel() end
@@ -204,9 +208,6 @@ function M.show(host)
         if not started or not running then complete() end
     end
     local function review_note(item,label)
-        local function scoped()
-            return active() and owner.scope and host.settings:auth_scope_matches(owner.scope)
-        end
         if not scoped() then host:showInfo(_('Sign in to view offline changes.'));return end
         local record=item.offline_record
         local intent=record.value
@@ -229,11 +230,38 @@ function M.show(host)
             end}
         Popup.show(menu,dialog)
     end
+    local function cancel_prepared(item)
+        if not scoped() then host:showInfo(_('Sign in to view offline changes.'));return end
+        local dialog
+        dialog=require('ui/widget/confirmbox'):new{
+            text=_('Cancel this unsent shelf change? Any linked local request will also be removed.'),
+            cancel_text=_('Back'),ok_text=_('Cancel unsent change'),keep_dialog_open=true,
+            ok_callback=function()
+                if not scoped() or not Popup.current(menu,dialog) then return end
+                Popup.close(menu)
+                if not valid_item(item) then return end
+                local expected=item.offline_record.value
+                start_worker(nil,function()
+                    local status=scoped() and require('weread.ui.shelf_state').cancel_prepared(host,owner.account,expected)
+                    return {status=status or 'changed'}
+                end,function(result)
+                    local status=type(result)=='table' and result.status
+                    if status=='cancelled' then
+                        load()
+                        host:showInfo(_('The saved offline change was removed.'))
+                    elseif status=='changed' then load(true)
+                    else host:showInfo(_('Could not remove the saved offline change.')) end
+                end)
+            end,
+        }
+        Popup.show(menu,dialog)
+    end
     local function select_item(item)
         if not valid_item(item) then return end
         local record=item.offline_record
         local label=note_action(record)
         if label then review_note(item,label);return end
+        if record.journal and record.value.phase=='prepared' then cancel_prepared(item);return end
         local id=record.value.book_id
         local ShelfState=require('weread.ui.shelf_state')
         start_worker(nil,function()

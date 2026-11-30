@@ -88,10 +88,11 @@ function M:claim(record)
         previous.phase='pending';return save(self,db,previous,previous)
     end,true)
 end
-function M:finish(record,phase)
+function M:finish(record,phase,cancel_prepared)
     if phase~='prepared' and phase~='pending' then return false end
     return run(self,function(db,account)
         local previous=read(self,db,account);assert(matches(previous,record) and previous.phase==phase,'reading_state_store/replaced')
+        assert(not cancel_prepared or phase=='prepared' and previous.revision==record.revision,'reading_state_store/replaced')
         return save(self,db,previous,{phase='idle'})
     end,true)~=nil
 end

@@ -16,7 +16,7 @@ function M.project(record,kind)
     if type(book_id)~='string' or type(desired)~='boolean'
         or (type(before)~='boolean' and not (kind=='pinned' and before=='missing')) then return nil end
     return {kind=kind,book_id=book_id,desired=desired,before=before,id=record.id,
-        phase=record.phase,revision=string.format('%.0f',record.revision)}
+        phase=record.phase,revision=string.format('%.0f',record.revision),queue_token=record.queue_token}
 end
 
 function M.matches(record,expected)
@@ -24,7 +24,7 @@ function M.matches(record,expected)
     local actual=M.project(record,(kind=='pinned' or kind=='private') and 'flag' or kind)
     return actual and actual.kind==kind and actual.book_id==expected.book_id
         and actual.id==expected.id and actual.phase==expected.phase and actual.revision==expected.revision
-        and actual.before==expected.before and actual.desired==expected.desired
+        and actual.before==expected.before and actual.desired==expected.desired and actual.queue_token==expected.queue_token
 end
 
 return M

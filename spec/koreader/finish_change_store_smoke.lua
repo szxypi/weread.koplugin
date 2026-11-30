@@ -54,6 +54,41 @@ function library:open()
 end
 expect(not store:finish(record,'pending'),'failed commit reported success');library.open=open
 expect(store:owns(record,'pending'),'rollback lost intent');expect(store:finish(record,'pending'),'verified state not finished')
+local queue=require('weread.lib.finish_queue_store'):new(library)
+local claim=assert(queue:transition(assert(queue:put('41',false,true)),'dispatching'))
+record=assert(store:begin(metadata,scope,store:read().revision,claim))
+expect(record.queue_token==claim.id,'prepared journal did not bind its queue claim')
+function library:open()
+    local db=assert(open(self));return {exec=function(_self,sql) if sql=='COMMIT' then error('synthetic commit failure') end;return db:exec(sql) end,
+        prepare=function(_self,sql) return db:prepare(sql) end,close=function() return db:close() end}
+end
+expect(not store:finish(record,'prepared',true),'failed cancellation transaction reported success');library.open=open
+expect(queue:get('41').id==claim.id and store:owns(record,'prepared'),'rollback lost one half of an unsent change')
+expect(store:finish(record,'prepared',true) and not queue:get('41') and not store:claim(record),
+    'offline cancellation did not retire both records before dispatch')
+
+claim=assert(queue:transition(assert(queue:put('41',false,true)),'dispatching'))
+record=assert(store:begin(metadata,scope,store:read().revision,claim))
+counter[0],counter[1],counter[2]=0,0,0
+local sender=fork()
+local cancel=tonumber(ffi.C.fork());assert(cancel>=0)
+if cancel==0 then
+    while counter[0]==0 do require('socket').sleep(.001) end
+    if store:finish(record,'prepared',true) then counter[2]=1 end
+    ffi.C._exit(0)
+end
+counter[0]=1
+for _,pid in ipairs({sender,cancel}) do
+    local status=ffi.new('int[1]');assert(ffi.C.waitpid(pid,status,0)==pid and status[0]==0)
+end
+expect(counter[1]+counter[2]==1,'cancel and dispatch both won, or both lost')
+if counter[1]==1 then
+    expect(store:read().phase=='pending' and queue:get('41').id==claim.id,'cancellation retired a possibly sent claim')
+    expect(not store:finish(store:read(),'pending',true),'possibly sent record accepted an offline cancellation')
+    assert(store:finish(record,'pending') and queue:remove(claim))
+else
+    expect(store:read().phase=='idle' and not queue:get('41'),'cancellation did not finish both records')
+end
 local db=assert(library:open());db:exec("UPDATE finish_write_state SET payload='{}' WHERE id=1");db:close()
 expect(not store:read() and not store:begin(metadata,scope,store:read() and 0),'corrupt intent replaced')
 ffi.C.munmap(memory,4096)

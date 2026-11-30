@@ -192,7 +192,7 @@ local ok,reason=pcall(function()
                 return callback(plan,why,...)
             end,...)
         end
-        function Service:commit(plan,callback)
+        function Service:commit(plan,callback,claim)
             report.trace_commit='started'
             return commit(self,plan,function(result,finished)
                 local kind=type(result)=='table' and result.kind
@@ -211,7 +211,7 @@ local ok,reason=pcall(function()
                     end
                 end
                 return callback(result,finished)
-            end)
+            end,claim)
         end
     end
     local Loader=require('pluginloader');Loader.enabled_plugins,Loader.disabled_plugins,Loader.loaded_plugins={},{},{}

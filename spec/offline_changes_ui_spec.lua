@@ -266,6 +266,13 @@ expect(state.selected=='45' and state.snapshot.membership_pending and state.snap
 host=fixture();state.shelf_flag_change=shelf_journal('pinned','CB_import',true)
 state.shelf_flag_change.metadata.before='missing'
 expect(show(host) and state.items[3].mandatory=='Pin in WeRead · Needs review','missing old pin flag hid a pending change')
+host=fixture();state.reading_state_change=shelf_journal('reading','44',true,'prepared')
+expect(show(host),'could not open unsent shelf change')
+local prepared=state.items[3]
+prepared.callback()
+expect(host._offline_changes_menu._shelf_popup and host._offline_changes_menu._shelf_popup.ok_text=='Cancel unsent change',
+    'an unsent shelf change offered no offline cancellation')
+Changes.cancel(host)
 host=fixture();state.journal_error='finish_change';state.shelf_flag_change=shelf_journal('private','43',true)
 expect(show(host) and #state.items==4 and state.items[3].mandatory=='Make private · Needs review'
     and state.items[4].text=='Could not read saved shelf changes.','one unreadable journal hid other changes')

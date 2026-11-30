@@ -98,7 +98,7 @@ function M.open(host,id,resolving,expected)
         local text,label,queue,claim
         if plan.resolving then
             queue=offline.queue(host)
-            claim=Resolution.capture(queue,book_id,plan.metadata.before,plan.metadata.desired,plan.current_finished)
+            claim=Resolution.capture(queue,book_id,plan.metadata.before,plan.metadata.desired,plan.current_finished,plan.queue_token)
             if not plan.current_present then text=T(_('“%1” is currently outside the cloud bookshelf. Keep this current state and finish checking the previous change?'),title)
             elseif plan.current_finished==nil then text=T(_('The cloud did not provide a finished mark for “%1”. Keep this state and finish checking the previous change?'),title)
             else text=T(plan.current_finished and _('“%1” is currently marked finished. Keep this state and finish checking the previous change?')

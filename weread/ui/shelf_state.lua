@@ -77,6 +77,22 @@ function M.pending_changes(host)
     return records,unreadable
 end
 
+function M.cancel_prepared(host,account,expected)
+    if expected.phase~='prepared' or host.library_db:accountKey()~=account then return 'changed' end
+    local kind=expected.kind
+    local module=kind=='finish' and 'finish_change_store' or kind=='reading' and 'reading_state_change_store'
+        or (kind=='private' or kind=='pinned') and 'shelf_flag_change_store'
+    if not module then return 'changed' end
+    local journal=require('weread.lib.'..module):new(host.library_db,host.client)
+    local record,reason=journal:read()
+    if reason then return 'storage' end
+    if not Intent.matches(record,expected) then return 'changed' end
+    if journal:finish(record,'prepared',true) then return 'cancelled' end
+    record,reason=journal:read()
+    if not reason and not Intent.matches(record,expected) then return 'changed' end
+    return 'storage'
+end
+
 -- Only display fields cross the worker boundary. Prompts and dispatch still
 -- look up their own current records through the normal action handlers.
 function M.read(host,id,expected)

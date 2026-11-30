@@ -44,6 +44,20 @@ function library:open()
 end
 expect(not store:finish(record,'pending'),'failed commit reported success');library.open=open
 expect(store:owns(record,'pending'),'rollback lost intent');expect(store:finish(record,'pending'),'verified state not finished')
+local queue=require('weread.lib.finish_queue_store'):new(library,{kind='private'})
+local claim=assert(queue:transition(assert(queue:put('41',false,true)),'dispatching'))
+record=assert(store:begin(metadata,scope,store:read().revision,claim))
+expect(store:read().queue_token==claim.id and store:finish(record,'prepared',true) and not queue:get('41'),
+    'cancelling private reading did not retire its exact claim')
+claim=assert(queue:transition(assert(queue:put('41',false,true)),'dispatching'))
+record=assert(store:begin(metadata,scope,store:read().revision))
+expect(store:finish(record,'prepared',true) and queue:get('41').id==claim.id,
+    'legacy preparation cancelled an unlinked dispatch')
+record=assert(store:begin(metadata,scope,store:read().revision,claim))
+assert(queue:remove(claim))
+local replacement=assert(queue:transition(assert(queue:put('41',false,true)),'dispatching'))
+expect(store:finish(record,'prepared',true) and queue:get('41').id==replacement.id,
+    'cancellation removed a replacement claim with matching target')
 local db=assert(library:open());db:exec("UPDATE shelf_flag_write_state SET payload='{}' WHERE id=1");db:close()
 expect(not store:read() and not store:begin(metadata,scope,store:read() and 0),'corrupt intent replaced')
 ffi.C.munmap(memory,4096)

@@ -67,6 +67,7 @@ function M:prepare(id,guard,callback,resolving,kind,saved,expected)
         if saved and (plan.metadata.before~=before or plan.metadata.desired~=desired) then callback(nil,'saved_changed');return end
         local frozen={};for k,v in pairs(plan.metadata) do frozen[k]=v end
         job.metadata=frozen;job.observed=self.client:json_decode(self.client:json_encode(plan.observed));plan.resolving=resolving==true
+        plan.queue_token=job.record and job.record.queue_token
         job.current_present,job.current_private,job.current_pinned,job.position_unchanged=plan.current_present,plan.current_private,plan.current_pinned,plan.position_unchanged
         self.preview,self.preview_job=plan,job;callback(plan)
     end)
@@ -77,6 +78,7 @@ function M:preview_current(plan)
     local job=self.preview_job
     return self.preview==plan and job and self:current(job) and Contract.same(plan.metadata,job.metadata)
         and plan.resolving==(job.record~=nil)
+        and plan.queue_token==(job.record and job.record.queue_token)
         and plan.current_present==job.current_present and plan.current_private==job.current_private
         and plan.current_pinned==job.current_pinned and plan.position_unchanged==job.position_unchanged
 end
@@ -90,10 +92,10 @@ function M:accept_current(plan)
     local record=self.preview_job.record;local finished=self.journal:finish(record,record.phase)
     if finished then self.preview,self.preview_job=nil,nil end;return finished
 end
-function M:commit(plan,callback)
+function M:commit(plan,callback,claim)
     if self.job or not self:preview_current(plan) or self.preview_job.record then return false,'session_changed' end
     local job=self.preview_job;self.preview,self.preview_job=nil,nil
-    local record=self.journal:begin(job.metadata,job.access.scope,job.revision);if not record then return false,'storage' end
+    local record=self.journal:begin(job.metadata,job.access.scope,job.revision,claim);if not record then return false,'storage' end
     job.record=record;job.started=self.now();self.job=job
     local input={book_id=job.book_id,desired=job.metadata.desired}
     local called,started=pcall(self._worker,self,function()

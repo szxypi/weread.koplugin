@@ -161,4 +161,17 @@ function M:remove(expected)
         return true
     end)
 end
+
+-- These two operations run inside the write journal's SQLite transaction.
+function M:matches_claim(db,account,expected)
+    return matches(read(self,db,account,expected.book_id),expected,'dispatching')
+end
+
+function M:remove_linked_claim(db,account,book_id,id,desired)
+    local entry=read(self,db,account,book_id)
+    if not entry or entry.id~=id then return end
+    assert(entry.phase=='dispatching' and entry.desired==desired, 'finish_queue/replaced')
+    statement(db,'DELETE FROM '..self.table_name..' WHERE book_id=?',book_id)
+    assert(not read(self,db,account,book_id), 'finish_queue/readback')
+end
 return M

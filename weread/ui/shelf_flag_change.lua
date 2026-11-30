@@ -117,7 +117,7 @@ function M.open(host,id,resolving,kind,saved,expected)
             review_queue=Offline.queue(host,kind)
             local observed=plan.current_private
             if pin then observed=plan.current_pinned end
-            review_claim=Resolution.capture(review_queue,book_id,plan.metadata.before,plan.metadata.desired,observed)
+            review_claim=Resolution.capture(review_queue,book_id,plan.metadata.before,plan.metadata.desired,observed,plan.queue_token)
             if not plan.current_present then text=T(_('“%1” is currently outside the cloud bookshelf. Keep this current state and finish checking the previous change?'),title)
             elseif pin and plan.current_pinned==nil then text=T(_('The cloud did not provide a pin state for “%1”. Keep this state and finish checking the previous change?'),title)
             elseif pin then text=T(plan.current_pinned and _('“%1” is currently pinned in WeRead. Keep this state and finish checking the previous change?')
@@ -190,7 +190,7 @@ function M.open(host,id,resolving,kind,saved,expected)
                     if not queue:release_unsent(claim) then text_=message('storage',pin) end
                 end
                 finish(text_,book_id)
-            end)
+            end,claim)
             if not committed then finish(message(error_,pin),book_id) end
         end
         dialog=Confirm:new{text=text,ok_text=label,keep_dialog_open=true,ok_callback=accept,

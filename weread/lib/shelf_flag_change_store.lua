@@ -2,6 +2,7 @@
 -- Atomic FULL claims precede possible dispatch; pending never replays.
 local Contract=require('weread.lib.shelf_flag_change_contract')
 local Read=require('weread.lib.account_store_read')
+local Queue=require('weread.lib.finish_queue_store')
 local M={};M.__index=M
 local function integer(value) return type(value)=='number' and value>=0 and value%1==0 and value<=9007199254740990 end
 local function token(value) return type(value)=='string' and #value==32 and value:match('^[a-f0-9]+$') end
@@ -42,8 +43,9 @@ local function read(self,db,account)
         and value.revision==revision and (value.phase=='idle' or value.phase=='prepared' or value.phase=='pending'),'shelf_flag_store/invalid')
     local allowed={schema=true,revision=true,phase=true,account=true}
     if value.phase~='idle' then
-        allowed.id,allowed.epoch,allowed.metadata=true,true,true
-        assert(token(value.id) and integer(value.epoch) and Contract.valid_metadata(value.metadata),'shelf_flag_store/invalid')
+        allowed.id,allowed.epoch,allowed.metadata,allowed.queue_token=true,true,true,true
+        assert(token(value.id) and integer(value.epoch) and Contract.valid_metadata(value.metadata)
+            and (value.queue_token==nil or token(value.queue_token)),'shelf_flag_store/invalid')
     end
     for key in pairs(value) do assert(allowed[key],'shelf_flag_store/invalid') end
     return value
@@ -58,7 +60,7 @@ local function save(self,db,previous,value)
 end
 local function matches(value,record)
     return type(record)=='table' and value.phase~='idle' and value.account==record.account and value.id==record.id
-        and value.epoch==record.epoch and Contract.same(value.metadata,record.metadata)
+        and value.epoch==record.epoch and value.queue_token==record.queue_token and Contract.same(value.metadata,record.metadata)
 end
 function M:read()
     local value,reason,handled=Read.try(self.library,{'shelf_flag_write_state'},function(db,account) return read(self,db,account) end)
@@ -68,13 +70,18 @@ end
 function M:owns(record,phase)
     local value=self:read();return value~=nil and matches(value,record) and (phase==nil or value.phase==phase)
 end
-function M:begin(metadata,scope,revision)
+function M:begin(metadata,scope,revision,claim)
     if not Contract.valid_metadata(metadata) or not scope or not integer(scope.epoch) or not integer(revision) then return nil end
     local id=self.nonce();if not token(id) then return nil end
     return run(self,function(db,account)
         local previous=read(self,db,account);assert(previous.phase=='idle' and previous.revision==revision,'shelf_flag_store/replaced')
+        if claim then
+            assert(claim.book_id==metadata.book_id and claim.desired==metadata.desired
+                and Queue:new(self.library,{kind=metadata.kind}):matches_claim(db,account,claim),'shelf_flag_store/queue')
+        end
         local copy={};for k,v in pairs(metadata) do copy[k]=v end
-        return save(self,db,previous,{phase='prepared',id=id,epoch=scope.epoch,metadata=copy})
+        return save(self,db,previous,{phase='prepared',id=id,epoch=scope.epoch,metadata=copy,
+            queue_token=claim and claim.id})
     end,true)
 end
 function M:claim(record)
@@ -83,10 +90,17 @@ function M:claim(record)
         previous.phase='pending';return save(self,db,previous,previous)
     end,true)
 end
-function M:finish(record,phase)
+function M:finish(record,phase,remove_unsent_claim)
     if phase~='prepared' and phase~='pending' then return false end
     return run(self,function(db,account)
         local previous=read(self,db,account);assert(matches(previous,record) and previous.phase==phase,'shelf_flag_store/replaced')
+        if remove_unsent_claim then
+            assert(phase=='prepared' and previous.revision==record.revision,'shelf_flag_store/replaced')
+            if previous.queue_token then
+                local metadata=previous.metadata
+                Queue:new(self.library,{kind=metadata.kind}):remove_linked_claim(db,account,metadata.book_id,previous.queue_token,metadata.desired)
+            end
+        end
         return save(self,db,previous,{phase='idle'})
     end,true)~=nil
 end

@@ -8,7 +8,8 @@ local function expect(value)
     if not value then error('reading_state_change_ui:'..debug.getinfo(2,'l').currentline,0) end
 end
 local ok,reason=pcall(function()
-    local reopening=os.getenv('WEREAD_READING_CHANGE_REOPEN')=='1'
+    local stage=os.getenv('WEREAD_READING_CHANGE_REOPEN') or '0'
+    local reopening=stage~='0'
     local home=assert(os.getenv('KO_HOME'));local source=home..'/plugins/weread.koplugin'
     package.path=source..'/?.lua;'..package.path
     G_defaults=require('luadefaults'):open();G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
@@ -101,7 +102,8 @@ local ok,reason=pcall(function()
     local function tick() UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01) end
     local function wait(test) local deadline=socket.gettime()+45;while not test() do assert(socket.gettime()<deadline);tick() end end
     local function close_notice()
-        local top=UI:getTopmostVisibleWidget();if top and top~=plugin._shelf_state_menu and top~=plugin.ui then UI:close(top) end
+        local top=UI:getTopmostVisibleWidget()
+        if top and top~=plugin._shelf_state_menu and top~=plugin._offline_changes_menu and top~=plugin.ui then UI:close(top) end
     end
     local function row(menu,label)
         for _,item in ipairs(menu.item_table) do if item.text==tr(label) then return item end end
@@ -153,13 +155,53 @@ local ok,reason=pcall(function()
         return
     end
 
-    report.phase='offline_reopen'
     local before=state()
     local Changes=require('weread.ui.offline_changes')
-    local function open_offline_change()
+    local journal=require('weread.lib.reading_state_change_store'):new(plugin.library_db,plugin.client)
+    local finish=require('weread.lib.finish_change_store'):new(plugin.library_db,plugin.client)
+    local flag=require('weread.lib.shelf_flag_change_store'):new(plugin.library_db,plugin.client)
+    local queue=require('weread.lib.finish_queue_store'):new(plugin.library_db)
+    local function offline_menu()
         expect(Changes.show(plugin))
         local changes=assert(plugin._offline_changes_menu)
         wait(function() return not changes._offline_worker end)
+        return changes
+    end
+    if stage=='2' then
+        report.phase='cancel_unsent'
+        local changes=offline_menu()
+        local function prompt(kind)
+            local selected
+            for _,item in ipairs(changes.item_table) do
+                local record=item.offline_record
+                if record and record.kind==kind then expect(not selected);selected=item end
+            end
+            expect(selected and selected.mandatory:find(tr('Unsent'),1,true))
+            changes:onMenuSelect(selected)
+            local dialog=changes._shelf_popup
+            expect(dialog and dialog.ok_text==tr('Cancel unsent change'))
+            return dialog
+        end
+        expect(#changes.item_table==3 and journal:read().phase=='prepared' and queue:get('41').phase=='dispatching')
+        local dialog=prompt('reading');require('weread.ui.shelf_popup').close(changes)
+        dialog.ok_callback();expect(journal:read().phase=='prepared')
+        dialog=prompt('reading');dialog.ok_callback();wait(function() return not changes._offline_worker end)
+        expect(journal:read().phase=='idle' and #changes.item_table==2)
+        close_notice()
+        dialog=prompt('finish');dialog.ok_callback();wait(function() return not changes._offline_worker end)
+        expect(finish:read().phase=='idle' and not queue:get('41') and #changes.item_table==1)
+        close_notice()
+        dialog=prompt('private');expect(flag:claim(assert(flag:read())))
+        dialog.ok_callback();wait(function() return not changes._offline_worker end)
+        expect(flag:read().phase=='pending' and changes.item_table[1].mandatory:find(tr('Needs review'),1,true))
+        expect(state().requests==before.requests and state().posts==before.posts)
+        report.posts=before.posts;report.requests=before.requests;report.result='PASS';report.phase='complete'
+        return
+    end
+
+    report.phase='offline_reopen'
+    local function open_offline_change()
+        local changes=offline_menu()
         expect(#changes.item_table==1)
         local item=changes.item_table[1]
         expect(item.text=='合成普通书' and item.mandatory==require('ffi/util').template(tr('%1 · %2'),tr('Mark as started'),tr('Needs review')))
@@ -169,7 +211,6 @@ local ok,reason=pcall(function()
     end
     local menu=open_offline_change()
     expect(state().requests==before.requests and state().posts==before.posts)
-    local journal=require('weread.lib.reading_state_change_store'):new(plugin.library_db,plugin.client)
     local old=assert(journal:read());expect(old.phase=='pending' and old.metadata.book_id=='41')
     expect(journal:finish(old,'pending'))
     local replacement=assert(journal:begin(old.metadata,plugin.settings:get_auth_scope(),assert(journal:read()).revision))
@@ -192,7 +233,15 @@ local ok,reason=pcall(function()
     expect(cache:read('41').started==false)
     close_notice();require('weread.ui.shelf_state').cancel(plugin)
     local remote_state=state();expect(remote_state.forbidden==0 and remote_state.posts==7)
-    report.posts=remote_state.posts;report.requests=remote_state.requests;report.result='PASS';report.phase='complete'
+    local scope=assert(plugin.settings:get_auth_scope())
+    local progress={book={bookId='41',chapterUid=2,chapterIdx=2,chapterOffset=100,progress=37.5}}
+    local finish_plan=require('weread.lib.finish_change_contract').make(shelf(),progress,'41',true)
+    local flag_plan=require('weread.lib.shelf_flag_change_contract').make(shelf(),progress,'41',true)
+    local claim=assert(queue:transition(assert(queue:put('41',false,true)),'dispatching'))
+    expect(finish:begin(finish_plan.metadata,scope,finish:read().revision,claim))
+    expect(journal:begin(old.metadata,scope,journal:read().revision))
+    expect(flag:begin(flag_plan.metadata,scope,flag:read().revision))
+    report.posts=remote_state.posts;report.requests=remote_state.requests;report.result='PASS';report.phase='prepared_saved'
 end)
 if not ok then report.reason=tostring(reason):gsub('[\r\n]',' '):sub(1,150) end
 print('\nWEREAD_READING_CHANGE_RESULT='..json.encode(report))

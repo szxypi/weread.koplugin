@@ -57,7 +57,7 @@ function M:pump()
                 end
             end
             if self.notify then self.notify(phase,claim) end
-        end)
+        end,claim)
         if not committed then
             -- commit failure before worker startup cancels its prepared journal;
             -- its implementation cannot prove whether a worker began here.
