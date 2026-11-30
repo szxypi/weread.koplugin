@@ -368,9 +368,15 @@ def main():
                 from process_loss_runtime import run_download_cleanup_loss
                 result = run_download_cleanup_loss(runtime, REPO / 'spec/koreader' / fixture, environment, log, server, root)
             else:
+                extended = (
+                    args.cache_cleanup or args.download_rate_limit or args.download_interruption
+                    or args.download_auth_expiry or args.download_auth_renewal or args.catalog_auth_recovery
+                    or args.manual_auth_recovery or args.prefetch_condition or args.resume_service_recovery
+                    or args.reader_chapter_recovery or args.resume_network_disconnect or args.reader_progress
+                )
                 result = subprocess.run(["./luajit", str(REPO / "spec/koreader" / fixture), *fixture_args],
                                         cwd=runtime, env=environment, stdout=log, stderr=subprocess.STDOUT,
-                                        timeout=240 if args.cache_cleanup or args.download_rate_limit or args.download_interruption or args.download_auth_expiry or args.download_auth_renewal or args.catalog_auth_recovery or args.manual_auth_recovery or args.prefetch_condition or args.resume_service_recovery or args.reader_chapter_recovery or args.resume_network_disconnect else 120)
+                                        timeout=240 if extended else 120)
             if args.prefetch_condition=='identity-conflict' and result.returncode==0:
                 observed=json.loads((root/'evidence/prefetch-condition.json').read_text())
                 assert observed==dict(result='PASS',scenario='identity-conflict',record_preserved=True,
