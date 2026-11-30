@@ -452,12 +452,9 @@ local function accept_scan(owner,result,request)
     for _i,hit in ipairs(result.hits) do
         if type(hit)~='table' or hit.chapter_uid~=chapter.uid or type(hit.context)~='string'
             or #hit.context>1024 or not Target.row(owner.id,owner.keyword,hit) then return false end
-        if hit.checkpoint then
-            local target=request.checkpoint
-            if not target or not Search.valid_checkpoint(hit.checkpoint) or hit.checkpoint.kind~=target.kind
-                or hit.checkpoint.revision~=target.revision or hit.checkpoint.index~=target.index
-                or hit.checkpoint.slot~=target.slot then return false end
-        end
+        -- The scan can choose a different scoped plan. Opening the hit still
+        -- rechecks that exact receipt, file identity and source digest.
+        if hit.checkpoint and (not request.checkpoint or not Search.valid_checkpoint(hit.checkpoint)) then return false end
     end
     owner.unresolved=owner.unresolved+(result.unresolved or 0)
     owner.source_changed=owner.source_changed or result.source_changed

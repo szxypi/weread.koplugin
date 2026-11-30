@@ -60,6 +60,18 @@ local equivalent=Search.scan(continued,archive)
 expect(equivalent.complete and #equivalent.hits==7 and equivalent.capture_id==first.capture_id
     and equivalent.hits[1].offset==second.hits[1].offset and equivalent.hits[1].file_id~=second.hits[1].file_id,
     'same original text could not continue through a repacked EPUB')
+local primary_checkpoint={kind='standard',revision=string.rep('a',32),index=2}
+local alternate_checkpoint={kind='selected',revision=string.rep('b',32),index=1}
+local paused={book=input.book,chapter='2',paths={},checkpoint=primary_checkpoint,keyword='needle',
+    from=first.next_byte,capture_id=first.capture_id}
+local function read_paused(uid,checkpoint,use)
+    if use(Search.snapshot('/changed.epub',paused.book,uid,archive)) then return checkpoint end
+    if use(Search.snapshot('/repacked.epub',paused.book,uid,archive)) then return alternate_checkpoint end
+end
+local paused_result=Search.scan(paused,nil,read_paused)
+expect(paused_result.complete and #paused_result.hits==7 and paused_result.capture_id==first.capture_id
+    and paused_result.hits[1].offset==second.hits[1].offset and paused_result.hits[1].checkpoint==alternate_checkpoint,
+    'paused search did not resume the same original text and bind hits to the alternate checkpoint')
 continued.from,continued.capture_id=1,nil
 expect(#Search.scan(continued,archive).hits==30,'a new search excluded the changed source')
 files['/exact.epub']=fixture(input.book,'2','<html><body>'..table.concat(paragraphs,'',1,30)..'</body></html>')

@@ -15,7 +15,9 @@ local cache=settings:get('cache');cache.show_annotations=false;cache.auto_prefet
 local report=settings:get('read_report');report.enabled=false;settings:set('read_report',report);settings:flush()
 local scope=assert(settings:get_auth_scope())
 local resume_case=input.case=='resume_local' or input.case=='resume_online'
-local checkpoint_local=input.case=='checkpoint_local'
+local checkpoint_damaged=input.case=='checkpoint_damaged'
+local checkpoint_overlap=input.case=='checkpoint_overlap' or checkpoint_damaged
+local checkpoint_local=input.case=='checkpoint_local' or checkpoint_overlap
 local checkpoint_fallback=input.case=='checkpoint_fallback'
 local search_paused=checkpoint_local or checkpoint_fallback
 local checkpoint_kind=checkpoint_fallback and 'standard' or 'selected'
@@ -116,6 +118,8 @@ else
 end
 local checkpoint=input.case=='checkpoint' or input.case=='checkpoint_interrupt' or search_paused
 local checkpoint_plan,checkpoint_path,checkpoint_bytes
+local overlap_plan,overlap_path,overlap_bytes
+local damaged_path,damaged_bytes
 if checkpoint then
     local Content=require('weread.lib.content')
     local Source=require('weread.lib.position_source')
@@ -128,24 +132,39 @@ if checkpoint then
     local catalog={{chapterUid='37',chapterIdx=1,title='First chapter',wordCount=500},
         {chapterUid='38',chapterIdx=2,title='Second chapter',wordCount=500}}
     local row=catalog[2]
-    local plan_chapters=checkpoint_kind=='standard' and catalog or {row}
-    local plan_catalog=assert(Plan.standard_catalog(id,entry.book_version,plan_chapters))
-    local store=Plan:new(db,scope,checkpoint_kind)
-    local slot=search_paused and store:catalogSlot(plan_catalog) or nil
-    checkpoint_plan=assert(store:begin(plan_catalog,nil,nil,current,slot))
     local lease=assert(require('weread.lib.book_operation').prepare(Content.book_resolved_dir(settings,id,target)))
-    local marker=checkpoint_kind=='selected' and require('weread.lib.crypto').sha256_hex(store.account..':'..plan_catalog.reading_digest)
-    local workspace=assert(Content.open_full_download_workspace(settings,target,marker,nil,nil,slot))
-    workspace.checkpoint_scope=assert(store:checkpointScope(checkpoint_plan))
-    if search_paused then assert(Content.save_download_catalog(workspace,catalog,true)) end
-    assert(Content.save_full_download_css(workspace,''))
-    local source=assert(Source.capture(target,row,input.checkpoint_raw,input.checkpoint_format))
-    local receipt=assert(Content.store_position_source(workspace,target,row,source))
     local body=input.checkpoint_format=='web_txt' and Content.txt_to_xhtml(input.checkpoint_raw) or input.checkpoint_raw
-    local index=checkpoint_kind=='standard' and 2 or 1
-    assert(Content.save_full_download_chapter(workspace,row,index,body,entry.book_version,receipt))
-    checkpoint_path=assert(Content.full_download_checkpoint_path(workspace,row,index))
-    local file=assert(io.open(checkpoint_path,'rb'));checkpoint_bytes=file:read('*a');assert(file:close())
+    local function stage_checkpoint(kind,with_source)
+        local plan_chapters=kind=='standard' and catalog or {row}
+        local plan_catalog=assert(Plan.standard_catalog(id,entry.book_version,plan_chapters))
+        local store=Plan:new(db,scope,kind)
+        local slot=search_paused and store:catalogSlot(plan_catalog) or nil
+        local plan=assert(store:begin(plan_catalog,nil,nil,current,slot))
+        local marker=kind=='selected' and require('weread.lib.crypto').sha256_hex(store.account..':'..plan_catalog.reading_digest)
+        local workspace=assert(Content.open_full_download_workspace(settings,target,marker,nil,nil,slot))
+        workspace.checkpoint_scope=assert(store:checkpointScope(plan))
+        if search_paused then assert(Content.save_download_catalog(workspace,catalog,true)) end
+        assert(Content.save_full_download_css(workspace,''))
+        local receipt
+        if with_source then
+            local source=assert(Source.capture(target,row,input.checkpoint_raw,input.checkpoint_format))
+            receipt=assert(Content.store_position_source(workspace,target,row,source))
+        end
+        local index=kind=='standard' and 2 or 1
+        assert(Content.save_full_download_chapter(workspace,row,index,body,entry.book_version,receipt))
+        if checkpoint_damaged and kind=='standard' then
+            damaged_path=assert(Content.full_download_chapter_path(workspace,row,index))
+            local original=assert(io.open(damaged_path,'rb'))
+            local bytes=assert(original:read('*a'));assert(original:close())
+            damaged_bytes=string.char((bytes:byte(1)+1)%256)..bytes:sub(2)
+            local damaged=assert(io.open(damaged_path,'wb'));assert(damaged:write(damaged_bytes));assert(damaged:close())
+        end
+        local path=assert(Content.full_download_checkpoint_path(workspace,row,index))
+        local file=assert(io.open(path,'rb'));local bytes=file:read('*a');assert(file:close())
+        return plan,path,bytes
+    end
+    checkpoint_plan,checkpoint_path,checkpoint_bytes=stage_checkpoint(checkpoint_kind,true)
+    if checkpoint_overlap then overlap_plan,overlap_path,overlap_bytes=stage_checkpoint('standard',checkpoint_damaged) end
     lease:release()
     settings:set('books',{[id]=target});settings:flush()
     if not search_paused then assert(db:putChapters(id,catalog)) end
@@ -222,6 +241,9 @@ if search_paused then
     assert(checkpoints.has_workspace(host,book),'fixture workspace missing')
     local records=checkpoints.available(host,'42',book,function() return true end,nil,{probe_receipts=true})
     assert(records[input.uid],'fixture has no readable checkpoint')
+    if checkpoint_overlap then
+        assert(records[input.uid].kind=='standard','the full-book checkpoint did not take priority in the fixture')
+    end
 end
 local function open_paused_search_result(owner)
     wait(function() return owner.finished and not owner.job end)
@@ -233,6 +255,7 @@ local function open_paused_search_result(owner)
     assert(#owner.value==2 and native and standard,string.format(
         'search omitted the saved chapter from the paused ordinary download (results: %d, shared: %s)',
         #owner.value,tostring(host._cached_book_search_owner==owner)))
+    assert(standard.checkpoint.kind==checkpoint_kind and standard.checkpoint.revision==checkpoint_plan.revision)
     local tr=require('weread.lib.plugin_util').tr
     local choice
     for _,row in ipairs(owner.menu.item_table) do
@@ -251,6 +274,14 @@ local function open_paused_search_result(owner)
     local store=require('weread.lib.native_direct_batch_plan'):new(active.library_db,scope,checkpoint_kind)
     assert(store:read('42',function() return true end,checkpoint_plan.slot).revision==checkpoint_plan.revision)
     local file=assert(io.open(checkpoint_path,'rb'));assert(file:read('*a')==checkpoint_bytes and file:close())
+    if checkpoint_overlap then
+        local primary=require('weread.lib.native_direct_batch_plan'):new(active.library_db,scope,'standard')
+        assert(primary:read('42',function() return true end,overlap_plan.slot).revision==overlap_plan.revision)
+        local receipt=assert(io.open(overlap_path,'rb'));assert(receipt:read('*a')==overlap_bytes and receipt:close())
+    end
+    if damaged_path then
+        local damaged=assert(io.open(damaged_path,'rb'));assert(damaged:read('*a')==damaged_bytes and damaged:close())
+    end
     print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,visible=true,cross=true,checkpoint_kept=true})
 end
 if checkpoint_local then

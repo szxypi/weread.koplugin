@@ -226,8 +226,10 @@ function M.scan(input,read_archive,read_checkpoint)
                 if use(candidate) then break end
             end
         end
-        if not snapshot and input.checkpoint and read_checkpoint
-            and use(read_checkpoint(input.chapter,input.checkpoint)) then checkpoint=input.checkpoint end
+        if not snapshot and input.checkpoint and read_checkpoint then
+            checkpoint=read_checkpoint(input.chapter,input.checkpoint,use)
+            if snapshot and not M.valid_checkpoint(checkpoint) then return {error='invalid'} end
+        end
         if not snapshot then return {missing=true,source_changed=source_changed or nil,hits={}} end
         local record=snapshot.record
         local haystack=map.flat

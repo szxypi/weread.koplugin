@@ -182,9 +182,8 @@ function M.available(host,book_id,book,current,already_cached,options)
     local chapters={}
     local catalog,version,conflicting_order
     local skip=setmetatable({}, {__index=already_cached})
-    -- If both download types are paused, resolve overlaps before choosing
-    -- a receipt. An incomplete full-book copy must not hide the selection.
-    local probe_receipts=options.probe_receipts and plans and #plans==1
+    -- Search verifies the source and resolves duplicate receipts when it scans.
+    local probe_receipts=options.probe_receipts
     for _,plan in ipairs(plans or {}) do
         local entry={kind=plan.kind,book={bookId=id,title=book.title,author=book.author,
             intro=book.intro,cover=book.cover},record={revision=plan.revision,slot=plan.slot}}
@@ -259,23 +258,52 @@ end
 -- materialized only after the user selects a result.
 function M.search_reader(host,id,current)
     local book=Access.load_cached_book(host.settings,id)
-    local plans,lease={}
-    local function read(uid,candidate)
-        if not book or not current() then return end
-        local dir=root(host,book)
-        lease=lease or Operations.open(dir,false)
-        if not lease or not lease:owns() then return end
+    local dir=book and root(host,book)
+    local plans,lease,alternatives={}
+    local function live() return current() and lease:owns() end
+    local function load_plan(candidate)
         local key=candidate.kind..candidate.revision
         if plans[key]==nil then
             local entry=entry_for(book,id,candidate)
-            local target=Recovery.cachedTargets(host,entry,current)
+            local target=Recovery.cachedTargets(host,entry,live)
             local workspace=target and root(host,target.book)==dir and Recovery.checkpointWorkspace(host,entry,target)
             plans[key]=workspace and {target=target,workspace=workspace,css=Content.load_full_download_css(workspace)} or false
         end
-        local plan=plans[key]
+        return plans[key]
+    end
+    local function accept(plan,uid,candidate,use)
         local chapter=plan and plan.target.chapters[candidate.index]
-        if not chapter or chapter.chapterUid~=uid then return end
-        return Content.checkpoint_search_snapshot(plan.workspace,plan.target.book,chapter,candidate.index,plan.css)
+        if not live() or not chapter or chapter.chapterUid~=uid then return false end
+        local snapshot=Content.checkpoint_search_snapshot(plan.workspace,plan.target.book,chapter,candidate.index,plan.css)
+        return snapshot and live() and use(snapshot)
+    end
+    local function read(uid,candidate,use)
+        if not dir or not current() then return end
+        lease=lease or Operations.open(dir,false)
+        if not lease or not live() then return end
+        if accept(load_plan(candidate),uid,candidate,use) then return candidate end
+        -- A readable checkpoint may lack the original text needed for search.
+        -- Resolve other current plans only when the projected copy fails.
+        if not alternatives then
+            alternatives=M.find(host,id,nil,host.settings:get_auth_scope(),live) or {}
+        end
+        for _,other in ipairs(alternatives) do
+            if not live() then return end
+            if other.kind~=candidate.kind or other.revision~=candidate.revision or other.slot~=candidate.slot then
+                local plan=load_plan(other)
+                if plan then
+                    if not plan.indices then
+                        plan.indices={}
+                        for index,chapter in ipairs(plan.target.chapters) do plan.indices[chapter.chapterUid]=index end
+                    end
+                    local index=plan.indices[uid]
+                    if index then
+                        local ref={kind=other.kind,revision=other.revision,index=index,slot=other.slot}
+                        if accept(plan,uid,ref,use) then return ref end
+                    end
+                end
+            end
+        end
     end
     return read,function() if lease then lease:release() end end
 end
