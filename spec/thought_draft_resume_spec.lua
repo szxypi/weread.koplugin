@@ -13,7 +13,7 @@ package.preload['weread.lib.thought_edit_contract']=function() return {
     key=function(v) return type(v)=='string' and v~='' end,hash=function(v) return type(v)=='string' and #v==64 end} end
 local state
 local function copy(value) local out={};for k,v in pairs(value) do out[k]=v end;return out end
-package.preload['weread.lib.thought_edit_store']=function() return {new=function() return {
+package.preload['weread.lib.thought_edit_store']=function() return {MAX_DRAFTS=16,new=function() return {
     read=function() return copy(state.record) end,
     finish=function(_self,record,phase)
         assert(record.revision==state.record.revision and phase=='prepared')
@@ -73,6 +73,7 @@ local checks=0;local function expect(v,label) checks=checks+1;assert(v,label) en
 local function fixture()
     state={draft={draft_key='draft',token='v1',book_id='42',operation='create',reference_id='mark',base_hash='original',content='Saved draft'}}
     local host={client={},settings={},library_db={},ui={document={file='/unrelated'}}}
+    host.settings.data_dir='/isolated-weread-profile'
     function host.library_db:accountKey() return 'account' end
     function host.library_db:getChapters() return {} end
     function host.settings:auth_scope_matches() return true end
@@ -218,6 +219,56 @@ state.save_failed=false
 function host.library_db:accountKey() return 'other account' end
 Editor.wake(host,owner)
 expect(not owner.editor and state.saves==1 and not state.saved_body,'wake kept or wrote a draft after the account changed')
+local copied
+package.preload.device=function() return {hasClipboard=function() return true end,
+    input={setClipboardText=function(text) copied=text end}} end
+host,owner,current=fixture();resume_loaded(host,owner,current);state.save_failed=true
+owner.editor.input.input='Edited before closing the reader'
+Editor.cancel(host,owner)
+expect(not owner.editor and not state.saved_body and state.draft.token=='v1'
+    and state.message:find('recover the text',1,true),'forced close did not preserve recovery after a rejected write')
+local next_host,next_owner,next_current=fixture()
+next_owner.account='another account'
+function next_host.library_db:accountKey() return 'another account' end
+expect(open_list(next_host,next_owner,next_current) and #next_owner.editor.dialog.item_table==1
+    and next_owner.editor.dialog.item_table[1].text=='Saved draft','recovery appeared in the wrong account')
+Editor.cancel(next_host,next_owner)
+next_host,next_owner,next_current=fixture();next_host.settings.data_dir='/another-profile'
+expect(open_list(next_host,next_owner,next_current) and #next_owner.editor.dialog.item_table==1,
+    'recovery appeared in a different profile')
+Editor.cancel(next_host,next_owner)
+next_host,next_owner,next_current=fixture();next_owner.id=nil;state.error=true;state.save_failed=true
+expect(Editor.drafts(next_host,next_owner,next_current) and not next_owner.editor.draft_job
+    and next_owner.editor.dialog.item_table[2].text=='Saved local thought drafts','recovery needed a database read')
+next_owner.editor.dialog.item_table[1].callback()
+current_input=next_owner.editor.input
+expect(current_input.input=='Edited before closing the reader' and #current_input.buttons[1]==2,
+    'recovery changed the input or allowed submission without its source')
+current_input.buttons[2][1].callback()
+expect(copied==current_input.input and not state.saves,'copy did not preserve exact text without saving')
+current_input.buttons[1][1].callback()
+expect(next_owner.editor.input==current_input and state.save_expected=='v1','retry closed the editor or ignored its original token')
+current_input.input='Edited recovered draft'
+UI:close(current_input)
+expect(not next_owner.editor and Editor.drafts(next_host,next_owner,next_current),'widget teardown lost the recovery record')
+next_owner.editor.dialog.item_table[1].callback()
+expect(next_owner.editor.input.input=='Edited recovered draft','a second teardown did not replace the retained text')
+state.save_failed=false;state.error=false
+next_owner.editor.input.buttons[1][1].callback()
+expect(not next_owner.editor and state.saved_body=='Edited recovered draft' and state.save_expected=='v1'
+    and state.saved_binding[1]=='42' and open_list(next_host,next_owner,next_current),'successful retry did not retire the recovery')
+Editor.cancel(next_host,next_owner)
+host,owner,current=fixture();state.draft=nil
+start_loaded(host,owner,'create',owner.value.updated[1],current)
+owner.editor.input.input='Discarded unsaved recovery';state.save_failed=true
+UI:close(owner.editor.input)
+expect(Editor.drafts(host,owner,current),'new draft failure had no recovery')
+owner.editor.dialog.item_table[1].callback()
+owner.editor.input.buttons[1][2].callback();local discard_recovery=UI.top
+discard_recovery.ok_callback();UI:close(discard_recovery)
+expect(not owner.editor and state.save_expected==false and open_list(host,owner,current),
+    'discarding recovery wrote a new draft or left a duplicate in the list')
+Editor.cancel(host,owner)
 host,owner,current=fixture();state.draft.token='v2'
 expect(not resume_loaded(host,owner,current) and not owner.editor and state.message:find('changed',1,true),'stale token opened editor')
 host,owner,current=fixture();state.draft.book_id='43'
@@ -311,6 +362,12 @@ owner.editor.input.input='Old account text'
 host.settings.auth_scope_matches=function() return false end
 UI:close(owner.editor.input)
 expect(not state.saves and not owner.editor,'text from an old account was saved on close')
+expect(not Editor.drafts(host,owner,current) and not owner.editor,'an invalid scope opened recovered text')
+function host.settings:auth_scope_matches() return true end
+expect(Editor.drafts(host,owner,current),'the original account could not recover text after authorization returned')
+owner.editor.dialog.item_table[1].callback()
+expect(owner.editor.input.input=='Old account text' and not state.saves,'temporary scope failure lost text or wrote it automatically')
+Editor.cancel(host,owner)
 host,owner,current=fixture();owner.id='41'
 state.drafts={copy(state.draft),copy(state.draft)}
 local prefix=string.rep('字',57)..'\n😀🙂'
@@ -516,4 +573,26 @@ do
         else expect(not owner.editor and not state.lease_held,'replaced download opened an editor') end
     end
 end
+-- Isolate the recovery queue so earlier fixtures with open widgets cannot
+-- affect the capacity check.
+package.loaded['weread.ui.thought_editor']=nil
+local journal_module=require('weread.lib.thought_edit_store')
+journal_module.MAX_DRAFTS=2
+Editor=require('weread.ui.thought_editor')
+for _,body in ipairs({'First interrupted edit','Second interrupted edit'}) do
+    host,owner,current=fixture();assert(resume_loaded(host,owner,current))
+    owner.editor.input.input=body;state.save_failed=true
+    Editor.cancel(host,owner)
+end
+host,owner,current=fixture()
+expect(not resume_loaded(host,owner,current) and not owner.editor and state.message:find('before opening',1,true),
+    'opening another editor at capacity could discard an earlier recovery')
+expect(Editor.drafts(host,owner,current) and #owner.editor.dialog.item_table==3,
+    'recovery capacity hid an interrupted edit or the saved drafts')
+local recoveries=owner.editor.dialog.item_table
+expect(recoveries[1].text=='First interrupted edit' and recoveries[2].text=='Second interrupted edit',
+    'a later forced close overwrote earlier text')
+recoveries[1].callback();owner.editor.input.buttons[1][1].callback()
+expect(resume_loaded(host,owner,current),'saving a recovery did not free an editor slot')
+Editor.cancel(host,owner)
 print('thought_draft_resume_spec: '..checks..' checks')

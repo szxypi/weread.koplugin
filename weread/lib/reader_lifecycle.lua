@@ -463,6 +463,7 @@ function M:onCloseDocument()
     if self.cancelMPArticleExport then self:cancelMPArticleExport() end
     if self.cancelShelfState then self:cancelShelfState() end
     if self.closeReadingLanguageDocument then self:closeReadingLanguageDocument() end
+    local notebooks=package.loaded['weread.ui.notebook_catalog'];if notebooks then notebooks.cancel(self) end
     if self.cancelMyCloudMarks then self:cancelMyCloudMarks() end
     if self.cancelBookSearch then self:cancelBookSearch() end
     if self.cancelLocalNotesExport then self:cancelLocalNotesExport() end
@@ -560,6 +561,7 @@ function M:cancelOfflineShelfChecks()
 end
 
 function M:onCloseWidget()
+    local notebooks=package.loaded['weread.ui.notebook_catalog'];if notebooks then notebooks.cancel(self) end
     if self.closeCacheManagement then self:closeCacheManagement() end
     if self.cancelBookCacheCleanup then self:cancelBookCacheCleanup() end
     M.cancelOfflineShelfChecks(self)

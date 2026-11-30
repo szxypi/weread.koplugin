@@ -340,6 +340,56 @@ if input.mode:find('^selection_direct') then
                     elseif input.mode~='selection_direct_thought_web_index_changed' then
                         owner.editor.input:setInputText('Synthetic private thought')
                     end
+                    if input.mode=='selection_direct_thought_forced_close' then
+                        local Store=require('weread.lib.thought_edit_store')
+                        local journal=Store:new(host.library_db,host.client)
+                        local key=Store.draft_key(owner.id,'create',owner.reference.bookmarkId)
+                        assert(not journal:draft(key))
+                        local base_hash=owner.editor.base_hash
+                        local body='Synthesized multiline offline thought 😀\nReopen from the file manager.'
+                        owner.editor.input:setInputText(body)
+                        local write_draft=Store.save_draft
+                        Store.save_draft=function() return nil,'storage' end
+                        reader:onClose(false)
+                        assert(not owner.editor and not Reader.instance and not journal:draft(key))
+                        local cache=require('weread.lib.native_direct_cache')
+                        assert(cache.acquire(host.settings,scope.vid,owner.id)):release()
+                        local FM=require('apps/filemanager/filemanager')
+                        FM:showFiles(home);wait(function() return FM.instance and FM.instance.weread end)
+                        local next_host=FM.instance.weread;assert(next_host~=host and not next_host.ui.document)
+                        configure(next_host)
+                        local catalog=require('weread.ui.notebook_catalog')
+                        assert(catalog.show(next_host));local notebook=assert(next_host._notebook_owner)
+                        wait(function() return not notebook.context end)
+                        local drafts_action
+                        for _i,item in ipairs(notebook.menu.item_table) do
+                            if item.text==tr('Local thought drafts') then drafts_action=item.callback;break end
+                        end
+                        assert(drafts_action);drafts_action()
+                        local list=assert(notebook.editor and notebook.editor.dialog,
+                            'the file manager could not find the unsaved text')
+                        assert(list.item_table[1].mandatory==tr('Unsaved thought'))
+                        list.item_table[1].callback()
+                        local recovery=assert(notebook.editor.input)
+                        UI:forceRePaint()
+                        assert(recovery:getInputText()==body and not recovery.button_table:getButtonById('submit_thought'))
+                        assert(recovery.button_table:getButtonById('save_thought_draft')):onTapSelectButton()
+                        assert(notebook.editor.input==recovery and not journal:draft(key),'a failed retry lost the recovery text')
+                        Store.save_draft=write_draft
+                        local newer=assert(journal:save_draft(owner.id,'create',owner.reference.bookmarkId,
+                            base_hash,'Newer draft in SQLite',false))
+                        assert(recovery.button_table:getButtonById('save_thought_draft')):onTapSelectButton()
+                        assert(notebook.editor.input==recovery and recovery:getInputText()==body
+                            and journal:draft(key).token==newer.token,'recovery overwrote a newly saved draft')
+                        assert(journal:delete_draft(newer))
+                        assert(recovery.button_table:getButtonById('save_thought_draft')):onTapSelectButton()
+                        local draft=assert(journal:draft(key))
+                        assert(not notebook.editor and draft.content==body and draft.book_id==owner.id
+                            and draft.reference_id==owner.reference.bookmarkId and journal:read().phase=='idle')
+                        assert(journal:delete_draft(draft))
+                        print('WEREAD_POSITION_READER='..json.encode{ok=true,mode=input.mode})
+                        return
+                    end
                     if input.mode=='selection_direct_thought_suspend' then
                         local Store=require('weread.lib.thought_edit_store')
                         local journal=Store:new(host.library_db,host.client)

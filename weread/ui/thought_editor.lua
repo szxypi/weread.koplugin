@@ -7,6 +7,9 @@ local Store=require('weread.lib.thought_edit_store')
 local NetworkLink=require('weread.lib.network_link')
 local _=require('weread.lib.plugin_util').tr
 local M={}
+-- Reserve a slot while input is open, so closing a widget can always keep its
+-- text after a failed write. Slots survive ReaderUI/FileManager replacement.
+local recovery_slots={}
 function M.can_create(row,local_draft)
     if type(row)=='table' and row.selection then
         return require('weread.lib.selection_reference').valid(row,row.source and row.source.book_id,local_draft)
@@ -25,26 +28,34 @@ local function drafts_changed(host,book)
     local display=package.loaded['weread.ui.personal_marks']
     if display then display.drafts_changed(host,book) end
 end
+local function draft_book(ctx)
+    return ctx.draft_only and ctx.draft.book_id or ctx.owner.id
+end
 local function save(ctx,text)
     if ctx.operation=='delete' then return true end
     if not Contract.valid_content(text) then return false,'invalid_content' end
     if not local_current(ctx) then return false end
-    local book_id=ctx.draft_only and ctx.draft.book_id or ctx.owner.id
+    local book_id=draft_book(ctx)
     local draft=ctx.journal:save_draft(book_id,ctx.operation,ctx.reference_id,ctx.base_hash,text,ctx.draft and ctx.draft.token or false)
     if not draft then return false end
     ctx.draft,ctx.text,ctx.saved_input=draft,text,text
+    if ctx.recovery_slot then ctx.recovery_slot.content=nil end
     if ctx.draft_only or ctx.reference.selection then drafts_changed(ctx.host,book_id) end
     return true
 end
-local function save_input_changes(ctx,input)
-    local text=input:getInputText()
+local function save_input_changes(ctx,text)
     if text==ctx.saved_input then return true end
     return save(ctx,text)
 end
 local function save_on_close(ctx,input)
-    local saved,reason=save_input_changes(ctx,input)
-    if not saved and reason~='invalid_content' and local_current(ctx) then
-        ctx.host:showInfo(_('Could not save this draft. It may have changed elsewhere, or storage is full.'))
+    local text=input:getInputText()
+    local saved,reason=save_input_changes(ctx,text)
+    local slot=ctx.recovery_slot
+    if not saved and reason~='invalid_content' and slot and slot.account then
+        slot.content=text
+        slot.book_id,slot.operation,slot.reference_id,slot.base_hash=draft_book(ctx),ctx.operation,ctx.reference_id,ctx.base_hash
+        slot.token=ctx.draft and ctx.draft.token or false
+        ctx.host:showInfo(_('Draft could not be saved. Open Local thought drafts to recover the text before exiting KOReader.'))
     end
 end
 local function cancel_drafts_read(ctx)
@@ -57,6 +68,15 @@ end
 local function detach(ctx)
     if ctx.owner.editor~=ctx then return end
     ctx.owner.editor=nil;ctx.dialog=nil
+    local slot=ctx.recovery_slot
+    if slot then
+        ctx.recovery_slot=nil;slot.active=nil
+        if not slot.content then
+            for i,item in ipairs(recovery_slots) do
+                if item==slot then table.remove(recovery_slots,i);break end
+            end
+        end
+    end
     local prompt=ctx.close_prompt
     ctx.close_prompt=nil
     if prompt then UI:close(prompt) end
@@ -99,7 +119,7 @@ function M.suspend(host,owner)
     if not ctx.input or ctx.dialog~=ctx.input or not alive(ctx) or not local_current(ctx) then
         M.cancel(host,owner);return false
     end
-    if save_input_changes(ctx,ctx.input) then
+    if save_input_changes(ctx,ctx.input:getInputText()) then
         done(ctx);return false
     end
     -- Keep the live input only when its local checkpoint failed. The input
@@ -114,7 +134,7 @@ function M.wake(host,owner)
     if not alive(ctx) or not local_current(ctx) or not Popup.current(owner.menu,ctx.input) then
         done(ctx);return
     end
-    local saved,reason=save_input_changes(ctx,ctx.input)
+    local saved,reason=save_input_changes(ctx,ctx.input:getInputText())
     if not saved and not ctx.close_prompt then
         host:showInfo(_(reason=='invalid_content' and 'Thought draft text is empty or invalid.'
             or 'Could not save this draft. It may have changed elsewhere, or storage is full.'))
@@ -190,8 +210,14 @@ local function submit(ctx)
     end)
     if not started then failure(ctx,reason) end
 end
-local function show_input(ctx,title,input)
-    ctx.saved_input=input
+local function show_input(ctx,title,input,recovery)
+    if not recovery and #recovery_slots>=Store.MAX_DRAFTS then
+        message(ctx,'Recover or discard unsaved thoughts in Local thought drafts before opening another editor.');return
+    end
+    local slot=recovery or {account=ctx.owner.account,data_dir=ctx.host.settings.data_dir}
+    if not recovery then recovery_slots[#recovery_slots+1]=slot end
+    slot.active=true;ctx.recovery_slot=slot
+    ctx.saved_input=not recovery and input or nil
     local dialog
     local function valid() return not ctx.suspended and alive(ctx) and Popup.current(ctx.owner.menu,dialog) end
     local buttons={{id='save_thought_draft',text=_('Save local draft'),callback=function()
@@ -207,7 +233,7 @@ local function show_input(ctx,title,input)
     buttons[#buttons+1]={id='close',text=_('Close'),callback=function()
         if not valid() or ctx.close_prompt then return end
         if not local_current(ctx) then done(ctx);return end
-        local saved,reason=save_input_changes(ctx,dialog)
+        local saved,reason=save_input_changes(ctx,dialog:getInputText())
         if saved then done(ctx);return end
         local prompt
         prompt=require('ui/widget/confirmbox'):new{
@@ -219,6 +245,7 @@ local function show_input(ctx,title,input)
             ok_callback=function()
                 if ctx.close_prompt~=prompt or not valid() then return end
                 ctx.close_prompt=nil
+                slot.content=nil
                 done(ctx)
             end,
         }
@@ -230,9 +257,21 @@ local function show_input(ctx,title,input)
         ctx.close_prompt=prompt
         UI:show(prompt)
     end}
+    local rows={buttons}
+    if recovery then
+        local device=require('device')
+        if device.hasClipboard and device:hasClipboard() then
+            rows[2]={{id='copy_unsaved_thought',text=_('Copy thought text'),callback=function()
+                if not valid() or not local_current(ctx) then return end
+                local ok,copied=pcall(device.input.setClipboardText,dialog:getInputText())
+                ctx.host:showInfo(_(ok and copied~=false and 'Thought text copied.' or 'Could not copy thought text.'))
+            end}}
+        end
+    end
     dialog=require('weread.ui.thought_text').input{title=_(title),input=input,
-        input_type='text',allow_newline=true,use_available_height=true,buttons={buttons}}
+        input_type='text',allow_newline=true,use_available_height=true,buttons=rows}
     show(ctx,dialog,true)
+    if not ctx.input then detach(ctx) end
 end
 local function read_drafts(ctx,read,complete)
     cancel_drafts_read(ctx)
@@ -556,9 +595,8 @@ local function present_draft(ctx,preview,draft)
     dialog=require('weread.ui.thought_text').viewer{title=_('Local thought draft'),text=draft.content,buttons_table=buttons,add_default_buttons=true}
     show(ctx,dialog)
 end
-function M.drafts(host,owner,current,redraw)
-    if not current(host,owner) then return false end
-    local ctx=new_context(host,owner,current,redraw)
+local function show_saved_drafts(ctx)
+    local host,owner=ctx.host,ctx.owner
     return read_drafts(ctx,function()
         local values=ctx.journal:draft_previews()
         if not values then return nil end
@@ -589,5 +627,33 @@ function M.drafts(host,owner,current,redraw)
         menu=require('weread.ui.thought_text').menu{title=_('Local thought drafts'),item_table=items,is_popout=true,is_borderless=false}
         show(ctx,menu)
     end)
+end
+function M.drafts(host,owner,current,redraw)
+    if not current(host,owner) then return false end
+    local ctx=new_context(host,owner,current,redraw)
+    if not local_current(ctx) then done(ctx);return false end
+    local function available(slot)
+        return slot.content and not slot.active and slot.account==owner.account and slot.data_dir==host.settings.data_dir
+    end
+    local items,menu={}
+    for _i,slot in ipairs(recovery_slots) do
+        if available(slot) then
+            local preview=require('weread.lib.protocol').utf8_substr(slot.content,60):gsub('[%z%c]',' ')
+            items[#items+1]={text=preview,mandatory=_('Unsaved thought'),callback=function()
+                if not alive(ctx) or not local_current(ctx) or not Popup.current(owner.menu,menu) then return end
+                if not available(slot) then message(ctx,'This draft changed or is unavailable. Open local thought drafts again.');return end
+                ctx.draft_only=true;ctx.draft={book_id=slot.book_id,token=slot.token}
+                ctx.operation,ctx.reference_id,ctx.base_hash=slot.operation,slot.reference_id,slot.base_hash
+                show_input(ctx,'Recover unsaved thought',slot.content,slot)
+            end}
+        end
+    end
+    if #items==0 then return show_saved_drafts(ctx) end
+    items[#items+1]={text=_('Saved local thought drafts'),callback=function()
+        if alive(ctx) and local_current(ctx) and Popup.current(owner.menu,menu) then show_saved_drafts(ctx) end
+    end}
+    menu=require('weread.ui.thought_text').menu{title=_('Local thought drafts'),item_table=items,is_popout=true,is_borderless=false}
+    show(ctx,menu)
+    return true
 end
 return M
