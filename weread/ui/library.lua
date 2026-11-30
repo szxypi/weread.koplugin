@@ -3561,18 +3561,6 @@ local function resolve_cached_read(host,book,options,stamp)
             end
         end
     end
-    local function exact_copy(uid)
-        local mapped=mapped_copy(uid)
-        if mapped then return mapped end
-        for _,path in ipairs(full_paths) do
-            if path~=full_path and readable(path) then
-                local proof=claims.combined(book,path,claim_cache)
-                if proof and proof.items['chapter_'..uid] and body_readable(path,uid,proof) then
-                    return selected_combined(path,uid,proof)
-                end
-            end
-        end
-    end
     local cloud_hint=type(book_id)=='string' and book_id:sub(1,3)=='CB_' and book.cb_cloud_view_resume
     local hint=cloud_hint or book.unindexed_resume
     local account=host.library_db and host.library_db.accountKey and host.library_db:accountKey()
@@ -3592,15 +3580,20 @@ local function resolve_cached_read(host,book,options,stamp)
     end
     local hint_valid=not (options and options.skip_unindexed_resume) and hint and host.settings
         and Hint.valid(hint,tostring(book_id),account,host.settings:get('auth_epoch',0))
+    local confirmed_hint_uid
     if hint_valid then
         -- Catalog changes affect sync. KOReader's saved page belongs to the verified file.
         local mapped,alternate=ReadAccess.cached_chapter_candidates(cached_chapters,hint.chapter_uid)
         local paths,seen={},{}
         local function add(path,verify_combined)
-            if path and not seen[path] then
-                seen[path]=true
-                if readable(path) and (not verify_combined or claims.combined(book,path,claim_cache))
-                    and body_readable(path,hint.chapter_uid) then paths[#paths+1]=selected(path) end
+            if not path or seen[path] then return end
+            seen[path]=true
+            if readable(path) then
+                local proof=claims.combined(book,path,claim_cache)
+                if (not verify_combined or proof) and (not proof or proof.items['chapter_'..hint.chapter_uid])
+                    and body_readable(path,hint.chapter_uid,proof,proof~=nil) then
+                    paths[#paths+1]=selected(path)
+                end
             end
         end
         add(mapped)
@@ -3609,8 +3602,10 @@ local function resolve_cached_read(host,book,options,stamp)
         if #paths>0 then
             return {hint_field=cloud_hint and 'cb_cloud_view_resume' or 'unindexed_resume',copies=paths}
         end
-        if options and options.prefer_exact and hint.chapter_uid~=confirmed_missing_uid then
-            return {reason='resume_not_cached',uid=hint.chapter_uid}
+        if options and options.prefer_exact then
+            if hint.chapter_uid~=confirmed_missing_uid then return missing(hint.chapter_uid) end
+            -- Consent belongs to the local-only page that could not be opened.
+            confirmed_hint_uid=hint.chapter_uid
         end
     end
     local function local_catalog()
@@ -3620,41 +3615,59 @@ local function resolve_cached_read(host,book,options,stamp)
     end
     local has_mapped=type(cached_chapters)=='table' and next(cached_chapters)~=nil
     local wanted_uid=options and options.prefer_exact and (#full_paths>0 or has_mapped)
-        and exact_uid(book.chapters,local_catalog)
-    local fallback_combined
+        and (confirmed_hint_uid or exact_uid(book.chapters,local_catalog))
+    local combined_copies={}
     if readable(full_path) then
         local combined=wanted_uid and claims.combined(book,full_path,claim_cache)
         if not combined then return selected(full_path) end
-        if not combined.items['chapter_'..wanted_uid] then
-            fallback_combined=combined
-        elseif body_readable(full_path,wanted_uid,combined) then
+        if combined.items['chapter_'..wanted_uid] and body_readable(full_path,wanted_uid,combined,true) then
             if book.cached_full_book and full_path~=book.cached_full_book then
                 return selected_combined(full_path,wanted_uid,combined)
             end
             return selected(full_path)
         end
+        combined_copies[1]={path=full_path,proof=combined}
     end
     if wanted_uid then
-        local target=exact_copy(wanted_uid)
+        local target=mapped_copy(wanted_uid)
         if target then return target end
-    end
-    if fallback_combined and wanted_uid~=confirmed_missing_uid then return missing(wanted_uid) end
-
-    local function combined_fallback(uid)
-        if fallback_combined and fallback_combined.items['chapter_'..uid]
-            and body_readable(full_path,uid,fallback_combined,true) then
-            return selected_combined(full_path,uid,fallback_combined)
+        for _,path in ipairs(full_paths) do
+            if path~=full_path and readable(path) then
+                local proof=claims.combined(book,path,claim_cache)
+                if proof then
+                    if proof.items['chapter_'..wanted_uid] and body_readable(path,wanted_uid,proof,true) then
+                        return selected_combined(path,wanted_uid,proof)
+                    end
+                    combined_copies[#combined_copies+1]={path=path,proof=proof}
+                end
+            end
         end
     end
 
-    if not has_mapped and not fallback_combined then return unavailable() end
+    local function combined_fallback(uid)
+        for _,copy in ipairs(combined_copies) do
+            if copy.proof.items['chapter_'..uid] and body_readable(copy.path,uid,copy.proof,true) then
+                return selected_combined(copy.path,uid,copy.proof)
+            end
+        end
+    end
+
+    if not has_mapped and #combined_copies==0 then return unavailable() end
+    local function fallback_or_warning(copy)
+        if wanted_uid and wanted_uid~=confirmed_missing_uid then return missing(wanted_uid) end
+        return copy
+    end
+    local function resume_index(catalog)
+        return confirmed_hint_uid and Reading.resume_index(catalog,{chapter_uid=confirmed_hint_uid})
+            or Reading.resume_index(catalog,book,nil,account)
+    end
 
     local chapters=book.chapters
     local catalog_checked=false
     local function load_chapters()
         if catalog_checked then return chapters end
         catalog_checked=true
-        if stamp and fallback_combined and not resume_catalog then
+        if stamp and #combined_copies>0 and not resume_catalog then
             chapters,resume_catalog=require('weread.lib.cached_catalog_snapshot').read(host,book,stamp,true)
             return chapters
         end
@@ -3666,7 +3679,7 @@ local function resolve_cached_read(host,book,options,stamp)
         return chapters
     end
 
-    if wanted_uid and wanted_uid~=confirmed_missing_uid then
+    if #combined_copies==0 and wanted_uid and wanted_uid~=confirmed_missing_uid then
         local ambiguous_target=unverified_mapping
         for _id,path in pairs(cached_chapters) do
             if usable(_id,path) then return missing(wanted_uid) end
@@ -3675,7 +3688,7 @@ local function resolve_cached_read(host,book,options,stamp)
     end
     chapters=load_chapters()
     if type(chapters) == "table" then
-        local target_index=Reading.resume_index(chapters,book,nil,account)
+        local target_index=resume_index(chapters)
         if not target_index and tonumber(book.progress) then
             local progress = math.max(0, math.min(100, tonumber(book.progress)))
             target_index = math.floor(progress / 100 * math.max(0, #chapters - 1)) + 1
@@ -3698,7 +3711,7 @@ local function resolve_cached_read(host,book,options,stamp)
                 if before>=1 then copy=cached_at(before) end
                 if not copy and after<=length then copy=cached_at(after) end
             end
-            if copy then return copy end
+            if copy then return fallback_or_warning(copy) end
         end
     end
 
@@ -3712,18 +3725,19 @@ local function resolve_cached_read(host,book,options,stamp)
             return mapped_selection(candidate.path,candidate.uid)
         end
     end
-    local preferred=Reading.resume_index(fallback_paths,book,nil,account) or 1
+    local preferred=resume_index(fallback_paths) or 1
     local fallback=openable(fallback_paths[preferred])
-    if fallback then return fallback end
+    if fallback then return fallback_or_warning(fallback) end
     for index,candidate in ipairs(fallback_paths) do
         fallback=index~=preferred and openable(candidate)
-        if fallback then return fallback end
+        if fallback then return fallback_or_warning(fallback) end
     end
-    if fallback_combined then
-        for _,item in ipairs(fallback_combined.order) do
+    for _,copy in ipairs(combined_copies) do
+        for _,item in ipairs(copy.proof.order) do
             local uid=item:match('^chapter_(.+)$')
-            fallback=uid and combined_fallback(uid)
-            if fallback then return fallback end
+            if uid and body_readable(copy.path,uid,copy.proof,true) then
+                return fallback_or_warning(selected_combined(copy.path,uid,copy.proof))
+            end
         end
     end
     return unavailable()

@@ -18,8 +18,11 @@ return function(reader,host,book,id,pump,clean,set_offline)
     local text4='<p>'..string.rep('这是第四章的合成正文。',180)..'</p><p>'..resume_quote..'</p>'
     local Source=require('weread.lib.position_source')
     local source4={['4']=assert(Source.capture(copy,chapters[4],'<html><body>'..text4..'</body></html>','web_xhtml'))}
+    local sources={['1']=assert(Source.capture(copy,chapters[1],'<html><body>'..text2..'</body></html>','web_xhtml')),
+        ['2']=assert(Source.capture(copy,chapters[2],'<html><body>'..text2..'</body></html>','web_xhtml')),
+        ['4']=source4['4']}
     local combined=Content.save_book_epub(host.settings,copy,selected,{['1']=text2,['2']=text2,['4']=text4},
-        'synthetic-navigation',{},'',png,Identity.capture(copy),source4)
+        'synthetic-navigation',{},'',png,Identity.capture(copy),sources)
     -- A stale single-chapter mapping must not hide the verified combined EPUB.
     copy.cached_full_book=combined;copy.cached_file=combined
     copy.cached_chapters={['2']=combined,['4']=combined..'.missing'}
@@ -504,6 +507,49 @@ return function(reader,host,book,id,pump,clean,set_offline)
         and fallback_state.unindexed_resume and fallback_state.unindexed_resume.chapter_uid=='4',
         'confirmed combined fallback lost the pending position or failed to remember the local page')
     print('PASS: confirmed offline fallback selects the nearest chapter in a combined EPUB')
+
+    local damaged_path=combined..'.damaged-chapter.epub'
+    local chapter_two=assert(require('weread.lib.cached_book_search').snapshot(combined,id,'2')).record
+    local local_page_hint=assert(require('weread.lib.unindexed_resume').make({
+        book_id=id,chapter_uid='2',file_id=chapter_two.file_id,raw_sha256=chapter_two.raw_sha256,
+        basis=Source.coordinate_basis(chapter_two.format),upload_verified=false,
+    },id,owner,host.settings:get('auth_epoch',0)))
+    local recovery_cases={
+        {wanted=2,saved_uid='1',legacy=damaged_path,path=damaged_path},
+        {wanted=5,saved_uid='4',legacy=backup,path=backup},
+        {wanted=1,saved_uid='1',legacy=damaged_path,path=damaged_path,hint=local_page_hint},
+    }
+    for _,case in ipairs(recovery_cases) do
+        switch_to_successor()
+        local current_book=assert(host.settings:get_book(id))
+        current_book.cached_full_book=damaged_path
+        current_book.cached_file=case.legacy
+        current_book.cached_chapters={}
+        local all_books=host.settings:get('books',{})
+        all_books[id]=current_book;host.settings:set('books',all_books);host.settings:flush()
+        assert(host.settings:patch_reading_state(id,{unindexed_resume=case.hint or false,
+            pending_upload_position={book_id=id,chapter_uid=case.wanted,chapter_idx=case.wanted,percent=61},
+            pending_upload_account=owner}))
+        select_home_book()
+        pump(function() return host._missing_resume_confirmation~=nil end)
+        host._missing_resume_confirmation.dialog.cancel_callback()
+        assert(Reader.instance==reader and reader.document.file==successor
+            and host.settings:get_book(id).pending_upload_position.chapter_uid==case.wanted,
+            'cancelling recovery changed the open book or pending chapter')
+        select_home_book()
+        pump(function() return host._missing_resume_confirmation~=nil end)
+        host._missing_resume_confirmation.dialog.ok_callback()
+        pump(function() return Reader.instance and Reader.instance.document.file==case.path end)
+        reader=assert(Reader.instance);host=assert(reader.weread)
+        local wanted_page=assert(Dom.chapter_start(reader.document,id,case.saved_uid))
+        pump(function() return reader.document:isXPointerInCurrentPage(wanted_page) end)
+        local preserved=assert(host.settings:get_book(id))
+        assert(preserved.pending_upload_position.chapter_uid==case.wanted
+            and preserved.pending_upload_position.percent==61 and preserved.unindexed_resume.chapter_uid==case.saved_uid
+            and preserved.cached_full_book==damaged_path and preserved.cached_file==case.legacy,
+            'offline recovery did not preserve the pending position and original files')
+    end
+    print('PASS: offline home skips a damaged resume member and checks nearby chapters across registered EPUBs')
 
     assert(host.settings:patch_reading_state(id,{pending_upload_position=before.pending_upload_position or false,
         pending_upload_account=before.pending_upload_account or false,last_local_position=before.last_local_position or false,

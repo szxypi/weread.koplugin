@@ -995,7 +995,7 @@ expect(not first_intent() and promoted(),'later chapter selection did not supers
 
 local old_claims=package.loaded['weread.lib.chapter_cache_claim']
 local old_navigation=package.loaded['weread.ui.combined_chapter_navigation']
-local proof={kind='combined',items={chapter_2=true},file_id='sealed'}
+local proof={kind='combined',items={chapter_2=true},order={'chapter_2'},file_id='sealed'}
 local single_valid=false
 package.loaded['weread.lib.chapter_cache_claim']={
     combined=function(_,path) if path=='/cache/full.epub' then return proof end end,
@@ -1024,7 +1024,7 @@ navigated=nil;opened_path=nil;single_valid=true
 host:openChapter(selected_book,selected_chapter)
 expect(not navigated and opened_path=='/cache/missing.epub',
     'verified single chapter lost priority to a different combined book')
-navigated=nil;single_valid=false;proof.items={chapter_4=true};single_download_options=nil
+    navigated=nil;single_valid=false;proof.items,proof.order={chapter_4=true},{'chapter_4'};single_download_options=nil
 host:openChapter(selected_book,selected_chapter)
 expect(not navigated and single_download_options and single_download_options.single_chapter,
     'combined book without the target bypassed the ambiguous-cache warning')
@@ -1046,7 +1046,32 @@ do
     navigated=nil
     expect(host:openBookForReading(selected_book,true,{prefer_exact=true,confirmed_missing_uid='2'})
         and navigated and navigated.uid=='4','a damaged member hid another readable chapter in the same EPUB')
+    proof.items,proof.order={chapter_2=true,chapter_4=true,chapter_8=true},{'chapter_8','chapter_2','chapter_4'}
+    claim.chapter_readable=function(_,_,chapter_uid) return chapter_uid~='2' end
+    navigated=nil
+    local readable,cache_reason,missing_uid=host:openBookForReading(selected_book,true,{prefer_exact=true})
+    expect(not readable and cache_reason=='resume_not_cached' and missing_uid=='2' and not navigated,
+        'a damaged resume chapter hid healthy members of the same EPUB')
+    expect(host:openBookForReading(selected_book,true,{prefer_exact=true,confirmed_missing_uid='2'})
+        and navigated and navigated.uid=='8','consent did not open a healthy adjacent chapter')
+    selected_book.chapter_uid=4
+    selected_book.unindexed_resume=assert(require('weread.lib.unindexed_resume').make({
+        book_id=selected_book.book_id,chapter_uid='2',file_id=string.rep('b',64),raw_sha256=string.rep('c',64),
+        basis='filtered_xhtml_utf16',upload_verified=false,
+    },selected_book.book_id,hint_owner,host.settings:get('auth_epoch',0)))
+    current_owner=hint_owner
+    navigated=nil
+    expect(host:openBookForReading(selected_book,true,{prefer_exact=true,confirmed_missing_uid='2'})
+        and navigated and navigated.uid=='8' and not opened_path,
+        'a confirmed damaged local-only chapter reopened an older position instead of the closest available chapter')
+    selected_book.unindexed_resume=nil
+    selected_book.chapter_uid=2
+    current_owner='account-a'
+    claim.chapter_readable=function() return false end
+    readable,cache_reason=host:openBookForReading(selected_book,true,{prefer_exact=true})
+    expect(not readable and cache_reason=='damaged_cache','fully damaged EPUB still prompted to open a cached chapter')
     claim.chapter_readable=chapter_readable
+    proof.items,proof.order={chapter_4=true,chapter_8=true},{'chapter_4','chapter_8'}
     selected_book.chapters={}
     navigated=nil
     expect(host:openBookForReading(selected_book,true,{prefer_exact=true,confirmed_missing_uid='2'})

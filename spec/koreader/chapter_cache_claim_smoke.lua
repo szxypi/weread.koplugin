@@ -481,9 +481,9 @@ return function(reader,host,book,id,path,dir,pump)
     UI:close(picker)
     shadow.cached_full_book=missing_body
     shadow.cached_chapters['2']=missing_body
-    available,reason=host:openBookForReading(shadow,true,{prefer_exact=true})
-    assert(not available and reason=='damaged_cache' and not opened,
-        'automatic fallback reused the combined file at the same damaged position')
+    available,reason,uid=host:openBookForReading(shadow,true,{prefer_exact=true})
+    assert(not available and reason=='resume_not_cached' and uid=='4' and not opened,
+        'automatic fallback did not ask before leaving the damaged chapter')
     local opened_intact=false
     navigation.open=function(_,_,target,candidate)
         opened_intact=target==chapters[2] and candidate==missing_body
