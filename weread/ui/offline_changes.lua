@@ -102,7 +102,9 @@ local function read(host,owner,modules)
         local slot
         for index,queued in ipairs(records) do
             local value=queued.value
-            if not queued.journal and queued.kind==intent.kind and value.phase=='dispatching'
+            local linked_reading=queued.kind=='reading' and intent.phase=='prepared' and value.phase=='queued'
+                and value.id==intent.queue_token
+            if not queued.journal and queued.kind==intent.kind and (value.phase=='dispatching' or linked_reading)
                 and value.book_id==intent.book_id and value.desired==intent.desired
                 and (value.id==intent.queue_token or not intent.queue_token and intent.phase=='pending' and value.before==intent.before) then
                 intent.title=value.title
@@ -160,7 +162,7 @@ function M.show(host)
     end
     local modules={
         finish=require('weread.ui.finish_offline'),membership=require('weread.ui.membership_offline'),
-        pinned=flag_module('pinned'),private=flag_module('private'),
+        pinned=flag_module('pinned'),private=flag_module('private'),reading=flag_module('reading'),
     }
     local menu,load,note_owner
     local function active()
@@ -284,9 +286,8 @@ function M.show(host)
         if key=='text' then return record.title or T(_('Book ID: %1'),entry.book_id) end
         if key=='mandatory' then
             local label=note_action(record)
-            local flag=record.kind=='pinned' or record.kind=='private'
+            local flag=record.kind=='pinned' or record.kind=='private' or record.kind=='reading'
             local action=label and _(label) or record.kind=='finish' and (entry.desired and _('Mark finished') or _('Mark unfinished'))
-                or record.kind=='reading' and (entry.desired and _('Mark as started') or _('Mark as not started'))
                 or flag and FlagOffline.action(record.kind,entry.desired)
                 or (entry.desired and _('Add to shelf') or _('Remove from shelf'))
             local status=_(entry.phase=='queued' and (flag and 'Awaiting confirmation' or 'Pending sync')

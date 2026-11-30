@@ -43,7 +43,8 @@ def main():
                        WEREAD_READING_CHANGE_SHOTS=str(shots))
             command = [str(args.koreader.resolve() / 'luajit'), str(repo / 'spec/koreader/reading_state_change_ui_probe.lua')]
             report['stages'] = []
-            for reopening, phase in (('0', 'pending_saved'), ('1', 'prepared_saved'), ('2', 'complete')):
+            for reopening, phase in (('0', 'pending_saved'), ('1', 'prepared_saved'), ('2', 'complete'),
+                                     ('3', 'requests_saved'), ('4', 'requests_reviewed')):
                 code, out, repaint = run_child(command, env | {'WEREAD_READING_CHANGE_REOPEN': reopening},
                                                b'', args.koreader.resolve(), timeout=150)
                 if len(out) > 4 * 1024 * 1024 or out.count(FRAME) != 1:

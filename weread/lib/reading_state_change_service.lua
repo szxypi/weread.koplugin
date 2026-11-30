@@ -25,7 +25,7 @@ function M:_worker(task,callback)
     self.worker=self.worker or require('weread.lib.memory_worker'):new{scheduler=self.scheduler,codec=self.client,max_bytes=8*1024*1024}
     return self.worker:start(task,callback)
 end
-function M:prepare(id,guard,callback,resolving,desired,expected)
+function M:prepare(id,guard,callback,resolving,desired,expected,saved_request)
     if self.job or self.preview then return false,'busy' end
     local selected=Access.capture(self.settings,self.store);if not selected or selected.renewal_pending then return false,'login' end
     local record,reason=self.journal:read();if not record then return false,reason end
@@ -34,7 +34,8 @@ function M:prepare(id,guard,callback,resolving,desired,expected)
     elseif record.phase~='idle' then return false,'pending' end
     if not Contract.id(id) or not guard() then return false,'unavailable' end
     self.last_snapshot=nil
-    local job={book_id=id,guard=guard,access=selected,started=self.now(),record=resolving and record or nil,revision=record.revision}
+    local job={book_id=id,guard=guard,access=selected,started=self.now(),record=resolving and record or nil,
+        revision=record.revision,saved_request=saved_request}
     self.job=job
     local called,started=pcall(self._worker,self,function()
         if not resolving then
@@ -83,7 +84,8 @@ end
 function M:commit(plan,callback)
     if self.job or not self:preview_current(plan) or self.preview_job.record then return false,'session_changed' end
     local job=self.preview_job;self.preview,self.preview_job=nil,nil
-    local record=self.journal:begin(job.metadata,job.access.scope,job.revision);if not record then return false,'storage' end
+    local record=self.journal:begin(job.metadata,job.access.scope,job.revision,job.saved_request)
+    if not record then return false,'storage' end
     job.record=record;job.started=self.now();self.job=job
     local input={book_id=job.book_id,desired=job.metadata.desired}
     local called,started=pcall(self._worker,self,function()
@@ -106,7 +108,7 @@ function M:commit(plan,callback)
         end
         local finished=false
         if confirmed then finished=self:_save(result.observed) and self.journal:finish(record,'pending')
-        elseif unsent then finished=self.journal:finish(record,'prepared') end
+        elseif unsent then finished=self.journal:finish(record,'prepared',noop) end
         callback(valid and result or {kind='unconfirmed',attempted=true},finished==true)
     end)
     if not called or not started then self:cancel();return false,'unavailable' end

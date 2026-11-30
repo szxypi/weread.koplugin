@@ -7,6 +7,8 @@ package.loaded['ui/widget/confirmbox']={new=function(_,options) return options e
 package.loaded['ffi/util']={template=function(value,arg) return (value:gsub('%%1',function() return tostring(arg) end)) end}
 package.loaded['weread.lib.plugin_util']={tr=function(value) return value end}
 package.loaded['weread.ui.offline_paused']={wake=function() end}
+package.loaded['weread.ui.shelf_flag_offline']={get=function() end,
+    open=function(host,id,kind) host.saved_target={id,kind};return true end}
 local shelf_open=0
 package.loaded['weread.ui.shelf_state']={show=function() shelf_open=shelf_open+1 end}
 package.loaded['weread.ui.finish_offline']={cancel_sync=function() end}
@@ -93,7 +95,8 @@ host,state=fixture();host.shelf_membership={pending=function() return nil,'stora
 assert(not Change.open(host,'41') and not state.prepared
     and state.notices[1]=='Could not check previous shelf changes. Check storage and try again.')
 host,state=fixture();state.online=false
-assert(not Change.open(host,'41') and state.offline and not state.prepared)
+assert(Change.open(host,'41') and host.saved_target[1]=='41' and host.saved_target[2]=='reading' and not state.prepared)
+assert(not Change.open(host,'41',true) and state.offline and not state.prepared)
 host,state=fixture();state.pending={phase='pending'}
 assert(Change.block(host) and #state.notices==1)
 host,state=fixture();state.error='storage';assert(Change.block(host)

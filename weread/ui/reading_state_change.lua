@@ -2,6 +2,7 @@ local UI=require('ui/uimanager')
 local Confirm=require('ui/widget/confirmbox')
 local _=require('weread.lib.plugin_util').tr
 local Paused=require('weread.ui.offline_paused')
+local Offline=require('weread.ui.shelf_flag_offline')
 local T=require('ffi/util').template
 local M={}
 local function service(host)
@@ -51,7 +52,33 @@ local function message(reason)
     if reason=='pending' then return _('A previous started-reading change is unconfirmed. Check it before making another change.') end
     return _('Could not prepare or save the started-reading change. Check E-Ink login, network and storage, then try again.')
 end
-function M.open(host,id,resolving,expected)
+function M.network_disconnected(host)
+    local ctx=host._reading_state_change_ui
+    if not ctx then return end
+    local owned=current(host,ctx)
+    M.cancel(host)
+    if owned then
+        require('weread.ui.shelf_state').show(host,ctx.cache_id)
+        host:showInfo(_('Connection interrupted. Saved changes are kept.'))
+    end
+end
+function M.open(host,id,resolving,expected,saved_request)
+    if not host:isNetworkConnected() then
+        if not resolving and not saved_request then return Offline.open(host,id,'reading') end
+        host:showOffline(_('Shelf status'));return false
+    end
+    if not resolving then
+        local queued,reason=Offline.get(host,id,'reading')
+        if reason then host:showInfo(message(reason));return false end
+        if saved_request then
+            if not queued or queued.phase~='queued' or queued.id~=saved_request.id or queued.account~=saved_request.account
+                or queued.before~=saved_request.before or queued.desired~=saved_request.desired
+                or queued.created_at~=saved_request.created_at then host:showInfo(message('changed'));return false end
+            saved_request=queued
+        elseif queued then
+            return Offline.open(host,id,'reading')
+        end
+    end
     local reading=package.loaded['weread.ui.reading_state']
     if reading then reading.cancel(host) end
     local member_offline=package.loaded['weread.ui.membership_offline']
@@ -79,7 +106,6 @@ function M.open(host,id,resolving,expected)
                 or 'Could not check previous shelf changes. Check storage and try again.'));return false
         end
     end
-    if not host:isNetworkConnected() then host:showOffline(_('Shelf status'));return false end
     local task=service(host);local ctx={owner=scope(host)}
     ctx.cache=require('weread.lib.reading_state_cache'):new(host.library_db,ctx.owner.account)
     local pending_record=resolving and task:pending()
@@ -100,8 +126,11 @@ function M.open(host,id,resolving,expected)
     local function apply()
         if task.last_snapshot then host:applyShelfSnapshot(task.last_snapshot.books,task.last_snapshot.archive) end
     end
+    local function connected() return current(host,ctx) and host:isNetworkConnected() end
     busy(_('Checking started-reading status and position…'))
-    local started,reason=task:prepare(id,function() return current(host,ctx) end,function(plan,why)
+    local desired
+    if saved_request then desired=saved_request.desired end
+    local started,reason=task:prepare(id,connected,function(plan,why)
         if not current(host,ctx) then return end
         if not plan then finish(message(why));return end
         if host.busy_message==ctx.busy then host:closeBusy() end;ctx.busy=nil
@@ -120,6 +149,9 @@ function M.open(host,id,resolving,expected)
             end
             if not plan.position_unchanged then text=text..'\n\n'.._('The reading position has changed or could not be checked. Ending this check does not restore the earlier position.') end
             label=_('Keep current reading status')
+        elseif saved_request and plan.metadata.before==plan.metadata.desired then
+            text=_('WeRead already has the requested started-reading status. Remove the saved request?')
+            label=_('Remove saved change')
         else
             text=T(plan.metadata.desired and _('Mark “%1” as started? WeRead may change the start time or reading history. Reading position is checked separately.')
                 or _('Mark “%1” as not started? WeRead may change the start time or reading history. Reading position is checked separately.'),title)
@@ -127,7 +159,7 @@ function M.open(host,id,resolving,expected)
         end
         local dialog
         local function accept()
-            if not current(host,ctx) or ctx.dialog~=dialog or not task:preview_current(plan) then return end
+            if not connected() or ctx.dialog~=dialog or not task:preview_current(plan) then return end
             ctx.dialog=nil;UI:close(dialog)
             if plan.resolving then
                 local final
@@ -135,7 +167,7 @@ function M.open(host,id,resolving,expected)
                     ok_text=_('Keep current reading status'),keep_dialog_open=true,
                     cancel_callback=function() if ctx.dialog==final then M.cancel(host) end end,
                     ok_callback=function()
-                        if ctx.dialog~=final or not current(host,ctx) then return end
+                        if ctx.dialog~=final or not connected() then return end
                         ctx.dialog=nil;UI:close(final)
                         local accepted=task:accept_current(plan)
                         if accepted then
@@ -168,7 +200,7 @@ function M.open(host,id,resolving,expected)
         dialog=Confirm:new{text=text,ok_text=label,keep_dialog_open=true,ok_callback=accept,
             cancel_callback=function() if ctx.dialog==dialog then M.cancel(host) end end}
         ctx.dialog=dialog;UI:show(dialog)
-    end,resolving,nil,expected)
+    end,resolving,desired,expected,saved_request)
     if not started then finish(message(reason));return false end
     return true
 end

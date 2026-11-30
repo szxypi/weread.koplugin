@@ -78,9 +78,10 @@ end
 function M:new(library, options)
     options=options or {}
     local kind=options.kind
-    assert(kind==nil or kind=='pinned' or kind=='private','finish_queue/kind')
+    assert(kind==nil or kind=='pinned' or kind=='private' or kind=='reading','finish_queue/kind')
     local table_name=kind and ('shelf_'..kind..'_offline_queue') or 'finish_offline_queue'
-    local valid_id=kind=='pinned' and require('weread.lib.shelf_flag_change_contract').pin_id or Contract.id
+    local valid_id=kind=='pinned' and require('weread.lib.shelf_flag_change_contract').pin_id
+        or kind=='reading' and require('weread.lib.reading_state').id or Contract.id
     return setmetatable({library=library,nonce=options.nonce or nonce,now=options.now or os.time,table_name=table_name,
         valid_id=valid_id,kind=kind},self)
 end
@@ -162,15 +163,25 @@ function M:remove(expected)
     end)
 end
 
--- These two operations run inside the write journal's SQLite transaction.
+-- These operations run inside the write journal's SQLite transaction.
 function M:matches_claim(db,account,expected)
     return matches(read(self,db,account,expected.book_id),expected,'dispatching')
 end
 
-function M:remove_linked_claim(db,account,book_id,id,desired)
+function M:matches_queued(db,account,expected)
+    return matches(read(self,db,account,expected.book_id),expected,'queued')
+end
+
+function M:claim_linked(db,account,book_id,id,desired)
+    local entry=read(self,db,account,book_id)
+    assert(entry and entry.id==id and entry.phase=='queued' and entry.desired==desired, 'finish_queue/replaced')
+    statement(db,'UPDATE '..self.table_name..' SET phase=? WHERE book_id=?','dispatching',book_id)
+end
+
+function M:remove_linked_claim(db,account,book_id,id,desired,phase)
     local entry=read(self,db,account,book_id)
     if not entry or entry.id~=id then return end
-    assert(entry.phase=='dispatching' and entry.desired==desired, 'finish_queue/replaced')
+    assert(entry.phase==(phase or 'dispatching') and entry.desired==desired, 'finish_queue/replaced')
     statement(db,'DELETE FROM '..self.table_name..' WHERE book_id=?',book_id)
     assert(not read(self,db,account,book_id), 'finish_queue/readback')
 end

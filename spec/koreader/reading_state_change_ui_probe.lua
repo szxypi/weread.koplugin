@@ -129,6 +129,18 @@ local ok,reason=pcall(function()
         local saved=cache:read(id);expect(saved and saved.started==(expected_flag==1))
         close_notice();require('weread.ui.shelf_state').cancel(plugin)
     end
+    local reading_queue=require('weread.lib.finish_queue_store'):new(plugin.library_db,{kind='reading'})
+    local function review_saved()
+        local menu=assert(plugin._shelf_state_menu)
+        menu:onMenuSelect(row(menu,'Saved started-reading request'))
+        local dialog=assert(plugin._shelf_flag_offline_dialog)
+        expect(dialog.ok_text==tr('Review saved change'))
+        dialog.ok_callback()
+    end
+    local function prepared()
+        wait(function() return plugin._reading_state_change_ui and plugin._reading_state_change_ui.dialog end)
+        return plugin._reading_state_change_ui.dialog
+    end
     if not reopening then
         report.phase='roundtrip'
         submit('41','normal',1);submit('41','normal',0)
@@ -136,9 +148,12 @@ local ok,reason=pcall(function()
         submit('41','lost',1);submit('41','lost',0)
         report.phase='pending'
         change(function(value) value.fault='no_change' end)
-        local before=state().posts;local dialog=open('41',false);dialog.ok_callback()
+        local before=state().posts
+        expect(reading_queue:put('41',false,true))
+        expect(plugin:showShelfState('41'));review_saved();prepared().ok_callback()
         wait(function() return not plugin._reading_state_change_ui end)
         expect(state().posts==before+1 and plugin._reading_state_change_service:pending()~=nil)
+        expect(reading_queue:get('41').phase=='dispatching')
         local cache=require('weread.lib.reading_state_cache'):new(plugin.library_db,plugin.library_db:accountKey())
         expect(cache:read('41').started==false)
         expect(notices[#notices]==tr('The started-reading change is unconfirmed. It will not be sent again automatically.'))
@@ -167,6 +182,71 @@ local ok,reason=pcall(function()
         wait(function() return not changes._offline_worker end)
         return changes
     end
+    if stage=='3' then
+        report.phase='saving_offline'
+        expect(flag:finish(assert(flag:read()),'pending'))
+        for _,id in ipairs({'41','CB_abc'}) do
+            expect(plugin:showShelfState(id))
+            local menu=assert(plugin._shelf_state_menu)
+            menu:onMenuSelect(row(menu,'Change started-reading status'))
+            local dialog=assert(plugin._shelf_flag_offline_dialog)
+            expect(dialog.ok_text==tr('Save offline change'))
+            dialog.ok_callback()
+            local entry=reading_queue:get(id)
+            expect(entry and entry.phase=='queued' and entry.before==false and entry.desired==true)
+            close_notice()
+        end
+        expect(state().requests==before.requests and state().posts==before.posts)
+        report.posts=before.posts;report.requests=before.requests;report.result='PASS';report.phase='requests_saved'
+        return
+    end
+    if stage=='4' then
+        report.phase='reviewing_saved'
+        local changes=offline_menu()
+        expect(#changes.item_table==2 and journal:read().phase=='idle')
+        local function select(id)
+            for _,item in ipairs(changes.item_table) do
+                if item.offline_record and item.offline_record.value.book_id==id then
+                    expect(item.mandatory:find(tr('Awaiting confirmation'),1,true))
+                    changes:onMenuSelect(item)
+                    wait(function() return plugin._shelf_state_menu~=nil end)
+                    return
+                end
+            end
+            error('missing saved start request')
+        end
+        select('41');review_saved()
+        expect(not plugin._reading_state_change_ui and state().requests==before.requests)
+        close_notice()
+        connected=true;plugin:onNetworkConnected();tick()
+        expect(state().posts==before.posts and reading_queue:get('41').phase=='queued')
+        review_saved()
+        local obsolete=prepared()
+        connected=false;plugin:onNetworkDisconnected()
+        obsolete.ok_callback()
+        expect(not plugin._reading_state_change_ui and journal:read().phase=='idle' and state().posts==before.posts)
+        expect(reading_queue:get('41').phase=='queued')
+        close_notice()
+        change(function(value) value.fault='normal' end)
+        connected=true;plugin:onNetworkConnected()
+        review_saved()
+        local dialog=prepared()
+        expect(dialog.ok_text==tr('Mark as started'));dialog.ok_callback()
+        wait(function() return not plugin._reading_state_change_ui end)
+        expect(state().posts==before.posts+1 and not reading_queue:get('41') and journal:read().phase=='idle')
+        expect(state().books['41']==1)
+        close_notice();require('weread.ui.shelf_state').cancel(plugin)
+        changes=offline_menu();select('CB_abc')
+        change(function(value) value.books.CB_abc=1 end)
+        review_saved();dialog=prepared()
+        expect(dialog.ok_text==tr('Remove saved change'));dialog.ok_callback()
+        wait(function() return not plugin._reading_state_change_ui end)
+        expect(not reading_queue:get('CB_abc') and journal:read().phase=='idle')
+        local saved=state()
+        expect(saved.posts==before.posts+1 and saved.forbidden==0)
+        report.posts=saved.posts;report.requests=saved.requests;report.result='PASS';report.phase='requests_reviewed'
+        return
+    end
     if stage=='2' then
         report.phase='cancel_unsent'
         local changes=offline_menu()
@@ -186,7 +266,7 @@ local ok,reason=pcall(function()
         local dialog=prompt('reading');require('weread.ui.shelf_popup').close(changes)
         dialog.ok_callback();expect(journal:read().phase=='prepared')
         dialog=prompt('reading');dialog.ok_callback();wait(function() return not changes._offline_worker end)
-        expect(journal:read().phase=='idle' and #changes.item_table==2)
+        expect(journal:read().phase=='idle' and not reading_queue:get('41') and #changes.item_table==2)
         close_notice()
         dialog=prompt('finish');dialog.ok_callback();wait(function() return not changes._offline_worker end)
         expect(finish:read().phase=='idle' and not queue:get('41') and #changes.item_table==1)
@@ -213,6 +293,7 @@ local ok,reason=pcall(function()
     expect(state().requests==before.requests and state().posts==before.posts)
     local old=assert(journal:read());expect(old.phase=='pending' and old.metadata.book_id=='41')
     expect(journal:finish(old,'pending'))
+    expect(not reading_queue:get('41'))
     local replacement=assert(journal:begin(old.metadata,plugin.settings:get_auth_scope(),assert(journal:read()).revision))
     expect(journal:claim(replacement))
     connected=true
@@ -239,7 +320,8 @@ local ok,reason=pcall(function()
     local flag_plan=require('weread.lib.shelf_flag_change_contract').make(shelf(),progress,'41',true)
     local claim=assert(queue:transition(assert(queue:put('41',false,true)),'dispatching'))
     expect(finish:begin(finish_plan.metadata,scope,finish:read().revision,claim))
-    expect(journal:begin(old.metadata,scope,journal:read().revision))
+    local saved_start=assert(reading_queue:put('41',false,true))
+    expect(journal:begin(old.metadata,scope,journal:read().revision,saved_start))
     expect(flag:begin(flag_plan.metadata,scope,flag:read().revision))
     report.posts=remote_state.posts;report.requests=remote_state.requests;report.result='PASS';report.phase='prepared_saved'
 end)

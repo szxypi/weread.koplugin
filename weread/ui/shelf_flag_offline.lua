@@ -1,4 +1,4 @@
--- Saved pin and private-reading requests are reviewed explicitly on reconnect.
+-- Saved shelf-status requests are reviewed explicitly on reconnect.
 local UI=require('ui/uimanager')
 local Flags=require('weread.lib.shelf_flags')
 local Queue=require('weread.lib.finish_queue_store')
@@ -10,12 +10,14 @@ local M={}
 function M.queue(host,kind) return Queue:new(host.library_db,{kind=kind}) end
 function M.supports(id,kind)
     return kind=='pinned' and Contract.pin_id(id) or kind=='private' and Contract.id(id)
+        or kind=='reading' and require('weread.lib.reading_state').id(id)
 end
 function M.get(host,id,kind)
     if M.supports(id,kind) then return M.queue(host,kind):get(id) end
 end
 function M.action(kind,desired)
     if kind=='pinned' then return _(desired and 'Pin in WeRead' or 'Unpin in WeRead') end
+    if kind=='reading' then return _(desired and 'Mark as started' or 'Mark as not started') end
     return _(desired and 'Make private' or 'Make public')
 end
 function M.cancel(host)
@@ -23,9 +25,17 @@ function M.cancel(host)
     if dialog then UI:close(dialog) end
 end
 
+function M.started(host,id)
+    local cache=require('weread.lib.reading_state_cache'):new(host.library_db,host.library_db:accountKey())
+    local saved=cache:read(id)
+    if saved and type(saved.started)=='boolean' then return saved.started end
+    return nil
+end
 local function known(host,id,kind)
     local ok,snapshot=pcall(host.library_db.getShelfStatus,host.library_db,id)
-    if ok and type(snapshot)=='table' and snapshot.present==true then return Flags.flag(snapshot.book,Flags.FIELDS[kind]).value end
+    if not ok or type(snapshot)~='table' or snapshot.present~=true then return nil end
+    if kind=='reading' then return M.started(host,id) end
+    return Flags.flag(snapshot.book,Flags.FIELDS[kind]).value
 end
 
 function M.open(host,id,kind)
@@ -72,7 +82,8 @@ function M.open(host,id,kind)
     end
     local function remove()
         if saved.phase=='dispatching' then
-            local pending,err=require('weread.ui.shelf_flag_change').pending(host)
+            local module=kind=='reading' and 'weread.ui.reading_state_change' or 'weread.ui.shelf_flag_change'
+            local pending,err=require(module).pending(host)
             if pending or err then host:showInfo(_('Check the pending shelf-status change before removing this saved request.'));return end
         end
         if queue:remove(saved) then refresh('The saved offline change was removed.') else failed() end
@@ -86,12 +97,17 @@ function M.open(host,id,kind)
         if saved.phase~='queued' then return remove_dialog() end
         local text=T(_('Saved request: %1. The cloud state will be checked before you confirm.'),M.action(kind,saved.desired))
         return with_dialog(text,_('Review saved change'),function()
-            require('weread.ui.shelf_flag_change').open(host,id,false,kind,saved)
+            if kind=='reading' then
+                require('weread.ui.reading_state_change').open(host,id,false,nil,saved)
+            else
+                require('weread.ui.shelf_flag_change').open(host,id,false,kind,saved)
+            end
         end,{{{text=_('Remove saved change'),callback=remove_dialog}}})
     end
     local before=known(host,id,kind)
     if type(before)~='boolean' then
-        host:showInfo(_('The saved bookshelf does not provide this status. Refresh it online first.'));return false
+        host:showInfo(_(kind=='reading' and 'Check the started-reading status online before saving a request.'
+            or 'The saved bookshelf does not provide this status. Refresh it online first.'));return false
     end
     local text=T(_('Save this request for later? %1. It takes effect in WeRead after you review and confirm it online.'),M.action(kind,not before))
     return with_dialog(text,_('Save offline change'),function()

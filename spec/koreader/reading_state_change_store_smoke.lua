@@ -49,12 +49,33 @@ function library:open()
 end
 expect(not store:claim(record) and full_checks>0,'pending claim bypassed FULL write guard');library.open=open
 expect(store:owns(record,'pending'),'read-only ownership check failed')
-function library:open()
+local function fail_commit(self)
     local db=assert(open(self));return {exec=function(_self,sql) if sql=='COMMIT' then error('synthetic commit failure') end;return db:exec(sql) end,
         prepare=function(_self,sql) return db:prepare(sql) end,close=function() return db:close() end}
 end
+library.open=fail_commit
 expect(not store:finish(record,'pending'),'failed commit reported success');library.open=open
 expect(store:owns(record,'pending'),'rollback lost intent');expect(store:finish(record,'pending'),'verified state not finished')
+
+local queue=require('weread.lib.finish_queue_store'):new(library,{kind='reading'})
+local request=assert(queue:put('41',false,true))
+record=assert(store:begin(metadata,scope,store:read().revision,request))
+expect(queue:remove(request),'could not remove unsent request')
+local replacement=assert(queue:put('41',false,true))
+expect(not store:claim(record) and store:finish(record,'prepared'),'replaced request was eligible to send')
+expect(queue:get('41').id==replacement.id,'old journal altered replacement request')
+record=assert(store:begin(metadata,scope,store:read().revision,replacement))
+library.open=fail_commit
+expect(not store:claim(record),'failed claim commit reported success');library.open=open
+expect(store:owns(record,'prepared') and queue:get('41').phase=='queued','claim rollback split journal and queue')
+counter[0],counter[1]=0,0
+a,b=fork(),fork();counter[0]=1
+for _i,pid in ipairs({a,b}) do local status=ffi.new('int[1]');assert(ffi.C.waitpid(pid,status,0)==pid);expect(status[0]==0,'linked claim child failed') end
+expect(counter[1]==1 and store:owns(record,'pending') and queue:get('41').phase=='dispatching','linked claim not exclusive')
+library.open=fail_commit
+expect(not store:finish(record,'pending'),'failed resolution commit reported success');library.open=open
+expect(store:owns(record,'pending') and queue:get('41').phase=='dispatching','resolution rollback split journal and queue')
+expect(store:finish(record,'pending') and not queue:get('41'),'resolved journal left a request queued')
 local db=assert(library:open());db:exec("UPDATE reading_state_write_state SET payload='{}' WHERE id=1");db:close()
 expect(not store:read() and not store:begin(metadata,scope,store:read() and 0),'corrupt intent replaced')
 ffi.C.munmap(memory,4096)

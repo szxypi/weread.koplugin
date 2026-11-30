@@ -2,6 +2,7 @@
 -- Atomic FULL claims precede possible dispatch; pending never replays.
 local Contract=require('weread.lib.reading_state_change_contract')
 local Read=require('weread.lib.account_store_read')
+local Queue=require('weread.lib.finish_queue_store')
 local M={};M.__index=M
 local function integer(value) return type(value)=='number' and value>=0 and value%1==0 and value<=9007199254740990 end
 local function token(value) return type(value)=='string' and #value==32 and value:match('^[a-f0-9]+$') end
@@ -42,8 +43,9 @@ local function read(self,db,account)
         and value.revision==revision and (value.phase=='idle' or value.phase=='prepared' or value.phase=='pending'),'reading_state_store/invalid')
     local allowed={schema=true,revision=true,phase=true,account=true}
     if value.phase~='idle' then
-        allowed.id,allowed.epoch,allowed.metadata=true,true,true
-        assert(token(value.id) and integer(value.epoch) and Contract.valid_metadata(value.metadata),'reading_state_store/invalid')
+        allowed.id,allowed.epoch,allowed.metadata,allowed.queue_token=true,true,true,true
+        assert(token(value.id) and integer(value.epoch) and Contract.valid_metadata(value.metadata)
+            and (value.queue_token==nil or token(value.queue_token)),'reading_state_store/invalid')
     end
     for key in pairs(value) do assert(allowed[key],'reading_state_store/invalid') end
     return value
@@ -58,7 +60,7 @@ local function save(self,db,previous,value)
 end
 local function matches(value,record)
     return type(record)=='table' and value.phase~='idle' and value.account==record.account and value.id==record.id
-        and value.epoch==record.epoch and Contract.same(value.metadata,record.metadata)
+        and value.epoch==record.epoch and value.queue_token==record.queue_token and Contract.same(value.metadata,record.metadata)
 end
 -- An existing journal only needs a read-only connection. Reinitializing the
 -- library and its WAL mode for every read can fail while another worker saves
@@ -73,18 +75,27 @@ function M:owns(record,phase)
     if not value then return false,reason end
     return matches(value,record) and (phase==nil or value.phase==phase)
 end
-function M:begin(metadata,scope,revision)
+function M:begin(metadata,scope,revision,saved_request)
     if not Contract.valid_metadata(metadata) or not scope or not integer(scope.epoch) or not integer(revision) then return nil end
     local id=self.nonce();if not token(id) then return nil end
     return run(self,function(db,account)
         local previous=read(self,db,account);assert(previous.phase=='idle' and previous.revision==revision,'reading_state_store/replaced')
+        if saved_request then
+            assert(saved_request.book_id==metadata.book_id and saved_request.desired==metadata.desired
+                and Queue:new(self.library,{kind='reading'}):matches_queued(db,account,saved_request),'reading_state_store/queue')
+        end
         local copy={};for k,v in pairs(metadata) do copy[k]=v end
-        return save(self,db,previous,{phase='prepared',id=id,epoch=scope.epoch,metadata=copy})
+        return save(self,db,previous,{phase='prepared',id=id,epoch=scope.epoch,metadata=copy,
+            queue_token=saved_request and saved_request.id})
     end,true)
 end
 function M:claim(record)
     return run(self,function(db,account)
         local previous=read(self,db,account);assert(matches(previous,record) and previous.phase=='prepared','reading_state_store/replaced')
+        if previous.queue_token then
+            local metadata=previous.metadata
+            Queue:new(self.library,{kind='reading'}):claim_linked(db,account,metadata.book_id,previous.queue_token,metadata.desired)
+        end
         previous.phase='pending';return save(self,db,previous,previous)
     end,true)
 end
@@ -93,6 +104,11 @@ function M:finish(record,phase,cancel_prepared)
     return run(self,function(db,account)
         local previous=read(self,db,account);assert(matches(previous,record) and previous.phase==phase,'reading_state_store/replaced')
         assert(not cancel_prepared or phase=='prepared' and previous.revision==record.revision,'reading_state_store/replaced')
+        if previous.queue_token and (phase=='pending' or cancel_prepared) then
+            local metadata=previous.metadata
+            Queue:new(self.library,{kind='reading'}):remove_linked_claim(db,account,metadata.book_id,
+                previous.queue_token,metadata.desired,phase=='prepared' and 'queued' or 'dispatching')
+        end
         return save(self,db,previous,{phase='idle'})
     end,true)~=nil
 end

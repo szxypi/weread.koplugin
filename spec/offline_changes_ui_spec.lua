@@ -45,9 +45,13 @@ end
 package.loaded['weread.ui.finish_offline']=module('finished')
 package.loaded['weread.ui.membership_offline']=module('members')
 package.loaded['weread.ui.shelf_flag_offline']={cancel=function() end,
+    started=function() return nil end,
     queue=function(_,kind) return {list=function() return state[kind] or {} end} end,
     get=function(_,id,kind) for _,value in ipairs(state[kind] or {}) do if id==value.book_id then return value end end end,
-    action=function(kind,desired) return kind=='pinned' and (desired and 'Pin in WeRead' or 'Unpin in WeRead') or 'Make private' end}
+    action=function(kind,desired)
+        if kind=='reading' then return desired and 'Mark as started' or 'Mark as not started' end
+        return kind=='pinned' and (desired and 'Pin in WeRead' or 'Unpin in WeRead') or 'Make private'
+    end}
 local Store=require('weread.lib.thought_edit_store')
 function Store:peek()
     assert(in_worker,'note journal was read on the interface')

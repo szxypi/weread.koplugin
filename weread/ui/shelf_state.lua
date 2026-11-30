@@ -120,6 +120,8 @@ function M.read(host,id,expected)
         if require('weread.lib.reading_state').id(id) then
             pending.reading,pending_errors.reading=require('weread.ui.reading_state_change').pending(host)
             snapshot.reading_pending=not not pending.reading
+            snapshot.reading_known=entry.present==true and type(FlagOffline.started(host,id))=='boolean'
+            flag_requests.reading,flag_errors.reading=FlagOffline.get(host,id,'reading')
         end
         if require('weread.lib.shelf_flag_change_contract').pin_id(id) then
             pending.flag,pending_errors.flag=require('weread.ui.shelf_flag_change').pending(host)
@@ -155,6 +157,7 @@ function M.read(host,id,expected)
     end
     snapshot.offline,snapshot.member_offline=projected_change(offline),projected_change(member)
     snapshot.pinned_offline,snapshot.private_offline=projected_change(flag_requests.pinned),projected_change(flag_requests.private)
+    snapshot.reading_offline=projected_change(flag_requests.reading)
     snapshot.pinned_known=entry.present==true and type(Flags.flag(book,'isTop').value)=='boolean'
     snapshot.private_known=entry.present==true and type(Flags.flag(book,'secret').value)=='boolean'
     return snapshot
@@ -228,6 +231,14 @@ function M.show(host,id,snapshot)
         items[#items+1]={text=_('Change started-reading status'),callback=function()
             if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.reading_state_change').open(host,id) end
         end}
+        local request=snapshot.reading_offline
+        if request or snapshot.reading_known then
+            items[#items+1]={text=_(request and 'Saved started-reading request' or 'Save started-reading request for later'),
+                mandatory=request and T(_('%1 · %2'),FlagOffline.action('reading',request.desired),
+                    _(request.phase=='queued' and 'Awaiting confirmation' or 'Needs review')) or nil,callback=function()
+                    if host._shelf_state_menu==menu and current(host,owner) then FlagOffline.open(host,id,'reading') end
+                end}
+        end
         if snapshot.reading_pending then
             items[#items+1]={text=_('Check pending started-reading change'),callback=function()
                 if host._shelf_state_menu==menu and current(host,owner) then
