@@ -1,5 +1,6 @@
 -- Cached account snapshot and independently verified cloud changes.
 local Flags=require('weread.lib.shelf_flags')
+local Intent=require('weread.lib.shelf_change_intent')
 local FlagOffline=require('weread.ui.shelf_flag_offline')
 local UIManager=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
@@ -58,6 +59,24 @@ local function projected_change(entry)
     return entry and {id=entry.phase=='dispatching' and entry.id or nil,desired=entry.desired,phase=entry.phase} or nil
 end
 
+local function pending_membership(host)
+    if host.shelf_membership then return host.shelf_membership:pending() end
+end
+
+function M.pending_changes(host)
+    local records,unreadable={},false
+    local function append(kind,record,reason)
+        if reason then unreadable=true end
+        local intent=Intent.project(record,kind)
+        if intent then records[#records+1]=intent end
+    end
+    append('membership',pending_membership(host))
+    append('finish',require('weread.ui.finish_change').pending(host))
+    append('reading',require('weread.ui.reading_state_change').pending(host))
+    append('flag',require('weread.ui.shelf_flag_change').pending(host))
+    return records,unreadable
+end
+
 -- Only display fields cross the worker boundary. Prompts and dispatch still
 -- look up their own current records through the normal action handlers.
 function M.read(host,id,expected)
@@ -70,21 +89,28 @@ function M.read(host,id,expected)
     local snapshot={book_id=id,account=owner.account,has_book=not not book,cached_at=entry.cached_at,
         pinned=Flags.display(book,'pinned'),private=Flags.display(book,'private'),finished=Flags.display(book,'finished')}
     if type(entry.present)=='boolean' then snapshot.present=entry.present end
+    local pending,pending_errors={},{}
     if host.shelf_membership and require('weread.lib.shelf_membership_write').book_id(id) then
-        snapshot.membership_pending=not not host.shelf_membership:pending()
+        pending.membership,pending_errors.membership=pending_membership(host)
+        snapshot.membership_pending=not not pending.membership
     end
     local offline,member,finish_reason,member_reason
     local flag_requests,flag_errors={},{}
     if host.client and host.library_db.open then
-        if numeric_id(id) then snapshot.finish_pending=not not require('weread.ui.finish_change').pending(host) end
+        if numeric_id(id) then
+            pending.finish,pending_errors.finish=require('weread.ui.finish_change').pending(host)
+            snapshot.finish_pending=not not pending.finish
+        end
         if require('weread.lib.reading_state').id(id) then
-            snapshot.reading_pending=not not require('weread.ui.reading_state_change').pending(host)
+            pending.reading,pending_errors.reading=require('weread.ui.reading_state_change').pending(host)
+            snapshot.reading_pending=not not pending.reading
         end
         if require('weread.lib.shelf_flag_change_contract').pin_id(id) then
-            local pending=require('weread.ui.shelf_flag_change').pending(host)
-            if pending then
-                snapshot.flag_pending=type(pending)=='table' and pending.metadata
-                    and pending.metadata.kind=='pinned' and 'pinned' or 'private'
+            pending.flag,pending_errors.flag=require('weread.ui.shelf_flag_change').pending(host)
+            local flag=pending.flag
+            if flag then
+                snapshot.flag_pending=type(flag)=='table' and flag.metadata
+                    and flag.metadata.kind=='pinned' and 'pinned' or 'private'
             end
         end
         offline,finish_reason=require('weread.ui.finish_offline').get(host,id)
@@ -94,7 +120,13 @@ function M.read(host,id,expected)
         end
     end
     if not current(host,owner) then return nil,'session' end
-    if expected then
+    if expected and expected.journal then
+        local kind=expected.kind
+        local source=(kind=='pinned' or kind=='private') and 'flag' or kind
+        if pending_errors[source] then return nil,'storage' end
+        if not Intent.matches(pending[source],expected.value) then return nil,'changed' end
+        snapshot.pending_intent=expected.value
+    elseif expected then
         local fresh,reason
         if expected.kind=='finish' then fresh,reason=offline,finish_reason
         elseif expected.kind=='membership' then fresh,reason=member,member_reason
@@ -144,6 +176,10 @@ function M.show(host,id,snapshot)
         items[#items+1]={text=_('No saved shelf snapshot for this book.'),select_enabled=false}
     end
     local menu
+    local function pending_intent(kind)
+        local intent=snapshot.pending_intent
+        if intent and intent.kind==kind then return intent end
+    end
     local function add_check(label,kind,pending,entry,check_pending)
         if not pending and (not entry or entry.phase~='dispatching') then return end
         local function menu_current() return host._shelf_state_menu==menu and current(host,owner) end
@@ -158,7 +194,7 @@ function M.show(host,id,snapshot)
             if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.shelf_membership_write').open(host,id) end
         end}
         add_check('Check pending bookshelf change','membership',snapshot.membership_pending,member_offline,function()
-            require('weread.ui.shelf_membership_write').open(host,id,true)
+            require('weread.ui.shelf_membership_write').open(host,id,true,nil,pending_intent('membership'))
         end)
     end
     if host.client and host.library_db.open and numeric_id(id) then
@@ -166,7 +202,7 @@ function M.show(host,id,snapshot)
             if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.finish_change').open(host,id) end
         end}
         add_check('Check pending finished-mark change','finished',snapshot.finish_pending,offline,function()
-            require('weread.ui.finish_change').open(host,id,true)
+            require('weread.ui.finish_change').open(host,id,true,pending_intent('finish'))
         end)
     end
     if host.client and host.library_db.open and require('weread.lib.reading_state').id(id) then
@@ -178,7 +214,9 @@ function M.show(host,id,snapshot)
         end}
         if snapshot.reading_pending then
             items[#items+1]={text=_('Check pending started-reading change'),callback=function()
-                if host._shelf_state_menu==menu and current(host,owner) then require('weread.ui.reading_state_change').open(host,id,true) end
+                if host._shelf_state_menu==menu and current(host,owner) then
+                    require('weread.ui.reading_state_change').open(host,id,true,pending_intent('reading'))
+                end
             end}
         end
     end
@@ -209,12 +247,12 @@ function M.show(host,id,snapshot)
         end
         add_check('Check pending cloud pin change','pinned',snapshot.flag_pending=='pinned',
             not snapshot.flag_pending and snapshot.pinned_offline,function()
-                require('weread.ui.shelf_flag_change').open(host,id,true,'pinned')
+                require('weread.ui.shelf_flag_change').open(host,id,true,'pinned',nil,pending_intent('pinned'))
             end)
         if numeric_id(id) then
             add_check('Check pending private-reading change','private',snapshot.flag_pending and snapshot.flag_pending~='pinned',
                 not snapshot.flag_pending and snapshot.private_offline,function()
-                    require('weread.ui.shelf_flag_change').open(host,id,true)
+                    require('weread.ui.shelf_flag_change').open(host,id,true,'private',nil,pending_intent('private'))
                 end)
         end
     end

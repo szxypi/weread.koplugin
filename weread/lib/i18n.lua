@@ -88,6 +88,7 @@ local zh = {
     ["The cloud already has the requested shelf status."] = "云端已是请求中的书架状态。",
     ["The current cloud status could not confirm the saved starting state. The request is kept."] = "当前云端状态无法核实保存时的状态，已保留此请求。",
     ["Could not read offline changes."] = "无法读取离线修改。",
+    ["Could not read saved shelf changes."] = "无法读取本机的书架状态修改记录。",
     ["Could not read saved note changes."] = "无法读取本机的笔记修改记录。",
     ["Thought change"] = "想法修改",
     ["Bookmark change"] = "书签修改",

@@ -213,7 +213,20 @@ local ok,reason=pcall(function()
             expect(state().posts==before+1 and entry('pinned').phase=='dispatching' and journal:read().phase=='pending')
             fault('normal');local dialog=open(true);dialog.cancel_callback()
             expect(journal:read().phase=='pending' and entry('pinned').phase=='dispatching' and state().posts==before+1)
-            dialog=open(true);dialog.ok_callback();confirm(plugin._shelf_flag_change_ui.dialog)
+            plugin:closeWeReadUI();expect(Changes.show(plugin))
+            local changes=assert(plugin._offline_changes_menu);wait(function() return not changes._offline_worker end)
+            local chosen
+            for _,item in ipairs(changes.item_table) do
+                local record=item.offline_record
+                if record and record.kind=='pinned' and record.value.book_id==target then
+                    expect(not chosen and record.journal);chosen=item
+                end
+            end
+            expect(chosen and chosen.mandatory:find(tr('Needs review'),1,true))
+            changes:onMenuSelect(chosen);wait(function() return plugin._shelf_state_menu end)
+            choose('Check pending cloud pin change')
+            wait(function() return plugin._shelf_flag_change_ui and plugin._shelf_flag_change_ui.dialog end)
+            plugin._shelf_flag_change_ui.dialog.ok_callback();confirm(plugin._shelf_flag_change_ui.dialog)
             expect(journal:read().phase=='idle' and not entry('pinned') and state().posts==before+1
                 and state().progress.book.chapterOffset==100)
         end

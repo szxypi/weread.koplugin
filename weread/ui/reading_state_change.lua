@@ -46,11 +46,12 @@ function M.block(host)
     return false
 end
 local function message(reason)
+    if reason=='changed' then return _('The saved offline change has changed. Reopen Shelf status and try again.') end
     if reason=='login' then return _('Authorize or renew E-Ink login in settings, then try again.') end
     if reason=='pending' then return _('A previous started-reading change is unconfirmed. Check it before making another change.') end
     return _('Could not prepare or save the started-reading change. Check E-Ink login, network and storage, then try again.')
 end
-function M.open(host,id,resolving)
+function M.open(host,id,resolving,expected)
     local reading=package.loaded['weread.ui.reading_state']
     if reading then reading.cancel(host) end
     local member_offline=package.loaded['weread.ui.membership_offline']
@@ -167,7 +168,7 @@ function M.open(host,id,resolving)
         dialog=Confirm:new{text=text,ok_text=label,keep_dialog_open=true,ok_callback=accept,
             cancel_callback=function() if ctx.dialog==dialog then M.cancel(host) end end}
         ctx.dialog=dialog;UI:show(dialog)
-    end,resolving)
+    end,resolving,nil,expected)
     if not started then finish(message(reason));return false end
     return true
 end

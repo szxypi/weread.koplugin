@@ -353,7 +353,24 @@ return function(reader,plugin,pump,shot,clean_popups)
     local accepted,why=plugin.shelf_membership:prepare(id,function() return true end,function() error('pending write replayed') end)
     assert(not accepted and why=='pending' and writes()==before+1,'new service replayed uncertain membership')
     request('/__control',{shelf_membership_mode='plain'})
-    view=preview(nil,true);assert(view.ok_text==tr('Accept current shelf state'));shot('shelf-membership-pending-check');confirm(view)
+    assert(require('weread.ui.offline_changes').show(plugin))
+    local changes=assert(plugin._offline_changes_menu)
+    pump(function() return not changes._offline_worker end)
+    local pending_item
+    for _,item in ipairs(changes.item_table) do
+        local record=item.offline_record
+        if record and record.kind=='membership' and record.value.book_id==id then
+            assert(not pending_item and record.journal,'a sent queue entry duplicated its journal')
+            pending_item=item
+        end
+    end
+    assert(pending_item and pending_item.mandatory:find(tr('Needs review'),1,true))
+    changes:onMenuSelect(pending_item)
+    pump(function() return plugin._shelf_state_menu end)
+    row('Check pending bookshelf change').callback()
+    pump(function() return plugin._shelf_membership_ui and plugin._shelf_membership_ui.dialog end)
+    view=plugin._shelf_membership_ui.dialog
+    assert(view.ok_text==tr('Accept current shelf state'));shot('shelf-membership-pending-check');confirm(view)
     assert(not plugin.shelf_membership:pending() and writes()==before+1);present(id,false)
     local remaining,reason=queue:get(id)
     assert(not remaining and not reason,'verified removal left the offline request blocking the queue')

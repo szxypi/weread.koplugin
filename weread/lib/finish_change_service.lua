@@ -1,5 +1,6 @@
 -- Parent-owned preview, cache-before-finish and durable pending reconciliation.
 local Access=require('weread.lib.native_read_access')
+local Intent=require('weread.lib.shelf_change_intent')
 local Contract=require('weread.lib.finish_change_contract')
 local Task=require('weread.lib.finish_change_task')
 local M={};M.__index=M
@@ -24,10 +25,11 @@ function M:_worker(task,callback)
     self.worker=self.worker or require('weread.lib.memory_worker'):new{scheduler=self.scheduler,codec=self.client,max_bytes=8*1024*1024}
     return self.worker:start(task,callback)
 end
-function M:prepare(id,guard,callback,resolving,desired)
+function M:prepare(id,guard,callback,resolving,desired,expected)
     if self.job or self.preview then return false,'busy' end
     local selected=Access.capture(self.settings,self.store);if not selected or selected.renewal_pending then return false,'login' end
     local record,reason=self.journal:read();if not record then return false,reason end
+    if expected and (not resolving or not Intent.matches(record,expected)) then return false,'changed' end
     if resolving then if record.phase=='idle' then return false,'no_pending' end;id=record.metadata.book_id
     elseif record.phase~='idle' then return false,'pending' end
     if not Contract.id(id) or not guard() then return false,'unavailable' end

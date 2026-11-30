@@ -36,7 +36,7 @@ local function title_map(host,records,account)
     local wanted,titles,note_ids={},{},{}
     for _,record in ipairs(records) do
         if not usable_title(record.value.title) then wanted[record.value.book_id]=true end
-        if record.value.operation then note_ids[record.value.book_id]=true end
+        if record.value.operation or record.journal then note_ids[record.value.book_id]=true end
     end
     if not next(wanted) then return titles end
     local function add(book)
@@ -82,17 +82,35 @@ local function title_map(host,records,account)
 end
 
 local function read(host,owner,modules)
-    local records={}
+    local records,shelf_error={},false
     for kind,module in pairs(modules) do
         local entries=module.list(host)
-        if type(entries)~='table' then return end
-        for _,entry in ipairs(entries) do records[#records+1]={kind=kind,value=entry} end
+        if type(entries)=='table' then
+            for _,entry in ipairs(entries) do records[#records+1]={kind=kind,value=entry} end
+        else
+            shelf_error=true
+        end
     end
     table.sort(records,function(a,b)
         if a.value.created_at~=b.value.created_at then return a.value.created_at<b.value.created_at end
         if a.value.book_id~=b.value.book_id then return a.value.book_id<b.value.book_id end
         return a.kind<b.kind
     end)
+    local changes,journal_error=require('weread.ui.shelf_state').pending_changes(host)
+    for _,intent in ipairs(changes) do
+        local record={kind=intent.kind,value=intent,journal=true}
+        local slot
+        for index,queued in ipairs(records) do
+            local value=queued.value
+            if not queued.journal and queued.kind==intent.kind and value.phase=='dispatching'
+                and value.book_id==intent.book_id and value.before==intent.before and value.desired==intent.desired then
+                intent.title=value.title
+                slot=index
+                break
+            end
+        end
+        records[slot or #records+1]=record
+    end
     local note_error=false
     local journals={{kind='thought',store=Store:new(host.library_db,host.client)},
         {kind='mark',store=require('weread.lib.mark_edit_service').new_journal(host.library_db,host.client)}}
@@ -113,7 +131,7 @@ local function read(host,owner,modules)
                 before=entry.before,desired=entry.desired}
         end
     end
-    return {records=records,note_error=note_error}
+    return {records=records,note_error=note_error,shelf_error=shelf_error or journal_error}
 end
 
 local function status_row(label)
@@ -240,6 +258,7 @@ function M.show(host)
             local label=note_action(record)
             local flag=record.kind=='pinned' or record.kind=='private'
             local action=label and _(label) or record.kind=='finish' and (entry.desired and _('Mark finished') or _('Mark unfinished'))
+                or record.kind=='reading' and (entry.desired and _('Mark as started') or _('Mark as not started'))
                 or flag and FlagOffline.action(record.kind,entry.desired)
                 or (entry.desired and _('Add to shelf') or _('Remove from shelf'))
             local status=_(entry.phase=='queued' and (flag and 'Awaiting confirmation' or 'Pending sync')
@@ -268,12 +287,13 @@ function M.show(host)
         if close then return close(widget,...) end
     end
     if owner.owner then Popup.show(owner.owner,menu,function() end) end
-    local function rows(records,note_error)
+    local function rows(records,result)
         local items={}
         for index,record in ipairs(records) do
             items[index]=setmetatable({offline_record=record,offline_index=index},row_layout)
         end
-        if note_error then items[#items+1]={text=_('Could not read saved note changes.'),select_enabled=false} end
+        if result.shelf_error then items[#items+1]={text=_('Could not read saved shelf changes.'),select_enabled=false} end
+        if result.note_error then items[#items+1]={text=_('Could not read saved note changes.'),select_enabled=false} end
         return items
     end
     load=function(refresh)
@@ -283,8 +303,8 @@ function M.show(host)
             if type(records)~='table' then
                 menu:switchItemTable(nil,status_row('Could not read offline changes.'));return
             end
-            menu:switchItemTable(nil,#records==0 and not result.note_error and status_row('No offline changes.')
-                or rows(records,result.note_error))
+            menu:switchItemTable(nil,#records==0 and not result.note_error and not result.shelf_error
+                and status_row('No offline changes.') or rows(records,result))
             if refresh then host:showInfo(_('Offline changes have changed. The list was refreshed.')) end
         end)
     end

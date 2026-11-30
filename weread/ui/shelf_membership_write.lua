@@ -33,6 +33,7 @@ function M.cancel(host)
     Paused.wake(host)
 end
 local function error_text(reason)
+    if reason=='changed' then return _('The saved offline change has changed. Reopen Shelf status and try again.') end
     if reason=='login' then return _('Authorize or renew E-Ink login in settings, then try again.') end
     if reason=='pending' then return _('A previous bookshelf change is unconfirmed. Check it before making another change.') end
     if reason=='unconfirmed' then return _('The bookshelf change could not be confirmed. It will not be sent again automatically. Check the pending change before trying again.') end
@@ -50,7 +51,7 @@ local function redraw_account_shelf(host,account,saved)
         host:showShelfView('public_account',host.shelf_search_keyword,view,{page=view.page})
     end
 end
-function M.open(host,id,resolving,suggested_title)
+function M.open(host,id,resolving,suggested_title,expected)
     local offline=package.loaded['weread.ui.finish_offline'];if offline then offline.cancel_sync(host,true) end
     local membership_offline=require('weread.ui.membership_offline')
     membership_offline.cancel_sync(host,true)
@@ -177,7 +178,7 @@ function M.open(host,id,resolving,suggested_title)
     launch=function()
         if not current(host,ctx) then return false end
         busy(_('Checking cloud bookshelf…\nTap or press a key to cancel.'))
-        local started,reason=host.shelf_membership:prepare(id,function() return current(host,ctx) end,prepared,resolving)
+        local started,reason=host.shelf_membership:prepare(id,function() return current(host,ctx) end,prepared,resolving,expected)
         if not started then fail(reason) end
         return started
     end

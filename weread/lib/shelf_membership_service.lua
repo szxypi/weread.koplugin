@@ -1,5 +1,6 @@
 -- Parent-owned previews, explicit dispatch and durable no-replay coordination.
 local Access=require('weread.lib.native_read_access')
+local Intent=require('weread.lib.shelf_change_intent')
 local Task=require('weread.lib.shelf_membership_write')
 local Worker=require('weread.lib.memory_worker')
 local Journal=require('weread.lib.shelf_membership_journal')
@@ -25,12 +26,13 @@ function M:_worker(task,callback)
     self.worker=self.worker or Worker:new{scheduler=self.scheduler,codec=self.client,max_bytes=8*1024*1024}
     return self.worker:start(task,callback)
 end
-function M:prepare(book_id,guard,callback,resolve)
+function M:prepare(book_id,guard,callback,resolve,expected)
     if self.job or self.preview then return false,'busy' end
     local selected=Access.capture(self.settings,self.store)
     if not selected or selected.renewal_pending then return false,'login' end
     local record,reason=self.journal:read(selected.scope)
     if not record then return false,reason end
+    if expected and (not resolve or not Intent.matches(record,expected)) then return false,'changed' end
     if resolve then
         if record.phase~='pending' then return false,'no_pending' end
         book_id=record.book_id

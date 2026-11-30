@@ -41,14 +41,17 @@ def main():
                        EMULATE_BW_SCREEN='1', EMULATE_BB_TYPE='BB8', EMULATE_READER_W=str(args.width),
                        EMULATE_READER_H=str(args.height), EMULATE_READER_DPI=str(args.dpi),
                        WEREAD_READING_CHANGE_SHOTS=str(shots))
-            code, out, repaint = run_child([str(args.koreader.resolve() / 'luajit'),
-                str(repo / 'spec/koreader/reading_state_change_ui_probe.lua')], env, b'', args.koreader.resolve(), timeout=150)
-            if len(out) > 4 * 1024 * 1024 or out.count(FRAME) != 1:
-                raise ValueError('native_frame')
-            stage = json.loads(out.split(FRAME)[1])
-            report['stage'] = stage
-            if code or repaint or stage['result'] != 'PASS':
-                raise ValueError('native_acceptance')
+            command = [str(args.koreader.resolve() / 'luajit'), str(repo / 'spec/koreader/reading_state_change_ui_probe.lua')]
+            report['stages'] = []
+            for reopening, phase in (('0', 'pending_saved'), ('1', 'complete')):
+                code, out, repaint = run_child(command, env | {'WEREAD_READING_CHANGE_REOPEN': reopening},
+                                               b'', args.koreader.resolve(), timeout=150)
+                if len(out) > 4 * 1024 * 1024 or out.count(FRAME) != 1:
+                    raise ValueError('native_frame')
+                stage = json.loads(out.split(FRAME)[1])
+                report['stages'].append(stage)
+                if code or repaint or stage['result'] != 'PASS' or stage['phase'] != phase:
+                    raise ValueError('native_acceptance')
             with zipfile.ZipFile(candidate) as archive:
                 for item in archive.infolist():
                     if not item.is_dir():

@@ -64,7 +64,10 @@ for _,kind in ipairs({'mark','thought'}) do
     end,cancel=function() end}
 end
 for _,name in ipairs({'finish_change','reading_state_change','shelf_flag_change'}) do
-    package.loaded['weread.ui.'..name]={pending=function() assert(in_worker);state.gets=state.gets+1 end}
+    package.loaded['weread.ui.'..name]={pending=function()
+        assert(in_worker);state.gets=state.gets+1
+        return state[name],state.journal_error==name and 'storage' or nil
+    end}
 end
 local ShelfState=require('weread.ui.shelf_state')
 ShelfState.show=function(_host,id,snapshot)
@@ -100,15 +103,20 @@ local function fixture()
     function host:isNetworkConnected() error('local list must not use network') end
     return host
 end
+local function shelf_journal(kind,id,desired,phase)
+    return {account=state.account,id=kind..'-journal',revision=8,phase=phase or 'pending',
+        metadata={book_id=id,before=not desired,desired=desired,kind=kind,position_hash='private-position'}}
+end
 local function show(host)
     local opened=Changes.show(host);drain()
+    state.gets=0
     return opened
 end
 local host=fixture();host.shelf_view={}
 expect(Changes.show(host),'list did not open')
 expect(state.reads==0 and state.items[1].text=='Loading offline changes…' and not state.items[1].select_enabled,
     'opening waited for the local queue or allowed selecting an unloaded row')
-drain()
+drain();state.gets=0
 expect(state.formats==0 and not rawget(state.items[1],'callback') and getmetatable(state.items[1])==getmetatable(state.items[2]),
     'opening the menu formatted rows or allocated callbacks before display')
 expect(#state.items==2 and state.items[1].text=='Saved title' and state.items[2].text=='Shelf title','sort or identity failed')
@@ -164,7 +172,9 @@ state.items[2].callback();drain();expect(state.selected=='42','a valid large tim
 host=fixture();show(host);stale=state.items[1].callback;state.members={};stale();drain()
 expect(not state.selected and state.items[1].text=='Shelf title','completed record was selected')
 host=fixture();state.finished={};state.members={};expect(show(host) and state.items[1].text=='No offline changes.','empty list misreported')
-host=fixture();state.error='finished';expect(show(host) and state.items[1].text=='Could not read offline changes.','unreadable queue hidden')
+host=fixture();state.error='finished'
+expect(show(host) and state.items[1].text=='Saved title' and state.items[2].text=='Could not read saved shelf changes.',
+    'unreadable queue hid a change from another queue')
 host=fixture();show(host);state.get_error='members';state.items[1].callback();drain()
 expect(state.info=='Could not read offline changes.' and host._offline_changes_menu and not state.selected,'read error acted on stale item')
 host=fixture();state.members[1].phase='dispatching';show(host)
@@ -227,4 +237,36 @@ expect(show(host) and state.items[3].mandatory=='Pin in WeRead · Awaiting confi
     and state.items[4].mandatory=='Make private · Needs review','saved shelf flags lost their manual review state')
 state.items[3].callback();drain()
 expect(state.snapshot.book_id=='42' and state.snapshot.pinned_offline.desired==true,'saved pin opened a different request')
+host=fixture();state.reading_state_change=shelf_journal('reading','44',true)
+expect(show(host) and #state.items==3 and state.items[3].text=='Book ID: 44'
+    and state.items[3].mandatory=='Mark as started · Needs review','interrupted started-reading action was hidden')
+local journal_row=state.items[3]
+expect(journal_row.offline_record.value.position_hash==nil and journal_row.offline_record.value.revision=='8',
+    'pending operation exposed request metadata or lost its revision')
+journal_row.callback();state.reading_state_change.revision=9;drain()
+expect(not state.selected and state.info:find('list was refreshed',1,true)
+    and state.items[3].offline_record.value.revision=='9','changed journal was not rechecked')
+state.items[3].callback();drain()
+expect(state.selected=='44' and state.snapshot.reading_pending and state.snapshot.pending_intent.revision=='9',
+    'pending started-reading action opened the wrong shelf status')
+
+host=fixture();state.finished[1].phase='dispatching';state.finished[1].title='Queued and sent'
+state.finish_change=shelf_journal('finish','41',true)
+state.shelf_flag_change=shelf_journal('pinned','43',false,'prepared')
+host.shelf_membership={pending=function()
+    assert(in_worker);return {id='membership-journal',revision=4,phase='pending',book_id='45',operation='remove'}
+end}
+expect(show(host) and #state.items==4 and state.items[2].text=='Queued and sent'
+    and state.items[2].mandatory=='Mark finished · Needs review'
+    and state.items[3].mandatory=='Remove from shelf · Needs review'
+    and state.items[4].mandatory=='Unpin in WeRead · Unsent','journal-only changes were hidden or a sent change was duplicated')
+state.items[3].callback();drain()
+expect(state.selected=='45' and state.snapshot.membership_pending and state.snapshot.pending_intent.kind=='membership',
+    'uncertain membership change did not open its own book')
+host=fixture();state.shelf_flag_change=shelf_journal('pinned','CB_import',true)
+state.shelf_flag_change.metadata.before='missing'
+expect(show(host) and state.items[3].mandatory=='Pin in WeRead · Needs review','missing old pin flag hid a pending change')
+host=fixture();state.journal_error='finish_change';state.shelf_flag_change=shelf_journal('private','43',true)
+expect(show(host) and #state.items==4 and state.items[3].mandatory=='Make private · Needs review'
+    and state.items[4].text=='Could not read saved shelf changes.','one unreadable journal hid other changes')
 print('offline_changes_ui_spec: '..checks..' checks')
