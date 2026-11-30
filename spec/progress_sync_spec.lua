@@ -2916,7 +2916,7 @@ test('combined selection rejects an estimated neighboring chapter until explicit
     local old={book_id='41',chapter_uid=33,chapter_offset=7,percent=74}
     saved.last_local_position=old;saved.pending_upload_position=old;saved.pending_upload_account=f.sync:_account_key()
     eq(assert(f.sync:capture_local()).chapter_uid,33,'fixture did not reproduce the neighboring-chapter estimate')
-    local frame=assert(f.sync:begin_file_resume({unweighted_combined=true}))
+    local frame=assert(f.sync:begin_file_resume({combined_target_uid='22'}))
     eq(frame.local_only,true,'an unrelated estimated position defeated the selected-chapter guard')
     eq(f.sync:finish_file_resume(frame,true,point),true,'the verified combined chapter was not saved')
     eq(saved.unindexed_resume.chapter_uid,'22','reopening would lose the selection to the neighboring chapter')

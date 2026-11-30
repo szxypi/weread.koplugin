@@ -198,7 +198,10 @@ function ProgressSync:begin_file_resume(options)
     local missing_weights=not baseline and (reason=='catalog_empty' or reason=='current_chapter_not_found')
     -- A full-book percentage can produce a position in a neighboring chapter
     -- even when the chapter the reader actually selected has no word count.
-    local unweighted_combined=options.unweighted_combined==true
+    local combined_counts_unavailable=options.unweighted_combined==true
+        or options.combined_target_uid and not PositionMapper.has_weighted_chapter(
+            self.document_context and self.document_context.chapters,options.combined_target_uid)
+    local unweighted_combined=combined_counts_unavailable
         and (baseline~=nil or missing_catalog or missing_weights or reason=='partial_combined_book')
     local anchor_only=missing_catalog and options.preserve_missing_catalog==true
         or (missing_catalog or missing_weights) and options.preserve_unmapped_source==true

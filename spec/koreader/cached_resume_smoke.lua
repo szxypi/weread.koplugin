@@ -1238,6 +1238,15 @@ if unweighted then
     os.exit(0)
 end
 if os.getenv('WEREAD_TEST_DUPLICATE_CHAPTER_TITLES')=='1' then check_full_chapter_status(current) end
+if handoff_position then
+    local deadline=socket.gettime()+12
+    while not current.progress_sync:current_source_target() and socket.gettime()<deadline do tick();socket.sleep(.01) end
+    local retained=assert(current.progress_sync:current_source_target(),'single-chapter position was not restored in the full EPUB')
+    assert(retained.chapter_uid==handoff_position.chapter_uid and retained.chapter_offset==handoff_position.chapter_offset
+        and retained.raw_sha256==handoff_position.raw_sha256 and retained.file_id~=handoff_position.file_id
+        and retained.upload_verified==false and current.progress_sync.verified==false)
+    report.single_to_full_handoff=true
+end
 if os.getenv('WEREAD_TEST_READER_PROGRESS')=='1' then
     dofile(debug.getinfo(1,'S').source:match('^@(.*/)')..'reader_progress_smoke.lua')(
         reader,current,pump,shot,clean,true)
@@ -1275,15 +1284,6 @@ if os.getenv('WEREAD_TEST_READER_PROGRESS')=='1' then
     reader.rolling:onGotoXPointer(starting_point)
     offline=false
     report.native_quick_chapters=true
-end
-if handoff_position then
-    local deadline=socket.gettime()+12
-    while not current.progress_sync:current_source_target() and socket.gettime()<deadline do tick();socket.sleep(.01) end
-    local retained=assert(current.progress_sync:current_source_target(),'single-chapter position was not restored in the full EPUB')
-    assert(retained.chapter_uid==handoff_position.chapter_uid and retained.chapter_offset==handoff_position.chapter_offset
-        and retained.raw_sha256==handoff_position.raw_sha256 and retained.file_id~=handoff_position.file_id
-        and retained.upload_verified==false and current.progress_sync.verified==false)
-    report.single_to_full_handoff=true
 end
 for uid=1,6 do
     local original=assert(Source.read_document(reader.document,id,uid));assert(original.format==format)

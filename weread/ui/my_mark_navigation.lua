@@ -79,8 +79,12 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
         local sync=next_host.progress_sync
         local local_destination=from_checkpoint or owner.local_search or not owner.search_results or job.offline_search
             or not NetworkLink.available(host)
-        local ok,frame=pcall(sync.begin_file_resume,sync,
-            local_destination and {allow_missing_catalog=true,allow_missing_weights=true,allow_partial_combined=true} or nil)
+        local resume=local_destination and {allow_missing_catalog=true,allow_missing_weights=true,allow_partial_combined=true}
+        if (result.identity.chapter_count or 0)>1 then
+            resume=resume or {}
+            resume.combined_target_uid=result.position.chapter_uid
+        end
+        local ok,frame=pcall(sync.begin_file_resume,sync,resume)
         if not ok or not frame then
             next_host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return false
         end
