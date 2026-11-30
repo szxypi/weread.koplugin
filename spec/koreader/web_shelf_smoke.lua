@@ -97,7 +97,7 @@ return function(plugin, count, flush_tasks, home, pump_until)
     end
     local fixtures=debug.getinfo(1,"S").source:match("^@(.*/)")
     dofile(fixtures.."book_metadata_smoke.lua")(plugin,count,flush_tasks,home,pump_until)
-    dofile(fixtures.."reader_link_smoke.lua")(plugin,count,flush_tasks,home,pump_until)
+    dofile(fixtures.."reader_link_smoke.lua")(plugin,count,flush_tasks,home,pump_until,active)
     dofile(fixtures.."notes_export_smoke.lua")(plugin,count,flush_tasks,home,pump_until)
     dofile(fixtures.."mp_cache_identity_smoke.lua")(plugin,count,flush_tasks,home,pump_until,assert_snapshot)
     dofile(fixtures.."mp_download_smoke.lua")(plugin,count,flush_tasks,home,pump_until,assert_snapshot,control,active)

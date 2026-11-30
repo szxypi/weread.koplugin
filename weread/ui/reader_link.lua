@@ -1,6 +1,7 @@
 -- Native Reader-link input, background verification, and offline imported list.
 local Link=require('weread.lib.reader_link')
 local Store=require('weread.lib.reader_link_store')
+local NetworkLink=require('weread.lib.network_link')
 local UIManager=require('ui/uimanager')
 local PluginUtil=require('weread.lib.plugin_util')
 local _=PluginUtil.tr
@@ -43,24 +44,70 @@ local function open_record(host,record,owner)
     host:showBookRecord(book,{verified_metadata=true})
     return true
 end
-function M.start(host,url,refresh)
-    M.close(host)
-    url=Link.canonical(url)
-    if not url then host:showInfo(_('Use a standard HTTPS WeRead book reading link.'));return false end
+local function show_input(host,value,page)
     local owner=scope(host)
-    if not owner.account then host:requireLogin(true,false);return false end
-    if not refresh then
-        local cached=storage(host):find(url)
-        if cached then return open_record(host,cached,owner) end
+    local dialog
+    local function dismiss()
+        if host._reader_link_input~=dialog then return false end
+        close_view(host,'_reader_link_input');return true
     end
+    dialog=require('ui/widget/inputdialog'):new{
+        title=_('Paste WeRead reader URL'),input=value or 'https://weread.qq.com/web/reader/',input_type='text',
+        buttons={{
+            {text=_('Cancel'),id='close',callback=dismiss},
+            {text=_('Import reader link'),is_enter_default=true,callback=function()
+                if not same_scope(host,owner) then dismiss();return end
+                local url=dialog:getInputText();if dismiss() then M.start(host,url,false,page) end
+            end},
+        },{{text=_('Imported books'),callback=function() if dismiss() and same_scope(host,owner) then M.list(host,page) end end}}},
+    }
+    host._reader_link_input=dialog
+    host:showInputDialog(dialog)
+end
+function M.input(host,page)
+    host:closeWeReadUI()
+    show_input(host,nil,page)
+end
+local function restore(host,job,message)
+    if host._weread_suspended or not same_scope(host,job) then return end
+    if job.saved_book then
+        M.actions(host,job.saved_book,job.page)
+    else
+        show_input(host,job.input,job.page)
+    end
+    host:showTransientInfo(_(message),2)
+end
+function M.network_disconnected(host)
+    local job=host.reader_link_context
+    if not job then return end
+    M.cancel(host)
+    if Link.matches(host.settings,job.access) then
+        restore(host,job,'Reader link verification was interrupted. Try again when connected.')
+    end
+end
+function M.start(host,input,refresh,page)
+    M.close(host)
+    local url=Link.canonical(input)
+    if not url then host:showInfo(_('Use a standard HTTPS WeRead book reading link.'));return false end
+    local job=scope(host)
+    local cached=job.account and storage(host):find(url)
+    if cached and not refresh then return open_record(host,cached,job) end
+    job.saved_book=cached and cached.metadata.bookId
+    job.input,job.page=input,page or 0
+    if not NetworkLink.available(host) then
+        restore(host,job,'Connect to verify this reader link.')
+        return false
+    end
+    if not job.account then host:requireLogin(true,false);return false end
     local access=Link.capture(host.settings)
     if not access or not access.web then
         host:showTransientInfo(_('Please scan the QR code to log in first.'),2)
-        if host.qr_login then UIManager:scheduleIn(0.2,function() if owns(host,owner) then host.qr_login:start() end end) end
+        if host.qr_login then UIManager:scheduleIn(0.2,function()
+            if owns(host,job) and not host._weread_suspended and NetworkLink.available(host) then host.qr_login:start() end
+        end) end
         return false
     end
-    if not host:isNetworkOnline() then host:showOffline(_('Import reader link'));return false end
-    local job=owner;job.access=access;job.started=os.time()
+    job.access=access;job.started=os.time()
     host.reader_link_context=job
     local function current()
         local age=os.time()-job.started
@@ -68,9 +115,10 @@ function M.start(host,url,refresh)
     end
     host:showBusy(_('Importing reader link...'),function() if host.reader_link_context==job then M.cancel(host) end end)
     job.busy=host.busy_message
-    local function failed()
-        if host.reader_link_context==job then M.cancel(host) end
-        host:showInfo(_('Could not verify this reader link. Saved links are kept.'))
+    local function failed(message)
+        if host.reader_link_context~=job then return end
+        M.cancel(host)
+        restore(host,job,message or 'Could not verify this reader link. Saved links are kept.')
     end
     if not host.reader_link_worker then
         local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{scheduler=UIManager,codec=host.client,max_bytes=256*1024} end)
@@ -85,35 +133,14 @@ function M.start(host,url,refresh)
         local valid,bounded=pcall(Link.record,record)
         if not valid or bounded.reader_url~=url then failed();return end
         if not storage(host):put(bounded) then
-            M.cancel(host);host:showInfo(_('Could not save this reader link. Check storage and try again.'));return
+            failed('Could not save this reader link. Check storage and try again.');return
         end
         bounded.imported_at=os.time()
         M.cancel(host)
-        if open_record(host,bounded,owner) then host:showTransientInfo(_('Reader link saved on this device.'),2) end
+        if open_record(host,bounded,job) then host:showTransientInfo(_('Reader link saved on this device.'),2) end
     end)
     if not ok or not started then failed();return false end
     return true
-end
-function M.input(host)
-    host:closeWeReadUI()
-    local owner=scope(host)
-    local dialog
-    local function dismiss()
-        if host._reader_link_input~=dialog then return false end
-        close_view(host,'_reader_link_input');return true
-    end
-    dialog=require('ui/widget/inputdialog'):new{
-        title=_('Paste WeRead reader URL'),input='https://weread.qq.com/web/reader/',input_type='text',
-        buttons={{
-            {text=_('Cancel'),id='close',callback=dismiss},
-            {text=_('Import reader link'),is_enter_default=true,callback=function()
-                if not same_scope(host,owner) then dismiss();return end
-                local url=dialog:getInputText();if dismiss() then M.start(host,url) end
-            end},
-        },{{text=_('Imported books'),callback=function() if dismiss() and same_scope(host,owner) then M.list(host,0) end end}}},
-    }
-    host._reader_link_input=dialog
-    host:showInputDialog(dialog)
 end
 local function menu(host,key,title,rows)
     local widget=host:showList(title,rows)
@@ -135,7 +162,7 @@ function M.actions(host,id,page)
     end
     widget=menu(host,'_reader_link_actions',record.metadata.title,{
         {text=_('Open book'),callback=choose(function() open_record(host,record,owner) end)},
-        {text=_('Refresh imported book'),callback=choose(function() M.start(host,record.reader_url,true) end)},
+        {text=_('Refresh imported book'),callback=choose(function() M.start(host,record.reader_url,true,page) end)},
         {text=_('Remove imported book'),callback=choose(function()
             local confirm
             confirm=require('ui/widget/confirmbox'):new{keep_dialog_open=true,
@@ -167,7 +194,7 @@ function M.list(host,page)
             close_view(host,'_reader_link_menu');callback()
         end
     end
-    rows[#rows+1]={text=_('Import reader link'),callback=choose(function() M.input(host) end)}
+    rows[#rows+1]={text=_('Import reader link'),callback=choose(function() M.input(host,page) end)}
     for _i,book in ipairs(result.books) do
         rows[#rows+1]={text=book.title,mandatory=book.author,callback=choose(function() M.actions(host,book.book_id,page) end)}
     end

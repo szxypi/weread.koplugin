@@ -1,5 +1,5 @@
 -- Actual native input/menu/dialog, independent worker, HTTP, SQLite and accounts.
-return function(plugin,count,flush_tasks,home,pump)
+return function(plugin,count,flush_tasks,home,pump,active)
     local UIManager=require('ui/uimanager')
     local Screen=require('device').screen
     local Store=require('weread.lib.reader_link_store')
@@ -11,6 +11,7 @@ return function(plugin,count,flush_tasks,home,pump)
     local http,ltn12=require('socket.http'),require('ltn12')
     local id='900024'
     local url=Protocol.reader_url(id)
+    local route='/web/reader/'..Protocol.e(id)
     local kept_path=home..'/weread-mock/reader-link-kept/kept.epub'
     local original_reader_url='https://example.invalid/legacy'
     local store=Store:new(plugin.library_db,client)
@@ -28,7 +29,8 @@ return function(plugin,count,flush_tasks,home,pump)
     local function choose(widget,label) widget:onMenuSelect(row(widget,label)) end
     local function close_info()
         local widget=UIManager:getTopmostVisibleWidget()
-        if widget and widget~=plugin._book_detail_view and widget~=plugin.ui then UIManager:close(widget) end
+        if widget and widget~=plugin._book_detail_view and widget~=plugin.ui
+            and widget~=plugin._reader_link_actions and widget~=plugin._reader_link_input then UIManager:close(widget) end
     end
     local before_books=settings:get('books',{})
     local old_book=before_books[id]
@@ -38,8 +40,10 @@ return function(plugin,count,flush_tasks,home,pump)
     settings:set('books',before_books);settings:flush()
     local writes=count('/web/book/read')
     local shelf_before=#plugin.library_db:getShelf()
-    local online=plugin.isNetworkOnline
-    plugin.isNetworkOnline=function() return true end
+    local online,link=plugin.isNetworkOnline,plugin.isNetworkLinkAvailable
+    local connected=true
+    plugin.isNetworkOnline=function() return connected end
+    plugin.isNetworkLinkAvailable=function() return connected end
     plugin:closeWeReadUI()
     local entry
     for _,item in ipairs(plugin:getMainMenuItems()) do if item.text==tr('Imported books') then entry=item end end
@@ -47,9 +51,27 @@ return function(plugin,count,flush_tasks,home,pump)
     entry.callback()
     choose(assert(plugin._reader_link_menu),'Import reader link')
     local input=assert(plugin._reader_link_input)
-    input:setInputText(Protocol.reader_url(id,'2')..'?wvid=discarded#discarded')
+    local pasted=Protocol.reader_url(id,'2')..'?wvid=discarded#discarded'
+    input:setInputText(pasted)
+    control{match=route,times=0,delay=1.2}
+    input.buttons[1][2].callback()
+    pump(function() return active(route) end)
+    local pid=assert(plugin.reader_link_worker.job).pid
+    connected=false;plugin:onNetworkDisconnected()
+    input=assert(plugin._reader_link_input,'disconnect lost the input form')
+    assert(input:getInputText()==pasted and not plugin.reader_link_context and not plugin.busy_message and not store:get(id),
+        'disconnect changed the pasted address or accepted an unfinished import')
+    pump(function() return require('ffi/util').isSubProcessDone(pid) and not active(route) end)
+    close_info()
+    local offline_before=count(route)
+    input.buttons[1][2].callback()
+    input=assert(plugin._reader_link_input)
+    assert(input:getInputText()==pasted and count(route)==offline_before and not plugin.reader_link_context,
+        'offline submission lost the pasted address or launched another request')
+    close_info();connected=true
+
     control{match='/web/reader/',times=0,delay=0.3}
-    local before=count('/web/reader/'..Protocol.e(id))
+    local before=count(route)
     input.buttons[1][2].callback()
     assert(not plugin._reader_link_input and plugin.reader_link_context and plugin.reader_link_worker.job,'native input did not hand off to worker')
     local heartbeat=false
@@ -75,18 +97,35 @@ return function(plugin,count,flush_tasks,home,pump)
     -- Reopen with a new Settings/SQLite instance; cached import works offline.
     local reopened=Store:new(Library:new(Settings:new()),client)
     assert(reopened:find(url).metadata.bookId==id,'import did not survive a fresh settings/database instance')
-    plugin.isNetworkOnline=function() return false end
+    connected=false
     plugin:showImportedBooks();choose(plugin._reader_link_menu,saved.metadata.title)
     choose(plugin._reader_link_actions,'Open book')
     assert(plugin._book_detail_view and count('/web/reader/'..Protocol.e(id))==before+1,'offline reopen fetched the reader')
-    plugin:closeWeReadUI();plugin.isNetworkOnline=function() return true end
+    plugin:closeWeReadUI();connected=true
+
+    -- Disconnecting during refresh restores the original actions and the saved entry.
+    local imported_at=store:get(id).imported_at
+    plugin:showImportedBooks();choose(plugin._reader_link_menu,saved.metadata.title)
+    control{match=route,times=0,delay=1.2}
+    choose(plugin._reader_link_actions,'Refresh imported book')
+    pump(function() return active(route) end)
+    pid=assert(plugin.reader_link_worker.job).pid
+    connected=false;plugin:onNetworkDisconnected()
+    local actions=assert(plugin._reader_link_actions,'disconnect lost the saved book actions')
+    assert(not plugin.reader_link_context and not plugin.busy_message and store:get(id).imported_at==imported_at,
+        'disconnect accepted an unfinished refresh')
+    pump(function() return require('ffi/util').isSubProcessDone(pid) and not active(route) end)
+    close_info();offline_before=count(route)
+    choose(actions,'Open book')
+    assert(plugin._book_detail_view and count(route)==offline_before,'opening an imported book after disconnect requested HTTP')
+    plugin:closeWeReadUI();connected=true
 
     -- A failed refresh and dismissal preserve the saved entry.
-    local imported_at=store:get(id).imported_at
     control{match='/web/reader/',times=1,status=429,delay=0}
     assert(require('weread.ui.reader_link').start(plugin,url,true))
     pump(function() return not plugin.reader_link_context end)
-    assert(store:get(id).imported_at==imported_at and not plugin._book_detail_view,'429 replaced or opened stored import')
+    assert(store:get(id).imported_at==imported_at and plugin._reader_link_actions and not plugin._book_detail_view,
+        '429 replaced the stored import or lost its actions')
     close_info();control{match='/web/reader/',times=0,delay=0.5}
     assert(require('weread.ui.reader_link').start(plugin,url,true))
     plugin.busy_message:onTapClose()
@@ -151,10 +190,11 @@ return function(plugin,count,flush_tasks,home,pump)
     assert(settings:get_book(id).cached_chapters['1']==kept_path and #plugin.library_db:getShelf()==shelf_before,
         'local removal deleted download state or changed shelf membership')
     assert(count('/web/book/read')==writes,'reader-link import wrote reading state')
-    plugin:closeWeReadUI();plugin.isNetworkOnline=online
+    plugin:closeWeReadUI();plugin.isNetworkOnline=online;plugin.isNetworkLinkAvailable=link
     local current=settings:get('books',{});current[id]=old_book;settings:set('books',current);settings:flush()
     local report={result='PASS',synthetic_only=true,native_input=true,background_http=true,same_link_identity=true,
-        filtered_metadata=true,offline_reopen=true,sqlite_reopen=true,account_isolated=true,pagination=true,
+        filtered_metadata=true,offline_reopen=true,disconnect_input_restored=true,disconnect_refresh_restored=true,
+        sqlite_reopen=true,account_isolated=true,pagination=true,
         existing_local_state_preserved=true,rate_no_retry=true,dismiss_cancelled=true,cookie_change_rejected=true,
         suspend_cancelled=true,account_cancelled=true,corrupt_row_skipped=true,cache_row_identity_checked=true,stale_remove_confirmation_rejected=true,local_remove_only=true,reading_writes=0}
     local file=assert(io.open(home..'/../evidence/reader-link.json','w'));file:write(client:json_encode(report));file:close()
