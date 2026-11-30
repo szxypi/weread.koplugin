@@ -2,6 +2,7 @@
 local Access = require("weread.lib.read_access")
 local Catalog = require("weread.lib.chapter_catalog")
 local Content = require("weread.lib.content")
+local Link = require("weread.lib.network_link")
 local Source = require("weread.lib.shelf_source")
 local WorkerSettings = require("weread.lib.worker_settings")
 local UIManager = require("ui/uimanager")
@@ -162,9 +163,7 @@ function M.start(host, book, view, origin, cached_fallback)
     -- this read path. Chapter IDs and synchronization retain their own gates.
     local id = Access.display_book_id(book.book_id or book.bookId)
     if not id then return false end
-    local online
-    if host.isNetworkConnected then online = host:isNetworkConnected() else online = host:isNetworkOnline() end
-    if not online then
+    if not Link.available(host) then
         if cached_fallback and cached_fallback() then return true end
         host:showOffline(_("Read"));return false
     end
@@ -235,8 +234,11 @@ function M.start(host, book, view, origin, cached_fallback)
         context.recovery_schedule=nil
         if not current() then M.cancel(host);return end
         if WorkerSettings.fingerprint(host.settings)~=context.fingerprint then M.cancel(host);return end
+        if not Link.available(host) then
+            fail('Could not connect to WeRead.',true);return
+        end
         if context.recovery_attempted then
-            fail('WeRead login expired. Please sign in again and retry.');return
+            fail('WeRead login expired. Please sign in again and retry.',true);return
         end
         context.recovery_attempted,context.renewing=true,true
         if not context.busy then
@@ -244,13 +246,27 @@ function M.start(host, book, view, origin, cached_fallback)
             context.busy=host.busy_message
         end
         local Renewal=require('weread.ui.web_renewal')
+        local disconnected
         local called,started,request=pcall(Renewal.run,host,{is_current=function()
-            return current() and (not host.isNetworkOnline or host:isNetworkOnline())
+            if not current() then return false end
+            disconnected=not Link.available(host)
+            return not disconnected
         end},function(ok,receipt)
             if host.book_reading_context~=context then return end
             context.web_request,context.renewing=nil,false
-            if not current() or receipt=='session_changed' then M.cancel(host);return end
-            if not ok then M.cancel(host);host:showInfo(Renewal.error_text(receipt));return end
+            if not current() then M.cancel(host);return end
+            if receipt=='session_changed' then
+                if disconnected and WorkerSettings.fingerprint(host.settings)==context.fingerprint then
+                    fail('Could not connect to WeRead.',true)
+                else M.cancel(host) end
+                return
+            end
+            if not ok then
+                if WorkerSettings.fingerprint(host.settings)==context.fingerprint then
+                    fail(Renewal.error_text(receipt),true)
+                else M.cancel(host) end
+                return
+            end
             local verified,fresh=pcall(require('weread.lib.web_authorization').capture,host.settings)
             if not verified or type(receipt)~='table' or type(receipt.revision)~='string'
                 or #receipt.revision~=64 or not receipt.revision:match('^[0-9a-f]+$')
@@ -261,7 +277,7 @@ function M.start(host, book, view, origin, cached_fallback)
         end)
         if host.book_reading_context==context and context.renewing then
             if called and started then context.web_request=request
-            else context.renewing=false;fail() end
+            else context.renewing=false;fail(nil,true) end
         elseif called and started and request then Renewal.cancel(host,request) end
     end
     launch=function()
@@ -271,7 +287,8 @@ function M.start(host, book, view, origin, cached_fallback)
             local good,value=pcall(function()
                 local auth_result=WorkerSettings.capture(host.settings)
                 local copy={book_id=id,title=book.title,author=book.author,reader_url=book.reader_url}
-                local client=require('weread.lib.book_reading_client').wrap(host.client,copy,nil,cached_fallback~=nil)
+                local client=require('weread.lib.book_reading_client').wrap(host.client,copy,nil,
+                    {reading_cached_fallback=cached_fallback~=nil})
                 local state=Content.ensure_reader_state(client,copy)
                 local progress,chapter=state.progress or {},state.current_chapter or {}
                 local chapters,version=Content.fetch_catalog(client,copy)
@@ -283,9 +300,10 @@ function M.start(host, book, view, origin, cached_fallback)
             return {error=value=='book_reading/web_expired' and 'web_expired'
                 or value=='download_read/rate_limited' and 'rate_limited'
                 or value=='book_reading/unavailable' and 'reading_unavailable' or 'failed'}
-        end,function(result)
+        end,function(result,reason)
             if host.book_reading_context~=context or generation~=context.generation then return end
             if not current() or WorkerSettings.fingerprint(host.settings)~=context.fingerprint then M.cancel(host);return end
+            if reason=='worker_timeout' then fail('Could not connect to WeRead.',true);return end
             if type(result)=='table' and result.error=='web_expired' then recover();return end
             if type(result)=='table' and result.error=='rate_limited' then
                 fail(rate_limit_message,true);return
@@ -316,7 +334,7 @@ function M.start(host, book, view, origin, cached_fallback)
                     if path=='web_expired' then
                         context.recovery_schedule=function() if host.book_reading_context==context then recover() end end
                         UIManager:scheduleIn(0.1,context.recovery_schedule)
-                    elseif path=='reading_unavailable' then fail(nil,true)
+                    elseif path=='reading_unavailable' or path=='offline' then fail(nil,true)
                     elseif path=='rate_limited' and cached_fallback then fail(rate_limit_message,true)
                     else M.cancel(host) end
                     return

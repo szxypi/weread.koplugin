@@ -38,13 +38,22 @@ assert(not second_ok and second_error=='book_reading/web_expired','current chapt
 check({url='https://weread.qq.com/web/book/read',body='{}'},false)
 check({url='https://weread.qq.com/web/book/chapter/e_0',body=string.rep('x',16385)},false)
 for _,status in ipairs({200,403,429,500}) do code=status;check({url=Protocol.reader_url(book.book_id)},false) end
-local fallback=Model.wrap(client,book,chapter,true)
+local fallback=Model.wrap(client,book,chapter,{reading_cached_fallback=true})
+local background=Model.wrap(client,book,chapter,{report_unavailable=true})
 local reader={url=Protocol.reader_url(book.book_id)}
+code=200
+assert(fallback:request(reader)=='private-body' and last_request.timeout[1]==15
+    and last_request.timeout[2]==25 and reader.timeout==nil,'local fallback did not bound the selected read')
+local explicit_timeout={5,12}
+assert(fallback:request({url=reader.url,timeout=explicit_timeout})=='private-body'
+    and last_request.timeout==explicit_timeout,'local fallback replaced an explicit deadline')
+assert(background:request(reader)=='private-body' and last_request.timeout==nil,
+    'a background download inherited the interactive read deadline')
 for _,status in ipairs({408,500,502,503,504}) do
     code=status
     local ok,reason=pcall(fallback.request,fallback,reader)
     assert(not ok and reason=='book_reading/unavailable')
-    assert(fallback:request({url=Protocol.reader_url('900002')})=='private-body')
+    assert(fallback:request({url=Protocol.reader_url('900002')})=='private-body' and last_request.timeout==nil)
 end
 code=nil
 local transport_ok,transport_reason=pcall(fallback.request,fallback,reader)

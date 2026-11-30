@@ -54,10 +54,11 @@ local terminated
 terminated, closed = f.state()
 expect(terminated and closed and got == nil, "cancel terminates and closes without applying private outcome")
 f = fixture(); got = false
-f.worker:start(function() return "never" end, function(value) got = value or "failed" end)
+local failure
+f.worker:start(function() return "never" end, function(value, reason) got, failure = value or "failed", reason end)
 f.time(76); f.tick()
 terminated, closed = f.state()
-expect(got == "failed" and terminated and closed, "deadline abandons/reaps worker")
+expect(got == "failed" and failure == "worker_timeout" and terminated and closed, "deadline abandons/reaps worker")
 f = fixture(nil, 1800); got = nil
 f.worker:start(function() return "later" end, function(value) got = value or "failed" end)
 f.time(76); f.tick(); terminated = f.state()
@@ -68,9 +69,9 @@ for _, timeout in ipairs({-1, 0, 3601, 1.5}) do
     expect(not pcall(fixture, nil, timeout), "invalid worker timeout was accepted")
 end
 f = fixture(); got = false
-f.worker:start(function() return "bad" end, function(value) got = value or "failed" end)
+f.worker:start(function() return "bad" end, function(value, reason) got, failure = value or "failed", reason end)
 f.run(); f.idle()
-expect(got == "failed", "decoder exception is redacted")
+expect(got == "failed" and failure == nil, "decoder exception is redacted without reporting a timeout")
 f = fixture(131072); got = nil
 f.worker:start(function() return string.rep("x", 100000) end, function(value) got = value end)
 f.run(); f.idle()

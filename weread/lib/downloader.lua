@@ -672,7 +672,7 @@ function Downloader:_runInterruptible(dl, task)
     local function scoped_client()
         if dl.detect_expired_login or dl.reading_auth_recovery then
             return require('weread.lib.book_reading_client').wrap(self.client,dl.book,dl.chapters[dl.index or 1],
-                dl.reading_cached_fallback or dl.pause_on_network_unavailable)
+                {reading_cached_fallback=dl.reading_cached_fallback,report_unavailable=dl.pause_on_network_unavailable})
         end
         return self.client
     end

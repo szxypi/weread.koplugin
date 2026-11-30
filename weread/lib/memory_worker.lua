@@ -107,9 +107,10 @@ function Worker:_start(produce, receive, complete, active_poll)
             end
             if self.job ~= job then return end
             local done = self.runner.done(job.pid)
-            if not valid or self.now() - job.started > self.timeout then
+            local timed_out = self.now() - job.started > self.timeout
+            if not valid or timed_out then
                 self:cancel()
-                complete(false)
+                complete(false, valid and 'worker_timeout' or nil)
                 return
             elseif chunk == '' then
                 if done then
@@ -141,6 +142,7 @@ end
 
 -- Optional progress carries exact integer steps on the same anonymous pipe.
 -- Quantize the frequency, not the reported value, to at most 101 frames.
+-- On timeout the callback receives nil and a separate worker_timeout reason.
 function Worker:start(task, callback, on_progress, progress_max)
     local codec = assert(self.codec)
     local streaming = type(on_progress) == 'function'
@@ -203,13 +205,13 @@ function Worker:start(task, callback, on_progress, progress_max)
         if size > self.limit then return false end
         if #chunk > 0 then chunks[#chunks + 1] = chunk end
         return true
-    end, function(success)
+    end, function(success, reason)
         local parsed, value
         if success and result_started then
             parsed, value = pcall(codec.json_decode, codec, table.concat(chunks))
         end
         chunks = nil
-        callback(parsed and type(value) == "table" and value or nil)
+        callback(parsed and type(value) == "table" and value or nil, reason)
     end)
 end
 

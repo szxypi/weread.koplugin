@@ -1117,6 +1117,70 @@ do
     assert(count(mock('/__state').totals,body_path)==prior_body,'disconnect attempted a chapter request')
     offline=false
     report.unavailable_online_resume_fallback=true
+    if os.getenv('WEREAD_TEST_RESUME_SERVICE_RECOVERY')=='1' then
+        local function active_catalog()
+            for target in pairs(mock('/__state').active_requests) do
+                if target:find(catalog_path,1,true) then return true end
+            end
+            return false
+        end
+        omit_target()
+        host,view=detail()
+        local before=mock('/__state').totals
+        mock('/__control',{match=catalog_path,times=1,status=503,delay=5})
+        press(view,'▤ Read')
+        pump(function() return not host._cached_chapter_open and host.book_reading_context end)
+        local worker=assert(host.book_reading_worker)
+        local deadline=worker.timeout
+        pump(active_catalog)
+        worker.timeout=1
+        local responsive=false
+        UI:nextTick(function() responsive=true end)
+        pump(function() return not host.book_reading_context end)
+        worker.timeout=deadline
+        assert(responsive and active_catalog() and not worker.job and not Reader.instance
+            and not host.downloader._active_job and host._missing_resume_confirmation,
+            'catalog deadline did not release the reader and offer the saved chapter')
+        mock('/__control',{match='',times=0,delay=0})
+        fallback_warning(true)
+        pump(function() return Reader.instance and Reader.instance.document.file==first end)
+        close_reader()
+        pump(function() return not active_catalog() end)
+        local after=mock('/__state').totals
+        assert(count(after,catalog_path)==count(before,catalog_path)+1
+            and count(after,renewal_path)==count(before,renewal_path),
+            'the stalled catalog was retried or triggered authorization renewal')
+        report.stalled_catalog_opened_cache=true
+
+        omit_target()
+        host,view=detail()
+        local auth=require('weread.lib.web_authorization')
+        local previous=assert(auth.capture(host.settings))
+        before=mock('/__state').totals
+        mock('/__control',{match=catalog_path,times=-1,status=401,web_renewal_mode='reject'})
+        local dns_checks=0
+        local online_check=Common.isNetworkOnline
+        Common.isNetworkOnline=function(...) dns_checks=dns_checks+1;return online_check(...) end
+        press(view,'▤ Read')
+        pump(function() return not host._cached_chapter_open and not host.book_reading_context end)
+        Common.isNetworkOnline=online_check
+        assert(not Reader.instance and not host.downloader._active_job and not host._web_renewal_request
+            and host._missing_resume_confirmation and dns_checks==0,
+            'failed renewal did not release the reader and offer the saved chapter')
+        after=mock('/__state').totals
+        assert(count(after,catalog_path)==count(before,catalog_path)+1
+            and count(after,renewal_path)==count(before,renewal_path)+1,
+            'failed renewal retried the catalog or login')
+        assert(auth.capture(host.settings).revision==previous.revision
+            and require('weread.lib.web_renewal_store'):new(host.settings,host.client):read().phase=='pending',
+            'failed renewal changed the active login or lost its pending receipt')
+        fallback_warning(false)
+        assert(not Reader.instance and book(host).pending_upload_position.chapter_uid==4,
+            'cancelling the local fallback modified pending progress')
+        mock('/__control',{match='',times=0,web_renewal_mode='plain'})
+        report.failed_renewal_kept_local_choice=true
+        print('PASS: delayed catalog and failed renewal offer the cached chapter without retrying the request')
+    end
 end
 omit_target()
 host,view=detail();offline=true;press(view,'▤ Read');fallback_warning(false)

@@ -11,7 +11,10 @@ function M.is_unavailable(error_value)
         or error_value:match('^book_reading/unavailable[\r\n]')~=nil)
 end
 
-function M.wrap(client, book, chapter, report_unavailable)
+function M.wrap(client, book, chapter, read_options)
+    read_options=read_options or {}
+    local reading_cached_fallback=read_options.reading_cached_fallback
+    local report_unavailable=read_options.report_unavailable or reading_cached_fallback
     local id = Context.book_id(book)
     local reader = Context.url(book)
     local root = Protocol.reader_url(id)
@@ -42,6 +45,8 @@ function M.wrap(client, book, chapter, report_unavailable)
         local value,code,headers,status
         if scoped and report_unavailable then
             request.sensitive=true
+            -- An intermittent response must still give the user a chance to read locally.
+            if reading_cached_fallback and not request.timeout then request.timeout={15,25} end
             local ok
             ok,value,code,headers,status=pcall(client.request,client,request)
             if not ok and value~='sensitive_request_failed' then error(value,0) end

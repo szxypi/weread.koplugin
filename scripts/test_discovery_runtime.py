@@ -32,6 +32,8 @@ def main():
     parser.add_argument('--shelf-tap-read',choices=('cover','list'),help='Open a shelf book by tapping its cover or list row')
     parser.add_argument('--eink-standard-fallback',action='store_true',help='Recover from a native catalog outage using standard reading')
     parser.add_argument('--reading-auth-recovery',choices=('reader','catalog','chapter','repeat401','forbidden','limited'),help='Recover once from a synthetic 401 while opening a book')
+    parser.add_argument('--resume-service-recovery', action='store_true',
+                        help='Check local reading fallback after a stalled catalog or failed login renewal')
     parser.add_argument('--guest-login-read',action='store_true',help='Exercise guest public search through synthetic QR login into the native reader')
     parser.add_argument('--guest-hold-login-read',action='store_true',help='Exercise guest book hold through synthetic QR login into the native reader')
     parser.add_argument('--guest-rank-login-read',action='store_true',help='Exercise first-entry public ranking through synthetic QR login and offline reading')
@@ -130,6 +132,8 @@ def main():
     if args.eink_standard_fallback and (not args.reading_flow or args.quick_read or args.reading_auth_recovery or args.process_loss):
         parser.error('--eink-standard-fallback requires the regular --reading-flow')
     if args.reading_auth_recovery and not args.reading_flow:parser.error('--reading-auth-recovery requires --reading-flow')
+    if args.resume_service_recovery and not args.cached_resume:
+        parser.error('--resume-service-recovery requires --cached-resume')
     if args.offline_progress and not args.reading_flow:
         parser.error("--offline-progress requires --reading-flow")
     if args.reconnect_service_failure and not args.offline_progress:
@@ -290,6 +294,7 @@ def main():
     if args.shelf_tap_read:environment['WEREAD_TEST_SHELF_TAP_READ']=args.shelf_tap_read
     if args.eink_standard_fallback:environment['WEREAD_TEST_EINK_STANDARD_FALLBACK']='1'
     if args.reading_auth_recovery:environment['WEREAD_TEST_READING_AUTH_RECOVERY']=args.reading_auth_recovery
+    if args.resume_service_recovery:environment['WEREAD_TEST_RESUME_SERVICE_RECOVERY']='1'
     if args.progress_response:
         environment["WEREAD_TEST_PROGRESS_RESPONSE"] = "1"
     if args.progress_confirmation: environment['WEREAD_TEST_PROGRESS_CONFIRMATION'] = '1'
@@ -352,7 +357,7 @@ def main():
             else:
                 result = subprocess.run(["./luajit", str(REPO / "spec/koreader" / fixture), *fixture_args],
                                         cwd=runtime, env=environment, stdout=log, stderr=subprocess.STDOUT,
-                                        timeout=240 if args.cache_cleanup or args.download_rate_limit or args.download_interruption or args.download_auth_expiry or args.download_auth_renewal or args.catalog_auth_recovery or args.manual_auth_recovery or args.prefetch_condition else 120)
+                                        timeout=240 if args.cache_cleanup or args.download_rate_limit or args.download_interruption or args.download_auth_expiry or args.download_auth_renewal or args.catalog_auth_recovery or args.manual_auth_recovery or args.prefetch_condition or args.resume_service_recovery else 120)
             if args.prefetch_condition=='identity-conflict' and result.returncode==0:
                 observed=json.loads((root/'evidence/prefetch-condition.json').read_text())
                 assert observed==dict(result='PASS',scenario='identity-conflict',record_preserved=True,

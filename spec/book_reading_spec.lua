@@ -193,7 +193,14 @@ expect(state.opened == 0, "opened before downloader released its job")
 tasks[1]()
 expect(state.path == "/cache/chapter.epub" and not host.book_reading_context, "native reader was not opened")
 
-for _,phase in ipairs({'preparation','download'}) do
+for _,failure in ipairs({
+    {phase='preparation',reason='rate_limited'},
+    {phase='preparation',reason='reading_unavailable'},
+    {phase='preparation',reason='worker_timeout'},
+    {phase='download',reason='rate_limited'},
+    {phase='download',reason='reading_unavailable'},
+    {phase='download',reason='offline'},
+}) do
     host,state=fixture()
     local offered=0
     expect(Reading.start(host,book,nil,nil,function()
@@ -201,12 +208,26 @@ for _,phase in ipairs({'preparation','download'}) do
         assert(not host.book_reading_context and not host.busy_message)
         return true
     end),'reading with saved chapters did not start')
-    if phase=='preparation' then state.job.complete({error='rate_limited'})
+    if failure.reason=='worker_timeout' then state.job.complete(nil,failure.reason)
+    elseif failure.phase=='preparation' then state.job.complete({error=failure.reason})
     else
         state.job.complete(state.job.task())
-        state.download.options.on_complete(false,'rate_limited')
+        state.download.options.on_complete(false,failure.reason)
     end
-    expect(offered==1 and state.errors==0 and state.opened==0,'limited reading lost the local choice')
+    expect(offered==1 and state.errors==0 and state.opened==0,'reading lost the local choice: '..failure.reason)
+end
+
+for _,change in ipairs({'cancel','account','credential'}) do
+    local scoped_host,scoped_state,scoped_cookies=fixture()
+    local offered=false
+    expect(Reading.start(scoped_host,book,nil,nil,function() offered=true;return true end),
+        'scoped reading did not start')
+    if change=='cancel' then scoped_state.cancel()
+    elseif change=='account' then scoped_state.owner='other'
+    else scoped_cookies.wr_skey='changed-outside' end
+    scoped_state.job.complete(nil,'worker_timeout')
+    expect(not offered and not scoped_host.book_reading_context and scoped_state.errors==0,
+        'an obsolete deadline offered a local copy: '..change)
 end
 
 do
@@ -330,6 +351,33 @@ Reading.start(host,book);state.job.complete({error='web_expired'});renewed(cooki
 state.job.complete({error='web_expired'})
 expect(renew_calls==1 and not host.book_reading_context and state.errors==1 and state.downloads==0,
     'second preparation 401 retried or opened a book')
+
+for _,phase in ipairs({'before_renewal','during_renewal','renewal_failed','second_401','stale_cookie'}) do
+    host,state,cookies=fixture();active_state=state;renew_calls=0
+    local offered=0
+    Reading.start(host,book,nil,nil,function()
+        expect(not host.book_reading_context and not host.busy_message,'renewal kept its loading context')
+        offered=offered+1
+        return true
+    end)
+    if phase=='before_renewal' then state.online=false end
+    state.job.complete({error='web_expired'})
+    if phase=='second_401' then
+        renewed(cookies)
+        state.job.complete({error='web_expired'})
+    elseif phase~='before_renewal' then
+        local request=assert(pending);pending=nil
+        if phase~='renewal_failed' then
+            state.online=false
+            expect(not request.guard(),'disconnected renewal remained active')
+            if phase=='stale_cookie' then cookies.wr_skey='changed-outside' end
+        end
+        request.callback(false,phase=='renewal_failed' and 'verification_unconfirmed' or 'session_changed')
+    end
+    expect(offered==(phase=='stale_cookie' and 0 or 1) and renew_calls==(phase=='before_renewal' and 0 or 1)
+        and state.downloads==0 and state.errors==0 and not host.book_reading_context,
+        'failed renewal did not preserve the scoped local choice: '..phase)
+end
 
 host,state,cookies=fixture();active_state=state;renew_calls=0
 Reading.start(host,book);state.job.complete(state.job.task())

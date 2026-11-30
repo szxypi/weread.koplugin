@@ -69,7 +69,7 @@ function M.run(settings, client, book, chapter, context, expected_scope, expecte
                 error('chapter_prefetch/session_changed',0)
             end
         end
-        client = ReadingClient.wrap(client, book, chapter, true)
+        client = ReadingClient.wrap(client, book, chapter, {report_unavailable=true})
         context.emit { stage = "reader" }
         Content.ensure_reader_state(client, book)
         local source_identity = FileIdentity.capture(book)
