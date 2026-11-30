@@ -3,9 +3,9 @@ local UI={}
 function UI:show(value) self.top=value end
 function UI:close(value) if value.onCloseWidget then value:onCloseWidget() end end
 package.preload['ui/uimanager']=function() return UI end
-local inode=1
-package.preload['libs/libkoreader-lfs']=function() return {attributes=function()
-    return {mode='file',dev=1,ino=inode,size=4096,modification=1,change=1}
+local inode,full_change=1,1
+package.preload['libs/libkoreader-lfs']=function() return {attributes=function(path)
+    return {mode='file',dev=1,ino=inode,size=4096,modification=1,change=path=='/full.epub' and full_change or 1}
 end} end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_self,value) return value end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
@@ -145,6 +145,15 @@ expect(M.start(host,book,hint,{'/chapter.epub','/full.epub'}),'multiple-cache ve
 read_in_worker=true;local matched=worker.task();read_in_worker=false
 worker.callback(matched)
 expect(host.opened=='/full.epub','matching full-book identity was hidden by a different chapter cache')
+next_host.ui.document.file='/full.epub';full_change=2
+expect(host.receive{weread=next_host,document=next_host.ui.document},
+    'KOReader touching the opened full EPUB discarded its verified resume')
+expect(M.start(host,book,hint,{'/chapter.epub','/full.epub'}),'replacement full-book verification did not start')
+read_in_worker=true;matched=worker.task();read_in_worker=false;worker.callback(matched)
+inode=2
+expect(not host.receive{weread=next_host,document=next_host.ui.document},
+    'the newly opened full EPUB was allowed to change identity')
+next_host.ui.document.file='/chapter.epub';inode,full_change=1,1
 host.opened=nil
 for _,change in ipairs({'full-book','legacy-mapping'}) do
     expect(M.start(host,book,hint,{'/chapter.epub','/full.epub'}),'cache receipt check did not start')

@@ -59,9 +59,14 @@ local function full_claim(book)
         legacy=legacy,legacy_stamp=Open.stamp(legacy) or false,legacy_shared=shared,legacy_mapped=mapped,
         legacy_retained=Claims.retained_single(book,legacy) or false,chapters_type=type(book.cached_chapters)}
 end
-local function same_claim(book,claim)
+local function same_claim(book,claim,opened_path)
     local latest=full_claim(book)
-    for key,value in pairs(latest) do if claim[key]~=value then return false end end
+    for key,value in pairs(latest) do
+        -- The selected file's stamp is checked by matches_opened_file after KOReader touches it.
+        local opened_stamp=opened_path and (key=='full_stamp' and latest.full==opened_path
+            or key=='legacy_stamp' and latest.legacy==opened_path)
+        if claim[key]~=value and not opened_stamp then return false end
+    end
     return true
 end
 function M.cancel(host)
@@ -120,12 +125,12 @@ function M.start(host,book,hint,paths,options)
             and (not document or document.file==file)
             and (not point or Context.same_location(point,location()))
     end
-    local function saved_current(candidate,receipt)
+    local function saved_current(candidate,receipt,opened_path)
         local latest=candidate.settings:get_book(id)
         if not latest or not Hint.valid(latest[field],id,owner,auth_epoch) or not same(latest[field],hint) then return false end
         local mapped,alternate=mapped_paths(latest,hint.chapter_uid)
         if mapped~=receipt.mapped or alternate~=receipt.alternate
-            or receipt.full and not same_claim(latest,receipt.full) then return false end
+            or receipt.full and not same_claim(latest,receipt.full,opened_path) then return false end
         return latest
     end
     local function current(receipt)
@@ -224,7 +229,7 @@ function M.start(host,book,hint,paths,options)
                 or tostring(next_host:detectWeReadBook() or '')~=id or not next_host.progress_sync
                 or next_host.progress_sync.chapter_navigation_generation~=0 or next_host.progress_sync.pending_jump
                 or next_host.progress_sync.verified or next_host.cloud_source_request
-                or not saved_current(next_host,receipt) then return false end
+                or not saved_current(next_host,receipt,path) then return false end
             local identity=Open.matches_opened_file(path,result.stamp)
                 and verify_document(opened_document,hint,result.combined)
             if not identity then
