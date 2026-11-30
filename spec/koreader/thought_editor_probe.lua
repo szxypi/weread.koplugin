@@ -198,7 +198,25 @@ local ok,reason=pcall(function()
         owner.editor.input:setInputText('合成本机草稿 😀\n可在离线后继续。');expect(TextSmoke.input(owner.editor.input,{['😀']=true})==1);shot('draft')
         tap(owner,'save_thought_draft');notice(owner);expect(#journal:drafts()==1 and state().posts==0)
         local initial=assert(journal:drafts()[1])
-        local list=draft_list(owner);select_draft(owner,list);tap(owner,'resume_thought_draft')
+        local list=draft_list(owner);select_draft(owner,list)
+        local original_draft=Journal.draft
+        Journal.draft=function(...)
+            socket.sleep(.7)
+            return original_draft(...)
+        end
+        local resume_pulse=false
+        UI:scheduleIn(.1,function() resume_pulse=true end)
+        local resume_started=socket.gettime()
+        tap(owner,'resume_thought_draft')
+        report.draft_resume_click_ms=math.floor((socket.gettime()-resume_started)*1000)
+        assert(owner.editor and owner.editor.draft_job and not owner.editor.input,
+            'restoring a draft read its body in the click handler')
+        wait(function() return resume_pulse end)
+        assert(owner.editor and owner.editor.draft_job and not owner.editor.input,
+            'the interface did not handle events while the draft was loading')
+        wait(function() return owner.editor and owner.editor.input end)
+        Journal.draft=original_draft
+        report.draft_resume_background=true
         expect(owner.editor.input:getInputText():find('合成本机草稿',1,true))
         -- Reopen the same saved draft through the account-wide notebook with
         -- no current book and no network. The exact cached mark must match.
@@ -292,6 +310,7 @@ local ok,reason=pcall(function()
         notebook=choose_draft(false)
         wait(function() return not notebook.menu.saved_note_open end)
         owner=assert(plugin._my_marks_owner)
+        wait(function() return owner.editor and owner.editor.input end)
         expect(owner.id=='900001' and notebook.child==owner and owner.editor and owner.editor.input)
         expect(owner.editor.input:getInputText():find('合成本机草稿',1,true) and state().requests==before)
         online=true

@@ -96,13 +96,31 @@ local function select_draft(owner)
     owner.editor.dialog.item_table[1].callback()
     state.complete(state.task())
 end
+local function resume_loaded(host,owner,current)
+    if not Editor.resume(host,owner,'draft','v1',current) then return false end
+    expect(owner.editor.draft_job and not owner.editor.input,'draft resume read inline')
+    state.complete(state.task())
+    return owner.editor~=nil
+end
 local host,owner,current=fixture()
-expect(Editor.resume(host,owner,'draft','v1',current),'matching draft did not resume')
-expect(owner.editor and owner.editor.input.input=='Saved draft','draft text not restored')
+expect(resume_loaded(host,owner,current),'matching draft did not resume')
+expect(owner.editor and owner.editor.input.input=='Saved draft' and state.draft_reads==1,
+    'cached reference did not restore the text with one draft read')
 owner.editor.input.buttons[1][1].callback()
 expect(state.save_expected=='v1' and not owner.editor,'resumed draft did not save against the observed version')
+host,owner,current=fixture()
+expect(Editor.resume(host,owner,'draft','v1',current) and not state.draft_reads,'resume began reading inline')
+local cancelled_resume,resume_result=state.complete,state.task()
+Editor.cancel(host,owner);cancelled_resume(resume_result)
+expect(not owner.editor and state.cancelled,'cancelled draft resume reopened the editor')
+host,owner,current=fixture()
+expect(Editor.resume(host,owner,'draft','v1',current))
+local account_result=state.task()
+host.settings.auth_scope_matches=function() return false end
+state.complete(account_result)
+expect(not owner.editor,'draft resumed after the account changed')
 for _,path in ipairs({'cancel','widget'}) do
-    host,owner,current=fixture();assert(Editor.resume(host,owner,'draft','v1',current))
+    host,owner,current=fixture();assert(resume_loaded(host,owner,current))
     if path=='cancel' then Editor.cancel(host,owner) else UI:close(owner.editor.input) end
     expect(not owner.editor and not state.saves and state.draft.token=='v1','unchanged draft was rewritten on '..path)
 end
@@ -111,7 +129,7 @@ expect(Editor.start(host,owner,'edit',{reviewId='thought',isPrivate=1,content='O
     'existing thought did not open for editing')
 UI:close(owner.editor.input)
 expect(not owner.editor and not state.saves,'closing an unedited thought created a draft')
-host,owner,current=fixture();Editor.resume(host,owner,'draft','v1',current)
+host,owner,current=fixture();resume_loaded(host,owner,current)
 owner.editor.input.input='Changed while offline';owner.editor.input.buttons[1][2].callback()
 expect(owner.editor and owner.editor.input.input=='Changed while offline' and state.saved_body=='Changed while offline'
     and state.save_expected=='v1' and state.message:find('saved on this device',1,true),'offline Continue did not save the current draft')
@@ -132,31 +150,34 @@ host,owner,current=fixture();state.draft=nil
 expect(Editor.start(host,owner,'create',owner.value.updated[1],current),'new draft editor did not open')
 owner.editor.input.input='New draft';owner.editor.input.buttons[1][1].callback()
 expect(state.save_expected==false and not owner.editor,'new draft save did not require an empty slot')
-host,owner,current=fixture();Editor.resume(host,owner,'draft','v1',current);state.save_failed=true
+host,owner,current=fixture();resume_loaded(host,owner,current);state.save_failed=true
 owner.editor.input.buttons[1][1].callback()
 expect(owner.editor and state.message:find('changed elsewhere',1,true),'conflicting save closed the editor or hid the conflict')
 host,owner,current=fixture();state.draft.token='v2'
-expect(not Editor.resume(host,owner,'draft','v1',current) and not owner.editor and state.message:find('changed',1,true),'stale token opened editor')
+expect(not resume_loaded(host,owner,current) and not owner.editor and state.message:find('changed',1,true),'stale token opened editor')
 host,owner,current=fixture();state.draft.book_id='43'
-expect(not Editor.resume(host,owner,'draft','v1',current) and not owner.editor,'other-book record opened under wrong owner')
+expect(not resume_loaded(host,owner,current) and not owner.editor,'other-book record opened under wrong owner')
 host,owner,current=fixture();owner.value.updated[1].hash='different'
-expect(not Editor.resume(host,owner,'draft','v1',current) and not owner.editor and state.message:find('unavailable',1,true),'changed reference accepted')
+expect(not resume_loaded(host,owner,current) and not owner.editor and state.message:find('unavailable',1,true),'changed reference accepted')
 host,owner,current=fixture();state.error=true
-expect(not Editor.resume(host,owner,'draft','v1',current) and not owner.editor,'unreadable draft was opened')
+expect(not resume_loaded(host,owner,current) and not owner.editor,'unreadable draft was opened')
 expect(not Editor.start(host,owner,'create',owner.value.updated[1],current) and not owner.editor
     and state.message=='Could not load local thought drafts.','unreadable draft opened an empty editor')
 host,owner,current=fixture();state.draft.reference_id='selection';state.draft.base_hash='source';owner.value=nil
-expect(Editor.resume(host,owner,'draft','v1',current) and state.complete,'selection did not start source validation')
+expect(resume_loaded(host,owner,current) and state.complete,'selection did not start source validation')
 state.complete({});expect(not owner.editor and state.message:find('unavailable',1,true),'missing source opened editor')
 host,owner,current=fixture();state.draft.reference_id='selection';state.draft.base_hash='source';owner.value=nil
-Editor.resume(host,owner,'draft','v1',current);host.owner={};state.complete({reference={selection=true,source={book_id='42'},bookmarkId='selection',hash='source'}})
+resume_loaded(host,owner,current);host.owner={};state.complete({reference={selection=true,source={book_id='42'},bookmarkId='selection',hash='source'}})
 expect(not owner.editor or not owner.editor.input,'stale owner opened selection editor')
 host,owner,current=fixture();state.draft.reference_id='selection';state.draft.base_hash='source';owner.value=nil
-Editor.resume(host,owner,'draft','v1',current);state.complete({reference={selection=true,source={book_id='42'},bookmarkId='selection',hash='source'}})
+resume_loaded(host,owner,current);state.complete({reference={selection=true,source={book_id='42'},bookmarkId='selection',hash='source'}})
+expect(owner.editor.draft_job and not owner.editor.input,'source verification skipped the final draft check')
+state.complete(state.task())
 expect(owner.editor and owner.editor.input and owner.editor.input.input=='Saved draft','verified selection did not restore')
 host,owner,current=fixture();state.draft.reference_id='selection';state.draft.base_hash='source';owner.value=nil
-Editor.resume(host,owner,'draft','v1',current);state.draft.token='v2'
+resume_loaded(host,owner,current);state.draft.token='v2'
 state.complete({reference={selection=true,source={book_id='42'},bookmarkId='selection',hash='source'}})
+state.complete(state.task())
 expect(not owner.editor and state.message:find('changed',1,true),'replacement during source validation opened stale draft')
 host,owner,current=fixture();owner.id='41';host._notebook_owner={child=owner}
 local full_draft=string.rep('字',65)..'完整草稿结尾'
@@ -231,7 +252,7 @@ state.apply()
 expect(not host._my_marks_owner and host._notebook_owner.child==owner,'delayed handoff displaced a newer popup')
 host,owner,current=fixture();state.draft.operation='edit';state.draft.reference_id='review';owner.thoughts=true
 owner.value={reviews={{reviewId='review',isPrivate=1,content='Original',hash='original'}}}
-expect(Editor.resume(host,owner,'draft','v1',current) and owner.editor.input.input=='Saved draft',
+expect(resume_loaded(host,owner,current) and owner.editor.input.input=='Saved draft',
     'matching edited-thought draft did not restore')
 host,owner,current=fixture();state.draft.operation='edit';state.draft.reference_id='review';owner.id='41'
 open_list(host,owner,current);select_draft(owner);viewer=owner.editor.dialog
@@ -373,9 +394,10 @@ do
             assert(state.background,'draft restore probed the network on the interface thread')
             state.network_checks=state.network_checks+1;return case[2]
         end
-        expect(Editor.resume(host,owner,'draft','v1',current) and state.network_checks==0,'resume blocked on network state')
+        expect(resume_loaded(host,owner,current) and state.network_checks==0,'resume blocked on network state')
         state.background=true;local result=state.task();state.background=false
         state.complete(result)
+        if owner.editor and owner.editor.draft_job then state.complete(state.task()) end
         local fallback=case[1]=='offline_source_unavailable' and case[3]==true
         local opened=owner.editor and owner.editor.input
         expect(state.network_checks==(fallback and 1 or 0) and (state.remote_checked==true)==(fallback and case[2] or false),
@@ -384,8 +406,10 @@ do
             'incorrect restore result for '..case[1])
     end
     host,owner,current=fixture();state.draft.reference_id='selection';state.draft.base_hash='source'
+    expect(Editor.resume(host,owner,'draft','v1',current))
     state.worker_throws=true
-    expect(not Editor.resume(host,owner,'draft','v1',current) and not owner.editor and state.cancelled
+    state.complete(state.task())
+    expect(not owner.editor and state.cancelled
         and state.message:find('draft is kept',1,true),'worker failure did not leave the draft available')
     for _,file_id in ipairs({entry.file_id,string.rep('c',64)}) do
         host,owner,current=fixture();owner.value=nil;owner.scope.vid='123'
@@ -396,7 +420,7 @@ do
         state.downloaded_source={path='/synthetic/native-reader-v1/chapter.epub',file_id=file_id}
         state.pin_path=state.downloaded_source.path
         owner.source_file='/unrelated'
-        expect(Editor.resume(host,owner,'draft','v1',current),'downloaded draft did not start a source check')
+        expect(resume_loaded(host,owner,current),'downloaded draft did not start a source check')
         state.complete(state.task())
         expect(state.downloaded_checked and state.lease_held and not owner.editor.input,'downloaded draft did not pin its chapter')
         state.complete(state.task())

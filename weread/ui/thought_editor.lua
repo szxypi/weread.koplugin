@@ -175,6 +175,39 @@ local function show_input(ctx,title,input)
         input_type='text',allow_newline=true,use_available_height=true,buttons={buttons}}
     show(ctx,dialog,true)
 end
+local function read_drafts(ctx,read,complete)
+    cancel_drafts_read(ctx)
+    local host,owner=ctx.host,ctx.owner
+    local unavailable='Could not load local thought drafts.'
+    local ok,worker=pcall(function()
+        return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,fast_start=true}
+    end)
+    if not ok or not worker then message(ctx,unavailable);return false end
+    local job={worker=worker};ctx.draft_job=job
+    local function valid()
+        return alive(ctx) and local_current(ctx) and Popup.current(owner.menu,ctx.dialog)
+    end
+    job.notice=function()
+        if ctx.draft_job~=job then return end
+        if valid() then viewer(ctx,'Loading local thought drafts…','Closing this window stops the check.')
+        else done(ctx) end
+    end
+    UI:scheduleIn(.35,job.notice)
+    local started,active=pcall(worker.start,worker,read,function(result)
+        if ctx.draft_job~=job then return end
+        cancel_drafts_read(ctx)
+        if not valid() then done(ctx);return end
+        if type(result)~='table' then message(ctx,unavailable);return end
+        complete(result)
+    end)
+    if not started or not active then message(ctx,unavailable);return false end
+    return true
+end
+
+local function read_draft(journal,key)
+    return {draft=journal:draft(key)}
+end
+
 local function new_context(host,owner,current,redraw)
     require('weread.ui.mark_editor').cancel(host,owner)
     M.cancel(host,owner)
@@ -184,7 +217,7 @@ local function new_context(host,owner,current,redraw)
     ctx.service=require('weread.lib.thought_edit_service'):new{settings=host.settings,client=host.client,scheduler=UI,journal=journal,cache=cache}
     owner.editor=ctx;return ctx
 end
-function M.start(host,owner,operation,reference,current,redraw,restore,source)
+local function start_editor(host,owner,operation,reference,current,redraw,restore,source,loaded)
     if not current(host,owner) then return false end
     local source_file=type(reference)=='table' and reference.selection
         and (source and source.path or owner.source_file or host.ui and host.ui.document and host.ui.document.file) or nil
@@ -197,26 +230,26 @@ function M.start(host,owner,operation,reference,current,redraw,restore,source)
     ctx.source_file=source_file
     ctx.reference_id=operation=='create' and reference.bookmarkId or reference.reviewId
     ctx.base_hash=Contract.reference_hash(operation,reference)
-    local function open_editor()
-    if not alive(ctx) then return end
-    if operation=='delete' then submit(ctx);return end
-    local draft,why
-    if restore then
-        draft,why=ctx.journal:draft(restore.draft_key)
-        if why or not draft or draft.token~=restore.token or draft.book_id~=owner.id
-            or draft.operation~=operation or draft.reference_id~=ctx.reference_id then
-            message(ctx,'This draft changed or is unavailable. Open local thought drafts again.');return
+    local function open_editor(result)
+        if not alive(ctx) then return end
+        if operation=='delete' then submit(ctx);return end
+        local draft,why
+        if restore then
+            draft=result and result.draft
+            if not draft or draft.draft_key~=restore.draft_key or draft.token~=restore.token or draft.book_id~=owner.id
+                or draft.operation~=operation or draft.reference_id~=ctx.reference_id then
+                message(ctx,'This draft changed or is unavailable. Open local thought drafts again.');return
+            end
+        else
+            draft,why=ctx.journal:draft(Store.draft_key(owner.id,operation,ctx.reference_id))
+            if why then message(ctx,'Could not load local thought drafts.');return end
         end
-    else
-        draft,why=ctx.journal:draft(Store.draft_key(owner.id,operation,ctx.reference_id))
-        if why then message(ctx,'Could not load local thought drafts.');return end
-    end
-    if draft and draft.base_hash~=ctx.base_hash then
-        message(ctx,'This draft refers to an older cloud version. You can still edit its text in Local thought drafts.');return
-    end
-    ctx.draft=draft
-    local input=draft and draft.content or operation=='edit' and reference.content or ''
-    show_input(ctx,operation=='create' and 'Write private thought' or 'Edit this thought',input)
+        if draft and draft.base_hash~=ctx.base_hash then
+            message(ctx,'This draft refers to an older cloud version. You can still edit its text in Local thought drafts.');return
+        end
+        ctx.draft=draft
+        local input=draft and draft.content or operation=='edit' and reference.content or ''
+        show_input(ctx,operation=='create' and 'Write private thought' or 'Edit this thought',input)
     end
     local expected_file=source and source.file_id or not source and owner.direct_entry and owner.direct_entry.file_id
     if source and source.file_id and (not direct or not Contract.hash(source.file_id)) then
@@ -239,7 +272,7 @@ function M.start(host,owner,operation,reference,current,redraw,restore,source)
             local entry=cache.identify(host.settings,vid,ctx.source_file,function()
                 return local_current(ctx) and lease:owns()
             end)
-            return {entry=entry}
+            return {entry=entry,draft=entry and restore and read_draft(ctx.journal,restore.draft_key)}
         end,function(result)
             if not alive(ctx) or not local_current(ctx) then
                 if owner.editor==ctx then M.cancel(host,owner) end;return
@@ -250,13 +283,18 @@ function M.start(host,owner,operation,reference,current,redraw,restore,source)
                 or expected_file and entry.file_id~=expected_file then
                 message(ctx,'The selected source is unavailable or changed. Your local draft is kept.');return
             end
-            open_editor()
+            open_editor(result.draft)
         end)
         if not started_ok or not started then message(ctx,'The selected source is unavailable or changed. Your local draft is kept.');return false end
         return true
     end
-    open_editor();return owner.editor==ctx
+    if restore and not loaded then
+        return read_drafts(ctx,function() return read_draft(ctx.journal,restore.draft_key) end,open_editor)
+    end
+    open_editor(loaded and {draft=loaded})
+    return owner.editor==ctx
 end
+M.start=start_editor
 function M.check(host,owner,current,redraw,expected)
     if not current(host,owner) then return false end
     local ctx=new_context(host,owner,current,redraw)
@@ -315,15 +353,8 @@ function M.check(host,owner,current,redraw,expected)
     end
     return started
 end
--- Resume only the exact draft revision shown to the user. Cached references
--- must still match its original hash; selection drafts re-check source bytes.
-function M.resume(host,owner,key,version,current,redraw,local_source)
-    if not current(host,owner) then return false end
-    local ctx=new_context(host,owner,current,redraw)
-    local draft,why=ctx.journal:draft(key)
-    if why or not draft or draft.token~=version or draft.book_id~=owner.id then
-        message(ctx,'This draft changed or is unavailable. Open local thought drafts again.');return false
-    end
+local function resume_draft(ctx,draft,local_source)
+    local host,owner,current,redraw=ctx.host,ctx.owner,ctx.current,ctx.redraw
     local selection=draft.operation=='create' and require('weread.lib.selection_reference').parse(draft.reference_id)
     if local_source and not selection then done(ctx);return false end
     if not selection and ((draft.operation=='edit')~=owner.thoughts) then
@@ -334,7 +365,7 @@ function M.resume(host,owner,key,version,current,redraw,local_source)
         if (owner.thoughts and row.reviewId or row.bookmarkId)==draft.reference_id then reference=row end
     end
     if reference and Contract.reference_hash(draft.operation,reference)==draft.base_hash then
-        return M.start(host,owner,draft.operation,reference,current,redraw,draft)
+        return start_editor(host,owner,draft.operation,reference,current,redraw,draft,nil,draft)
     end
     if not selection then
         message(ctx,'The original thought or highlight is unavailable. Refresh its notes and try again.');return false
@@ -379,21 +410,30 @@ function M.resume(host,owner,key,version,current,redraw,local_source)
             host.settings,host.library_db,owner.scope,owner.id,draft.reference_id)
         return {reference=row,source=source}
     end,function(result)
-        if not alive(ctx) then
+        if not alive(ctx) or not local_current(ctx) then
             if owner.editor==ctx then done(ctx) end
             return
         end
-        local latest,error_=ctx.journal:draft(draft.draft_key)
-        if error_ or not latest or latest.token~=draft.token or latest.book_id~=owner.id then
-            message(ctx,'This draft changed or is unavailable. Open local thought drafts again.');return
-        end
         local row=type(result)=='table' and result.reference
-        if row and Contract.reference_hash('create',row)==latest.base_hash then
-            M.start(host,owner,'create',row,current,redraw,latest,result.source)
+        if row and Contract.reference_hash('create',row)==draft.base_hash then
+            start_editor(host,owner,'create',row,current,redraw,draft,result.source)
         else message(ctx,unavailable) end
     end)
     if not start_ok or not started then message(ctx,unavailable);return false end
     return true
+end
+-- Resume only the revision shown to the user. A source check may take time;
+-- re-read the draft after it before showing editable text.
+function M.resume(host,owner,key,version,current,redraw,local_source)
+    if not current(host,owner) then return false end
+    local ctx=new_context(host,owner,current,redraw)
+    return read_drafts(ctx,function() return read_draft(ctx.journal,key) end,function(result)
+        local draft=result.draft
+        if not draft or draft.draft_key~=key or draft.token~=version or draft.book_id~=owner.id then
+            message(ctx,'This draft changed or is unavailable. Open local thought drafts again.');return
+        end
+        resume_draft(ctx,draft,local_source)
+    end)
 end
 local function cross_book(host,owner,current,draft,ctx)
     if not alive(ctx) or not current(host,owner) then return false end
@@ -420,35 +460,6 @@ local function draft_book_label(host,id)
     local short=require('weread.lib.protocol').utf8_substr(title,20)
     return #short<#title and short..'…' or short
 end
-local function read_drafts(ctx,read,complete)
-    cancel_drafts_read(ctx)
-    local host,owner=ctx.host,ctx.owner
-    local unavailable='Could not load local thought drafts.'
-    local ok,worker=pcall(function()
-        return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,fast_start=true}
-    end)
-    if not ok or not worker then message(ctx,unavailable);return false end
-    local job={worker=worker};ctx.draft_job=job
-    local function valid()
-        return alive(ctx) and local_current(ctx) and Popup.current(owner.menu,ctx.dialog)
-    end
-    job.notice=function()
-        if ctx.draft_job~=job then return end
-        if valid() then viewer(ctx,'Loading local thought drafts…','Closing this window stops the check.')
-        else done(ctx) end
-    end
-    UI:scheduleIn(.35,job.notice)
-    local started,active=pcall(worker.start,worker,read,function(result)
-        if ctx.draft_job~=job then return end
-        cancel_drafts_read(ctx)
-        if not valid() then done(ctx);return end
-        if type(result)~='table' then message(ctx,unavailable);return end
-        complete(result)
-    end)
-    if not started or not active then message(ctx,unavailable);return false end
-    return true
-end
-
 local function present_draft(ctx,preview,draft)
     if type(draft)~='table' or draft.draft_key~=preview.draft_key
         or draft.token~=preview.token or draft.book_id~=preview.book_id then
@@ -508,8 +519,7 @@ function M.drafts(host,owner,current,redraw)
             items[#items+1]={text=preview.preview,mandatory=preview.label,callback=function()
                 if not alive(ctx) or not local_current(ctx) or not Popup.current(owner.menu,menu) then return end
                 read_drafts(ctx,function()
-                    local draft=ctx.journal:draft(preview.draft_key)
-                    return {draft=draft}
+                    return read_draft(ctx.journal,preview.draft_key)
                 end,function(value)
                     present_draft(ctx,preview,value.draft)
                 end)
