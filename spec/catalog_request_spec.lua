@@ -19,7 +19,7 @@ package.loaded['weread.lib.web_authorization']={capture=function() return {
     revision=string.rep(state.cookies.wr_skey=='renewed-synthetic' and 'a' or 'b',64),
     scope={vid='900000',epoch=state.epoch}} end}
 local Catalog=require('weread.ui.catalog_request')
-local function fixture(view,on_unavailable)
+local function fixture(view,on_unavailable,on_cancel)
     request,renewals=nil,0
     state={epoch=1,valid=true,catalog=chapters,errors=0,callbacks=0,cancels=0,starts=0}
     state.cookies={wr_vid='900000',wr_skey='synthetic-only'}
@@ -36,9 +36,10 @@ local function fixture(view,on_unavailable)
     local book={book_id='900001',title='Book',chapters={{chapterUid='9',title='Old'}}}
     local old=book.chapters
     local function done(result) state.callbacks=state.callbacks+1;state.result=result end
-    assert(Catalog.start(host,book,done,{current=function() return state.valid end,chapter_view=view,
-        on_unavailable=on_unavailable}))
-    return host,book,old
+    local started,cancel=Catalog.start(host,book,done,{current=function() return state.valid end,chapter_view=view,
+        on_unavailable=on_unavailable,on_cancel=on_cancel})
+    assert(started)
+    return host,book,old,cancel
 end
 local function run() local work=state.worker;work.done(work.task()) end
 local function renewed()
@@ -94,6 +95,22 @@ for _,change in ipairs({'cancel','page','account','view','closed','cookie','book
 end
 host=fixture();local late=state.worker;Catalog.cancel(host);late.done(late.task())
 assert(state.callbacks==0 and not host._catalog_request,'cancelled worker delivered a result')
+local cancelled=0
+local function on_cancel() cancelled=cancelled+1 end
+local _,cancel
+host,book,_,cancel=fixture(nil,nil,on_cancel)
+assert(Catalog.start(host,book,function() end,{on_cancel=on_cancel}))
+assert(cancelled==1,'replacing a catalog did not notify its owner')
+cancel()
+assert(host._catalog_request and cancelled==1,'the stale handle cancelled a newer catalog')
+run()
+assert(cancelled==1,'success was treated as cancellation')
+cancel=select(4,fixture(nil,nil,on_cancel))
+state.reader_error='download_read/rate_limited';run();cancel()
+assert(cancelled==1 and state.errors==1,'failure and cancellation were both delivered')
+cancel=select(4,fixture(nil,nil,on_cancel))
+late=state.worker;state.cancel();cancel();late.done(late.task())
+assert(cancelled==2 and state.callbacks==0,'cancel was repeated or delivered a late result')
 host=fixture();Catalog.cancel(host)
 assert(Catalog.start(host,{book_id='900001'},function() error('private callback data') end,{current=function() return true end}))
 run()

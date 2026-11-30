@@ -1111,6 +1111,10 @@ if os.getenv('WEREAD_TEST_CHAPTER_LINK_UNWEIGHTED_COMBINED')=='1' then
     local pending={book_id=book.bookId,chapter_uid='4',chapter_idx=4,chapter_offset=13,percent=63}
     local linked_anchor='#_doc_fragment_2_ 中'
     local reopening_page,catalog_recovered,choice_shown
+    local refresh_started=evidence..'/progress-catalog-started'
+    local refresh_finished=evidence..'/progress-catalog-finished'
+    local fetch_catalog=Content.fetch_catalog
+    local cancelled_at
     local function show_conflicting_progress(progress)
         choice_shown=false
         local fetch=progress.fetch_remote_checked
@@ -1145,9 +1149,7 @@ if os.getenv('WEREAD_TEST_CHAPTER_LINK_UNWEIGHTED_COMBINED')=='1' then
         assert(Content.save_catalog_cache(plugin.client,plugin.settings,saved,chapters))
         assert(plugin.library_db:putChapters(book.bookId,chapters))
     end
-    local function reopen_from_home(count)
-        reopening_page=reader:getCurrentPage()
-        reader:onClose(false)
+    local function open_from_home(count)
         if not FileManager.instance then FileManager:showFiles(home) end
         local plugin=assert(FileManager.instance.weread)
         if count then save_counts(plugin,count) end
@@ -1157,6 +1159,11 @@ if os.getenv('WEREAD_TEST_CHAPTER_LINK_UNWEIGHTED_COMBINED')=='1' then
         for _,item in ipairs(view.books) do if item.bookId==book.bookId then row=item;break end end
         UIManager:forceRePaint()
         view.on_select(assert(row,'the last linked book is missing from Home'))
+    end
+    local function reopen_from_home(count)
+        reopening_page=reader:getCurrentPage()
+        reader:onClose(false)
+        open_from_home(count)
     end
     local unweighted_steps={function()
         Library.getChapters=read_chapters
@@ -1204,10 +1211,48 @@ if os.getenv('WEREAD_TEST_CHAPTER_LINK_UNWEIGHTED_COMBINED')=='1' then
         assert(reader:getCurrentPage()==reopening_page)
         assert(reader.weread.progress_sync.file_resume.reuse_local_page)
         assert(not reader.weread.progress_sync:sync_now(),'manual sync started with Wi-Fi off')
+        while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do
+            UIManager:close(UIManager:getTopmostVisibleWidget())
+        end
         check_selection('1',false,origin)
         save_counts(reader.weread,0)
         install_legacy_catalog(reader.weread,chapters,'inline')
         assert(reader.weread.settings:get_book(book.bookId).chapters[1].wordCount==0)
+        offline=false
+        Content.fetch_catalog=function(...)
+            restore(refresh_started,tostring(tonumber(ffi.C.getpid())))
+            socket.sleep(.9)
+            restore(refresh_finished,'finished')
+            return fetch_catalog(...)
+        end
+        assert(reader.weread.progress_sync:sync_now())
+    end,function()
+        local lfs=require('libs/libkoreader-lfs')
+        if not lfs.attributes(refresh_started) then return false end
+        assert(tonumber(bytes(refresh_started))~=pid,'manual sync requested the catalog on the interface')
+        assert(not lfs.attributes(refresh_finished),'the interface did not respond during the slow catalog request')
+        local plugin=reader.weread
+        assert(plugin._catalog_request and plugin.progress_sync:status().pulling)
+        Content.fetch_catalog=fetch_catalog
+        offline=true
+        cancelled_at=socket.gettime()
+        reopening_page=reader:getCurrentPage()
+        reader:onClose(false)
+        assert(not plugin._catalog_request and not plugin.progress_sync:status().pulling,'closing did not cancel catalog refresh')
+    end,function()
+        if socket.gettime()-cancelled_at<1 then return false end
+        assert(not require('libs/libkoreader-lfs').attributes(refresh_finished),'closed reader left the catalog worker running')
+        open_from_home()
+    end,function()
+        if not arrived(path) or not reader.weread.progress_sync.file_resume then return false end
+        local plugin=reader.weread
+        local saved=assert(plugin.settings:get_book(book.bookId))
+        local loaded=assert(plugin:ensureChaptersLoaded(saved,true))
+        assert(loaded[1].wordCount==0,'cancelled worker rewrote the catalog')
+        check_selection('1',false,origin)
+        assert(reader:getCurrentPage()==reopening_page)
+        install_legacy_catalog(plugin,loaded,'inline')
+        receipts.background_progress_catalog_cancelled_on_close=true
         offline=false
     end,function()
         local progress=reader.weread.progress_sync

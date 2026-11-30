@@ -27,15 +27,20 @@ local function valid_catalog(chapters)
     return true
 end
 
-function M.cancel(host,view)
-    local ctx=host._catalog_request
-    if not ctx or view and ctx.chapter_view~=view then return end
+local function release(host,ctx)
     host._catalog_request=nil
     local worker=ctx.worker or host._catalog_request_worker
     if worker then worker:cancel() end
     if ctx.notice then UIManager:unschedule(ctx.notice) end
     if ctx.request then require('weread.ui.web_renewal').cancel(host,ctx.request) end
     if ctx.busy and host.busy_message==ctx.busy then host:closeBusy() end
+end
+
+function M.cancel(host,view)
+    local ctx=host._catalog_request
+    if not ctx or view and ctx.chapter_view~=view then return end
+    release(host,ctx)
+    if ctx.on_cancel then ctx.on_cancel() end
 end
 
 -- Recover the catalog without installing it as the book's current edition.
@@ -117,9 +122,13 @@ function M.start(host,book,callback,options)
         return false
     end
     local ctx={scope=scope,chapter_view=options.chapter_view,api_key=host.settings:get('api_key',''),
-        fingerprint=WorkerSettings.fingerprint(host.settings)}
+        fingerprint=WorkerSettings.fingerprint(host.settings),on_cancel=options.on_cancel}
     host._catalog_request=ctx
+    local function cancel()
+        if host._catalog_request==ctx then M.cancel(host) end
+    end
     local function current()
+        if host._catalog_request~=ctx or host._weread_suspended then return false end
         local same,book_id=pcall(ReaderContext.book_id,book)
         local page_ok,page=true,true
         if options.current then page_ok,page=pcall(options.current) end
@@ -129,10 +138,11 @@ function M.start(host,book,callback,options)
     end
     local function fail(message)
         if host._catalog_request~=ctx then return end
-        local live=current();M.cancel(host)
-        if live then report_unavailable(message) end
+        if not current() then cancel();return end
+        release(host,ctx)
+        report_unavailable(message)
     end
-    host:showBusy(_('Loading chapter list...'),function() M.cancel(host) end)
+    host:showBusy(_('Loading chapter list...'),cancel)
     ctx.busy=host.busy_message
     if not host._catalog_request_worker then
         local made,worker=pcall(function() return require('weread.lib.memory_worker'):new{
@@ -142,7 +152,7 @@ function M.start(host,book,callback,options)
     end
     local launch,recover
     recover=function()
-        if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then M.cancel(host);return end
+        if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then cancel();return end
         if ctx.attempted then fail('WeRead login expired. Please sign in again and retry.');return end
         ctx.attempted=true
         local Renewal=require('weread.ui.web_renewal')
@@ -153,14 +163,14 @@ function M.start(host,book,callback,options)
         end},function(ok,receipt)
             if host._catalog_request~=ctx then return end
             ctx.request=nil
-            if not current() or receipt=='session_changed' then M.cancel(host);return end
+            if not current() or receipt=='session_changed' then cancel();return end
             if not ok then fail(Renewal.error_text(receipt));return end
             local verified,fresh=pcall(require('weread.lib.web_authorization').capture,host.settings)
             if not verified or type(receipt)~='table' or type(receipt.revision)~='string'
                 or #receipt.revision~=64 or not receipt.revision:match('^[0-9a-f]+$')
                 or type(fresh)~='table' or fresh.revision~=receipt.revision or type(fresh.scope)~='table'
                 or fresh.scope.vid~=scope.vid or fresh.scope.epoch~=scope.epoch
-                or not Source.web_access(host.settings) then M.cancel(host);return end
+                or not Source.web_access(host.settings) then cancel();return end
             ctx.fingerprint=WorkerSettings.fingerprint(host.settings)
             launch()
         end)
@@ -186,7 +196,7 @@ function M.start(host,book,callback,options)
                 or value=='download_read/rate_limited' and 'rate_limited' or 'unavailable'}
         end,function(result)
             if host._catalog_request~=ctx or ctx.generation~=generation then return end
-            if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then M.cancel(host);return end
+            if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then cancel();return end
             if type(result)=='table' and result.error=='web_expired' then recover();return end
             if type(result)=='table' and result.error=='rate_limited' then
                 fail('WeRead is limiting requests. Download stopped. Please try again later.');return
@@ -194,15 +204,15 @@ function M.start(host,book,callback,options)
             if type(result)~='table' or result.book_id~=id or not valid_catalog(result.chapters) then fail();return end
             if result.auth and not WorkerSettings.merge(host.settings,ctx.fingerprint,result.auth) then fail();return end
             local chapters=result.chapters
-            M.cancel(host)
+            release(host,ctx)
             if not pcall(callback,chapters,result.version) then
-                host:showInfo(_('Could not load this book’s chapter list. Check your connection and login, then try again.'))
+                report_unavailable()
             end
         end)
         if not ok or not started then fail();return false end
         return true
     end
-    return launch()
+    return launch(),cancel
 end
 
 return M

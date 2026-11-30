@@ -1418,7 +1418,7 @@ test("automatic hooks stay disabled when flags are absent", function()
 end)
 
 test("manual sync refreshes a missing catalog inside the online task", function()
-    local available_chapters
+    local available_chapters, complete
     local refresh_count = 0
     local online_count = 0
     local f = fixture({
@@ -1430,11 +1430,14 @@ test("manual sync refreshes a missing catalog inside the online task", function(
         updateTime = 10,
     }, {
         get_chapters = function() return available_chapters end,
-        refresh_catalog = function(book_id)
+        refresh_catalog = function(book_id, current, done)
             eq(book_id, "book", "refresh receives current book")
             refresh_count = refresh_count + 1
-            available_chapters = chapters
-            return chapters
+            complete=function()
+                if current() then available_chapters=chapters end
+                done(true)
+            end
+            return function() end
         end,
         run_online = function(_kind, callback)
             online_count = online_count + 1
@@ -1445,6 +1448,9 @@ test("manual sync refreshes a missing catalog inside the online task", function(
     eq(f.sync:sync_now(), true, "manual sync starts")
     eq(refresh_count, 1, "catalog refreshed once")
     eq(online_count, 1, "catalog and progress share one online task")
+    eq(f.sync:status().pulling, true, "sync returned while the catalog was in flight")
+    eq(f.sync:sync_now(), false, "duplicate sync started a second catalog request")
+    assert(complete)()
     eq(f.sync:status().verified, true, "refreshed catalog completes sync")
     eq(#f.notifications, 1, "aligned manual sync notifies once")
     eq(f.notifications[1].code, "already_synced", "sync result notified")
@@ -1454,9 +1460,9 @@ test("automatic open never refreshes a missing catalog", function()
     local refresh_count = 0
     local f = fixture({}, {
         get_chapters = function() return nil end,
-        refresh_catalog = function()
+        refresh_catalog = function(_id,_current,done)
             refresh_count = refresh_count + 1
-            return chapters
+            done(true)
         end,
     })
     f.sync:on_reader_ready()
@@ -1469,9 +1475,9 @@ test("offline manual catalog refresh reports offline instead of raw reason", fun
     local refresh_count = 0
     local f = fixture({}, {
         get_chapters = function() return nil end,
-        refresh_catalog = function()
+        refresh_catalog = function(_id,_current,done)
             refresh_count = refresh_count + 1
-            return chapters
+            done(true)
         end,
         is_online = function() return false end,
     })
@@ -3001,12 +3007,12 @@ test('manual sync after local reopening can recover a missing chapter catalog',f
     local f=fixture({}, {book_id='41',is_online=function() return online end,
         get_chapters=function() return available end,
         get_file_context=function() return 2,chapters[2],false end,
-        refresh_catalog=function(id)
+        refresh_catalog=function(id,_current,done)
             eq(id,'41','refresh used a different book')
             refreshes=refreshes+1
-            if refresh_fails then return nil,'service_unavailable' end
+            if refresh_fails then done(false,'service_unavailable');return end
             available=chapters
-            return available
+            done(true)
         end})
     local saved=f.values.books['41']
     local old={book_id='41',chapter_uid=33,chapter_offset=100,percent=50}
@@ -3034,12 +3040,38 @@ test('manual sync after local reopening can recover a missing chapter catalog',f
     eq(#f.uploads,0,'catalog recovery wrote to the cloud')
 end)
 
+test('interrupted catalog loads keep the verified offline page and ignore late results',function()
+    for _,action in ipairs({'cancel','on_close_document','on_suspend','on_network_disconnected'}) do
+        local complete,cancel,catalog,reads,cancels=nil,nil,nil,0,0
+        local f=fixture({}, {book_id='41',get_chapters=function() return catalog end,
+            refresh_catalog=function(_id,_current,done)
+                complete=done
+                cancel=function() cancels=cancels+1;done(false,nil,true) end
+                return cancel
+            end})
+        local saved=f.values.books['41']
+        local old={book_id='41',chapter_uid=33,chapter_offset=100,percent=50}
+        saved.last_local_position=old;saved.pending_upload_position=old;saved.pending_upload_account=f.sync:_account_key()
+        local frame=assert(f.sync:begin_file_resume({reuse_local_page=true}))
+        f.sync.fetch_remote_checked=function() reads=reads+1 end
+        eq(f.sync:sync_now(),true,'refresh started before '..action)
+        if action=='cancel' then cancel() else f.sync[action](f.sync) end
+        eq(f.sync:status().pulling,false,'refresh still owns sync after '..action)
+        eq(cancels,1,'refresh was not cancelled exactly once after '..action)
+        catalog=chapters;complete(true)
+        eq(reads,0,'late refresh compared cloud progress after '..action)
+        eq(saved.pending_upload_position,old,'refresh displaced pending sync after '..action)
+        eq(saved.last_local_position,old,'refresh displaced the offline position after '..action)
+        if action~='on_close_document' then eq(f.sync.file_resume,frame,'refresh lost the file guard after '..action) end
+    end
+end)
+
 test('a combined reopen refreshes missing counts and still checks the current source chapter',function()
     local mixed={{chapterUid=11,wordCount=100},{chapterUid=22,wordCount=0},{chapterUid=33,wordCount=600}}
     local visible,available,refreshes,pulls=nil,mixed,0,0
     local f=fixture({}, {book_id='41',get_chapters=function() return available end,
-        get_source_position=function() return visible end,refresh_catalog=function()
-            refreshes=refreshes+1;available=chapters;return available
+        get_source_position=function() return visible end,refresh_catalog=function(_id,_current,done)
+            refreshes=refreshes+1;available=chapters;done(true)
         end})
     f.sync.fetch_remote_checked=function(_self,_id,_chapters,_job,_current,callback)
         pulls=pulls+1;callback(nil,'service_unavailable')

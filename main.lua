@@ -266,37 +266,35 @@ function WeReadPlugin:init()
             if self:isNetworkLinkAvailable() then return nil end
             return require('weread.lib.offline_position_catalog').prepare(self,book_id,document,done)
         end,
-        refresh_catalog = function(book_id, current)
+        refresh_catalog = function(book_id, current, done)
             local book = self.settings:get_book(book_id)
             if type(book) ~= "table" then
-                return nil, "book_not_found"
+                done(false, "book_not_found")
+                return
             end
-            local had_inline_catalog=book.chapters~=nil
-            local ok, chapters_or_err = pcall(function()
-                Content.ensure_reader_state(self.client, book)
-                return Content.fetch_catalog(self.client, book)
-            end)
-            if not ok then
-                return nil, chapters_or_err
-            end
-            local chapters = chapters_or_err
-            if type(chapters) ~= "table" or #chapters == 0 then
-                return nil, "catalog_unavailable"
-            end
-            if not current() then return nil, "catalog_unavailable" end
-            local cache_ok, cache_err = Content.save_catalog_cache(
-                self.client, self.settings, book, chapters)
-            if not cache_ok then
-                logger.warn("save chapter catalog cache failed:",
-                    PluginUtil.log_error(cache_err))
-            elseif had_inline_catalog then
-                local saved, err = self.settings:remember_catalog_book(book_id, book)
-                if not saved then logger.warn("save catalog book record failed:", PluginUtil.log_error(err)) end
-            end
-            if self.library_db then
-                self.library_db:putChapters(book_id, chapters)
-            end
-            return chapters
+            local started, cancel = require('weread.ui.catalog_request').start(self, book, function(chapters)
+                if not current() then return end
+                local latest = self.settings:get_book(book_id)
+                if #chapters == 0 or not latest or latest.cache_dir ~= book.cache_dir then
+                    done(false, "catalog_unavailable")
+                    return
+                end
+                local cache_ok, cache_err = Content.save_catalog_cache(self.client, self.settings, latest, chapters)
+                if not cache_ok then
+                    logger.warn("save chapter catalog cache failed:", PluginUtil.log_error(cache_err))
+                elseif latest.chapters ~= nil then
+                    local saved, err = self.settings:remember_catalog_book(book_id, latest)
+                    if not saved then logger.warn("save catalog book record failed:", PluginUtil.log_error(err)) end
+                end
+                if self.library_db then self.library_db:putChapters(book_id, chapters) end
+                done(true)
+            end, {
+                current = current,
+                link_only = true,
+                on_unavailable = function(message) done(false, message);return true end,
+                on_cancel = function() done(false, nil, true) end,
+            })
+            if started then return cancel end
         end,
         get_file_context = function(book, path)
             return self:getChapterInfoFromFile(book, path)

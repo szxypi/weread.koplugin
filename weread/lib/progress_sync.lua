@@ -159,10 +159,14 @@ function ProgressSync:_session_current(scope)
 end
 
 function ProgressSync:_invalidate_pull()
-    SourceWait.cancel(self,self.pull_job)
-    self:cancel_remote_fetch(self.pull_job)
+    local job=self.pull_job
     self.pull_retry_token = self.pull_retry_token + 1
     self.pull_job, self.pulling = nil, false
+    if job then
+        SourceWait.cancel(self,job)
+        self:cancel_remote_fetch(job)
+        if job.cancel_catalog then job.cancel_catalog() end
+    end
 end
 
 function ProgressSync:_advance_navigation()
@@ -1731,37 +1735,12 @@ function ProgressSync:_pull(options)
         if self.pull_job ~= job then return false end
         if self:_file_resume_current(resume) and self:_session_current(scope)
             and scope.navigation_generation == self.navigation_generation then return true end
-        SourceWait.cancel(self,job)
-        self:cancel_remote_fetch(job);self.pull_job, self.pulling = nil, false
+        self:_invalidate_pull()
         return false
     end
     self.pulling = true
     self.state = "pulling"
-    local started = self.run_online("progress_pull", function()
-        if not current() then return end
-        if not local_position then
-            local book_id = tostring(self.detect_book() or "")
-            local refresh_ok, refreshed, refresh_error = pcall(
-                self.refresh_catalog, book_id, current)
-            if not current() then return end
-            if not refresh_ok then
-                refresh_error = refreshed
-                refreshed = nil
-            end
-            self.document_context = nil
-            local_position, reason, context = self:_capture_comparison_page(resume)
-            if not local_position then
-                self.pull_job, self.pulling = nil, false
-                self.state = "error"
-                self.notify("local_unavailable", {
-                    error = refresh_error or reason,
-                })
-                return
-            end
-            if type(refreshed) ~= "table" or #refreshed == 0 then
-                log("warn", "catalog refresh returned no chapters for:", book_id)
-            end
-        end
+    local function compare()
         local function fetch()
             if not current() then return end
             self:fetch_remote_checked(context.book_id,context.chapters,job,current,function(remote,pull_error)
@@ -1808,7 +1787,36 @@ function ProgressSync:_pull(options)
             end
         end
         if not SourceWait.start(self,job,current,fetch,unavailable,options.resume==true) then fetch() end
-    end, { silent_offline = true })
+    end
+    local started = self.run_online("progress_pull", function()
+        if not current() then return end
+        if local_position then compare();return end
+        local waiting=true
+        local function catalog_done(refreshed,why,cancelled)
+            if not waiting or not current() then return end
+            waiting=false
+            job.cancel_catalog=nil
+            local connected=not cancelled and self.is_online()
+            if refreshed and connected then
+                self.document_context=nil
+                local_position,reason,context=self:_capture_comparison_page(resume)
+                if local_position then compare();return end
+            end
+            self.pull_job,self.pulling=nil,false
+            if cancelled then
+                self.state='unverified'
+            elseif not connected then
+                self.state='offline';self.notify('offline',{})
+            else
+                self.state='error';self.notify('local_unavailable',{error=why or reason})
+            end
+        end
+        local ok,cancel=pcall(self.refresh_catalog,scope.book_id,current,catalog_done)
+        if waiting and self.pull_job==job then
+            if ok and type(cancel)=='function' then job.cancel_catalog=cancel
+            else catalog_done(false,'catalog_unavailable') end
+        end
+    end, { silent_offline = true, link_only = local_position==nil })
     if not started and self.pull_job == job then
         SourceWait.cancel(self,job)
         self.pull_job, self.pulling = nil, false
