@@ -163,24 +163,67 @@ if input.catalog_recovery then
         pump(function() return Reader.instance~=active and Reader.instance and Reader.instance.document.file==path end,id..' reopen')
         assert(not Reader.instance.weread:detectWeReadBook(),'catalog recovery granted Web position authority')
     end
+    local function show_progress(number)
+        local active=assert(Reader.instance).weread
+        quick(active,'reader_progress')
+        pump(function() return active._weread_reader_progress end,'progress panel')
+        local progress=active._weread_reader_progress
+        local util=require('weread.lib.plugin_util')
+        local caption=util.T(util.tr('Chapter %1 / %2'),tostring(number or 2),'3')
+        local labeled=progress.dialog.title:find(caption,1,true)~=nil
+        assert(labeled==(number~=nil),'wrong chapter number after an offline progress lookup')
+        if number and input.weighted_catalog then
+            assert(progress.whole_estimate and math.abs(progress.whole_estimate-(100*(number-1)+progress.snapshot.percent)/3)<1e-7,
+                'offline progress did not restore the whole-book estimate')
+        else
+            assert(not progress.whole_estimate,'an incomplete catalog produced an estimate')
+        end
+        return progress.dialog
+    end
     assert(os.remove(target_ref))
     change_chapter('next_chapter',input.second)
     assert(not identify(input.second).catalog_sha256,'opening the target rewrote its catalog reference')
+    local second=assert(Reader.instance)
+    local second_host=second.weread
+    pump(function()
+        local ctx=second_host._native_direct_reconnect
+        return ctx and ctx.entry and ctx.reminder_loaded
+    end,'offline progress ready')
+    second.rolling:onGotoPage(3);second_host:onPageUpdate()
+    local viewport=assert(require('weread.lib.reader_progress_context').capture(second_host))
+    assert(require('weread.ui.native_direct_reconnect').checkpoint(second_host,false,true))
+    local _,estimates=second_host.library_db:getShelfProgress({'42'},true)
+    local estimate=estimates and estimates['42']
+    if input.weighted_catalog then
+        assert(estimate and math.abs(estimate-(100+viewport.percent)/3)<1e-7,
+            'offline reminder did not save the recovered estimate')
+    else
+        assert(not estimate,'offline reminder saved an unverified estimate')
+    end
     local damaged=assert(io.open(source_ref,'wb'));assert(damaged:write('damaged'));assert(damaged:close())
-    change_chapter('previous_chapter',input.first)
+    local progress=show_progress(2)
+    local previous=assert(progress:getButtonById('progress_previous_chapter'))
+    assert(previous.enabled~=false);previous:onTapSelectButton()
+    pump(function() return Reader.instance~=second and Reader.instance and Reader.instance.document.file==input.first end,
+        'previous chapter from progress')
     assert(Reader.instance.document:isXPointerInCurrentPage(anchor),'catalog recovery lost the current saved page')
+    progress=show_progress(1)
+    assert(progress:getButtonById('progress_previous_chapter').enabled==false)
+    UI:close(progress)
     change_chapter('next_chapter',input.second)
     assert(not io.open(target_ref,'rb'),'catalog recovery repaired the sidecar in place')
     damaged=assert(io.open(source_ref,'rb'));assert(damaged:read('*a')=='damaged');damaged:close()
     local active=Reader.instance
     local db=assert(active.weread.library_db:open())
     db:exec('DELETE FROM native_direct_catalog_estimate');db:close()
+    UI:close(show_progress())
     quick(active.weread,'previous_chapter')
     pump(function() return active.weread._native_direct_reading and active.weread._native_direct_reading.menu end,'saved-list fallback')
     local menu=assert(active.weread._native_direct_reading.menu)
     assert(Reader.instance==active and menu.subtitle==require('weread.lib.plugin_util').tr('Chapter order is unavailable offline'),
         'missing matching catalog did not leave the current chapter open with a saved-list fallback')
-    print('WEREAD_DIRECT_CATALOG_RECOVERY='..json.encode{ok=true,network_blocked=true,roundtrip=true,list_fallback=true})
+    print('WEREAD_DIRECT_CATALOG_RECOVERY='..json.encode{ok=true,network_blocked=true,roundtrip=true,list_fallback=true,
+        progress_recovered=true,weighted_estimate=input.weighted_catalog==true})
     os.exit(0)
 end
 -- Exercise the installed plugin's reconnect reminder without allowing any

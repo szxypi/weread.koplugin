@@ -41,14 +41,19 @@ local function reference() return Store.read_reference(library,settings,codec,sc
 local recovered=assert(reference())
 assert(recovered.catalog_order==2 and recovered.catalog_prev=='11' and recovered.catalog_next=='13'
     and not unlinked.catalog_order,'reference recovery changed the actual entry')
+local function progress() return Store.read_weights(library,settings,codec,scope,unlinked,live) end
+local recovered_weights,progress_reference=progress()
+assert(Store.estimate_from_weights(recovered_weights,50)==20 and progress_reference.catalog_order==2
+    and progress_reference.catalog_count==3 and not unlinked.catalog_sha256,'progress failed to recover the exact saved catalog')
 unlinked.book_version=0;assert(not reference(),'another version acquired a catalog');unlinked.book_version=7
 unlinked.chapter_uid='99';assert(not reference(),'an unlisted chapter acquired a catalog');unlinked.chapter_uid='12'
-unlinked.source_catalog_sha256=string.rep('e',64);assert(not reference(),'a different digest acquired a catalog')
+unlinked.source_catalog_sha256=string.rep('e',64);assert(not reference() and not progress(),'a different digest acquired a catalog')
 unlinked.source_catalog_sha256=digest
 catalog.chapters[2].wordCountKnown=false
 assert(Store.save(library,settings,codec,scope,catalog,live))
-assert(reference() and not Store.read_weights(library,settings,codec,scope,entry,live),
-    'order recovery required weights or created an estimate')
+recovered_weights,progress_reference=progress()
+assert(reference() and not Store.read_weights(library,settings,codec,scope,entry,live)
+    and not recovered_weights and progress_reference.catalog_order==2,'order recovery required weights or created an estimate')
 catalog.chapters[2].wordCountKnown=true
 assert(Store.save(library,settings,codec,scope,catalog,live))
 local calls=0;catalog.chapters[2].wordCount=201
@@ -69,6 +74,10 @@ assert(not Store.read_weights(library,settings,codec,scope,entry,live),'unknown 
 local stale={};for key,value in pairs(entry) do stale[key]=value end
 stale.catalog_prev='99'
 assert(not Store.read_weights(library,settings,codec,scope,stale,live),'unverified catalog order returned weights')
+entry.source_catalog_sha256=string.rep('e',64)
+local conflicted_weights,conflicted_reference=Store.read_weights(library,settings,codec,scope,entry,live)
+assert(not conflicted_weights and not conflicted_reference,'a conflicting digest returned a reference or weights')
+entry.source_catalog_sha256=nil
 local orders=assert(Store.saved_orders(outline,{stale,entry}))
 assert(orders[1]==nil and orders[2]==2,'saved order accepted an inconsistent chapter reference')
 outline.chapters[1].title='invalid\nline'

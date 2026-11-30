@@ -242,7 +242,7 @@ def run_cases(runtime,server,candidate,selected):
                         continue
                     probe='native_direct_full_reader_probe.lua' if mode=='full' or recover_catalog or recover_search else 'native_direct_nav_probe.lua'
                     if recover_catalog:
-                        payload['catalog_recovery']=True
+                        payload.update(catalog_recovery=True,weighted_catalog=not server.catalog_without_weights)
                     if recover_search:
                         payload.update(first=saved['current_copy'],duplicate=saved['duplicate'],other_catalog=saved['other_catalog'])
                     if disconnected:
@@ -260,8 +260,9 @@ def run_cases(runtime,server,candidate,selected):
                         print(f'PASS: offline {mode.rsplit("_",1)[1].upper()} search, batch resume, and old result recovery at {width}x{height}',flush=True)
                     elif recover_catalog:
                         assert frame(child,'WEREAD_DIRECT_CATALOG_RECOVERY=')==dict(ok=True,network_blocked=True,
-                            roundtrip=True,list_fallback=True)
-                        print(f'PASS: offline {mode.rsplit("_",1)[1].upper()} chapter order recovery at {width}x{height}',flush=True)
+                            roundtrip=True,list_fallback=True,progress_recovered=True,
+                            weighted_estimate=payload['weighted_catalog'])
+                        print(f'PASS: offline {mode.rsplit("_",1)[1].upper()} chapter order and progress recovery at {width}x{height}',flush=True)
                     elif mode=='full':
                         assert frame(child,'WEREAD_DIRECT_FULL_READER=')==dict(ok=True,network_blocked=True,plugin_loaded=True,
                             roundtrip=True,native_page_restored=True,end_of_book=True,web_coordinates=False,offline_search=True,

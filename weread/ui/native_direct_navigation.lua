@@ -321,14 +321,15 @@ function M.start(host,direction,notes)
         if not current() or ctx.busy or ctx.progress_pending then return end
         local entry=ctx.entry
         local catalog=require('weread.lib.native_direct_catalog_store')
-        local function show(weights)
+        local function show(reference,weights)
+            local order=reference.catalog_sha256 and reference or nil
             require('weread.ui.reader_progress').show(host,{is_current=current,single_chapter=true,
-                chapter_number=entry.catalog_order,chapter_count=entry.catalog_count,
-                previous_action=(entry.catalog_prev or not entry.catalog_sha256) and function() step(-1) end or nil,
-                next_action=(entry.catalog_next or not entry.catalog_sha256) and function() step(1) end or nil,
+                chapter_number=reference.catalog_order,chapter_count=reference.catalog_count,
+                previous_action=(reference.catalog_prev or not order) and function() step(-1,order) end or nil,
+                next_action=(reference.catalog_next or not order) and function() step(1,order) end or nil,
                 estimate=function(percent) return catalog.estimate_from_weights(weights,percent) end})
         end
-        if not entry.catalog_sha256 or not ctx.account then show();return end
+        if not ctx.account or not (entry.catalog_sha256 or entry.source_catalog_sha256) then show(entry);return end
         local pending={}
         ctx.progress_pending=pending
         -- Most reads finish on the first worker poll. Avoid painting a notice
@@ -337,13 +338,20 @@ function M.start(host,direction,notes)
             if ctx.progress_pending==pending and current() then busy('Checking saved E-Ink chapter...') end
         end)
         run(function()
-            local weights=catalog.read_weights(host.library_db,host.settings,host.client,scope,entry,current)
-            return {weights=weights}
+            local weights,reference=catalog.read_weights(host.library_db,host.settings,host.client,scope,entry,current)
+            return {weights=weights,reference=reference}
         end,function(value)
             if ctx.progress_pending~=pending then return end
             ctx.progress_pending=nil
             close_busy()
-            show(type(value)=='table' and value.weights or nil)
+            local reference=type(value)=='table' and value.reference
+            if Cache.valid_entry(reference,entry.book_id,scope.vid) and reference.chapter_uid==entry.chapter_uid
+                and reference.book_version==entry.book_version
+                and reference.catalog_sha256==(entry.source_catalog_sha256 or entry.catalog_sha256) then
+                show(reference,value.weights)
+            else
+                show(entry)
+            end
         end,true)
     end
     local function menu()

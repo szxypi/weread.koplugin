@@ -74,7 +74,8 @@ end
 catalog.read_weights=function(_,_,_,_,entry,current)
     assert(in_worker and entry==source and current(),'estimate left the chapter worker or the reader session')
     reads=reads+1
-    return weights
+    local reference=entry.catalog_sha256 and entry or recovered_order
+    return reference and weights,reference
 end
 local Nav=require('weread.ui.native_direct_navigation')
 local function fixture()
@@ -333,9 +334,18 @@ progress_options.previous_action()
 expect(auto_target and auto_target.options.adjacent_direction==-1 and s.opened==0,
     'legacy progress action did not request the previous chapter')
 source.source_catalog_sha256=sha
+host,s=fixture();Nav.start(host);s.finish(1);shown.callbacks.on_reader_progress();s.finish(2)
+expect(progress_options and not progress_options.estimate(50),
+    'a missing snapshot provided a whole-book estimate')
 host,s=fixture();Nav.start(host,1);s.finish(1);s.finish(2)
 expect(auto_target and auto_target.options.cached and s.opened==0,'missing catalog snapshot skipped the saved list')
-recovered_order={book_id='42',chapter_uid='37',catalog_sha256=sha,catalog_order=2,catalog_count=3,catalog_prev='36',catalog_next='38'}
+recovered_order={book_id='42',chapter_uid='37',book_version=1,catalog_sha256=sha,catalog_order=2,catalog_count=3,
+    catalog_prev='36',catalog_next='38'}
+host,s=fixture();Nav.start(host);s.finish(1);shown.callbacks.on_reader_progress();s.finish(2)
+expect(reads==1 and progress_options.chapter_number==2 and progress_options.chapter_count==3
+    and progress_options.estimate(50)==20,'the offline panel did not recover both chapter order and weights')
+progress_options.next_action();s.finish(3)
+expect(s.opened==1 and #s.jobs==3,'the progress button did not reuse its verified order')
 host,s=fixture();Nav.start(host,1);s.finish(1);s.finish(2);s.finish(3)
 expect(s.opened==1 and listed_uid=='38' and s.on_open,'matching local snapshot did not recover the neighbor')
 host,s=fixture();Nav.start(host,1);s.finish(1);page=2;s.finish(2)

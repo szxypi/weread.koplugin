@@ -111,6 +111,18 @@ local function matches(value,entry)
         and (index==#value.chapters and entry.catalog_next==nil
             or index<#value.chapters and entry.catalog_next==value.chapters[index+1].uid)
 end
+local function recover_reference(value,entry)
+    for index,row in ipairs(value.chapters) do
+        if row.uid==entry.chapter_uid then
+            local reference={}
+            for key,field in pairs(entry) do reference[key]=field end
+            reference.catalog_sha256,reference.catalog_order,reference.catalog_count=value.digest,index,#value.chapters
+            reference.catalog_prev=value.chapters[index-1] and value.chapters[index-1].uid
+            reference.catalog_next=value.chapters[index+1] and value.chapters[index+1].uid
+            return reference
+        end
+    end
+end
 function M.matches(value,entry)
     return valid(value) and matches(value,entry)
 end
@@ -192,11 +204,13 @@ local function read(library,settings,codec,scope,entry,current,purpose)
     if not scope_current(library,settings,scope,current) or type(library.openRead)~='function'
         or type(codec)~='table' or type(codec.json_decode)~='function'
         or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid) then return nil end
+    local recover=purpose=='order' or purpose=='weights' and not entry.catalog_sha256
     local digest=entry.catalog_sha256
-    if purpose=='order' then digest=entry.source_catalog_sha256 end
-    if not digest then return nil end
+    if recover then digest=entry.source_catalog_sha256 end
+    if not digest or entry.source_catalog_sha256 and entry.source_catalog_sha256~=digest
+        or entry.catalog_sha256 and entry.catalog_sha256~=digest then return nil end
     local opened,db=pcall(library.openRead,library);if not opened or not db then return nil end
-    local ok,result=pcall(function()
+    local ok,result,reference=pcall(function()
         db:exec('PRAGMA busy_timeout=200')
         local schema=query(db,"SELECT type FROM sqlite_master WHERE name='native_direct_catalog_estimate'")
         if #schema~=1 or schema[1][1]~='table' then return nil end
@@ -208,29 +222,22 @@ local function read(library,settings,codec,scope,entry,current,purpose)
         local decoded,value=pcall(codec.json_decode,codec,rows[1][1])
         if not decoded or not valid(value) or value.book_id~=entry.book_id or value.digest~=digest
             or value.version~=entry.book_version or not scope_current(library,settings,scope,current) then return nil end
-        if purpose=='order' then
-            for index,row in ipairs(value.chapters) do
-                if row.uid==entry.chapter_uid then
-                    local order={}
-                    for key,field in pairs(entry) do order[key]=field end
-                    order.catalog_sha256,order.catalog_order,order.catalog_count=digest,index,#value.chapters
-                    order.catalog_prev=value.chapters[index-1] and value.chapters[index-1].uid
-                    order.catalog_next=value.chapters[index+1] and value.chapters[index+1].uid
-                    return order
-                end
-            end
-            return nil
-        end
-        if not matches(value,entry) then return nil end
-        if purpose=='weights' then return matched_weights(value,entry) end
+        local checked=entry
+        if recover then
+            checked=recover_reference(value,entry)
+            if not checked then return nil end
+        elseif not matches(value,entry) then return nil end
+        if purpose=='order' then return checked end
+        if purpose=='weights' then return matched_weights(value,checked),checked end
         return value
     end)
     pcall(db.close,db)
-    return ok and result or nil
+    if ok then return result,reference end
 end
 
 M.read=read
 
+-- The verified reference is useful even when the catalog has no word counts.
 function M.read_weights(library,settings,codec,scope,entry,current)
     return read(library,settings,codec,scope,entry,current,'weights')
 end
