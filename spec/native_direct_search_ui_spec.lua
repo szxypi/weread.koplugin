@@ -39,17 +39,22 @@ package.preload['weread.lib.native_direct_cache']=function() return {MAX_ENTRIES
     list=function(_,_,_,current) assert(current());return rows end} end
 local scans,match_counts,seconds_per_scan={},{b=1,c=1},0
 local damaged_key
+local render_sha256=string.rep('a',64)
 package.preload['weread.lib.native_direct_search']=function() return {MAX_HITS=30,MAX_EXAMINED=100,
+    valid_render_digest=function(value) return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$') end,
     scan=function(_,_,entry,_,from,_,current,options)
         assert(current());scans[#scans+1]=entry.key;now=now+seconds_per_scan
         if entry==one or entry.key==damaged_key then return {error='damaged'} end
+        local digest=entry.render_sha256 or render_sha256
+        if from>1 and options.render_sha256~=digest then return {error='changed'} end
         local hits,total={},match_counts[entry.key]
         local last=math.min(total,from+options.max_hits-1)
         for byte=from,last do
             hits[#hits+1]={chapter_uid=entry.chapter_uid,byte=byte,file_id=string.rep('a',64),
                 context='match '..entry.key,anchor={co=byte}}
         end
-        return {complete=last==total,next_byte=last<total and last+1 or nil,unresolved=0,hits=hits}
+        return {complete=last==total,next_byte=last<total and last+1 or nil,unresolved=0,hits=hits,
+            render_sha256=(last<total or from>1) and digest or nil}
     end} end
 local navigated,open_cancels
 package.preload['weread.ui.native_direct_search_open']=function() return {
@@ -167,6 +172,34 @@ expect(#owner.value==3 and owner.value[1].hit.byte==2 and owner.value[3].hit.byt
 next_batch();finish(workers[#workers])
 expect(owner.finished and not owner.limit and #owner.value==1 and owner.value[1].hit.byte==5,
     'partial last batch lost its final result')
+Search.cancel(host)
+local original_rows=rows
+local function sibling(key,text_digest)
+    return {book_id=copy.book_id,chapter_uid=copy.chapter_uid,book_version=copy.book_version,
+        source_sha256=copy.source_sha256,title=copy.title,key=key,text_digest=text_digest}
+end
+copy.text_digest=render_sha256
+local different_text=sibling('d','changed')
+local different_wrapper=sibling('e',render_sha256);different_wrapper.render_sha256=string.rep('b',64)
+local identical=sibling('f',render_sha256)
+Search.MAX_RESULTS=2;match_counts={b=4,d=4,e=4,f=4,c=0}
+rows={copy,different_text,different_wrapper,identical,two}
+scans={};owner=start();finish(workers[#workers]);first_batch=owner.value
+expect(owner.limit and owner.from==3 and owner.render_sha256==render_sha256,'first batch did not pin its byte cursor')
+damaged_key='b';next_batch();finish(workers[#workers]);damaged_key=nil
+expect(owner.limit and owner.unavailable==0 and owner.previous==first_batch and #owner.value==2
+    and owner.value[1].entry==identical and owner.value[1].hit.byte==3 and owner.value[2].hit.byte==4
+    and table.concat(scans,',')=='b,b,e,f','a damaged partial scan lost matches or resumed against different text')
+next_batch();finish(workers[#workers])
+expect(owner.finished and owner.checked==2 and not owner.render_sha256 and scans[#scans]=='c',
+    'continuation proof was carried over into the next chapter')
+Search.cancel(host)
+rows={copy,different_text,different_wrapper,two}
+owner=start();finish(workers[#workers]);first_batch=owner.value
+damaged_key='b';next_batch();finish(workers[#workers]);damaged_key=nil
+expect(owner.finished and owner.unavailable==1 and owner.checked==1 and owner.value==first_batch and not owner.previous,
+    'an incompatible copy replaced the existing results or stopped the remaining chapters')
+copy.text_digest=nil;rows=original_rows
 Search.MAX_RESULTS=previous_limit
 Search.cancel(host)
 local normal_rows=rows;rows={};match_counts={};scans={}

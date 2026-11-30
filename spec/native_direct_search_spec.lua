@@ -25,7 +25,8 @@ local function scan(keyword,from,ignore)
     return Search.scan({},account,entry,keyword,from or 1,ignore,current,deps)
 end
 local first=scan('needle')
-expect(#first.hits==30 and first.next_byte and not first.complete and calls==1 and rechecks==1,'first batch or file recheck failed')
+expect(#first.hits==30 and first.next_byte and not first.complete and first.render_sha256==Crypto.sha256_hex(raw)
+    and calls==1 and rechecks==1,'first batch or file recheck failed')
 expect(first.hits[1].chapter_uid=='37' and first.hits[1].file_id==saved.file_id
     and first.hits[1].anchor.basis=='filtered_xhtml_utf16' and first.hits[1].context:find('needle',1,true),
     'local result lacks a verifiable anchor')
@@ -50,9 +51,18 @@ expect(resolve({file_id=selected.file_id,byte=selected.byte+1}).error=='changed'
 Coordinates.build=function() error('wrong file was indexed') end
 expect(resolve({file_id=string.rep('5',64),byte=selected.byte}).error=='changed','wrong file was searched')
 Coordinates.build=build
+deps.render_sha256=first.render_sha256
 local second=scan('needle',first.next_byte)
-expect(#second.hits==7 and second.complete and first.hits[1].anchor.co~=second.hits[1].anchor.co,
+expect(#second.hits==7 and second.complete and second.render_sha256==first.render_sha256
+    and first.hits[1].anchor.co~=second.hits[1].anchor.co,
     'continuation lost or repeated results')
+local original_render=raw
+raw=raw:gsub('distinct','Distinct',1)
+expect(scan('needle',first.next_byte).error=='changed','same-size different XHTML accepted the old cursor')
+raw=original_render
+deps.render_sha256='bad'
+expect(scan('needle',first.next_byte).error=='invalid','malformed continuation digest was accepted')
+deps.render_sha256=nil
 deps.max_hits=7
 local exact_end=scan('needle',first.next_byte)
 expect(exact_end.complete and not exact_end.next_byte and #exact_end.hits==7

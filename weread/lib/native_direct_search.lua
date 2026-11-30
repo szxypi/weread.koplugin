@@ -2,6 +2,7 @@
 -- generated XHTML has no Web position authority: anchors are local-only.
 local Cache=require('weread.lib.native_direct_cache')
 local Coordinates=require('weread.lib.source_coordinates')
+local Crypto=require('weread.lib.crypto')
 local Dom=require('weread.lib.source_dom')
 local Protocol=require('weread.lib.protocol')
 local NativeProtocol=require('weread.lib.native_position_protocol')
@@ -16,10 +17,15 @@ local function live(current)
     return ok and value==true
 end
 
+function M.valid_render_digest(value)
+    return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil
+end
+
 -- `from` is an original normalized UTF-8 byte offset, never a folded offset.
 -- The caller must pin account, reader, and document through `current`.
 local function scan(settings,account,entry,keyword,from,ignore_case,current,options,expected_file_id)
     local max_hits=options and options.max_hits
+    local render_sha256=options and options.render_sha256
     if max_hits==nil then max_hits=M.MAX_HITS end
     if type(current)~='function' or type(account)~='string' or NativeProtocol.id(account)~=account
         or type(entry)~='table' or type(entry.book_id)~='string'
@@ -27,6 +33,7 @@ local function scan(settings,account,entry,keyword,from,ignore_case,current,opti
         or type(keyword)~='string' or #keyword<1 or #keyword>160
         or type(from)~='number' or from~=from or from%1~=0 or from<1 or from>Coordinates.MAX_BYTES*4+1
         or not NativeProtocol.integer(max_hits,1,M.MAX_HITS)
+        or render_sha256~=nil and not M.valid_render_digest(render_sha256)
         or ignore_case~=nil and type(ignore_case)~='boolean' or not live(current) then return {error='invalid'} end
     local cache=options and options.cache or Cache
     local ok,result=pcall(function()
@@ -36,12 +43,14 @@ local function scan(settings,account,entry,keyword,from,ignore_case,current,opti
         if not saved or type(saved.file_id)~='string' or #saved.file_id~=64
             or not saved.file_id:match('^[a-f0-9]+$') or not live(current) then return {error='unavailable'} end
         if expected_file_id and saved.file_id~=expected_file_id then return {error='changed'} end
+        if type(raw)~='string' or #raw>Coordinates.MAX_BYTES then return {error='unavailable'} end
+        if render_sha256 and Crypto.sha256_hex(raw)~=render_sha256 then return {error='changed'} end
         local function finish(value)
             if not live(current) then return {error='cancelled'} end
             if recheck()~=true or not live(current) then return {error='unavailable'} end
             return value
         end
-        local map=raw and Coordinates.build(raw,{format='web_xhtml'})
+        local map=Coordinates.build(raw,{format='web_xhtml'})
         if not map then return {error='unavailable'} end
         if not live(current) then return {error='cancelled'} end
         local haystack,needle,at,resume=map.flat,wanted,from,from
@@ -60,7 +69,7 @@ local function scan(settings,account,entry,keyword,from,ignore_case,current,opti
             local first=haystack:find(needle,at,true)
             if not first then
                 if expected_file_id then return {error='changed'} end
-                return finish({hits=hits,complete=true,unresolved=unresolved})
+                return finish({hits=hits,complete=true,unresolved=unresolved,render_sha256=render_sha256})
             end
             examined=examined+1
             local source_first,exact=first,true
@@ -87,7 +96,8 @@ local function scan(settings,account,entry,keyword,from,ignore_case,current,opti
         if not live(current) then return {error='cancelled'} end
         if expected_file_id then return {error='changed'} end
         local next_byte=haystack:find(needle,at,true) and resume or nil
-        return finish({hits=hits,next_byte=next_byte,complete=next_byte==nil,unresolved=unresolved})
+        return finish({hits=hits,next_byte=next_byte,complete=next_byte==nil,unresolved=unresolved,
+            render_sha256=render_sha256 or next_byte and Crypto.sha256_hex(raw) or nil})
     end)
     return ok and result or {error='unavailable'}
 end

@@ -40,18 +40,21 @@ end
 
 function M.requests(state,limit)
     local chapter=state.queue[state.index]
-    local requests={{entry=chapter.copies[state.copy],from=state.from}}
+    local requests={{entry=chapter.copies[state.copy],from=state.from,render_sha256=state.render_sha256}}
     for index=state.index+1,math.min(#state.queue,state.index+limit-1) do
         requests[#requests+1]={entry=state.queue[index].copies[1],from=1}
     end
     return requests
 end
 
-local function valid_result(result,entry,from,room)
+local function valid_result(result,request,room)
+    local entry,from=request.entry,request.from
     if type(result)~='table' or result.error or type(result.hits)~='table' or #result.hits>room
         or not NativeProtocol.integer(result.unresolved,0,Search.MAX_EXAMINED)
         or type(result.complete)~='boolean'
         or not result.complete and not NativeProtocol.integer(result.next_byte,from+1,Coordinates.MAX_BYTES*4+1)
+        or (not result.complete or request.render_sha256~=nil) and not Search.valid_render_digest(result.render_sha256)
+        or request.render_sha256 and result.render_sha256~=request.render_sha256
         or result.complete and result.next_byte~=nil then return false end
     local last=from-1
     for _,hit in ipairs(result.hits) do
@@ -68,19 +71,25 @@ end
 
 function M.accept(state,request,result,room)
     local chapter=state.queue[state.index]
-    if not chapter or chapter.copies[state.copy]~=request.entry or state.from~=request.from then return nil end
-    if not valid_result(result,request.entry,request.from,math.min(Search.MAX_HITS,room)) then
-        if state.from==1 and state.copy<#chapter.copies then state.copy=state.copy+1
-        else
-            state.unavailable=state.unavailable+1
-            state.index,state.copy,state.from=state.index+1,1,1
+    if not chapter or chapter.copies[state.copy]~=request.entry or state.from~=request.from
+        or state.render_sha256~=request.render_sha256 then return nil end
+    if not valid_result(result,request,math.min(Search.MAX_HITS,room)) then
+        for index=state.copy+1,#chapter.copies do
+            -- The entry digest rules out different text cheaply. The search
+            -- worker still checks the entire rendered XHTML before resuming.
+            if state.from==1 or request.entry.text_digest==chapter.copies[index].text_digest then
+                state.copy=index
+                return nil
+            end
         end
+        state.unavailable=state.unavailable+1
+        state.index,state.copy,state.from,state.render_sha256=state.index+1,1,1,nil
         return nil
     end
     if result.complete then
         state.checked=state.checked+1
-        state.index,state.copy,state.from=state.index+1,1,1
-    else state.from=result.next_byte end
+        state.index,state.copy,state.from,state.render_sha256=state.index+1,1,1,nil
+    else state.from,state.render_sha256=result.next_byte,result.render_sha256 end
     return chapter
 end
 
@@ -88,7 +97,7 @@ function M.scan_batch(settings,account,keyword,ignore_case,current,requests,room
     local results={}
     for index,request in ipairs(requests) do
         local result=Search.scan(settings,account,request.entry,keyword,request.from,ignore_case,current,
-            {max_hits=math.min(Search.MAX_HITS,room)})
+            {max_hits=math.min(Search.MAX_HITS,room),render_sha256=request.render_sha256})
         results[index]=type(result)=='table' and result or {error='unavailable'}
         if type(result)~='table' or result.error or type(result.hits)~='table' then break end
         room=room-#result.hits

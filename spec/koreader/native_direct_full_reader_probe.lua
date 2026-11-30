@@ -72,11 +72,40 @@ if input.search_recovery then
     assert(identify(input.duplicate).catalog_sha256==other.source_catalog_sha256)
     assert(not cache.open_search(settings,'12345678',candidate,live),'a conflicting catalog installed after enumeration was searched')
     assert(os.remove(duplicate_catalog))
+    local Search=require('weread.ui.native_direct_search')
+    local function search(keyword)
+        quick(host,'search_cached')
+        pump(function() return host._native_direct_search and host._native_direct_search.input end,'input')
+        local owner=assert(host._native_direct_search)
+        owner.input:setInputText(keyword);owner.input.buttons[1][2].callback()
+        return owner
+    end
+    local search_limit=Search.MAX_RESULTS;Search.MAX_RESULTS=2
+    local keyword='Chapter 38 native marker'
+    local library=require('weread.lib.native_direct_search')
+    local expected=library.scan(settings,'12345678',candidate,keyword,1,false,live,{max_hits=4})
+    assert(expected.hits and #expected.hits==4 and expected.render_sha256)
+    local paged=search(keyword)
+    pump(function() return paged.limit and not paged.job end,'first result batch')
+    local first_batch=paged.value
+    assert(#first_batch==2 and first_batch[1].entry.copy==0 and first_batch[2].hit.byte==expected.hits[2].byte
+        and paged.render_sha256==expected.render_sha256,'first batch did not pin the rendered search position')
     write(input.second,read(input.second)..'corrupt')
-    quick(host,'search_cached')
-    pump(function() return host._native_direct_search and host._native_direct_search.input end,'input')
-    local owner=assert(host._native_direct_search)
-    owner.input:setInputText('paragraph 50');owner.input.buttons[1][2].callback()
+    local continuation
+    for _,row in ipairs(paged.menu.item_table) do
+        if row.text==require('weread.lib.plugin_util').tr('Search next batch (keeps only the previous batch)') then continuation=row end
+    end
+    paged.menu:onMenuSelect(assert(continuation))
+    pump(function() return paged.batch==2 and paged.limit and not paged.job end,'resumed result batch')
+    assert(paged.previous==first_batch and paged.unavailable==0 and #paged.value==2 and paged.value[1].entry.copy==candidate.copy
+        and paged.value[1].hit.byte==expected.hits[3].byte and paged.value[2].hit.byte==expected.hits[4].byte,
+        'switching copies during the search repeated or skipped a result')
+    local resumed=paged.value[1]
+    local resolved=library.find_hit(settings,'12345678',resumed.entry,keyword,resumed.hit,false,live)
+    assert(resolved.path==input.duplicate and resolved.hit.anchor.co==expected.hits[3].anchor.co,
+        'the continued result could not be located in the working copy')
+    Search.cancel(host);Search.MAX_RESULTS=search_limit
+    local owner=search('paragraph 50')
     pump(function() return owner.finished and not owner.job end,'offline search')
     assert(owner.checked==2 and owner.unavailable==0 and #owner.value==2
         and first.document:isXPointerInCurrentPage(anchor),'search missed a matching chapter, mixed editions or moved the page')
@@ -96,7 +125,8 @@ if input.search_recovery then
     local target=assert(index:locate_anchor(hit.hit.anchor))
     assert(active.document:isXPointerInCurrentPage(target.xpointer) and not active_host:detectWeReadBook(),
         'search did not open the matched page or granted Web position authority')
-    print('WEREAD_DIRECT_SEARCH_RECOVERY='..json.encode{ok=true,network_blocked=true,catalog_scoped=true,duplicate_opened=true})
+    print('WEREAD_DIRECT_SEARCH_RECOVERY='..json.encode{ok=true,network_blocked=true,catalog_scoped=true,
+        duplicate_opened=true,paged_resume=true})
     os.exit(0)
 end
 if input.catalog_recovery then
