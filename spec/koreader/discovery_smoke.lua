@@ -682,10 +682,16 @@ do
     }) do
         open();flush_tasks()
         view=assert(plugin.shelf_view)
-        local page,book=view.page,view:getFocusedBookId()
+        local tab,mode,position=view._discovery_tab,view.mode,view:getBrowsePosition()
+        local focused=view:getFocusedBookId()
         delay_request('/shelf/sync',.8)
         view.on_refresh();interrupt(shelf_worker,'/shelf/sync','/api/agent/gateway')
-        assert(plugin.shelf_view==view and view.page==page and view:getFocusedBookId()==book
+        -- A completed progress update can rebuild the same page while refresh is in flight.
+        view=assert(plugin.shelf_view)
+        local restored=view:getBrowsePosition()
+        assert(not view._shelf_closed and view._discovery_tab==tab and view.mode==mode
+            and restored.page==position.page and restored.book_id==position.book_id
+            and restored.inset==position.inset and view:getFocusedBookId()==focused
             and not plugin.shelf_refreshing,'disconnect lost the shelf or home page under refresh')
     end
     print('PASS: disconnect cancels bookstore, bookshelf and home HTTP; saved batch and page/focus verified')
