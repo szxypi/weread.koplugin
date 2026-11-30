@@ -115,7 +115,6 @@ end
 
 local function queue(book,chapters,file,full,checkpoints,alternate_full)
     checkpoints=checkpoints or {}
-    local catalog_missing=not chapters
     if not chapters then
         local keys,seen={},{}
         for _,source in ipairs({type(book.cached_chapters)=='table' and book.cached_chapters or {},checkpoints}) do
@@ -136,19 +135,29 @@ local function queue(book,chapters,file,full,checkpoints,alternate_full)
     end
     local full_first=file==full
     full=nonempty_path(full)
+    alternate_full=nonempty_path(alternate_full)
+    if alternate_full==full then alternate_full=nil end
     local current_only=#chapters==1 and nonempty_path(file) or nil
+    local book_paths=full and {full} or {}
+    if alternate_full then book_paths[#book_paths+1]=alternate_full end
     local result,missing={},0
     local cached=book.cached_chapters
     for _i,chapter in ipairs(chapters) do
         local uid=chapter.chapterUid
         local mapped,alternate=Access.cached_chapter_candidates(cached,uid)
-        local first,second=mapped,full
-        if full_first then first,second=full,mapped end
-        local paths,seen={},{}
-        for _,candidate in ipairs({first or false,second or false,current_only or false,alternate or false,alternate_full or false}) do
-            if Search.valid_path(candidate) and not seen[candidate] then
-                paths[#paths+1]=candidate;seen[candidate]=true
+        -- These lists are immutable. Most chapters only need the registered book copies.
+        local paths=book_paths
+        if mapped or alternate or current_only and current_only~=full and current_only~=alternate_full then
+            local first,second=mapped,full
+            if full_first then first,second=full,mapped end
+            local seen={}
+            paths={}
+            for _,candidate in ipairs({first or false,second or false,current_only or false,alternate or false,alternate_full or false}) do
+                if Search.valid_path(candidate) and not seen[candidate] then
+                    paths[#paths+1]=candidate;seen[candidate]=true
+                end
             end
+            if #paths==#book_paths and paths[1]==book_paths[1] and paths[2]==book_paths[2] then paths=book_paths end
         end
         local saved=checkpoints[uid]
         if #paths>0 or saved then
@@ -158,7 +167,7 @@ local function queue(book,chapters,file,full,checkpoints,alternate_full)
             missing=missing+1
         end
     end
-    return result,missing,#chapters,catalog_missing
+    return result,missing,#chapters,full and book_paths
 end
 
 local render,start,download_missing,fetch_catalog
@@ -572,10 +581,10 @@ local function prepare_plan(host,owner,job)
         local file=owner.file
         if owner.native_entry then file=nil end
         if alternate_full and file==alternate_full then full,alternate_full=alternate_full,full end
-        local entries,missing,total=queue(book,chapters,file,full,checkpoints,alternate_full)
+        local entries,missing,total,shared_paths=queue(book,chapters,file,full,checkpoints,alternate_full)
         if entries then
             Transfer.write(host.client,{chapters=chapters,queue=entries,full=full,alternate_full=alternate_full,
-                missing=missing,total=total,
+                missing=missing,total=total,shared_paths=shared_paths,
                 catalog_from_download=from_download or nil},send)
         end
     end,receive,complete)

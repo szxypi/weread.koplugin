@@ -45,8 +45,10 @@ function M.write(codec,result,send,previous_queue)
         return #batch<MAX_BATCH_ROWS or flush(tag,batch_tag)
     end
     local chapters,entries=result.chapters,result.queue
+    local shared_paths=not previous_queue and result.shared_paths
     if not record('h',{chapters=chapters and #chapters,entries=entries and #entries,
         full=result.full,alternate_full=result.alternate_full,
+        shared_paths=shared_paths and true or nil,
         full_stamp=result.full_stamp,alternate_stamp=result.alternate_stamp,missing=result.missing,total=result.total,
         catalog_from_download=result.catalog_from_download,discovered=result.discovered,
         discovery_incomplete=result.discovery_incomplete}) then return false end
@@ -59,13 +61,17 @@ function M.write(codec,result,send,previous_queue)
     local previous_by_uid={}
     for index,entry in ipairs(previous_queue or {}) do previous_by_uid[entry.uid]=index end
     for _,entry in ipairs(entries or {}) do
-        -- A known catalog has already sent the titles.
-        local row={uid=entry.uid,index=index_by_uid[entry.uid],title=not chapters and entry.title or nil}
+        -- A known catalog has already sent the chapter UID and title.
+        local index=index_by_uid[entry.uid]
+        local row={index=index,uid=not index and entry.uid or nil,title=not chapters and entry.title or nil}
         if previous_queue then
             row.prior,row.archive=previous_by_uid[entry.uid],entry.archive
             row.skip_full,row.skip_alternate=entry.skip_full,entry.skip_alternate
             if row.prior and previous_queue[row.prior].title==row.title then row.title=nil end
-        else row.paths,row.checkpoint=entry.paths,entry.checkpoint end
+        else
+            if not shared_paths or entry.paths~=shared_paths then row.paths=entry.paths end
+            row.checkpoint=entry.checkpoint
+        end
         if not add('q','Q',row) then return false end
     end
     return flush('q','Q') and append('end\n') and send(table.concat(parts))
@@ -81,21 +87,25 @@ end
 
 function M.reader(codec,previous_queue)
     local tail,result,complete,failed='',nil,false,false
-    local chapters,entries,full_paths
+    local chapters,entries,full_paths,shared_paths
     local function accept_row(tag,value)
         if not result or type(value)~='table' then return false end
         if tag=='c' and chapters and #result.chapters<chapters then
             if type(value.chapterUid)~='string' or type(value.title)~='string' then return false end
             result.chapters[#result.chapters+1]=value
         elseif tag=='q' and entries and #result.queue<entries and (not chapters or #result.chapters==chapters) then
-            if type(value.uid)~='string' or result.titles[value.uid]~=nil then return false end
-            local chapter=chapters and result.chapters[value.index]
-            local title=chapter and chapter.chapterUid==value.uid and chapter.title or not chapters and value.title
+            local uid,title=value.uid,value.title
+            if chapters then
+                local chapter=result.chapters[value.index]
+                if not chapter or uid~=nil and uid~=chapter.chapterUid then return false end
+                uid,title=chapter.chapterUid,chapter.title
+            end
+            if type(uid)~='string' or result.titles[uid]~=nil then return false end
             local paths,checkpoint=value.paths,value.checkpoint
             if previous_queue then
                 local previous=previous_queue[value.prior]
-                if value.prior~=nil and (not previous or previous.uid~=value.uid)
-                    or value.archive~=nil and (type(value.archive)~='table' or value.archive.uid~=value.uid)
+                if value.prior~=nil and (not previous or previous.uid~=uid)
+                    or value.archive~=nil and (type(value.archive)~='table' or value.archive.uid~=uid)
                     or value.archive and value.archive.copy~=nil
                         and (value.archive.copy~=2 or not result.alternate_full)
                     or not previous and not value.archive then return false end
@@ -122,18 +132,22 @@ function M.reader(codec,previous_queue)
                 end
             else
                 if value.archive~=nil or value.skip_full~=nil or value.skip_alternate~=nil
-                    or type(paths)~='table' or #paths>Search.MAX_PATHS or #paths<1 and not checkpoint
                     or checkpoint~=nil and not Search.valid_checkpoint(checkpoint) then return false end
-                local paths_seen=0
-                for index,path in pairs(paths) do
-                    if not count(index) or index<1 or index>#paths or not Search.valid_path(path) then return false end
-                    paths_seen=paths_seen+1
+                if shared_paths and paths==nil then
+                    paths=full_paths
+                else
+                    if type(paths)~='table' or #paths>Search.MAX_PATHS or #paths<1 and not checkpoint then return false end
+                    local paths_seen=0
+                    for index,path in pairs(paths) do
+                        if not count(index) or index<1 or index>#paths or not Search.valid_path(path) then return false end
+                        paths_seen=paths_seen+1
+                    end
+                    if paths_seen~=#paths then return false end
                 end
-                if paths_seen~=#paths then return false end
             end
             if type(title)~='string' then return false end
-            result.queue[#result.queue+1]={uid=value.uid,title=title,paths=paths,checkpoint=checkpoint,archive=value.archive}
-            result.titles[value.uid]=title
+            result.queue[#result.queue+1]={uid=uid,title=title,paths=paths,checkpoint=checkpoint,archive=value.archive}
+            result.titles[uid]=title
         else return false end
         return true
     end
@@ -172,7 +186,11 @@ function M.reader(codec,previous_queue)
             or not Search.valid_path(value.alternate_full) or value.alternate_full==value.full) then return nil end
         if value.full_stamp~=nil and (not previous_queue or not stamp(value.full_stamp))
             or value.alternate_stamp~=nil and (not previous_queue or not value.alternate_full or not stamp(value.alternate_stamp)) then return nil end
-        if previous_queue then full_paths={value.full,value.alternate_full} end
+        shared_paths=value.shared_paths
+        if shared_paths~=nil and (shared_paths~=true or previous_queue or not entries or not Search.valid_path(value.full)) then
+            return nil
+        end
+        if previous_queue or shared_paths then full_paths={value.full,value.alternate_full} end
         if entries and (not count(value.missing) or not count(value.total) or value.missing+entries~=value.total
             or value.full~=nil and not Search.valid_path(value.full)) then return nil end
         result={chapters=chapters and {},queue=entries and {},titles=entries and {},

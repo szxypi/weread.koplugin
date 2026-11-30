@@ -175,6 +175,12 @@ owner=open({chapters[1]})
 expect(table.concat(owner.queue[1].paths,',')=='/one.epub,/full.epub',
     'mapped chapter and full book were reordered or duplicated')
 Cached.cancel(host)
+book.cached_chapters={['1']='/full.epub',['2']='/full.epub'}
+owner=open({chapters[1],chapters[2]})
+expect(owner.queue[1].paths==owner.queue[2].paths and #owner.queue[1].paths==1,
+    'legacy mappings to the same EPUB repeated the shared search paths')
+Cached.cancel(host)
+book.cached_chapters={['1']='/one.epub',['2']='/two.epub'}
 host.ui.document.file='/full.epub'
 owner=open({chapters[1]})
 expect(table.concat(owner.queue[1].paths,',')=='/full.epub,/one.epub',

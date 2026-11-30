@@ -430,7 +430,7 @@ if signed_out then
     assert(not plugin.settings:get_auth_scope() and not plugin.library_db:accountKey(), 'mock session was not signed out')
 end
 plugin.isNetworkOnline=function() return restore_catalog end;plugin.isNetworkConnected=plugin.isNetworkOnline
-if (alternate_full or sparse_full) and not no_catalog then
+if (alternate_full or long_catalog) and not no_catalog then
     wait(function() return plugin.progress_sync.current_book_id==book_id end)
     local startup_notice=UI:getTopmostVisibleWidget()
     if startup_notice and startup_notice~=reader then UI:close(startup_notice) end
@@ -460,13 +460,22 @@ if full then Search.discover=function(...) socket.sleep(.8);return original_disc
 else Search.scan=function(...) socket.sleep(.8);return original(...) end end
 local owner=plugin._cached_book_search_owner
 local discovery_frames,max_discovery_frame=0,0
+local plan_bytes,path_frames=0,0
 local transfer=require('weread.lib.search_catalog_transfer')
 local decode=Client.json_decode
-if long_full then
+if long_full or sparse_full then
+    local primary_name=book.cached_full_book:match('([^/]+)$')
+    local alternate_name=book.cached_file:match('([^/]+)$')
     function Client:json_decode(bytes,...)
-        if owner.discovery_pending and type(bytes)=='string' and tonumber(ffi.C.getpid())==pid then
+        local foreground=type(bytes)=='string' and tonumber(ffi.C.getpid())==pid
+        if long_full and owner.discovery_pending and foreground then
             discovery_frames=discovery_frames+1
             max_discovery_frame=math.max(max_discovery_frame,#bytes)
+        elseif sparse_full and owner.job and not owner.queue and foreground then
+            plan_bytes=plan_bytes+#bytes
+            if bytes:find(primary_name,1,true) or bytes:find(alternate_name,1,true) then
+                path_frames=path_frames+1
+            end
         end
         return decode(self,bytes,...)
     end
@@ -492,12 +501,17 @@ plugin.busy_message:onTapClose()
 wait(function() return require('ffi/util').isSubProcessDone(planning) end)
 assert(not owner.queue and not owner.job and #owner.value==0,'cancelled catalog loading published a plan')
 slow_plan=false
+plan_bytes,path_frames=0,0
 owner.menu:onMenuSelect(owner.menu.item_table[1])
 local resumed_busy=assert(plugin.busy_message)
 wait(function() return owner.worker and owner.worker.job end)
 assert(plugin.busy_message==resumed_busy,'preparation and scanning repainted the waiting dialog')
 plugin.ensureChaptersLoaded,plugin.getFullBookCachePath=ensure,full_path
 local initial_queue=owner.queue
+if sparse_full then
+    assert(initial_queue[1].paths==initial_queue[#initial_queue].paths,
+        'the search plan allocated identical EPUB path lists for separate chapters')
+end
 if long_full and not archive_budget then
     wait(function() return discovery_frames>=4 end)
     assert(discovery_frames<math.ceil(long_full/transfer.MAX_BATCH_ROWS)
@@ -732,7 +746,8 @@ assert(requests[0]==0,'offline cached search attempted a network request')
 if sparse_full then
     assert(requests[6]==2,'search started workers for chapters absent from both EPUBs')
     print('\nWEREAD_CACHED_SPARSE_FULL='..require('json').encode({
-        chapters=owner.total,scans=tonumber(requests[6]),search_ms=search_ms}))
+        chapters=owner.total,scans=tonumber(requests[6]),search_ms=search_ms,
+        plan_bytes=plan_bytes,path_frames=path_frames}))
 end
 if long_full then
     assert(owner.total==long_full and owner.checked==long_full and requests[1]>0 and requests[1]<500)

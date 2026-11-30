@@ -569,6 +569,7 @@ def main():
                     assert raw.count(marker)==1
                     metrics=json.loads(raw.split(marker,1)[1].splitlines()[0])
                     assert metrics['chapters']==LONG_CATALOG_SIZE and metrics['scans']==2
+                    assert metrics['path_frames']==1 and 0<metrics['plan_bytes']<3_000_000, 'search plan retransmitted the EPUB paths'
                     print(json.dumps(metrics))
                 if args.cached_no_catalog:
                     reopened=(root/'evidence/reopen.log').read_bytes()

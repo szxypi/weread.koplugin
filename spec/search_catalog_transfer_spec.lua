@@ -63,6 +63,20 @@ for _,step in ipairs({29,16384,65536}) do
     assert(received.queue[1].checkpoint.revision==entries[1].checkpoint.revision)
 end
 
+local shared={'/book.epub','/backup.epub'}
+local compact={chapters={catalog[1],catalog[2],catalog[3]},full=shared[1],alternate_full=shared[2],
+    shared_paths=shared,missing=0,total=3}
+compact.queue={
+    {uid=catalog[1].chapterUid,paths=shared},
+    {uid=catalog[2].chapterUid,paths={'/local.epub',shared[1],shared[2]}},
+    {uid=catalog[3].chapterUid,paths=shared,checkpoint=entries[1].checkpoint},
+}
+local shared_plan=read(write(compact),29)
+assert(shared_plan.queue[1].paths==shared_plan.queue[3].paths)
+assert(table.concat(shared_plan.queue[3].paths,',')=='/book.epub,/backup.epub')
+assert(table.concat(shared_plan.queue[2].paths,',')=='/local.epub,/book.epub,/backup.epub')
+assert(shared_plan.queue[3].checkpoint==entries[1].checkpoint)
+
 local previous={{uid='1',title='Old chapter',paths={'/legacy.epub'},checkpoint=entries[1].checkpoint}}
 local discovered={queue={{uid='1',title='Old chapter',archive={uid='1'}},
     {uid='2',title='New chapter',archive={uid='2'}}},
@@ -96,6 +110,9 @@ for _,invalid in ipairs({
     valid_header..record('C',{catalog[1]})..'end\n',
     valid_header..record('C',{false})..'end\n',
     header..record('Q',{one,one})..'end\n',
+    record('h',{entries=1,missing=0,total=1,shared_paths=true})..record('q',{uid='1',title='Chapter'})..'end\n',
+    record('h',{chapters=1,entries=1,missing=0,total=1,full='/book.epub',shared_paths=true})
+        ..valid_row..record('q',{uid='wrong',index=1})..'end\n',
 }) do
     receive,finish=Transfer.reader(codec)
     drain(receive(invalid))
