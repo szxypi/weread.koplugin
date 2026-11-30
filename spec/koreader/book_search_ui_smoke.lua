@@ -266,6 +266,11 @@ if renewal_test or checkpoint_kind or many_results or saved_copies then
     local show_info=plugin.showInfo
     function plugin:showInfo(message,...) last_info=message;return show_info(self,message,...) end
 end
+if local_download then
+    wait(function() return plugin.progress_sync.current_book_id==book_id end)
+    local startup_notice=UI:getTopmostVisibleWidget()
+    if startup_notice and startup_notice~=reader then UI:close(startup_notice) end
+end
 assert(plugin:showEndOfBookDialog(book_id))
 wait(function() return not plugin._cached_chapter_open end)
 local quick=assert(UI:getTopmostVisibleWidget())
