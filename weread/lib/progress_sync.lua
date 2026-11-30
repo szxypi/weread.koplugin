@@ -1176,6 +1176,12 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
         return not ReaderPosition.layout_changed(start_view,view)
             or start_view.xpointer and not ReaderPosition.contains_anchor(document,view,start_view.xpointer)
     end
+    local function result_save_failed(active, notice, data)
+        self:_clear_verified('local_save_failed', true)
+        self.dirty, self.state = true, 'error'
+        if active then self.lifecycle_checkpoint_pending = true end
+        if notice then pcall(self.notify, notice, data) end
+    end
     local attempts = 0
     local attempt, finish
     finish = function(ok, accepted, outcome)
@@ -1266,10 +1272,7 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
                     -- Keep the native verified receipt: the sender accepts it
                     -- only when this callback returns normally. Do not write
                     -- another reading-state patch while storage is failing.
-                    self.interval:halt()
-                    self.verified,self.verified_at,self.verified_reason=false,nil,'local_save_failed'
-                    self.dirty,self.state=true,'error'
-                    pcall(self.notify,cb_first and 'upload_initial_save_failed' or 'upload_local_save_failed',
+                    result_save_failed(active, cb_first and 'upload_initial_save_failed' or 'upload_local_save_failed',
                         {acknowledged=outcome.acknowledged==true})
                     if cb_first or job.background_web then return end
                     error('native_position/local_save_failed',0)
@@ -1289,10 +1292,9 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
                         local marked=pcall(self._mark_verified,self,book_id,'cb_upload_confirmed',position,self.remote_position,
                             (moved or not unchanged) and live or nil)
                         if not marked or not self.verified then
-                            self.interval:halt();self.verified,self.verified_at,self.verified_reason=false,nil,'local_save_failed'
-                            self.dirty,self.state=true,'error'
-                            if show_result then pcall(self.notify,cb_first and 'upload_initial_save_failed' or 'upload_local_save_failed',
-                                {acknowledged=true}) end
+                            result_save_failed(active, show_result
+                                and (cb_first and 'upload_initial_save_failed' or 'upload_local_save_failed') or nil,
+                                {acknowledged=true})
                             return
                         end
                     else self:_mark_verified(book_id,'cb_upload_confirmed',position,self.remote_position,
@@ -1447,17 +1449,15 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
                 return current() and self.is_online() and (close_token or self:_session_current(scope)
                     and scope.navigation_generation==self.navigation_generation)
             end
+            local function finish_web(ok, accepted, outcome)
+                job.cancel, job.check_view = nil, nil
+                if not pcall(finish, ok, accepted, outcome) and self:_session_current(scope) then
+                    result_save_failed(true, 'local_checkpoint_failed')
+                end
+            end
             local called,cancel,check_view=pcall(self.dispatch_web_position,book_id,copy(job.plan.position),job.plan,live,
-                function() return self.source_dispatch:owns(job.dispatch) end,
-                function(ok,accepted,outcome)
-                    job.cancel,job.check_view=nil,nil
-                    if not pcall(finish,ok,accepted,outcome) and self:_session_current(scope) then
-                        self:_clear_verified('local_save_failed',true)
-                        self.state='error'
-                        self.notify('local_checkpoint_failed')
-                    end
-                end)
-            if not called then finish(true,false,{error_kind='unconfirmed'})
+                function() return self.source_dispatch:owns(job.dispatch) end, finish_web)
+            if not called then finish_web(true,false,{error_kind='unconfirmed'})
             elseif self.upload_job==job then job.cancel,job.check_view=cancel,check_view end
             return
         end

@@ -105,7 +105,7 @@ return function(reader, plugin, pump, shot, clean_popups)
     sync()
     assert(plugin.progress_sync.verified and not plugin.source_dispatch:pending(book_id),'manual recheck did not recover')
     local same = require("weread.lib.position_mapper").same_position
-    local function move_during_readback(mode)
+    local function move_during_readback(mode, fail_save)
         request('/__control',{progress_confirmation=mode})
         reader.rolling:onGotoPage(reader:getCurrentPage()==1 and reader.document:getPageCount() or 1)
         local before=writes()
@@ -115,20 +115,51 @@ return function(reader, plugin, pump, shot, clean_popups)
         reader.rolling:onGotoPage(reader:getCurrentPage()==1 and reader.document:getPageCount() or 1)
         plugin.progress_sync:on_page_update()
         local moved=assert(plugin.progress_sync:capture_local())
+        local persist,failed=plugin.settings.patch_reading_state,false
+        if fail_save then
+            function plugin.settings:patch_reading_state(id,patch)
+                if patch.last_uploaded_position or patch.last_sync_error=='upload_readback_unconfirmed' then
+                    failed=true
+                    return false,'synthetic unavailable storage'
+                end
+                return persist(self,id,patch)
+            end
+        end
         pump(function() return not plugin.progress_sync.uploading end)
+        plugin.settings.patch_reading_state=persist
         assert(writes()==before+1,'movement during confirmation replayed the upload')
+        if fail_save then
+            assert(failed and not plugin.progress_sync.verified and plugin.source_dispatch:pending(book_id),
+                'failed save did not retain the dispatch journal')
+            assert(plugin.settings:get('sync').pull_on_open~=true,'fixture enabled automatic pull')
+            local retried=0
+            function plugin.settings:patch_reading_state(id,patch)
+                if patch.last_local_position then retried=retried+1 end
+                return persist(self,id,patch)
+            end
+            plugin:onNetworkConnected()
+            plugin.settings.patch_reading_state=persist
+            assert(retried==1,'reconnect did not retry saving the unsaved local page')
+            assert(not plugin.progress_sync.pulling and writes()==before+1,'local save retry contacted the cloud writer')
+        end
         local reopened=assert(require('weread.lib.settings'):new():get_book(book_id))
         assert(same(reopened.last_local_position,moved) and same(reopened.pending_upload_position,moved),
             'newer page was not committed to durable storage')
         assert(reopened.pending_upload_account==plugin.progress_sync:_account_key() and plugin.progress_sync.dirty,
             'newer page lost its pending owner or dirty state')
-        assert(plugin.progress_sync.verified==(mode=='delayed') and plugin.source_dispatch:pending(book_id)==(mode=='stale'),
+        assert(plugin.progress_sync.verified==(mode=='delayed' and not fail_save)
+            and plugin.source_dispatch:pending(book_id)==(mode=='stale' or fail_save==true),
             'readback did not preserve the correct confirmation state')
         return before
     end
     move_during_readback('stale')
     request('/__control',{progress_confirmation='plain'})
     sync()
+    for _i,mode in ipairs({'stale','delayed'}) do
+        move_during_readback(mode,true)
+        request('/__control',{progress_confirmation='plain'})
+        sync()
+    end
     local before=move_during_readback('delayed')
     cases[#cases + 1] = { mode = "movement_during_confirmation", report_posts = 1, result = "PASS" }
     -- Exercise the actual native viewport and SQLite with a deliberately
@@ -184,5 +215,6 @@ return function(reader, plugin, pump, shot, clean_popups)
     out:write(Json.encode{ result = "PASS", synthetic_only = true, account_data_writes_attempted = 0,
         cases = cases, automatic_write_retries = 0, authorization_posts = 0, native_location_preserved = true,
         pending_intent_preserved = true, explicit_recheck_recovered = true, background_slow_upload=true,
-        disconnect_cancels_upload=true, movement_with_unconfirmed_upload=true }); out:close()
+        disconnect_cancels_upload=true, movement_with_unconfirmed_upload=true,
+        checkpoint_retried_after_failed_result_save=true }); out:close()
 end
