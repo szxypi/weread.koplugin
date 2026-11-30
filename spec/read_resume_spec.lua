@@ -254,6 +254,33 @@ function child:showInfo() state.save_message=true end
 child.progress_sync.finish_file_resume=function() error('synthetic flush failure') end
 assert(state.callback(reader));state.finish(state.target)
 expect(state.save_message and not child._read_resume_active,'successful jump with a save failure was silently reported')
+for _,scenario in ipairs({'no_catalog','no_weights','weighted','unrelated_failure','wrong_chapter','relogin'}) do
+    local chosen_book={book_id=id}
+    parent,child,state,dispatch,reader,new=hosts(false,chosen_book)
+    child.progress_sync.capture_local=function()
+        if scenario=='weighted' then return {chapter_uid=uid} end
+        return nil,({no_catalog='catalog_unavailable',unrelated_failure='position_unavailable'})[scenario] or 'catalog_empty'
+    end
+    child.progress_sync.begin_file_resume=function(_,options)
+        expect(options.allow_missing_catalog and options.allow_missing_weights,'chapter selection lacked a local-only guard')
+        state.started=state.started+1;state.local_only=true;return state
+    end
+    child.progress_sync.finish_file_resume=function(_,frame,applied,point)
+        expect(frame==state and applied,'chapter selection did not finish its own frame')
+        state.finished=state.finished+1;state.point=point;return true
+    end
+    local selected=scenario=='wrong_chapter' and '4' or uid
+    Resume.open(parent,'/new.epub',chosen_book,dispatch,nil,{selected_chapter_uid=selected})
+    if scenario=='relogin' then state.epoch=2 end
+    if scenario=='no_catalog' or scenario=='no_weights' then
+        expect(state.callback(reader) and state.finished==1,'selection could not save the verified chapter')
+        expect(state.point.chapter_uid==uid and state.point.file_id==new.file_id and state.point.raw_sha256==new.raw_sha256
+            and state.point.chapter_offset==nil and state.point.upload_verified==false,'selection invented an upload position')
+    else
+        expect(not state.callback(reader) and state.started==0 and state.finished==0,
+            'unverified selection changed the sync state: '..scenario)
+    end
+end
 local numeric_id=id
 id='CB_SyntheticResume'
 for _i,format in ipairs({'web_xhtml','web_txt'}) do

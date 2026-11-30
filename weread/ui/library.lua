@@ -4014,6 +4014,7 @@ function M:openChapter(book, chapter, on_downloaded, options)
             result.checkpoints=nil
             return require('weread.ui.checkpoint_reading').open(self,book,chapter_id,candidates,current,{
                 owner=options.owner,preserve_catalog=options.preserve_catalog,
+                remember_selection=cached_only,
                 on_unavailable=function() return finish(result) end,
                 on_cancel=options.on_cache_cancel,on_stale=options.on_cache_cancel,
             })
@@ -4026,7 +4027,8 @@ function M:openChapter(book, chapter, on_downloaded, options)
                 self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
                 return false
             end
-            self:openFile(result.path,nil,book,resume_current)
+            self:openFile(result.path,nil,book,resume_current,
+                cached_only and background and {selected_chapter_uid=chapter_id} or nil)
             return true
         end
         if not cached_only and options and options.try_cached_alternative

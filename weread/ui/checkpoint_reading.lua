@@ -519,7 +519,8 @@ function M.open(host,metadata,uid,candidates,current,options)
         if options.on_ready then return options.on_ready(path,result.bound,result.restored_catalog) end
         return host:openFile(path,nil,saved or metadata,function()
             return current() and host.settings:auth_scope_matches(scope) and file_stamp(path)==stamp
-        end,result.copy and {recreated_chapter_uid=uid} or nil)
+        end,{recreated_chapter_uid=result.copy and uid or nil,
+            selected_chapter_uid=options.remember_selection and uid or nil})
     end,{max_bytes=65536,message=_('Opening saved chapter…'),cleanup=cleanup,
         on_cancel=options.on_cancel,on_stale=options.on_stale})
 end

@@ -93,13 +93,29 @@ end
 local function notify(host)
     if host.showTransientInfo then host:showTransientInfo(_('Could not restore the previous text position. This file’s local position is kept.'),4) end
 end
-local function finish(host,frame,applied)
-    local ok,saved=pcall(host.progress_sync.finish_file_resume,host.progress_sync,frame,applied)
+local function finish(host,frame,applied,point)
+    local ok,saved=pcall(host.progress_sync.finish_file_resume,host.progress_sync,frame,applied,point)
     if not ok and host.showInfo then
         host:showInfo(_('Reading position opened, but it could not be saved. Check storage before continuing.'))
     end
     return ok and saved
 end
+
+local function remember_chapter(host,document,id,uid)
+    local sync=host.progress_sync
+    local position,reason=sync:capture_local(true)
+    if position or (reason~='catalog_unavailable' and reason~='catalog_empty' and reason~='current_chapter_not_found') then
+        return false
+    end
+    local snapshot=Source.document_metadata(document,id,uid)
+    if not snapshot or snapshot.identity.chapter_count~=1 then return false end
+    local started,frame=pcall(sync.begin_file_resume,sync,{allow_missing_catalog=true,allow_missing_weights=true})
+    if not started or not frame or not frame.local_only then return false end
+    -- This is a chapter selection. The native sidecar holds the actual page.
+    return finish(host,frame,true,{book_id=id,chapter_uid=uid,file_id=snapshot.identity.file_id,
+        raw_sha256=snapshot.record.raw_sha256,basis=Source.coordinate_basis(snapshot.record.format),upload_verified=false})
+end
+
 function M.open(host,path,book,dispatch,is_target_current,options)
     M.cancel(host)
     if is_target_current and not is_target_current() then return false end
@@ -111,6 +127,7 @@ function M.open(host,path,book,dispatch,is_target_current,options)
     if not id or not owner or not auth or not host.settings:auth_scope_matches(auth) then dispatch();return true end
     local document=host.ui and host.ui.document
     if document and document.file==path then dispatch();return true end
+    local selected_uid=options and Access.book_id(options.selected_chapter_uid)
     local parent_sync=host.progress_sync
     local token={document=document,location=document and Context.location(document,mode(host)),marker=marker(host),
         owner=owner,auth=auth,session=host._reader_session_gen or 0,started=now(),path=path,
@@ -151,7 +168,7 @@ function M.open(host,path,book,dispatch,is_target_current,options)
             if not ready(false) then return end
             if not paused then position=nil end
         end
-        if not position then M.cancel(host);dispatch();return end
+        if not position and not selected_uid then M.cancel(host);dispatch();return end
         token.dispatched=true
         local used=false
         dispatch(function(reader)
@@ -167,12 +184,16 @@ function M.open(host,path,book,dispatch,is_target_current,options)
                 or account(next_host)~=owner or not next_host.settings:auth_scope_matches(auth)
                 or tostring(next_host:detectWeReadBook() or '')~=id or sync.chapter_navigation_generation~=0
                 or sync.pending_jump or sync.verified or next_host.cloud_source_request then return false end
+            if not position then return remember_chapter(next_host,doc,id,selected_uid) end
             local viewport=view and sync._viewport and sync:_viewport(doc)
             local recreated=options and (options.position~=nil or options.recreated_chapter_uid==position.chapter_uid)
             local target,reason=M.bind(doc,position,view,owner,viewport,recreated)
+            if selected_uid and not target then return remember_chapter(next_host,doc,id,selected_uid) end
             if not target and reason~='source_changed' then return false end
+            local selection_matches=selected_uid~=nil and target and target.chapter_uid==selected_uid
             local started,frame=pcall(sync.begin_file_resume,sync,{
-                preserve_unmapped_source=target~=nil and recreated==true,
+                preserve_unmapped_source=not selection_matches and target~=nil and recreated==true,
+                allow_missing_catalog=selection_matches,allow_missing_weights=selection_matches,
             })
             if not started or not frame then notify(next_host);return false end
             if not target then finish(next_host,frame,false);notify(next_host);return false end
@@ -180,7 +201,7 @@ function M.open(host,path,book,dispatch,is_target_current,options)
             local called,opened=pcall(next_host.openSourcePosition,next_host,target,function(applied)
                 if next_host._read_resume_active~=active then return end
                 next_host._read_resume_active=nil
-                if finish(next_host,frame,applied~=nil) and not applied then notify(next_host) end
+                if finish(next_host,frame,applied~=nil,applied) and not applied then notify(next_host) end
             end)
             if not called or not opened then
                 if next_host._read_resume_active==active then next_host._read_resume_active=nil end

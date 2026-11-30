@@ -16,7 +16,9 @@ return function(input,id,host,pump)
     local incomplete=input.mode=='paused_home_index_incomplete'
     local ambiguous=input.mode=='paused_home_index_ambiguous'
     local no_weights=input.mode:match('no_weights$')~=nil
-    local unweighted_navigation=no_weights and (from_search or from_note)
+    local cached_selection=input.mode=='paused_home_index_chapter_selection_cached_no_weights'
+    local chapter_selection=cached_selection or input.mode=='paused_home_index_images_chapter_selection_no_weights'
+    local unweighted_navigation=no_weights and (from_search or from_note or chapter_selection)
     local competing=input.mode=='paused_home_index_competing' or no_weights or illustrated and indexed
     local changed=input.mode=='paused_home_index_changed'
     local selected=input.mode=='paused_home_selected' or incomplete or input.mode=='paused_home_index_selected' or mixed or from_note
@@ -120,12 +122,16 @@ return function(input,id,host,pump)
             source_receipt=assert(Content.store_position_source(workspace,record,chapter,source))
         end
         local body=assert(Content.save_full_download_chapter(workspace,chapter,1,rendered,version,source_receipt,nil,nil,web_images))
-        if illustrated then
-            local stale=require('mime').unb64('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGP4/5/h/38AC/oD/eAlihAAAAAASUVORK5CYII=')
+        if illustrated or cached_selection then
+            local images={}
+            if illustrated then
+                local stale=require('mime').unb64('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGP4/5/h/38AC/oD/eAlihAAAAAASUVORK5CYII=')
+                images[1]={href='images/'..image_name,data=stale,media_type='image/png'}
+            end
             local Cache=require('weread.lib.chapter_cache_path')
             local stage=Cache.plan({book_id=id},chapter,dir,true,true)
             local target,ready=Content.save_chapter_epub(host.settings,record,chapter,bytes(body),
-                {{href='images/'..image_name,data=stale,media_type='image/png'}},'',{book_id=id,book_version=version},
+                images,'',{book_id=id,book_version=version},
                 {workspace=workspace,receipt=source_receipt},nil,live,stage)
             assert(Cache.publish_copy(ready))
             local download={cache_dir=dir,cached_chapters={[uid]=target}}
@@ -148,8 +154,9 @@ return function(input,id,host,pump)
         local before,proof=bytes(body),bytes(receipt)
         return marker,function()
             assert(bytes(body)==before and bytes(receipt)==proof)
-            if image_path then
-                assert(bytes(image_path)==image and bytes(old_copy)==old_bytes)
+            if image_path then assert(bytes(image_path)==image) end
+            if old_copy then
+                assert(bytes(old_copy)==old_bytes)
                 assert(host.settings:get_book(id).annotation_documents[old_copy], 'old annotation document was unregistered')
             end
             local latest=assert(store:read(id,live,plan.slot))
@@ -210,14 +217,28 @@ return function(input,id,host,pump)
         pump(function() return Reader.instance or message end)
         assert(Reader.instance and Reader.instance.document.file==repaired,message or 'verified EPUB was not reused')
         assert(require('weread.lib.source_dom').open(Reader.instance.document,id,uid))
-    elseif from_search or from_note then
+    elseif from_search or from_note or chapter_selection then
         if unweighted_navigation then
             assert(host.library_db:putChapters(id,chapters))
             assert(host.settings:patch_reading_state(id,{pending_upload_position={book_id=id,chapter_uid='38',
                 chapter_idx=2,chapter_offset=11,percent=12},pending_upload_account=host.library_db:accountKey()}))
         end
         local owner
-        if from_search then
+        if chapter_selection then
+            host:openFile(record.cached_chapters['38'])
+            pump(function() return Reader.instance end)
+            local previous=assert(Reader.instance)
+            local plugin=assert(previous.weread)
+            plugin:showChapterList(assert(plugin.settings:get_book(id)))
+            local catalog=assert(plugin._chapter_list_view)
+            catalog.on_select(catalog.chapters[1].source)
+            pump(function() return Reader.instance and Reader.instance~=previous or message end)
+            local opened=assert(Reader.instance)
+            assert(opened~=previous,'chapter selection left the previous document open')
+            local target=assert(assert(require('weread.lib.source_dom').open(opened.document,id,uid)):locate(exact_offset))
+            opened.rolling:onGotoXPointer(target.xpointer)
+            UI:forceRePaint()
+        elseif from_search then
             host:openFile(record.cached_chapters['38'])
             pump(function() return Reader.instance end)
             local current=assert(Reader.instance.weread)
@@ -249,14 +270,16 @@ return function(input,id,host,pump)
             UI:forceRePaint()
             assert(owner.menu._shelf_popup.button_table:getButtonById('open_highlight')):onTapSelectButton()
         end
-        local deadline=require('socket').gettime()+25
-        local function placed()
-            local reader=Reader.instance
-            local held=reader and reader.weread and reader.weread.progress_sync:current_source_target()
-            return held and held.chapter_uid==uid and held.chapter_offset==exact_offset
+        if not chapter_selection then
+            local deadline=require('socket').gettime()+25
+            local function placed()
+                local reader=Reader.instance
+                local held=reader and reader.weread and reader.weread.progress_sync:current_source_target()
+                return held and held.chapter_uid==uid and held.chapter_offset==exact_offset
+            end
+            pump(function() return placed() or message or require('socket').gettime()>=deadline end)
+            assert(placed(),message or 'selection did not reach the exact original text')
         end
-        pump(function() return placed() or message or require('socket').gettime()>=deadline end)
-        assert(placed(),message or 'selection did not reach the exact original text')
     elseif from_reader then
         host:openFile(old_copy)
         pump(function() return Reader.instance end)
@@ -366,6 +389,7 @@ return function(input,id,host,pump)
         local reader=assert(Reader.instance,message)
         assert(reader.document.file~=input.path and reader.document.file~=input.alternative)
         if illustrated and indexed then verify_images(reader.document.file) end
+        if cached_selection then assert(reader.document.file==old_copy,'valid cached chapter was rebuilt') end
         assert(#assert(reader.document:findAllText(marker,false,0,4,false,0))==1)
         if exact_offset then
             local reference=assert(require('weread.lib.source_dom').open(reader.document,id,uid))
@@ -383,10 +407,10 @@ return function(input,id,host,pump)
                     assert(saved.unindexed_resume and saved.unindexed_resume.chapter_uid==uid,'local selection was not saved')
                 end
                 local path=reader.document.file
+                preserved(reader.weread)
                 local sync=reader.weread.progress_sync
                 assert(sync.file_resume and sync.file_resume.local_only and sync.file_resume.missing_weights
                     and not sync.file_resume.anchor_only and not sync:sync_now(),'selection was treated as synchronized progress')
-                preserved(reader.weread)
                 while UI:getTopmostVisibleWidget() and UI:getTopmostVisibleWidget()~=reader do
                     UI:close(UI:getTopmostVisibleWidget())
                 end
