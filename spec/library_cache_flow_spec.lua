@@ -976,7 +976,7 @@ local proof={kind='combined',items={chapter_2=true},file_id='sealed'}
 local single_valid=false
 package.loaded['weread.lib.chapter_cache_claim']={
     combined=function(_,path) if path=='/cache/full.epub' then return proof end end,
-    inspect=function() return {kind='unknown'} end,
+    inspect=function(_,path) return path=='/cache/full.epub' and proof or {kind='unknown'} end,
     usable=function() return single_valid end,
     chapter_readable=function() return true end,
     shared=function() return false end,

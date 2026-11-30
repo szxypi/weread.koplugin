@@ -113,6 +113,16 @@ local titles=Claims.saved_titles(book,'/toc.epub',{'2','4','7','9'},current)
 assert(titles['2']=='二 & <三>' and titles['4']=='第四章' and titles['7']=='第七章' and not titles['9'],
     'chapter titles did not follow the verified manifest link and numeric alias')
 assert(reads==5,'recovery reread a shared EPUB or checked unrelated mappings')
+files['/alternative.epub']={
+    [Identity.PATH]=identity({{chapterUid='2'},{chapterUid='9'}}),
+    ['OEBPS/content.opf']=opf(Protocol.reader_url('123'),'<itemref idref="chapter_2"/><itemref idref="chapter_9"/>')
+        ..'<manifest><item id="chapter_2" href="text/chapter-001.xhtml"/>'
+        ..'<item id="chapter_9" href="text/chapter-002.xhtml"/></manifest>',
+    ['OEBPS/nav.xhtml']=toc('<a href="text/chapter-001.xhtml">备用标题</a><a href="text/chapter-002.xhtml">第九章</a>'),
+}
+local from_copies=Claims.saved_titles(book,{'/toc.epub','/alternative.epub'},{'2','9'},current)
+assert(from_copies['2']=='二 & <三>' and from_copies['9']=='第九章',
+    'titles did not prefer the primary TOC and fill missing titles from the second archive')
 files['/toc.epub']['OEBPS/nav.xhtml']=toc('<a href="text/chapter-001.xhtml">一</a><a href="text/chapter-001.xhtml">二</a>')
 assert(not next(Claims.saved_titles(book,'/toc.epub',{'4'},current)),'ambiguous TOC labels were accepted')
 assert(not Claims.saved_titles(book,'/toc.epub',{'4'},function() return false end),'closed picker recovered labels')

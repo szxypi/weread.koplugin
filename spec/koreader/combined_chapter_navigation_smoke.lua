@@ -374,6 +374,54 @@ return function(reader,host,book,id,pump,clean,set_offline)
     clean(reader)
     turn_past_end('next_file');wait_for_successor()
     G_reader_settings:saveSetting('end_document_action',action)
+
+    -- Keep a partially damaged new archive and a different readable older
+    -- archive for the same book. No standalone mappings can cover the gap.
+    clean(reader)
+    local mixed={};for key,value in pairs(assert(host.settings:get_book(id))) do mixed[key]=value end
+    assert(mixed.pending_upload_position and tostring(mixed.pending_upload_position.chapter_uid)=='4',
+        'the test did not retain its previously recorded pending position')
+    local backup=Content.save_book_epub(host.settings,mixed,{chapters[2],chapters[3],chapters[4]},
+        {['2']=text2,['3']='<p>这是第三章的合成正文。</p>',['4']=text4},
+        'synthetic-older-copy',{},'',png,Identity.capture(mixed))
+    assert(backup~=combined)
+    mixed.cached_full_book=combined..'.damaged-chapter.epub'
+    mixed.cached_file=backup
+    mixed.cached_chapters={}
+    mixed.chapters=chapters
+    local copies=host.settings:get('books',{});copies[id]=mixed;host.settings:set('books',copies);host.settings:flush()
+    host:showChapterList(mixed)
+    pump(function() return host._chapter_list_view and not host._catalog_download_status end)
+    local mixed_catalog=assert(host._chapter_list_view)
+    assert(mixed_catalog.chapters[2].status==cached and mixed_catalog.chapters[3].status==cached
+        and mixed_catalog.chapters[4].status==cached,
+        'download status ignored the readable alternative combined EPUB')
+    clean(reader)
+    local detail=assert(host:showBookMenu(mixed))
+    host:showSavedChapters(id,detail)
+    pump(function() return host._saved_chapter_menu~=nil end)
+    local list=assert(host._saved_chapter_menu)
+    assert(#list.item_table==4 and list.item_table[1].chapter_id=='1' and list.item_table[2].chapter_id=='2'
+        and list.item_table[3].chapter_id=='3' and list.item_table[4].chapter_id=='4',
+        'saved chapters omitted entries from the alternative EPUB')
+    list:onMenuSelect(list.item_table[1])
+    pump(function() return Reader.instance and Reader.instance.document.file==mixed.cached_full_book end)
+    reader=assert(Reader.instance);host=assert(reader.weread)
+    local mixed_start=assert(Dom.chapter_start(reader.document,id,'1'))
+    pump(function() return reader.document:isXPointerInCurrentPage(mixed_start) end)
+    press_progress('progress_next_chapter')
+    pump(function() return Reader.instance and Reader.instance.document.file==backup end)
+    reader=assert(Reader.instance);host=assert(reader.weread)
+    local mixed_target=assert(Dom.chapter_start(reader.document,id,'2'))
+    pump(function() return reader.document:isXPointerInCurrentPage(mixed_target) end)
+    press_progress('progress_next_chapter')
+    local third=assert(Dom.chapter_start(reader.document,id,'3'))
+    pump(function() return Reader.instance==reader and reader.document:isXPointerInCurrentPage(third) end)
+    local retained=assert(host.settings:get_book(id)).pending_upload_position
+    assert(retained and tostring(retained.chapter_uid)=='4' and retained.chapter_offset==10
+        and not host.downloader._active_job,'alternative cache navigation changed pending progress or started a download')
+    print('PASS: offline lists and next chapter use the verified alternative combined EPUB')
+
     assert(host.settings:patch_reading_state(id,{pending_upload_position=before.pending_upload_position or false,
         pending_upload_account=before.pending_upload_account or false,last_local_position=before.last_local_position or false,
         last_local_account=before.last_local_account or false}))

@@ -2603,6 +2603,16 @@ local function cached_chapter_readable(book,path,uid,cache,proof)
         or require('weread.lib.chapter_cache_claim').chapter_readable(book,path,uid,cache,proof)
 end
 
+local function combined_cache_paths(book,preferred)
+    local paths,seen={},{}
+    for _,path in ipairs({preferred or false,book.cached_full_book or false,book.cached_file or false}) do
+        if type(path)=='string' and path~='' and not seen[path] then
+            paths[#paths+1]=path;seen[path]=true
+        end
+    end
+    return paths
+end
+
 -- Match the chapter-opening rules when presenting offline availability.
 -- A combined EPUB may contain only part of the catalog, so check each UID.
 local function chapter_cache_lookup(host,book)
@@ -2613,6 +2623,7 @@ local function chapter_cache_lookup(host,book)
     local cache,containers,bodies={},{},{}
     local verification
     local full=host.getFullBookCachePath and host:getFullBookCachePath(book,nil,cache) or book.cached_full_book
+    local copies={}
     local function check_container(path)
         if containers[path]==nil then containers[path]=cached_epub_readable(path) end
         return containers[path]
@@ -2624,12 +2635,14 @@ local function chapter_cache_lookup(host,book)
         if bodies[path]==nil then
             local unreadable,checked=Health.check(path,proof,host._combined_chapter_health,stamp)
             bodies[path]=unreadable or false
-            verification=checked or verification
+            if not copies[1] or path==copies[1].path then verification=checked or verification end
         end
         return bodies[path] and not bodies[path][member]
     end
-    local combined=full and file_exists(full) and claims.combined(book,full,cache)
-    if combined and not check_container(full) then combined=nil end
+    for _,path in ipairs(combined_cache_paths(book,full)) do
+        local proof=file_exists(path) and claims.inspect(book,path,cache,true)
+        if proof and proof.kind=='combined' and check_container(path) then copies[#copies+1]={path=path,proof=proof} end
+    end
     return function(uid)
         for _,path in ipairs({ReadAccess.cached_chapter_candidates(book.cached_chapters,uid)}) do
             if file_exists(path) and claims.usable(book,path,uid,cache,true) then
@@ -2639,15 +2652,20 @@ local function chapter_cache_lookup(host,book)
             end
         end
         local ok,id=pcall(identity.identifier,uid,true)
-        return ok and combined and combined.items['chapter_'..id]==true and check_body(full,id,combined) or false
-    end, combined, combined and full, function() return verification end
+        if ok then
+            for _,copy in ipairs(copies) do
+                if copy.proof.items['chapter_'..id]==true and check_body(copy.path,id,copy.proof) then return true end
+            end
+        end
+        return false
+    end, copies, function() return verification end
 end
 
 local function scan_chapter_downloads(host,book,chapters)
     if not book.cached_full_book and not book.cached_file
         and not (type(book.cached_chapters)=='table' and next(book.cached_chapters)) then return nil end
     return function(current)
-        local is_cached,_,_,verification=chapter_cache_lookup(host,book)
+        local is_cached,_,verification=chapter_cache_lookup(host,book)
         local flags={}
         for index,chapter in ipairs(chapters) do
             if index%128==0 and not current() then return end
@@ -2659,7 +2677,7 @@ end
 
 local function saved_chapter_rows(host, book, book_id, unavailable_chapter, current, include_paths)
     local identity = require('weread.lib.reader_context')
-    local is_cached, combined, full_path, verification = chapter_cache_lookup(host, book)
+    local is_cached, copies, verification = chapter_cache_lookup(host, book)
     local rows, missing_titles = {}, {}
     local available, paths, ids, spine = {}, {}, {}, {}
     local function remember(uid)
@@ -2671,8 +2689,13 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
         end
         if available[id] then return id end
     end
-    for position, member in ipairs(combined and combined.order or {}) do
-        spine[position]=remember(member:match('^chapter_(.+)$')) or false
+    local full_paths={}
+    for index,copy in ipairs(copies) do
+        full_paths[index]=copy.path
+        for position,member in ipairs(copy.proof.order) do
+            local id=remember(member:match('^chapter_(.+)$'))
+            if index==1 then spine[position]=id or false end
+        end
     end
     for uid in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do remember(uid) end
     local checkpoints,checkpoint_catalog=require('weread.ui.checkpoint_reading').available(
@@ -2682,7 +2705,7 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
         available[id]=true
         ids[#ids+1]=id
     end
-    if #ids==0 then return rows,missing_titles,full_path,verification() end
+    if #ids==0 then return rows,missing_titles,full_paths,verification() end
 
     local function append(id, title, position)
         if not available[id] then return end
@@ -2731,7 +2754,7 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
     for _,id in ipairs(ids) do if available[id] then remaining[#remaining+1]=id end end
     table.sort(remaining, function(a,b) return #a < #b or #a == #b and a < b end)
     for _,id in ipairs(remaining) do append(id) end
-    return rows,missing_titles,full_path,verification()
+    return rows,missing_titles,full_paths,verification()
 end
 
 local function show_saved_chapter_list(self, source, rows)
@@ -2938,11 +2961,11 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
     local function scan()
         local book=source.load_book()
         if not book then return {missing=true} end
-        local rows,missing_titles,full_path,verification=saved_chapter_rows(self,book,book_id,
+        local rows,missing_titles,full_paths,verification=saved_chapter_rows(self,book,book_id,
             reader and reader.unavailable_chapter,request_current,not reader)
         if #missing_titles>0 then
             local loaded,titles=pcall(require('weread.lib.chapter_cache_claim').saved_titles,
-                book,full_path,missing_titles,source.current)
+                book,full_paths,missing_titles,source.current)
             if loaded and type(titles)=='table' then
                 for _,row in ipairs(rows) do row.title=titles[row.chapterUid] or row.title end
             end
@@ -3870,12 +3893,24 @@ local function resolve_chapter_file(host,book,chapter_uid,reader_file,cached_onl
     local claims=require('weread.lib.chapter_cache_claim')
     local claim_cache={}
     local full=host:getFullBookCachePath(book,nil,claim_cache)
+    local paths=combined_cache_paths(book,full)
     local combined,proof,cached,ambiguous
     local chapter_id=tostring(chapter_uid or '')
-    if full and reader_file==full and file_exists(full) then
-        local info=claims.combined(book,full,claim_cache)
-        if info and info.items['chapter_'..chapter_id] and cached_chapter_readable(book,full,chapter_id,claim_cache,info) then
-            combined,proof=full,info
+    local checked={}
+    local function check_combined(path)
+        if checked[path] then return end
+        checked[path]=true
+        local info=file_exists(path) and claims.inspect(book,path,claim_cache,true)
+        if info and info.kind=='combined' and info.items['chapter_'..chapter_id] and cached_epub_readable(path)
+            and cached_chapter_readable(book,path,chapter_id,claim_cache,info) then
+            return info
+        end
+    end
+    for _,path in ipairs(paths) do
+        if reader_file==path then
+            proof=check_combined(path)
+            if proof then combined=path end
+            break
         end
     end
     if not combined then
@@ -3894,10 +3929,10 @@ local function resolve_chapter_file(host,book,chapter_uid,reader_file,cached_onl
             end
         end
     end
-    if not combined and not cached and full and file_exists(full) and cached_epub_readable(full) then
-        local info=claims.combined(book,full,claim_cache)
-        if info and info.items['chapter_'..chapter_id] and cached_chapter_readable(book,full,chapter_id,claim_cache,info) then
-            combined,proof=full,info
+    if not combined and not cached then
+        for _,path in ipairs(paths) do
+            proof=check_combined(path)
+            if proof then combined=path;break end
         end
     end
     local result={path=combined or cached,proof=proof,ambiguous=ambiguous}

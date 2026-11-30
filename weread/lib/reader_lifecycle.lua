@@ -1107,6 +1107,11 @@ function M:getChapterFileEvidence(book,file_path,viewport_path)
         return {combined=true,proof=Claims.combined(book,file_path,claim_cache,viewport_path)}
     end
 
+    if not shared and type(book)=='table' and (file_path==book.cached_file or file_path==book.cached_full_book) then
+        local proof=Claims.combined(book,file_path,claim_cache,viewport_path)
+        if proof then return {combined=true,proof=proof} end
+    end
+
     if shared then
         local info=Claims.inspect(book,file_path,nil,true,viewport_path)
         if info.kind=='combined' then return {combined=true,proof=info} end

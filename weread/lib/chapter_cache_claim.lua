@@ -285,7 +285,8 @@ end
 
 -- Index the mappings once, so the saved-chapter worker never scans all of
 -- a book's chapter mappings for each separate EPUB.
-function M.saved_titles(book,full_path,missing,current)
+function M.saved_titles(book,full_paths,missing,current)
+    if type(full_paths)~='table' then full_paths={full_paths} end
     local by_path=mappings_by_path(book)
     local id=Context.book_id(book)
     local checked={}
@@ -302,7 +303,12 @@ function M.saved_titles(book,full_path,missing,current)
     for _,uid in ipairs(missing) do
         if not current() then return nil end
         local path,alternate=access.cached_chapter_candidates(book.cached_chapters,uid)
-        titles[uid]=title_for(path,uid) or title_for(alternate,uid) or title_for(full_path,uid)
+        local title=title_for(path,uid) or title_for(alternate,uid)
+        for _,full_path in ipairs(full_paths) do
+            if title then break end
+            title=title_for(full_path,uid)
+        end
+        titles[uid]=title
     end
     return current() and titles or nil
 end
