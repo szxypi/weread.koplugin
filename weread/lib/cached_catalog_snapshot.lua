@@ -29,10 +29,10 @@ function M.read(host,book,stamp,allow_missing)
     return chapters,{kind='sqlite',path=path,stamp=file_stamp,revision=revision or false}
 end
 
-function M.navigation(host,book,stamp)
-    local catalog,source=M.read(host,book,stamp)
+function M.navigation(host,book,stamp,raw_digest)
+    local catalog,source=M.read(host,book,stamp,raw_digest~=nil)
     if catalog or not source then return catalog,source end
-    local saved,snapshot=require('weread.ui.checkpoint_reading').order_catalog(host,book,stamp)
+    local saved,snapshot=require('weread.ui.checkpoint_reading').order_catalog(host,book,stamp,raw_digest)
     if saved then snapshot.regular=source;return saved,snapshot end
     return nil,source
 end

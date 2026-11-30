@@ -11,15 +11,15 @@ package.preload['weread.ui.cached_chapter_open']=function() return {
     matches_opened_file=function(path,stamp) return fixture.stamp(path)==stamp end,
     cancel=function() end,
 } end
-package.preload['weread.lib.cached_catalog_snapshot']=function() return {
-    read=function(_host,book)
+package.preload['weread.lib.cached_catalog_snapshot']=function()
+    local function read(_host,book)
         fixture.state.catalog_reads=fixture.state.catalog_reads+1
         return book.chapters,fixture.snapshot()
-    end,
-    current=function(_host,_book,snapshot)
+    end
+    return {read=read,navigation=read,current=function(_host,_book,snapshot)
         return snapshot and snapshot.revision==fixture.snapshot().revision
-    end,
-} end
+    end}
+end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function(doc) return doc.identity end} end
 package.preload['weread.lib.source_context']=function() return {

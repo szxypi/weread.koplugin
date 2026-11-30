@@ -83,7 +83,7 @@ function M.cachedTargets(host,entry,page_current,allow_previous_version,catalog_
             end
             if catalog_stamp then
                 if position_catalog and stamp and catalog_stamp(path)==stamp and current() then
-                    return {position_catalog=position_catalog,plan=record,path=path,stamp=stamp}
+                    return {position_catalog=position_catalog,raw_catalog=raw,plan=record,path=path,stamp=stamp}
                 end
                 return
             end

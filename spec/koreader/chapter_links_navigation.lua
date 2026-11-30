@@ -33,12 +33,12 @@ local json=require('json')
 local chapters={{chapterUid=1,chapterIdx=1,title='独立正文',files={'Text/body.xhtml'},wordCount=2000},
     {chapterUid=2,chapterIdx=2,title='独立注释',files={'Text/notes.xhtml'},wordCount=2000},
     {chapterUid=3,chapterIdx=3,title='独立资料',files={'Text/资料 100%.xhtml'},wordCount=2000},
-    {chapterUid=4,chapterIdx=4,title='按需下载章',files={'Text/chapter4.xhtml'},wordCount=2000}}
+    {chapterUid=4,chapterIdx=4,title='按需下载章',files={'Text/chapter-four.xhtml'},wordCount=2000}}
 local book={bookId='900001',title='独立章节原生导航',bookVersion=7,wordCount=12000,cache_dir=evidence .. '/cache'}
 local body='<p>正文<a id="ref" epub:type="noteref" href="notes.xhtml#%E4%B8%AD">[1]</a> '
     .. '<a href="notes.xhtml#literal%252A">百分号</a> '
     .. '<a href="%E8%B5%84%E6%96%99%20100%25.xhtml#资料">中文文件</a> '
-    .. '<a href="chapter4.xhtml#note1">下载缺失章</a></p>'
+    .. '<a href="chapter-four.xhtml#note1">下载缺失章</a></p>'
     .. string.rep('<p>独立正文保持阅读位置，核对跨文件返回。</p>',100)
 local target='<aside id="&#x4E2D;" epub:type="footnote"><p>图注正文</p>'
     .. '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><rect width="90" height="50" fill="black"/></svg>'
@@ -65,7 +65,10 @@ local reader,origin,first_target,downloaded_path
 local history_count
 local receipts={}
 local checkpoint_kind=os.getenv('WEREAD_TEST_CHAPTER_LINK_CHECKPOINT') or 'standard'
+local checkpoint_catalog_only=os.getenv('WEREAD_TEST_CHAPTER_LINK_CATALOG_ONLY')=='1'
 local checkpoint,receipt_path,checkpoint_bytes,checkpoint_copy
+local paused_catalog_path,paused_catalog_bytes
+local wrong_anchor_path,wrong_anchor_bytes
 local native_path,native_bytes,native_reference
 local native_origin
 local pure_source,pure_target,pure_collision,pure_origin
@@ -142,10 +145,14 @@ local function save_link_checkpoint(host,html)
     local selected_chapters=selected and {catalog[4]} or catalog
     local candidate=assert(Plan.standard_catalog(book.bookId,book.bookVersion,selected_chapters))
     local lease=assert(require('weread.lib.book_operation').prepare(book.cache_dir))
-    checkpoint=checkpoint or assert(store:begin(candidate,nil,nil,live))
+    local slot=assert(store:catalogSlot(candidate))
+    checkpoint=checkpoint or assert(store:begin(candidate,nil,nil,live,slot))
     local selection=selected and require('weread.lib.crypto').sha256_hex(store.account..':'..candidate.reading_digest)
-    local workspace=assert(Content.open_full_download_workspace(host.settings,book,selection))
+    local workspace=assert(Content.open_full_download_workspace(host.settings,book,selection,nil,nil,slot))
     workspace.checkpoint_scope=assert(store:checkpointScope(checkpoint))
+    assert(Content.save_download_catalog(workspace,chapters,true))
+    paused_catalog_path=Content.download_catalog_path(workspace)
+    paused_catalog_bytes=bytes(paused_catalog_path)
     assert(Content.save_full_download_css(workspace,''))
     local index=selected and 1 or 4
     assert(Content.save_full_download_chapter(workspace,catalog[4],index,html,book.bookVersion))
@@ -401,7 +408,8 @@ end,function()
     local saved=assert(host.settings:get_book(book.bookId))
     assert(missing and reader.document.file==path and reader.rolling.xpointer==origin and not saved.cached_chapters['4'],
         'a paused chapter without the requested anchor was opened or published')
-    assert(bytes(receipt_path)==checkpoint_bytes and assert(checkpoint_store(host):read(book.bookId,live)).revision==checkpoint.revision)
+    assert(bytes(receipt_path)==checkpoint_bytes
+        and assert(checkpoint_store(host):read(book.bookId,live,checkpoint.slot)).revision==checkpoint.revision)
     receipts.invalid_checkpoint_anchor_keeps_source=true
     save_link_checkpoint(host,'<aside id="note1">中断下载保存的注释原文</aside>')
     local client,decode=host.client,host.client.json_decode
@@ -428,17 +436,57 @@ end,function()
     assert(Content.save_catalog_cache(host.client,host.settings,book,chapters))
     receipts.stale_checkpoint_not_published=true
     function host.downloader:start() error('the saved link tried to download again') end
-    offline=checkpoint_kind=='standard'
+    offline=checkpoint_kind=='standard' or checkpoint_catalog_only
+    local books=host.settings:get('books',{})
+    if checkpoint_catalog_only then
+        service_available=false
+        books[book.bookId].chapters=nil
+        assert(host.library_db:putChapters(book.bookId,{}))
+        assert(os.remove(cache_file))
+    else
+        wrong_anchor_path=assert(Content.save_chapter_epub(host.settings,book,chapters[4],
+            '<aside id="wrong">独立缓存缺少请求的锚点</aside>',{},'',Identity.capture(book)))
+        wrong_anchor_bytes=bytes(wrong_anchor_path)
+        books[book.bookId].cached_chapters['4']=wrong_anchor_path
+    end
+    host.settings:set('books',books);assert(host.settings:flush())
+    if checkpoint_catalog_only then
+        local client,decode=host.client,host.client.json_decode
+        function client:json_decode(payload)
+            local value=decode(self,payload)
+            if type(value)=='table' and value.copy and value.bound and value.bound.anchor_verified then
+                restore(paused_catalog_path,paused_catalog_bytes..' ')
+                receipts.paused_link_catalog_replaced=true
+                self.json_decode=decode
+            end
+            return value
+        end
+    end
+    missing=false
+    tap(4)
+end,function()
+    if not checkpoint_catalog_only then return true end
+    local host=reader.weread
+    if host._chapter_link_job then return false end
+    assert(receipts.paused_link_catalog_replaced and not host._cached_chapter_open
+        and reader.document.file==path and reader.rolling.xpointer==origin
+        and not host.settings:get_book(book.bookId).cached_chapters['4'],
+        'a replaced paused catalog published a target or moved the reader')
+    restore(paused_catalog_path,paused_catalog_bytes)
     tap(4)
 end,function()
     if not current() then return false end
     local host=reader.weread
     local file=host.settings:get_book(book.bookId).cached_chapters['4']
+    assert(host._chapter_link_job or reader.document.file~=path,
+        'the linked target was not opened from the paused download')
     if not file or not arrived(file) then return false end
     checkpoint_copy=file
-    assert(reader.rolling.xpointer=='#_doc_fragment_0_ note1' and bytes(receipt_path)==checkpoint_bytes
-        and assert(checkpoint_store(host):read(book.bookId,live)).revision==checkpoint.revision
-        and not host.progress_sync.verified,'staged target did not preserve its exact anchor, plan or sync state')
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ note1','staged target did not open at the exact anchor')
+    assert(bytes(receipt_path)==checkpoint_bytes
+        and assert(checkpoint_store(host):read(book.bookId,live,checkpoint.slot)).revision==checkpoint.revision,
+        'the link changed the paused download')
+    assert(not host.progress_sync.verified,'the local link granted sync authorization')
     receipts.checkpoint_link=checkpoint_kind
     receipts.checkpoint_connected=not offline
     offline=true
@@ -456,6 +504,18 @@ end,function()
     assert(reader.rolling.xpointer==origin)
     receipts.checkpoint_history_exact=true
     local host=reader.weread
+    if checkpoint_catalog_only then
+        assert(not require('libs/libkoreader-lfs').attributes(cache_file) and not host.library_db:getChapters(book.bookId))
+        assert(not require('libs/libkoreader-lfs').attributes(failed_requests),'the catalog-free link made a request')
+        service_available=true
+        assert(host.library_db:putChapters(book.bookId,chapters))
+        assert(Content.save_catalog_cache(host.client,host.settings,book,chapters))
+        receipts.checkpoint_catalog_only=true
+    else
+        assert(checkpoint_copy~=wrong_anchor_path and bytes(wrong_anchor_path)==wrong_anchor_bytes)
+        assert(os.remove(wrong_anchor_path))
+        receipts.checkpoint_replaced_bad_anchor_mapping=true
+    end
     -- Remove the synthetic result so the original online download test still
     -- exercises a genuinely missing chapter.
     local books=host.settings:get('books',{})
@@ -809,7 +869,7 @@ end,function()
     receipts.combined_link_return_exact=true
     local selected={chapters[1],chapters[3]}
     local text='<p><a href="notes.xhtml#literal%252A">打开标准副本</a> '
-        ..'<a href="chapter4.xhtml#note1">打开墨水屏副本</a> <a href="#local">本章链接</a></p>'
+        ..'<a href="chapter-four.xhtml#note1">打开墨水屏副本</a> <a href="#local">本章链接</a></p>'
         ..string.rep('<p>独立组合章节的原文。</p>',50)..'<p id="local">本章位置</p>'
     local Footnotes=require('weread.lib.footnotes')
     local scan=Footnotes.scan_chapter(text,chapters[3])

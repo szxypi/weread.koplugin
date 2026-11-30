@@ -32,13 +32,17 @@ local function marker(host) return host.ui and host.ui.rolling and host.ui.rolli
 local function location(host)
     return Context.location(host.ui.document,host.ui.view and host.ui.view.view_mode or 'page')
 end
-local function capture_catalog(host,source)
+local function capture_catalog(host,source,exact_paths)
     local chapters,stamp={},{}
     for index,chapter in ipairs(source) do
         if type(chapter)~='table' then return end
         local item,row={},{}
         for n,key in ipairs(metadata) do
             local value=chapter[key]
+            if exact_paths then
+                if key=='chapterUid' then value=ReadAccess.book_id(chapter.chapterUid or chapter.chapterId)
+                elseif key=='chapterIdx' or key=='index' then value=nil end
+            end
             if value~=nil and type(value)~='string' and type(value)~='number' then return end
             item[key]=value
             if value==nil then row[n]=false else row[n]=value end
@@ -74,7 +78,8 @@ local function describe_reader(host,expected,native,combined)
     if not owner or expected and (owner~=expected.owner or id~=expected.book_id) then return end
     local auth=expected and expected.auth or host.settings:get_auth_scope()
     if not auth or not host.settings:auth_scope_matches(auth) then return end
-    return {book_id=id,path=ui.document.file,file_id=identity.file_id,owner=owner,auth=auth,native=native,combined=combined}
+    return {book_id=id,path=ui.document.file,file_id=identity.file_id,book_version=identity.book_version,
+        owner=owner,auth=auth,native=native,combined=combined}
 end
 local function combined_claimed(book,path)
     return book.cached_full_book==path or book.cached_file==path
@@ -221,7 +226,8 @@ local function open(host,job,result,book)
             next_sync=next_host.progress_sync
             if not next_sync or next_sync.navigation_generation~=0 or next_sync.pending_jump or next_sync.verified
                 or next_host.cloud_source_request then return false end
-            resume=next_sync:begin_file_resume(result.combined and {partial_combined=result.combined.partial} or nil)
+            resume=next_sync:begin_file_resume({partial_combined=result.combined and result.combined.partial,
+                preserve_missing_catalog=job.snapshot.kind=='download'})
             if not resume then return false end
         end
         -- Native external URI fragments have already been decoded. The literal
@@ -336,9 +342,10 @@ local function find_saved_target(host,job,result,source_stamp,book,chapters,arch
             end
         end
     end
-    if result.kind=='needs_download' then
-        result.checkpoints=require('weread.ui.checkpoint_reading').find(host,job.book_id,result.target_uid,job.auth,current)
-        if result.checkpoints then result.source_stamp=source_stamp end
+    result.checkpoints=require('weread.ui.checkpoint_reading').find(host,job.book_id,result.target_uid,job.auth,current)
+    if result.checkpoints then
+        result.local_only=result.kind~='needs_download'
+        result.kind,result.source_stamp='needs_download',source_stamp
     end
     return result
 end
@@ -349,6 +356,7 @@ end
 local function follow(host,job,result,book)
     if result.kind=='ready' then return open(host,job,result,book) end
     local function unavailable(latest)
+        if result.local_only then return fail(host,job) end
         if not network_available(host) then
             return fail(host,job,_('The linked chapter is unavailable offline. Connect to download it.'))
         end
@@ -367,6 +375,7 @@ local function follow(host,job,result,book)
     if not current() then return cancel() end
     local started=require('weread.ui.checkpoint_reading').open(host,book,result.target_uid,result.checkpoints,current,{
         owner=job,
+        preserve_catalog=job.snapshot.kind=='download',
         on_cancel=cancel,
         on_stale=cancel,
         on_unavailable=function() return unavailable(current_book(host,job)) end,
@@ -427,9 +436,15 @@ local function prepare_local(host,job)
     elseif destination and book and Catalog.current(host,book,destination.snapshot,Open.stamp) then
         digest,snapshot=destination.catalog,destination.snapshot
     else
-        if book then catalog,snapshot=Catalog.read(host,book,Open.stamp) end
+        if book then
+            catalog,snapshot=Catalog.navigation(host,book,Open.stamp,function(raw)
+                if dense(raw,Task.MAX_CATALOG) and #raw>0 then return select(2,capture_catalog(host,raw,true)) end
+            end)
+            if snapshot and snapshot.kind=='download'
+                and (snapshot.version==0 or snapshot.version~=job.book_version) then catalog,snapshot=nil,nil end
+        end
         if snapshot and dense(catalog,Task.MAX_CATALOG) and #catalog>0 then
-            chapters,digest=capture_catalog(host,catalog)
+            chapters,digest=capture_catalog(host,catalog,snapshot.kind=='download')
         elseif not destination then
             use_native_catalog()
         end
@@ -500,7 +515,7 @@ local function prepare_local(host,job)
             if result.kind=='needs_download' then saved_target(host,job,result,current,native_copies(result.target_uid)) end
         else
             find_saved_target(host,job,result,job.source_stamp,book,chapters,archive)
-            if result.kind=='needs_download' and job.allow_download and not job.downloaded then
+            if result.kind=='needs_download' and not result.local_only and job.allow_download and not job.downloaded then
                 for index,chapter in ipairs(chapters) do
                     if tostring(chapter.chapterUid or chapter.uid or '')==result.target_uid then
                         result.download_chapter=catalog[index]

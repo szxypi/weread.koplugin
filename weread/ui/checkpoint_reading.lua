@@ -220,26 +220,29 @@ end
 
 -- Navigation needs the checked order and its freshness proof, not a scan of
 -- every chapter's content. The chapter opener verifies the selected body.
-function M.order_catalog(host,book,stamp)
+function M.order_catalog(host,book,stamp,raw_digest)
     local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
     local id=Access.display_book_id(book.book_id or book.bookId)
     if not scope or not id or not M.has_workspace(host,book) then return end
     local function live()
         return not host._weread_suspended and host.settings:auth_scope_matches(scope)
     end
-    local latest,reference,conflict
+    local latest,reference,conflict,digest
     for _,plan in ipairs(M.find(host,id,nil,scope,live) or {}) do
         if plan.slot then
             local target=Recovery.cachedTargets(host,entry_for(book,id,plan),live,false,stamp)
-            if target and (not latest or target.plan.version>latest.plan.version) then
-                latest,reference,conflict=target,plan,false
-            elseif target and target.plan.version==latest.plan.version and not conflict then
-                conflict=not same_chapter_order(latest.position_catalog,target.position_catalog)
+            local observed=target and raw_digest and raw_digest(target.raw_catalog)
+            if target and (not raw_digest or observed) then
+                if not latest or target.plan.version>latest.plan.version then
+                    latest,reference,conflict,digest=target,plan,false,observed
+                elseif target.plan.version==latest.plan.version and not conflict then
+                    conflict=observed~=digest or not same_chapter_order(latest.position_catalog,target.position_catalog)
+                end
             end
         end
     end
     if latest and not conflict then
-        return latest.position_catalog,{kind='download',scope=scope,record=reference,path=latest.path,
+        return raw_digest and latest.raw_catalog or latest.position_catalog,{kind='download',scope=scope,record=reference,path=latest.path,
             stamp=latest.stamp,version=latest.plan.version}
     end
 end

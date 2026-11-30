@@ -192,6 +192,7 @@ function ProgressSync:begin_file_resume(options)
     options=type(options)=='table' and options or {}
     local preserve_only=options.partial_combined==true
         or options.allow_partial_combined==true and reason=='partial_combined_book'
+        or options.preserve_missing_catalog==true and reason=='catalog_unavailable'
     if preserve_only and not baseline and reason~='catalog_unavailable' and reason~='partial_combined_book' then return nil end
     local local_only=preserve_only or not baseline and reason=='catalog_unavailable' and options.allow_missing_catalog==true
     if not baseline and not local_only then return nil end

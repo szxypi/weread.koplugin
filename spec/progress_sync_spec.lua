@@ -2880,8 +2880,27 @@ test('catalog-free navigation does not override unrelated capture failures',func
     f.document.file=nil
     eq(f.sync:begin_file_resume({allow_missing_catalog=true}),nil,
         'unavailable document was treated as a missing catalog')
+    eq(f.sync:begin_file_resume({preserve_missing_catalog=true}),nil,
+        'locally verified link accepted an unavailable document')
     eq(f.sync.file_resume,nil,'invalid document left a local-only navigation frame')
     eq(#f.uploads,0,'invalid document caused a cloud write')
+end)
+
+test('locally verified anchor keeps old reading intent when the catalog is missing',function()
+    local f=fixture({}, {book_id='41',get_chapters=function() return nil end})
+    local saved=f.values.books['41']
+    local old={book_id='41',chapter_uid=33,chapter_offset=100,percent=50}
+    saved.last_local_position=old;saved.pending_upload_position=old;saved.pending_upload_account=f.sync:_account_key()
+    f.sync:on_reader_ready()
+    local frame=assert(f.sync:begin_file_resume({preserve_missing_catalog=true}))
+    f.drain();f.document.page=40;f.sync:on_page_update()
+    eq(f.sync:finish_file_resume(frame,true),true,'literal anchor needed an unrelated source-text position')
+    eq(f.sync:sync_now(),false,'literal anchor was treated as synchronized progress')
+    f.sync:on_close_document()
+    eq(saved.unindexed_resume,nil,'literal anchor invented a source offset')
+    eq(saved.last_local_position,old,'literal anchor overwrote prior reading intent')
+    eq(saved.pending_upload_position,old,'literal anchor overwrote pending progress')
+    eq(#f.uploads,0,'literal anchor wrote to cloud')
 end)
 
 test('catalog-free manual sync may resume only after a real catalog is available',function()
