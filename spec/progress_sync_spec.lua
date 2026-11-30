@@ -2933,17 +2933,66 @@ test('a reopened local page keeps both positions until a usable explicit compari
     f.values.auth_epoch=1
     eq(f.sync:sync_now(),false,'a new login could compare an older session’s local page')
     f.values.auth_epoch=nil
-    local resolved=false
-    f.sync._resolve=function(_self,position,_remote,_context,options)
-        eq(position.chapter_uid,22,'comparison used the earlier pending chapter')
-        eq(options.manual,true,'page reuse granted automatic comparison')
-        resolved=true
-    end
     assert(f.sync:sync_now());assert(complete)({book_id='41',chapter_uid=33,percent=50})
-    eq(resolved,true,'usable readback did not reach the explicit comparison')
-    eq(f.sync.file_resume,nil,'usable readback did not release the local-only guard')
-    eq(saved.unindexed_resume,nil,'reconciled reading state kept an obsolete file choice')
+    local choice=assert(f.choices[1])
+    eq(choice.local_position.chapter_uid,22,'comparison used the earlier pending chapter')
+    eq(f.sync.file_resume,frame,'an unanswered choice released the file guard')
+    eq(saved.unindexed_resume,hint,'the read-only comparison dropped the selected offline file')
+    eq(saved.last_local_position,old,'an unanswered choice replaced the last saved position')
+    eq(saved.pending_upload_position,old,'an unanswered choice replaced pending sync')
+    f.sync.apply_source_remote=function() return false,'target_chapter_unavailable' end
+    choice.use_remote()
+    eq(f.sync.file_resume,frame,'a failed cloud jump released the file guard')
+    eq(saved.unindexed_resume,hint,'a failed cloud jump dropped the selected offline file')
+    eq(f.notifications[#f.notifications].code,'jump_failed','a failed jump was not reported')
+    -- Closing even with a fresh comparison open must retain both records.
+    assert(f.sync:sync_now());assert(complete)({book_id='41',chapter_uid=33,percent=50})
+    f.sync:on_close_document()
+    assert(f.choices[2]).keep_local()
+    eq(saved.unindexed_resume,hint,'closing without choosing dropped the selected offline file')
+    eq(saved.pending_upload_position,old,'closing without choosing replaced pending sync')
     eq(#f.uploads,0,'opening or comparing wrote old pending sync')
+end)
+
+test('an explicit local choice commits a verified reopened page',function()
+    local f=fixture({}, {book_id='41',get_file_context=function() return 2,chapters[2],false end})
+    local saved=f.values.books['41']
+    local old={book_id='41',chapter_uid=33,chapter_offset=100,percent=50}
+    saved.last_local_position=old;saved.pending_upload_position=old;saved.pending_upload_account=f.sync:_account_key()
+    assert(f.sync:begin_file_resume({reuse_local_page=true}))
+    f.sync.fetch_remote_checked=function(_self,_id,_chapters,_job,_current,callback)
+        callback({book_id='41',chapter_uid=33,percent=50})
+    end
+    assert(f.sync:sync_now())
+    -- A choice shown under an expired login cannot commit under a new session.
+    f.values.auth_epoch=1;assert(f.choices[1]).keep_local();f.values.auth_epoch=nil
+    eq(saved.pending_upload_position,old,'a choice from the previous login committed')
+    eq(#f.uploads,0,'a choice from the previous login uploaded')
+    assert(f.sync:sync_now());assert(f.choices[2]).keep_local()
+    eq(f.sync.file_resume,nil,'an explicit local choice did not release the file guard')
+    eq(saved.last_local_position.chapter_uid,22,'the commit chose an older pending chapter')
+    eq(#f.uploads,1,'the explicit local choice did not invoke sync exactly once')
+end)
+
+test('a successful cloud jump supersedes a verified reopened page',function()
+    local f=fixture({}, {book_id='41',get_file_context=function() return 2,chapters[2],false end})
+    local saved=f.values.books['41']
+    saved.pending_upload_position={book_id='41',chapter_uid=33,chapter_offset=100,percent=50}
+    saved.pending_upload_account=f.sync:_account_key()
+    saved.unindexed_resume=assert(require('weread.lib.unindexed_resume').make({book_id='41',chapter_uid='22',
+        file_id=string.rep('a',64),render_sha256=string.rep('b',64),upload_verified=false},'41',f.sync:_account_key(),0))
+    local frame=assert(f.sync:begin_file_resume({reuse_local_page=true}))
+    f.sync.fetch_remote_checked=function(_self,_id,_chapters,_job,_current,callback)
+        callback({book_id='41',chapter_uid=22,chapter_idx=2,chapter_offset=180,has_chapter_offset=true,percent=28})
+    end
+    assert(f.sync:sync_now())
+    eq(f.sync.file_resume,frame,'comparison released the file guard before the jump')
+    assert(f.choices[1]).use_remote()
+    eq(#f.jumps,1,'the chosen cloud page did not open')
+    eq(f.sync.file_resume,nil,'the completed engine jump kept the obsolete frame')
+    eq(saved.unindexed_resume,nil,'the completed engine jump kept the obsolete hint')
+    eq(saved.pending_upload_position,nil,'the completed engine jump kept the superseded pending position')
+    eq(#f.uploads,0,'choosing the cloud page uploaded progress')
 end)
 
 test('manual sync after local reopening can recover a missing chapter catalog',function()

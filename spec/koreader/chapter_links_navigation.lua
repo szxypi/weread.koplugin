@@ -1110,7 +1110,17 @@ if os.getenv('WEREAD_TEST_CHAPTER_LINK_UNWEIGHTED_COMBINED')=='1' then
     local FileManager=require('apps/filemanager/filemanager')
     local pending={book_id=book.bookId,chapter_uid='4',chapter_idx=4,chapter_offset=13,percent=63}
     local linked_anchor='#_doc_fragment_2_ 中'
-    local reopening_page,catalog_recovered
+    local reopening_page,catalog_recovered,choice_shown
+    local function show_conflicting_progress(progress)
+        choice_shown=false
+        local fetch=progress.fetch_remote_checked
+        progress.fetch_remote_checked=function(self,_id,_rows,_job,_current,on_complete)
+            self.fetch_remote_checked=fetch
+            on_complete({book_id=book.bookId,chapter_uid=4,chapter_idx=4,chapter_offset=13,percent=63})
+            choice_shown=true
+        end
+        assert(progress:sync_now(),'comparison after recovery did not start')
+    end
     local function check_selection(uid,combined,anchor)
         local plugin=reader.weread
         local saved=assert(plugin.settings:get_book(book.bookId))
@@ -1219,6 +1229,46 @@ if os.getenv('WEREAD_TEST_CHAPTER_LINK_UNWEIGHTED_COMBINED')=='1' then
         check_selection('1',false,origin)
         assert(reader:getCurrentPage()==reopening_page)
         receipts.manual_sync_refreshed_legacy_catalog=true
+        while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do
+            UIManager:close(UIManager:getTopmostVisibleWidget())
+        end
+        show_conflicting_progress(reader.weread.progress_sync)
+    end,function()
+        if not choice_shown then return false end
+        local dialog=assert(UIManager:getTopmostVisibleWidget())
+        assert(dialog.title==tr('Reading progress sync'),'the cloud comparison did not show the native choice')
+        local progress=reader.weread.progress_sync
+        local attempted=false
+        local apply=progress.apply_source_remote
+        progress.apply_source_remote=function(...)
+            attempted=true
+            return apply(...)
+        end
+        offline=true
+        dialog.ok_callback()
+        progress.apply_source_remote=apply
+        assert(attempted and progress.state=='error','the selected cloud jump did not report its offline failure')
+        check_selection('1',false,origin)
+        assert(reader:getCurrentPage()==reopening_page)
+        receipts.failed_sync_jump_kept_offline_page=true
+        while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do
+            UIManager:close(UIManager:getTopmostVisibleWidget())
+        end
+        offline=false
+        show_conflicting_progress(progress)
+    end,function()
+        if not choice_shown then return false end
+        local dialog=assert(UIManager:getTopmostVisibleWidget())
+        assert(dialog.title==tr('Reading progress sync'),'the cloud comparison did not show the native choice')
+        check_selection('1',false,origin)
+        UIManager:close(dialog)
+        offline=true
+        reopen_from_home()
+    end,function()
+        if not arrived(path) or not reader.weread.progress_sync.file_resume then return false end
+        check_selection('1',false,origin)
+        assert(reader:getCurrentPage()==reopening_page)
+        receipts.dismissed_sync_choice_kept_offline_page=true
         offline=true
         save_counts(reader.weread,0)
         while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do

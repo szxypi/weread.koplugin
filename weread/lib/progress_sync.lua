@@ -229,6 +229,11 @@ function ProgressSync:_file_resume_unchanged(frame)
         and self:_navigation_marker()==frame.marker)
 end
 
+function ProgressSync:_file_resume_current(frame)
+    return not frame or frame==self.file_resume and frame.reuse_local_page
+        and frame.auth_epoch==self.settings:get('auth_epoch',0) and self:_session_current(frame.scope)
+end
+
 function ProgressSync:finish_file_resume(frame, applied, source_position)
     if self.file_resume~=frame or not self:_session_current(frame.scope) then return false end
     -- Without usable chapter weights there is no safe whole-book position to checkpoint.
@@ -708,7 +713,9 @@ function ProgressSync:_unsupported_book(book_id,position,manual)
     local patch={verified_at=false,verified_source='progress_book_sync_unsupported',last_sync_error='progress_book_sync_unsupported'}
     if type(position)=='table' and tostring(position.book_id)==book_id then
         if active then self.local_position=copy(position) end
-        patch.last_local_position=position
+        if not active or not (self.file_resume and self.file_resume.reuse_local_page) then
+            patch.last_local_position=position
+        end
     end
     self:_persist(book_id,patch)
     if manual and active then self.notify('pull_failed',{error='progress_book_sync_unsupported'}) end
@@ -732,6 +739,10 @@ function ProgressSync:_mark_verified(book_id, reason, local_position, remote, re
         last_remote_position = remote,
         last_sync_error = false,
     })
+    local frame=self.file_resume
+    if frame and frame.scope.book_id==tostring(book_id) and self:_file_resume_current(frame) then
+        self.file_resume=nil
+    end
     self.current_book_id = tostring(book_id)
     self.checkpoint_account = self:_account_key()
     self.verified = true
@@ -1022,12 +1033,15 @@ function ProgressSync:_apply_remote(remote, context, options)
     return true
 end
 
-function ProgressSync:_upload_snapshot(position, reason, show_result, close_token, interval_cycle, initial_remote)
-    if self.file_resume and self.file_resume.local_only then return false end
+function ProgressSync:_upload_snapshot(position, reason, show_result, close_token, interval_cycle, initial_remote, local_resume)
+    if self.file_resume and self.file_resume.local_only and not local_resume then return false end
     if self.offline_time_transfer then return false end
     if type(position) ~= "table" then return false end
     local book_id = tostring(position.book_id or self.current_book_id or "")
     if book_id == "" then return false end
+    if local_resume and (not self:_file_resume_current(local_resume) or local_resume.scope.book_id~=book_id
+        or not show_result or close_token or interval_cycle
+        or reason~='explicit_local_choice' and reason~='explicit_first_sync') then return false end
     if self.source_dispatch and self.source_dispatch:pending(book_id) then return false end
     local cb_first=cb_book(book_id) and initial_remote
         and require('weread.lib.cb_initial_state').expected_remote(initial_remote,book_id)~=nil
@@ -1048,6 +1062,7 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
         pending_upload_reason = reason or "unspecified",
         pending_upload_account = scope.account,
     })
+    if local_resume then self.file_resume=nil end
     local cb_manual=cb_book(book_id) and reason=='explicit_local_choice' and show_result==true
         and not close_token and not interval_cycle and not initial_remote and self.source_dispatch
         and require('weread.lib.cb_sync_guard').expected(self.remote_position,book_id)
@@ -1363,6 +1378,11 @@ end
 
 function ProgressSync:_keep_local(local_position, remote, options)
     options = options or {}
+    if options.local_resume and self.prepare_upload and not local_position.source_position then
+        self.state='unverified'
+        if options.manual then self.notify('local_unavailable',{error='source_position_unavailable'}) end
+        return
+    end
     if options.reason=='explicit_local_choice' and self.source_dispatch then self.source_dispatch:resolve(local_position.book_id) end
     if self.prepare_upload then
         local chapters=self.get_chapters(self.get_book(local_position.book_id) or {})
@@ -1420,6 +1440,7 @@ function ProgressSync:_resolve_initial(local_position,remote,context,options)
     local scope,document,marker,decided=self:_scope(),self.get_document(),self:_recovery_marker(),false
     local function current()
         if decided or not self:_session_current(scope) or scope.navigation_generation~=self.navigation_generation
+            or not self:_file_resume_current(options.local_resume)
             or document~=self.get_document() or marker~=self:_recovery_marker() then return false end
         decided=true;return true
     end
@@ -1427,11 +1448,11 @@ function ProgressSync:_resolve_initial(local_position,remote,context,options)
         remote_position=copy(remote),initialize_cloud=true,
         initialize=function()
             if not current() then return end
-            local latest,reason=self:capture_local()
+            local latest,reason=self:_capture_comparison_page(options.local_resume)
             if not latest or not ProgressReadback.same_intent(latest,local_position) then
                 self.state='unverified';self.notify('local_unavailable',{error=reason or 'source_position_unavailable'});return
             end
-            self:_upload_snapshot(latest,'explicit_first_sync',true,nil,nil,remote)
+            self:_upload_snapshot(latest,'explicit_first_sync',true,nil,nil,remote,options.local_resume)
         end,
         keep_local=function()
             if not current() then return end
@@ -1466,7 +1487,8 @@ function ProgressSync:_resolve_cb(local_position,remote,context,options)
     self.state='awaiting_choice'
     local scope,decided=self:_scope(),false
     local function current()
-        if decided or not self:_session_current(scope) or scope.navigation_generation~=self.navigation_generation then return false end
+        if decided or not self:_session_current(scope) or scope.navigation_generation~=self.navigation_generation
+            or not self:_file_resume_current(options.local_resume) then return false end
         decided=true;return true
     end
     self.on_choice({book_title=context.book.title or context.book_id,local_position=copy(local_position),
@@ -1478,14 +1500,14 @@ function ProgressSync:_resolve_cb(local_position,remote,context,options)
         end,
         keep_local=function()
             if not current() then return end
-            local latest,reason=self:capture_local()
+            local latest,reason=self:_capture_comparison_page(options.local_resume)
             if not latest or not ProgressReadback.same_intent(latest,local_position) then
                 self.state='unverified';self.notify('local_unavailable',{error=reason or 'source_position_unavailable'});return
             end
             if self.source_dispatch:pending(context.book_id) and not self.source_dispatch:resolve(context.book_id) then
                 self.state='unverified';self.notify('upload_failed',{error='upload_readback_unconfirmed'});return
             end
-            self:_upload_snapshot(latest,'explicit_local_choice',true)
+            self:_upload_snapshot(latest,'explicit_local_choice',true,nil,nil,nil,options.local_resume)
         end})
 end
 
@@ -1530,7 +1552,8 @@ function ProgressSync:_resolve(local_position, remote, context, options)
         self.state = "awaiting_choice"
         local scope, decided = self:_scope(), false
         local function choice_is_current()
-            if decided or not self:_session_current(scope) or scope.navigation_generation ~= self.navigation_generation then return false end
+            if decided or not self:_session_current(scope) or scope.navigation_generation ~= self.navigation_generation
+                or not self:_file_resume_current(options.local_resume) then return false end
             decided = true
             return true
         end
@@ -1550,7 +1573,7 @@ function ProgressSync:_resolve(local_position, remote, context, options)
             end,
             keep_local = function()
                 if not choice_is_current() then return end
-                local latest, reason = self:capture_local()
+                local latest, reason = self:_capture_comparison_page(options.local_resume)
                 if not latest then
                     self.notify("local_unavailable", { error = reason })
                     return
@@ -1559,6 +1582,7 @@ function ProgressSync:_resolve(local_position, remote, context, options)
                     manual = options.manual,
                     upload_now = true,
                     reason = "explicit_local_choice",
+                    local_resume = options.local_resume,
                 })
             end,
         })
@@ -1577,6 +1601,7 @@ function ProgressSync:_resolve(local_position, remote, context, options)
             manual = options.manual,
             upload_now = options.manual == true,
             reason = "manual_sync",
+            local_resume = options.local_resume,
         })
     end
 end
@@ -1625,19 +1650,16 @@ function ProgressSync:_capture_file_resume_position(frame)
     return position,nil,context
 end
 
+function ProgressSync:_capture_comparison_page(resume,offline)
+    if resume then return self:_capture_file_resume_position(resume) end
+    local position,reason,context=self:capture_local(offline)
+    return position,reason,context,reason=='catalog_unavailable'
+end
+
 function ProgressSync:_pull(options)
     options = options or {}
     local resume=options.local_resume
-    local function resume_current()
-        return not resume or resume==self.file_resume and resume.reuse_local_page
-            and resume.auth_epoch==self.settings:get('auth_epoch',0) and self:_session_current(resume.scope)
-    end
-    if resume and (not options.manual or not resume_current()) then return false end
-    local function capture(offline)
-        if resume then return self:_capture_file_resume_position(resume) end
-        local position,reason,context=self:capture_local(offline)
-        return position,reason,context,reason=='catalog_unavailable'
-    end
+    if resume and (not options.manual or not self:_file_resume_current(resume)) then return false end
     if self.is_retained_chapter and self.is_retained_chapter() then
         if options.manual then self.notify('local_unavailable',{error='retained_chapter'}) end
         return false
@@ -1671,7 +1693,7 @@ function ProgressSync:_pull(options)
         return false
     end
     local online=self.is_online()
-    local local_position,reason,context,catalog_missing=capture(not online)
+    local local_position,reason,context,catalog_missing=self:_capture_comparison_page(resume,not online)
     if not local_position then
         if not (options.manual == true and catalog_missing
             and type(self.refresh_catalog) == "function") then
@@ -1707,7 +1729,7 @@ function ProgressSync:_pull(options)
     self.pull_job = job
     local function current()
         if self.pull_job ~= job then return false end
-        if resume_current() and self:_session_current(scope)
+        if self:_file_resume_current(resume) and self:_session_current(scope)
             and scope.navigation_generation == self.navigation_generation then return true end
         SourceWait.cancel(self,job)
         self:cancel_remote_fetch(job);self.pull_job, self.pulling = nil, false
@@ -1727,7 +1749,7 @@ function ProgressSync:_pull(options)
                 refreshed = nil
             end
             self.document_context = nil
-            local_position, reason, context = capture()
+            local_position, reason, context = self:_capture_comparison_page(resume)
             if not local_position then
                 self.pull_job, self.pulling = nil, false
                 self.state = "error"
@@ -1758,7 +1780,7 @@ function ProgressSync:_pull(options)
                 end
                 -- The user may have turned pages while the online task was queued.
                 -- Compare the cloud result with the live page, not the opening page.
-                local_position,reason,context=capture()
+                local_position,reason,context=self:_capture_comparison_page(resume)
                 if not local_position then
                     self.state = "unsafe"
                     if options.manual then self.notify("local_unavailable", { error = reason }) end
@@ -1766,11 +1788,11 @@ function ProgressSync:_pull(options)
                 end
                 self:_persist(context.book_id, {
                     last_remote_position = remote,
-                    last_local_position = local_position,
+                    -- A comparison can end without selecting either position.
+                    last_local_position = not resume and local_position or nil,
                     last_pull_at = self.now(),
                     last_sync_error = false,
                 })
-                if resume then self.file_resume=nil end
                 if CloudState.none(remote.no_chapter) or require('weread.lib.cb_initial_state').none(remote.no_chapter) then
                     self:_resolve_initial(local_position,remote,context,options)
                 else self:_resolve(local_position, remote, context, options) end
