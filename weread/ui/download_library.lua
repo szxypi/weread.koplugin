@@ -73,7 +73,7 @@ local function collect(host, current)
             row._download_standard = downloaded or nil
             row._download_eink = native_cached or nil
             rows[#rows + 1] = row
-            listed[id] = true
+            listed[id] = row
         end
     end
     for _, book in ipairs(shelf) do
@@ -103,11 +103,15 @@ local function collect(host, current)
         return current() and host.settings:auth_scope_matches(scope)
     end
     local function append_text(plan,previous_version)
-        local row=Data.book(plan.book)
+        local id=plan.book.bookId
+        local row=listed[id]
+        if not row then
+            row=Data.book(plan.book)
+            rows[#rows+1]=row
+            listed[id]=row
+        end
         row._saved_text=true
         if previous_version then row._saved_text_plan=plan.record.revision end
-        rows[#rows+1]=row
-        listed[row.bookId]=true
     end
     for _entry_index,entry in ipairs(records) do
         local id=entry.record.book_id
@@ -117,7 +121,8 @@ local function collect(host, current)
         books[id]=book
         local plan={book=book,kind=entry.kind,record=entry.record}
         plans[#plans+1]=plan
-        if entry.kind~='eink' and not listed[id] and live() then
+        local row=listed[id]
+        if entry.kind~='eink' and not (row and row._saved_text) and live() then
             local found,previous_version=Checkpoint.has_saved_text(host,plan,live,true)
             if found then
                 if not previous_version then
@@ -129,7 +134,8 @@ local function collect(host, current)
         end
     end
     for id,plan in pairs(earlier_plans) do
-        if not listed[id] then append_text(plan,true) end
+        local row=listed[id]
+        if not (row and row._saved_text) then append_text(plan,true) end
     end
     local titles = {}
     for _, row in ipairs(rows) do titles[row] = Search.prepare(row.title) or row.bookId end
@@ -206,6 +212,10 @@ local function open_saved_text(host,book,previous,view,current)
     if detail then host:showSavedChapters(book.bookId,detail) end
 end
 
+local function only_saved_text(book)
+    return book._saved_text and not book._download_standard and not book._download_eink
+end
+
 local function show_actions(host, book, view, current, reload, previous)
     if view._shelf_popup then return end
     local dialog
@@ -221,7 +231,7 @@ local function show_actions(host, book, view, current, reload, previous)
     local standard,native=downloaded_copies(host,book)
     local both=standard and native
     local buttons
-    if book._saved_text then
+    if only_saved_text(book) then
         buttons={{{text=_('Downloaded chapters'),callback=action(function()
             open_saved_text(host,book,previous,view,current)
         end)}}}
@@ -241,6 +251,10 @@ local function show_actions(host, book, view, current, reload, previous)
             local detail=show_detail(host,book,true)
             if detail then require('weread.ui.native_direct_reading').start(host,book,detail,{cached=true}) end
         end)}}
+    end
+    if book._saved_text and not only_saved_text(book) then
+        buttons[#buttons+1]={{text=_(book._saved_text_plan and 'Read saved chapters · Earlier version' or 'Downloaded chapters'),
+            callback=action(function() open_saved_text(host,book,previous,view,current) end)}}
     end
     buttons[#buttons+1]={{text=_('Book details'),callback=action(function() show_detail(host,book) end)}}
     if standard then
@@ -736,7 +750,7 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
         end,
         on_select = function(book, view, current)
             cancel_search(host)
-            if book._saved_text then
+            if book._saved_text and (key=='saved_text' or only_saved_text(book)) then
                 open_saved_text(host,book,by_revision[book._saved_text_plan],view,current)
             else show_detail(host,book) end
         end,

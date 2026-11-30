@@ -775,7 +775,7 @@ function CoverCell:init()
     if self._has_download_status then
         title_line[#title_line + 1] = CenterContainer:new{
             dimen = Geom:new{ w = status_size, h = math.floor(metrics.title_height / 2) },
-            DownloadStatus:new{ size = status_size, partial = self.book._saved_text == true },
+            DownloadStatus:new{ size = status_size, partial = not self._download_status_checked and self.book._saved_text == true },
         }
         title_line[#title_line + 1] = HorizontalSpan:new{ width = title_gap }
     end

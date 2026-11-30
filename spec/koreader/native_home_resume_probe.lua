@@ -287,7 +287,7 @@ elseif input.mode=='record_standard' then
     assert(file:write(json.encode(proof)));assert(file:close())
 else
     FM:showFiles(home);local host=assert(FM.instance.weread)
-    if input.mode:match('^paused_home_') then
+    if input.mode:match('^paused_home_') or input.mode=='paused_downloads_mixed' then
         dofile(arg[1]..'/spec/koreader/native_home_paused_case.lua')(input,id,host,pump)
         print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
         return

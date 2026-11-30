@@ -105,9 +105,24 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         preferences.pull_on_open=true
         host.settings:set('sync',preferences);host.settings:flush()
     end
-    local regular=book_row(inventory())
-    assert(regular and regular._download_standard and not regular._saved_text,
-        'earlier partial text displaced a standard download')
+    local regular_view=inventory()
+    local regular=book_row(regular_view)
+    assert(regular and regular._download_standard and regular._saved_text_plan==plan.revision,
+        'both the current EPUB and earlier saved chapters must remain available')
+    regular_view.on_hold(regular)
+    local mixed=assert(regular_view._shelf_popup)
+    assert(mixed.buttons[1][1].text==tr('Read downloaded copy'),'earlier saved text displaced the current EPUB action')
+    local earlier
+    for _,buttons in ipairs(mixed.buttons) do
+        if buttons[1].text==tr('Read saved chapters · Earlier version') then earlier=buttons[1] end
+    end
+    assert(earlier,'the mixed download did not offer the earlier chapters').callback()
+    pump(function()
+        local picker=regular_view._shelf_popup
+        return picker and picker.title==tr('Read saved chapters · Earlier version')
+    end)
+    UI:close(regular_view._shelf_popup)
+    assert(host.shelf_view==regular_view and not Reader.instance)
     local hidden={}
     local current_book=book(host)
     local fs=require('libs/libkoreader-lfs')

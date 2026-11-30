@@ -204,9 +204,9 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
 
 
 def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoint_retry_only=False,
-        catalog_selection_only=False, mixed_navigation_only=False, paused_resume_only=False):
+        catalog_selection_only=False, mixed_navigation_only=False, paused_resume_only=False, archive=None):
     standard_modes = ('standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads')
-    paused_cases = ('paused_home_standard', 'paused_home_selected', 'paused_home_damaged')
+    paused_cases = ('paused_home_standard', 'paused_home_selected', 'paused_home_damaged', 'paused_downloads_mixed')
     paused_modes = tuple(mode for case in paused_cases for mode in ('record', case))
     fallback_modes = ('fallback_eink_web_unavailable', 'fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
                       'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
@@ -223,9 +223,10 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
     thread.start()
     try:
         with tempfile.TemporaryDirectory(prefix='weread-native-home-package-', dir='/dev/shm') as package:
-            candidate = Path(package) / 'candidate.zip'
-            subprocess.run(['bash', str(REPO/'scripts/package_release.sh'), str(candidate)], cwd=REPO,
-                           check=True, capture_output=True)
+            candidate = archive or Path(package) / 'candidate.zip'
+            if archive is None:
+                subprocess.run(['bash', str(REPO/'scripts/package_release.sh'), str(candidate)], cwd=REPO,
+                               check=True, capture_output=True)
             for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
                 if not (offline_fallback_only or checkpoint_retry_only or catalog_selection_only or mixed_navigation_only or paused_resume_only):
                     for entry in ('details_txt_start', 'shelf_txt_start', 'details_txt_exact', 'shelf_txt_exact',
@@ -353,7 +354,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
             print('PASS: E-Ink reader opened adjacent chapters from paused full and selected downloads at both sizes')
             return
         if paused_resume_only:
-            print('PASS: home resume opened verified paused full and selected chapters and rejected damage at both sizes')
+            print('PASS: home and Downloads opened verified paused chapters and rejected damage at both sizes')
             return
         if not read_entries_only:
             print('PASS: E-Ink recovery offers a checked standard download, cancels a slow check and reopens its saved page at both sizes')
@@ -391,6 +392,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--koreader', type=Path, required=True)
+    parser.add_argument('--candidate', type=Path, help='use an existing release archive')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--read-entries-only', action='store_true')
     modes.add_argument('--offline-fallback-only', action='store_true')
@@ -400,4 +402,4 @@ if __name__ == '__main__':
     modes.add_argument('--paused-resume-only', action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(), args.read_entries_only, args.offline_fallback_only, args.checkpoint_retry_only,
-        args.catalog_selection_only, args.mixed_navigation_only, args.paused_resume_only)
+        args.catalog_selection_only, args.mixed_navigation_only, args.paused_resume_only, args.candidate)
