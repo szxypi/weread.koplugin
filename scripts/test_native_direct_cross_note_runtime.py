@@ -24,7 +24,7 @@ def frame(child, marker):
     return json.loads(lines[0][len(marker):])
 
 
-def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=False):
+def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=False, only_missing_catalog=False):
     server = ThreadingHTTPServer(('127.0.0.1', 0), PersonalHandler)
     server.plain_text = plain_text
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
@@ -61,6 +61,11 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                     server.mode='selection_direct_overlay'
                     probe = [str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cross_note_probe.lua')]
                     for offline in ((False,) if only_cancel or only_resume else (False, True)):
+                        if offline and only_missing_catalog:
+                            refs = list((root/'weread').rglob('catalog.txt'))
+                            assert len(refs) == 2 and Path(payload['path']).with_name('catalog.txt') in refs
+                            for ref in refs:
+                                ref.unlink()
                         for kind in (('mark',) if only_cancel or only_resume else ('mark','thought','bookmark')):
                             payload.update(offline=offline,kind=kind);server.calls=[]
                             child=subprocess.run(probe,
@@ -72,6 +77,9 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                             if not offline and kind=='mark':
                                 assert any(path=='/book/chapterdownload' for _,_,path in server.calls)
                             if offline: assert not server.calls
+                    if only_missing_catalog:
+                        assert not list((root/'weread').rglob('catalog.txt'))
+                        continue
                     if only_resume:
                         server.calls=[]
                         close=dict(payload,offline=True,kind='mark',from_notebook=True,close_for_resume=True)
@@ -147,7 +155,9 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                         input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
                     assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,offline=False,kind='mark')
                     assert any(path=='/book/chapterdownload' for _,_,path in server.calls) and conflict.is_file()
-        if only_resume:
+        if only_missing_catalog:
+            print('PASS: offline cross-chapter marks, thoughts and bookmarks without catalog sidecars at two sizes')
+        elif only_resume:
             print('PASS: offline notebook position survives immediate close and home resume at two sizes')
         else:
             print('PASS: cross-chapter cancellation at two sizes' if only_cancel else
@@ -160,6 +170,8 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--koreader',type=Path,required=True)
     modes=parser.add_mutually_exclusive_group()
     modes.add_argument('--only-cancel',action='store_true');modes.add_argument('--only-resume',action='store_true')
+    modes.add_argument('--only-missing-catalog',action='store_true')
     parser.add_argument('--txt',action='store_true')
     parser.add_argument('--candidate',type=Path,help='use an existing release archive')
-    args=parser.parse_args();run(args.koreader.resolve(),args.only_cancel,args.txt,args.candidate,args.only_resume)
+    args=parser.parse_args()
+    run(args.koreader.resolve(),args.only_cancel,args.txt,args.candidate,args.only_resume,args.only_missing_catalog)

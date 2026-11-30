@@ -10,7 +10,7 @@ local M={}
 
 local function same_source(a,b)
     for _,key in ipairs({'book_id','chapter_uid','book_version','file_id','key','copy','source_sha256',
-        'catalog_sha256','catalog_order','catalog_count','catalog_prev','catalog_next'}) do
+        'source_catalog_sha256','catalog_sha256','catalog_order','catalog_count','catalog_prev','catalog_next'}) do
         if a[key]~=b[key] then return false end
     end
     return true
@@ -86,6 +86,13 @@ function M.resolve_saved(client,settings,library,book_id,row,current)
     return result
 end
 
+function M.matches_saved_target(source,target,uid)
+    return target.chapter_uid==uid and (source.source_catalog_sha256 or source.catalog_sha256)~=nil
+        and (target.source_catalog_sha256 or target.catalog_sha256)~=nil
+        and Cache.same_edition(source,target)
+        and (not source.catalog_count or not target.catalog_count or source.catalog_count==target.catalog_count)
+end
+
 function M.resolve(client,settings,library,source,file,book,row,online,current,local_source_sha)
     local scope=settings:get_auth_scope()
     local uid=type(row)=='table' and Protocol.id(row.chapterUid)
@@ -98,13 +105,14 @@ function M.resolve(client,settings,library,source,file,book,row,online,current,l
     local function active() return current() and settings:auth_scope_matches(scope) end
     local initial=Cache.identify(settings,scope.vid,file,active)
     if not initial or not same_source(source,initial) then return nil,'source_changed' end
-    -- A catalog identity binds chapters across versions. Older entries without
-    -- this receipt must be reopened online before they can be used as a source.
-    if not source.catalog_sha256 then return nil,'catalog_missing' end
+    -- Recent cache entries bind the reading catalog independently of the
+    -- sidecar that stores chapter order.
+    local catalog_digest=source.source_catalog_sha256 or source.catalog_sha256
+    if not catalog_digest then return nil,'catalog_missing' end
+    if source.catalog_sha256 and source.catalog_sha256~=catalog_digest then return nil,'catalog_changed' end
     local function matches(candidate)
         return Cache.valid_entry(candidate,source.book_id,scope.vid)
-            and candidate.chapter_uid==uid and candidate.book_version==source.book_version
-            and candidate.catalog_sha256==source.catalog_sha256 and candidate.catalog_count==source.catalog_count
+            and M.matches_saved_target(source,candidate,uid)
             and (not local_source_sha or candidate.source_sha256==local_source_sha)
     end
     local function prepare(pinned,opened,allow_online)
@@ -149,11 +157,14 @@ function M.resolve(client,settings,library,source,file,book,row,online,current,l
     local ok,result=pcall(function()
         local model=require('weread.lib.native_book_catalog').read(auth,native.credentials,source.book_id,'native_catalog')
         local catalog=require('weread.ui.native_direct_reading').project(model,source.book_id)
-        if not catalog or catalog.version~=source.book_version or catalog.reading_digest~=source.catalog_sha256
-            or #catalog.chapters~=source.catalog_count then return {error='catalog_changed'} end
-        local chapter
-        for _,candidate in ipairs(catalog.chapters) do if candidate.chapterUid==uid then chapter=candidate end end
-        if not chapter then return {error='catalog_changed'} end
+        if not catalog or catalog.version~=source.book_version or catalog.reading_digest~=catalog_digest
+            or source.catalog_count and #catalog.chapters~=source.catalog_count then return {error='catalog_changed'} end
+        local chapter,source_seen
+        for _,candidate in ipairs(catalog.chapters) do
+            if candidate.chapterUid==uid then chapter=candidate end
+            if candidate.chapterUid==source.chapter_uid then source_seen=true end
+        end
+        if not chapter or not source_seen then return {error='catalog_changed'} end
         if not chapter.downloadable then return {error='not_entitled'} end
         local expected={book_id=source.book_id,chapter_uid=uid,book_version=catalog.version,
             reading_catalog_sha256=catalog.reading_digest,access_fingerprint=native.fingerprint}

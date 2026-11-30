@@ -654,8 +654,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                     if not verified_current(entry,opened) then fail();return end
                     local target=type(result)=='table' and result.entry
                     if not target or not Cache.valid_entry(target,owner.id,owner.scope.vid)
-                        or target.chapter_uid~=tostring(mark.chapterUid) or target.book_version~=entry.book_version
-                        or target.catalog_sha256~=entry.catalog_sha256 or target.catalog_count~=entry.catalog_count
+                        or not Resolver.matches_saved_target(entry,target,tostring(mark.chapterUid))
                         or not require('weread.lib.native_direct_path').contains(host.settings,result.path) then
                         local reason=type(result)=='table' and result.error
                         if reason=='not_saved' and result.checkpoints and not job.checkpoint_owner then

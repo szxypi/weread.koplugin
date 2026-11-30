@@ -31,6 +31,8 @@ package.loaded['weread.lib.native_direct_note_target']={resolve=function(_,_,_,e
     assert(entry==source and file==state.source_file and book.book_id=='41' and row.chapterUid==3
         and type(online)=='function' and current())
     return {path=state.target_file,entry=state.bad_target and source or target,file=proof(state.target_file,target)}
+end,matches_saved_target=function(entry,candidate,uid)
+    return entry==source and candidate==target and target.chapter_uid==uid
 end,resolve_draft=function(_,_,_,saved,row,current)
     assert(saved.book_id==target.book_id and saved.chapter_uid==target.chapter_uid and row.chapterUid==3
         and saved.raw_sha256==target.source_sha256 and current())

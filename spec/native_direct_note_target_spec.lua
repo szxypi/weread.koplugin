@@ -6,7 +6,7 @@ local target={book_id='41',chapter_uid='3',book_version=3,file_id=string.rep('b'
     source_sha256='target',catalog_sha256='catalog',catalog_order=2,catalog_count=2,catalog_prev='2'}
 local row={bookmarkId='b',type=1,chapterUid=3,range='1-5',markText='text'}
 local state
-local cache={}
+local cache={same_edition=require('weread.lib.native_direct_cache').same_edition}
 function cache.valid_entry(entry,book,vid) return type(entry)=='table' and entry.book_id==book and vid=='7' end
 function cache.identify(_,_,path,current)
     if not current() then return nil end
@@ -51,8 +51,15 @@ local function fixture(online)
         access={scope={vid='7'},credentials={},fingerprint='fingerprint'},
         catalog={version=3,reading_digest='catalog',chapters={{chapterUid='2'}, {chapterUid='3',downloadable=true}}}}
 end
-local function resolve()
-    return Target.resolve({},settings,{},source,'/native/source',{book_id='41'},row,state.online,function() return state.valid end)
+local function resolve(origin)
+    return Target.resolve({},settings,{},origin or source,'/native/source',{book_id='41'},row,state.online,function() return state.valid end)
+end
+local function with_no_sidecar(entry,digest)
+    local copy={}
+    for key,value in pairs(entry) do copy[key]=value end
+    copy.catalog_sha256,copy.catalog_order,copy.catalog_count,copy.catalog_prev,copy.catalog_next=nil,nil,nil,nil,nil
+    copy.source_catalog_sha256=digest
+    return copy
 end
 local checks=0
 local function expect(value) checks=checks+1;assert(value,'check '..checks) end
@@ -71,6 +78,28 @@ fixture(false);state.bad_quote=true;result,why=resolve();expect(not result and w
 fixture(false);state.damaged=true;result,why=resolve();expect(not result and why=='not_saved' and state.prepared==0)
 fixture(false);state.replace_after_prepare=true;result,why=resolve();expect(not result and why=='not_saved' and state.prepared==1)
 fixture(false);state.source={};result,why=resolve();expect(not result and why=='source_changed')
+local source_without_ref=with_no_sidecar(source,'catalog')
+local target_without_ref=with_no_sidecar(target,'catalog')
+fixture(false);state.source=source_without_ref
+result=resolve(source_without_ref);expect(result and result.entry==target and state.prepared==1)
+fixture(false);state.rows={target_without_ref}
+result=resolve();expect(result and result.entry==target_without_ref and state.prepared==1)
+fixture(false);state.source=source_without_ref;state.rows={target_without_ref}
+result=resolve(source_without_ref);expect(result and result.entry==target_without_ref and state.prepared==1)
+fixture(false);state.source=with_no_sidecar(source)
+result,why=resolve(state.source);expect(not result and why=='catalog_missing' and state.prepared==0)
+fixture(false);state.rows={with_no_sidecar(target),with_no_sidecar(target,'different')}
+result,why=resolve();expect(not result and why=='not_saved' and state.prepared==0)
+fixture(false);state.source=with_no_sidecar(source,'different')
+result,why=resolve(source_without_ref);expect(not result and why=='source_changed' and state.prepared==0)
+local conflicting_source=with_no_sidecar(source,'different')
+conflicting_source.catalog_sha256=source.catalog_sha256
+fixture(false);state.source=conflicting_source
+result,why=resolve(conflicting_source);expect(not result and why=='catalog_changed' and state.prepared==0)
+fixture(true);state.source=source_without_ref;state.rows={}
+result=resolve(source_without_ref);expect(result and state.built==1 and state.prepared==1)
+fixture(true);state.source=source_without_ref;state.rows={};table.remove(state.catalog.chapters,1)
+result,why=resolve(source_without_ref);expect(not result and why=='catalog_changed' and state.built==0)
 fixture(false);state.valid=false;result,why=resolve();expect(not result and why=='invalid')
 fixture(false);state.rows={target,{book_id='41',chapter_uid='3',book_version=3,catalog_sha256='catalog',catalog_count=2,source_sha256='different'}}
 result,why=resolve();expect(not result and why=='ambiguous' and state.prepared==0)
@@ -97,6 +126,10 @@ local function edition(changes)
     for key,value in pairs(changes) do copy[key]=value end
     return copy
 end
+fixture(false);state.rows={edition{source_catalog_sha256='different'},edition{catalog_count=3}}
+result,why=resolve();expect(not result and why=='not_saved' and state.prepared==0)
+fixture(false);state.rows={target_without_ref,edition{source_sha256='other'}}
+result,why=resolve();expect(not result and why=='ambiguous' and state.prepared==0)
 fixture(false);state.need_online=true;result,why=detached()
 expect(not result and why=='not_saved' and state.prepared==1 and state.built==0)
 fixture(false);result,why=Target.resolve_saved({},settings,{},'41',
