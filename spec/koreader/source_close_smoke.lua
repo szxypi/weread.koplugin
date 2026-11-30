@@ -1,7 +1,7 @@
 -- Close an actual native document, then finish only against mock HTTP.
 return function(reader,plugin,pump,clean_popups)
     assert(plugin.settings.mock_endpoint and plugin.settings.mock_endpoint:match('^http://127%.0%.0%.1:%d+$'))
-    local Json=require('json')
+    local Json,ffi=require('json'),require('ffi')
     local id=assert(plugin:detectWeReadBook())
     clean_popups(reader)
     local preclose_comparison,preclose_local_choice=false,false
@@ -33,7 +33,11 @@ return function(reader,plugin,pump,clean_popups)
     assert(candidate.chapter_offset==point.chapter_offset and candidate.summary)
     assert(plugin.progress_sync.dirty,'native movement did not mark close intent dirty')
     local checkpoint={path=reader.document.file,xpointer=reader.document:getXPointer(),page=reader:getCurrentPage(),chapter_uid=point.chapter_uid}
-    local closed,posts,reads=false,0,0
+    pcall(ffi.cdef,'void *mmap(void *, unsigned long, int, int, int, long);')
+    local memory=ffi.C.mmap(nil,4096,3,0x21,-1,0);assert(memory~=ffi.cast('void *',-1))
+    local counters=ffi.cast('int *',memory)
+    local parent=tonumber(ffi.C.getpid())
+    local closed=false
     local recover=os.getenv('WEREAD_TEST_SOURCE_RECOVERY')=='1'
     local function mock_request(path,data)
         local HTTP,LTN=require('socket.http'),require('ltn12')
@@ -65,12 +69,13 @@ return function(reader,plugin,pump,clean_popups)
     function plugin.client:request(options)
         if options.url=='https://weread.qq.com/web/book/read' then
             assert(closed,'close upload did not wait for independent source preparation')
+            assert(tonumber(ffi.C.getpid())~=parent,'close upload blocked the reader process')
             assert(plugin.source_dispatch:pending(id),'close upload sent without a durable journal')
             local body=Json.decode(options.body)
             assert(body.co==candidate.chapter_offset and body.ci==candidate.chapter_idx and body.sm==candidate.summary and body.rt==0,
                 'close report did not use its frozen source point and zero duration')
-            posts=posts+1
-        elseif closed and options.url:find('/web/book/getProgress',1,true) then reads=reads+1 end
+            counters[0]=counters[0]+1
+        elseif closed and options.url:find('/web/book/getProgress',1,true) then counters[1]=counters[1]+1 end
         return original(self,options)
     end
     local document=reader.document
@@ -85,7 +90,7 @@ return function(reader,plugin,pump,clean_popups)
     reader:onClose(false);closed=true
     if save_retry then
         pump(function() return plugin._web_renewal_request and plugin._web_renewal_request.dialog end)
-        assert(posts==0 and plugin.progress_sync.uploading and service.job.state=='save_failed',
+        assert(counters[0]==0 and plugin.progress_sync.uploading and service.job.state=='save_failed',
             'closed consumer dispatched before credential save confirmation')
         blocked=false
         plugin._web_renewal_request.dialog.ok_callback()
@@ -93,6 +98,7 @@ return function(reader,plugin,pump,clean_popups)
     pump(function() return not plugin.progress_sync.uploading end)
     if save_retry then service.store.sync=original_sync;assert(service.store:read().phase=='done') end
     local saved=plugin.settings:get_book(id)
+    local posts,reads=tonumber(counters[0]),tonumber(counters[1])
     assert(posts==1 and reads>=1,'closed document did not complete one report and independent readback')
     assert(not saved.pending_upload_position and not saved.source_dispatch,'confirmed close retained stale pending state')
     assert(saved.last_uploaded_position.chapter_offset==point.chapter_offset and saved.last_uploaded_position.chapter_uid==point.chapter_uid

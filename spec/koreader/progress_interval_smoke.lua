@@ -2,7 +2,7 @@
 -- a controlled timer clock avoids spending a minute on every lifecycle case.
 return function(reader,plugin,pump,shot,clean_popups)
     assert(plugin.settings.mock_endpoint and plugin.settings.mock_endpoint:match('^http://127%.0%.0%.1:%d+$'))
-    local Json,HTTP,LTN=require('json'),require('socket.http'),require('ltn12')
+    local Json,HTTP,LTN,ffi=require('json'),require('socket.http'),require('ltn12'),require('ffi')
     local UI,Menu=require('ui/uimanager'),require('ui/widget/menu')
     local tr=require('weread.lib.plugin_util').tr
     local id=assert(plugin:detectWeReadBook())
@@ -28,17 +28,21 @@ return function(reader,plugin,pump,shot,clean_popups)
     assert(plugin.settings:get('sync').upload_interval_minutes==1 and not timer.task,'clean timer scheduled a request')
     local clock,original_now=100,timer.now
     timer.now=function() return clock end
-    local posts,zero_posts=0,0
+    pcall(ffi.cdef,'void *mmap(void *, unsigned long, int, int, int, long);')
+    local memory=ffi.C.mmap(nil,4096,3,0x21,-1,0);assert(memory~=ffi.cast('void *',-1))
+    local counters=ffi.cast('int *',memory)
+    local parent=tonumber(ffi.C.getpid())
     local original=plugin.client.request
     function plugin.client:request(options)
         if options.url=='https://weread.qq.com/web/book/read' then
-            posts=posts+1
+            assert(tonumber(ffi.C.getpid())~=parent,'timed upload blocked the reader process')
+            counters[0]=counters[0]+1
             local body=Json.decode(options.body)
             assert(plugin.source_dispatch:pending(id),'timed HTTP dispatched before journal')
             if body.rt~=nil then
-                local point=assert(plugin.source_position:current())
-                assert(body.rt==0 and body.co==point.chapter_offset,'timed upload added duration or used estimated coordinates')
-                zero_posts=zero_posts+1
+                local target=assert(plugin.settings:get_book(id).source_dispatch).position
+                assert(body.rt==0 and body.co==target.chapter_offset,'timed upload added duration or used estimated coordinates')
+                counters[1]=counters[1]+1
             end
         end
         return original(self,options)
@@ -68,17 +72,17 @@ return function(reader,plugin,pump,shot,clean_popups)
     end
     local before=http_count()
     for _i=1,3 do UI:shiftScheduledTasksBy(-1e9);UI:setInputTimeout(0);UI:handleInput() end
-    assert(posts==0 and timer.task and clock<timer.due,'accelerated UI fired before timer deadline')
+    assert(counters[0]==0 and timer.task and clock<timer.due,'accelerated UI fired before timer deadline')
     assert(before==http_count(),'waiting timer made HTTP requests')
     due();pump(function() return not timer.cycle and not sync.uploading end)
-    assert(zero_posts==1 and not timer.task and not sync.dirty and not plugin.source_dispatch:pending(id),
+    assert(counters[1]==1 and not timer.task and not sync.dirty and not plugin.source_dispatch:pending(id),
         'timed upload did not confirm and stop after one changed position')
-    local successful_posts=posts
+    local successful_posts=counters[0]
     -- A confirmed periodic report can leave the local movement dirty while
     -- the cloud already contains it. The timer must compare rather than post.
     sync.dirty=true;timer:refresh();due()
     pump(function() return not timer.cycle end)
-    assert(posts==successful_posts and not timer.task and not sync.dirty,'equal cloud position was uploaded twice')
+    assert(counters[0]==successful_posts and not timer.task and not sync.dirty,'equal cloud position was uploaded twice')
 
     move();due()
     pump(function() return sync.uploading and plugin.source_position.preview_worker and plugin.source_position.preview_worker.job end)
@@ -86,13 +90,13 @@ return function(reader,plugin,pump,shot,clean_popups)
     items[1].callback()
     pump(function() return require('ffi/util').isSubProcessDone(cancelled_pid) end)
     for _i=1,4 do UI:shiftScheduledTasksBy(-1e9);UI:setInputTimeout(0);UI:handleInput() end
-    assert(not timer.task and not timer.cycle and not sync.uploading and posts==successful_posts,
+    assert(not timer.task and not timer.cycle and not sync.uploading and counters[0]==successful_posts,
         'disabled preparation sent a late upload')
     assert(plugin.settings:get_book(id).pending_upload_position,'disabled timer discarded local intent')
 
     items[2].callback();request('/__control',{progress_offset_delta=1})
     due();pump(function() return sync.state=='awaiting_choice' end)
-    assert(posts==successful_posts and not sync.verified,'timer overwrote a changed cloud position')
+    assert(counters[0]==successful_posts and not sync.verified,'timer overwrote a changed cloud position')
     local choice=assert(UI:getTopmostVisibleWidget())
     assert(choice.cancel_text==tr('Keep KOReader progress'),'changed cloud did not open the normal sync choice')
     shot('progress-interval-cloud-choice');UI:close(choice)
@@ -103,18 +107,18 @@ return function(reader,plugin,pump,shot,clean_popups)
     if choice and choice.cancel_text==tr('Keep KOReader progress') then choice.cancel_callback();UI:close(choice) end
     pump(function() return not sync.uploading end)
     assert(sync.verified and not timer.task)
-    successful_posts=posts
+    successful_posts=counters[0]
 
     move();request('/__control',{progress_confirmation='noack'});due()
     pump(function() return not sync.uploading and not timer.cycle end)
-    assert(zero_posts==3 and plugin.source_dispatch:pending(id) and not sync.verified,
+    assert(counters[1]==3 and plugin.source_dispatch:pending(id) and not sync.verified,
         'unknown timed write lost its journal or retained automatic authority')
     assert(UI:getTopmostVisibleWidget().text==tr('The cloud position could not be confirmed.\nYour local position is kept. This upload will not be sent again automatically. Please sync again later to compare positions.'),
         'unknown timed write did not explain how to recover')
-    local unknown_posts=posts
+    local unknown_posts=counters[0]
     clock=clock+600
     for _i=1,4 do UI:shiftScheduledTasksBy(-1e9);UI:setInputTimeout(0);UI:handleInput() end
-    assert(posts==unknown_posts and posts==successful_posts+1,'unknown timed write was replayed')
+    assert(counters[0]==unknown_posts and counters[0]==successful_posts+1,'unknown timed write was replayed')
     request('/__control',{progress_confirmation='plain'})
     clean_popups(reader);assert(plugin:onWeReadSyncProgress());pump(function() return not sync.pulling end)
     assert(sync.verified and not plugin.source_dispatch:pending(id),'read-only comparison did not restore timer session')
