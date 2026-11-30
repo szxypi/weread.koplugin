@@ -78,7 +78,8 @@ package.loaded['weread.lib.native_chapter_source']={fetch=function(_,_,grant,boo
         and options.expected_catalog.book_version==7 and options.expected_catalog.reading_catalog_sha256=='catalog')
     source_requests=source_requests+1;return remote_source
 end}
-package.loaded['weread.lib.native_direct_cache']={identify=function()
+local same_edition=require('weread.lib.native_direct_cache').same_edition
+package.loaded['weread.lib.native_direct_cache']={same_edition=same_edition,identify=function()
     identifications=identifications+1;return available
 end,read_raw_source=function(_,_,format)
     reads=reads+1
@@ -137,6 +138,13 @@ remote_source.body=original:gsub('</body>','<p>A later edition.</p></body>')
 expect(not resume(hint.target),'the same quote in a changed chapter was accepted for the old EPUB')
 remote_source.body=original;remote_source.reading_catalog_sha256='new-catalog'
 expect(not resume(hint.target),'a changed catalog was accepted for the old EPUB')
+available={book_id='42',chapter_uid='38',book_version=7,source_sha256=checked.source_sha256,
+    source_catalog_sha256='catalog',file_id='file'}
+remote_source.reading_catalog_sha256='catalog'
+expect(resume(hint.target) and recheck(),'native resume could not use the pinned download without its chapter record')
+available.catalog_sha256='new-catalog'
+expect(not resume(hint.target) and calls==0,'native resume accepted conflicting download metadata')
+available=checked
 
 local prefix='\239\187\191原文😀\r\n\t'
 quote='Unique <literal> &amp; text in a TXT chapter'

@@ -109,6 +109,13 @@ def frame(child, marker, case=None):
     return json.loads(lines[0][len(marker):])
 
 
+READ_ENTRIES = ('details_txt_start', 'shelf_txt_start', 'details_txt_exact', 'shelf_txt_exact',
+                'shelf_txt_missing', 'details_txt_wrong', 'details_txt', 'shelf_txt', 'details_preferred',
+                'shelf_preferred', 'details', 'details_exact', 'details_new', 'catalog', 'catalog_pending',
+                'shelf', 'shelf_new', 'shelf_partial', 'shelf_partial_offline', 'shelf_legacy', 'shelf_missing_catalog',
+                'shelf_txt_missing_catalog')
+
+
 def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
     with tempfile.TemporaryDirectory(prefix='weread-native-read-entry-', dir='/dev/shm') as directory:
         root = Path(directory)
@@ -127,20 +134,22 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
         server.image_requests = server.tar_requests = 0
         partial = entry in ('shelf_partial', 'shelf_partial_offline')
         legacy = entry == 'shelf_legacy'
+        missing_catalog = entry.endswith('_missing_catalog')
+        cached_target = legacy or missing_catalog
         offline_shelf = entry == 'shelf_partial_offline'
         server.txt_chapter = '_txt' in entry
         server.txt_start = entry in ('shelf_txt_start', 'details_txt_start')
         raw_txt = TXT_START_BODY if server.txt_start else TXT_BODY
-        exact_txt = server.txt_chapter and entry.endswith(('_exact', '_missing', '_wrong', '_start'))
+        exact_txt = server.txt_chapter and (missing_catalog or entry.endswith(('_exact', '_missing', '_wrong', '_start')))
         missing_txt = entry == 'shelf_txt_missing'
         server.wrong_txt_offset = entry == 'details_txt_wrong'
         unread = (server.txt_chapter and not exact_txt) or entry in ('details_new', 'shelf_new')
         prefer_eink = entry in ('details_preferred', 'shelf_preferred')
         server.cloud_chapter = '38' if exact_txt or prefer_eink or entry in (
-            'details', 'details_exact', 'shelf', 'shelf_partial', 'shelf_legacy') else None
+            'details', 'details_exact', 'shelf', 'shelf_partial', 'shelf_legacy', 'shelf_missing_catalog') else None
         if unread:
             server.cloud_chapter = '0'
-        server.exact_resume = exact_txt or prefer_eink or entry in ('details_exact', 'shelf_partial', 'shelf_legacy')
+        server.exact_resume = exact_txt or prefer_eink or cached_target or entry in ('details_exact', 'shelf_partial')
         server.progress_requests = server.search_requests = 0
         uid = '37' if unread else server.cloud_chapter or '37'
         payload = dict(credentials=dict(vid='12345678', accessToken='synthetic-access',
@@ -155,21 +164,23 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
             payload.update(cloud_excerpt=TXT_START_EXCERPT if server.txt_start else TXT_EXCERPT,
                            txt_start_fixture=server.txt_start, wrong_cloud_offset=server.wrong_txt_offset,
                            missing_txt_resume_source=missing_txt)
-        if partial or legacy:
+        if partial or cached_target:
             seed = dict(credentials=payload['credentials'], mock_endpoint=payload['mock_endpoint'],
-                        mode='two' if legacy else 'single', plugin_profile=True)
+                        mode='two' if cached_target else 'single', plugin_profile=True)
             child = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_direct_nav_prepare.lua'),
                                     str(REPO)], input=json.dumps(seed), text=True, env=env, cwd=runtime,
                                    capture_output=True, timeout=90)
-            saved = Path(frame(child, 'WEREAD_DIRECT_NAV_PREPARED=')[uid if legacy else '37'])
-            expected_seed = ['37', '38'] if legacy else ['37']
+            saved = Path(frame(child, 'WEREAD_DIRECT_NAV_PREPARED=')[uid if cached_target else '37'])
+            expected_seed = ['37', '38'] if cached_target else ['37']
             assert saved.is_file() and server.chapters == expected_seed and server.valid and not server.leaked
             server.chapters.clear()
             payload.update(require_cached=True, offline=offline_shelf)
-            if legacy:
+            if cached_target:
                 epub_sha256 = hashlib.sha256(saved.read_bytes()).hexdigest()
-                original = saved.parent/'native-source.txt'
+                original = saved.parent/('catalog.txt' if missing_catalog else 'native-source.txt')
                 original.unlink()
+            if missing_catalog:
+                payload['preserve_cloud_position'] = True
         if server.cloud_chapter is not None:
             payload['cloud_chapter_uid'] = server.cloud_chapter
         if server.exact_resume:
@@ -187,13 +198,18 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
         result = frame(child, 'WEREAD_DIRECT_HOME_FULL=', entry)
         assert result['ok'] and result['source_matches'] and Path(result['path']).is_file()
         assert server.search_requests == int(entry == 'details_preferred')
-        chapter_requests = [] if offline_shelf else [uid, uid] if missing_txt else [uid]
+        chapter_requests = [] if offline_shelf or missing_catalog else [uid, uid] if missing_txt else [uid]
         assert server.chapters == chapter_requests and server.valid and not server.leaked
         if partial:
             assert (Path(result['path']) == saved) == offline_shelf
-        if legacy:
+        if cached_target:
             assert Path(result['path']) == saved and hashlib.sha256(saved.read_bytes()).hexdigest() == epub_sha256
             assert not original.exists()
+        if missing_catalog:
+            assert result['cloud_position_verified']
+            book_format = 'TXT' if server.txt_chapter else 'EPUB'
+            print(f'PASS: {book_format} shelf resume reused the downloaded chapter without its catalog record at {width}x{height}',
+                  flush=True)
         if server.txt_chapter:
             assert server.image_requests == server.tar_requests == 0
             assert not Path(result['path']).with_name('native-source.txt').exists()
@@ -207,7 +223,7 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
         if server.wrong_txt_offset:
             expected_reads = 2
         assert server.progress_requests == expected_reads
-        if payload['read_entry'] in ('details', 'catalog') or server.txt_chapter:
+        if payload['read_entry'] in ('details', 'catalog') or server.txt_chapter or missing_catalog:
             mode = {'details': 'detail_read_saved', 'catalog': 'detail_catalog_saved', 'shelf': 'reopen'}[payload['read_entry']]
             offline = dict(mode=mode, path=result['path'])
             child = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_home_resume_probe.lua'), str(REPO)],
@@ -218,7 +234,8 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
 
 def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoint_retry_only=False,
         catalog_selection_only=False, mixed_navigation_only=False, paused_resume_only=False, archive=None,
-        duplicate_only=False, sidecar_only=False):
+        duplicate_only=False, sidecar_only=False, read_entries=None):
+    read_entries_only = read_entries_only or bool(read_entries)
     standard_modes = ('standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads')
     paused_cases = ('paused_home_standard', 'paused_home_selected', 'paused_home_damaged', 'paused_downloads_mixed',
                     'paused_home_index', 'paused_home_index_selected', 'paused_home_index_incomplete',
@@ -252,10 +269,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
             for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
                 if not (offline_fallback_only or checkpoint_retry_only or catalog_selection_only or mixed_navigation_only
                         or paused_resume_only or duplicate_only or sidecar_only):
-                    for entry in ('details_txt_start', 'shelf_txt_start', 'details_txt_exact', 'shelf_txt_exact',
-                                  'shelf_txt_missing', 'details_txt_wrong', 'details_txt', 'shelf_txt', 'details_preferred',
-                                  'shelf_preferred', 'details', 'details_exact', 'details_new', 'catalog', 'catalog_pending',
-                                  'shelf', 'shelf_new', 'shelf_partial', 'shelf_partial_offline', 'shelf_legacy'):
+                    for entry in read_entries or READ_ENTRIES:
                         check_read_entry(runtime, candidate, server, width, height, dpi, entry)
                 server.cloud_chapter = None
                 if read_entries_only:
@@ -401,6 +415,9 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                             assert marker.read_text() == expected
                     assert standard_path.read_bytes() == standard_bytes
                     assert server.chapters == ['37', '38'] and server.valid and not server.leaked
+        if read_entries:
+            print('PASS: selected read entries at both screen sizes')
+            return
         if checkpoint_retry_only:
             print('PASS: installed E-Ink reader recovered offline positions after SQLite contention during reading and sleep at both sizes')
             print('PASS: E-Ink reconnect retried the local checkpoint without turning pages and reopened offline at both sizes')
@@ -462,6 +479,7 @@ if __name__ == '__main__':
     parser.add_argument('--candidate', type=Path, help='use an existing release archive')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--read-entries-only', action='store_true')
+    modes.add_argument('--read-entry', choices=READ_ENTRIES, action='append')
     modes.add_argument('--offline-fallback-only', action='store_true')
     modes.add_argument('--checkpoint-retry-only', action='store_true')
     modes.add_argument('--catalog-selection-only', action='store_true')
@@ -472,4 +490,4 @@ if __name__ == '__main__':
     args=parser.parse_args()
     run(args.koreader.resolve(), args.read_entries_only, args.offline_fallback_only, args.checkpoint_retry_only,
         args.catalog_selection_only, args.mixed_navigation_only, args.paused_resume_only, args.candidate,
-        args.duplicate_only, args.sidecar_only)
+        args.duplicate_only, args.sidecar_only, args.read_entry)

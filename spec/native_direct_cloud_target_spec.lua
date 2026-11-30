@@ -6,9 +6,11 @@ local stamp=string.rep('a',64);local catalog_sha=string.rep('c',64)
 local entry={book_id='42',chapter_uid='37',chapter_idx=2,book_version=7,catalog_sha256=catalog_sha}
 local target={book_id='42',chapter_uid='38',chapter_idx=3,chapter_offset=50,stamp=stamp}
 local native={scope={vid='123'},credentials={vid='123'},fingerprint='synthetic'};local web={}
-local row={chapterUid='38',chapterIdx=3,downloadable=true}
-local catalog={book_id='42',version=7,reading_digest=catalog_sha,chapters={row}}
-local cached={book_id='42',chapter_uid='38',chapter_idx=3,book_version=7,catalog_sha256=catalog_sha,source_sha256=digest}
+local row={chapterUid='38',chapterIdx=3,downloadable=true,catalog_count=2,catalog_order=2,catalog_prev='37'}
+local current_row={chapterUid='37',chapterIdx=2,downloadable=true}
+local catalog={book_id='42',version=7,reading_digest=catalog_sha,chapters={current_row,row}}
+local cached={book_id='42',chapter_uid='38',chapter_idx=3,book_version=7,catalog_sha256=catalog_sha,source_sha256=digest,
+    catalog_count=2,catalog_order=2,catalog_prev='37'}
 local published=cached
 local live=true;local cloud_count=0;local source_count=0;local build_count=0;local cache_hit=true
 local target_identifications=0
@@ -19,7 +21,7 @@ package.preload['weread.lib.native_authorization']=function() return {new=functi
 package.preload['weread.lib.native_book_catalog']=function() return {read=function() return catalog end} end
 package.preload['weread.ui.native_direct_reading']=function() return {project=function(model)
     if duplicate then return {book_id='42',version=7,reading_digest=catalog_sha,
-        chapters={row,{chapterUid='39',chapterIdx=3,downloadable=true}}} end
+        chapters={current_row,row,{chapterUid='39',chapterIdx=3,downloadable=true}}} end
     return model
 end} end
 package.preload['weread.lib.native_direct_cloud']=function() return {
@@ -36,7 +38,8 @@ package.preload['weread.lib.native_direct_cloud']=function() return {
         return {target=target,anchor={co=target.chapter_offset}}
     end,
 } end
-package.preload['weread.lib.native_chapter_source']=function() return {fetch=function()
+package.preload['weread.lib.native_chapter_source']=function() return {fetch=function(_,_,_,_,_,options)
+    assert(options.expected_catalog.book_version==7 and options.expected_catalog.reading_catalog_sha256==catalog_sha)
     source_count=source_count+1
     return {is_text=false,book_version=7,reading_catalog_sha256=catalog_sha,body=source_mismatch and body..'x' or body}
 end} end
@@ -69,6 +72,19 @@ local result=resolve();local reason
 expect(result and result.reused and result.path=='/target' and cloud_count==2 and source_count==1 and build_count==0
     and target_identifications==0,
     'verified cached chapter was not selected')
+entry.source_catalog_sha256,entry.catalog_sha256=catalog_sha,nil
+cached.source_catalog_sha256,cached.catalog_sha256=catalog_sha,nil
+cached.catalog_count,cached.catalog_order,cached.catalog_prev=nil,nil,nil
+result=resolve()
+expect(result and result.reused and result.path=='/target' and source_count==1 and build_count==0,
+    'the downloaded chapter was ignored when both chapter records were missing')
+entry.source_catalog_sha256=string.rep('e',64);result,reason=resolve()
+expect(not result and reason=='catalog_changed' and build_count==0 and source_count==0,
+    'the saved current chapter accepted a new catalog')
+entry.source_catalog_sha256=catalog_sha
+cached.catalog_sha256=string.rep('e',64);result,reason=resolve()
+expect(not result and reason=='source_changed','the target accepted conflicting catalog evidence')
+cached.catalog_sha256=nil
 cache_hit=false;result=resolve();expect(result and result.reused==false and build_count==1 and target_identifications==0,
     'downloaded chapter did not reuse its publication proof')
 published=nil;result,reason=resolve()

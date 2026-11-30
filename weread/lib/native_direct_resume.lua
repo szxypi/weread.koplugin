@@ -60,7 +60,8 @@ local function verify_entry(settings,entry,file,native,current,wanted)
     end
     local pinned=Cache.identify(settings,native.scope.vid,file,active)
     if not M.matches_entry(pinned,wanted) or pinned.file_id~=entry.file_id or pinned.book_version~=entry.book_version
-        or pinned.source_sha256~=entry.source_sha256 or pinned.catalog_sha256~=entry.catalog_sha256 then
+        or pinned.source_sha256~=entry.source_sha256 or not (entry.source_catalog_sha256 or entry.catalog_sha256)
+        or not (pinned.source_catalog_sha256 or pinned.catalog_sha256) or not Cache.same_edition(entry,pinned) then
         return nil
     end
     return pinned,active
@@ -82,12 +83,13 @@ local function chapter_source(client,settings,pinned,file,native,active)
     if raw then return raw,'web_xhtml' end
     raw=Cache.read_raw_source(file,pinned,'txt')
     if raw then return raw,'web_txt' end
+    local catalog_digest=pinned.source_catalog_sha256 or pinned.catalog_sha256
     local source,reason=require('weread.lib.native_chapter_source').fetch(client,settings,native,
         pinned.book_id,pinned.chapter_uid,{is_current=active,expected_catalog={
-            book_version=pinned.book_version,reading_catalog_sha256=pinned.catalog_sha256}})
+            book_version=pinned.book_version,reading_catalog_sha256=catalog_digest}})
     if not source then return nil,reason end
     if source.book_id~=pinned.book_id or source.chapter_uid~=pinned.chapter_uid
-        or source.book_version~=pinned.book_version or source.reading_catalog_sha256~=pinned.catalog_sha256
+        or source.book_version~=pinned.book_version or source.reading_catalog_sha256~=catalog_digest
         or type(source.is_text)~='boolean' or type(source.body)~='string' or #source.body<1 or #source.body>Coordinates.MAX_BYTES
         or Crypto.sha256_hex(source.body)~=pinned.source_sha256 or not active() then return nil,'unavailable' end
     return source.body,source.is_text and 'web_txt' or 'web_xhtml'

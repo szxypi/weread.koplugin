@@ -256,7 +256,7 @@ MODES=('match','mismatch','move','cloud','cloud_cancel','cloud_move','cloud_chan
        'preview','preview_changed','preview_web_changed','preview_missing',
        'upload','upload_cancel','upload_changed','upload_lost_ack','upload_missing_before','upload_missing_after',
        'upload_initial_time','upload_initial_zero','upload_initial_noack','upload_initial_changed','upload_initial_recorded','upload_initial_tts',
-       'cross_cached','cross_download','cross_changed','cross_after_switch','cross_denied','cross_unlocatable',
+       'cross_cached','cross_cached_no_catalog','cross_download','cross_changed','cross_after_switch','cross_denied','cross_unlocatable',
        'interval','interval_conflict','interval_noack','interval_move','interval_offline',
        'interval_close','interval_close_conflict','interval_close_noack','interval_close_offline','interval_close_reopen',
        'selection_direct','selection_direct_mismatch','selection_direct_move','selection_direct_mark','selection_direct_thought',
@@ -289,12 +289,18 @@ def run(runtime,modes=MODES,plain_text=False):
                         payload=dict(credentials=creds,mock_endpoint='http://127.0.0.1:'+str(server.server_port),
                             mode=mode,plain_text=plain_text)
                         server.mode='cross_denied' if mode=='cross_denied' else 'match';server.calls=[];server.leaked=False;server.valid=True
+                        missing_catalog=mode=='cross_cached_no_catalog'
+                        preparation=dict(payload,mode='cross_cached') if missing_catalog else payload
                         child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_position_prepare.lua'),str(REPO)],
-                            input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
+                            input=json.dumps(preparation),text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
                         prepared=frame(child,'WEREAD_POSITION_PREPARED=');path=prepared['path'];assert Path(path).is_file()
                         payload['second']=prepared.get('second')
                         payload['path']=path;server.mode=mode;server.calls=[];server.cloud_offset=server.start_offset;server.cloud_summary=server.start_summary
                         server.mark=None;server.review=None
+                        if missing_catalog:
+                            catalog_records=[Path(prepared[name]).with_name('catalog.txt') for name in ('path','second')]
+                            for record in catalog_records:
+                                record.unlink()
                         if mode in ('selection_direct_mismatch','selection_direct_move','selection_direct_auth_expired',
                                     'selection_direct_web_expired','selection_direct_limited','selection_direct_service_unavailable'):
                             source='native-plain-source.txt' if plain_text else 'native-source.txt'
@@ -305,6 +311,9 @@ def run(runtime,modes=MODES,plain_text=False):
                         if child.returncode:
                             print(f'{width}x{height} {mode}: {server.calls}')
                         result=frame(child,'WEREAD_POSITION_READER=');assert result['ok'] and result['mode']==mode
+                        if missing_catalog:
+                            assert not any(record.exists() for record in catalog_records)
+                            print(f'PASS: reused the cloud target chapter without catalog records at {width}x{height}',flush=True)
                         if mode=='selection_direct':
                             assert not any(path=='/book/chapterdownload' or path.startswith('/web/') for _,_,path in server.calls)
                             if plain_text:
@@ -342,7 +351,7 @@ if __name__=='__main__':
     parser.add_argument('--txt',action='store_true')
     args=parser.parse_args()
     txt_modes=('match','mismatch','preview','upload','upload_cancel','upload_changed','upload_lost_ack',
-               'upload_initial_zero','interval','interval_close','cloud','cross_cached','cross_download',
+               'upload_initial_zero','interval','interval_close','cloud','cross_cached','cross_cached_no_catalog','cross_download',
                'selection_direct','selection_direct_mismatch','selection_direct_bookmark_roundtrip',
                'selection_direct_mark','selection_direct_thought','selection_direct_thought_draft')
     run(args.koreader.resolve(),args.mode or (txt_modes if args.txt else MODES),args.txt)

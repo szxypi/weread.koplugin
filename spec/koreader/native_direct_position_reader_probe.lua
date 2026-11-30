@@ -840,7 +840,9 @@ elseif input.mode=='cloud_other' or input.mode:find('^cross_') then
             local matches=assert(Reader.instance.document:findAllText('Target paragraph 0100',false,0,3,false,0))
             assert(#matches==1 and matches[1].start and Reader.instance.document:isXPointerInCurrentPage(matches[1].start),
                 'the independently identified cloud target is not on the opened page')
-            if input.mode=='cross_cached' then assert(Reader.instance.document.file==input.second) end
+            if input.mode=='cross_cached' or input.mode=='cross_cached_no_catalog' then
+                assert(Reader.instance.document.file==input.second,'cloud navigation did not use the verified download')
+            end
         end
     end
 else

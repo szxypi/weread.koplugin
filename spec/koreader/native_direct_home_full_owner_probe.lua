@@ -357,7 +357,7 @@ end
 assert(entry.book_id==input.book_id and entry.chapter_uid==input.uid and entry.book_version==input.book_version
     and entry.source_sha256==input.source_sha256 and not reader.weread:detectWeReadBook())
 local anchor
-if live_cloud or input.plain_text and input.exact_resume and not input.wrong_cloud_offset then
+if live_cloud or input.preserve_cloud_position or input.plain_text and input.exact_resume and not input.wrong_cloud_offset then
     anchor=assert(reader.document:getXPointer())
 else
     if reader.document:getPageCount()<2 then assert(reader.font:onSetFontSize(48));UI:forceRePaint() end
