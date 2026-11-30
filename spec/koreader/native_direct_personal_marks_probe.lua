@@ -7,6 +7,9 @@ G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua');G_de
 G_reader_settings:saveSetting('extra_plugin_paths',{home..'/plugins'})
 local Device=require('device');require('document/canvascontext'):init(Device)
 local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
+local probe_dir=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+local block_network=dofile(probe_dir..'offline_network_guard.lua')
+if input.offline then assert(block_network()) end
 local settings=require('weread.lib.settings'):new()
 settings:set('account',{user_vid=input.credentials.vid,name='Synthetic',login_method='qr'})
 settings:set('cookies',{wr_vid = input.credentials.vid,wr_skey = 'synthetic-web-access'});settings:flush()
@@ -94,6 +97,28 @@ diagnostic=function()
 end
 local notes=host.client:json_encode(reader.annotation.annotations)
 local state
+if input.disconnect then
+    wait(function() return require('libs/libkoreader-lfs').attributes(home..'/personal-request-held') end)
+    local active=assert(host._personal_marks)
+    if input.disconnect=='source' then
+        assert(active.job and active.job.source_cursor,'source request was not owned by the overlay')
+        local file=assert(io.open(home..'/verified-source-backup','rb'));local raw=file:read('*a');file:close()
+        assert(require('weread.lib.native_direct_mark_source_store'):new(host.library_db):write(active.entry,raw,'web_xhtml'))
+    else
+        assert(active.loading_remote==input.disconnect,'held request was not owned by its snapshot load')
+    end
+    local pid=assert(active.worker.job).pid
+    local page=reader:getCurrentPage();local viewport=reader.document:getXPointer()
+    input.offline=true
+    assert(block_network())
+    host:onNetworkDisconnected()
+    assert(active.disconnected and not active.loading_remote and (not active.worker.job or active.worker.job.pid~=pid),
+        'disconnect retained the network worker')
+    wait(function() return require('ffi/util').isSubProcessDone(pid) end)
+    wait(function() return active.complete end)
+    assert(reader:getCurrentPage()==page and reader.document:getXPointer()==viewport,
+        'switching to saved marks moved the reader')
+end
 if input.expect_missing then
     wait(function() state=host._personal_marks;return state and state.loaded and not state.loading and not state.job and not state.task end)
     assert(#state.records==0 and #state.bookmarks==0,'corrupt cached source displayed')
@@ -156,6 +181,7 @@ else
     if gate then
         local beat=false;UI:scheduleIn(.1,function() beat=true end)
         wait(function() return beat and gate[0]==1 end)
+        host:onNetworkDisconnected()
         assert(state.saved_note_open and not host._my_marks_owner,'the interface did not respond during the local read')
         local viewport=reader.document:getXPointer()
         reader.rolling:onGotoPage(reader.document:getCurrentPage()==1 and 2 or 1);UI:forceRePaint()

@@ -24,10 +24,15 @@ end
 local function cancel_note_open(host,s)
     if s.saved_note_open then require('weread.ui.my_cloud_marks').cancel_saved(host,s) end
 end
-local function cancel_lane(lane)
-    lane.generation=lane.generation+1;lane.job=nil;lane.loading=false
-    if lane.task then UI:unschedule(lane.task);lane.task=nil end
+local function cancel_worker(lane)
+    -- Disconnects can invalidate a worker reply without invalidating note taps.
+    lane.worker_generation=(lane.worker_generation or 0)+1
     if lane.worker then lane.worker:cancel() end
+end
+local function cancel_lane(lane)
+    lane.generation=lane.generation+1;lane.job=nil;lane.loading=false;lane.loading_remote=nil
+    if lane.task then UI:unschedule(lane.task);lane.task=nil end
+    cancel_worker(lane)
 end
 local function cancel_work(host,s)
     cancel_note_open(host,s)
@@ -91,9 +96,9 @@ end
 local function worker(host,s,task,callback,lane)
     lane=lane or s
     lane.worker=lane.worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=8*1024*1024}
-    local generation=lane.generation
+    local generation=lane.worker_generation
     local ok,started=pcall(lane.worker.start,lane.worker,task,function(result)
-        if current(host,s) and not s.suspended and generation==lane.generation then callback(result) end
+        if current(host,s) and not s.suspended and generation==lane.worker_generation then callback(result) end
     end)
     return ok and started
 end
@@ -122,17 +127,20 @@ batch=function(host,s,job)
         return
     end
     local rows={};for i=job.cursor,math.min(#job.rows,job.cursor+Task.BATCH-1) do rows[#rows+1]=job.rows[i] end
+    local fetch_source=s.direct and not job.drafts and not s.disconnected
+    if fetch_source then job.source_cursor=job.cursor end
     job.cursor=job.cursor+#rows
     local started=worker(host,s,function()
         if s.direct then
             local online
-            if not job.drafts then online=function() return host.isNetworkOnline and host:isNetworkOnline() or false end end
+            if fetch_source then online=function() return host.isNetworkOnline and host:isNetworkOnline() or false end end
             return Task.prepare_direct(host.client,host.settings,host.library_db,s.file,job.entry,job.metadata,rows,online,
                 job.drafts and job.entry.source_sha256 or nil)
         end
         return Task.prepare(s.file,s.book,job.metadata,rows)
     end,function(result)
         if not same_job(host,s,job) then return end
+        job.source_cursor=nil
         if type(result)~='table' or result.metadata~=job.metadata or type(result.rows)~='table' then lane.job=nil;return end
         if s.direct then
             if result.format~='web_xhtml' and result.format~='web_txt' or lane.source_format and result.format~=lane.source_format then
@@ -238,7 +246,7 @@ end
 -- worker, without cancelling the currently visible notes or their preparation.
 local function probe_network(host,s)
     local now=os.time()
-    if s.probing or now<(s.next_network_probe or 0) or not host.isNetworkOnline then return end
+    if s.disconnected or s.probing or now<(s.next_network_probe or 0) or not host.isNetworkOnline then return end
     s.next_network_probe=now+NETWORK_RECHECK_SECONDS
     s.probe_worker=s.probe_worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client}
     local generation=s.generation
@@ -247,7 +255,7 @@ local function probe_network(host,s)
         return {online=host:isNetworkOnline() and true or false}
     end,function(result)
         if generation==s.generation then s.probing=false end
-        if current(host,s) and not s.suspended and not s.editing and not s.loading and enabled(host,s)
+        if not s.disconnected and current(host,s) and not s.suspended and not s.editing and not s.loading and enabled(host,s)
             and generation==s.generation and not s.remote_attempted and type(result)=='table' and result.online==true then
             cancel_work(host,s);s.loading=false;load(host,s,true)
         end
@@ -384,7 +392,9 @@ function M.update(host)
     schedule(host,s,function() batch(host,s,job) end)
 end
 load=function(host,s,online)
+    if s.disconnected then online=false end
     s.loading=true
+    s.loading_remote=online and 'marks' or nil
     if online==true then s.remote_attempted=true end
     if online=='detect' then s.next_network_probe=os.time()+NETWORK_RECHECK_SECONDS end
     local started=worker(host,s,function()
@@ -403,7 +413,7 @@ load=function(host,s,online)
         value.access_fingerprint=access and access.fingerprint or false
         return value
     end,function(result)
-        s.loading=false
+        s.loading=false;s.loading_remote=nil
         local checked_online=type(result)=='table' and result.checked_online==true
         local fingerprint=type(result)=='table' and result.access_fingerprint
         if checked_online then s.remote_attempted=true end
@@ -426,13 +436,18 @@ load=function(host,s,online)
             local ok;ok,value=pcall(Marks.validate,host.client,type(result)=='table' and result.snapshot,s.book)
             if not ok then value=nil end
         end
-        s.snapshot=value;s._mark_chapters=nil
+        local function accept(thoughts,valid)
+            s.snapshot=value;s._mark_chapters=nil
+            if valid then s.thought_snapshot=thoughts;s._thought_chapters=nil end
+            s.metadata=nil;M.update(host)
+        end
         if s.direct then
             -- Fetch separately so two independently bounded note sets cannot
             -- overflow the worker pipe when both contain many entries. Bind
             -- the second read to the first grant without copying credentials
             -- over the pipe or reading their file on the reader event loop.
             s.loading=true
+            s.loading_remote=checked_online and 'thoughts' or nil
             local started_thoughts=worker(host,s,function()
                 local access
                 if checked_online and type(fingerprint)=='string' then
@@ -441,7 +456,7 @@ load=function(host,s,online)
                 end
                 return Task.load_thoughts(host.client,host.library_db,s.book,access,checked_online)
             end,function(result_thoughts)
-                s.loading=false
+                s.loading=false;s.loading_remote=nil
                 local valid,thoughts
                 if type(result_thoughts)=='table' and result_thoughts.refreshed then
                     local saved
@@ -451,15 +466,14 @@ load=function(host,s,online)
                     valid,thoughts=pcall(require('weread.lib.my_cloud_thoughts').validate,host.client,
                         type(result_thoughts)=='table' and result_thoughts.snapshot,s.book)
                 end
-                if valid then s.thought_snapshot=thoughts;s._thought_chapters=nil end
-                s.metadata=nil;M.update(host)
+                accept(thoughts,valid)
             end)
             if started_thoughts then return end
-            s.loading=false
+            s.loading=false;s.loading_remote=nil
         end
-        s.metadata=nil;M.update(host)
+        accept()
     end)
-    if not started then s.loading=false end
+    if not started then s.loading=false;s.loading_remote=nil end
     return started
 end
 function M.attach(host)
@@ -560,8 +574,32 @@ function M.wake(host)
 end
 function M.network_connected(host)
     local s=host._personal_marks
-    if not s or not s.direct or not enabled(host,s) or s.editing then return end
+    if not s then return end
+    local retry=s.direct or s.disconnected and not s.remote_attempted
+    s.disconnected=false
+    if not retry or not enabled(host,s) or s.editing then return end
     cancel_work(host,s);s.loading=false;load(host,s,true)
+end
+function M.network_disconnected(host)
+    local s=host._personal_marks
+    if not s then return end
+    s.disconnected=true
+    if not current(host,s) then return end
+    if s.probing then s.probe_worker:cancel();s.probing=false end
+    if s.loading_remote then
+        cancel_worker(s)
+        s.loading=false;s.loading_remote=nil;s.remote_attempted=false
+        if not s.complete and enabled(host,s) and not s.editing then load(host,s,false) end
+        return
+    end
+    local job=s.job
+    if job and job.source_cursor then
+        -- Previously projected batches still match this document. Retry only
+        -- the interrupted batch, now with access limited to local sources.
+        cancel_worker(s)
+        job.cursor,job.source_cursor=job.source_cursor,nil
+        schedule(host,s,function() batch(host,s,job) end)
+    end
 end
 function M.invalidate(host)
     local s=host._personal_marks;if not s then return end

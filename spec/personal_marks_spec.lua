@@ -243,6 +243,8 @@ package.loaded['weread.lib.mark_draft']={rows=function()
     assert(in_worker,'local draft read blocked the renderer')
     draft_loads=draft_loads+1;return drafts
 end}
+local cached_marks=snapshot
+snapshot=value('unaccepted-remote-mark')
 expect(Display.attach(host));expect(tick() and #jobs==1)
 local deferred_cloud=table.remove(jobs,1)
 drain()
@@ -253,9 +255,29 @@ expect(#s.indicator.drafts==1 and #s.indicator.records==0 and s.indicator.drafts
     'offline bookmark waited for the cloud snapshot')
 for _=1,100 do Display.update(host) end
 expect(draft_loads==1,'page turns repeatedly read the draft store')
+snapshot=cached_marks
+local offline_writes,offline_checks=store.writes,network_checks
+Display.network_disconnected(host)
+expect(s.disconnected and #s.local_marks.overlay.records==1 and #s.indicator.drafts==1,
+    'disconnect hid the visible draft or its bookmark')
 deferred_cloud.callback(deferred_cloud.value);drain()
+expect(store.writes==offline_writes and network_checks==offline_checks and draft_loads==1,
+    'disconnect accepted a stale remote reply or restarted the local drafts')
+expect(s.complete and s.records[1].bookmarkId=='matching-cloud','disconnect did not draw the saved cloud snapshot')
 expect(#s.records==1 and #s.local_marks.overlay.records==0,'matching cloud highlight drew over the draft')
 expect(#s.indicator.records==1 and #s.indicator.drafts==1,'matching cloud bookmark hid the draft')
+local visible=s.records
+Display.network_connected(host)
+local second_remote=table.remove(jobs,1);expect(second_remote and s.loading_remote=='marks')
+local mark_is_current
+s.overlay.hitTestAll=function() return {s.records[1]} end
+host.showMyCloudMarks=function(_,_,options) mark_is_current=options.current;return true end
+expect(Display.tap(host,{pos={x=1,y=1}}) and mark_is_current(),'visible mark could not be opened during refresh')
+Display.network_disconnected(host);second_remote.callback(second_remote.value);drain()
+expect(s.complete and not s.loading and s.records==visible and mark_is_current() and store.writes==offline_writes,
+    'disconnect removed already displayed marks or applied the interrupted refresh')
+Display.network_connected(host);drain()
+expect(not s.disconnected and s.complete and store.writes==offline_writes+1,'reconnect did not refresh cached marks')
 s.indicator.hitTestAll=function() return {s.indicator.records[1],s.indicator.drafts[1]} end
 host.showMyCloudBookmarks=function(_,book,options)
     expect(book==state.book and options.source==s.local_marks and options.current()

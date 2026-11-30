@@ -943,6 +943,7 @@ function M:onNetworkConnected()
 end
 
 function M:onNetworkDisconnected()
+    personal_action(self,'network_disconnected')
     local note_request=package.loaded['weread.ui.cloud_note_request'];if note_request then note_request.network_disconnected(self) end
     M.cancelOfflineShelfChecks(self)
     if self.read_report then self.read_report:on_network_disconnected() end
