@@ -807,6 +807,10 @@ if os.getenv('WEREAD_TEST_READER_PROGRESS')=='1' then
     local Chapters=require('weread.lib.reader_progress_chapter')
     local Archive=require('weread.lib.source_archive')
     local lfs,ffi=require('libs/libkoreader-lfs'),require('ffi')
+    -- Other fixtures can download chapter three. This test needs a cache miss.
+    local adjacent=require('weread.lib.read_access').cached_chapter(book(current).cached_chapters,'3')
+    local parked=adjacent and lfs.attributes(adjacent,'mode')=='file' and adjacent..'.order-test'
+    if parked then assert(os.rename(adjacent,parked)) end
     local pid=tonumber(ffi.C.getpid())
     local function touch(path) assert(assert(io.open(path,'wb')):close()) end
     local function hold(label)
@@ -856,6 +860,7 @@ if os.getenv('WEREAD_TEST_READER_PROGRESS')=='1' then
     pump(function() return Reader.instance and Reader.instance.document.file==first end)
     Archive.epub_container_readable=readable
     assert(not lfs.attributes(home..'/chapter-switch-request'),'local switch tried to use the network')
+    if parked then assert(os.rename(parked,adjacent)) end
     Client.request=transport
     offline=false
     print('PASS: disconnection during chapter order and EPUB checks preserved the offline action')
