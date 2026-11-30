@@ -453,6 +453,27 @@ host,s=reader_fixture();UI.start(host,{book_id='456'},host.ui,adjacent)
 sample.reading_digest=stale_target.catalog_sha256;s.finish(1);sample.reading_digest=digest
 expect(#s.jobs==1 and s.opened==0 and s.items and s.subtitle=='The chapter list changed. Choose a chapter from the updated list.',
     'changed catalog did not require chapter selection')
+do
+    local failed={}
+    for key,value in pairs(source) do failed[key]=value end
+    failed.chapter_uid,failed.chapter_idx,failed.source_catalog_sha256='2',2,digest
+    failed.catalog_sha256,failed.catalog_order,failed.catalog_count,failed.catalog_next=nil,nil,nil,nil
+    host,s=reader_fixture();sample.reading_chapters[2].downloadable=true
+    expect(UI.start(host,{book_id='456'},host.ui,{from_reader=true,target=target,anchor=source,failed_copy=failed}),
+        'an unavailable download without its chapter record blocked online recovery')
+    s.finish(1);s.finish(2)
+    expect(s.opened==1 and expected_chapter.chapterUid=='2','online recovery lost the verified target chapter')
+    sample.reading_chapters[2].downloadable=false
+    host,s=reader_fixture()
+    source.source_catalog_sha256,source.catalog_sha256=digest,fingerprint
+    sample.reading_digest=fingerprint
+    expect(UI.start(host,{book_id='456'},host.ui,{from_reader=true,adjacent_direction=1,anchor=source}),
+        'a conflicting chapter record blocked manual catalog selection')
+    s.finish(1);sample.reading_digest=digest
+    expect(not s.page and s.items and s.subtitle=='Choose a chapter from the updated list.',
+        'a differently bound catalog suggested a neighboring chapter')
+    source.source_catalog_sha256,source.catalog_sha256=nil,digest
+end
 local cache=require('weread.lib.native_direct_cache');local pending=require('weread.lib.native_direct_pending')
 local old_list,old_valid,old_open,old_current,old_mark=cache.list,cache.valid_entry,cache.open,cache.open_current,pending.mark
 local copy_current=true

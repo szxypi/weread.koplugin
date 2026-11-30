@@ -260,7 +260,7 @@ def run_cases(runtime,server,candidate,selected):
                         print(f'PASS: offline {mode.rsplit("_",1)[1].upper()} search, batch resume, and old result recovery at {width}x{height}',flush=True)
                     elif recover_catalog:
                         assert frame(child,'WEREAD_DIRECT_CATALOG_RECOVERY=')==dict(ok=True,network_blocked=True,
-                            roundtrip=True,list_fallback=True,progress_recovered=True,
+                            roundtrip=True,list_fallback=True,progress_recovered=True,conflicting_reference_recovered=True,
                             weighted_estimate=payload['weighted_catalog'])
                         print(f'PASS: offline {mode.rsplit("_",1)[1].upper()} chapter order and progress recovery at {width}x{height}',flush=True)
                     elif mode=='full':

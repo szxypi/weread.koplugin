@@ -279,7 +279,7 @@ function M.start(host,book,view,options)
     local anchor=type(options)=='table' and options.anchor or nil
     if anchor and not Cache.valid_entry(anchor,id,scope.vid) then anchor=nil end
     local target=type(options)=='table' and options.target or nil
-    if target and (not from_reader or cached or batch or type(target)~='table' or not anchor or not anchor.catalog_sha256
+    if target and (not from_reader or cached or batch or type(target)~='table' or not anchor or not Catalog.trusted_reference(anchor)
         or target.direction~=1 and target.direction~=-1
         or target.from_uid~=anchor.chapter_uid or target.catalog_sha256~=anchor.catalog_sha256
         or target.book_version~=anchor.book_version or target.count~=anchor.catalog_count
@@ -287,11 +287,12 @@ function M.start(host,book,view,options)
         or not target.uid or target.uid~=anchor[target.direction==1 and 'catalog_next' or 'catalog_prev']) then return false end
     local failed_copy=type(options)=='table' and options.failed_copy or nil
     if failed_copy and (not (cached or target) or not Cache.valid_entry(failed_copy,id,scope.vid)
-        or target and (failed_copy.chapter_uid~=target.uid or failed_copy.catalog_sha256~=target.catalog_sha256
+        or target and (failed_copy.chapter_uid~=target.uid
+            or (failed_copy.source_catalog_sha256 or failed_copy.catalog_sha256)~=target.catalog_sha256
             or failed_copy.book_version~=target.book_version)) then return false end
     local resume_fallback=cached and not from_reader and (failed_copy or options.resume_fallback==true)
     local adjacent_direction=type(options)=='table' and options.adjacent_direction
-    if adjacent_direction and (not from_reader or batch or target or not anchor or anchor.catalog_sha256
+    if adjacent_direction and (not from_reader or batch or target or not anchor or Catalog.trusted_reference(anchor)
         or adjacent_direction~=-1 and adjacent_direction~=1) then return false end
     if target and offline then
         offline_notice='Chapter unavailable offline'
@@ -634,7 +635,8 @@ function M.start(host,book,view,options)
         local adjacent_index,adjacent_notice
         if adjacent_direction and not offline then
             local current_chapter=current_index and rows[current_index]
-            if ctx.catalog.version==0 or current_chapter and anchor.chapter_idx~=nil
+            if ctx.catalog.version==0 or anchor.source_catalog_sha256 and anchor.source_catalog_sha256~=ctx.catalog.reading_digest
+                or current_chapter and anchor.chapter_idx~=nil
                 and current_chapter.chapterIdx~=anchor.chapter_idx then current_index=nil end
             if current_index then
                 local index=current_index+adjacent_direction

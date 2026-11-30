@@ -13,9 +13,10 @@ assert(settings.data_dir==home..'/weread')
 settings:set('account',{user_vid='12345678',name='Synthetic',login_method='qr'})
 settings:set('cookies',{wr_vid='12345678',wr_skey='synthetic'});settings:flush()
 assert(settings:auth_scope_matches(settings:get_auth_scope()))
+local catalog_link=false
 if input.catalog_recovery or input.search_recovery then
     local Common=require('weread.ui.common')
-    Common.isNetworkConnected=function() return false end
+    Common.isNetworkConnected=function() return catalog_link end
     Common.isNetworkOnline=Common.isNetworkConnected
 end
 local PluginLoader=require('pluginloader')
@@ -156,9 +157,32 @@ if input.catalog_recovery then
     local source,target=identify(input.first),identify(input.second)
     assert(source.source_catalog_sha256==source.catalog_sha256 and target.source_catalog_sha256==source.catalog_sha256,
         'test copies have no independent reading catalog digest')
+    local sha256=require('weread.lib.crypto').sha256_hex
+    local other_digest=sha256('Synthetic competing reading catalog')
+    local function write_catalog(path,digest)
+        local file=assert(io.open(path,'rb'))
+        local before=assert(file:read('*a'));assert(file:close())
+        local payload=assert(before:match('^(.-)catalog_digest='))
+        local changed,count=payload:gsub('\ncatalog=[0-9a-f]+\n','\ncatalog='..digest..'\n')
+        assert(count==1)
+        local bytes=changed..'catalog_digest='..sha256(changed)..'\n'
+        file=assert(io.open(path,'wb'));assert(file:write(bytes));assert(file:close())
+        return bytes
+    end
+    local unrelated='<html><body><p>Synthetic chapter from a different catalog.</p></body></html>'
+    local foreign=assert(cache.publish(settings,'12345678',{book_id=target.book_id,title='Different edition',author='Fixture'},
+        {chapterUid=target.chapter_uid,chapterIdx=target.chapter_idx,title='Different chapter',catalog_order=target.catalog_order,
+            catalog_count=target.catalog_count,catalog_prev=target.catalog_prev,catalog_next=target.catalog_next},
+        {book_id=target.book_id,chapter_uid=target.chapter_uid,book_version=target.book_version,source_sha256=sha256(unrelated),
+            catalog_sha256=other_digest,reading_catalog_sha256=other_digest,missing_images=0,xhtml=unrelated,assets={},css='',
+            source_channel='eink',coordinate_source_authoritative=false},function() return true end))
+    write_catalog(catalog_path(foreign.path),source.source_catalog_sha256)
+    local foreign_entry=identify(foreign.path)
+    assert(foreign_entry.catalog_sha256==source.source_catalog_sha256 and foreign_entry.source_catalog_sha256==other_digest,
+        'the competing copy does not have a conflicting chapter record')
     local function change_chapter(id,path)
         local active=assert(Reader.instance)
-        assert(not active.weread:isNetworkConnected(),'recovery fixture still reports an online reader')
+        assert(active.weread:isNetworkConnected()==catalog_link,'reader did not see the configured link state')
         quick(active.weread,id)
         pump(function() return Reader.instance~=active and Reader.instance and Reader.instance.document.file==path end,id..' reopen')
         assert(not Reader.instance.weread:detectWeReadBook(),'catalog recovery granted Web position authority')
@@ -200,19 +224,22 @@ if input.catalog_recovery then
     else
         assert(not estimate,'offline reminder saved an unverified estimate')
     end
-    local damaged=assert(io.open(source_ref,'wb'));assert(damaged:write('damaged'));assert(damaged:close())
     local progress=show_progress(2)
     local previous=assert(progress:getButtonById('progress_previous_chapter'))
     assert(previous.enabled~=false);previous:onTapSelectButton()
     pump(function() return Reader.instance~=second and Reader.instance and Reader.instance.document.file==input.first end,
         'previous chapter from progress')
     assert(Reader.instance.document:isXPointerInCurrentPage(anchor),'catalog recovery lost the current saved page')
+    local conflicted=write_catalog(source_ref,other_digest)
+    assert(identify(input.first).catalog_sha256==other_digest)
     progress=show_progress(1)
     assert(progress:getButtonById('progress_previous_chapter').enabled==false)
     UI:close(progress)
+    catalog_link=true
     change_chapter('next_chapter',input.second)
+    catalog_link=false
     assert(not io.open(target_ref,'rb'),'catalog recovery repaired the sidecar in place')
-    damaged=assert(io.open(source_ref,'rb'));assert(damaged:read('*a')=='damaged');damaged:close()
+    local unchanged=assert(io.open(source_ref,'rb'));assert(unchanged:read('*a')==conflicted);unchanged:close()
     local active=Reader.instance
     local db=assert(active.weread.library_db:open())
     db:exec('DELETE FROM native_direct_catalog_estimate');db:close()
@@ -223,7 +250,7 @@ if input.catalog_recovery then
     assert(Reader.instance==active and menu.subtitle==require('weread.lib.plugin_util').tr('Chapter order is unavailable offline'),
         'missing matching catalog did not leave the current chapter open with a saved-list fallback')
     print('WEREAD_DIRECT_CATALOG_RECOVERY='..json.encode{ok=true,network_blocked=true,roundtrip=true,list_fallback=true,
-        progress_recovered=true,weighted_estimate=input.weighted_catalog==true})
+        progress_recovered=true,conflicting_reference_recovered=true,weighted_estimate=input.weighted_catalog==true})
     os.exit(0)
 end
 -- Exercise the installed plugin's reconnect reminder without allowing any

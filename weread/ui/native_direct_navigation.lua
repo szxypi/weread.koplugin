@@ -1,6 +1,7 @@
 -- Navigation for isolated native chapters. Never grant Web position authority.
 local UI=require('ui/uimanager')
 local Cache=require('weread.lib.native_direct_cache')
+local Catalog=require('weread.lib.native_direct_catalog_store')
 local Path=require('weread.lib.native_direct_path')
 local Access=require('weread.lib.read_access')
 local _=require('weread.lib.plugin_util').tr
@@ -129,26 +130,28 @@ function M.start(host,direction,notes)
         if not current() then M.cancel(host);return end
         local entry=ctx.entry
         ctx.step_current=capture_step_page()
-        local order=entry.catalog_sha256 and entry or recovered
+        local order=Catalog.trusted_reference(entry) or recovered
         if not order then
-            if connected(host) then
-                choose_chapter({anchor=entry,adjacent_direction=which})
-            elseif entry.source_catalog_sha256 and ctx.account then
+            local function choose_catalog()
+                if connected(host) then choose_chapter({anchor=entry,adjacent_direction=which})
+                else choose_saved('Chapter order is unavailable offline') end
+            end
+            if entry.source_catalog_sha256 and ctx.account then
                 busy('Checking adjacent saved chapter...')
                 run(function()
-                    return require('weread.lib.native_direct_catalog_store').read_reference(
+                    return Catalog.read_reference(
                         host.library_db,host.settings,host.client,scope,entry,current)
                 end,function(reference)
                     close_busy()
                     if Cache.valid_entry(reference,entry.book_id,scope.vid) and reference.chapter_uid==entry.chapter_uid
-                        and reference.catalog_sha256==entry.source_catalog_sha256 then
+                        and reference.book_version==entry.book_version and reference.catalog_sha256==entry.source_catalog_sha256 then
                         step(which,reference)
                     else
-                        choose_saved('Chapter order is unavailable offline')
+                        choose_catalog()
                     end
                 end,true)
             else
-                choose_saved('Chapter order is unavailable offline')
+                choose_catalog()
             end
             return
         end
@@ -171,6 +174,7 @@ function M.start(host,direction,notes)
         end
         local function matches(candidate)
             if candidate.chapter_uid~=uid or candidate.book_version~=entry.book_version then return false end
+            if candidate.source_catalog_sha256 and candidate.source_catalog_sha256~=order.catalog_sha256 then return false end
             if not candidate.catalog_sha256 then return candidate.source_catalog_sha256==order.catalog_sha256 end
             local reciprocal=candidate[which==1 and 'catalog_prev' or 'catalog_next']
             return candidate.catalog_sha256==order.catalog_sha256 and candidate.catalog_count==order.catalog_count
@@ -258,7 +262,7 @@ function M.start(host,direction,notes)
                     end
                     local target={uid=uid,from_uid=entry.chapter_uid,catalog_sha256=order.catalog_sha256,
                         book_version=entry.book_version,count=order.catalog_count,order=order.catalog_order+which,direction=which}
-                    choose_chapter({anchor=entry,target=target,failed_copy=value.failed_copy})
+                    choose_chapter({anchor=order,target=target,failed_copy=value.failed_copy})
                 end
                 if not try_standard(unavailable) then unavailable() end
                 return
@@ -320,14 +324,13 @@ function M.start(host,direction,notes)
     local function show_progress()
         if not current() or ctx.busy or ctx.progress_pending then return end
         local entry=ctx.entry
-        local catalog=require('weread.lib.native_direct_catalog_store')
         local function show(reference,weights)
-            local order=reference.catalog_sha256 and reference or nil
+            local order=Catalog.trusted_reference(reference)
             require('weread.ui.reader_progress').show(host,{is_current=current,single_chapter=true,
-                chapter_number=reference.catalog_order,chapter_count=reference.catalog_count,
-                previous_action=(reference.catalog_prev or not order) and function() step(-1,order) end or nil,
-                next_action=(reference.catalog_next or not order) and function() step(1,order) end or nil,
-                estimate=function(percent) return catalog.estimate_from_weights(weights,percent) end})
+                chapter_number=order and order.catalog_order,chapter_count=order and order.catalog_count,
+                previous_action=(not order or order.catalog_prev) and function() step(-1,order) end or nil,
+                next_action=(not order or order.catalog_next) and function() step(1,order) end or nil,
+                estimate=function(percent) return Catalog.estimate_from_weights(weights,percent) end})
         end
         if not ctx.account or not (entry.catalog_sha256 or entry.source_catalog_sha256) then show(entry);return end
         local pending={}
@@ -338,7 +341,7 @@ function M.start(host,direction,notes)
             if ctx.progress_pending==pending and current() then busy('Checking saved E-Ink chapter...') end
         end)
         run(function()
-            local weights,reference=catalog.read_weights(host.library_db,host.settings,host.client,scope,entry,current)
+            local weights,reference=Catalog.read_weights(host.library_db,host.settings,host.client,scope,entry,current)
             return {weights=weights,reference=reference}
         end,function(value)
             if ctx.progress_pending~=pending then return end
@@ -356,7 +359,7 @@ function M.start(host,direction,notes)
     end
     local function menu()
         close_busy()
-        local known_order=ctx.entry.catalog_sha256~=nil
+        local known_order=Catalog.trusted_reference(ctx.entry)~=nil
         require('weread.ui.end_of_book_dialog').show({show_chapter_nav=true,show_previous_chapter=true,
             show_next_chapter=true,enable_chapter_list=true,enable_previous_chapter=not known_order or ctx.entry.catalog_prev~=nil,
             enable_next_chapter=not known_order or ctx.entry.catalog_next~=nil,enable_book_details=true,show_sync_row=false,

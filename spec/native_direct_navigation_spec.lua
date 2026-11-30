@@ -348,6 +348,12 @@ progress_options.next_action();s.finish(3)
 expect(s.opened==1 and #s.jobs==3,'the progress button did not reuse its verified order')
 host,s=fixture();Nav.start(host,1);s.finish(1);s.finish(2);s.finish(3)
 expect(s.opened==1 and listed_uid=='38' and s.on_open,'matching local snapshot did not recover the neighbor')
+host,s=fixture();s.online=true;Nav.start(host,1);s.finish(1);s.finish(2);s.finish(3)
+expect(s.opened==1 and not auto_target,'a connected reader ignored the saved catalog and neighboring chapter')
+host,s=fixture();s.online=true;rows={}
+Nav.start(host,1);s.finish(1);s.finish(2);s.finish(3)
+expect(s.opened==0 and auto_target and auto_target.options.anchor==recovered_order
+    and auto_target.options.target.uid=='38','the recovered order was not used to verify the online target')
 host,s=fixture();Nav.start(host,1);s.finish(1);page=2;s.finish(2)
 expect(s.opened==0 and not auto_target and #s.jobs==2,'a stale catalog recovery turned the newly opened page')
 source.catalog_sha256=sha
@@ -361,6 +367,14 @@ expect(s.opened==0 and auto_target and auto_target.options.cached,'a conflicting
 next_entry.source_catalog_sha256=string.rep('3',64)
 host,s=fixture();Nav.start(host,1);s.finish(1);s.finish(2)
 expect(s.opened==0 and auto_target and auto_target.options.cached,'a target without proof of the catalog was opened')
+next_entry.catalog_sha256=sha
+host,s=fixture();Nav.start(host,1);s.finish(1);s.finish(2)
+expect(s.opened==0 and auto_target and auto_target.options.cached,'a conflicting target record overrode its bound catalog')
+next_entry.source_catalog_sha256=sha
+source.catalog_sha256=string.rep('3',64)
+host,s=fixture();Nav.start(host,1);s.finish(1);s.finish(2);s.finish(3)
+expect(s.opened==1 and not auto_target,'a conflicting source record prevented recovery from its bound catalog')
+source.catalog_sha256=sha
 source.source_catalog_sha256=nil;next_entry.source_catalog_sha256=nil;next_entry.catalog_sha256=sha;recovered_order=nil
 for _,variant in ipairs({'marks','bookmarks','thoughts'}) do
     host,s=fixture();expect(Nav.open_notes(host,variant),'direct notes did not start');s.finish(1)

@@ -128,6 +128,12 @@ function M.matches(value,entry)
     return valid(value) and matches(value,entry)
 end
 
+function M.trusted_reference(entry)
+    if entry.catalog_sha256 and (not entry.source_catalog_sha256 or entry.source_catalog_sha256==entry.catalog_sha256) then
+        return entry
+    end
+end
+
 function M.matches_chapter(entry,chapter,catalog)
     if entry.chapter_uid~=chapter.chapterUid or entry.book_version~=catalog.version
         or entry.source_catalog_sha256 and entry.source_catalog_sha256~=catalog.reading_digest then return false end
@@ -246,11 +252,12 @@ end
 
 local function read(library,settings,codec,scope,entry,current,purpose)
     if type(scope)~='table' or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid) then return nil end
-    local recover=purpose=='order' or (purpose=='weights' or purpose=='saved_list') and not entry.catalog_sha256
-    local digest=entry.catalog_sha256
-    if recover then digest=entry.source_catalog_sha256 end
-    if not digest or entry.source_catalog_sha256 and entry.source_catalog_sha256~=digest
-        or entry.catalog_sha256 and entry.catalog_sha256~=digest then return nil end
+    local reference=M.trusted_reference(entry)
+    local recover=purpose=='order' or (purpose=='weights' or purpose=='saved_list') and not reference
+    local digest
+    if recover then digest=entry.source_catalog_sha256
+    elseif reference then digest=reference.catalog_sha256 end
+    if not digest then return nil end
     local value=load_snapshot(library,settings,codec,scope,entry.book_id,entry.book_version,digest,current)
     if not value then return nil end
     local checked=entry

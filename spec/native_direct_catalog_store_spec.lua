@@ -89,6 +89,11 @@ assert(not Store.read_weights(library,settings,codec,scope,stale,live),'unverifi
 entry.source_catalog_sha256=string.rep('e',64)
 local conflicted_weights,conflicted_reference=Store.read_weights(library,settings,codec,scope,entry,live)
 assert(not conflicted_weights and not conflicted_reference,'a conflicting digest returned a reference or weights')
+entry.source_catalog_sha256,entry.catalog_sha256=digest,string.rep('e',64)
+local recovered_conflict=assert(Store.read_reference(library,settings,codec,scope,entry,live))
+assert(recovered_conflict.catalog_sha256==digest and recovered_conflict.catalog_order==2
+    and entry.catalog_sha256~=digest,'the conflicting chapter record overrode the catalog bound to the download')
+entry.catalog_sha256=digest
 entry.source_catalog_sha256=nil
 local orders=assert(Store.saved_orders(outline,{stale,entry}))
 assert(orders[1]==nil and orders[2]==2,'saved order accepted an inconsistent chapter reference')
