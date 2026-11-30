@@ -1345,6 +1345,8 @@ local zh = {
     ["The cached file cannot be confirmed as \"%1\". Download it again and open the cloud position? The old file and notes are kept."] = "无法确认缓存文件是否为“%1”。是否重新下载并打开云端位置？旧文件和笔记会保留。",
     ["Could not verify this chapter in the combined book. Download the chapter again."] = "无法核实合并书籍中的目标章节，请重新下载该章节。",
     ["This combined file cannot be verified against the complete book. Progress sync is paused for this reading session; the previous position is kept."] = "无法确认此合并文件与完整书籍一致，本次阅读暂不进行进度同步，原有位置已保留。",
+    ["Chapter word counts are unavailable. The page is saved locally and the previous pending sync is preserved."] = "目录缺少章节字数，当前页面保存在本机，原待同步进度已保留。",
+    ["Could not match this page to a chapter with a word count. Refresh the chapter list before syncing. The previous pending sync is preserved."] = "无法将当前页面匹配到有字数的章节。请更新目录后再同步。原待同步进度已保留。",
     ["This is a previous chapter copy. Its position is saved on this device. Open the current download from your bookshelf to sync."] = "这是以前下载的章节副本，阅读位置保存在本机。请从书架打开当前下载版本进行同步。",
 
     ["WeRead · Delayed screenshot"] = "微信读书·延时截图",

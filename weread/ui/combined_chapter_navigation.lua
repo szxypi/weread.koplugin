@@ -1,6 +1,8 @@
 -- Navigate a verified combined EPUB to its actual spine member.
 local Dom=require('weread.lib.source_dom')
 local Claims=require('weread.lib.chapter_cache_claim')
+local PositionMapper=require('weread.lib.position_mapper')
+local Source=require('weread.lib.position_source')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local function stat(path)
@@ -23,19 +25,30 @@ local function failure(host)
         host:showInfo(_('Could not verify this chapter in the combined book. Download the chapter again.'))
     end
 end
-local function local_only_notice(host)
+local function local_only_notice(host,options)
     if host and type(host.showTransientInfo)=='function' then
-        host:showTransientInfo(_('This combined file cannot be verified against the complete book. Progress sync is paused for this reading session; the previous position is kept.'),4)
+        local message=options.unweighted_combined
+            and _('Chapter word counts are unavailable. The page is saved locally and the previous pending sync is preserved.')
+            or _('This combined file cannot be verified against the complete book. Progress sync is paused for this reading session; the previous position is kept.')
+        host:showTransientInfo(message,4)
     end
 end
-local function unverified_catalog(host,document,book_id,proof)
-    local ok,complete=pcall(function()
+local function resume_options(host,document,book_id,uid,proof,partial)
+    if partial then return {partial_combined=true} end
+    local ok,catalog=pcall(function()
         local book=host.settings:get_book(book_id)
-        if not book then return false end
-        local catalog=host:ensureChaptersLoaded(book)
-        return Claims.document_complete(proof,document,book_id,catalog)
+        local rows=book and host:ensureChaptersLoaded(book,true)
+        if Claims.document_complete(proof,document,book_id,rows) then return rows end
     end)
-    return not ok or complete~=true
+    if not ok or not catalog then return {partial_combined=true} end
+    if not PositionMapper.has_weighted_chapter(catalog,uid) then return {unweighted_combined=true} end
+end
+local function choice(document,book_id,uid)
+    local snapshot=Source.document_metadata(document,book_id,uid)
+    if snapshot then
+        return {book_id=book_id,chapter_uid=uid,file_id=snapshot.identity.file_id,
+            raw_sha256=snapshot.record.raw_sha256,basis=Source.coordinate_basis(snapshot.record.format),upload_verified=false}
+    end
 end
 local function move(reader,target)
     local doc=reader and reader.document
@@ -74,17 +87,18 @@ function M.open(host,book,chapter,path,current,proof,partial)
             or (host._reader_session_gen or 0)~=session or not same_account(host)
             or not same_file(before,stat(path)) then return false end
         local sync=host.progress_sync
-        partial=partial or unverified_catalog(host,document,book_id,proof)
-            or sync and sync.file_resume and sync.file_resume.preserve_only or false
+        local options=resume_options(host,document,book_id,uid,proof,
+            partial or sync and sync.file_resume and sync.file_resume.preserve_only)
         local frame
-        if sync and partial then
-            frame=sync:begin_file_resume({partial_combined=true})
+        if sync and options then
+            frame=sync:begin_file_resume(options)
             if not frame then failure(host);return false end
         elseif sync then sync:begin_local_navigation() end
         local ok=move(ui,target)
-        if frame and not sync:finish_file_resume(frame,ok) then ok=false end
+        local point=ok and options and options.unweighted_combined and choice(document,book_id,uid) or nil
+        if frame and not sync:finish_file_resume(frame,ok,point) then ok=false end
         if not ok then failure(host) end
-        if ok and partial then local_only_notice(host) end
+        if ok and options then local_only_notice(host,options) end
         return ok
     end
     if not valid(current) then return false end
@@ -106,12 +120,13 @@ function M.open(host,book,chapter,path,current,proof,partial)
             or next_host.cloud_source_request then return false end
         local target=Dom.chapter_start(reader.document,book_id,uid,proof)
         if not target then failure(next_host);return false end
-        local local_only=partial or unverified_catalog(next_host,reader.document,book_id,proof)
-        local frame=sync:begin_file_resume(local_only and {partial_combined=true} or nil)
+        local options=resume_options(next_host,reader.document,book_id,uid,proof,partial)
+        local frame=sync:begin_file_resume(options)
         if not frame then failure(next_host);return false end
         local applied=move(reader,target)
-        if not sync:finish_file_resume(frame,applied) or not applied then failure(next_host);return false end
-        if local_only then local_only_notice(next_host) end
+        local point=applied and options and options.unweighted_combined and choice(reader.document,book_id,uid) or nil
+        if not sync:finish_file_resume(frame,applied,point) or not applied then failure(next_host);return false end
+        if options then local_only_notice(next_host,options) end
         return true
     end,book)
     return true

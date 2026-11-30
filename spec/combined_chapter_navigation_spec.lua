@@ -2,6 +2,7 @@ package.path='./?.lua;'..package.path
 local destination='/body/DocFragment[2]/body/p/text().1'
 local resolved=true
 local catalog_complete=true
+local catalog={{chapterUid=4,wordCount=300}}
 local info={mode='file',dev=1,ino=1,size=200,modification=2}
 package.preload['libs/libkoreader-lfs']=function() return {symlinkattributes=function() return info end} end
 package.preload['weread.lib.source_dom']=function() return {chapter_start=function(_,_,uid)
@@ -26,7 +27,7 @@ end
 local old=reader('/full.epub')
 local calls={}
 local host={ui=old,_reader_session_gen=3,settings=settings(),library_db={accountKey=function() return owner end},
-    ensureChaptersLoaded=function() return {} end,
+    ensureChaptersLoaded=function() return catalog end,
     progress_sync={begin_local_navigation=function() calls.local_nav=(calls.local_nav or 0)+1 end},
     closeWeReadUI=function() calls.close=(calls.close or 0)+1 end,showInfo=function(_,text) calls.message=text end}
 local book,chapter={book_id='123'},{chapterUid=4}
@@ -46,6 +47,14 @@ calls.partial_begin=nil;catalog_complete=false
 assert(Navigation.open(host,book,chapter,'/full.epub',function() return true end,proof))
 assert(calls.partial_begin,'changed catalog did not pause syncing')
 catalog_complete=true
+catalog[1].wordCount=0
+old.document.point='old'
+host.progress_sync={begin_file_resume=function(_,options) assert(options.unweighted_combined);return 'unweighted' end,
+    finish_file_resume=function(_,frame,applied) return frame=='unweighted' and applied end}
+assert(Navigation.open(host,book,chapter,'/full.epub',function() return true end,proof))
+assert(old.document.point==destination and calls.partial_notice:find('word counts',1,true),
+    'an unweighted spine member did not move the local reader')
+catalog[1].wordCount=300
 local saved_callback
 host.ui=reader('/single.epub');host._reader_session_gen=5
 host.progress_sync={checkpoint_local=function() calls.checkpoint=true end,
@@ -57,7 +66,7 @@ local next_reader=reader('/full.epub')
 local sync={navigation_generation=0,begin_file_resume=function() calls.begin=true;return 'frame' end,
     finish_file_resume=function(_,frame,applied) calls.finished=frame=='frame' and applied;return true end}
 next_reader.weread={settings=settings(),library_db={accountKey=function() return owner end},progress_sync=sync,
-    ensureChaptersLoaded=function() return {} end,
+    ensureChaptersLoaded=function() return catalog end,
     detectWeReadBook=function() return '123' end,showInfo=function(_,text) calls.message=text end}
 host._reader_session_gen=6
 assert(saved_callback(next_reader) and next_reader.document.point==destination and calls.begin and calls.finished)

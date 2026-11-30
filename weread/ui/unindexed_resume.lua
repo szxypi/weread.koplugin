@@ -209,7 +209,8 @@ function M.start(host,book,hint,paths,options)
                 return false
             end
             local began,frame=pcall(next_host.progress_sync.begin_file_resume,next_host.progress_sync,
-                {allow_missing_catalog=true,allow_missing_weights=not cloud})
+                {allow_missing_catalog=true,allow_missing_weights=not cloud,
+                    unweighted_combined=not cloud and (snapshot.identity.chapter_count or 0)>1})
             if not began or not frame then
                 next_host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return false
             end

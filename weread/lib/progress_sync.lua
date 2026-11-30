@@ -196,17 +196,21 @@ function ProgressSync:begin_file_resume(options)
     local missing_catalog=not baseline and reason=='catalog_unavailable'
     -- A verified text anchor is usable even when this edition has no usable chapter weights.
     local missing_weights=not baseline and (reason=='catalog_empty' or reason=='current_chapter_not_found')
+    -- A full-book percentage can produce a position in a neighboring chapter
+    -- even when the chapter the reader actually selected has no word count.
+    local unweighted_combined=options.unweighted_combined==true
+        and (baseline~=nil or missing_catalog or missing_weights or reason=='partial_combined_book')
     local anchor_only=missing_catalog and options.preserve_missing_catalog==true
         or (missing_catalog or missing_weights) and options.preserve_unmapped_source==true
     local local_only=preserve_only or anchor_only or missing_catalog and options.allow_missing_catalog==true
-        or missing_weights and options.allow_missing_weights==true
+        or missing_weights and options.allow_missing_weights==true or unweighted_combined
     if not baseline and not local_only then return nil end
     local saved=self.get_book(id) or {}
     local owner=saved.pending_upload_account or saved.recent_read_account
     local frame={scope=self:_scope(),baseline=copy(baseline),marker=self:_navigation_marker(),
         had_pending=type(saved.pending_upload_position)=='table' and owner==self:_account_key(),local_only=local_only or nil,
         auth_epoch=self.settings:get('auth_epoch',0),preserve_only=preserve_only or nil,anchor_only=anchor_only or nil,
-        missing_weights=missing_weights or nil}
+        missing_weights=(missing_weights or unweighted_combined) or nil,unweighted_combined=unweighted_combined or nil}
     self.current_book_id,self.checkpoint_account=id,self:_account_key()
     self.local_position,self.dirty=copy(baseline),false
     self.file_resume=frame
@@ -227,7 +231,7 @@ function ProgressSync:finish_file_resume(frame, applied, source_position)
     -- rest of this reader session. KOReader still owns this file's page state.
     if frame.local_only then
         self.state='unverified'
-        if frame.preserve_only or frame.anchor_only then return true end
+        if frame.preserve_only or frame.anchor_only or frame.unweighted_combined and source_position==nil then return true end
         if applied then
             if frame.auth_epoch~=self.settings:get('auth_epoch',0) then return false end
             local hint=require('weread.lib.unindexed_resume').make(source_position,frame.scope.book_id,
@@ -2169,7 +2173,16 @@ function ProgressSync:sync_now()
     if self.file_resume and self.file_resume.local_only then
         -- The user may have refreshed the catalog since the local jump.
         self.document_context=nil
-        if not self:capture_local() then
+        local position=self:capture_local()
+        if self.file_resume.unweighted_combined then
+            local source=position and position.source_position
+            if not source or source.book_id~=self.file_resume.scope.book_id
+                or tostring(position.chapter_uid)~=source.chapter_uid
+                or not PositionMapper.has_weighted_chapter(self.document_context and self.document_context.chapters,source.chapter_uid) then
+                self.notify('local_unavailable',{error='combined_chapter_unweighted'})
+                return false
+            end
+        elseif not position then
             self.notify('local_unavailable',{error='catalog_unavailable'})
             return false
         end

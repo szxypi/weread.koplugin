@@ -520,6 +520,15 @@ end
 FM:showFiles(home)
 local host=assert(FM.instance.weread)
 local restart=os.getenv('WEREAD_TEST_DOWNLOAD_INTERRUPTION')
+local unweighted=os.getenv('WEREAD_TEST_COMBINED_UNWEIGHTED')
+local function unweighted_case()
+    local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+    return dofile(fixtures..'unweighted_combined_case.lua')
+end
+if offline and unweighted then
+    unweighted_case().reopen(host,id,evidence,read_from_shelf,pump,close_reader)
+    os.exit(0)
+end
 if offline and restart=='offline-build-crash' then
     local file=assert(io.open(evidence..'/download-cleanup-crash.json','rb'))
     local expected=assert(json.decode(file:read('*a')));file:close()
@@ -1224,6 +1233,10 @@ end
 local full=assert(book(host).cached_full_book)
 pump(function() return Reader.instance and Reader.instance.document.file==full end)
 reader,current=Reader.instance,Reader.instance.weread;report.full_download=true
+if unweighted then
+    unweighted_case().select(reader,id,first,evidence,unweighted,pump,clean,close_reader,function() offline=true end)
+    os.exit(0)
+end
 if os.getenv('WEREAD_TEST_DUPLICATE_CHAPTER_TITLES')=='1' then check_full_chapter_status(current) end
 if os.getenv('WEREAD_TEST_READER_PROGRESS')=='1' then
     dofile(debug.getinfo(1,'S').source:match('^@(.*/)')..'reader_progress_smoke.lua')(

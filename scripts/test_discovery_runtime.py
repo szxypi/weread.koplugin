@@ -72,6 +72,7 @@ def main():
                               help='Repair a mapped link target with a missing illustration')
     parser.add_argument('--chapter-link-preflight', action='store_true', help='Exercise standalone archive link workers without navigation')
     parser.add_argument('--cached-resume',action='store_true',help='Exercise multiple cached chapters and full-book reading')
+    parser.add_argument('--combined-unweighted',choices=('all','mixed'),help='Exercise offline full-book selection with missing chapter word counts')
     parser.add_argument('--duplicate-chapter-titles',action='store_true',help='Exercise independently cached chapters with identical titles')
     parser.add_argument('--cached-resume-numeric-keys',action='store_true',help='Exercise legacy numeric chapter cache keys')
     parser.add_argument('--cb-resume',action='store_true',help='Use the opt-in synthetic CB_ shelf book for cached reading')
@@ -154,6 +155,8 @@ def main():
     if args.cached_resume and (args.footnotes or args.reading_flow):
         parser.error('--cached-resume uses a separate fixture')
     if args.cb_resume and not args.cached_resume:parser.error('--cb-resume requires --cached-resume')
+    if args.combined_unweighted and (not args.cached_resume or args.cb_resume):
+        parser.error('--combined-unweighted requires ordinary --cached-resume')
     if args.duplicate_chapter_titles and not args.cached_resume:parser.error('--duplicate-chapter-titles requires --cached-resume')
     if args.cached_resume_numeric_keys and not args.cached_resume:parser.error('--cached-resume-numeric-keys requires --cached-resume')
     if args.cb_highlight_edit and (not args.cached_resume or not args.cb_resume or args.content_format!='epub'):
@@ -243,6 +246,7 @@ def main():
     server.selection_fixture=args.selection_thought or args.cb_highlight_edit
     server.cb_reading=args.cb_resume
     if args.cb_resume:environment['WEREAD_TEST_CB_RESUME']='1'
+    if args.combined_unweighted:environment['WEREAD_TEST_COMBINED_UNWEIGHTED']=args.combined_unweighted
     if args.cached_resume_numeric_keys:environment['WEREAD_TEST_NUMERIC_CACHE_KEYS']='1'
     if args.cb_highlight_edit:environment['WEREAD_TEST_CB_HIGHLIGHT_EDIT']='1'
     if args.cache_cleanup:environment['WEREAD_TEST_CACHE_CLEANUP']='1'

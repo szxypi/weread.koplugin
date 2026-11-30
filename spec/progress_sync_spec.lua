@@ -2904,6 +2904,41 @@ test('unweighted chapter keeps pending progress until an explicit comparison is 
     eq(#f.uploads,0,'opening an unweighted chapter wrote to cloud')
 end)
 
+test('combined selection rejects an estimated neighboring chapter until explicit sync agrees with the page',function()
+    local counts_restored=false
+    local mixed={{chapterUid=11,wordCount=100},{chapterUid=22,wordCount=0},{chapterUid=33,wordCount=600}}
+    local point={book_id='41',chapter_uid='22',file_id=string.rep('a',64),raw_sha256=string.rep('b',64),
+        basis='filtered_xhtml_utf16',upload_verified=false}
+    local visible=nil
+    local f=fixture({}, {book_id='41',get_chapters=function() return counts_restored and chapters or mixed end,
+        get_source_position=function() return visible end})
+    local saved=f.values.books['41']
+    local old={book_id='41',chapter_uid=33,chapter_offset=7,percent=74}
+    saved.last_local_position=old;saved.pending_upload_position=old;saved.pending_upload_account=f.sync:_account_key()
+    eq(assert(f.sync:capture_local()).chapter_uid,33,'fixture did not reproduce the neighboring-chapter estimate')
+    local frame=assert(f.sync:begin_file_resume({unweighted_combined=true}))
+    eq(frame.local_only,true,'an unrelated estimated position defeated the selected-chapter guard')
+    eq(f.sync:finish_file_resume(frame,true,point),true,'the verified combined chapter was not saved')
+    eq(saved.unindexed_resume.chapter_uid,'22','reopening would lose the selection to the neighboring chapter')
+    local comparisons=0
+    f.sync._pull=function(_self,options)
+        eq(options.manual,true,'restored counts triggered an automatic comparison');comparisons=comparisons+1;return true
+    end
+    visible=point
+    eq(f.sync:sync_now(),false,'manual sync accepted an estimated neighboring chapter')
+    f.sync:on_page_update();f.sync:on_suspend();f.sync:on_resume();f.sync:on_network_connected()
+    eq(f.sync:checkpoint_local('combined_unweighted'),nil,'a reading lifecycle event persisted the estimate')
+    eq(saved.last_local_position,old,'the estimate replaced the previous local position')
+    eq(saved.pending_upload_position,old,'the estimate replaced the pending position')
+    counts_restored=true;visible=nil
+    eq(f.sync:sync_now(),false,'manual sync accepted restored counts without a matching visible source')
+    eq(comparisons,0,'an unverified position invoked cloud comparison')
+    visible=point
+    eq(f.sync:sync_now(),true,'fresh counts and the verified same chapter did not allow explicit comparison')
+    eq(comparisons,1,'explicit sync did not start exactly one comparison')
+    eq(#f.uploads,0,'combined selection wrote a cloud position')
+end)
+
 test('catalog-free navigation does not override unrelated capture failures',function()
     local f=fixture({}, {get_chapters=function() return nil end})
     f.document.file=nil
