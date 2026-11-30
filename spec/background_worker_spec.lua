@@ -240,4 +240,16 @@ done[pid_a], done[pid_b] = true, true
 poll(); poll()
 expect(result_a and result_a.ok and result_a.value == "worker-a"
     and result_b and result_b.ok and result_b.value == "worker-b", "parallel worker results were mixed or deleted")
+local immediate_result
+local immediate_started, immediate_handle = worker:start{
+    task = function() error("cancelled worker ran") end,
+    on_done = function(value) immediate_result = value end,
+}
+local immediate_pid = next_pid
+expect(immediate_started and worker:cancel(immediate_handle, "network_unavailable", true) and terminated[immediate_pid],
+    "immediate cancellation waited for the grace period")
+expect(not immediate_result, "cancellation completed before the worker was collected")
+poll()
+expect(immediate_result and immediate_result.cancelled and immediate_result.error=="network_unavailable"
+    and not worker:busy(), "immediate cancellation lost the worker result")
 print(("background_worker_spec: %d checks"):format(checks))

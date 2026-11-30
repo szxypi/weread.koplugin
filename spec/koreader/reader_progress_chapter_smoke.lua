@@ -116,17 +116,24 @@ return function(reader,host,pump,clean,book_id,inspect_previous,set_offline)
                 end
                 return total
             end
+            local function requesting(route)
+                for url in pairs(mock('/__state').active_requests) do
+                    if url:find(route,1,true) then return true end
+                end
+                return false
+            end
             local body_path,reader_path='/web/book/chapter/','/web/reader/'
             local ReadAccess=require('weread.lib.read_access')
             local target=ReadAccess.cached_chapter(host.settings:get_book(book_id).cached_chapters,'3')
             local parked=target and require('libs/libkoreader-lfs').attributes(target,'mode')=='file' and target..'.unavailable'
             if parked then assert(os.rename(target,parked)) end
-            for _,scenario in ipairs({'progress','chapter-end','prefetch'}) do
+            for _,scenario in ipairs({'progress','chapter-end','prefetch','prefetch-disconnect'}) do
                 local page
+                local disconnect=scenario=='prefetch-disconnect'
                 local cache=host.settings:get('cache')
                 local match=scenario=='chapter-end' and reader_path or body_path
                 local before=count(match)
-                mock('/__control',{match=match,times=-1,status=503,delay=scenario=='prefetch' and 1.7 or 0})
+                mock('/__control',{match=match,times=-1,status=503,delay=disconnect and 10 or scenario=='prefetch' and 1.7 or 0})
                 if scenario=='progress' then
                     page=reader.document:getCurrentPage()
                     navigate(host,'progress_next_chapter')
@@ -148,15 +155,33 @@ return function(reader,host,pump,clean,book_id,inspect_previous,set_offline)
                     press_quick(host,'next_chapter')
                     pump(function() return prefetch.promoted or host._saved_chapter_menu end)
                     assert(prefetch.promoted,'the weak connection check did not promote the active prefetch')
+                    if disconnect then
+                        pump(function() return requesting(match) end)
+                        local process=assert(host.downloader.background_worker.job)
+                        set_offline(true)
+                        host:onNetworkDisconnected()
+                        assert(prefetch.cancelled and process.terminated and not prefetch.progress_dialog,
+                            'the selected prefetch was still running after network loss')
+                    end
                 end
                 pump(function() return Reader.instance~=reader or host._saved_chapter_menu and not host.downloader._active_job end)
                 local picker=assert(host._saved_chapter_menu,'weak-network '..scenario..' did not open downloaded chapters')
                 assert(Reader.instance==reader and reader.document.file==original_path
                     and reader.document:getCurrentPage()==page and picker.subtitle==tr('Chapter unavailable offline'),
                     'failed chapter advance moved the reader or omitted the downloaded picker')
+                if disconnect then
+                    assert(requesting(match),'saved chapter picker waited for the abandoned HTTP response')
+                    pump(function() return not requesting(match) end)
+                    assert(Reader.instance==reader and host._saved_chapter_menu==picker,'late prefetch replaced the chapter choice')
+                end
                 assert(count(match)==before+1,'failed chapter advance retried the same request')
                 mock('/__control',{match='',times=0,delay=0})
-                if scenario=='progress' then
+                if scenario=='progress' or disconnect then
+                    if disconnect then
+                        cache.auto_prefetch_next_chapter=false
+                        host.settings:set('cache',cache);host.settings:flush()
+                    end
+                    local before_saved=disconnect and count('/web/')
                     local chosen
                     for _,entry in ipairs(picker.item_table) do
                         assert(entry.chapter_id~='3','the failed download was offered as a saved chapter')
@@ -169,6 +194,11 @@ return function(reader,host,pump,clean,book_id,inspect_previous,set_offline)
                     pump(function() return Reader.instance and Reader.instance.document.file==original_path end)
                     reader,host=Reader.instance,Reader.instance.weread
                     pump(function() return host.progress_sync.current_book_id==book_id end)
+                    if disconnect then
+                        assert(count('/web/')==before_saved,'opening a saved chapter attempted network requests')
+                        set_offline(false)
+                        print('PASS: interrupted selected prefetch kept the page and opened a saved EPUB with no HTTP')
+                    end
                 else
                     cache.auto_prefetch_next_chapter=false
                     host.settings:set('cache',cache);host.settings:flush()

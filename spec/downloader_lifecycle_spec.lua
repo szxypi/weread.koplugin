@@ -686,4 +686,38 @@ for _,field in ipairs({'_pending_start','_scheduled_start'}) do
     fixture:networkDisconnected()
     expect(notified==1 and not fixture[field],'disconnect left or repeated a queued foreground request')
 end
+for _,mode in ipairs({'scheduled','live','stale','background'}) do
+    local worker_cancels,released,notified,shown=0,0,0,0
+    local live=true
+    local handle={}
+    local fixture=Downloader:new{settings={},show_info=function() error('network loss showed a download error') end}
+    fixture.background_worker={cancel=function(_,request,reason,immediate)
+        expect(request==handle and reason=='network_unavailable' and immediate,'prefetch worker was not stopped immediately')
+        worker_cancels=worker_cancels+1
+    end}
+    local job={prefetch=true,worker_handle=mode~='scheduled' and handle or nil,standby_guard=true,
+        progress_dialog={close=function() end},operation_lease={release=function() released=released+1 end},
+        promotion_current=function() return live end,
+        promotion_unavailable=mode~='background' and function(reason)
+            expect(reason=='reading_unavailable' and released==1 and not fixture._active_job,
+                'fallback started before the old prefetch released its lease')
+            shown=shown+1
+        end or nil,
+        on_complete=function(ok,reason)
+            expect(not ok and reason=='network_unavailable','the stopped prefetch delivered a success')
+            notified=notified+1
+        end}
+    fixture._active_job=job;fixture:_beginStandby()
+    expect(fixture:networkDisconnected() and job.cancelled and not job.progress_dialog
+        and not fixture:networkDisconnected(),'prefetch remained active or was stopped twice')
+    if mode~='scheduled' then
+        expect(released==0 and shown==0 and worker_cancels==1,'the prefetch lease was released before collection')
+        if mode=='stale' then live=false end
+        fixture:_applyPrefetchResult(job,{ok=true,value={path='late.epub'}})
+    end
+    fixture:_applyPrefetchResult(job,{ok=true,value={path='duplicate.epub'}})
+    expect(released==1 and notified==1 and not fixture._active_job and fixture._standby_ref==0
+        and shown==((mode=='scheduled' or mode=='live') and 1 or 0),
+        'selected prefetch restored the wrong page, or leaked or repeated work')
+end
 print(("downloader_lifecycle_spec: %d checks"):format(checks))

@@ -305,7 +305,7 @@ function Downloader:cancelPrefetch(reason)
     job.cancelled = true
     job.cancel_reason = reason or "cancelled"
     if job.worker_handle and self.background_worker then
-        self.background_worker:cancel(job.worker_handle, job.cancel_reason)
+        self.background_worker:cancel(job.worker_handle, job.cancel_reason, job.cancel_reason=='network_unavailable')
     end
     local chapter = job.chapters and job.chapters[1] or {}
     logger.info("active prefetch cancelled:",
@@ -406,6 +406,12 @@ function Downloader:networkDisconnected()
         else self._scheduled_start=nil end
         self:_notifyCompletion({on_complete=options.on_complete},false,'reading_unavailable')
         stopped=true
+    end
+    if dl and dl.prefetch and self:cancelPrefetch('network_unavailable') then
+        -- An active worker retains its lease until it exits. If the prefetch
+        -- was only scheduled, there is no child to collect.
+        if self._active_job==dl and not dl.worker_handle then self:_applyPrefetchResult(dl) end
+        return true
     end
     if dl and (dl.pause_on_network_unavailable or dl.reading_cached_fallback) and not dl.awaiting_renewal
         and dl.index<=dl.total and dl.completed_count<dl.total then
@@ -555,6 +561,16 @@ function Downloader:_applyPrefetchResult(dl, result)
     end
     if self._active_job ~= dl then return end
     if dl.cancelled then
+        if dl.cancel_reason=='network_unavailable' then
+            local fallback=dl.promotion_unavailable
+            self:_finishJob(dl)
+            self:_notifyCompletion(dl,false,dl.cancel_reason)
+            if fallback and promotion_current(dl) then
+                local ok,err=pcall(fallback,'reading_unavailable')
+                if not ok then logger.warn('prefetch fallback failed:',log_error(err)) end
+            end
+            return
+        end
         self:_notifyCompletion(dl, false, dl.cancel_reason or "cancelled")
         self:_finishJob(dl)
         return
@@ -660,7 +676,7 @@ function Downloader:_startPrefetchWorker(dl)
                 "available_kb=", tostring(available_kb or "unknown"))
         end,
         on_progress = function(state)
-            if self._active_job ~= dl then return end
+            if self._active_job ~= dl or dl.cancelled then return end
             -- The worker only emits progress after the local cache check.
             if dl.notify_prefetch_start then
                 dl.notify_prefetch_start()

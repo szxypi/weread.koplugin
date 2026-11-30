@@ -286,7 +286,7 @@ function Worker:start(options)
     return true, request
 end
 
-function Worker:cancel(request, reason)
+function Worker:cancel(request, reason, terminate_now)
     if request and self.pending == request then
         self.pending = nil
         self:_complete(request, { ok = false, cancelled = true,
@@ -299,7 +299,7 @@ function Worker:cancel(request, reason)
         job.request.cancel_reason = reason or "cancelled"
         local ok = atomic_write(job.cancel_path, "1")
         job.cancel_requested_at = self.now()
-        if not ok then
+        if not ok or terminate_now then
             pcall(self.runner.terminate, job.pid)
             job.terminated = true
         end

@@ -712,7 +712,7 @@ function M:maybePrefetchNextChapter(book_id, recovered)
                 or value == "setting_disabled" or value == "prefetch_not_applicable"
                 or value == "prefetch_context_missing" or value == "no_next_chapter"
                 or value == "next_chapter_cached" or value == 'account_changed' or value == 'suspended'
-                or value == 'book_identity_handled' then
+                or value == 'book_identity_handled' or value == 'network_unavailable' then
                 logger.info("ended without completion:",
                     "book_id=", tostring(book_id),
                     "chapter_uid=", next_uid,
