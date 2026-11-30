@@ -3503,7 +3503,7 @@ local function resolve_cached_read(host,book,options,stamp)
     local Reading=require('weread.ui.book_reading')
     local resume_target,resume_catalog,resume_idx
     local unverified_mapping=false
-    local function body_readable(path,uid,proof)
+    local function body_readable(path,uid,proof,chapter_only)
         local chapters=checked_bodies[path]
         if not chapters then chapters={};checked_bodies[path]=chapters end
         local key=tostring(uid)
@@ -3512,7 +3512,7 @@ local function resolve_cached_read(host,book,options,stamp)
             if not chapters[key] then
                 -- Reopening this file would use its saved reader position,
                 -- even if a different mapped chapter in it is readable.
-                checked[path]=false
+                if not chapter_only then checked[path]=false end
                 damaged=true
             end
         end
@@ -3548,18 +3548,23 @@ local function resolve_cached_read(host,book,options,stamp)
         result.combined_resume={uid=uid,proof={opf_hash=proof.opf_hash,file_id=proof.file_id}}
         return result
     end
-    local function exact_chapter_path(uid)
+    local function mapped_selection(path,uid)
+        local proof=claims.combined(book,path,claim_cache)
+        if not proof then return selected(path,uid) end
+        if proof.items['chapter_'..uid] then return selected_combined(path,uid,proof) end
+    end
+    local function mapped_copy(uid)
         for _,path in ipairs({ReadAccess.cached_chapter_candidates(cached_chapters,uid)}) do
-            if path~=full_path and usable(uid,path) then return path end
+            if path~=full_path and usable(uid,path) then
+                local copy=mapped_selection(path,uid)
+                if copy then return copy end
+            end
         end
     end
     local function exact_copy(uid)
-        local mapped=exact_chapter_path(uid)
-        if mapped then
-            local proof=claims.combined(book,mapped,claim_cache)
-            if not proof then return selected(mapped,uid) end
-        end
-        for _,path in ipairs(combined_cache_paths(book,mapped)) do
+        local mapped=mapped_copy(uid)
+        if mapped then return mapped end
+        for _,path in ipairs(full_paths) do
             if path~=full_path and readable(path) then
                 local proof=claims.combined(book,path,claim_cache)
                 if proof and proof.items['chapter_'..uid] and body_readable(path,uid,proof) then
@@ -3616,12 +3621,13 @@ local function resolve_cached_read(host,book,options,stamp)
     local has_mapped=type(cached_chapters)=='table' and next(cached_chapters)~=nil
     local wanted_uid=options and options.prefer_exact and (#full_paths>0 or has_mapped)
         and exact_uid(book.chapters,local_catalog)
-    local full_missing_target
+    local fallback_combined
     if readable(full_path) then
         local combined=wanted_uid and claims.combined(book,full_path,claim_cache)
         if not combined then return selected(full_path) end
-        full_missing_target=not combined.items['chapter_'..wanted_uid]
-        if not full_missing_target and body_readable(full_path,wanted_uid,combined) then
+        if not combined.items['chapter_'..wanted_uid] then
+            fallback_combined=combined
+        elseif body_readable(full_path,wanted_uid,combined) then
             if book.cached_full_book and full_path~=book.cached_full_book then
                 return selected_combined(full_path,wanted_uid,combined)
             end
@@ -3632,19 +3638,26 @@ local function resolve_cached_read(host,book,options,stamp)
         local target=exact_copy(wanted_uid)
         if target then return target end
     end
-    if full_missing_target then
-        if wanted_uid==confirmed_missing_uid then return selected(full_path) end
-        return missing(wanted_uid)
+    if fallback_combined and wanted_uid~=confirmed_missing_uid then return missing(wanted_uid) end
+
+    local function combined_fallback(uid)
+        if fallback_combined and fallback_combined.items['chapter_'..uid]
+            and body_readable(full_path,uid,fallback_combined,true) then
+            return selected_combined(full_path,uid,fallback_combined)
+        end
     end
 
-    -- An ordinary catalog only helps choose between mapped downloads.
-    if not has_mapped then return unavailable() end
+    if not has_mapped and not fallback_combined then return unavailable() end
 
     local chapters=book.chapters
     local catalog_checked=false
     local function load_chapters()
         if catalog_checked then return chapters end
         catalog_checked=true
+        if stamp and fallback_combined and not resume_catalog then
+            chapters,resume_catalog=require('weread.lib.cached_catalog_snapshot').read(host,book,stamp,true)
+            return chapters
+        end
         if type(chapters)~='table' and host.library_db then
             chapters=host.library_db:getChapters(book_id)
             if chapters and not stamp then book.chapters=chapters end
@@ -3674,36 +3687,45 @@ local function resolve_cached_read(host,book,options,stamp)
         local function cached_at(index)
             local chapter = chapters[index]
             local uid = tostring(chapter.chapterUid or chapter.chapterId or index)
-            return exact_chapter_path(uid),uid
+            return mapped_copy(uid) or combined_fallback(uid)
         end
         if length>0 then
             target_index=math.min(target_index or 1,length)
-            local path,uid=cached_at(target_index)
+            local copy=cached_at(target_index)
             for distance=1,math.max(target_index-1,length-target_index) do
-                if path then break end
+                if copy then break end
                 local before,after=target_index-distance,target_index+distance
-                if before>=1 then path,uid=cached_at(before) end
-                if not path and after<=length then path,uid=cached_at(after) end
+                if before>=1 then copy=cached_at(before) end
+                if not copy and after<=length then copy=cached_at(after) end
             end
-            if path then return selected(path,uid) end
+            if copy then return copy end
         end
     end
 
     local fallback_paths = {}
-    for uid, path in pairs(cached_chapters) do
+    for uid, path in pairs(has_mapped and cached_chapters or {}) do
         if usable(uid,path,true) then fallback_paths[#fallback_paths + 1] = { uid = tostring(uid), chapterUid=tostring(uid), path = path } end
     end
     table.sort(fallback_paths, function(left, right) return left.uid < right.uid end)
-    local fallback=fallback_paths[Reading.resume_index(fallback_paths,book,nil,account) or 1]
-    if fallback and not (readable(fallback.path,true) and body_readable(fallback.path,fallback.uid)) then
-        fallback = nil
-        for _, candidate in ipairs(fallback_paths) do
-            if readable(candidate.path,true) and body_readable(candidate.path,candidate.uid) then
-                fallback = candidate; break
-            end
+    local function openable(candidate)
+        if candidate and readable(candidate.path,true) and body_readable(candidate.path,candidate.uid) then
+            return mapped_selection(candidate.path,candidate.uid)
         end
     end
-    if fallback then return selected(fallback.path,fallback.uid) end
+    local preferred=Reading.resume_index(fallback_paths,book,nil,account) or 1
+    local fallback=openable(fallback_paths[preferred])
+    if fallback then return fallback end
+    for index,candidate in ipairs(fallback_paths) do
+        fallback=index~=preferred and openable(candidate)
+        if fallback then return fallback end
+    end
+    if fallback_combined then
+        for _,item in ipairs(fallback_combined.order) do
+            local uid=item:match('^chapter_(.+)$')
+            fallback=uid and combined_fallback(uid)
+            if fallback then return fallback end
+        end
+    end
     return unavailable()
 end
 

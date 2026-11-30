@@ -441,13 +441,16 @@ return function(reader,host,book,id,pump,clean,set_offline)
         pump(function() return Reader.instance and Reader.instance.document.file==successor end)
         reader=assert(Reader.instance);host=assert(reader.weread)
     end
-    local function resume_from_home()
+    local function select_home_book()
         clean(reader);host:showHome()
         local home=assert(host.shelf_view)
         local recent
         for _,row in ipairs(home.books) do if tostring(row.book_id or row.bookId)==id then recent=row end end
         assert(recent and recent._cached,'missing downloaded book on home')
         home.on_select(recent,'books')
+    end
+    local function resume_from_home()
+        select_home_book()
         pump(function() return Reader.instance and Reader.instance.document.file==backup end)
         reader=assert(Reader.instance);host=assert(reader.weread)
     end
@@ -476,6 +479,31 @@ return function(reader,host,book,id,pump,clean,set_offline)
     pump(function() return host.progress_sync.file_resume and host.progress_sync.file_resume.local_only end)
     assert(reader.document:isXPointerInCurrentPage(later_local_page),'home ignored the alternate EPUB native page state')
     print('PASS: continue reading restores an exact source position and a saved page from the alternate EPUB')
+
+    -- The combined EPUB is available, but its native saved page is in a
+    -- different chapter than the nearest downloaded neighbor of chapter 5.
+    local earlier_page=assert(Dom.chapter_start(reader.document,id,'2'))
+    reader.rolling:onGotoXPointer(earlier_page)
+    assert(reader.document:isXPointerInCurrentPage(earlier_page))
+    local fallback_copies=host.settings:get('books',{})
+    local fallback_book=assert(host.settings:get_book(id))
+    fallback_book.cached_full_book,fallback_book.cached_file,fallback_book.cached_chapters=backup,backup,{}
+    fallback_copies[id]=fallback_book
+    host.settings:set('books',fallback_copies);host.settings:flush()
+    assert(host.settings:patch_reading_state(id,{pending_upload_position={book_id=id,chapter_uid=5,chapter_idx=5,percent=80},
+        pending_upload_account=owner,unindexed_resume=false}))
+    select_home_book()
+    pump(function() return host._missing_resume_confirmation~=nil end)
+    host._missing_resume_confirmation.dialog.ok_callback()
+    pump(function() return not host._cached_chapter_open end)
+    reader=assert(Reader.instance);host=assert(reader.weread)
+    assert(reader.document.file==backup and reader.document:isXPointerInCurrentPage(later_local_page),
+        'confirmed offline fallback opened the combined EPUB at an unrelated chapter')
+    local fallback_state=assert(host.settings:get_book(id))
+    assert(fallback_state.pending_upload_position.chapter_uid==5 and fallback_state.pending_upload_position.percent==80
+        and fallback_state.unindexed_resume and fallback_state.unindexed_resume.chapter_uid=='4',
+        'confirmed combined fallback lost the pending position or failed to remember the local page')
+    print('PASS: confirmed offline fallback selects the nearest chapter in a combined EPUB')
 
     assert(host.settings:patch_reading_state(id,{pending_upload_position=before.pending_upload_position or false,
         pending_upload_account=before.pending_upload_account or false,last_local_position=before.last_local_position or false,

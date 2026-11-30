@@ -1006,8 +1006,8 @@ package.loaded['weread.lib.chapter_cache_claim']={
     complete=function() return true end,
 }
 local navigated
-package.loaded['weread.ui.combined_chapter_navigation']={open=function(_,_,_,path,guard,actual,is_partial)
-    navigated={path=path,current=guard(),proof=actual,partial=is_partial};return true
+package.loaded['weread.ui.combined_chapter_navigation']={open=function(_,_,chapter,path,guard,actual,is_partial)
+    navigated={path=path,uid=chapter.chapterUid,current=guard(),proof=actual,partial=is_partial};return true
 end}
 selected_book.full_path='/cache/full.epub'
 selected_book.cached_chapters={['2']='/cache/missing.epub'}
@@ -1035,8 +1035,23 @@ do
         confirmed_missing_uid='3',check_only=true})
     expect(not combined_available and combined_reason=='resume_not_cached' and combined_uid=='2' and not opened_path,
         'unshared combined book lost its missing chapter or accepted consent for another chapter')
+    proof.items,proof.order={chapter_4=true,chapter_8=true},{'chapter_4','chapter_8'}
+    selected_book.chapters={{chapterUid=8},selected_chapter,{chapterUid=4}}
     expect(host:openBookForReading(selected_book,true,{prefer_exact=true,confirmed_missing_uid='2'})
-        and opened_path==selected_book.full_path,'consent did not allow the verified incomplete combined book')
+        and not opened_path and navigated and navigated.path==selected_book.full_path and navigated.uid=='8',
+        'the combined fallback did not navigate to the closest preceding downloaded chapter')
+    local claim=require('weread.lib.chapter_cache_claim')
+    local chapter_readable=claim.chapter_readable
+    claim.chapter_readable=function(_,_,chapter_uid) return chapter_uid~='8' end
+    navigated=nil
+    expect(host:openBookForReading(selected_book,true,{prefer_exact=true,confirmed_missing_uid='2'})
+        and navigated and navigated.uid=='4','a damaged member hid another readable chapter in the same EPUB')
+    claim.chapter_readable=chapter_readable
+    selected_book.chapters={}
+    navigated=nil
+    expect(host:openBookForReading(selected_book,true,{prefer_exact=true,confirmed_missing_uid='2'})
+        and navigated and navigated.uid=='4','without a catalog the fallback did not use the first verified chapter')
+    selected_book.chapters={selected_chapter}
     opened_path=nil
     selected_book.cached_chapters={['2']=selected_book.full_path,[2]='/cache/missing.epub'}
     single_valid=true
