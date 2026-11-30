@@ -60,22 +60,41 @@ end
 Reader:showReader(input.path)
 pump(function() return Reader.instance and Reader.instance.document and Reader.instance.weread end)
 local reader=Reader.instance;local host=reader.weread
-host.settings.mock_endpoint=input.mock_endpoint;host.isNetworkConnected=function() return true end
-if input.scenario then host.showInfo=function(self,message) self._test_refresh_message=message end end
+local connected=not input.reconnect
+host.settings.mock_endpoint=input.mock_endpoint;host.isNetworkConnected=function() return connected end
+local show_info=host.showInfo
+if input.scenario or input.reconnect then host.showInfo=function(self,message) self._test_refresh_message=message end end
+if input.reconnect then
+    local request=host.client.request
+    host.client.request=function(self,...)
+        assert(connected,'offline image recovery contacted the service')
+        return request(self,...)
+    end
+end
 assert(reader.document:getPageCount()>1);reader.rolling:onGotoPage(2);UI:forceRePaint()
 local anchor=assert(reader.document:getXPointer());local old_path=reader.document.file
-assert(host:onShowWeReadQuickMenu())
-pump(function() local top=UI:getTopmostVisibleWidget()
-    return top and type(top.getButtonById)=='function' and top:getButtonById('native_refresh_images') end)
-local dialog=UI:getTopmostVisibleWidget();UI:forceRePaint()
-local button=assert(dialog:getButtonById('native_refresh_images'));assert(button.enabled~=false)
-assert(button.dimen and button.dimen.x>=0 and button.dimen.y>=0
-    and button.dimen.x+button.dimen.w<=Device.screen:getWidth()
-    and button.dimen.y+button.dimen.h<=Device.screen:getHeight(),'image retry button is outside the screen')
-local close=assert(dialog:getButtonById('close_book'))
-assert(close.dimen and close.dimen.y>=0 and close.dimen.y+close.dimen.h<=Device.screen:getHeight(),
-    'quick menu extends beyond the screen')
-button:onTapSelectButton()
+local function retry_images()
+    assert(host:onShowWeReadQuickMenu())
+    pump(function() local top=UI:getTopmostVisibleWidget()
+        return top and type(top.getButtonById)=='function' and top:getButtonById('native_refresh_images') end)
+    local dialog=UI:getTopmostVisibleWidget();UI:forceRePaint()
+    local button=assert(dialog:getButtonById('native_refresh_images'));assert(button.enabled~=false)
+    assert(button.dimen and button.dimen.x>=0 and button.dimen.y>=0
+        and button.dimen.x+button.dimen.w<=Device.screen:getWidth()
+        and button.dimen.y+button.dimen.h<=Device.screen:getHeight(),'image retry button is outside the screen')
+    local close=assert(dialog:getButtonById('close_book'))
+    assert(close.dimen and close.dimen.y>=0 and close.dimen.y+close.dimen.h<=Device.screen:getHeight(),
+        'quick menu extends beyond the screen')
+    button:onTapSelectButton()
+end
+if input.reconnect then
+    retry_images()
+    pump(function() return host._test_refresh_message or host._native_direct_image_refresh end)
+    assert(host._test_refresh_message==require('weread.lib.plugin_util').tr('Connect to retry missing chapter images.')
+        and not host._native_direct_image_refresh and reader.document:isXPointerInCurrentPage(anchor))
+    connected=true;host.showInfo=show_info
+end
+retry_images()
 pump(function() return host._native_direct_image_refresh~=nil end)
 pump(function() return not host._native_direct_image_refresh and not host.busy_message end)
 assert(Reader.instance==reader and reader.document.file==old_path and reader.document:isXPointerInCurrentPage(anchor))

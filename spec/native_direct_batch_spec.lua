@@ -235,4 +235,16 @@ expect(result.error=='rate_limited' and table.concat(published,',')=='1' and rel
 repair_fixture();result=repair(function() live=false end)
 expect(result.error=='session_changed' and table.concat(repair_attempts,',')=='1' and releases==1,
     'cancelled repair attempted a second chapter or held the reservation')
+repair_fixture()
+for _,entry in ipairs(rows) do
+    entry.source_catalog_sha256='digest'
+    entry.catalog_sha256,entry.catalog_count,entry.catalog_order,entry.catalog_prev,entry.catalog_next=nil,nil,nil,nil,nil
+end
+result=repair()
+expect(result.ok and result.improved==2 and #published==2,'batch image recovery skipped copies with verified downloads but no chapter records')
+rows[1].missing_images,rows[2].missing_images=0,0
+repair_attempts,published={},{}
+result=repair()
+expect(result.ok and result.improved==0 and #repair_attempts==0 and #published==0,
+    'batch image recovery retried complete downloads without chapter records')
 print('PASS: native chapter batch preserves completed chapters and skips inaccessible ones ('..checks..' checks)')

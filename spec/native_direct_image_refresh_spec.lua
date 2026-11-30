@@ -51,4 +51,13 @@ source_error=nil;valid=false;result=run();expect(result.error=='invalid' and pub
 valid=true;live=false;result=run();expect(result.error=='invalid' and publications==1,'cancelled operation accepted')
 live=true;source={book_version=3,source_sha256=source_hash,missing_images=0};change_after_save=true
 result=run();expect(result.error=='changed' and publications==2,'source changed during publication but succeeded')
+changed,change_after_save=false,false
+entry.source_catalog_sha256,entry.catalog_sha256=digest,nil
+entry.catalog_order,entry.catalog_count,entry.catalog_next=nil,nil,nil
+result=run();expect(result.kind=='improved' and publications==3,'the bound catalog did not recover images without the chapter record')
+entry.catalog_sha256=string.rep('d',64)
+result=run();expect(result.error=='catalog_changed' and publications==3,'contradictory catalog evidence published a copy')
+entry.catalog_sha256=nil
+catalog.chapters[1].chapterIdx=2
+result=run();expect(result.error=='catalog_changed' and publications==3,'a mismatched chapter index published a copy')
 print('PASS: native chapter image refresh verifies source and only saves improvements ('..checks..' checks)')

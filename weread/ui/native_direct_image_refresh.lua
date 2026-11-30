@@ -30,7 +30,9 @@ function M.start(host,entry)
     if not doc or not scope or not account or account~=require('weread.lib.native_position_contract').account_key(scope.vid)
         or not host.settings:auth_scope_matches(scope) or not Path.contains(host.settings,doc.file)
         or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid) or not entry.file_id or entry.missing_images<1 then return false end
-    if not entry.catalog_sha256 then host:showInfo(_('Chapter order is unavailable. Reopen this chapter online to update it.'));return false end
+    if not (entry.catalog_sha256 or entry.source_catalog_sha256) then
+        host:showInfo(_('Chapter order is unavailable. Reopen this chapter online to update it.'));return false
+    end
     local online,connected=pcall(host.isNetworkConnected,host)
     if not online or connected~=true then host:showInfo(_('Connect to retry missing chapter images.'));return false end
     local selected=capture(host.settings)

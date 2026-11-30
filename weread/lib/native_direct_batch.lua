@@ -23,7 +23,7 @@ local function group_copies(rows,catalog,require_matching_index)
     local by_uid
     for _,entry in ipairs(rows) do
         local chapter=catalog.chapters[entry.catalog_order]
-        if not require_matching_index and not entry.catalog_sha256 and entry.source_catalog_sha256==catalog.reading_digest then
+        if not entry.catalog_sha256 and entry.source_catalog_sha256==catalog.reading_digest then
             if not by_uid then
                 by_uid={}
                 for _,row in ipairs(catalog.chapters) do by_uid[row.chapterUid]=row end
@@ -43,8 +43,8 @@ local function best_saved(settings,account,id,copies,current,matches)
     if not copies then return end
     if #copies>1 then table.sort(copies,fewer_missing) end
     for _,entry in ipairs(copies) do
-        local saved,pinned=Cache.open(settings,account,id,entry,current,matches~=nil)
-        if saved and (not matches or pinned and matches(pinned)) then return saved,pinned or entry end
+        local saved,pinned=Cache.open(settings,account,id,entry,current,true)
+        if saved and pinned and matches(pinned) then return saved,pinned end
     end
 end
 
@@ -193,7 +193,10 @@ function M.repair(client,settings,book,catalog,selected,current,progress)
         local refresh=require('weread.lib.native_direct_image_refresh')
         for index,chapter in ipairs(targets) do
             if current()~=true then return {error='session_changed'} end
-            local saved,entry=best_saved(settings,account,id,by_chapter[chapter.chapterUid],current)
+            local function matches(entry)
+                return entry.chapter_idx==chapter.chapterIdx and Catalog.matches_chapter(entry,chapter,catalog)
+            end
+            local saved,entry=best_saved(settings,account,id,by_chapter[chapter.chapterUid],current,matches)
             if not saved then
                 result.unverified=result.unverified+1
             elseif saved.missing_images>0 then
@@ -206,8 +209,10 @@ function M.repair(client,settings,book,catalog,selected,current,progress)
                     end
                     local room=Cache.remaining(settings,account,id,current,capacity)
                     if not room or room<1 then return {error='storage'} end
-                    local original=Cache.open(settings,account,id,entry,current)
-                    if not original or original.file_id~=saved.file_id then return {error='changed'} end
+                    local original,pinned=Cache.open(settings,account,id,entry,current,true)
+                    if not original or original.file_id~=saved.file_id or not pinned or not matches(pinned) then
+                        return {error='changed'}
+                    end
                     local made,why=Cache.publish(settings,account,book,chapter,prepared,current,capacity)
                     if not made then return {error=why or 'storage'} end
                     result.improved=result.improved+1

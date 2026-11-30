@@ -53,14 +53,17 @@ def main():
                         checked=frame(child,'WEREAD_DIRECT_IMAGE_REFRESH=')
                         assert checked==dict(ok=True,scenario=scenario,page_unchanged=True,original_kept=True) and not server.leaked
                     payload.pop('scenario')
+                    old_record=Path(old).with_name('catalog.txt')
+                    old_record.unlink()
                     server.mode='remote';server.paths=[];server.leaked=False;server.catalog_valid=server.download_valid=True
-                    payload['resume']=True;payload['test_damage']=True
+                    payload.update(resume=True,test_damage=True,reconnect=True)
                     child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_image_refresh_probe.lua')],
                         input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=240)
                     result=frame(child,'WEREAD_DIRECT_IMAGE_REFRESH=');new=result['path']
                     assert result['ok'] and result['page_unchanged'] and result['original_kept'] and result['source_equal']
                     assert result['resumed_at_page'] and result['damaged_copy_rejected']
                     assert old!=new and Path(old).is_file() and Path(new).is_file() and not server.leaked
+                    assert not old_record.exists()
                     assert server.catalog_valid and server.download_valid and '/book/chapterdownload' in server.paths
                     assert not any(path in ('/book/read','/book/batchUploadProgress','/book/addBookmark','/review/add') for path in server.paths)
                     for path,missing,images in ((old,1,0),(new,0,1)):
@@ -71,7 +74,7 @@ def main():
                         expected=dict(ok=True,network_blocked=True,web_coordinates=False,manual_time_blocked=True,
                             missing_images=missing,warning_verified=True)
                         assert frame(child,'WEREAD_DIRECT_OWNER_OFFLINE=')==expected
-        print('PASS: installed reader image retry and offline copies at both KOReader sizes')
+        print('PASS: installed reader image retry without the chapter record and offline copies at both KOReader sizes')
     finally:
         server.shutdown();server.server_close();thread.join()
 

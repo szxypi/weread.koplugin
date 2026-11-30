@@ -73,4 +73,9 @@ host,s=fixture();Refresh.start(host,entry);local old=s.jobs[1];result={kind='unc
 s.account='other';old.callback(response);expect(not s.message and not host._native_direct_image_refresh,'old account result was displayed')
 host,s=fixture();Refresh.start(host,entry);old=s.jobs[1];Refresh.cancel(host);old.callback({kind='unchanged'})
 expect(not s.message and s.cancelled and s.opened==0,'cancelled response was displayed')
+entry.source_catalog_sha256,entry.catalog_sha256=entry.catalog_sha256,nil
+host,s=fixture();expect(Refresh.start(host,entry) and #s.jobs==1,'the reader refused to use the bound catalog')
+entry.source_catalog_sha256=nil
+host,s=fixture();expect(not Refresh.start(host,entry) and #s.jobs==0 and s.message:find('Chapter order',1,true),
+    'a chapter with no catalog proof attempted recovery')
 print('PASS: native image refresh reader scope and authorization recovery ('..checks..' checks)')
