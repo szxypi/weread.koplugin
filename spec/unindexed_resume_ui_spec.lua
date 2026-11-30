@@ -12,12 +12,13 @@ package.preload['weread.lib.plugin_util']=function() return {tr=function(value) 
 local scope_valid=true
 package.preload['weread.ui.page_scope']=function() return {capture=function() return function() return scope_valid end end} end
 local catalog_available=false
+local catalog_weight=1000
 local read_in_worker
 package.preload['weread.lib.content']=function() return {
     catalog_cache_path=function() return '/catalog.json' end,
     load_catalog_cache=function()
         if read_in_worker~=nil then assert(read_in_worker,'catalog decoded on the interface') end
-        return catalog_available and {{chapterUid='1'}} or nil
+        return catalog_available and {{chapterUid='1',wordCount=300},{chapterUid='2',wordCount=catalog_weight}} or nil
     end,
 } end
 local identity=string.rep('a',64);local raw_hash=string.rep('b',64)
@@ -75,7 +76,9 @@ expect(host.opened=='/chapter.epub' and host.receive and not host.busy_message,'
 local frame={local_only=true};local next_host={ui={document={file='/chapter.epub'}},settings=host.settings,
     library_db=host.library_db,progress_sync={navigation_generation=1,chapter_navigation_generation=0},detectWeReadBook=function() return '41' end,
     showInfo=host.showInfo}
-next_host.progress_sync.begin_file_resume=function(_self,options) assert(options.allow_missing_catalog);return frame end
+next_host.progress_sync.begin_file_resume=function(_self,options)
+    assert(options.allow_missing_catalog and options.allow_missing_weights);return frame
+end
 next_host.progress_sync.finish_file_resume=function(_self,value,applied) return value==frame and not applied end
 expect(host.receive{weread=next_host,document=next_host.ui.document}==true,'new reader did not retain the local-only sync gate')
 expect(host.receive{weread=next_host,document=next_host.ui.document}==false,'reader handoff was reusable')
@@ -123,6 +126,11 @@ expect(old.cancelled and not host.opened and not host._unindexed_resume_job,'can
 expect(M.start(host,book,hint,{'/chapter.epub'}),'changed-catalog verification did not start')
 catalog_available=true;worker:complete();catalog_available=false
 expect(not host.opened and not host._unindexed_resume_job,'a restored catalog accepted a stale selection')
+catalog_available=true;catalog_weight=0
+expect(M.start(host,book,hint,{'/chapter.epub'}),'unweighted chapter verification did not start')
+worker:complete()
+expect(host.opened=='/chapter.epub','weights for other chapters hid a verified local location')
+host.opened=nil;catalog_available=false;catalog_weight=1000
 expect(M.start(host,book,hint,{'/chapter.epub'}),'changed-source verification did not start')
 cached_valid=false;worker:complete();cached_valid=true
 expect(UI.top and UI.top.ok_callback and not host.opened,'changed source did not ask before using the old position')

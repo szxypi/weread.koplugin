@@ -3544,15 +3544,9 @@ local function resolve_cached_read(host,book,options,stamp)
         local chapters
         -- The verified imported-book hint already identifies its chapter.
         if not cloud_hint then
-            chapters=book.chapters
-            if type(chapters)~='table' or #chapters==0 then
-                chapters=host.library_db and host.library_db:getChapters(book_id)
-            end
-            if type(chapters)~='table' or #chapters==0 then
-                chapters=Content.load_catalog_cache(host.client,host.settings,book)
-            end
+            chapters=require('weread.lib.cached_catalog_snapshot').read(host,book)
         end
-        if type(chapters)~='table' or #chapters==0 then
+        if not require('weread.lib.position_mapper').has_weighted_chapter(chapters,hint.chapter_uid) then
             local mapped,alternate=ReadAccess.cached_chapter_candidates(cached_chapters,hint.chapter_uid)
             local additional_full=full_path~=mapped and full_path~=alternate and full_path
             local paths={}

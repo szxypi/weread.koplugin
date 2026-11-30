@@ -2875,6 +2875,35 @@ test('catalog-free file resume keeps prior intent and suppresses synchronization
     eq(#f.uploads,0,'catalog-free navigation wrote to cloud')
 end)
 
+test('unweighted chapter keeps pending progress until an explicit comparison is possible',function()
+    local available=false
+    local unweighted={{chapterUid=11,wordCount=300},{chapterUid=22,wordCount=0}}
+    local f=fixture({}, {book_id='41',get_chapters=function() return available and chapters or unweighted end,
+        get_file_context=function() return 2,chapters[2],false end})
+    local saved=f.values.books['41']
+    local old={book_id='41',chapter_uid=33,chapter_offset=100,percent=50}
+    saved.last_local_position=old;saved.pending_upload_position=old;saved.pending_upload_account=f.sync:_account_key()
+    eq(f.sync:begin_file_resume({allow_missing_catalog=true}),nil,'missing weights were treated as a missing catalog')
+    local frame=assert(f.sync:begin_file_resume({allow_missing_weights=true}))
+    local point={book_id='41',chapter_uid='22',file_id=string.rep('a',64),raw_sha256=string.rep('b',64),
+        basis='filtered_xhtml_utf16',upload_verified=false}
+    eq(f.sync:finish_file_resume(frame,true,point),true,'verified unweighted chapter could not be saved')
+    eq(saved.unindexed_resume.chapter_uid,'22','the verified chapter was not selected for reopening')
+    eq(f.sync:checkpoint_local('after_jump'),nil,'unweighted chapter produced a sync position')
+    local comparisons=0
+    f.sync._pull=function(_self,options)
+        eq(options.manual,true,'restoring weights used automatic comparison');comparisons=comparisons+1;return true
+    end
+    eq(f.sync:sync_now(),false,'manual sync accepted the unweighted chapter')
+    eq(comparisons,0,'unweighted chapter invoked a cloud comparison')
+    available=true
+    eq(f.sync:sync_now(),true,'manual sync kept using the cached unweighted catalog')
+    eq(comparisons,1,'restored weights did not permit exactly one manual comparison')
+    eq(saved.last_local_position,old,'unweighted chapter replaced the prior bookshelf position')
+    eq(saved.pending_upload_position,old,'unweighted chapter discarded pending progress')
+    eq(#f.uploads,0,'opening an unweighted chapter wrote to cloud')
+end)
+
 test('catalog-free navigation does not override unrelated capture failures',function()
     local f=fixture({}, {get_chapters=function() return nil end})
     f.document.file=nil

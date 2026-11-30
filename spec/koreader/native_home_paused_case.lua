@@ -11,11 +11,12 @@ return function(input,id,host,pump)
     local illustrated=input.large_image~=nil
     local from_menu=input.mode=='paused_home_index_images_menu'
     local from_reader=input.mode=='paused_home_index_images_reader_catalog'
-    local from_search=input.mode=='paused_home_index_images_search'
-    local from_note=input.mode=='paused_home_index_images_note'
+    local from_search=input.mode:match('^paused_home_index_images_search')~=nil
+    local from_note=input.mode:match('^paused_home_index_images_note')~=nil
     local incomplete=input.mode=='paused_home_index_incomplete'
     local ambiguous=input.mode=='paused_home_index_ambiguous'
-    local no_weights=input.mode=='paused_home_index_no_weights'
+    local no_weights=input.mode:match('no_weights$')~=nil
+    local unweighted_navigation=no_weights and (from_search or from_note)
     local competing=input.mode=='paused_home_index_competing' or no_weights or illustrated and indexed
     local changed=input.mode=='paused_home_index_changed'
     local selected=input.mode=='paused_home_selected' or incomplete or input.mode=='paused_home_index_selected' or mixed or from_note
@@ -26,7 +27,8 @@ return function(input,id,host,pump)
     local uid='37'
     assert(pointer.entry.chapter_uid==uid)
     local chapter={chapterUid=uid,chapterIdx=1,title='Chapter from a paused download',wordCount=no_weights and 0 or 21000}
-    local second={chapterUid='38',chapterIdx=ambiguous and 1 or 2,title='Second chapter',wordCount=300}
+    local second={chapterUid='38',chapterIdx=ambiguous and 1 or 2,title='Second chapter',
+        wordCount=unweighted_navigation and 0 or 300}
     local chapters={chapter,second}
     local version=pointer.entry.book_version
     local Source=require('weread.lib.position_source')
@@ -209,6 +211,11 @@ return function(input,id,host,pump)
         assert(Reader.instance and Reader.instance.document.file==repaired,message or 'verified EPUB was not reused')
         assert(require('weread.lib.source_dom').open(Reader.instance.document,id,uid))
     elseif from_search or from_note then
+        if unweighted_navigation then
+            assert(host.library_db:putChapters(id,chapters))
+            assert(host.settings:patch_reading_state(id,{pending_upload_position={book_id=id,chapter_uid='38',
+                chapter_idx=2,chapter_offset=11,percent=12},pending_upload_account=host.library_db:accountKey()}))
+        end
         local owner
         if from_search then
             host:openFile(record.cached_chapters['38'])
@@ -242,11 +249,14 @@ return function(input,id,host,pump)
             UI:forceRePaint()
             assert(owner.menu._shelf_popup.button_table:getButtonById('open_highlight')):onTapSelectButton()
         end
-        pump(function()
+        local deadline=require('socket').gettime()+25
+        local function placed()
             local reader=Reader.instance
             local held=reader and reader.weread and reader.weread.progress_sync:current_source_target()
-            return held and held.chapter_uid==uid and held.chapter_offset==exact_offset or message
-        end)
+            return held and held.chapter_uid==uid and held.chapter_offset==exact_offset
+        end
+        pump(function() return placed() or message or require('socket').gettime()>=deadline end)
+        assert(placed(),message or 'selection did not reach the exact original text')
     elseif from_reader then
         host:openFile(old_copy)
         pump(function() return Reader.instance end)
@@ -364,13 +374,52 @@ return function(input,id,host,pump)
             local function placed() return reader:getCurrentPage()>1 and reader.document:isXPointerInCurrentPage(point.xpointer) end
             pump(function() return placed() or require('socket').gettime()>=deadline end)
             assert(placed(),'paused chapter opened without restoring the verified page')
-            local pending=assert(reader.weread.settings:get_book(id)).pending_upload_position
-            if not from_reader then
+            if unweighted_navigation then
+                local function preserved(plugin)
+                    local saved=assert(plugin.settings:get_book(id))
+                    local pending=saved.pending_upload_position
+                    assert(pending.chapter_uid=='38' and pending.chapter_offset==11 and pending.percent==12
+                        and saved.pending_upload_account==plugin.library_db:accountKey(), 'pending sync changed')
+                    assert(saved.unindexed_resume and saved.unindexed_resume.chapter_uid==uid,'local selection was not saved')
+                end
+                local path=reader.document.file
+                local sync=reader.weread.progress_sync
+                assert(sync.file_resume and sync.file_resume.local_only and sync.file_resume.missing_weights
+                    and not sync.file_resume.anchor_only and not sync:sync_now(),'selection was treated as synchronized progress')
+                preserved(reader.weread)
+                while UI:getTopmostVisibleWidget() and UI:getTopmostVisibleWidget()~=reader do
+                    UI:close(UI:getTopmostVisibleWidget())
+                end
+                reader:onClose(false)
+                local FM=require('apps/filemanager/filemanager')
+                if not FM.instance then FM:showFiles(assert(os.getenv('KO_HOME'))) end
+                local peer=assert(FM.instance.weread)
+                local notice
+                peer.showInfo=function(_,text) notice=text end
+                peer:showHome()
+                local view=assert(peer.shelf_view)
+                UI:forceRePaint()
+                assert(UI:getTopmostVisibleWidget()==view,'home is covered by a previous reader dialog')
+                view.on_select(assert(book_row(view)))
+                local reopen_deadline=require('socket').gettime()+12
+                pump(function() return Reader.instance or notice or require('socket').gettime()>=reopen_deadline end)
+                local top=UI:getTopmostVisibleWidget()
+                reader=assert(Reader.instance,notice or top and (top.text or top.name) or 'the shelf did not reopen a book')
+                assert(reader.document.file==path,'the shelf opened the previous pending chapter')
+                local reopened=assert(require('weread.lib.source_dom').open(reader.document,id,uid))
+                local target=assert(reopened:locate(exact_offset))
+                pump(function() return reader.weread.progress_sync.file_resume or require('socket').gettime()>=reopen_deadline end)
+                assert(reader.weread.progress_sync.file_resume,'the reopened page did not retain the sync guard')
+                assert(reader:getCurrentPage()>1 and reader.document:isXPointerInCurrentPage(target.xpointer),
+                    'the shelf did not reopen the selected page')
+                preserved(reader.weread)
+            elseif not from_reader then
+                local pending=assert(reader.weread.settings:get_book(id)).pending_upload_position
                 assert(pending and (pending.chapter_offset==exact_offset
                     or pending.source_position and pending.source_position.chapter_offset==exact_offset),
                     'restoring paused text discarded the pending position')
             end
-            if no_weights then
+            if no_weights and not unweighted_navigation then
                 local sync=reader.weread.progress_sync
                 assert(sync.file_resume and sync.file_resume.anchor_only and not sync:sync_now(),
                     'verified text was treated as synchronized progress without chapter weights')

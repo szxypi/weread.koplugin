@@ -1,4 +1,4 @@
--- Verify a catalog-free chapter selection off the UI thread before opening it.
+-- Verify a local-only chapter selection off the UI thread before opening it.
 local Cache=require('weread.lib.cached_book_search')
 local Open=require('weread.ui.cached_chapter_open')
 local Access=require('weread.lib.read_access')
@@ -115,7 +115,7 @@ function M.start(host,book,hint,paths,options)
         local receipt={mapped=mapped,alternate=alternate}
         if not cloud then
             local rows,catalog=Catalog.read(host,book,Open.stamp,true)
-            if rows or not catalog then return end
+            if not catalog or require('weread.lib.position_mapper').has_weighted_chapter(rows,hint.chapter_uid) then return end
             receipt.catalog=catalog
         end
         local full
@@ -208,7 +208,8 @@ function M.start(host,book,hint,paths,options)
                 next_host:showInfo(_('Could not verify the saved chapter. Search downloaded chapters again or choose another chapter.'))
                 return false
             end
-            local began,frame=pcall(next_host.progress_sync.begin_file_resume,next_host.progress_sync,{allow_missing_catalog=true})
+            local began,frame=pcall(next_host.progress_sync.begin_file_resume,next_host.progress_sync,
+                {allow_missing_catalog=true,allow_missing_weights=not cloud})
             if not began or not frame then
                 next_host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return false
             end

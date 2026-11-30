@@ -80,7 +80,7 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
         local local_destination=from_checkpoint or owner.local_search or not owner.search_results or job.offline_search
             or not NetworkLink.available(host)
         local ok,frame=pcall(sync.begin_file_resume,sync,
-            local_destination and {allow_missing_catalog=true,allow_partial_combined=true} or nil)
+            local_destination and {allow_missing_catalog=true,allow_missing_weights=true,allow_partial_combined=true} or nil)
         if not ok or not frame then
             next_host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return false
         end
@@ -102,6 +102,8 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
                 failed()
             elseif frame.preserve_only then
                 next_host:showInfo(_('This combined file cannot be verified against the complete book. Progress sync is paused for this reading session; the previous position is kept.'))
+            elseif frame.missing_weights then
+                next_host:showInfo(_('Chapter word counts unavailable. This chapter will reopen from the bookshelf; the previous pending sync is preserved. Refresh the chapter list before syncing.'))
             elseif frame.local_only then
                 next_host:showInfo(_('Chapter list unavailable. This chapter will reopen from the bookshelf; the previous pending sync is preserved. Refresh the chapter list before syncing.'))
             end

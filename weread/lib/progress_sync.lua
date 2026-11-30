@@ -199,12 +199,14 @@ function ProgressSync:begin_file_resume(options)
     local anchor_only=missing_catalog and options.preserve_missing_catalog==true
         or (missing_catalog or missing_weights) and options.preserve_unmapped_source==true
     local local_only=preserve_only or anchor_only or missing_catalog and options.allow_missing_catalog==true
+        or missing_weights and options.allow_missing_weights==true
     if not baseline and not local_only then return nil end
     local saved=self.get_book(id) or {}
     local owner=saved.pending_upload_account or saved.recent_read_account
     local frame={scope=self:_scope(),baseline=copy(baseline),marker=self:_navigation_marker(),
         had_pending=type(saved.pending_upload_position)=='table' and owner==self:_account_key(),local_only=local_only or nil,
-        auth_epoch=self.settings:get('auth_epoch',0),preserve_only=preserve_only or nil,anchor_only=anchor_only or nil}
+        auth_epoch=self.settings:get('auth_epoch',0),preserve_only=preserve_only or nil,anchor_only=anchor_only or nil,
+        missing_weights=missing_weights or nil}
     self.current_book_id,self.checkpoint_account=id,self:_account_key()
     self.local_position,self.dirty=copy(baseline),false
     self.file_resume=frame
@@ -220,7 +222,7 @@ end
 
 function ProgressSync:finish_file_resume(frame, applied, source_position)
     if self.file_resume~=frame or not self:_session_current(frame.scope) then return false end
-    -- Without a catalogue there is no safe whole-book position to checkpoint.
+    -- Without usable chapter weights there is no safe whole-book position to checkpoint.
     -- Keep the previous local/pending records and stop automatic sync for the
     -- rest of this reader session. KOReader still owns this file's page state.
     if frame.local_only then
@@ -2164,9 +2166,13 @@ function ProgressSync:sync_now()
         self.notify('local_unavailable',{error='partial_combined_book'})
         return false
     end
-    if self.file_resume and self.file_resume.local_only and not self:capture_local() then
-        self.notify('local_unavailable',{error='catalog_unavailable'})
-        return false
+    if self.file_resume and self.file_resume.local_only then
+        -- The user may have refreshed the catalog since the local jump.
+        self.document_context=nil
+        if not self:capture_local() then
+            self.notify('local_unavailable',{error='catalog_unavailable'})
+            return false
+        end
     end
     if self.file_resume and self.on_before_navigate then pcall(self.on_before_navigate) end
     self.file_resume=nil

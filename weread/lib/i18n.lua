@@ -1443,6 +1443,7 @@ local zh = {
     ["Downloaded chapter %1"] = "已下载第 %1 章",
     ["Some chapters in the downloaded book could not be indexed."] = "已下载整书中有些章节无法建立搜索索引。",
     ["Chapter list unavailable. This chapter will reopen from the bookshelf; the previous pending sync is preserved. Refresh the chapter list before syncing."] = "目录不可用，书架续读会打开当前章节，原待同步记录保持不变。请更新目录后再同步。",
+    ["Chapter word counts unavailable. This chapter will reopen from the bookshelf; the previous pending sync is preserved. Refresh the chapter list before syncing."] = "目录缺少可用的章节字数，书架续读会打开当前章节，原待同步记录已保留。请更新目录后再同步。",
     ["Could not locate this result. The previous bookshelf position and pending sync are preserved; update the chapter list and reopen the book before syncing."] = "无法定位此结果，原书架位置和待同步记录已保留。请更新目录并重新打开本书后再同步。",
     ["Checking downloaded chapter…"] = "正在核对已下载章节…",
     ["Could not verify the saved chapter. Search downloaded chapters again or choose another chapter."] = "无法核对上次的章节，请重新搜索已下载章节或选择其他章节。",

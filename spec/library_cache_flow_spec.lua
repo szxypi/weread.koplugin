@@ -570,7 +570,7 @@ partial.cached_chapters[4]=nil
 pending_hint=nil;current_owner=string.rep('d',20);opened_path=nil
 host:openBookForReading(partial)
 expect(not pending_hint and opened_path==partial.full_path,'foreign account used a local-only chapter hint')
-current_owner=hint_owner;partial.chapters=original_catalog;opened_path=nil
+current_owner=hint_owner;partial.chapters={{chapterUid=4,wordCount=300}};opened_path=nil
 host:openBookForReading(partial)
 expect(not pending_hint and opened_path==partial.full_path,'restored catalog continued using the incomplete local hint')
 partial.chapters=nil;existing_paths['/cache/4.epub']=nil;existing_paths[partial.full_path]=nil

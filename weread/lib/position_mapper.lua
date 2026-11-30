@@ -54,6 +54,14 @@ function PositionMapper.catalog(chapters)
     return catalog(chapters)
 end
 
+function PositionMapper.has_weighted_chapter(chapters,uid)
+    local words=0
+    for _,chapter in ipairs(type(chapters)=='table' and chapters or {}) do
+        if type(chapter)=='table' and tostring(chapter_uid(chapter))==uid then words=chapter_words(chapter) end
+    end
+    return words>0 and words<math.huge
+end
+
 -- Single EPUBs only need each chapter's prefix sum and the total. Keep no
 -- references to the full catalog, which can include large path and title data.
 function PositionMapper.single_chapter_index(chapters)
