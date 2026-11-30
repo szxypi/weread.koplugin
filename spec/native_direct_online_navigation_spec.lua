@@ -8,13 +8,22 @@ package.preload['ui/uimanager']=function() return UI end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_,value) return value end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
 local page=1;local account='owner';local valid=true;local workers={};local result,reason,allow_seen,saved_seen,standard_fallback
+local file_current=true
 local scope={vid='7',epoch=1};local native={scope=scope,credentials={vid='7'}};local web={web={cookies={wr_vid='7'}}}
 local entry={book_id='41',chapter_uid='2',book_version=3,file_id=string.rep('a',64)}
 local target={book_id='41',chapter_uid='3',book_version=3,file_id=string.rep('b',64)}
 local anchor={co=9,text='long unique anchor text',point_offset=4,point_unit='unicode_scalars',basis='filtered_xhtml_utf16'}
 local hit={chapter_uid='3',start=5,finish=11,text='needle',source_verified=false}
-package.preload['weread.lib.native_direct_cache']=function() return {valid_entry=function(e,id,vid)
-    return type(e)=='table' and e.book_id==id and vid=='7' end} end
+local proof={path='/native/target',file_id=target.file_id}
+local verified={path=proof.path,entry=target,file=proof,anchor=anchor,local_only=true}
+package.preload['weread.lib.native_direct_cache']=function() return {
+    valid_entry=function(e,id,vid) return type(e)=='table' and e.book_id==id and vid=='7' end,
+    open_current=function(_,vid,e,file) return vid=='7' and e==target and file==proof and file_current end,
+} end
+package.preload['weread.ui.native_home_resume']=function() return {for_verified_open=function(path,pinned,auth,callback)
+    assert(path==proof.path and pinned==target and auth==scope)
+    return callback
+end} end
 package.preload['weread.lib.native_direct_path']=function() return {contains=function(_,p) return p=='/native/target' end} end
 package.preload['weread.lib.native_direct_online_search_target']=function() return {
     is_outage=function(why) return why=='transport' or why=='rate_limited' end,
@@ -65,7 +74,7 @@ local host,owner,current=fixture();expect(Nav.start(host,owner,hit,current),'nav
 reason='not_saved';workers[#workers]:complete();expect(owner.navigation and owner.navigation.confirm and allow_seen==false,'missing chapter did not prompt')
 owner.navigation.confirm.cancel_callback();expect(not owner.navigation and not host.opened,'cancel opened a chapter')
 host,owner,current=fixture();Nav.start(host,owner,hit,current);reason='not_saved';workers[#workers]:complete()
-local confirm=owner.navigation.confirm;reason=nil;result={path='/native/target',entry=target,anchor=anchor,local_only=true}
+local confirm=owner.navigation.confirm;reason=nil;result=verified
 confirm.ok_callback();workers[#workers]:complete()
 expect(host.opened=='/native/target' and allow_seen==true and type(host.callback)=='function','confirmed chapter not opened')
 local next_host={ui={document={file='/native/target',identity={book_id='41',file_id=target.file_id,book_version=3}},view={view_mode='page'}},
@@ -73,14 +82,17 @@ local next_host={ui={document={file='/native/target',identity={book_id='41',file
 expect(host.callback(next_host.ui) and not host.callback(next_host.ui),'handoff was not one-use')
 account='other';local task=table.remove(UI.tasks,1);task();expect(not next_host._native_online_search_open,'other account resumed target')
 host,owner,current=fixture();Nav.start(host,owner,hit,current);local pending=workers[#workers]
-result={path='/native/target',entry=target,anchor=anchor,local_only=true};account='other';pending:complete()
+result=verified;account='other';pending:complete()
 expect(not owner.navigation and not host.opened,'changed account opened target')
 host,owner,current=fixture();Nav.start(host,owner,hit,current);pending=workers[#workers]
-result={path='/native/target',entry=target,anchor=anchor,local_only=true};page=2;pending:complete()
+result=verified;page=2;pending:complete()
 expect(not owner.navigation and not host.opened,'changed page opened target')
 host,owner,current=fixture();Nav.start(host,owner,hit,current);pending=workers[#workers]
-result={path='/native/target',entry=target,anchor=anchor,local_only=true};hit.finish=12;pending:complete();hit.finish=11
+result=verified;hit.finish=12;pending:complete();hit.finish=11
 expect(not owner.navigation and not host.opened,'changed search result opened target')
+host,owner,current=fixture();Nav.start(host,owner,hit,current);pending=workers[#workers]
+result=verified;file_current=false;pending:complete();file_current=true
+expect(not owner.navigation and not host.opened and host.message,'a replaced verified chapter opened and became the resume target')
 host,owner,current=fixture();host._book_search_owner=owner;Nav.start(host,owner,hit,current)
 reason='not_saved';workers[#workers]:complete();page=2;Nav.on_view_changed(host)
 expect(not owner.navigation and not host.opened,'page change left a download confirmation active')

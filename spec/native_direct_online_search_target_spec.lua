@@ -14,10 +14,12 @@ local destination={book_id='41',chapter_uid='3',book_version=3,file_id=string.re
 local state
 local cache={}
 function cache.valid_entry(entry,book,vid) return type(entry)=='table' and entry.book_id==book and vid=='7' end
-function cache.identify(_,_,path,current)
+function cache.identify(_,_,path,current,with_snapshot)
     if not current() then return nil end
-    if path=='/native/source' then return state.source end
-    if path=='/native/target' then state.target_identifications=state.target_identifications+1;return state.target end
+    local pinned
+    if path=='/native/source' then pinned=state.source end
+    if path=='/native/target' then state.target_identifications=state.target_identifications+1;pinned=state.target end
+    return pinned,with_snapshot and pinned and {path=path,file_id=pinned.file_id} or nil
 end
 function cache.list(_,owner,book,current,uid)
     assert(owner==scope.vid and book==source.book_id and uid==destination.chapter_uid and current())
@@ -69,6 +71,7 @@ local checks=0
 local function expect(value,label) checks=checks+1;assert(value,label or ('check '..checks)) end
 fixture();local result,why=resolve(false)
 expect(result and not why and result.entry==destination and result.path=='/native/target' and result.reused and result.local_only
+    and result.file.path==result.path and result.file.file_id==destination.file_id
     and result.anchor and state.reads==1 and state.built==0 and state.target_identifications==1,
     'saved match did not use its verified identity and recheck after source processing')
 expect(result.anchor.point_unit=='unicode_scalars' and result.anchor.basis=='filtered_xhtml_utf16',

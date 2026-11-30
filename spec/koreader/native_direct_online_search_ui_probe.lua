@@ -14,6 +14,13 @@ local sync=settings:get('sync');sync.pull_on_open=false;sync.upload_on_close=fal
 local cache=settings:get('cache');cache.show_annotations=false;cache.auto_prefetch_next_chapter=false;settings:set('cache',cache)
 local report=settings:get('read_report');report.enabled=false;settings:set('read_report',report);settings:flush()
 local scope=assert(settings:get_auth_scope())
+local resume_case=input.case=='resume_local' or input.case=='resume_online'
+local link=input.case~='offline' and input.case~='resume_local'
+if resume_case then
+    local network=require('ui/network/manager')
+    network.isConnected=function() return link end
+    network.isOnline=network.isConnected
+end
 local chapters,paths=40,{}
 local scan_reads,locate_reads
 local function check_search_archive(direct_cache,live,path)
@@ -143,23 +150,78 @@ local function wait(predicate)
         UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
     end
 end
+if resume_case then
+    local cache_store=require('weread.lib.native_direct_cache')
+    local original=assert(cache_store.identify(settings,scope.vid,input.path,function() return true end))
+    local account=require('weread.lib.library_db'):new(settings):accountKey()
+    local at=os.time()-60
+    settings:set('books',{['42']={book_id='42',title='Synthetic book',home_recent_at=at,home_recent_account=account,
+        native_home_resume={at=at,entry=original}}})
+    assert(settings:flush())
+    local home_resume=require('weread.ui.native_home_resume')
+    local record=home_resume.record
+    home_resume.record=function(active)
+        if active.ui.document.file~=input.second then return record(active) end
+        local identify=cache_store.identify
+        cache_store.identify=function(...)
+            socket.sleep(100)
+            return identify(...)
+        end
+        local started=record(active)
+        cache_store.identify=identify
+        return started
+    end
+end
+local function close_for_resume(target)
+    local active=target.weread
+    assert(target.document.file==input.second and active._native_home_resume_worker.job,
+        'the target must close before passive resume verification finishes')
+    local anchor=assert(require('weread.lib.source_context').location(target.document,'page')).xpointer
+    target:onClose(false)
+    assert(not Reader.instance and not active._native_home_resume_worker.job)
+    local fresh=require('weread.lib.settings'):new()
+    local recent=assert(fresh:get_book('42').native_home_resume)
+    assert(recent.entry.chapter_uid==input.uid,'search left Continue reading on the preceding chapter')
+    local pending=assert(require('weread.lib.native_direct_pending').read(active.library_db,fresh,scope,recent.entry,
+        function() return fresh:auth_scope_matches(scope) end),'search lost the offline reading reminder')
+    assert(pending.xpointer==anchor,'offline reminder did not capture the search result page')
+    local file=assert(io.open(home..'/anchor','wb'));assert(file:write(anchor));assert(file:close())
+end
 Reader:showReader(input.path);wait(function() return Reader.instance and Reader.instance.weread end)
 local reader=Reader.instance;local host=reader.weread
-if input.case=='offline_scan' then
-    local function search()
-        assert(host:onShowWeReadQuickMenu())
-        wait(function()
-            local top=UI:getTopmostVisibleWidget()
-            return top and type(top.getButtonById)=='function' and top:getButtonById('search_cached')
-        end)
-        UI:getTopmostVisibleWidget():getButtonById('search_cached'):onTapSelectButton()
-        wait(function() return host._native_direct_search and host._native_direct_search.input end)
-        local owner=host._native_direct_search
-        owner.input:setInputText('cobaltneedle');owner.input.buttons[1][2].callback()
-        return owner
+local function search_cached(keyword)
+    assert(host:onShowWeReadQuickMenu())
+    wait(function()
+        local top=UI:getTopmostVisibleWidget()
+        return top and type(top.getButtonById)=='function' and top:getButtonById('search_cached')
+    end)
+    UI:getTopmostVisibleWidget():getButtonById('search_cached'):onTapSelectButton()
+    wait(function() return host._native_direct_search and host._native_direct_search.input end)
+    local owner=host._native_direct_search
+    owner.input:setInputText(keyword);owner.input.buttons[1][2].callback()
+    return owner
+end
+if input.case=='resume_local' then
+    local owner=search_cached(input.keyword)
+    wait(function() return owner.finished and not owner.job end)
+    local selected=assert(owner.value[1]);assert(#owner.value==1 and selected.entry.chapter_uid==input.uid)
+    local found
+    for _,row in ipairs(owner.menu.item_table) do
+        if row.text==selected.title..' · '..selected.hit.context then owner.menu:onMenuSelect(row);found=true;break end
     end
+    assert(found)
+    wait(function() return Reader.instance and Reader.instance~=reader end)
+    local target=Reader.instance
+    wait(function() return not target.weread._native_direct_search_incoming and not target.weread._native_direct_search_open end)
+    local matches=assert(target.document:findAllText(input.keyword,false,0,5,false,0))
+    assert(#matches==1 and target.document:isXPointerInCurrentPage(matches[1].start))
+    close_for_resume(target)
+    print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,closed_for_resume=true})
+    return
+end
+if input.case=='offline_scan' then
     local before=socket.gettime()
-    local owner=search()
+    local owner=search_cached('cobaltneedle')
     local workers,redraws,busy_redraws=1,0,0
     local start,switch=owner.worker.start,owner.menu.switchItemTable
     owner.worker.start=function(worker,...)
@@ -175,7 +237,7 @@ if input.case=='offline_scan' then
     assert(owner.checked==chapters and #owner.value==chapters and owner.unavailable==0)
     local original=owner.value
     owner.menu:onClose()
-    owner=search()
+    owner=search_cached('cobaltneedle')
     wait(function() return owner.checked>0 and owner.worker.job end)
     local checked=owner.checked
     assert(checked<chapters and #owner.value==checked)
@@ -206,7 +268,6 @@ if input.case=='offline_scan' then
         scan_archive_reads=scan_reads,locate_archive_reads=locate_reads});return
 end
 local requests=0
-local link=input.case~='offline'
 local function configure(active)
     active.settings.mock_endpoint=input.mock_endpoint
     active.isNetworkConnected=function() return link end;active.isNetworkLinkAvailable=active.isNetworkConnected
@@ -318,7 +379,7 @@ local function disconnect()
     link=false
     host:onNetworkDisconnected()
 end
-if input.case=='checkpoint' or input.case=='target_offline' then disconnect() end
+if input.case=='checkpoint' or input.case=='target_offline' or input.case=='resume_online' then disconnect() end
 if input.case=='checkpoint_interrupt' then
     local resolver=require('weread.lib.native_direct_online_search_target')
     local resolve=resolver.resolve
@@ -377,5 +438,10 @@ wait(function() return host.checked_message or active.checked_message
 assert(not host.checked_message and not active.checked_message,'verified navigation failed')
 local matches=assert(destination.document:findAllText(input.keyword,false,0,5,false,0));assert(#matches==1 and matches[1].start)
 assert(destination.document:isXPointerInCurrentPage(matches[1].start),'search result opened the wrong page')
+if input.case=='resume_online' then
+    close_for_resume(destination)
+    print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,closed_for_resume=true})
+    return
+end
 print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,visible=true,cross=destination~=reader,
     checkpoint_kept=checkpoint or nil})

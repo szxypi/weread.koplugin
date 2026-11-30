@@ -73,9 +73,9 @@ function M.resolve(client,settings,source,file,hit,native,web,current,allow_down
             local map=Coordinates.build(raw,{format=format,allow_multiple_bodies=true,omit_initial_bom=true})
             local anchor=map and same_anchor(map,projected.chapter_offset)
             if not anchor then return nil,'target_unavailable' end
-            local later=Cache.identify(settings,scope.vid,path,live)
-            if not Position.same(pinned,later) or not source_current() then return nil,'source_changed' end
-            return {path=path,entry=pinned,anchor=anchor,local_only=true},nil
+            local later,opened=Cache.identify(settings,scope.vid,path,live,true)
+            if not opened or not Position.same(pinned,later) or not source_current() then return nil,'source_changed' end
+            return {path=path,entry=pinned,file=opened,anchor=anchor,local_only=true},nil
         end
         if uid==source.chapter_uid then
             local resolved,why=prepare(original,file)

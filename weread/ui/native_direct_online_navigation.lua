@@ -31,6 +31,11 @@ local function accesses(host,native,web,scope,owner)
     return host.settings:auth_scope_matches(scope) and account(host)==owner
         and NativeAccess.matches(host.settings,native) and WebAccess.matches(host.settings,web)
 end
+local function current_file(host,scope,target)
+    local file=target.file
+    return type(file)=='table' and file.path==target.path and file.file_id==target.entry.file_id
+        and Cache.open_current(host.settings,scope.vid,target.entry,file)
+end
 function M.cancel(host)
     local incoming=host._native_online_search_incoming;host._native_online_search_incoming=nil
     if incoming and incoming.task then UI:unschedule(incoming.task) end
@@ -116,7 +121,8 @@ function M.open(host,entry,hit,native,web,scope,owner,expected,saved_only)
                 saved_only=true;check(done);return
             end
             if type(target)~='table' or target.path~=ctx.file or not Cache.valid_entry(target.entry,entry.book_id,scope.vid)
-                or target.entry.file_id~=entry.file_id or target.local_only~=true or not same_anchor(target.anchor,expected) then
+                or target.entry.file_id~=entry.file_id or target.local_only~=true or not same_anchor(target.anchor,expected)
+                or not current_file(host,scope,target) then
                 fail(type(value)=='table' and value.error);return
             end
             done(target.anchor)
@@ -239,7 +245,8 @@ function M.start(host,owner,hit,is_current,saved_only)
             end
             if target.local_only~=true or not Path.contains(host.settings,target.path)
                 or not Cache.valid_entry(target.entry,owner.id,scope.vid) or target.entry.chapter_uid~=frozen.chapter_uid
-                or type(target.entry.file_id)~='string' or type(target.anchor)~='table' then fail();return end
+                or type(target.entry.file_id)~='string' or type(target.anchor)~='table'
+                or not current_file(host,scope,target) then fail();return end
             local destination=target.path;local started_at=os.time();local used=false
             local function receive(next_reader)
                 if used then return false end;used=true
@@ -256,7 +263,10 @@ function M.start(host,owner,hit,is_current,saved_only)
             end
             owner.navigation=nil
             if destination==doc.file then host:cancelBookSearch();receive(reader)
-            else host:openFile(destination,receive) end
+            else
+                local handoff=require('weread.ui.native_home_resume').for_verified_open(destination,target.entry,scope,receive)
+                host:openFile(destination,handoff)
+            end
         end)
         if not called or not started then fail() end
     end

@@ -51,6 +51,11 @@ package.preload['weread.lib.memory_worker']=function() return {new=function()
 end} end
 local Search=require('weread.ui.native_direct_search_open')
 local scope={vid='123'};local account='owner'
+package.preload['weread.ui.native_home_resume']=function() return {for_verified_open=function(target,verified,auth,callback)
+    assert(target==path and verified~=entry and verified.book_id==entry.book_id and verified.chapter_uid==entry.chapter_uid
+        and verified.file_id==file_id and entry.file_id==nil and auth==scope)
+    return callback
+end} end
 local function fixture(file)
     local host={ui={document={file=file},view={view_mode='page'}},client={},_reader_session_gen=2,
         settings={get_auth_scope=function() return scope end,auth_scope_matches=function(_,s) return s==scope end},

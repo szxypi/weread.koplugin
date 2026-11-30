@@ -94,7 +94,11 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks)
                 return M.receive(next_host,entry,result.hit,keyword,ignore_case,scope,account)
             end
             if callbacks then callbacks.on_commit() end
-            M.cancel(host);host:openFile(path,handoff);return
+            local pinned={}
+            for key,value in pairs(entry) do pinned[key]=value end
+            pinned.file_id=file_id
+            local after_open=require('weread.ui.native_home_resume').for_verified_open(path,pinned,scope,handoff)
+            M.cancel(host);host:openFile(path,after_open);return
         end
         local identity=Identity.read_document(doc,entry.book_id)
         if identity.book_id~=entry.book_id or identity.book_version~=entry.book_version or identity.file_id~=file_id then fail();return end

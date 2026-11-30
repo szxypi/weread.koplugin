@@ -16,7 +16,7 @@ import test_native_direct_position_runtime as fixture
 REPO=Path(__file__).resolve().parent.parent
 CASES=('same','cached','download','cancel','denied','mismatch','offline','fallback',
        'service_down','disconnect_input','offline_scan','checkpoint','checkpoint_interrupt',
-       'target_native_down','target_web_down','target_offline')
+       'target_native_down','target_web_down','target_offline','resume_local','resume_online')
 
 
 class Handler(fixture.Handler):
@@ -67,13 +67,15 @@ def frame(child,marker):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--koreader',type=Path,required=True)
     parser.add_argument('--case',choices=CASES,action='append');parser.add_argument('--txt',action='store_true')
+    parser.add_argument('--candidate',type=Path,help='use an existing release archive')
     args=parser.parse_args();runtime=args.koreader.resolve()
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.plain_text=args.txt
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     try:
         with tempfile.TemporaryDirectory(prefix='weread-online-native-ui-package-',dir='/dev/shm') as package:
-            candidate=Path(package)/'candidate.zip'
-            subprocess.run(['bash',str(REPO/'scripts/package_release.sh'),str(candidate)],cwd=REPO,check=True,capture_output=True)
+            candidate=args.candidate or Path(package)/'candidate.zip'
+            if not args.candidate:
+                subprocess.run(['bash',str(REPO/'scripts/package_release.sh'),str(candidate)],cwd=REPO,check=True,capture_output=True)
             for width,height,dpi in ((600,800,167),(1264,1680,300)):
                 for case in args.case or CASES:
                     with tempfile.TemporaryDirectory(prefix='weread-online-native-ui-',dir='/dev/shm') as root:
@@ -85,7 +87,8 @@ def main():
                         credentials=dict(vid='12345678',accessToken='synthetic-access',refreshToken='synthetic-refresh',
                             deviceId='eink334691225'+'0'*19)
                         payload=dict(credentials=credentials,mock_endpoint='http://127.0.0.1:'+str(server.server_port),case=case,
-                            mode='cross_cached' if case in ('cached','target_native_down') else 'cross_denied' if case=='denied' else 'cross_download')
+                            mode='cross_cached' if case in ('cached','target_native_down','resume_local','resume_online')
+                            else 'cross_denied' if case=='denied' else 'cross_download')
                         server.case=case
                         server.locating=False;server.outage_count=0
                         server.mode='cross_denied' if case=='denied' else 'match';server.calls=[];server.valid=True;server.leaked=False
@@ -105,7 +108,21 @@ def main():
                         child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_online_search_ui_probe.lua'),str(REPO)],
                             input=json.dumps(payload,ensure_ascii=False),encoding='utf-8',env=env,cwd=runtime,capture_output=True,timeout=240)
                         result=frame(child,'WEREAD_NATIVE_ONLINE_UI=');assert result['ok'] and result['case']==case
-                        if case=='offline_scan':
+                        if case in ('resume_local','resume_online'):
+                            assert result['closed_for_resume']
+                            calls=list(server.calls)
+                            if case=='resume_online':
+                                search=('GET','weread.qq.com','/web/book/search_v2')
+                                assert calls and calls[-1]==search and calls.count(search)==1,calls
+                            else:
+                                assert not calls
+                            reopened=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_home_resume_probe.lua'),str(REPO)],
+                                input=json.dumps(dict(path=ready['second'],mode='reopen_reconnect_retry')),
+                                text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
+                            assert frame(reopened,'WEREAD_NATIVE_HOME=')==dict(ok=True,mode='reopen_reconnect_retry',network_blocked=True)
+                            assert server.calls==calls,server.calls
+                            print(f'PASS: {case} preserved the chapter and page after closing at {width}x{height}',flush=True)
+                        elif case=='offline_scan':
                             assert result['chapters']==40 and result['cancel_resume'] and result['last_hit_visible'] and not server.calls
                             print(json.dumps(dict(width=width,height=height,**result),sort_keys=True),flush=True)
                             assert 1<result['workers']<41 and result['redraws']==1 and result['busy_redraws']==0
