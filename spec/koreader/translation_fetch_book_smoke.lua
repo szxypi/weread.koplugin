@@ -30,6 +30,7 @@ local annotations_test=os.getenv('WEREAD_TRANSLATION_ANNOTATIONS')=='1'
 local cross_chapter=os.getenv('WEREAD_TRANSLATION_CROSS_CHAPTER')=='1'
 local transient=os.getenv('WEREAD_TRANSLATION_TRANSIENT')=='1'
 local resume_stage=os.getenv('WEREAD_TRANSLATION_RESUME')
+local disconnect=os.getenv('WEREAD_TRANSLATION_DISCONNECT')=='1'
 local function bytes(path) local f=assert(io.open(path,'rb'));local raw=f:read('*a');f:close();return raw end
 local state_path=evidence..'/translation-book-state.json'
 local path,copy,original,bookmark,original_note_time
@@ -156,21 +157,39 @@ dialog_type.reportProgress=function(self,value)
 end
 local retry_core,retry_original
 if resume_stage=='interrupt' then
-    retry_core=require('weread.lib.translation_fetch');retry_original=retry_core.run_book
-    retry_core.run_book=function(client,...)
-        local request,reads=client.request,0
-        client.request=function(self,options)
-            if options.url:find('/web/book/chapter/e_0',1,true) then
-                reads=reads+1
-                if reads>=3 then options.sink('synthetic interrupted response');return nil,503,{},'unavailable' end
+    if not disconnect then
+        retry_core=require('weread.lib.translation_fetch');retry_original=retry_core.run_book
+        retry_core.run_book=function(client,...)
+            local request,reads=client.request,0
+            client.request=function(self,options)
+                if options.url:find('/web/book/chapter/e_0',1,true) then
+                    reads=reads+1
+                    if reads>=3 then options.sink('synthetic interrupted response');return nil,503,{},'unavailable' end
+                end
+                return request(self,options)
             end
-            return request(self,options)
+            return retry_original(client,...)
         end
-        return retry_original(client,...)
     end
     choose('Download existing translations for full book')
-    pump(function() return not plugin.translation_fetch_job end)
-    retry_core.run_book=retry_original
+    if disconnect then
+        local lfs=require('libs/libkoreader-lfs')
+        local job=assert(plugin.translation_fetch_job)
+        local partial,pid=job.output.path,plugin.translation_fetch_worker.job.pid
+        pump(function() return lfs.attributes(evidence..'/translation-request-held') end)
+        local context=require('weread.lib.source_context')
+        local before=assert(context.location(doc,'page'))
+        plugin.isNetworkLinkAvailable=function() return false end
+        plugin:onNetworkDisconnected()
+        assert(not plugin.translation_fetch_job and not plugin.busy_message and not lfs.attributes(partial),
+            'disconnect retained the download UI or unfinished file')
+        pump(function() return require('ffi/util').isSubProcessDone(pid) end)
+        assert(context.same_location(before,context.location(doc,'page')) and bytes(path)==original
+            and reader.annotation.annotations[1].page==bookmark,'disconnect changed original reading state')
+    else
+        pump(function() return not plugin.translation_fetch_job end)
+        retry_core.run_book=retry_original
+    end
     local pending=require('weread.lib.translation_resume'):new(plugin.library_db,plugin.client,plugin.settings:get_auth_scope())
     local _,own=Fetch.saved_entry(plugin)
     -- No translated copy exists yet; obtain the original identity directly.

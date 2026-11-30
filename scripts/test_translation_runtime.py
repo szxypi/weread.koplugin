@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import threading
+from urllib.parse import urlsplit
 import zipfile
 import warnings
 from mock_weread import MockServer,prepare
@@ -28,6 +29,7 @@ def main():
     parser.add_argument('--cross-chapter',action='store_true',help='exercise cross-chapter highlights and changed-selection rejection')
     parser.add_argument('--transient',action='store_true',help='inject one transient error during full-book download')
     parser.add_argument('--resume',action='store_true',help='interrupt and resume the full-book download in a new process')
+    parser.add_argument('--disconnect',action='store_true',help='interrupt a held HTTP request using the KOReader disconnect event')
     parser.add_argument('--hash-storage',action='store_true',help='exercise KOReader hash-based metadata storage')
     parser.add_argument('--dir-storage',action='store_true',help='exercise KOReader centralized metadata storage')
     args=parser.parse_args()
@@ -40,6 +42,7 @@ def main():
     if args.cross_chapter and not args.annotations: parser.error('--cross-chapter requires --annotations')
     if args.transient and not args.fetch_book: parser.error('--transient requires --fetch-book')
     if args.resume and (not args.fetch_book or args.transient or args.annotations): parser.error('--resume requires a separate --fetch-book scenario')
+    if args.disconnect and not args.resume: parser.error('--disconnect requires --resume')
     if args.resume:
         # Exercise KOReader's JSON-null sentinel in the persisted fingerprint.
         import mock_weread
@@ -59,8 +62,23 @@ def main():
         server.chapter_source=lambda uid,revision=None: '<html><body><h1>Chapter One</h1>'+''.join(
             '<p>Original paragraph '+str(i)+'. '+('Unique source text for native translation refresh. '*8)+'</p>'
             '<p class="wr-translation">译文段落 '+str(i)+'。'+('原生双语正文验证。'*10)+'</p>' for i in range(1,13))+'</body></html>'
+    release_held_request=threading.Event()
     try:
         prepare(root,runtime,server.server_port,args.width,args.height,args.dpi)
+        if args.disconnect:
+            original_route=server.route
+            reads=0
+
+            def hold_third_chapter(method,target,data):
+                nonlocal reads
+                if method=='POST' and urlsplit(target).path=='/web/book/chapter/e_0':
+                    reads+=1
+                    if reads==3:
+                        (root/'evidence/translation-request-held').touch()
+                        release_held_request.wait()
+                return original_route(method,target,data)
+
+            server.route=hold_third_chapter
         if args.reader:
             container='<container><rootfiles><rootfile media-type="application/oebps-package+xml" full-path="OPS/book.opf"/></rootfiles></container>'
             opf='<package unique-identifier="book"><metadata><dc:identifier id="book">weread-900001-test</dc:identifier></metadata><manifest><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>'
@@ -83,6 +101,7 @@ def main():
         if args.annotations:env['WEREAD_TRANSLATION_ANNOTATIONS']='1'
         if args.cross_chapter:env['WEREAD_TRANSLATION_CROSS_CHAPTER']='1'
         if args.transient:env['WEREAD_TRANSLATION_TRANSIENT']='1'
+        if args.disconnect:env['WEREAD_TRANSLATION_DISCONNECT']='1'
         if args.hash_storage:env['WEREAD_TRANSLATION_HASH_STORAGE']='1'
         if args.dir_storage:env['WEREAD_TRANSLATION_DIR_STORAGE']='1'
         log=root/'evidence/runtime.log'
@@ -102,6 +121,7 @@ def main():
                         env=env|dict(WEREAD_TRANSLATION_FETCH_OFFLINE='1'),stdout=out,stderr=subprocess.STDOUT,timeout=120)
                 assert len(server.events)==before,'fresh offline process attempted HTTP'
         finally:
+            release_held_request.set()
             server.shutdown();thread.join()
         if result.returncode==0:
             assert b'forceRePaint failed' not in log.read_bytes(),'native repaint failed'

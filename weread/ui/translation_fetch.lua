@@ -5,6 +5,7 @@ local Context=require('weread.lib.source_context')
 local Dom=require('weread.lib.source_dom')
 local Output=require('weread.lib.notes_export_file')
 local WorkerSettings=require('weread.lib.worker_settings')
+local Link=require('weread.lib.network_link')
 local UIManager=require('ui/uimanager')
 local _,T=require('weread.lib.plugin_util').tr,require('weread.lib.plugin_util').T
 local M={}
@@ -37,18 +38,24 @@ local function close_result(host)
     host._translation_fetch_owner=nil
     if dialog then UIManager:close(dialog) end
 end
-function M.cancel(host)
-    local generation=package.loaded['weread.ui.translation_generation'];if generation then generation.cancel(host) end
-    local annotations=package.loaded['weread.ui.translation_annotations'];if annotations then annotations.cancel(host) end
+local function close_resume_prompt(host)
     local prompt=host._translation_resume_prompt;host._translation_resume_prompt=nil;host._translation_resume_owner=nil
     if prompt then UIManager:close(prompt) end
-    close_result(host)
+end
+local function cancel_fetch(host)
     local job=host.translation_fetch_job;host.translation_fetch_job=nil
     if not job then return end
     if host.translation_fetch_worker then host.translation_fetch_worker:cancel() end
     if job.output then job.output:abort() end
     if job.gate then job.gate:release() end
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
+end
+function M.cancel(host)
+    local generation=package.loaded['weread.ui.translation_generation'];if generation then generation.cancel(host) end
+    local annotations=package.loaded['weread.ui.translation_annotations'];if annotations then annotations.cancel(host) end
+    close_resume_prompt(host)
+    close_result(host)
+    cancel_fetch(host)
 end
 function M.view_changed(host)
     local generation=package.loaded['weread.ui.translation_generation'];if generation then generation.view_changed(host) end
@@ -113,9 +120,7 @@ end
 M.open_copy=open_copy
 M.is_current=current
 M.capture_owner=owner
-function M.saved_entry(host)
-    local good,o=pcall(owner,host)
-    if not good or not o or not o.doc_settings then return nil end
+local function saved_entry(o)
     local copies=o.doc_settings:readSetting('weread_translation_copies',{})
     local dir=o.file:match('^(.*)/[^/]+$')
     for _,key in ipairs({'__range_'..o.source.chapter_uid,'__full',o.source.chapter_uid}) do
@@ -129,6 +134,10 @@ function M.saved_entry(host)
                 and not (info.ino==o.stat.ino and info.dev==o.stat.dev) then return entry,o,info end
         end
     end
+end
+function M.saved_entry(host)
+    local good,o=pcall(owner,host)
+    if good and o then return saved_entry(o) end
 end
 function M.open_saved(host)
     local entry,o,info=M.saved_entry(host)
@@ -151,6 +160,39 @@ function M.open_saved(host)
         open_copy(host,o,entry.path,result)
     end)
     if not good or not started then M.cancel(host);failed(host);return false end
+    return true
+end
+local function offer_saved(host,o,message)
+    if not saved_entry(o) then return false end
+    local dialog
+    dialog=require('ui/widget/confirmbox'):new{keep_dialog_open=true,
+        text=message,ok_text=_('Open saved translated copy'),cancel_text=_('Close'),
+        ok_callback=function()
+            if host._translation_fetch_result==dialog and current(host,o) then
+                close_result(host)
+                M.open_saved(host)
+            end
+        end,
+    }
+    local closed=dialog.onCloseWidget
+    dialog.onCloseWidget=function(widget,...)
+        if host._translation_fetch_result==widget then host._translation_fetch_result=nil;host._translation_fetch_owner=nil end
+        if closed then return closed(widget,...) end
+    end
+    host._translation_fetch_result=dialog;host._translation_fetch_owner=o;UIManager:show(dialog)
+    return true
+end
+function M.network_disconnected(host)
+    local job=host.translation_fetch_job
+    local online=job and job.online
+    local o=online and job.owner or host._translation_resume_owner
+    if not o then return end
+    if online then cancel_fetch(host) end
+    close_resume_prompt(host)
+    if not host._weread_suspended and current(host,o) then
+        local message=_('Translation download interrupted. Your current reading position is kept.')
+        if not offer_saved(host,o,message) then host:showInfo(message) end
+    end
     return true
 end
 local function success(host,o,output,result,full,cleanup_failed,range)
@@ -177,8 +219,11 @@ function M.start(host,full,resume)
     host:closeWeReadUI()
     local captured,o=pcall(owner,host)
     if not captured or not o then failed(host,false,full,false,range);return false end
-    if not host:isNetworkOnline() then host:showOffline(_(range and 'Download existing translations for next chapters'
-        or full and 'Download existing translations for full book' or 'Download existing translation'));return false end
+    if not Link.available(host) then
+        if offer_saved(host,o,_('Connect to download translations. You can still open the saved copy.')) then return true end
+        host:showOffline(_(range and 'Download existing translations for next chapters'
+            or full and 'Download existing translations for full book' or 'Download existing translation'));return false
+    end
     if not host:requireLogin(true,false) then return false end
     local resume_store
     if full and type(host.library_db.open)=='function' then
@@ -221,7 +266,7 @@ function M.start(host,full,resume)
     local created,output=pcall(Output.create,directory,title,'epub_part')
     if not created or not output then gate:release();failed(host,false,full,false,range);return false end
     local input=input_for(o,book)
-    local job={owner=o,output=output,gate=gate,started=os.time()};host.translation_fetch_job=job
+    local job={owner=o,output=output,gate=gate,started=os.time(),online=true};host.translation_fetch_job=job
     job.cancel=function() if host.translation_fetch_job==job then M.cancel(host) end end
     if multiple then
         local shown=pcall(function()

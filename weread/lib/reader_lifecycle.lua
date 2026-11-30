@@ -971,6 +971,7 @@ function M:onNetworkDisconnected()
     local mp_download=package.loaded['weread.ui.mp_download'];if mp_download then mp_download.network_disconnected(self) end
     local catalog_request=package.loaded['weread.ui.catalog_request'];if catalog_request then catalog_request.network_disconnected(self) end
     local native_reading=package.loaded['weread.ui.native_direct_reading'];if native_reading then native_reading.network_disconnected(self) end
+    local translation_fetch=package.loaded['weread.ui.translation_fetch'];if translation_fetch then translation_fetch.network_disconnected(self) end
     if self.downloader and self.downloader.networkDisconnected then self.downloader:networkDisconnected() end
     local reading=package.loaded['weread.ui.book_reading']
     if reading then reading.network_disconnected(self) end

@@ -157,6 +157,29 @@ state.copy_stat.ino=state.stat.ino
 expect(not UI.saved_entry(host),'hard-linked copy was accepted as independent')
 state.copy_stat.ino=2;state.copies.__full.account='another-account'
 expect(not UI.saved_entry(host),'another account’s full-book copy was accepted')
+for _,mode in ipairs({false,'range',true}) do
+    host,deliver=fixture();expect(UI.start(host,mode),'download did not start before disconnect')
+    expect(UI.network_disconnected(host) and not host.translation_fetch_job and not host.busy_message,
+        'disconnect retained an online download')
+    deliver()
+    expect(state.aborted==1 and state.released==1 and state.cancelled==1 and #state.notices==1
+        and not state.copies and not host._translation_fetch_result,'late download result survived disconnect')
+end
+host,deliver=fixture();UI.start(host);deliver()
+local accepted=state.copies['1']
+state.copy_stat={mode='file',size=100,ino=2,dev=1,modification=1}
+expect(not UI.network_disconnected(host) and host._translation_fetch_result,'disconnect dismissed an accepted result')
+UI.start(host);state.offline=true
+expect(UI.network_disconnected(host),'download ignored disconnect with a saved copy')
+local offline_offer=assert(host._translation_fetch_result)
+expect(offline_offer.ok_text=='Open saved translated copy' and state.copies['1']==accepted and not host.translation_fetch_job,
+    'disconnect did not offer the accepted local copy')
+expect(UI.start(host,'range') and host._translation_fetch_result~=offline_offer and #state.jobs==2,
+    'offline download did not offer the saved copy without starting a worker')
+offline_offer.ok_callback();expect(not host.translation_fetch_job,'stale offline offer opened a copy')
+host._translation_fetch_result.ok_callback()
+expect(host.translation_fetch_job and not UI.network_disconnected(host) and #state.jobs==3,
+    'offline copy verification was interrupted by another disconnect')
 host,deliver=fixture();state.copies={__range_1={old=true},__range_2={old=true},unrelated={kept=true}}
 state.result={ok=true,chapter_uid='1',bytes=100,blocks=2,chapters=6,translated_chapters=4,
     matched=true,target='/body/DocFragment[3]/body/p[1]',file_id=string.rep('b',64)}
@@ -192,4 +215,9 @@ expect(host._translation_fetch_result and host._translation_fetch_result.text:fi
 host=fixture();host.library_db.open=function() end;UI.start(host,true);prompt=host._translation_resume_prompt
 state.location.page=2;UI.view_changed(host);prompt.buttons[1][1].callback()
 expect(prompt.closed and not host._translation_resume_prompt and not host.translation_fetch_job,'stale resume prompt started a download')
+host=fixture();host.library_db.open=function() end;UI.start(host,true);prompt=host._translation_resume_prompt
+state.offline=true;UI.network_disconnected(host)
+for _,row in ipairs(prompt.buttons) do row[1].callback() end
+expect(prompt.closed and not host._translation_resume_prompt and not host.translation_fetch_job and not state.cleared
+    and #state.jobs==0,'disconnect kept a live checkpoint action')
 print('translation_fetch_ui_spec: '..checks..' checks')

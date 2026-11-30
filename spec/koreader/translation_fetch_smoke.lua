@@ -99,12 +99,21 @@ assert(text and text.text:find('Original',1,true) and text.text:find('译文',1,
 UIManager:forceRePaint();Device.screen:shot(evidence..'/translation-fetch-bilingual.png')
 reader:onClose(false);open(path)
 assert(reader.annotation.annotations[1].page==bookmark and bytes(path)==original,'ordinary original reopen lost bookmark/file')
-plugin:showReadingLanguage();pump(function() return not plugin.translation_job end)
-local offline=assert(plugin._translation_menu);local saved
-for _,item in ipairs(offline.item_table) do if item.text==tr('Open saved translated copy') then saved=item end end
-assert(saved,'offline translated copy entry missing')
+assert(Fetch.start(plugin))
+local interrupted_path=assert(plugin.translation_fetch_job).output.path
+local interrupted_pid=plugin.translation_fetch_worker.job.pid
+plugin.isNetworkLinkAvailable=function() return false end
+plugin:onNetworkDisconnected()
+assert(not plugin.translation_fetch_job and not require('libs/libkoreader-lfs').attributes(interrupted_path)
+    and bytes(copy)==accepted_copy,'disconnect lost the existing copy or left an unfinished file')
+pump(function() return require('ffi/util').isSubProcessDone(interrupted_pid) end)
+local offline=assert(plugin._translation_fetch_result,'disconnect did not offer the saved copy')
+assert(offline.ok_text==tr('Open saved translated copy'),'wrong disconnect action')
 plugin.client.request=function() error('offline copy tried HTTP') end
-old_reader=reader;offline:onMenuSelect(saved)
+old_reader=reader;offline.ok_callback()
+local verify=assert(plugin.translation_fetch_job)
+plugin:onNetworkDisconnected()
+assert(plugin.translation_fetch_job==verify,'disconnect canceled local copy verification')
 pump(function() return Reader.instance and Reader.instance~=old_reader and Reader.instance.document.file==copy end)
 adopt(Reader.instance);assert(plugin._translation_mode=='bilingual','offline copy lost mode')
 reader:onClose(false);open(path)
