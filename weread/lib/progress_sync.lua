@@ -230,6 +230,7 @@ function ProgressSync:begin_file_resume(options)
         had_pending=type(saved.pending_upload_position)=='table' and owner==self:_account_key(),local_only=local_only or nil,
         auth_epoch=self.settings:get('auth_epoch',0),preserve_only=preserve_only or nil,anchor_only=anchor_only or nil,
         missing_weights=(missing_weights or unweighted_combined) or nil,unweighted_combined=unweighted_combined or nil,
+        remember_partial_page=preserve_only and options.remember_partial_page==true or nil,
         reuse_local_page=reuse_local_page or nil}
     self.current_book_id,self.checkpoint_account=id,self:_account_key()
     self.local_position,self.dirty=copy(baseline),false
@@ -256,7 +257,8 @@ function ProgressSync:finish_file_resume(frame, applied, source_position)
     -- rest of this reader session. KOReader still owns this file's page state.
     if frame.local_only then
         self.state='unverified'
-        if frame.preserve_only or frame.anchor_only or frame.unweighted_combined and source_position==nil then return true end
+        if frame.preserve_only and not (frame.remember_partial_page and source_position)
+            or frame.anchor_only or frame.unweighted_combined and source_position==nil then return true end
         if applied then
             if frame.auth_epoch~=self.settings:get('auth_epoch',0) then return false end
             local hint=require('weread.lib.unindexed_resume').make(source_position,frame.scope.book_id,

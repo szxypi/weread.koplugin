@@ -61,7 +61,47 @@ local function move(reader,target)
     return ok and doc:isXPointerInCurrentPage(target)
 end
 
-function M.open(host,book,chapter,path,current,proof,partial)
+local function resume_page(host,reader,book,uid,chapter_start)
+    local sync,document=host.progress_sync,reader.document
+    if not sync then return false end
+    local Resume=require('weread.ui.read_resume')
+    local owner=account(host)
+    local position,view=Resume.from_book(book,owner)
+    local target
+    if position and position.chapter_uid==uid then
+        local viewport=view and sync:_viewport(document)
+        target=Resume.bind(document,position,view,owner,viewport)
+    end
+    local options={partial_combined=not target,allow_partial_combined=true,
+        combined_target_uid=uid,preserve_unmapped_source=true,remember_partial_page=true}
+    -- Close the sync gate before moving from the saved page of this archive.
+    local frame=sync:begin_file_resume(options)
+    if not frame then failure(host);return false end
+    local point=document:getXPointer()
+    local already_in_chapter=Dom.fragment(point)==Dom.fragment(chapter_start)
+    if not already_in_chapter and not move(reader,chapter_start) then
+        sync:finish_file_resume(frame,false)
+        failure(host);return false
+    end
+    if target then
+        if not already_in_chapter and not frame.local_only then
+            -- A failed exact lookup should keep the verified chapter page and
+            -- the older pending source point until the reader moves again.
+            frame=sync:begin_file_resume(options)
+            if not frame then failure(host);return false end
+        end
+        return Resume.jump(host,target,frame)
+    end
+    if not sync:finish_file_resume(frame,true,choice(document,tostring(book.book_id or book.bookId),uid)) then
+        failure(host);return false
+    end
+    if not already_in_chapter then
+        host:showTransientInfo(_('Could not restore the previous text position. This file’s local position is kept.'),4)
+    end
+    return true
+end
+
+function M.open(host,book,chapter,path,current,proof,partial,resume)
     if not valid(current) then return false end
     if type(proof)~='table' or type(proof.opf_hash)~='string' then return false end
     local before=stat(path)
@@ -86,6 +126,7 @@ function M.open(host,book,chapter,path,current,proof,partial)
         if host.ui~=ui or ui.document~=document or document.file~=path
             or (host._reader_session_gen or 0)~=session or not same_account(host)
             or not same_file(before,stat(path)) then return false end
+        if resume then return resume_page(host,ui,book,uid,target) end
         local sync=host.progress_sync
         local options=resume_options(host,document,book_id,uid,proof,
             partial or sync and sync.file_resume and sync.file_resume.preserve_only)
@@ -120,6 +161,7 @@ function M.open(host,book,chapter,path,current,proof,partial)
             or next_host.cloud_source_request then return false end
         local target=Dom.chapter_start(reader.document,book_id,uid,proof)
         if not target then failure(next_host);return false end
+        if resume then return resume_page(next_host,reader,book,uid,target) end
         local options=resume_options(next_host,reader.document,book_id,uid,proof,partial)
         local frame=sync:begin_file_resume(options)
         if not frame then failure(next_host);return false end

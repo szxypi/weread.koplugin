@@ -14,9 +14,12 @@ return function(reader,host,book,id,pump,clean,set_offline)
     local copy={};for key,value in pairs(book) do copy[key]=value end
     local png=require('mime').unb64('iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAAAXElEQVR4nO3PsQ0AQAzCwOy/9P8EKVIZJFNTnOctm2Vp/ziQATTIABpkAA06B7RAz2FpIANokAE0yAAatP5roC0gA2iQATTIABp0DmiBnsPSQAbQIANokAE0aPt/y1n0pl3lRNkAAAAASUVORK5CYII=')
     local text2='<p>'..string.rep('这是第二章的合成正文。',100)..'</p>'
-    local text4='<p>'..string.rep('这是第四章的合成正文。',100)..'</p>'
+    local resume_quote='第四章的离线续读应定位到这一处独立句子。'
+    local text4='<p>'..string.rep('这是第四章的合成正文。',180)..'</p><p>'..resume_quote..'</p>'
+    local Source=require('weread.lib.position_source')
+    local source4={['4']=assert(Source.capture(copy,chapters[4],'<html><body>'..text4..'</body></html>','web_xhtml'))}
     local combined=Content.save_book_epub(host.settings,copy,selected,{['1']=text2,['2']=text2,['4']=text4},
-        'synthetic-navigation',{},'',png,Identity.capture(copy))
+        'synthetic-navigation',{},'',png,Identity.capture(copy),source4)
     -- A stale single-chapter mapping must not hide the verified combined EPUB.
     copy.cached_full_book=combined;copy.cached_file=combined
     copy.cached_chapters={['2']=combined,['4']=combined..'.missing'}
@@ -383,7 +386,7 @@ return function(reader,host,book,id,pump,clean,set_offline)
         'the test did not retain its previously recorded pending position')
     local backup=Content.save_book_epub(host.settings,mixed,{chapters[2],chapters[3],chapters[4]},
         {['2']=text2,['3']='<p>这是第三章的合成正文。</p>',['4']=text4},
-        'synthetic-older-copy',{},'',png,Identity.capture(mixed))
+        'synthetic-older-copy',{},'',png,Identity.capture(mixed),source4)
     assert(backup~=combined)
     mixed.cached_full_book=combined..'.damaged-chapter.epub'
     mixed.cached_file=backup
@@ -422,9 +425,61 @@ return function(reader,host,book,id,pump,clean,set_offline)
         and not host.downloader._active_job,'alternative cache navigation changed pending progress or started a download')
     print('PASS: offline lists and next chapter use the verified alternative combined EPUB')
 
+    local resume_index=assert(Dom.open(reader.document,id,'4'))
+    local resume_offset=assert(resume_index.map:locate(resume_quote)).co
+    local resume_pointer=assert(resume_index:locate(resume_offset)).xpointer
+    assert(not reader.document:isXPointerInCurrentPage(resume_pointer))
+    local original_source=assert(require('weread.lib.cached_book_search').snapshot(combined,id,'4')).record
+    assert(original_source.file_id~=assert(Source.document_metadata(reader.document,id,'4')).identity.file_id)
+    local source_position={book_id=id,chapter_uid='4',chapter_offset=resume_offset,
+        basis=Source.coordinate_basis(original_source.format),upload_verified=false}
+    for _,key in ipairs({'file_id','book_version','raw_sha256','render_path'}) do
+        source_position[key]=original_source[key]
+    end
+    local function switch_to_successor()
+        host:openFile(successor)
+        pump(function() return Reader.instance and Reader.instance.document.file==successor end)
+        reader=assert(Reader.instance);host=assert(reader.weread)
+    end
+    local function resume_from_home()
+        clean(reader);host:showHome()
+        local home=assert(host.shelf_view)
+        local recent
+        for _,row in ipairs(home.books) do if tostring(row.book_id or row.bookId)==id then recent=row end end
+        assert(recent and recent._cached,'missing downloaded book on home')
+        home.on_select(recent,'books')
+        pump(function() return Reader.instance and Reader.instance.document.file==backup end)
+        reader=assert(Reader.instance);host=assert(reader.weread)
+    end
+    switch_to_successor()
+    retained.source_position=source_position
+    local owner=host.library_db:accountKey()
+    assert(host.settings:patch_reading_state(id,{pending_upload_position=retained,pending_upload_account=owner,
+        home_recent_at=os.time(),home_recent_account=owner,unindexed_resume=false}))
+    resume_from_home()
+    pump(function()
+        local position=host.source_position:current()
+        return position and position.chapter_uid=='4' and position.chapter_offset==resume_offset
+    end)
+    assert(reader.document:isXPointerInCurrentPage(resume_pointer)
+        and assert(host.settings:get_book(id)).pending_upload_position.source_position.file_id==original_source.file_id,
+        'home resume failed to recover the exact point without changing protected pending sync')
+    local hint=assert(host.settings:get_book(id)).unindexed_resume
+    assert(hint and hint.file_id==assert(host.source_position:current()).file_id,
+        'did not record a local-only page hint for the alternate EPUB')
+    local later_local_page=assert(Dom.chapter_start(reader.document,id,'4'))
+    reader.rolling:onGotoXPointer(later_local_page)
+    assert(reader.document:isXPointerInCurrentPage(later_local_page)
+        and not reader.document:isXPointerInCurrentPage(resume_pointer))
+    switch_to_successor()
+    resume_from_home()
+    pump(function() return host.progress_sync.file_resume and host.progress_sync.file_resume.local_only end)
+    assert(reader.document:isXPointerInCurrentPage(later_local_page),'home ignored the alternate EPUB native page state')
+    print('PASS: continue reading restores an exact source position and a saved page from the alternate EPUB')
+
     assert(host.settings:patch_reading_state(id,{pending_upload_position=before.pending_upload_position or false,
         pending_upload_account=before.pending_upload_account or false,last_local_position=before.last_local_position or false,
-        last_local_account=before.last_local_account or false}))
+        last_local_account=before.last_local_account or false,unindexed_resume=before.unindexed_resume or false}))
     local restore=host.settings:get('books',{});restore[id]=book;host.settings:set('books',restore);host.settings:flush()
     set_catalog(chapters)
     host:openFile(original_path,function(next_reader)

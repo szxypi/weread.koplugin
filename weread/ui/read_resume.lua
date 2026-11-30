@@ -101,6 +101,21 @@ local function finish(host,frame,applied,point)
     return ok and saved
 end
 
+function M.jump(host,target,frame)
+    local active={frame=frame};host._read_resume_active=active
+    local called,opened=pcall(host.openSourcePosition,host,target,function(applied)
+        if host._read_resume_active~=active then return end
+        host._read_resume_active=nil
+        if finish(host,frame,applied~=nil,applied) and not applied then notify(host) end
+    end)
+    if not called or not opened then
+        if host._read_resume_active==active then host._read_resume_active=nil end
+        finish(host,frame,false);notify(host);return false
+    end
+    if host._read_resume_active==active then active.job=host.source_navigation.job end
+    return true
+end
+
 local function remember_chapter(host,document,id,uid)
     local sync=host.progress_sync
     local position,reason=sync:capture_local(true)
@@ -197,18 +212,7 @@ function M.open(host,path,book,dispatch,is_target_current,options)
             })
             if not started or not frame then notify(next_host);return false end
             if not target then finish(next_host,frame,false);notify(next_host);return false end
-            local active={frame=frame};next_host._read_resume_active=active
-            local called,opened=pcall(next_host.openSourcePosition,next_host,target,function(applied)
-                if next_host._read_resume_active~=active then return end
-                next_host._read_resume_active=nil
-                if finish(next_host,frame,applied~=nil,applied) and not applied then notify(next_host) end
-            end)
-            if not called or not opened then
-                if next_host._read_resume_active==active then next_host._read_resume_active=nil end
-                finish(next_host,frame,false);notify(next_host);return false
-            end
-            if next_host._read_resume_active==active then active.job=next_host.source_navigation.job end
-            return true
+            return M.jump(next_host,target,frame)
         end)
     end
     if options and options.position then

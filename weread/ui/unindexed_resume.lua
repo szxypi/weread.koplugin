@@ -90,7 +90,7 @@ function M.start(host,book,hint,paths,options)
     local field=cloud and 'cb_cloud_view_resume' or 'unindexed_resume'
     local owner=account(host);local auth_epoch=epoch(host)
     if not Hint.valid(hint,id,owner,auth_epoch) or cloud and hint.schema~=1
-        or type(paths)~='table' or #paths<1 or #paths>3 then return false end
+        or type(paths)~='table' or #paths<1 or #paths>4 then return false end
     local candidates={}
     for _i,path in ipairs(paths) do
         if type(path)~='string' or path=='' or #path>4096 or path:find('[%z%c]') then return false end
@@ -155,7 +155,7 @@ function M.start(host,book,hint,paths,options)
                     full=host:getFullBookCachePath(book)
                     if not same_claim(book,receipt.full) then return end
                 end
-                if path~=full then return end
+                if path~=full and not Claims.combined(book,path) then return end
             end
         end
         for _i,path in ipairs(candidates) do

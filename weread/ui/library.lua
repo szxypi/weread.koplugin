@@ -3494,6 +3494,7 @@ local function resolve_cached_read(host,book,options,stamp)
     remember(book.cached_full_book)
     remember(book.cached_file)
     local full_path = host:getFullBookCachePath(book,readable,claim_cache)
+    local full_paths=combined_cache_paths(book,full_path)
     local cached_chapters=book.cached_chapters
     local book_id = book.book_id or book.bookId
     -- A confirmation permits falling back from only the chapter it showed.
@@ -3540,9 +3541,29 @@ local function resolve_cached_read(host,book,options,stamp)
         end
         return result
     end
+    local function selected_combined(path,uid,proof)
+        local result=selected(path)
+        result.combined_resume={uid=uid,proof={opf_hash=proof.opf_hash,file_id=proof.file_id}}
+        return result
+    end
     local function exact_chapter_path(uid)
         for _,path in ipairs({ReadAccess.cached_chapter_candidates(cached_chapters,uid)}) do
             if path~=full_path and usable(uid,path) then return path end
+        end
+    end
+    local function exact_copy(uid)
+        local mapped=exact_chapter_path(uid)
+        if mapped then
+            local proof=claims.combined(book,mapped,claim_cache)
+            if not proof then return selected(mapped,uid) end
+        end
+        for _,path in ipairs(combined_cache_paths(book,mapped)) do
+            if path~=full_path and readable(path) then
+                local proof=claims.combined(book,path,claim_cache)
+                if proof and proof.items['chapter_'..uid] and body_readable(path,uid,proof) then
+                    return selected_combined(path,uid,proof)
+                end
+            end
         end
     end
     local cloud_hint=type(book_id)=='string' and book_id:sub(1,3)=='CB_' and book.cb_cloud_view_resume
@@ -3567,11 +3588,17 @@ local function resolve_cached_read(host,book,options,stamp)
     if hint_valid then
         -- Catalog changes affect sync. KOReader's saved page belongs to the verified file.
         local mapped,alternate=ReadAccess.cached_chapter_candidates(cached_chapters,hint.chapter_uid)
-        local additional_full=full_path~=mapped and full_path~=alternate and full_path
-        local paths={}
-        for _,path in ipairs({mapped or false,alternate or false,additional_full or false}) do
-            if readable(path) and body_readable(path,hint.chapter_uid) then paths[#paths+1]=selected(path) end
+        local paths,seen={},{}
+        local function add(path,verify_combined)
+            if path and not seen[path] then
+                seen[path]=true
+                if readable(path) and (not verify_combined or claims.combined(book,path,claim_cache))
+                    and body_readable(path,hint.chapter_uid) then paths[#paths+1]=selected(path) end
+            end
         end
+        add(mapped)
+        add(alternate)
+        for _,path in ipairs(full_paths) do add(path,path~=full_path) end
         if #paths>0 then
             return {hint_field=cloud_hint and 'cb_cloud_view_resume' or 'unindexed_resume',copies=paths}
         end
@@ -3579,32 +3606,37 @@ local function resolve_cached_read(host,book,options,stamp)
             return {reason='resume_not_cached',uid=hint.chapter_uid}
         end
     end
-    local full_readable=readable(full_path)
-    if full_readable then
-        if options and options.prefer_exact then
-            local uid=exact_uid(book.chapters,function()
-                local catalog=host.library_db and host.library_db:getChapters(book_id)
-                if type(catalog)=='table' and #catalog>0 then return catalog end
-                return Content.load_catalog_cache(host.client,host.settings,book)
-            end)
-            local combined=uid and claims.combined(book,full_path,claim_cache)
-            if combined and not combined.items['chapter_'..uid] then
-                local target=exact_chapter_path(uid)
-                if target then return selected(target,uid) end
-                if uid~=confirmed_missing_uid then return missing(uid) end
-            elseif combined then
-                full_readable=body_readable(full_path,uid,combined)
+    local function local_catalog()
+        local catalog=host.library_db and host.library_db:getChapters(book_id)
+        if type(catalog)=='table' and #catalog>0 then return catalog end
+        return Content.load_catalog_cache(host.client,host.settings,book)
+    end
+    local has_mapped=type(cached_chapters)=='table' and next(cached_chapters)~=nil
+    local wanted_uid=options and options.prefer_exact and (#full_paths>0 or has_mapped)
+        and exact_uid(book.chapters,local_catalog)
+    local full_missing_target
+    if readable(full_path) then
+        local combined=wanted_uid and claims.combined(book,full_path,claim_cache)
+        if not combined then return selected(full_path) end
+        full_missing_target=not combined.items['chapter_'..wanted_uid]
+        if not full_missing_target and body_readable(full_path,wanted_uid,combined) then
+            if book.cached_full_book and full_path~=book.cached_full_book then
+                return selected_combined(full_path,wanted_uid,combined)
             end
+            return selected(full_path)
         end
     end
-    if full_readable then
-        return selected(full_path)
+    if wanted_uid then
+        local target=exact_copy(wanted_uid)
+        if target then return target end
+    end
+    if full_missing_target then
+        if wanted_uid==confirmed_missing_uid then return selected(full_path) end
+        return missing(wanted_uid)
     end
 
     -- An ordinary catalog only helps choose between mapped downloads.
-    if type(cached_chapters)~='table' or next(cached_chapters)==nil then
-        return unavailable()
-    end
+    if not has_mapped then return unavailable() end
 
     local chapters=book.chapters
     local catalog_checked=false
@@ -3619,17 +3651,12 @@ local function resolve_cached_read(host,book,options,stamp)
         return chapters
     end
 
-    if options and options.prefer_exact then
-        local uid=exact_uid(chapters,load_chapters)
-        local target=uid and exact_chapter_path(uid)
-        if target then return selected(target,uid) end
-        if uid and uid~=confirmed_missing_uid then
-            local ambiguous_target=unusable_shared
-            for _id,path in pairs(cached_chapters) do
-                if usable(_id,path) then return missing(uid) end
-            end
-            if ambiguous_target then return {reason='ambiguous_cache',uid=uid} end
+    if wanted_uid and wanted_uid~=confirmed_missing_uid then
+        local ambiguous_target=unusable_shared
+        for _id,path in pairs(cached_chapters) do
+            if usable(_id,path) then return missing(wanted_uid) end
         end
+        if ambiguous_target then return {reason='ambiguous_cache',uid=wanted_uid} end
     end
     chapters=load_chapters()
     if type(chapters) == "table" then
@@ -3679,7 +3706,11 @@ local function resolve_cached_read(host,book,options,stamp)
 end
 
 local function apply_cached_read(host,book,result,current)
-    if result.path then
+    if result.combined_resume then
+        local resume=result.combined_resume
+        return require('weread.ui.combined_chapter_navigation').open(
+            host,book,{chapterUid=resume.uid},result.path,current or function() return true end,resume.proof,nil,true)
+    elseif result.path then
         host:openFile(result.path,nil,book,current)
     else
         local paths={}
