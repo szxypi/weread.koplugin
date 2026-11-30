@@ -209,6 +209,16 @@ local function entry_for(book,id,candidate)
         intro=book.intro,cover=book.cover},record={revision=candidate.revision,slot=candidate.slot}}
 end
 
+function M.book_has_saved_text(host,book,scope,current)
+    if not host.library_db or not host.library_db.getProfileState or not M.has_workspace(host,book) then return false end
+    local id=Access.display_book_id(book.book_id or book.bookId)
+    for _,candidate in ipairs(M.find(host,id,nil,scope,current) or {}) do
+        if not current() then return false end
+        if M.has_saved_text(host,entry_for(book,id,candidate),current) then return true end
+    end
+    return false
+end
+
 -- Navigation needs the checked order and its freshness proof, not a scan of
 -- every chapter's content. The chapter opener verifies the selected body.
 function M.order_catalog(host,book,stamp)

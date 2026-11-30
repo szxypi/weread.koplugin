@@ -374,11 +374,15 @@ function M.start(host,book,view,options)
         }
         show_confirmation(dialog)
     end
-    local function cached_standard_copy()
+    local function cached_standard_record()
         if not resume_fallback or not view_current() then return end
         local record=require('weread.lib.read_access').load_cached_book(host.settings,id)
-        if record and (not record._library_account_key or record._library_account_key==ctx.account)
-            and host:bookRecordHasDownload(record) then return record end
+        if record and (not record._library_account_key or record._library_account_key==ctx.account) then return record end
+    end
+    local function cached_standard_copy(kind)
+        local record=cached_standard_record()
+        if record and (host:bookRecordHasDownload(record) or kind=='paused'
+            and require('weread.ui.checkpoint_reading').has_workspace(host,record)) then return record end
     end
     local function open_cached_standard(record)
         local origin=from_shelf and {owner=view,current=origin_current} or nil
@@ -493,7 +497,7 @@ function M.start(host,book,view,options)
             end})
         if not started then unavailable() end
     end
-    show_chapter_menu=function(rows,picker,saved_catalog,cloud_chapter,standard_available)
+    show_chapter_menu=function(rows,picker,saved_catalog,cloud_chapter,standard_copy)
         if #rows==0 then
             if saved_plan then fail('No saved E-Ink chapters are available in this download range.');return end
             if catalog_uid then
@@ -502,10 +506,13 @@ function M.start(host,book,view,options)
                 end
                 fail('This chapter is not saved on this device. Connect to download it.');return
             end
-            if standard_available then
+            if standard_copy then
+                local paused=standard_copy=='paused'
                 confirm_alternative(_('The last E-Ink chapter is unavailable.'),
-                    _('Open the standard downloaded copy at its saved reading position?'),_('Read cached copy'),
-                    cached_standard_copy,open_cached_standard)
+                    _(paused and 'Open chapters saved by the paused standard download?'
+                        or 'Open the standard downloaded copy at its saved reading position?'),
+                    _(paused and 'Downloaded chapters' or 'Read cached copy'),
+                    function() return cached_standard_copy(standard_copy) end,open_cached_standard)
                 return
             end
             fail(from_reader and offline_notice or fallback_reason or 'No usable saved E-Ink chapters for this book and account. Existing files are kept.',
@@ -603,7 +610,7 @@ function M.start(host,book,view,options)
         local menu_title=picker and picker.title or _(catalog_uid and 'Choose a saved chapter copy'
             or offline and 'Saved E-Ink chapters' or 'E-Ink chapters')
         local offer_download=catalog_owner and saved_fallback and options.offer_standard_download
-        local show_actions=sections or standard_available or offer_download
+        local show_actions=sections or standard_copy or offer_download
         menu=host:showList(menu_title,items(),nil,
             {subtitle=subtitle,left_icon=show_actions and 'appbar.menu' or 'appbar.search',on_choice=function(item)
                 local index=type(item)=='table' and item.chapter_index
@@ -701,9 +708,9 @@ function M.start(host,book,view,options)
             end
             local buttons={{{text=_('Find chapter'),callback=action(search_titles)}}}
             if sections then buttons[#buttons+1]={{text=_('Go to section'),callback=action(select_section)}} end
-            if standard_available then
-                buttons[#buttons+1]={{text=_('Read standard download'),callback=action(function()
-                    local record=cached_standard_copy()
+            if standard_copy then
+                buttons[#buttons+1]={{text=_(standard_copy=='paused' and 'Downloaded chapters' or 'Read standard download'),callback=action(function()
+                    local record=cached_standard_copy(standard_copy)
                     if not record then host:showInfo(_('No cached file.'));return end
                     M.cancel(host)
                     if origin_current() then open_cached_standard(record) end
@@ -933,8 +940,16 @@ function M.start(host,book,view,options)
                     end
                 end
                 if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
-                return rows and {rows=rows,catalog=catalog,standard_available=cached_standard_copy()~=nil}
-                    or {error='storage'}
+                if not rows then return {error='storage'} end
+                local record=cached_standard_record()
+                local standard_copy
+                if record then
+                    if host:bookRecordHasDownload(record) then standard_copy='epub'
+                    elseif require('weread.ui.checkpoint_reading').book_has_saved_text(host,record,scope,task_current) then
+                        standard_copy='paused'
+                    end
+                end
+                return {rows=rows,catalog=catalog,standard_copy=standard_copy}
             elseif phase=='offline_open' then
                 if saved_plan and (not matches_saved_plan(saved_entry) or not saved_plan_current(task_current)) then
                     return {error='saved_plan_changed'}
@@ -1072,7 +1087,9 @@ function M.start(host,book,view,options)
                         if row.key==failed_copy.key and row.copy==failed_copy.copy then table.remove(rows,index);break end
                     end
                 end
-                show_chapter_menu(rows,nil,result.catalog,nil,result.standard_available==true);return
+                local standard_copy=result.standard_copy
+                show_chapter_menu(rows,nil,result.catalog,nil,
+                    (standard_copy=='epub' or standard_copy=='paused') and standard_copy or nil);return
             end
             if phase=='catalog' then
                 local checked=type(result)=='table' and project({book_id=result.book_id,version=result.version,
