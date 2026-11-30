@@ -188,31 +188,23 @@ end
 host,owner,f,start,complete=fixture(false);f.missing=true;f.online=false;start();complete()
 expect(#f.notices==1 and not f.opened and not owner.navigation,'offline failure moved or started a download')
 expect(host.busy_message==nil,'offline failure kept busy message')
-for _,stage in ipairs({'prompt','catalog','download','queued'}) do
+for _,stage in ipairs({'prompt','catalog','download'}) do
     host,owner,f,start,complete=fixture(false);f.missing=true;start();complete()
     local confirm=UI.top
     if stage~='prompt' then confirm.ok_callback() end
     local old_work=f.works[2]
-    if stage=='download' or stage=='queued' then
-        if stage=='queued' then
-            host.downloader._active_job={}
-            host.downloader.start=function(_,_,_,_,options)
-                f.options=options;return true
-            end
-        end
-        complete()
-    end
-    local canceled_callback
-    if stage=='queued' then
-        host.downloader.cancelRequest=function(_,callback) canceled_callback=callback end
-    end
+    if stage=='download' then complete() end
     local notice_count=#f.notices
     f.missing,f.online=false,false;Nav.network_disconnected(host)
+    if stage=='download' then
+        expect(f.options.reading_cached_fallback and not f.download_cancelled and f.starts==2,
+            'navigation took over downloader network handling')
+        f.options.on_complete(false,'reading_unavailable')
+    end
     expect(confirm.closed and owner.navigation,'disconnect did not switch '..stage..' to a local check')
     local active=owner.navigation
     if stage=='catalog' then old_work.done({book_id='41',chapters={{chapterUid=2,title='Old response'}}}) end
-    if stage=='download' or stage=='queued' then f.options.on_complete(true,'/late.epub') end
-    if stage=='queued' then expect(canceled_callback==f.options.on_complete,'disconnect tried to cancel an unrelated active download') end
+    if stage=='download' then f.options.on_complete(true,'/late.epub') end
     expect(owner.navigation==active and not active.task and not f.opened and #f.notices==notice_count,
         'superseded '..stage..' callback changed the local operation')
     expect(stage~='catalog' or not f.catalog_saved and not f.downloads,'a late catalog initiated a download')
@@ -220,6 +212,19 @@ for _,stage in ipairs({'prompt','catalog','download','queued'}) do
     expect(f.opened=='/cached.epub' and not owner.navigation and not host.busy_message,
         'disconnect during '..stage..' did not open the verified cache')
 end
+host,owner,f,start,complete=fixture(false);f.missing=true;start();complete();UI.top.ok_callback();complete()
+f.online=false;Nav.network_disconnected(host)
+expect(not f.download_cancelled and owner.navigation,'disconnect interrupted local EPUB publication')
+f.options.on_complete(true,'/published.epub');owner.navigation.task();complete()
+expect(f.opened=='/published.epub' and not owner.navigation,'a locally published chapter did not bind after disconnect')
+host,owner,f,start,complete=fixture(false);f.missing=true;start();complete();UI.top.ok_callback()
+local unrelated={};host.downloader._active_job=unrelated
+host.downloader.start=function(_,_,_,_,options) f.options=options;return true end
+local cancelled_request
+host.downloader.cancelRequest=function(_,callback) cancelled_request=callback end
+complete();Nav.cancel(host,owner)
+expect(cancelled_request==f.options.on_complete and host.downloader._active_job==unrelated,
+    'closing a queued lookup did not use its own downloader callback')
 host,owner,f,start,complete=fixture(false);f.missing=true;start();complete()
 local other_busy={};host.busy_message=other_busy;f.online=false
 Nav.network_disconnected(host);complete()

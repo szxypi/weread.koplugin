@@ -39,9 +39,9 @@ local function close_confirm(job)
     local confirm=job.confirm;job.confirm=nil
     if confirm then UI:close(confirm) end
 end
-local function cancel_download(host,job,reason)
+local function cancel_download(host,job)
     local complete=job.download;job.download=nil
-    if complete and host.downloader then host.downloader:cancelRequest(complete,reason) end
+    if complete and host.downloader then host.downloader:cancelRequest(complete,'cancelled') end
 end
 local function release_incoming(host,owner)
     local incoming=host._native_direct_note_incoming
@@ -67,7 +67,7 @@ function M.cancel(host,owner)
     if job.checkpoint_owner then Open.cancel(host,job.checkpoint_owner) end
     if job.task then UI:unschedule(job.task) end
     close_confirm(job)
-    cancel_download(host,job,'cancelled')
+    cancel_download(host,job)
     close_busy(host,job)
 end
 function M.network_disconnected(host)
@@ -325,14 +325,16 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         if not current() then M.cancel(host,owner);return end
         local_only=true
         job.offline_search=owner.search_results and not owner.local_search
+        -- The downloader stops network-bound work and leaves local EPUB
+        -- publication running. Its completion still belongs to this job.
+        if job.download then return end
         -- Let an in-flight archive lookup finish. Replace only work that can
         -- request the network or wait on the download confirmation.
         retry=retry or job.work and job.work.retry
-        if job.confirm or job.download then retry=launch_saved end
+        if job.confirm then retry=launch_saved end
         if not retry then return end
         if job.work then job.work=nil;worker:cancel() end
         close_confirm(job)
-        cancel_download(host,job,'network_unavailable')
         retry()
     end
     local function run(task,done,retry)
@@ -387,9 +389,13 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             local function complete(success,path)
                 if job.download~=complete then return end
                 if not current() then if owner.navigation==job then M.cancel(host,owner) end;return end
-                if not success and (not connected() or path=='reading_unavailable') then job.on_disconnect();return end
                 job.download=nil
-                if not success then fail();return end
+                if not success then
+                    if local_only then launch_saved()
+                    elseif not connected() or path=='reading_unavailable' then job.on_disconnect(launch_saved)
+                    else fail() end
+                    return
+                end
                 job.task=function()
                     job.task=nil
                     if not current() then if owner.navigation==job then M.cancel(host,owner) end;return end

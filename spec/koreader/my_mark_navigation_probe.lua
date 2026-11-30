@@ -445,6 +445,7 @@ local ok,reason=pcall(function()
     local function file_bytes(path) local f=assert(io.open(path,'rb'));local bytes=f:read('*a');f:close();return bytes end
     for _i,row in ipairs(entries) do
         local requests_before=tonumber(counters[0]);local uid=tostring(row.chapterUid)
+        local before_publication
         local old_copy=checkpoint and assert(plugin.settings:get_book(id)).cached_chapters[uid]
         if not reader and no_catalog and checkpoint and mode=='live' then
             assert(require('weread.ui.notebook_catalog').show(plugin))
@@ -591,6 +592,17 @@ local ok,reason=pcall(function()
                     end
                 end
                 counters[5]=1;report.confirmations=report.confirmations+1;confirm.ok_callback();downloaded[uid]=true
+                if synthetic and report.confirmations==1 then
+                    local download
+                    wait(function()
+                        download=plugin.downloader._active_job
+                        return download and download.index>download.total
+                    end)
+                    before_publication=tonumber(counters[0]);link_up=false
+                    plugin:onNetworkDisconnected()
+                    assert(owner.navigation and plugin.downloader._active_job==download and not download.cancelled,
+                        'disconnect stopped local EPUB publication')
+                end
             end
         elseif synthetic and _i==1 then
             local resolve=Target.resolve
@@ -673,6 +685,10 @@ local ok,reason=pcall(function()
         end
         if downloading then
             counters[5]=0
+            if before_publication then
+                assert(counters[0]==before_publication,'local EPUB publication used the network')
+                link_up=true
+            end
             if mode=='live' and tonumber(counters[0])>requests_before then
                 report.downloaded_chapters=report.downloaded_chapters+1
                 local record=assert(plugin.settings:get_book(id));local path=assert(record.cached_chapters[uid])
