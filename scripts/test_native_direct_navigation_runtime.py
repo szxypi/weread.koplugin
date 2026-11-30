@@ -31,6 +31,20 @@ class Handler(fixture.Handler):
 
     def dispatch(self):
         target = urlsplit(parse_qs(urlsplit(self.path).query).get('url', [''])[0])
+        stage = self.server.hold_stage
+        if target.hostname == 'i.weread.qq.com' and (
+                stage == 'catalog' and self.command == 'POST' and target.path == '/book/chapterInfos'
+                or stage == 'chapter' and self.command == 'GET' and target.path == '/book/chapterdownload'):
+            self.server.hold_stage = None
+            self.server.hold_marker.touch()
+            self.server.hold_release.wait(30)
+            try:
+                super().dispatch()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                self.server.hold_done.set()
+            return
         if (self.server.hierarchical and self.command == 'POST'
                 and target.hostname == 'i.weread.qq.com' and target.path == '/book/chapterInfos'):
             incoming = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))))
@@ -119,7 +133,8 @@ def run(runtime, selected=None):
         server.shutdown();server.server_close();thread.join()
 
 def run_cases(runtime,server,candidate,selected):
-        modes = selected or ('gap_online','legacy','two','gap','online','full','copies','adjacent_resume')
+        modes = selected or ('disconnect_catalog','disconnect_chapter','gap_online','legacy','two','gap','online',
+                             'full','copies','adjacent_resume')
         for width,height,dpi in ((600,800,167),(1264,1680,300)):
             for mode in modes:
                 with tempfile.TemporaryDirectory(prefix='weread-native-nav-',dir='/dev/shm') as root:
@@ -130,6 +145,8 @@ def run_cases(runtime,server,candidate,selected):
                     credentials=dict(vid='12345678',accessToken='synthetic-access',refreshToken='synthetic-refresh',
                                      deviceId='eink334691225'+'0'*19)
                     endpoint='http://127.0.0.1:'+str(server.server_port)
+                    disconnected=mode in ('disconnect_catalog','disconnect_chapter')
+                    server.hold_stage=None
                     server.resume=server.expired=False;server.resume_marker=Path(root)/'resume';server.chapters=[]
                     server.valid=True;server.leaked=False;server.image_requests=server.tar_requests=0
                     server.interrupt_download=Path(root)/'interrupt-download' if mode in ('online','gap_online') else None
@@ -137,18 +154,20 @@ def run_cases(runtime,server,candidate,selected):
                     server.interruptions=0
                     server.interrupt_catalog=Path(root)/'interrupt-catalog'
                     server.catalog_interruptions=0
-                    server.hierarchical=mode in ('online','legacy','gap_online')
+                    server.hierarchical=disconnected or mode in ('online','legacy','gap_online')
                     server.plain_text=mode in ('bookmark_drafts_txt','highlight_drafts_txt')
                     drafts=mode in ('bookmark_drafts','bookmark_drafts_txt','highlight_drafts_epub','highlight_drafts_txt')
                     installed = mode in ('full','adjacent_resume','checkpoint','checkpoint_return') or drafts
                     payload=dict(credentials=credentials,mock_endpoint=endpoint,mode='full' if installed else mode,plugin_profile=installed)
-                    if installed or mode in ('online','legacy','gap_online','copies'):
+                    if installed or disconnected or mode in ('online','legacy','gap_online','copies'):
                         (Path(root)/'settings').mkdir();(Path(root)/'plugins').mkdir()
                         extract_candidate(candidate,Path(root)/'plugins')
                     child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_nav_prepare.lua'),str(REPO)],
-                        input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=150)
+                        input=json.dumps(dict(payload,mode='gap_online') if disconnected else payload),
+                        text=True,env=env,cwd=runtime,capture_output=True,timeout=150)
                     saved=frame(child,'WEREAD_DIRECT_NAV_PREPARED=')
-                    assert '37' in saved and (('38' in saved)==(installed or mode in ('two','copies'))) and (('39' in saved)==(mode in ('gap','gap_online')))
+                    assert '37' in saved and (('38' in saved)==(installed or mode in ('two','copies')))
+                    assert ('39' in saved)==(disconnected or mode in ('gap','gap_online'))
                     if drafts:
                         command=[str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_mark_draft_probe.lua'),str(REPO)]
                         options=dict(first=saved['37'],second=saved['38'],highlight=mode.startswith('highlight_drafts'))
@@ -174,14 +193,21 @@ def run_cases(runtime,server,candidate,selected):
                         assert server.chapters==['37','38'] and server.valid and not server.leaked
                         continue
                     payload.update(first=saved['37'],second=saved.get('38'),missing_copy=saved.get('missing_copy'),last=saved.get('39'))
-                    if mode not in ('online','legacy','gap_online'):payload.pop('credentials')
+                    if not disconnected and mode not in ('online','legacy','gap_online'):payload.pop('credentials')
                     if mode in ('checkpoint','checkpoint_return'):
                         verify_offline_process_loss(runtime,env,payload,Path(root),return_to_opening=mode=='checkpoint_return')
                         assert server.chapters==['37','38'] and server.valid and not server.leaked
                         continue
                     probe='native_direct_full_reader_probe.lua' if mode=='full' else 'native_direct_nav_probe.lua'
+                    if disconnected:
+                        server.hold_stage=mode.removeprefix('disconnect_')
+                        server.hold_marker=Path(root)/'held-navigation'
+                        server.hold_release,server.hold_done=threading.Event(),threading.Event()
                     child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader'/probe),str(REPO)],
                         input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
+                    if disconnected:
+                        server.hold_release.set()
+                        if not child.returncode: assert server.hold_done.wait(10)
                     if mode=='full':
                         assert frame(child,'WEREAD_DIRECT_FULL_READER=')==dict(ok=True,network_blocked=True,plugin_loaded=True,
                             roundtrip=True,native_page_restored=True,end_of_book=True,web_coordinates=False,offline_search=True,
@@ -198,6 +224,9 @@ def run_cases(runtime,server,candidate,selected):
                         if mode=='online':assert result['path']==saved['missing_copy'] and Path(result['path']).is_file()
                         if mode=='legacy':assert result['path']!=saved['37'] and Path(result['path']).is_file()
                         if mode=='gap_online':assert result['path']==saved['39']
+                        if disconnected:
+                            assert result['path']==saved['39'] and result['network_blocked']
+                            print(f'PASS: {mode} cancelled the live request and opened a saved chapter at {width}x{height}',flush=True)
                         if mode=='copies':
                             assert result['path']==saved['missing_copy']
                             payload['choose']='complete'
@@ -208,7 +237,8 @@ def run_cases(runtime,server,candidate,selected):
                             assert frame(child,'WEREAD_DIRECT_NAV_RESULT=')['path']==saved['38']
                             assert damaged.read_bytes()==original+b'corrupt'
                     expected={'copies':['37','38','38'],'online':['37','37','38','39','37'],
-                              'gap':['37','39'],'gap_online':['37','39','38','38']}.get(mode,['37','38'])
+                              'gap':['37','39'],'gap_online':['37','39','38','38'],'disconnect_catalog':['37','39'],
+                              'disconnect_chapter':['37','39','38']}.get(mode,['37','38'])
                     assert server.chapters==expected and server.valid and not server.leaked
                     assert server.interruptions=={'gap_online':2,'online':1}.get(mode,0)
                     assert server.catalog_interruptions==int(mode in ('online','legacy','gap_online'))
@@ -221,8 +251,10 @@ if __name__=='__main__':
     group.add_argument('--adjacent-resume-only',action='store_true')
     group.add_argument('--bookmark-drafts-only',action='store_true')
     group.add_argument('--highlight-drafts-only',action='store_true')
+    group.add_argument('--disconnect-only',action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(),('full',) if args.full_only else ('adjacent_resume',) if args.adjacent_resume_only
         else ('checkpoint','checkpoint_return') if args.checkpoint_only
         else ('bookmark_drafts','bookmark_drafts_txt') if args.bookmark_drafts_only
-        else ('highlight_drafts_epub','highlight_drafts_txt') if args.highlight_drafts_only else None)
+        else ('highlight_drafts_epub','highlight_drafts_txt') if args.highlight_drafts_only
+        else ('disconnect_catalog','disconnect_chapter') if args.disconnect_only else None)

@@ -3,7 +3,8 @@ require('jit').off();require('ffi').log=function() end;require('setupkoenv')
 assert(os.getenv('WEREAD_SYNTHETIC')=='1')
 local repo=assert(arg[1]);local home=assert(os.getenv('KO_HOME'))
 local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
-local online=input.mode=='online' or input.mode=='legacy' or input.mode=='gap_online'
+local disconnect=input.mode=='disconnect_catalog' or input.mode=='disconnect_chapter'
+local online=disconnect or input.mode=='online' or input.mode=='legacy' or input.mode=='gap_online'
 local packaged=online or input.mode=='copies'
 package.path=(packaged and home..'/plugins/weread.koplugin' or repo)..'/?.lua;'..package.path
 if not online then assert(dofile(repo..'/spec/koreader/offline_network_guard.lua')()) end
@@ -75,13 +76,46 @@ end
 local function saved_menu()
     return host._native_direct_reading and host._native_direct_reading.menu
 end
-if input.mode=='gap_online' then
-    local page=1
-    local document=host.ui.document
-    function document:getCurrentPage() return page end
-    function document:getCurrentPos() return page*100 end
+local reader_page,document=1,host.ui.document
+if disconnect or input.mode=='gap_online' then
+    function document:getCurrentPage() return reader_page end
+    function document:getCurrentPos() return reader_page*100 end
     function document:getPageXPointer(index) return '/fixture/page['..index..']' end
     function document:getNormalizedXPointer(pointer) return pointer end
+end
+if disconnect then
+    reader_page=3
+    press('next_chapter')
+    local phase=input.mode=='disconnect_catalog' and 'catalog' or 'chapter'
+    wait(function()
+        local file=io.open(home..'/held-navigation','rb')
+        if not file then return end
+        file:close()
+        local ctx=host._native_direct_reading
+        return ctx and ctx.phase==phase and host._native_direct_worker.job
+    end)
+    local worker=host._native_direct_worker
+    local online_job=assert(worker.job)
+    connected=false
+    assert(dofile(repo..'/spec/koreader/offline_network_guard.lua')())
+    require('weread.lib.reader_lifecycle').onNetworkDisconnected(host)
+    assert(worker.job~=online_job
+        and host._native_direct_reading.phase==(phase=='catalog' and 'offline_list' or 'saved_matches'))
+    wait(function() return saved_menu() and require('ffi/util').isSubProcessDone(online_job.pid) end)
+    local menu=assert(saved_menu())
+    assert(menu.title==tr('Saved E-Ink chapters') and menu.subtitle==tr('Chapter unavailable offline')
+        and #menu.item_table==2 and menu.item_table[1].text:find(tr('Current chapter'),1,true)==1
+        and not host.busy_message and not host.opened and host.ui.document==document and reader_page==3)
+    menu:onMenuSelect(menu.item_table[2])
+    wait(function() return host.opened or host.message end)
+    assert(host.opened==input.last and not host.message)
+    local opened=assert(require('document/documentregistry'):openDocument(host.opened))
+    assert(opened:loadDocument());opened:setFontFace('Noto Sans');opened:render()
+    assert(assert(opened:findAllText('Chapter 39 native marker',false,0,8,false,0))[1]);opened:close()
+    print('WEREAD_DIRECT_NAV_RESULT='..json.encode({ok=true,mode=input.mode,path=host.opened,network_blocked=true}))
+    os.exit(0)
+end
+if input.mode=='gap_online' then
     local function set_marker(name,value)
         local marker=home..'/'..name
         local file=assert(io.open(marker,'wb'))
@@ -107,10 +141,10 @@ if input.mode=='gap_online' then
     menu:onClose()
     assert(UI:getTopmostVisibleWidget()==base and host.ui.document.file==input.first)
     fallback(set_marker('interrupt-download','503'),'Chapter unavailable offline',true)
-    page=2
+    reader_page=2
     require('weread.ui.native_direct_reading').view_changed(host)
     assert(not saved_menu() and not host._native_direct_reading and not host.busy_message
-        and UI:getTopmostVisibleWidget()==base and host.ui.document==document and page==2,
+        and UI:getTopmostVisibleWidget()==base and host.ui.document==document and reader_page==2,
         'the saved chapter fallback covered a newly opened page')
     menu=fallback(set_marker('interrupt-download'),'Chapter unavailable offline',true)
     assert(menu.item_table[1].text:find(tr('Current chapter'),1,true)==1

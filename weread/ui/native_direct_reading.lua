@@ -193,7 +193,10 @@ function M.network_disconnected(host)
     local ctx=host._native_direct_reading
     if not ctx then return end
     if ctx.phase=='batch' and ctx.on_batch_interrupted then ctx.on_batch_interrupted()
-    elseif ctx.phase=='catalog' and ctx.on_resume_interrupted then ctx.on_resume_interrupted(ctx.batch_started) end
+    elseif ctx.phase=='catalog' and ctx.on_resume_interrupted then ctx.on_resume_interrupted(ctx.batch_started)
+    elseif ctx.busy and ctx.on_reader_disconnected and (ctx.phase=='catalog' or ctx.phase=='chapter') then
+        ctx.on_reader_disconnected()
+    end
 end
 
 function M.start(host,book,view,options)
@@ -267,8 +270,9 @@ function M.start(host,book,view,options)
         offline_notice='Chapter unavailable offline'
         target=nil
     end
-    local want_cloud_chapter=not anchor and not batch and not target and type(options)=='table' and options.cloud_chapter==true
-    local standard_read=want_cloud_chapter and not from_reader and type(options.standard_read)=='function' and options.standard_read
+    local want_cloud_chapter=not from_reader and not anchor and not batch and not target
+        and type(options)=='table' and options.cloud_chapter==true
+    local standard_read=want_cloud_chapter and type(options.standard_read)=='function' and options.standard_read
     local selected=not offline and capture(host.settings) or nil
     local fallback_reason,offer_standard,catalog_notice
     if not offline and (not selected or selected.native.renewal_pending) then
@@ -473,6 +477,8 @@ function M.start(host,book,view,options)
         offline,ctx.offline,ctx.selected=true,true,nil
         ctx.target,ctx.chapter,ctx.catalog=nil,nil,nil
         current,worker_current=view_current,worker_view_current
+        local menu=ctx.menu;ctx.menu=nil
+        if menu then UIManager:close(menu) end
         load_chapters('offline_list')
     end
     local function catalog_unavailable(message,try_standard)
@@ -482,6 +488,7 @@ function M.start(host,book,view,options)
         load_saved_chapters(message,try_standard)
     end
     local function begin_open(phase,missing_notice)
+        close_busy()
         ctx.phase,ctx.saved_notice=phase,missing_notice
         if phase=='saved_matches' and ctx.menu then ctx.cloud_target=nil end
         local busy
@@ -492,6 +499,20 @@ function M.start(host,book,view,options)
         end)
         busy=host.busy_message;ctx.busy=busy
         launch()
+    end
+    if from_reader and not offline then
+        ctx.on_reader_disconnected=function()
+            if not view_current() then M.cancel(host);return end
+            ctx.generation=ctx.generation+1
+            host._native_direct_worker:cancel()
+            Recovery.cancel(host,ctx)
+            ctx.renewing=nil
+            if ctx.phase=='chapter' then
+                begin_open('saved_matches')
+            else
+                load_saved_chapters(nil,false,ctx.target and 'Chapter unavailable offline' or nil)
+            end
+        end
     end
     local function try_saved_choice(message)
         if ctx.phase~='chapter' or not ctx.menu or not view_current() then return false end
@@ -527,14 +548,18 @@ function M.start(host,book,view,options)
         end
     end
     local function renew()
+        local generation=ctx.generation
+        local function renewal_current() return ctx.generation==generation and view_current() end
         local function unavailable()
             if not try_saved_choice(expired_notice) then catalog_unavailable(expired_notice,true) end
         end
-        local started=Recovery.start(host,ctx,ctx.selected,{capture=capture,is_current=view_current,
+        local started=Recovery.start(host,ctx,ctx.selected,{capture=capture,is_current=renewal_current,
             stale=function()
+                if ctx.generation~=generation then return end
                 if not try_saved_choice(expired_notice) and host._native_direct_reading==ctx then M.cancel(host) end
             end,
             complete=function(ok,fresh)
+                if not renewal_current() then return end
                 ctx.selected=fresh
                 if not ok then unavailable();return end
                 select_access(fresh.native)
@@ -1070,12 +1095,13 @@ function M.start(host,book,view,options)
                 ctx.auto_open=result.cloud_chapter or ctx.auto_open
                 show_resume_catalog();return
             end
-            if phase=='chapter' and (ctx.menu or ctx.auto_open or ctx.target) and (reason=='transport' or reason=='timeout') then
+            if phase=='chapter' and (ctx.menu or ctx.auto_open or ctx.target)
+                and (reason=='transport' or reason=='timeout' or from_reader and reason=='rate_limited') then
                 begin_open('saved_matches');return
             end
             if reason=='rate_limited' and try_saved_choice('WeRead is limiting requests. Please try again later.') then return end
             if reason=='unavailable' and try_saved_choice('Could not prepare the E-Ink chapter. Please try again.') then return end
-            if ctx.target and phase=='saved_matches' and reason then
+            if (ctx.target or from_reader) and phase=='saved_matches' and reason then
                 load_saved_chapters('No saved copy matches this chapter. Connect to download it.',false,
                     'Chapter unavailable offline');return
             end

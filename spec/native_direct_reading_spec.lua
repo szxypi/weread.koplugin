@@ -479,6 +479,56 @@ for _,mode in ipairs({'already_offline','no_grant','catalog_timeout','disconnect
         and s.opened==0 and host.ui.document.file==reader_path and not host.busy_message,
         'local fallback did not preserve the current chapter: '..mode)
 end
+for _,mode in ipairs({'catalog','chapter','menu'}) do
+    host,s=reader_fixture()
+    expect(UI.start(host,{book_id='456'},host.ui,mode=='menu' and {from_reader=true,anchor=source} or adjacent),
+        'online reader navigation did not start')
+    local ctx=host._native_direct_reading
+    local original_menu
+    if mode~='catalog' then s.finish(1) end
+    if mode=='menu' then
+        original_menu=assert(ctx.menu)
+        s.select(2)
+    end
+    local job=s.jobs[#s.jobs]
+    host.isNetworkConnected=function() return false end
+    UI.network_disconnected(host)
+    local local_jobs=#s.jobs
+    expect(s.cancelled and s.jobs[local_jobs]~=job
+        and ctx.phase==(mode=='catalog' and 'offline_list' or 'saved_matches'),
+        'disconnect did not stop the online job and start checking saved chapters: '..mode)
+    job.callback({error='transport'})
+    UI.network_disconnected(host)
+    expect(#s.jobs==local_jobs and s.opened==0,'late result or duplicate event replaced a local lookup')
+    s.finish(local_jobs)
+    if mode~='catalog' then s.finish(local_jobs+1) end
+    expect(ctx.offline and not ctx.target and s.title=='Saved E-Ink chapters' and #s.items==1
+        and s.opened==0 and host.ui.document.file==reader_path and not host.busy_message
+        and (not original_menu or original_menu._shelf_closed),
+        'disconnect did not preserve the reader and replace the online catalog with local choices')
+end
+do
+    local recovery=require('weread.lib.native_read_recovery')
+    local start,cancel=recovery.start,recovery.cancel
+    local renewal,cancelled
+    recovery.start=function(_,ctx,_,callbacks)
+        ctx.renewing=true;renewal=callbacks;return true
+    end
+    recovery.cancel=function(_,ctx) cancelled=ctx.renewing end
+    host,s=reader_fixture()
+    expect(UI.start(host,{book_id='456'},host.ui,adjacent),'could not start reader renewal case')
+    s.finish(1)
+    s.jobs[2].callback({error='auth_expired'})
+    expect(renewal and renewal.is_current(),'expected pending reader renewal')
+    host.isNetworkConnected=function() return false end
+    UI.network_disconnected(host)
+    expect(cancelled and not renewal.is_current() and host._native_direct_reading.phase=='saved_matches',
+        'disconnect did not cancel the reader renewal')
+    renewal.stale()
+    renewal.complete(true,{native=selected})
+    expect(#s.jobs==3 and host._native_direct_reading.phase=='saved_matches','late renewal interrupted the local lookup')
+    recovery.start,recovery.cancel=start,cancel
+end
 sample.reading_chapters[2].downloadable=false
 cache.list=old_list
 local saved_entry={key=string.rep('d',64),copy=0,title='Saved',book_version=7,chapter_uid='1',missing_images=0,source_sha256=digest}
