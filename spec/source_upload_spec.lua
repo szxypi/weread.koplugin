@@ -58,6 +58,11 @@ local late=callbacks[#callbacks]
 begin();late(copy(candidate),nil,{})
 expect(old_count==1 and count==0,'late old callback affected new preparation')
 finish();expect(plan and count==1,'new preparation was lost')
+begin();local owned=upload.job.callback
+expect(not upload:cancel(function() end) and upload.job and count==0,'foreign cancellation stopped the active preparation')
+expect(upload:cancel(owned) and not upload.job and count==1 and reason=='source_cancelled',
+    'the owner could not cancel its own preparation')
+finish();expect(count==1,'the cancelled preparation delivered another result')
 begin();local timeout=upload.job.timeout
 clock=101;timeout();expect(upload.job and count==0,'accelerated scheduler expired a fresh job')
 clock=136;timeout();expect(not upload.job and not plan and reason=='source_preparation_timeout','bounded preparation did not expire')

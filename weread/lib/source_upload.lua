@@ -36,8 +36,9 @@ function M:on_view_changed()
         self.source:cancel_upload_preview();self:_finish(job,nil,'source_position_changed')
     end
 end
-function M:cancel()
-    local native=self.native and self.native:cancel()
+function M:cancel(expected_callback)
+    if expected_callback and (not self.job or self.job.callback~=expected_callback) then return false end
+    local native=not expected_callback and self.native and self.native:cancel()
     if not self.job then return native==true end
     self.source:cancel_upload_preview();self:_finish(self.job,nil,'source_cancelled');return true
 end

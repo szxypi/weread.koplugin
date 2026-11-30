@@ -78,4 +78,37 @@ local clamped = make_report({ task = task, interval = 5 })
 clamped:reschedule("interval_changed")
 expect(clamped.scheduled[1].delay == 10, "the interval lower bound was not applied")
 
+local disconnected = make_report({ task = task, interval = 60 })
+disconnected.resolve_target = function() return 'book', 'A book', 'current_document' end
+local old_poll = function() end
+disconnected.job = { pid = 42, poll = old_poll, source_dispatch = { id = 'pending' } }
+local terminated, cancelled = 0, nil
+disconnected.subprocess = {
+    terminate = function(pid) assert(pid==42);terminated=terminated+1 end,
+    is_done = function() return true end,
+}
+local prepare = function() end
+disconnected.preparation = { callback = prepare }
+disconnected.cancel_position_preparation = function(callback)
+    assert(not disconnected.preparation)
+    cancelled = callback
+end
+disconnected.source_dispatch = { finish = function() error('network loss settled an unconfirmed dispatch') end }
+disconnected:on_network_disconnected()
+expect(disconnected:status().running and disconnected:status().state=='offline' and not disconnected.task
+    and not disconnected.job and terminated==1 and cancelled==prepare, 'disconnect kept a periodic worker or preparation live')
+expect(#disconnected.scheduled==0 and disconnected.unscheduled[1]==task and disconnected.unscheduled[2]==old_poll,
+    'offline report kept waking the reader')
+disconnected:on_network_disconnected()
+expect(disconnected:maybe_start('resume') and not disconnected.task and terminated==1,
+    'an offline resume or duplicate event re-armed reporting')
+disconnected:on_network_connected();disconnected:on_network_connected()
+expect(disconnected.task and disconnected.task~=task and #disconnected.scheduled==1 and disconnected.scheduled[1].delay==60,
+    'reconnect did not start exactly one fresh interval')
+disconnected:on_network_disconnected();disconnected:stop('explicit_stop');disconnected:on_network_connected()
+expect(not disconnected.task and not disconnected:status().running and #disconnected.scheduled==1,
+    'reconnect restarted a report stopped by the reader')
+idle:on_network_disconnected();idle:on_network_connected()
+expect(not idle:status().running and #idle.scheduled==0, 'network changes enabled an idle report')
+
 print(("read_report_reschedule_spec: %d checks"):format(checks))

@@ -149,6 +149,7 @@ function WeReadPlugin:init()
             return self.progress_sync:position_for_report(book_id)
         end,
         position_preparer = function(position,callback) return self.source_upload:prepare(position,callback) end,
+        cancel_position_preparation = function(callback) return self.source_upload:cancel(callback) end,
         on_source_confirmed = function(remote)
             if self.progress_sync then self.progress_sync:accept_report_confirmation(remote) end
         end,

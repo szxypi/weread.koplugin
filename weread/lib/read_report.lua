@@ -205,6 +205,7 @@ function ReadReport:new(options)
         detect_book = options.detect_book,
         position_provider = options.position_provider,
         position_preparer = options.position_preparer,
+        cancel_position_preparation = options.cancel_position_preparation,
         source_dispatch = options.source_dispatch,
         on_source_unconfirmed = options.on_source_unconfirmed,
         on_source_changed = options.on_source_changed,
@@ -233,7 +234,7 @@ end
 
 function ReadReport:status()
     return {
-        running = self.task ~= nil,
+        running = self.task ~= nil or self.resume_after_network == true,
         state = self.state,
         count = self.count or 0,
         failure_count = self.failure_count or 0,
@@ -350,7 +351,7 @@ end
 
 function ReadReport:start(reason)
     if self.offline_time_transfer then return false end
-    if self.task then
+    if self.task or self.resume_after_network then
         return true
     end
     local book_id, title, source = self:resolve_target()
@@ -366,6 +367,11 @@ function ReadReport:start(reason)
     self.state = "waiting"
     self.stop_reason = nil
     self.last_skip = nil
+    if self.network_disconnected then
+        self.resume_after_network = true
+        self.state = "offline"
+        return true
+    end
 
     local task
     task = function()
@@ -387,13 +393,18 @@ function ReadReport:stop(reason)
     reason = reason or "unspecified"
     local had_task = self.task ~= nil
     self.generation = self.generation + 1
-    self.preparation=nil
+    local preparation = self.preparation
+    self.preparation = nil
+    self.resume_after_network = nil
     if self.task then
         self.scheduler:unschedule(self.task)
         self.task = nil
     end
     if self.job then
         self:_abandon_job(self.job)
+    end
+    if preparation and self.cancel_position_preparation then
+        self.cancel_position_preparation(preparation.callback)
     end
     self.state = reason == "suspend" and "suspended"
         or "stopped"
@@ -439,6 +450,25 @@ function ReadReport:on_resume()
     return self:maybe_start("resume")
 end
 
+function ReadReport:on_network_disconnected()
+    if self.network_disconnected then return end
+    self.network_disconnected = true
+    if not self.task then return end
+    -- The child may have sent a report. Keep its durable dispatch record for
+    -- the usual readback flow, and skip periodic wakeups while disconnected.
+    self:stop("network_disconnected")
+    self.resume_after_network = true
+    self.state = "offline"
+end
+
+function ReadReport:on_network_connected()
+    if not self.network_disconnected then return end
+    self.network_disconnected = nil
+    local resume = self.resume_after_network
+    self.resume_after_network = nil
+    if resume then self:maybe_start("network_connected") end
+end
+
 function ReadReport:on_close_document()
     local config = self:_config()
     if config.report_on_open ~= false or config.mode == "auto" then
@@ -480,7 +510,7 @@ function ReadReport:_tick(generation, task)
         if self.position_preparer and position then
             if self.preparation then return end
             local preparation={};self.preparation=preparation
-            self.position_preparer(position,function(plan,reason)
+            preparation.callback=function(plan,reason)
                 if self.preparation~=preparation or self.generation~=generation or self.task~=task then return end
                 self.preparation=nil
                 local prepared,prepare_error=pcall(function()
@@ -500,7 +530,8 @@ function ReadReport:_tick(generation, task)
                     self:_set_error(prepare_error,'task','read report task failed:')
                     self:_schedule_next(generation,task)
                 end
-            end)
+            end
+            self.position_preparer(position,preparation.callback)
             return
         end
         self:_dispatch_tick(generation,task,book_id,position)
@@ -574,7 +605,7 @@ function ReadReport:_precheck()
         self:_set_error("cookie not configured", "authentication", "read report skipped:")
         return false
     end
-    if not self.is_online() then
+    if self.network_disconnected or not self.is_online() then
         self.state = "offline"
         self:_log_skip("offline")
         return false

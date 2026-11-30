@@ -936,6 +936,7 @@ function M:onNetworkConnected()
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.connected(self) end
     personal_action(self,'network_connected')
     if self.progress_sync then self.progress_sync:on_network_connected() end
+    if self.read_report then self.read_report:on_network_connected() end
     if self.offline_time then self.offline_time:update("network_connected", true) end
     local auto_time=package.loaded['weread.lib.native_direct_time_auto'];if auto_time then auto_time.start(self) end
     pump_offline_shelf_changes(self)
@@ -943,6 +944,7 @@ end
 
 function M:onNetworkDisconnected()
     M.cancelOfflineShelfChecks(self)
+    if self.read_report then self.read_report:on_network_disconnected() end
     local shelf_refresh=self.shelf_refresh_context
     if shelf_refresh and shelf_refresh.on_disconnect then shelf_refresh.on_disconnect() end
     if self.onShelfProgressDisconnected then self:onShelfProgressDisconnected() end
