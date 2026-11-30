@@ -926,7 +926,14 @@ function ProgressSync:fetch_remote_checked(book_id,chapters,owner,is_current,cal
     end
     local function finish(remote,reason)
         if not current() then return end
-        self:cancel_remote_fetch(owner);callback(remote,reason)
+        self:cancel_remote_fetch(owner)
+        if pcall(callback,remote,reason) then return end
+        -- A worker completes outside the online task's error handler.
+        if self.pull_job==owner then self.pull_job,self.pulling=nil,false end
+        if not self:_session_current(owner.scope) then return end
+        self:_clear_verified('progress_result_failed',true)
+        self.state='error'
+        self.notify('local_checkpoint_failed')
     end
     local read
     local function read_completed(recovered,remote,reason,access)
@@ -1791,11 +1798,10 @@ function ProgressSync:_pull(options)
                 self.pull_job, self.pulling = nil, false
                 if not remote then
                     self.state = pull_error=='progress_no_chapter' and 'unverified' or 'error'
-                    local saved=pcall(self._persist,self,context.book_id, {
+                    self:_persist(context.book_id, {
                         last_pull_at = self.now(),
                         last_sync_error = tostring(pull_error),
                     })
-                    if not saved then self.notify('local_checkpoint_failed');return end
                     if options.manual or pull_error=='progress_authentication_unavailable' then
                         self.notify("pull_failed", { error = tostring(pull_error) })
                     end
@@ -1809,14 +1815,13 @@ function ProgressSync:_pull(options)
                     if options.manual then self.notify("local_unavailable", { error = reason }) end
                     return
                 end
-                local saved=pcall(self._persist,self,context.book_id, {
+                self:_persist(context.book_id, {
                     last_remote_position = remote,
                     -- A comparison can end without selecting either position.
                     last_local_position = not resume and local_position or nil,
                     last_pull_at = self.now(),
                     last_sync_error = false,
                 })
-                if not saved then self.state='error';self.notify('local_checkpoint_failed');return end
                 if CloudState.none(remote.no_chapter) or require('weread.lib.cb_initial_state').none(remote.no_chapter) then
                     self:_resolve_initial(local_position,remote,context,options)
                 else self:_resolve(local_position, remote, context, options) end

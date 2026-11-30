@@ -3102,6 +3102,13 @@ test('background progress reads use captured access and compare the live page',f
     child.done(child.task())
     eq(assert(f.choices[1]).local_position.percent,67,'comparison used the page from before the background read')
     eq(#f.uploads,0,'read-only comparison wrote to the cloud')
+    assert(f.sync:sync_now())
+    f.sync.settings.patch_reading_state=function() return false,'synthetic progress store failure' end
+    child.done(child.task())
+    eq(f.sync:status().pulling,false,'comparison failure left the background task active')
+    eq(f.sync:status().verified,false,'comparison failure granted sync authority')
+    eq(f.notifications[#f.notifications].code,'local_checkpoint_failed','comparison failure was not reported')
+    eq(#f.choices,1,'a result that could not be saved opened a comparison')
 end)
 
 test('a combined reopen refreshes missing counts and still checks the current source chapter',function()
