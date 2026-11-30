@@ -266,11 +266,12 @@ function WeReadPlugin:init()
             if self:isNetworkLinkAvailable() then return nil end
             return require('weread.lib.offline_position_catalog').prepare(self,book_id,document,done)
         end,
-        refresh_catalog = function(book_id)
+        refresh_catalog = function(book_id, current)
             local book = self.settings:get_book(book_id)
             if type(book) ~= "table" then
                 return nil, "book_not_found"
             end
+            local had_inline_catalog=book.chapters~=nil
             local ok, chapters_or_err = pcall(function()
                 Content.ensure_reader_state(self.client, book)
                 return Content.fetch_catalog(self.client, book)
@@ -282,11 +283,15 @@ function WeReadPlugin:init()
             if type(chapters) ~= "table" or #chapters == 0 then
                 return nil, "catalog_unavailable"
             end
+            if not current() then return nil, "catalog_unavailable" end
             local cache_ok, cache_err = Content.save_catalog_cache(
                 self.client, self.settings, book, chapters)
             if not cache_ok then
                 logger.warn("save chapter catalog cache failed:",
                     PluginUtil.log_error(cache_err))
+            elseif had_inline_catalog then
+                local saved, err = self.settings:remember_catalog_book(book_id, book)
+                if not saved then logger.warn("save catalog book record failed:", PluginUtil.log_error(err)) end
             end
             if self.library_db then
                 self.library_db:putChapters(book_id, chapters)

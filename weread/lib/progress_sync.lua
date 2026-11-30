@@ -1611,15 +1611,17 @@ end
 
 function ProgressSync:_capture_file_resume_position(frame)
     self.document_context=nil
-    local position,_,context=self:capture_local()
+    local position,reason,context=self:capture_local()
+    local missing_catalog=reason=='catalog_unavailable' or reason=='catalog_empty' or reason=='current_chapter_not_found'
     if frame.unweighted_combined then
         local source=position and position.source_position
-        if not source or source.book_id~=frame.scope.book_id
-            or tostring(position.chapter_uid)~=source.chapter_uid
-            or not PositionMapper.has_weighted_chapter(context and context.chapters,source.chapter_uid) then
-            return nil,'combined_chapter_unweighted'
+        if not position and missing_catalog and self.get_source_position then source=self.get_source_position() end
+        local bound=source and source.book_id==frame.scope.book_id
+        local weighted=bound and PositionMapper.has_weighted_chapter(context and context.chapters,source.chapter_uid)
+        if not position or not weighted or tostring(position.chapter_uid)~=source.chapter_uid then
+            return nil,'combined_chapter_unweighted',nil,bound and (missing_catalog or position~=nil and not weighted)
         end
-    elseif not position then return nil,'catalog_unavailable' end
+    elseif not position then return nil,missing_catalog and 'catalog_unavailable' or reason,nil,missing_catalog end
     return position,nil,context
 end
 
@@ -1631,6 +1633,11 @@ function ProgressSync:_pull(options)
             and resume.auth_epoch==self.settings:get('auth_epoch',0) and self:_session_current(resume.scope)
     end
     if resume and (not options.manual or not resume_current()) then return false end
+    local function capture(offline)
+        if resume then return self:_capture_file_resume_position(resume) end
+        local position,reason,context=self:capture_local(offline)
+        return position,reason,context,reason=='catalog_unavailable'
+    end
     if self.is_retained_chapter and self.is_retained_chapter() then
         if options.manual then self.notify('local_unavailable',{error='retained_chapter'}) end
         return false
@@ -1664,12 +1671,9 @@ function ProgressSync:_pull(options)
         return false
     end
     local online=self.is_online()
-    local local_position,reason,context
-    if resume then local_position,reason,context=self:_capture_file_resume_position(resume)
-    else local_position,reason,context=self:capture_local(not online) end
+    local local_position,reason,context,catalog_missing=capture(not online)
     if not local_position then
-        if resume or not (options.manual == true
-            and reason == "catalog_unavailable"
+        if not (options.manual == true and catalog_missing
             and type(self.refresh_catalog) == "function") then
             if options.manual then
                 self.notify("local_unavailable", { error = reason })
@@ -1716,14 +1720,14 @@ function ProgressSync:_pull(options)
         if not local_position then
             local book_id = tostring(self.detect_book() or "")
             local refresh_ok, refreshed, refresh_error = pcall(
-                self.refresh_catalog, book_id)
+                self.refresh_catalog, book_id, current)
             if not current() then return end
             if not refresh_ok then
                 refresh_error = refreshed
                 refreshed = nil
             end
             self.document_context = nil
-            local_position, reason, context = self:capture_local()
+            local_position, reason, context = capture()
             if not local_position then
                 self.pull_job, self.pulling = nil, false
                 self.state = "error"
@@ -1754,8 +1758,7 @@ function ProgressSync:_pull(options)
                 end
                 -- The user may have turned pages while the online task was queued.
                 -- Compare the cloud result with the live page, not the opening page.
-                if resume then local_position,reason,context=self:_capture_file_resume_position(resume)
-                else local_position,reason,context=self:capture_local() end
+                local_position,reason,context=capture()
                 if not local_position then
                     self.state = "unsafe"
                     if options.manual then self.notify("local_unavailable", { error = reason }) end
@@ -2196,21 +2199,22 @@ function ProgressSync:on_resume()
 end
 
 function ProgressSync:sync_now()
-    if self.file_resume and self.file_resume.preserve_only then
+    local frame=self.file_resume
+    if frame and frame.preserve_only then
         self.notify('local_unavailable',{error='partial_combined_book'})
         return false
     end
-    if self.file_resume and self.file_resume.local_only then
-        local position,reason=self:_capture_file_resume_position(self.file_resume)
+    if frame and frame.local_only and not frame.reuse_local_page then
+        local position,reason=self:_capture_file_resume_position(frame)
         if not position then
             self.notify('local_unavailable',{error=reason})
             return false
         end
     end
-    if self.file_resume and self.on_before_navigate then pcall(self.on_before_navigate) end
-    if self.file_resume and self.file_resume.reuse_local_page then
+    if frame and self.on_before_navigate then pcall(self.on_before_navigate) end
+    if frame and frame.reuse_local_page then
         -- Keep the page choice until an explicit comparison has a usable response.
-        return self:_pull({manual=true,local_resume=self.file_resume})
+        return self:_pull({manual=true,local_resume=frame})
     end
     self.file_resume=nil
     return self:_pull({ manual = true })

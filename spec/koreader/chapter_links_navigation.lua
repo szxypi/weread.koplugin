@@ -177,10 +177,11 @@ local function save_link_checkpoint(host,html)
     checkpoint_bytes=bytes(receipt_path)
     lease:release()
 end
-local function install_legacy_catalog(host,catalog)
-    if legacy_catalog=='file' then
+local function install_legacy_catalog(host,catalog,layout)
+    layout=layout or legacy_catalog
+    if layout=='file' then
         assert(Content.save_catalog_cache(host.client,host.settings,book,catalog))
-    elseif legacy_catalog=='sqlite' then
+    elseif layout=='sqlite' then
         assert(host.library_db:putChapters(book.bookId,catalog))
     else
         local metadata_path=book.cache_dir..'/metadata.json'
@@ -1109,7 +1110,7 @@ if os.getenv('WEREAD_TEST_CHAPTER_LINK_UNWEIGHTED_COMBINED')=='1' then
     local FileManager=require('apps/filemanager/filemanager')
     local pending={book_id=book.bookId,chapter_uid='4',chapter_idx=4,chapter_offset=13,percent=63}
     local linked_anchor='#_doc_fragment_2_ 中'
-    local reopening_page
+    local reopening_page,catalog_recovered
     local function check_selection(uid,combined,anchor)
         local plugin=reader.weread
         local saved=assert(plugin.settings:get_book(book.bookId))
@@ -1194,6 +1195,31 @@ if os.getenv('WEREAD_TEST_CHAPTER_LINK_UNWEIGHTED_COMBINED')=='1' then
         assert(reader.weread.progress_sync.file_resume.reuse_local_page)
         assert(not reader.weread.progress_sync:sync_now(),'manual sync started with Wi-Fi off')
         check_selection('1',false,origin)
+        save_counts(reader.weread,0)
+        install_legacy_catalog(reader.weread,chapters,'inline')
+        assert(reader.weread.settings:get_book(book.bookId).chapters[1].wordCount==0)
+        offline=false
+    end,function()
+        local progress=reader.weread.progress_sync
+        if progress.source_state=='waiting' or progress.source_state=='preparing' or progress.source_state=='deferred' then
+            return false
+        end
+        local fetch=progress.fetch_remote_checked
+        progress.fetch_remote_checked=function(self,id,rows,_job,_current,on_complete)
+            progress.fetch_remote_checked=fetch
+            assert(id==book.bookId and rows[1].wordCount>0,'comparison retained an unweighted catalog')
+            assert(self.file_resume and self.file_resume.reuse_local_page,'catalog refresh released the page guard')
+            on_complete(nil,'fixture_progress_unavailable')
+            catalog_recovered=true
+        end
+        assert(progress:sync_now(),'manual sync did not try to fill missing counts')
+    end,function()
+        if not catalog_recovered then return false end
+        assert(not reader.weread.settings:get_book(book.bookId).chapters,'legacy inline catalog hid the refreshed list')
+        check_selection('1',false,origin)
+        assert(reader:getCurrentPage()==reopening_page)
+        receipts.manual_sync_refreshed_legacy_catalog=true
+        offline=true
         save_counts(reader.weread,0)
         while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do
             UIManager:close(UIManager:getTopmostVisibleWidget())

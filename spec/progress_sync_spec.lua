@@ -2946,6 +2946,72 @@ test('a reopened local page keeps both positions until a usable explicit compari
     eq(#f.uploads,0,'opening or comparing wrote old pending sync')
 end)
 
+test('manual sync after local reopening can recover a missing chapter catalog',function()
+    local online,available,refreshes=false,nil,0
+    local refresh_fails=true
+    local f=fixture({}, {book_id='41',is_online=function() return online end,
+        get_chapters=function() return available end,
+        get_file_context=function() return 2,chapters[2],false end,
+        refresh_catalog=function(id)
+            eq(id,'41','refresh used a different book')
+            refreshes=refreshes+1
+            if refresh_fails then return nil,'service_unavailable' end
+            available=chapters
+            return available
+        end})
+    local saved=f.values.books['41']
+    local old={book_id='41',chapter_uid=33,chapter_offset=100,percent=50}
+    saved.last_local_position=old;saved.pending_upload_position=old;saved.pending_upload_account=f.sync:_account_key()
+    local frame=assert(f.sync:begin_file_resume({reuse_local_page=true}))
+    local complete
+    f.sync.fetch_remote_checked=function(_self,_id,_chapters,_job,_current,callback) complete=callback end
+    eq(f.sync:sync_now(),false,'offline recovery started a comparison')
+    eq(f.notifications[#f.notifications].code,'offline','offline recovery did not explain the network requirement')
+    eq(refreshes,0,'offline recovery fetched the chapter list')
+    online=true
+    eq(f.sync:sync_now(),true,'online recovery did not start')
+    eq(refreshes,1,'online recovery should fetch the chapter list once')
+    eq(complete,nil,'failed refresh still requested progress')
+    eq(f.sync.file_resume,frame,'failed refresh lost the current page guard')
+    eq(saved.pending_upload_position,old,'failed refresh dropped older pending progress')
+    refresh_fails=false
+    available={{chapterUid=22,wordCount=0}}
+    eq(f.sync:sync_now(),true,'a legacy catalog without counts prevented refresh')
+    eq(refreshes,2,'legacy catalog did not get a single refresh')
+    eq(type(complete),'function','successful recovery did not reach read-only progress comparison')
+    if complete then complete(nil,'service_unavailable') end
+    eq(f.sync.file_resume,frame,'cloud failure after refresh removed the current page guard')
+    eq(saved.pending_upload_position,old,'cloud failure after refresh dropped pending sync')
+    eq(#f.uploads,0,'catalog recovery wrote to the cloud')
+end)
+
+test('a combined reopen refreshes missing counts and still checks the current source chapter',function()
+    local mixed={{chapterUid=11,wordCount=100},{chapterUid=22,wordCount=0},{chapterUid=33,wordCount=600}}
+    local visible,available,refreshes,pulls=nil,mixed,0,0
+    local f=fixture({}, {book_id='41',get_chapters=function() return available end,
+        get_source_position=function() return visible end,refresh_catalog=function()
+            refreshes=refreshes+1;available=chapters;return available
+        end})
+    f.sync.fetch_remote_checked=function(_self,_id,_chapters,_job,_current,callback)
+        pulls=pulls+1;callback(nil,'service_unavailable')
+    end
+    local frame=assert(f.sync:begin_file_resume({reuse_local_page=true,unweighted_combined=true}))
+    eq(f.sync:sync_now(),false,'an unidentified combined page started a comparison')
+    eq(refreshes,0,'unidentified combined page fetched a catalog')
+    visible={book_id='41',chapter_uid='22',file_id=string.rep('a',64),raw_sha256=string.rep('b',64),
+        basis='filtered_xhtml_utf16',upload_verified=false}
+    f.document.page=70
+    eq(f.sync:sync_now(),true,'a source-bound combined page did not attempt to refresh missing weights')
+    eq(refreshes,1,'source-bound page did not refresh once')
+    eq(pulls,0,'refresh allowed a neighboring estimated chapter to be compared')
+    eq(f.sync.file_resume,frame,'the neighboring estimate released the verified file choice')
+    f.document.page=25
+    eq(f.sync:sync_now(),true,'matching the real chapter still failed')
+    eq(refreshes,1,'a usable catalog was fetched again')
+    eq(pulls,1,'matching the current source did not allow the read-only comparison')
+    eq(f.sync.file_resume,frame,'failed cloud read released the verified file choice')
+end)
+
 test('combined selection rejects an estimated neighboring chapter until explicit sync agrees with the page',function()
     local counts_restored=false
     local mixed={{chapterUid=11,wordCount=100},{chapterUid=22,wordCount=0},{chapterUid=33,wordCount=600}}
