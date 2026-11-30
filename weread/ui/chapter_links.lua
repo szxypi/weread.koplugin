@@ -239,8 +239,9 @@ local function open(host,job,result,book)
             next_sync=next_host.progress_sync
             if not next_sync or next_sync.navigation_generation~=0 or next_sync.pending_jump or next_sync.verified
                 or next_host.cloud_source_request then return false end
+            -- A checked link or history position is usable without a progress mapping.
             resume=next_sync:begin_file_resume({partial_combined=result.combined and result.combined.partial,
-                preserve_missing_catalog=job.snapshot.kind=='download'})
+                preserve_unmapped_source=true})
             if not resume then return false end
         end
         -- Native external URI fragments have already been decoded. The literal

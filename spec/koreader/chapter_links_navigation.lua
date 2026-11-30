@@ -67,10 +67,13 @@ local receipts={}
 local checkpoint_kind=os.getenv('WEREAD_TEST_CHAPTER_LINK_CHECKPOINT') or 'standard'
 local checkpoint_catalog_only=os.getenv('WEREAD_TEST_CHAPTER_LINK_CATALOG_ONLY')=='1'
 local illustrated=os.getenv('WEREAD_TEST_CHAPTER_LINK_ILLUSTRATIONS')=='1'
+local missing_weights=illustrated and checkpoint_kind=='selected'
 local legacy_catalog=os.getenv('WEREAD_TEST_CHAPTER_LINK_LEGACY_CATALOG')
 local use_paused_catalog=checkpoint_catalog_only or legacy_catalog~=nil
 local checkpoint,receipt_path,checkpoint_bytes,checkpoint_copy
 local checkpoint_body,checkpoint_image
+local pending_before,account_before,pending_without_weights
+local unweighted_reader_ready
 local paused_catalog_path,paused_catalog_bytes
 local legacy_proof
 local previous_target_path,previous_target_bytes
@@ -479,6 +482,12 @@ end,function()
         previous_target_path,previous_target_bytes=stale,bytes(stale)
         books[book.bookId].cached_chapters['4']=stale
         Content.register_annotation_document(books[book.bookId],stale,{chapters[4]})
+        if missing_weights then
+            for _,chapter in ipairs(chapters) do chapter.wordCount=0 end
+            books[book.bookId].chapters=chapters
+            assert(host.library_db:putChapters(book.bookId,chapters))
+            assert(Content.save_catalog_cache(host.client,host.settings,book,chapters))
+        end
     else
         previous_target_path=assert(Content.save_chapter_epub(host.settings,book,chapters[4],
             '<aside id="wrong">独立缓存缺少请求的锚点</aside>',{},'',Identity.capture(book)))
@@ -486,6 +495,12 @@ end,function()
         books[book.bookId].cached_chapters['4']=previous_target_path
     end
     host.settings:set('books',books);assert(host.settings:flush())
+    if missing_weights then
+        host:openFile(path,function(reopened)
+            reopened.rolling:onGotoXPointer(origin)
+            unweighted_reader_ready=true
+        end)
+    end
     if legacy_catalog then
         local reordered=assert(require('weread.ui.book_reading').catalog(chapters))
         reordered[2],reordered[3]=reordered[3],reordered[2]
@@ -493,7 +508,18 @@ end,function()
         tap(4)
     end
 end,function()
+    if missing_weights and (not unweighted_reader_ready or not arrived(path)) then return false end
     local host=reader.weread
+    if missing_weights then
+        local position,reason=host.progress_sync:capture_local(true)
+        assert(not position and reason=='catalog_empty','the new reader used a weighted catalog')
+        local saved=assert(host.settings:get_book(book.bookId))
+        pending_before,account_before=saved.pending_upload_position,saved.pending_upload_account
+        pending_without_weights={book_id=book.bookId,chapter_uid='1',chapter_idx=1,chapter_offset=41,percent=5}
+        assert(host.settings:patch_reading_state(book.bookId,{
+            pending_upload_position=pending_without_weights,pending_upload_account=host.library_db:accountKey(),
+        }))
+    end
     if legacy_catalog then
         if host._chapter_link_job then return false end
         assert(reader.document.file==path and reader.rolling.xpointer==origin and not host._cached_chapter_open
@@ -546,7 +572,6 @@ end,function()
         assert(assets[member]==checkpoint_image,'the repaired target did not contain the original illustration')
         assert(host.settings:get_book(book.bookId).annotation_documents[previous_target_path], 'the original note document was removed')
         assert(not require('libs/libkoreader-lfs').attributes(failed_requests),'the repaired link made a network request')
-        service_available=true
         receipts.checkpoint_repaired_illustrations=true
     end
     assert(bytes(receipt_path)==checkpoint_bytes
@@ -570,6 +595,20 @@ end,function()
     assert(reader.rolling.xpointer==origin)
     receipts.checkpoint_history_exact=true
     local host=reader.weread
+    if missing_weights then
+        local saved=assert(host.settings:get_book(book.bookId))
+        local frame=host.progress_sync.file_resume
+        assert(frame and frame.anchor_only and not host.progress_sync:sync_now(), 'an unweighted link allowed progress sync')
+        assert(saved.pending_upload_account==host.library_db:accountKey())
+        for key,value in pairs(pending_without_weights) do
+            assert(saved.pending_upload_position[key]==value, 'an unweighted link changed the pending position')
+        end
+        receipts.checkpoint_anchor_without_weights=true
+    end
+    if illustrated then
+        assert(not require('libs/libkoreader-lfs').attributes(failed_requests),'the repaired link history made a network request')
+        service_available=true
+    end
     if use_paused_catalog then
         if legacy_catalog=='file' then
             assert(bytes(cache_file)==legacy_proof,'the link replaced the legacy file')
@@ -604,6 +643,14 @@ end,function()
     -- exercises a genuinely missing chapter.
     local books=host.settings:get('books',{})
     books[book.bookId].cached_chapters['4']=nil
+    if missing_weights then
+        local saved=books[book.bookId]
+        saved.pending_upload_position,saved.pending_upload_account=pending_before,account_before
+        for _,chapter in ipairs(chapters) do chapter.wordCount=2000 end
+        saved.chapters=chapters
+        assert(host.library_db:putChapters(book.bookId,chapters))
+        assert(Content.save_catalog_cache(host.client,host.settings,book,chapters))
+    end
     host.settings:set('books',books)
     host.settings:flush()
     assert(checkpoint_store(host):remove(book.bookId,checkpoint,live))
