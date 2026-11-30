@@ -359,15 +359,36 @@ local function confirm_discard(host,entry,view,menu,current,changed,bytes)
     Popup.show(menu,dialog)
 end
 
-local function show_plan_actions(host, entry, view, menu, current, changed, reload, discard)
+local function show_plan_actions(host, entry, view, menu, current, changed, reload, discard, update_record)
     if menu._shelf_popup then return end
     local dialog
     local function plan_current() return current() and Popup.current(view,menu) end
     local function ready() return plan_current() and Popup.current(menu,nil) end
-    local function interrupted()
+    local function reopen()
         if not ready() then return end
-        show_plan_actions(host,entry,view,menu,current,changed,reload,discard)
+        show_plan_actions(host,entry,view,menu,current,changed,reload,discard,update_record)
         host:showTransientInfo(_('Connect to continue the download. You can still read saved chapters.'),3)
+    end
+    local function interrupted(transferring)
+        if not ready() then return end
+        if not transferring then reopen();return end
+        -- A transfer replaces the plan before saving any chapters. Re-read it
+        -- after the old worker exits, keeping the current queue page and focus.
+        local id=entry.record.book_id
+        run(host,ready,_('Checking saved chapters…'),function()
+            local scope=host.settings:get_auth_scope()
+            return scope and Plan:new(host.library_db,scope,'eink'):read(id,ready)
+        end,function(record)
+            if record then
+                update_record(record)
+                reopen()
+            else
+                -- It may have finished before the disconnect reached the UI.
+                local position=view:getBrowsePosition()
+                Popup.close(view)
+                reload(position)
+            end
+        end,{cancellable=true})
     end
     local function catalog_unavailable(_,disconnected)
         if disconnected then interrupted();return true end
@@ -488,6 +509,16 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
     Popup.show(menu,dialog)
 end
 
+local function plan_label(entry,saved_only)
+    local record=entry.record
+    local text=saved_only and _(entry.kind=='standard' and 'Full EPUB' or 'Selected EPUBs')
+        or entry.kind=='standard' and T(_('Full EPUB · %1 chapters'),record.count)
+        or entry.kind=='selected' and T(_('Selected EPUBs · %1 chapters'),record.count)
+        or T(_('Chapters %1–%2'),record.first,record.last)
+    local label=record.chapter_label
+    return text..' · '..entry.book.title..(label and ' · '..label or '')
+end
+
 local function show_plans(host,plans,changed,reload,page,saved_only)
     local view=host.shelf_view
     if not view or view._shelf_popup then return end
@@ -500,6 +531,14 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
         sizes[index]=type(bytes)=='number' and bytes or false
         items[index].mandatory=sizes[index] and require('util').getFriendlySize(sizes[index]) or _('Size unavailable')
     end
+    local function redraw_items(recalculate)
+        local focus=menu.getFocusItem and menu:getFocusItem()
+        local position
+        for index,widget in ipairs(menu.item_group or {}) do
+            if widget==focus then position=index;break end
+        end
+        update_items(menu,position,not recalculate)
+    end
     local function redraw_sizes()
         local visible_page=menu.page
         Popup.redraw(menu,function()
@@ -507,12 +546,7 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
             if require('weread.ui.chapter_download_rows').update(menu,function(item) return items[item.index]==item end) then
                 return
             end
-            local focus=menu.getFocusItem and menu:getFocusItem()
-            local position
-            for index,widget in ipairs(menu.item_group or {}) do
-                if widget==focus then position=index;break end
-            end
-            update_items(menu,position,not menu.items_max_lines)
+            redraw_items(menu.items_max_lines)
         end)
     end
     local function cancel_sizes()
@@ -564,17 +598,17 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
         end,{cancellable=true,search=true,size_menu=menu})
     end
     for index,entry in ipairs(plans) do
-        local text=saved_only and _(entry.kind=='standard' and 'Full EPUB' or 'Selected EPUBs')
-            or entry.kind=='standard' and T(_('Full EPUB · %1 chapters'),entry.record.count)
-            or entry.kind=='selected' and T(_('Selected EPUBs · %1 chapters'),entry.record.count)
-            or T(_('Chapters %1–%2'),entry.record.first,entry.record.last)
-        local label=entry.record.chapter_label
-        items[index]={text=text..' · '..entry.book.title..(label and ' · '..label or ''),index=index}
+        items[index]={text=plan_label(entry,saved_only),index=index}
     end
     menu=host:showList(_(saved_only and 'Saved partial downloads' or 'Unfinished downloads'),items,nil,{on_choice=function(item)
         if type(item)~='table' or not item.index or items[item.index]~=item or not current()
             or not Popup.current(view,menu) then return end
-        show_plan_actions(host,plans[item.index],view,menu,current,changed,reload,function() discard(item.index) end)
+        local entry=plans[item.index]
+        show_plan_actions(host,entry,view,menu,current,changed,reload,function() discard(item.index) end,function(record)
+            entry.record=record
+            local text=plan_label(entry,saved_only)
+            if text~=item.text then item.text=text;redraw_items(menu.items_max_lines) end
+        end)
     end})
     if not menu then return end
     local closed=menu.onCloseWidget

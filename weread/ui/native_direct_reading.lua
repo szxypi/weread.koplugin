@@ -164,11 +164,12 @@ local function valid_saved_rows(rows,id,vid,chapter_uid,matches)
     return true
 end
 
-function M.cancel(host,catalog_view)
+function M.cancel(host,catalog_view,collected)
     local ctx=host._native_direct_reading
     if not ctx or catalog_view and ctx.catalog_owner~=catalog_view then return end
     host._native_direct_reading=nil
-    if host._native_direct_worker then host._native_direct_worker:cancel() end
+    if host._native_direct_worker then host._native_direct_worker:cancel(collected)
+    elseif collected then collected() end
     if host._native_direct_worker then host._native_direct_worker.timeout=180 end
     Recovery.cancel(host,ctx)
     if ctx.busy and host.busy_message==ctx.busy then host:closeBusy() end
@@ -189,7 +190,9 @@ end
 
 function M.network_disconnected(host)
     local ctx=host._native_direct_reading
-    if ctx and ctx.phase=='catalog' and ctx.on_resume_interrupted then ctx.on_resume_interrupted() end
+    if not ctx then return end
+    if ctx.phase=='batch' and ctx.on_batch_interrupted then ctx.on_batch_interrupted()
+    elseif ctx.phase=='catalog' and ctx.on_resume_interrupted then ctx.on_resume_interrupted() end
 end
 
 function M.start(host,book,view,options)
@@ -362,6 +365,31 @@ function M.start(host,book,view,options)
             if closed then return closed(widget,...) end
         end
         UIManager:show(dialog)
+    end
+    if batch then
+        ctx.on_batch_interrupted=function()
+            local live=view_current()
+            M.cancel(host,nil,live and function()
+                UIManager:nextTick(function()
+                    if not origin_current() or host._native_direct_reading or host.busy_message then return end
+                    if ctx.on_resume_interrupted then
+                        options.on_resume_interrupted(true)
+                        return
+                    end
+                    local message=repair_images and 'Image recovery stopped. Existing and completed copies were kept.'
+                        or 'The download connection was interrupted. Completed chapters were kept. Reconnect to retry.'
+                    local dialog=require('ui/widget/confirmbox'):new{
+                        text=_(message),ok_text=_('Saved E-Ink chapters'),cancel_text=_('Close'),
+                        ok_callback=function()
+                            if origin_current() and not host._native_direct_reading then
+                                M.start(host,ctx.book,view,{cached=true,shelf_current=from_shelf and shelf_current or nil})
+                            end
+                        end,
+                    }
+                    UIManager:show(dialog)
+                end)
+            end or nil)
+        end
     end
     local function can_read_standard()
         return standard_read and view_current() and connected(host)
@@ -747,7 +775,11 @@ function M.start(host,book,view,options)
         end
     end
     local function start_batch(range)
-        if ctx.on_resume_interrupted and not connected(host) then ctx.on_resume_interrupted();return end
+        if not connected(host) then
+            if ctx.on_resume_interrupted then ctx.on_resume_interrupted()
+            else M.cancel(host);host:showOffline(batch_title) end
+            return
+        end
         ctx.batch_range=range
         ctx.batch_progress=nil
         ctx.phase='batch';host._native_direct_worker.timeout=3600

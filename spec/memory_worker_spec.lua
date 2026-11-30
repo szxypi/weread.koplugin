@@ -53,6 +53,22 @@ f.worker:cancel(); f.idle()
 local terminated
 terminated, closed = f.state()
 expect(terminated and closed and got == nil, "cancel terminates and closes without applying private outcome")
+do
+    local delayed = fixture()
+    local exited, collected = false, 0
+    delayed.runner.done = function() return exited end
+    expect(delayed.worker:start(function() end, function() error("cancel delivered the worker result") end),
+        "worker starts before collection test")
+    delayed.worker:cancel(function() collected = collected + 1 end)
+    local stopped, pipe_closed = delayed.state()
+    expect(stopped and pipe_closed and not delayed.worker.job and collected == 0,
+        "cancellation did not stop UI work while the child was exiting")
+    delayed.tick()
+    expect(collected == 0, "collection callback ran before the child exited")
+    exited = true
+    delayed.idle()
+    expect(collected == 1, "collection callback did not run exactly once after exit")
+end
 f = fixture(); got = false
 local failure
 f.worker:start(function() return "never" end, function(value, reason) got, failure = value or "failed", reason end)

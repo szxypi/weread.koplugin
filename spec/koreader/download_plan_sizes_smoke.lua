@@ -129,7 +129,8 @@ return function(host,evidence)
     local scope=assert(host.settings:get_auth_scope())
     local batch_store=Plans:new(host.library_db,scope,'eink')
     local catalog={book_id='42',version=7,reading_digest=string.rep('b',64),
-        reading_chapters={{chapterUid='1',title='First',downloadable=true},{chapterUid='2',title='Second',downloadable=true}}}
+        reading_chapters={{chapterUid='1',title='First',downloadable=true},{chapterUid='2',title='Second',downloadable=true},
+            {chapterUid='3',title='Third',downloadable=true}}}
     local function current() return true end
     assert(batch_store:begin(require('weread.ui.native_direct_reading').project(catalog,'42'),
         {first=1,last=2},nil,current))
@@ -191,11 +192,26 @@ return function(host,evidence)
 
     host.isNetworkConnected=function() return true end
     Catalog.read=function() return catalog end
-    local Batch=require('weread.lib.native_direct_batch')
-    local batch_run=Batch.run
-    Batch.run=function(_,_,book,_,_,live,_,range)
-        assert(tonumber(ffi.C.getpid())~=parent and book.book_id=='42' and live() and range.first==1 and range.last==2)
-        return {ok=true,downloaded=2,saved=0,unavailable=0,missing=0}
+    local Reader=require('weread.lib.native_direct_reader')
+    local build=Reader.build
+    local attempts=evidence..'/native-batch-attempts'
+    local function read_attempts()
+        local file=io.open(attempts,'rb')
+        if not file then return '' end
+        local report=file:read('*a');file:close();return report
+    end
+    local holding=true
+    Reader.build=function(_,settings,book,chapter,access,options)
+        local uid=chapter.chapterUid
+        assert(tonumber(ffi.C.getpid())~=parent and book.book_id=='42' and options.is_current())
+        local log=assert(io.open(attempts,'ab'));assert(log:write(uid));assert(log:close())
+        if holding and uid=='2' then while true do socket.sleep(.1) end end
+        local raw='<html><body><p>Synthetic interruption chapter '..uid..'.</p></body></html>'
+        local content={book_id=book.book_id,chapter_uid=uid,book_version=catalog.version,missing_images=0,
+            catalog_sha256=access.reading_catalog_sha256,reading_catalog_sha256=access.reading_catalog_sha256,
+            source_sha256=require('weread.lib.crypto').sha256_hex(raw),source_channel='eink',
+            coordinate_source_authoritative=false,source_raw=raw,xhtml=raw,css='',assets={}}
+        return Cache.publish(settings,scope.vid,book,chapter,content,options.is_current,options.capacity)
     end
     action(1,'Continue download')
     pump(function() return host._native_direct_reading and host._native_direct_reading.confirm end)
@@ -210,15 +226,93 @@ return function(host,evidence)
     action(1,'Continue download')
     pump(function() return host._native_direct_reading and host._native_direct_reading.confirm end)
     resume_dialog=host._native_direct_reading.confirm
+    resume_dialog.choice2_callback()
+    UI:close(resume_dialog)
+    local download_dialog=assert(host._native_direct_reading.confirm)
+    assert(download_dialog.choice2_text==tr('Download all'))
+    download_dialog.choice2_callback()
+    UI:close(download_dialog)
+    pump(function() return read_attempts()=='12' end)
+    local running=assert(host._native_direct_worker.job)
+    local active=assert(batch_store:read('42',current))
+    assert(active.revision~=expected.revision and active.first==1 and active.last==3)
+    local function no_network() return false end
+    host.isNetworkConnected=no_network
+    host:onNetworkDisconnected()
+    assert(not host._native_direct_worker.job and not host._native_direct_reading and not host.busy_message)
+    pump(function() return menu._shelf_popup end)
+    assert(require('ffi/util').isSubProcessDone(running.pid) and view._shelf_popup==menu and menu.page==1
+        and native_notice==tr('Connect to continue the download. You can still read saved chapters.')
+        and menu.item_table[1].text:find(Util.T(tr('Chapters %1–%2'),1,3),1,true))
+
+    Cache.list=cache_list
+    local local_rows=assert(Cache.list(host.settings,scope.vid,'42',current))
+    assert(#local_rows==1 and local_rows[1].chapter_uid=='1')
+    local original_open,opened=host.openFile
+    host.openFile=function(_,path) opened=path end
+    menu._shelf_popup.buttons[2][1].callback()
+    pump(function() return host._native_direct_reading and host._native_direct_reading.menu end)
+    local saved=host._native_direct_reading.menu
+    assert(saved.subtitle==Util.T(tr('Download range · %1–%2'),1,3) and #saved.item_table==1)
+    saved:onMenuSelect(saved.item_table[1])
+    pump(function() return opened end)
+    assert(opened==assert(Cache.open(host.settings,scope.vid,'42',local_rows[1],current)).path
+        and batch_store:read('42',current).revision==active.revision and read_attempts()=='12')
+    local document=assert(require('document/documentregistry'):openDocument(opened))
+    assert(document:loadDocument());document:setFontFace('Noto Sans');document:render()
+    assert(assert(document:findAllText('Synthetic interruption chapter 1.',false,0,8,false,0))[1]);document:close()
+    host.openFile=original_open
+
+    holding=false
+    host.isNetworkConnected=function() return true end
+    action(1,'Continue download')
+    pump(function() return host._native_direct_reading and host._native_direct_reading.confirm end)
+    resume_dialog=host._native_direct_reading.confirm
     resume_dialog.choice1_callback()
     UI:close(resume_dialog)
     pump(function() return host.shelf_view~=view and not host._download_library_job end)
     assert(host.shelf_view and host.shelf_view._discovery_tab=='downloads'
-        and not host._native_direct_reading and not batch_store:read('42',current))
+        and not host._native_direct_reading and not batch_store:read('42',current) and read_attempts()=='1223')
     for _,button in ipairs(host.shelf_view._action_buttons or {}) do
         assert(button.text~=Util.T(tr('Unfinished downloads · %1'),1))
     end
-    Batch.run=batch_run
+
+    host.showBookMenu=original_detail
+    host:closeWeReadUI()
+    host:showBookMenu({book_id='42',title='Synthetic interruption fixture',author='Fixture',chapters={}})
+    local detail=assert(host._book_detail_view)
+    local download
+    for _,button in ipairs(detail._action_buttons) do
+        if button.text==tr('Download E-Ink chapters') then download=button;break end
+    end
+    holding=true
+    catalog.version=8
+    UI:forceRePaint();assert(download):onTapSelectButton()
+    pump(function() return host._native_direct_reading and host._native_direct_reading.confirm end)
+    download_dialog=host._native_direct_reading.confirm
+    download_dialog.choice2_callback()
+    UI:close(download_dialog)
+    pump(function() return read_attempts()=='122312' end)
+    host.isNetworkConnected=no_network
+    host:onNetworkDisconnected()
+    local pause
+    pump(function()
+        local widget=UI:getTopmostVisibleWidget()
+        if widget and widget.ok_text==tr('Saved E-Ink chapters') then pause=widget;return true end
+    end)
+    assert(host._book_detail_view==detail and not host._native_direct_reading and not host.busy_message)
+    pause.ok_callback();UI:close(pause)
+    pump(function() return host._native_direct_reading and host._native_direct_reading.menu end)
+    assert(host._native_direct_reading.menu.title==tr('Saved E-Ink chapters') and read_attempts()=='122312')
+    local incomplete=assert(batch_store:read('42',current))
+    assert(incomplete.version==8 and batch_store:remove('42',incomplete,current))
+    host:closeWeReadUI()
+
+    Reader.build=build
+    local directory=assert(Cache.book_directory(host.settings,scope.vid,'42'))
+    require('ffi/util').purgeDir(directory)
+    assert(os.remove(attempts))
+    print('PASS: disconnect during E-Ink transfer kept the changed download range and readable EPUB; resume reused it')
     Access.capture,Catalog.read,Cache.list=capture,catalog_read,cache_list
     host.showBookMenu,host.showTransientInfo,host.showInfo=original_detail,original_transient,original_info
 

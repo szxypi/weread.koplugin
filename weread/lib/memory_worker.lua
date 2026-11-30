@@ -59,20 +59,27 @@ function Worker:new(options)
         first_poll = options.fast_start and ACTIVE_POLL or IDLE_POLL }, self)
 end
 
-function Worker:_collect(job)
-    if self.runner.done(job.pid) then return end
-    self.scheduler:scheduleIn(0.2, function() self:_collect(job) end)
+function Worker:_collect(job, collected)
+    if self.runner.done(job.pid) then
+        if collected then collected() end
+        return
+    end
+    self.scheduler:scheduleIn(0.2, function() self:_collect(job, collected) end)
 end
 
-function Worker:cancel()
+-- A caller that needs to inspect the child's writes can wait for its exit.
+function Worker:cancel(collected)
     local job = self.job
-    if not job then return end
+    if not job then
+        if collected then collected() end
+        return
+    end
     self.job = nil
     self.scheduler:unschedule(job.poll)
     job.poll = nil
     self.runner.terminate(job.pid)
     self.runner.close(job.fd)
-    self:_collect(job)
+    self:_collect(job, collected)
 end
 
 function Worker:_start(produce, receive, complete, active_poll)
