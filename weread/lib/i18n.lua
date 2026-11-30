@@ -264,6 +264,7 @@ local zh = {
     ["Submit bookmark draft"] = "提交书签草稿",
     ["Local bookmark draft deleted."] = "本机书签草稿已删除。",
     ["Could not remove the draft. Check any pending cloud mark change first."] = "无法移除草稿，请先核对待确认的云端标记修改。",
+    ["Could not update this highlight draft. Reopen it or check any pending cloud mark change first."] = "无法更新这条划线草稿。请重新打开草稿，或先核对待确认的云端标记修改。",
     ["Locating local bookmark…"] = "正在定位本机书签…",
     ["Save highlight locally"] = "保存本机划线草稿",
     ["Save the highlight locally and submit it later when connected."] = "可以先在本机保存划线，联网后再提交。",

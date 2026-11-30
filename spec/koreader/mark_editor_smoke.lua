@@ -44,7 +44,29 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
     owner=open(true);row(owner,'Local highlight drafts')
     pump(function() local popup=owner.menu._shelf_popup;return popup and popup.item_table end)
     assert(#owner.menu._shelf_popup.item_table==1);owner.menu._shelf_popup.item_table[1].callback()
+    local function set_draft_appearance(field,value)
+        tap(owner,'draft_highlight_'..field)
+        UI:forceRePaint()
+        assert(owner.menu._shelf_popup.buttontable:getButtonById('draft_highlight_'..field..'_'..value)):onTapSelectButton()
+    end
+    set_draft_appearance('style',2);set_draft_appearance('color',4)
+    assert(request('/__state').highlight_posts==extra)
     plugin.isNetworkLinkAvailable=link
+    tap(owner,'submit_highlight_draft');wait_preview()
+    local draft=assert(Drafts:drafts())[1]
+    local change=owner.mark_editor.service.preview_job
+    assert(change.input.style==2 and change.input.color==4 and change.input.draft.token==draft.token)
+    local intent=assert(Journal:begin(change.metadata,plugin.settings:get_auth_scope(),Journal:read().revision,draft))
+    local function check_locked()
+        assert(not require('weread.lib.mark_draft').update_appearance(Drafts,plugin.client,draft,0,1))
+        assert(Drafts:draft(draft.draft_key).token==draft.token)
+    end
+    check_locked();assert(Journal:claim(intent));check_locked()
+    assert(Journal:finish(intent,'pending',true))
+    require('weread.ui.mark_editor').cancel(plugin,owner)
+    row(owner,'Local highlight drafts')
+    pump(function() local popup=owner.menu._shelf_popup;return popup and popup.item_table end)
+    owner.menu._shelf_popup.item_table[1].callback()
     tap(owner,'submit_highlight_draft');wait_preview()
     assert(Text.emoji(owner.mark_editor.dialog.box_widget,{['😀']=true,['🙂']=true})>=2)
     shot('highlight-native-confirmation')
@@ -58,6 +80,7 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
         assert(not created and value.markText==owner.reference.markText and value.range==owner.reference.range);created=key;created_row=value
     end end
     assert(created and state.highlight_posts==extra+1 and Journal:read().phase=='idle' and #Drafts:drafts()==0)
+    assert(created_row.style==2 and created_row.colorStyle==4,'submitted highlight lost the saved draft appearance')
     Selection.cancel(plugin);clean_popups(reader)
     local display=require('weread.ui.personal_marks')
     pump(function() return plugin._personal_marks and plugin._personal_marks.complete and drafts.complete end)
@@ -108,7 +131,7 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
         if style==0 then request('/__control',{selection_thought_mode='empty'}) end
         tap(owner,'confirm_highlight_change');notice();request('/__control',{selection_thought_mode='plain'})
         local changed=request('/__state');local saved=assert(changed.selection_marks[created])
-        assert(saved.style==style and saved.colorStyle==0 and saved.range==created_row.range and saved.markText==created_row.markText)
+        assert(saved.style==style and saved.colorStyle==created_row.colorStyle and saved.range==created_row.range and saved.markText==created_row.markText)
         assert(changed.highlight_posts==extra+1+_i and Journal:read().phase=='idle')
         plugin:cancelMyCloudMarks();clean_popups(reader)
         pump(function() return plugin._personal_marks and plugin._personal_marks.complete end);UI:forceRePaint()
@@ -176,5 +199,6 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
         personal_overlay_saved_and_deleted=true,personal_overlay_toggle_and_tap=true,downloaded_file_unchanged=true,
         personal_overlay_font_reflow=true,synthetic_offline_cache_seeded=true,
         native_styles_changed=true,style_color_and_quote_preserved=true,style_lost_receipt_confirmed=true,style_unknown_pending=true,
-        mock_data_posts=6+extra,default_style_direct_create=true,default_style_snapshot_frozen=true,offline_default_saved=true,real_account_data_posts=0});file:close()
+        mock_data_posts=6+extra,default_style_direct_create=true,default_style_snapshot_frozen=true,offline_default_saved=true,
+        offline_draft_appearance=true,draft_appearance_locked_during_intent=true,real_account_data_posts=0});file:close()
 end

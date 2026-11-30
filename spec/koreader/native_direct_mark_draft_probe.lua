@@ -78,7 +78,8 @@ local function journal(host)
 end
 local function tap(owner,id)
     UI:forceRePaint()
-    assert(owner.menu._shelf_popup.button_table:getButtonById(id)):onTapSelectButton()
+    local popup=owner.menu._shelf_popup
+    assert((popup.button_table or popup.buttontable):getButtonById(id)):onTapSelectButton()
 end
 local function draft_overlay(host,count)
     local lane=assert(host._personal_marks).local_marks
@@ -154,6 +155,13 @@ if input.stage=='notebook' then
         and not Reader.instance and #assert(other:drafts())==1)
     host:cancelMyCloudMarks()
     local owner=open_draft('42')
+    if highlight then
+        tap(owner,'draft_highlight_color');tap(owner,'draft_highlight_color_3')
+        local updated=assert(journal(host):draft(saved.draft_key))
+        local appearance=assert(editor.decode(host.client,updated,'42','create'))
+        assert(updated.token~=saved.token and appearance.style==2 and appearance.color==3)
+        saved=updated
+    end
     tap(owner,highlight and 'open_local_highlight' or 'open_local_bookmark')
     wait(function()
         local current=Reader.instance
@@ -177,10 +185,24 @@ if input.stage=='save' then
     local anchor=reader.document:getXPointer()
     action(owner,highlight and 'Save highlight locally' or 'Save bookmark locally')
     assert(#assert(journal(host):drafts())==1)
+    if highlight then
+        local draft_store=journal(host)
+        local before=assert(draft_store:drafts())[1]
+        local editor=require('weread.lib.mark_draft')
+        local original=assert(editor.decode(host.client,before,'42','create'))
+        draft_view(owner);tap(owner,'draft_highlight_style');tap(owner,'draft_highlight_style_2')
+        local updated=assert(draft_store:draft(before.draft_key))
+        local appearance=assert(editor.decode(host.client,updated,'42','create'))
+        local Contract=require('weread.lib.thought_edit_contract')
+        assert(updated.token~=before.token and appearance.style==2 and appearance.color==original.color)
+        assert(Contract.reference_hash('create',appearance.reference)==Contract.reference_hash('create',original.reference))
+        assert(not editor.update_appearance(draft_store,host.client,before,0,5)
+            and draft_store:draft(before.draft_key).token==updated.token)
+    end
     Selection.cancel(host)
     if highlight then
         local overlay=draft_overlay(host,1)
-        assert(overlay.records[1].draft and #reader.annotation.annotations==0)
+        assert(overlay.records[1].draft and overlay.records[1].style==2 and #reader.annotation.annotations==0)
     else
         local indicator=bookmark_corner(host,1)
         assert(indicator.visible[1].draft and #reader.annotation.annotations==0)
@@ -199,7 +221,11 @@ elseif input.stage=='reopen' then
     assert(current.document:isXPointerInCurrentPage(input.anchor),'saved annotation moved to the wrong page')
     host=current.weread
     if highlight then
+        local saved=assert(journal(host):drafts())[1]
+        local appearance=assert(require('weread.lib.mark_draft').decode(host.client,saved,'42','create'))
+        assert(appearance.style==2 and appearance.color==3)
         local overlay=draft_overlay(host,1)
+        assert(overlay.records[1].style==2)
         Display.suspend(host);assert(not overlay.enabled and #overlay.visible==0)
         Display.wake(host);draft_overlay(host,1)
         local box=overlay.visible[1].rect

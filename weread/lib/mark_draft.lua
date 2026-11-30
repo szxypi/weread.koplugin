@@ -15,6 +15,12 @@ local function valid(value,book,operation)
         and Style.valid(value.style) and Color.valid(value.color)
 end
 
+local function persist(store,codec,book,operation,value,expected)
+    local ok,content=pcall(codec.json_encode,codec,value)
+    if not ok or type(content)~='string' or #content>32768 then return nil end
+    return store:save_draft(book,operation,value.reference.bookmarkId,Crypto.sha256_hex(content),content,expected)
+end
+
 function M.save(store,codec,book,operation,value)
     if not valid(value,book,operation) then return false end
     local row=value.reference
@@ -22,10 +28,17 @@ function M.save(store,codec,book,operation,value)
     local existing,reason=store:draft(key)
     if reason then return false end
     if existing then return M.decode(codec,existing,book,operation)~=nil end
-    local ok,content=pcall(codec.json_encode,codec,value)
-    if not ok or type(content)~='string' or #content>32768 then return false end
-    local saved=store:save_draft(book,operation,row.bookmarkId,Crypto.sha256_hex(content),content,false)~=nil
+    local saved=persist(store,codec,book,operation,value,false)~=nil
     return saved,saved
+end
+
+function M.update_appearance(store,codec,draft,style,color)
+    if type(draft)~='table' or not Store.valid_token(draft.token)
+        or not Style.valid(style) or not Color.valid(color) then return nil end
+    local value=M.decode(codec,draft,draft.book_id,'create')
+    if not value then return nil end
+    value.style,value.color=style,color
+    return persist(store,codec,draft.book_id,'create',value,draft.token)
 end
 
 function M.decode(codec,draft,book,operation)

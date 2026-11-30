@@ -197,6 +197,37 @@ local function open_draft(ctx,draft)
             else message(ctx,'The selected source is unavailable or changed. Your local draft is kept.') end
         end)
     end}}
+    if kind==highlight_draft then
+        local function appearance_choice(field,model,label)
+            return {id='draft_highlight_'..field,text=_(label),callback=function()
+                if not valid() then return end
+                local choices,picker={}
+                for _index,value in ipairs(model.values) do
+                    choices[#choices+1]={{id='draft_highlight_'..field..'_'..value,
+                        text=_(model.labels[value])..(value==saved[field] and ' ✓' or ''),
+                        enabled=value~=saved[field],callback=function()
+                            if not alive(ctx) or not Popup.current(owner.menu,picker) or value==saved[field] then return end
+                            local style=field=='style' and value or saved.style
+                            local color=field=='color' and value or saved.color
+                            local updated=Draft.update_appearance(ctx.journal,host.client,latest,style,color)
+                            if not updated then
+                                message(ctx,'Could not update this highlight draft. Reopen it or check any pending cloud mark change first.')
+                                return
+                            end
+                            display(host,'drafts_changed',owner.id)
+                            open_draft(ctx,updated)
+                        end}}
+                end
+                choices[#choices+1]={{text=_('Back'),callback=function()
+                    if alive(ctx) and Popup.current(owner.menu,picker) then open_draft(ctx,latest) end
+                end}}
+                picker=require('ui/widget/buttondialog'):new{title=_(label),buttons=choices}
+                present(ctx,picker)
+            end}
+        end
+        buttons[#buttons+1]={appearance_choice('style',Style,'Change highlight style'),
+            appearance_choice('color',Color,'Change highlight color')}
+    end
     buttons[#buttons+1]={{id=kind.delete_id,text=_('Delete local draft'),callback=function()
         if not valid() then return end
         if ctx.journal:delete_draft(draft) then

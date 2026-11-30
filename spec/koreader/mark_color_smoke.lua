@@ -18,7 +18,10 @@ return function(reader,plugin,pump,shot,clean_popups,tap,request,same,created)
         pump(function() return not owner.mark_editor end)
         local top=UI:getTopmostVisibleWidget();if top~=owner.menu then UI:close(top) end
     end
-    for index,color in ipairs({1,2,3,4,5,0}) do
+    local palette={}
+    for _,color in ipairs(Colors.values) do if color~=baseline.colorStyle then palette[#palette+1]=color end end
+    palette[#palette+1]=baseline.colorStyle
+    for index,color in ipairs(palette) do
         plugin:cancelMyCloudMarks();clean_popups(reader);select(created);tap(owner,'change_highlight_color')
         local chooser=assert(owner.menu._shelf_popup);UI:forceRePaint()
         if index==1 then shot('highlight-color-chooser') end
