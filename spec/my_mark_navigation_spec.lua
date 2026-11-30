@@ -194,6 +194,38 @@ end
 local missing_host,missing_owner,missing_f,missing_start=fixture(true,true)
 missing_f.row.abstract=nil;missing_f.row.markText='Fallback highlight';missing_f.row.content='Fallback thought'
 expect(not missing_start() and missing_f.starts==0 and not missing_owner.navigation and not missing_host.busy_message,'missing thought quote fell back to other text')
+
+-- A repair may keep the quote text but change which occurrence it points to.
+-- Recheck the original file before falling back to it.
+for _,original_available in ipairs({true,false}) do
+    host,owner,f,start,complete=fixture(false)
+    host.library_db.getProfileState=function() end
+    f.online=false
+    local candidate={kind='standard',revision=string.rep('1',32),index=2}
+    package.loaded['weread.ui.checkpoint_reading']={
+        illustration_repair_candidate=function(_,_,uid,path)
+            assert(uid=='2' and path=='/cached.epub');return candidate
+        end,
+        open=function(_,_,_,plans,current,options)
+            assert(plans[1]==candidate and current())
+            expect(not options.bind('/repair.epub.pending'),'a repair with a different quote position was accepted')
+            return options.on_unavailable()
+        end,
+    }
+    Target.bind_file=function(path)
+        if path=='/cached.epub' and not original_available then return {request_id=1,error='source_changed'} end
+        local result=bound(path)
+        if path=='/repair.epub.pending' then result.position.chapter_offset=16 end
+        return result
+    end
+    expect(start(),'illustration repair lookup did not start');complete()
+    expect(not f.opened and f.starts==2 and owner.navigation,'fallback opened the original before rechecking')
+    complete()
+    expect(f.opened==(original_available and '/cached.epub' or nil) and not owner.navigation and not f.downloads,
+        'illustration repair fallback used an unverified file or network download')
+end
+package.loaded['weread.ui.checkpoint_reading']=nil
+
 -- A notebook uses the verified native cache before offering to download.
 host,owner,f,start,complete=fixture(false,true)
 owner.scope.vid='42'

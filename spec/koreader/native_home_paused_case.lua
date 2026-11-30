@@ -11,12 +11,14 @@ return function(input,id,host,pump)
     local illustrated=input.large_image~=nil
     local from_menu=input.mode=='paused_home_index_images_menu'
     local from_reader=input.mode=='paused_home_index_images_reader_catalog'
+    local from_search=input.mode=='paused_home_index_images_search'
+    local from_note=input.mode=='paused_home_index_images_note'
     local incomplete=input.mode=='paused_home_index_incomplete'
     local ambiguous=input.mode=='paused_home_index_ambiguous'
     local no_weights=input.mode=='paused_home_index_no_weights'
     local competing=input.mode=='paused_home_index_competing' or no_weights or illustrated and indexed
     local changed=input.mode=='paused_home_index_changed'
-    local selected=input.mode=='paused_home_selected' or incomplete or input.mode=='paused_home_index_selected' or mixed
+    local selected=input.mode=='paused_home_selected' or incomplete or input.mode=='paused_home_index_selected' or mixed or from_note
     local damaged=input.mode=='paused_home_damaged'
     local scope=assert(host.settings:get_auth_scope())
     local record=assert(host.settings:get_book(id))
@@ -72,7 +74,7 @@ return function(input,id,host,pump)
         local file=assert(io.open(path,'rb'));local value=assert(file:read('*a'));assert(file:close());return value
     end
     local image_name='chapter.png'
-    local image,large_path,old_copy,old_bytes
+    local image,large_path,old_copy,old_bytes,note_range
     local function seed(kind,corrupt)
         local store=Plan:new(host.library_db,scope,kind)
         local catalog=assert(Plan.standard_catalog(id,version,kind=='selected' and {chapter} or chapters))
@@ -105,6 +107,8 @@ return function(input,id,host,pump)
                  {href='images/large.png',path=large_path,media_type='image/png'}}))
             if indexed then
                 rendered=exact_body:gsub('</body>',images..'</body>',1)
+                local first,last=rendered:find(exact_text,1,true)
+                note_range=('%d-%d'):format(first-1,last)
                 record.pending_upload_position.source_position.raw_sha256=require('weread.lib.crypto').sha256_hex(rendered)
                 host.settings:set('books',books);assert(host.settings:flush())
             else
@@ -204,6 +208,45 @@ return function(input,id,host,pump)
         pump(function() return Reader.instance or message end)
         assert(Reader.instance and Reader.instance.document.file==repaired,message or 'verified EPUB was not reused')
         assert(require('weread.lib.source_dom').open(Reader.instance.document,id,uid))
+    elseif from_search or from_note then
+        local owner
+        if from_search then
+            host:openFile(record.cached_chapters['38'])
+            pump(function() return Reader.instance end)
+            local current=assert(Reader.instance.weread)
+            assert(require('weread.ui.cached_book_search').open(current,id,chapters,exact_text))
+            owner=assert(current._cached_book_search_owner)
+            owner.input.buttons[1][2].callback()
+            pump(function() return owner.finished and not owner.job end)
+            assert(#owner.value==1 and owner.value[1].chapter_uid==uid and not owner.value[1].checkpoint,
+                'search did not match the original EPUB')
+            local result
+            for _,item in ipairs(owner.menu.item_table) do
+                if item.callback and item.text:find(exact_text,1,true) then result=item;break end
+            end
+            owner.menu:onMenuSelect(assert(result,'the offline match is missing from the menu'))
+        else
+            local store=require('weread.lib.my_cloud_marks_store'):new(host.library_db,host.client)
+            local note={bookmarkId='synthetic-illustrated-note',chapterUid=tonumber(uid),chapterIdx=1,
+                type=1,markText=exact_text,range=note_range}
+            local model=require('weread.lib.my_cloud_marks').project(host.client,
+                {bookId=id,updated={note},chapters={{chapterUid=tonumber(uid),title=chapter.title}}},id,scope.vid,os.time())
+            assert(store:write(model))
+            host:showBookMenu(assert(host.settings:get_book(id)))
+            assert(require('weread.ui.my_cloud_marks').show(host,id))
+            pump(function() return host._my_marks_owner and host._my_marks_owner.menu and not host._my_marks_loading_source end)
+            owner=host._my_marks_owner
+            local item
+            for _,entry in ipairs(owner.menu.item_table) do if entry.my_note_id==note.bookmarkId then item=entry;break end end
+            owner.menu:onMenuSelect(assert(item,'the saved note is missing from the menu'))
+            UI:forceRePaint()
+            assert(owner.menu._shelf_popup.button_table:getButtonById('open_highlight')):onTapSelectButton()
+        end
+        pump(function()
+            local reader=Reader.instance
+            local held=reader and reader.weread and reader.weread.progress_sync:current_source_target()
+            return held and held.chapter_uid==uid and held.chapter_offset==exact_offset or message
+        end)
     elseif from_reader then
         host:openFile(old_copy)
         pump(function() return Reader.instance end)

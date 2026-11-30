@@ -318,7 +318,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         return require('weread.ui.checkpoint_reading').find(host,owner.id,tostring(frozen.chapterUid),owner.scope,
             function() return scope_current(host,owner) and owner_key(host)==owner.account end)
     end
-    local function open_checkpoint(candidates,on_unavailable,version)
+    local function open_checkpoint(candidates,on_unavailable,version,expected_position)
         close_busy(host,job)
         job.checkpoint_owner=owner.menu or owner
         local function cancel() if owner.navigation==job then M.cancel(host,owner) end end
@@ -332,7 +332,10 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                 on_unavailable=on_unavailable,
                 bind=function(path)
                     local bound=Target.bind_file(path,owner.id,frozen,job.request_id)
-                    if usable(bound) and (not version or bound.identity.book_version==version) then return bound end
+                    if usable(bound) and (not version or bound.identity.book_version==version)
+                        and (not expected_position or require('weread.ui.read_resume').same_position(expected_position,bound.position)) then
+                        return bound
+                    end
                 end,
                 on_ready=function(path,bound)
                     bound.file=path
@@ -391,7 +394,15 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
     end
     handle=function(result)
         if type(result)~='table' or result.request_id~=job.request_id then fail();return end
-        if usable(result) then return open_bound(host,owner,job,result,current) end
+        if usable(result) then
+            if result.repair then
+                return open_checkpoint({result.repair},function()
+                    busy()
+                    return launch(result.file)
+                end,result.identity.book_version,result.position)
+            end
+            return open_bound(host,owner,job,result,current)
+        end
         local candidates=job.checkpoint and {job.checkpoint} or result.checkpoints
         if candidates and not job.checkpoint_owner then return open_checkpoint(candidates,unavailable) end
         return use_native(result.native,result.native_error)
@@ -402,9 +413,16 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             local doc=host.ui and host.ui.document
             local path=doc and tostring(host:detectWeReadBook() or '')==owner.id and doc.file or nil
             local result=Target.resolve(book,path,frozen,job.request_id)
-            if type(result)=='table' and not usable(result) then
-                result.checkpoints=find_checkpoints()
-                if try_native and not result.checkpoints then result.native,result.native_error=resolve_native() end
+            if type(result)=='table' then
+                if usable(result) then
+                    if owner.scope and host.library_db and host.library_db.getProfileState then
+                        result.repair=require('weread.ui.checkpoint_reading').illustration_repair_candidate(
+                            host,book,tostring(frozen.chapterUid),result.file)
+                    end
+                else
+                    result.checkpoints=find_checkpoints()
+                    if try_native and not result.checkpoints then result.native,result.native_error=resolve_native() end
+                end
             end
             return result
         end,handle)
