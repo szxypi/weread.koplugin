@@ -416,6 +416,7 @@ local function start_editor(host,owner,operation,reference,current,redraw,restor
         show_input(ctx,operation=='create' and 'Write private thought' or 'Edit this thought',input)
     end
     local expected_file=source and source.file_id or not source and owner.direct_entry and owner.direct_entry.file_id
+    local expected_entry=source and source.entry
     if source and source.file_id and (not direct or not Contract.hash(source.file_id)) then
         message(ctx,'The selected source is unavailable or changed. Your local draft is kept.');return false
     end
@@ -444,7 +445,10 @@ local function start_editor(host,owner,operation,reference,current,redraw,restor
             local entry=type(result)=='table' and result.entry
             if type(entry)~='table' or not lease:owns() or entry.book_id~=owner.id
                 or entry.chapter_uid~=reference.source.chapter_uid or entry.source_sha256~=reference.source.raw_sha256
-                or expected_file and entry.file_id~=expected_file then
+                or expected_file and entry.file_id~=expected_file
+                or expected_entry and (entry.key~=expected_entry.key or entry.copy~=expected_entry.copy
+                    or entry.chapter_idx~=expected_entry.chapter_idx or not cache.same_edition(expected_entry,entry)
+                    or not cache.open_current(host.settings,vid,entry,source.file)) then
                 message(ctx,'The selected source is unavailable or changed. Your local draft is kept.');return
             end
             open_editor(result.draft)
@@ -547,8 +551,14 @@ local function resume_draft(ctx,draft,local_source)
         if exact_direct then
             local refs=require('weread.lib.native_direct_reference')
             local row,reason=refs.restore_cached(host.settings,host.library_db,entry,source_file,draft.reference_id,owner.scope)
-            if local_source then return {reference=row,source={path=source_file,file_id=entry.file_id}} end
-            return {reference=row,needs_online=not row and reason=='offline_source_unavailable'}
+            if row then
+                return {reference=row,source=local_source and {path=source_file,file_id=entry.file_id} or nil}
+            end
+            if reason=='source_changed' or reason=='offline_source_unavailable' then
+                local alternate,source=refs.restore_downloaded(host.settings,host.library_db,owner.scope,owner.id,draft.reference_id,entry)
+                if alternate then return {reference=alternate,source=source} end
+            end
+            return {needs_online=not local_source and reason=='offline_source_unavailable'}
         end
         if local_source and local_source.entry then return {} end
         local book=host.settings:get_book(owner.id)

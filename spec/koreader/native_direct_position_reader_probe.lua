@@ -253,14 +253,40 @@ if input.mode:find('^selection_direct_inline_draft') then
         assert(reader.document:getTextFromXPointers(mark.pos0,mark.pos1):find('Unique paragraph',1,true))
         reader.rolling:onGotoXPointer(mark.pos0);UI:forceRePaint()
         local box=assert(overlay.visible[1]).rect
-        assert(host:_onXPointerOverlayTap{pos={x=box.x+box.w/2,y=box.y+box.h/2}},'local thought was not tappable')
-        wait(function()
-            local owner=host._my_marks_owner
-            return owner and owner.editor and owner.editor.input or host.checked_message
-        end)
-        local owner=assert(host._my_marks_owner)
+        local position=reader.document:getXPointer()
+        local function tap_draft()
+            host.checked_message=nil
+            assert(host:_onXPointerOverlayTap{pos={x=box.x+box.w/2,y=box.y+box.h/2}},'local thought was not tappable')
+            wait(function()
+                local owner=host._my_marks_owner
+                return owner and owner.editor and owner.editor.input or host.checked_message
+            end)
+            assert(Reader.instance==reader and reader.document:getXPointer()==position,'the draft moved the reading page')
+            return assert(host._my_marks_owner)
+        end
+        local function damage(path)
+            local file=assert(io.open(path,'rb'));local original=assert(file:read('*a'));assert(file:close())
+            file=assert(io.open(path,'ab'));assert(file:write('corrupt'));assert(file:close())
+            return function()
+                local restored=assert(io.open(path,'wb'));assert(restored:write(original));assert(restored:close())
+            end
+        end
+        local alternate=input.mode=='selection_direct_inline_draft_archive_lost' and assert(input.alternate_path)
+        local restore
+        if alternate then
+            restore=damage(input.path)
+            local restore_alternate=damage(alternate)
+            local missing=tap_draft()
+            assert(not missing.editor and host.checked_message==require('weread.lib.plugin_util').tr(
+                'The selected source is unavailable or changed. Your local draft is kept.')
+                and assert(journal:draft(draft.draft_key)).token==draft.token,'a missing substitute changed the draft')
+            require('weread.ui.my_cloud_marks').cancel(host)
+            restore_alternate()
+        end
+        local owner=tap_draft()
         local editor=assert(owner.editor,host.checked_message)
-        assert(editor.input:getInputText()==draft.content and editor.source_file==input.path)
+        assert(editor.input:getInputText()==draft.content and editor.source_file==(alternate or input.path)
+            and editor.source_lease and editor.source_lease:owns())
         if input.unindexed then assert(editor.reference.chapterIdx==nil) end
         local before=editor.input:getInputText()
         editor.input:setInputText(before..' revised')
@@ -270,6 +296,10 @@ if input.mode:find('^selection_direct_inline_draft') then
         require('weread.ui.my_cloud_marks').cancel(host)
         local updated=assert(journal:draft(draft.draft_key))
         assert(updated.content==before..' revised' and updated.token~=draft.token)
+        if restore then
+            restore()
+            require('weread.ui.personal_marks').drafts_changed(host,'42')
+        end
         assert(local_overlay().records[1].draft.token==updated.token,'inline draft retained the old revision')
     end
     print('WEREAD_POSITION_READER='..json.encode{ok=true,mode=input.mode})

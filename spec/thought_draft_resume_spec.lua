@@ -453,8 +453,13 @@ package.loaded['weread.lib.native_direct_cache']={acquire=function()
     state.lease_held=true
     return {owns=function() return state.lease_held end,release=function() state.lease_held=false end}
 end,identify=function(_,vid,file,live)
-    assert(vid=='123' and file==(state.pin_path or owner.source_file) and live());if state.bad_entry then return nil end;return entry
-end}
+    assert(vid=='123' and file==(state.pin_path or owner.source_file) and live());if state.bad_entry then return nil end
+    return state.identified_entry or entry
+end,same_edition=function(first,second) return first.book_version==second.book_version end,
+    open_current=function(_,vid,candidate,proof)
+        assert(vid=='123' and candidate==state.identified_entry and proof==state.downloaded_source.file)
+        return not state.changed_copy
+    end}
 state.busy=true
 expect(not Editor.start(host,owner,'create',row,current) and not owner.editor and not state.lease_held,
     'busy chapter opened a draft editor')
@@ -524,9 +529,10 @@ do
             assert(state.background and state.network_checks==1)
             state.remote_checked=true;return row
         end,
-        restore_downloaded=function(_,_,account_scope,id,ref)
+        restore_downloaded=function(_,_,account_scope,id,ref,origin)
             assert(account_scope==owner.scope and id=='42' and ref=='selection')
             state.downloaded_checked=true
+            state.origin=origin
             return state.downloaded_reference,state.downloaded_source
         end,
     }
@@ -619,6 +625,33 @@ do
                 'resumed draft did not use its verified download')
             Editor.cancel(host,owner)
         else expect(not owner.editor and not state.lease_held,'replaced download opened an editor') end
+    end
+    for _,changed in ipairs({false,true}) do
+        host,owner,current=fixture();owner.value=nil;owner.scope.vid='123'
+        host.settings.data_dir='/synthetic'
+        host.ui={document={file='/synthetic/native-reader-v1/chapter.epub'}}
+        state.draft.reference_id='selection';state.draft.base_hash='source'
+        state.missing='source_changed'
+        local alternative=copy(entry);alternative.copy=2
+        state.identified_entry=alternative
+        state.downloaded_reference=row
+        state.downloaded_source={path='/synthetic/native-reader-v1/alternate.epub',file_id=entry.file_id,entry=alternative,file={}}
+        state.pin_path=state.downloaded_source.path
+        local inline={file=host.ui.document.file,entry=entry}
+        expect(Editor.resume(host,owner,'draft','v1',current,nil,inline),'inline draft did not start')
+        state.complete(state.task());state.complete(state.task())
+        expect(state.origin==entry and state.lease_held and not owner.editor.input,
+            'inline recovery lost the original edition or skipped the substitute file check')
+        state.changed_copy=changed
+        state.complete(state.task())
+        if changed then
+            expect(not owner.editor and not state.lease_held and state.draft.token=='v1',
+                'a changed substitute opened the inline draft')
+        else
+            expect(owner.editor.input.input=='Saved draft' and owner.editor.source_file==state.pin_path
+                and host.ui.document.file==inline.file,'inline draft recovery replaced the open reader or lost its text')
+            Editor.cancel(host,owner)
+        end
     end
 end
 -- Isolate the recovery queue so earlier fixtures with open widgets cannot

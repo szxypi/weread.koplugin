@@ -113,15 +113,8 @@ function M.find_hit(settings,account,entry,keyword,selected,ignore_case,current,
 end
 
 function M.same_hit_copy(original,candidate)
-    if candidate.book_id~=original.book_id or candidate.chapter_uid~=original.chapter_uid
-        or candidate.book_version~=original.book_version or candidate.source_sha256~=original.source_sha256
-        or candidate.text_digest~=original.text_digest then return false end
-    local catalog=original.source_catalog_sha256 or original.catalog_sha256
-    local other=candidate.source_catalog_sha256 or candidate.catalog_sha256
-    if original.catalog_sha256 and original.catalog_sha256~=catalog
-        or candidate.catalog_sha256 and candidate.catalog_sha256~=other then return false end
-    if catalog and other then return catalog==other end
-    return original.key==candidate.key
+    return candidate.chapter_uid==original.chapter_uid and candidate.source_sha256==original.source_sha256
+        and candidate.text_digest==original.text_digest and Cache.same_edition(original,candidate)
 end
 
 local function same_anchor(a,b)

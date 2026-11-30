@@ -234,6 +234,19 @@ local function valid_entry(entry,book_id,account)
                 and (not entry.catalog_prev or not entry.catalog_next or entry.catalog_prev~=entry.catalog_next))
 end
 M.valid_entry=valid_entry
+
+-- Catalogue sidecars may be absent on older copies. Their content key still
+-- binds the saved edition when both copies share it.
+function M.same_edition(first,second)
+    if first.book_id~=second.book_id or first.book_version~=second.book_version then return false end
+    local catalog=first.source_catalog_sha256 or first.catalog_sha256
+    local other=second.source_catalog_sha256 or second.catalog_sha256
+    if first.catalog_sha256 and first.catalog_sha256~=catalog
+        or second.catalog_sha256 and second.catalog_sha256~=other then return false end
+    if catalog and other then return catalog==other end
+    return first.key==second.key
+end
+
 local function read_file(lfs,path,limit)
     local attr=mode(lfs,path)
     if not attr or attr.mode~='file' or attr.size<1 or attr.size>limit then return nil end

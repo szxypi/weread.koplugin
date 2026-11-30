@@ -25,6 +25,9 @@ package.preload['weread.lib.native_direct_cache']=function() return {identify=fu
         chapter_opens=chapter_opens+1
         if file_ok then return {path=file},entry end
     end,
+    same_edition=function(first,second)
+        return first.book_version==second.book_version and first.source_catalog_sha256==second.source_catalog_sha256
+    end,
     read_sibling_source=function(_,account,pinned,current)
         assert(account=='123' and pinned==entry and current())
         if after_sibling then after_sibling() end
@@ -107,6 +110,17 @@ expect(not Direct.restore_downloaded(settings,library,native.scope,'42','draft')
     'unverified downloaded chapter restored a draft')
 expect(not Direct.restore_downloaded(settings,library,{vid='456'},'42','draft') and chapter_opens==2,
     'foreign account opened the selected chapter')
+file_ok=true;entry.key='healthy';entry.source_catalog_sha256='edition'
+local origin={key='original',book_version=entry.book_version,chapter_idx=entry.chapter_idx,
+    source_sha256=entry.source_sha256,source_catalog_sha256=entry.source_catalog_sha256}
+local other_edition={key='different',book_version=entry.book_version,chapter_idx=entry.chapter_idx,
+    source_sha256=entry.source_sha256,source_catalog_sha256='different'}
+local other_index={key='index',book_version=entry.book_version,chapter_idx=3,
+    source_sha256=entry.source_sha256,source_catalog_sha256=entry.source_catalog_sha256}
+downloaded={origin,other_edition,other_index,entry}
+restored,pinned=Direct.restore_downloaded(settings,library,scope,'42','draft',origin)
+expect(restored==row and pinned.entry==entry and pinned.file.path==file and chapter_opens==3,
+    'draft recovery chose the original path, a different edition or a different chapter index')
 file_ok=true
 expect(Direct.capture_selection({},settings,library,entry,file,input,scope,true,true)==row
     and calls==previous and captures==0,'an available link triggered cloud or credential access for a cached bookmark')

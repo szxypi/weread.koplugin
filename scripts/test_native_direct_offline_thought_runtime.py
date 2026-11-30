@@ -71,6 +71,9 @@ def run(runtime,plain_text=False,unindexed=False,alternate_source=False):
                         native_source.write_bytes(b'tampered')
                         reader('selection_direct_thought_offline_draft',True,credential_state='missing_native')
                         reader('selection_direct_inline_draft',True,credential_state='missing_native')
+                        payload['alternate_path']=str(alternate)
+                        reader('selection_direct_inline_draft_archive_lost',True,credential_state='missing_native')
+                        assert alternate.read_bytes()==alternate_archive and Path(payload['path']).read_bytes()==original_archive
                         alternate.write_bytes(b'XXXX'+alternate_archive[4:])
                         reader('selection_direct_offline_missing',True)
                         reader('selection_direct_inline_draft_missing',True)

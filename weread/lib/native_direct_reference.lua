@@ -95,19 +95,24 @@ function M.restore_cached(settings,library,entry,file,key,scope)
 end
 -- A local draft can locate its original chapter without an open reader or
 -- service credentials. The file receipt and raw source still have to match.
-function M.restore_downloaded(settings,library,scope,book_id,key)
+function M.restore_downloaded(settings,library,scope,book_id,key,origin)
     local selection=Reference.parse(key)
     local function live() return settings:auth_scope_matches(scope) end
     if not selection or type(scope)~='table' or not live() then return nil end
-    local entries=Cache.list(settings,scope.vid,book_id,live,selection.chapter_uid)
+    local function matches(entry)
+        return entry.source_sha256==selection.raw_sha256
+            and (not origin or (entry.key~=origin.key or entry.copy~=origin.copy)
+                and entry.chapter_idx==origin.chapter_idx and Cache.same_edition(origin,entry))
+    end
+    local entries=Cache.list(settings,scope.vid,book_id,live,selection.chapter_uid,matches)
     for _,entry in ipairs(entries or {}) do
         if not live() then return nil end
-        if entry.source_sha256==selection.raw_sha256 then
+        if matches(entry) then
             local opened,pinned=Cache.open(settings,scope.vid,book_id,entry,live,true)
-            if opened and pinned then
+            if opened and pinned and matches(pinned) then
                 local raw,_,format=cached_source(library,pinned,opened.path,live)
                 local row=raw and Reference.restore_direct(pinned,opened.path,key,raw,format,true)
-                if row and live() then return row,{path=opened.path,file_id=pinned.file_id} end
+                if row and live() then return row,{path=opened.path,file_id=pinned.file_id,entry=pinned,file=opened} end
             end
         end
     end
