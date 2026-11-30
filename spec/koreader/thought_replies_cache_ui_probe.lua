@@ -1,6 +1,8 @@
 -- Actual thought popup and reply widgets with persisted synthetic source.
 require('setupkoenv')
 local home=assert(os.getenv('KO_HOME'));local mode=assert(os.getenv('WEREAD_REVIEW_CACHE_MODE'))
+local disconnect=mode=='disconnect'
+local link_up=mode~='offline'
 package.path=home..'/plugins/weread.koplugin/?.lua;'..package.path
 G_defaults=require('luadefaults'):open();G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
 G_reader_settings:saveSetting('language','zh_CN');require('gettext').changeLang('zh_CN')
@@ -24,6 +26,7 @@ Source.capture=function() if mode=='offline' then return nil end;return selected
 Source.matches=function(_settings,value) return value==selected end
 Source.fetch_replies=function(c,book,review,limit,previous,_access,_recover,kind)
     calls[0]=calls[0]+1;assert(mode~='offline' and book=='42' and review=='thought-2' and kind==1)
+    if disconnect and previous then socket.sleep(5);error('synthetic_timeout') end
     if mode=='failure' then error('synthetic_unavailable') end
     local comments=c:json_decode('[]')
     for i=1,limit+1 do comments[i]={reviewId=review,commentId='reply-'..i,author={name='合成读者'},
@@ -46,11 +49,12 @@ local record={book_id='42',chapter_uid='7',range='10-20'}
 local host={settings=settings,client=codec,library_db=library,_annotation_context={book_id='42',store=store},
     _reader_session_gen=1,discovery_epoch=1,ui={document=document,doc_props={title='合成书籍'}},
     _xpointer_overlay={enabled=true,hitTest=function() return record end}}
-function host:isNetworkOnline() return mode~='offline' end
+function host:isNetworkConnected() return link_up end
+host.isNetworkOnline=host.isNetworkConnected
 function host:showBusy(_text,cancel) self.busy_message={};self.cancel_busy=cancel end
 function host:closeBusy() self.busy_message=nil end
 function host:showInfo() error('unexpected_info') end
-function host:runOnlineTask(_label,fn) assert(mode~='offline');UI:scheduleIn(.01,fn);return true end
+function host:runOnlineTask(_label,fn) assert(link_up);UI:scheduleIn(.01,fn);return true end
 local function wait(test)
     local deadline=socket.gettime()+35
     while not test() do UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01);assert(socket.gettime()<deadline,'thought_cache/timeout') end
@@ -86,11 +90,25 @@ else
 end
 wait(function() return host._native_review_replies_owner and host._native_review_replies_owner.view end)
 local view=host._native_review_replies_owner.view
-if mode=='online' then
+if mode=='online' or disconnect then
     assert(#view.result.items==20 and view.result.has_more)
+    if disconnect then view._review_scroll:setScrolledOffset({x=0,y=300}) end
     view._review_buttons[#view._review_buttons].callback()
+    local cut
+    if disconnect then
+        local owner=host._native_review_replies_owner
+        wait(function() return calls[0]==2 and owner.worker.job~=nil end)
+        local old=owner.worker.job
+        cut=socket.gettime();link_up=false
+        require('weread.lib.reader_lifecycle').onNetworkDisconnected(host)
+        assert(owner.worker.job~=old)
+    end
     wait(function() return host._native_review_replies_owner.view~=view end)
     view=host._native_review_replies_owner.view;assert(#view.result.items==40 and calls[0]==2)
+    if cut then
+        assert(socket.gettime()-cut<4 and view.tab_text=='Saved replies' and not view.result.has_more
+            and view._review_scroll:getScrolledOffset().y==300)
+    end
 else
     assert(#view.result.items==40 and not view.result.has_more and view.tab_text=='Saved replies')
     assert(view.incomplete_text:find('回复可能不完整',1,true) and calls[0]==(mode=='failure' and 1 or 0))

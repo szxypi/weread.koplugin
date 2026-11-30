@@ -949,6 +949,11 @@ function M:onNetworkDisconnected()
     local categories=package.loaded['weread.ui.category_catalog'];if categories then categories.network_disconnected(self) end
     local suggestions=package.loaded['weread.ui.search_suggestions'];if suggestions then suggestions.network_disconnected(self) end
     local metadata=package.loaded['weread.ui.book_metadata'];if metadata then metadata.network_disconnected(self) end
+    for _,field in ipairs({'_native_reviews_owner','_gateway_reviews_owner','_native_review_replies_owner'}) do
+        local owner=self[field]
+        local context=owner and owner.context
+        if context and context.on_disconnect then context.on_disconnect() end
+    end
     if self.downloader and self.downloader.networkDisconnected then self.downloader:networkDisconnected() end
     local reading=package.loaded['weread.ui.book_reading']
     if reading then reading.network_disconnected(self) end

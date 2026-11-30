@@ -137,7 +137,7 @@ function M.open(host, book, selected)
         local native_previous = more and mode == 'latest' and owner.latest_native and previous
         local function live()
             if owner.context ~= context then return false end
-            if current() then return true end
+            if context.offline and current_view() or not context.offline and current() then return true end
             if host._gateway_reviews_owner == owner then M.cancel(host) end
             return false
         end
@@ -159,8 +159,22 @@ function M.open(host, book, selected)
             if page_mode=='latest' then owner.latest_native=native end
             render(page_mode,page,old_view,more)
         end
-        local function saved()
+        local function saved(interrupted)
+            if owner.context~=context or context.reading_saved then return end
+            if interrupted then
+                if not current_view() or host._weread_suspended then
+                    if host._gateway_reviews_owner==owner then M.cancel(host) end
+                    return
+                end
+                context.offline=true
+            end
             if not live() then return end
+            context.reading_saved=true
+            context.on_disconnect=nil
+            if interrupted then
+                if owner.worker then owner.worker:cancel() end
+                Recovery.cancel(host,context)
+            end
             if not owner.account then
                 if context.empty_skill then present(context.empty_skill,mode,false) else failed(false) end
                 return
@@ -202,9 +216,17 @@ function M.open(host, book, selected)
             local native=owner.selected and owner.selected.native
             return owner.account and native and not native.renewal_pending and NativeData.list_book_id(id)
         end
+        local function network_view()
+            return owner.context==context and not context.reading_saved and current_view()
+        end
+        local function network_current()
+            if owner.context~=context or context.reading_saved then return false end
+            if not NetworkLink.available(host) then saved(true);return false end
+            return live()
+        end
         local launch_native
         launch_native=function()
-            if not live() then return end
+            if not network_current() then return end
             if not can_fetch_native() then saved();return end
             local limit=native_previous and math.min(NativeData.MAX_ITEMS,native_previous.limit+NativeData.PAGE_SIZE) or NativeData.PAGE_SIZE
             local running=start(function()
@@ -216,11 +238,14 @@ function M.open(host, book, selected)
                 pcall(function() Cache:new(host.library_db,host.client,owner.account):write(id,page,os.time()) end)
                 return {page=page}
             end,function(value)
-                if not live() then return end
+                if not network_current() then return end
                 if type(value)=='table' and value.native_expired then
                     local renewing=Recovery.start(host,context,owner.selected,{
-                        capture=Source.capture,is_current=current_view,
-                        stale=function() if host._gateway_reviews_owner==owner then M.cancel(host) end end,
+                        capture=Source.capture,is_current=network_view,
+                        stale=function()
+                            if owner.context==context and not context.reading_saved
+                                and host._gateway_reviews_owner==owner then M.cancel(host) end
+                        end,
                         complete=function(success,fresh)
                             owner.selected=fresh
                             if success then launch_native() else saved() end
@@ -244,8 +269,9 @@ function M.open(host, book, selected)
         end)
         context.busy = host.busy_message
         if not online then saved(); return end
+        context.on_disconnect=function() saved(true) end
         local function complete(value)
-            if not live() then return end
+            if not network_current() then return end
             if type(value) ~= 'table' or value.ok ~= true or type(value.page) ~= 'table' then
                 saved(); return
             end
@@ -257,7 +283,7 @@ function M.open(host, book, selected)
             present(value.page,mode,false)
         end
         local scheduled = host:runOnlineTask(_('Book reviews'), function()
-            if not live() then return end
+            if not network_current() then return end
             if native_previous then launch_native();return end
             local running = start(function()
                 local valid, page = pcall(Source.fetch, host.client, id, mode, previous, owner.selected)
@@ -270,7 +296,7 @@ function M.open(host, book, selected)
             end, complete)
             if not running then saved() end
         end,nil,{link_only=true,silent_offline=true})
-        if scheduled == false then saved() end
+        if scheduled == false then saved(true) end
     end
     load('recommended')
     return true

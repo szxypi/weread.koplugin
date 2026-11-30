@@ -11,6 +11,7 @@ local scope = {vid = '123', epoch = 1}
 local key_only=os.getenv('WEREAD_GATEWAY_KEY_ONLY')=='1'
 local offline=os.getenv('WEREAD_GATEWAY_REOPEN')=='1'
 local continue_offline=os.getenv('WEREAD_GATEWAY_CONTINUE_OFFLINE')=='1'
+local disconnect=os.getenv('WEREAD_GATEWAY_DISCONNECT')=='1'
 local connected=not offline
 local vid='123'
 local settings = {data_dir = assert(os.getenv('KO_HOME')), get = function(_, key, fallback)
@@ -140,10 +141,25 @@ wait(function() return host._gateway_reviews_owner.view end)
 local view = host._gateway_reviews_owner.view
 assert(view.mode == 'recommended' and #view.result.items == 20 and #view._tab_buttons == 2)
 UI:forceRePaint()
-if continue_offline then
+if continue_offline or disconnect then
     view._review_scroll:setScrolledOffset({x=0,y=500})
-    connected=false
+    local function continuations()
+        local body,status=require('socket.http').request('http://127.0.0.1:'..mock_port..'/__recommended_continuations')
+        assert(status==200)
+        return assert(tonumber(body))
+    end
+    local before=disconnect and continuations()
+    if not disconnect then connected=false end
     view._review_buttons[#view.result.items+1].callback()
+    local cut
+    if disconnect then
+        local owner=host._gateway_reviews_owner
+        wait(function() return owner.worker.job and continuations()==before+1 end)
+        local old=owner.worker.job
+        cut=socket.gettime();connected=false
+        require('weread.lib.reader_lifecycle').onNetworkDisconnected(host)
+        assert(owner.worker.job~=old)
+    end
     wait(function() return host._gateway_reviews_owner.view~=view end)
     local saved=host._gateway_reviews_owner.view
     assert(saved.mode=='recommended' and #saved.result.items==100 and not saved.result.has_more
@@ -151,8 +167,10 @@ if continue_offline then
         and saved.result.items[21].review_id=='recommended-21'
         and saved._review_scroll:getScrolledOffset().y==500 and saved.focus_row==22,
         'offline continuation did not retain the view position and use its saved list')
+    if cut then assert(socket.gettime()-cut<4) end
     saved:onClose()
-    print('GATEWAY_BOOK_REVIEWS_CONTINUATION_PASS');os.exit(0)
+    print(disconnect and 'GATEWAY_BOOK_REVIEWS_DISCONNECT_PASS' or 'GATEWAY_BOOK_REVIEWS_CONTINUATION_PASS')
+    os.exit(0)
 end
 view._review_buttons[1].callback()
 local detail = assert(host._gateway_reviews_owner.detail)

@@ -14,6 +14,17 @@ from run_persistent_ui_probe import extract_candidate
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != '/__recommended_continuations':
+            self.send_error(404)
+            return
+        body = str(sum(row.get('reviewListType') == 1 and row.get('maxIdx') == 20
+                       for row in self.server.calls)).encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         try:
             parsed = urlsplit(self.path)
@@ -31,7 +42,9 @@ class Handler(BaseHTTPRequestHandler):
             if cursor not in (None, 20, 60) or cursor is not None and value.get('synckey') != 123:
                 raise ValueError('unexpected_cursor')
             self.server.calls.append(value)
-            time.sleep(0.2)
+            interrupted = value['reviewListType'] == 1 and cursor == 20 and sum(
+                row.get('reviewListType') == 1 and row.get('maxIdx') == 20 for row in self.server.calls) == 2
+            time.sleep(5 if interrupted else 0.2)
             start = cursor + 1 if cursor is not None else 1
             size = 40 if cursor is not None else 20
             prefix = 'recommended-' if value['reviewListType'] == 1 else 'latest-'
@@ -50,7 +63,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                if not interrupted:
+                    raise
         except (ValueError, TypeError, KeyError, json.JSONDecodeError):
             self.server.invalid += 1
             self.send_error(400)
@@ -102,9 +119,14 @@ def main():
                                            capture_output=True, timeout=90)
                 if continued.returncode or b'GATEWAY_BOOK_REVIEWS_CONTINUATION_PASS' not in continued.stdout:
                     failure = continued
+            if failure is None and not args.key_only:
+                disconnected = subprocess.run(command, cwd=runtime, env=env | {'WEREAD_GATEWAY_DISCONNECT': '1'},
+                                              capture_output=True, timeout=90)
+                if disconnected.returncode or b'GATEWAY_BOOK_REVIEWS_DISCONNECT_PASS' not in disconnected.stdout:
+                    failure = disconnected
         expected = [(mode, cursor) for mode in (1, 3) for cursor in (None, 20, 60)]
         if not args.key_only:
-            expected.append((1, None))
+            expected.extend([(1, None), (1, None), (1, 20)])
         got = [(row.get('reviewListType'), row.get('maxIdx')) for row in server.calls]
         if failure is not None or server.invalid or got != expected:
             if failure is not None:
@@ -115,6 +137,7 @@ def main():
         print(json.dumps({'result': 'SYNTHETIC_GATEWAY_HTTP_UI_VERIFIED', 'width': args.width, 'height': args.height,
                           'mock_requests': len(server.calls), 'invalid_requests': server.invalid,
                           'fresh_offline_reopen': True, 'offline_continuation': not args.key_only,
+                          'interrupted_continuation': not args.key_only,
                           'credentials_forwarded': False}))
         return 0
     finally:

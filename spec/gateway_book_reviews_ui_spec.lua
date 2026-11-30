@@ -177,6 +177,7 @@ expect(mixed_latest.data.mode=='latest' and #mixed_latest.result.items==20 and m
 local skill_calls=#requests
 mixed_latest.callbacks.on_load_more();schedule();tick()
 local mixed_more=views[#views]
+local native_latest_snapshot=assert(snapshots['a:native'])
 expect(#mixed_more.result.items==40 and not mixed_more.result.has_more and #requests==skill_calls
     and native_requests[2].limit==40 and native_requests[2].previous==mixed_latest.result.ids,
     'native continuation reused Skill pagination or lost its prefix')
@@ -203,7 +204,7 @@ native_error=nil
 begin_mixed();host.cancel_busy();tick()
 expect(host._gateway_reviews_owner.view.data.mode=='recommended','cancelled native fallback switched the tab')
 Gateway.cancel(host)
-local renewal_callback
+local renewal_callback, renewal_cancels=nil,0
 selected.base_revision='same-skill-account'
 local scope=selected.native.scope
 host.settings.auth_scope_matches=function(_,candidate) return candidate==scope end
@@ -212,8 +213,23 @@ host.native_renewal={start=function(_,options,callback)
     assert(options.expected_revision==1)
     renewal_callback=callback
     return true,{}
-end,cancel=function() end}
+end,cancel=function() renewal_cancels=renewal_cancels+1 end}
 native_error='native_reviews/native_expired'
+local prior_latest=snapshots['a:latest']
+snapshots['a:latest']=nil
+snapshots['a:native']=native_latest_snapshot
+begin_mixed();tick()
+local interrupted_owner=host._gateway_reviews_owner
+local ended_renewal=assert(renewal_callback)
+interrupted_owner.context.on_disconnect()
+expect(renewal_cancels==1 and #started==1,'disconnect did not cancel the owned native renewal')
+ended_renewal(false)
+expect(host._gateway_reviews_owner==interrupted_owner and #started==1,'late renewal cancelled the saved lookup')
+tick()
+expect(views[#views].data.mode=='latest' and views[#views].result.items==native_latest_snapshot.items
+    and views[#views].result.saved_at==native_latest_snapshot.saved_at,'disconnect lost the saved native latest list')
+Gateway.cancel(host)
+snapshots['a:latest']=prior_latest
 begin_mixed();tick()
 expect(renewal_callback and host._gateway_reviews_owner.context.renewing
     and native_requests[#native_requests].recover,'native latest did not enter owned renewal')
@@ -243,4 +259,24 @@ expect(restored~=first_page and restored.data.mode=='recommended' and not restor
     and restored.data.scroll_offset.y==100 and restored.data.focus_row==3,
     'Skill continuation did not use the corresponding saved list and preserve scroll')
 source_error=nil;snapshots['a:recommended']=original;Gateway.cancel(host)
+host.isNetworkConnected=function() return true end
+Gateway.open(host,book,selected);schedule();tick()
+first_page=views[#views]
+snapshots['a:recommended']={items={first_page.result.items[1],{review_id='saved-extra'}},mode='recommended',saved_at=1000}
+first_page._review_scroll={getScrolledOffset=function() return {x=0,y=175} end}
+first_page.callbacks.on_load_more();schedule()
+local late_network=table.remove(started,1)
+local operation=host._gateway_reviews_owner.context
+local stopped=worker_cancelled
+host.isNetworkConnected=function() return false end
+if operation.on_disconnect then operation.on_disconnect() end
+expect(worker_cancelled==stopped+1 and #started==1 and host._gateway_reviews_owner.view==first_page,
+    'disconnect waited for the Skill continuation instead of reading the saved batch')
+if operation.on_disconnect then operation.on_disconnect() end
+late_network.callback({ok=true,page={items={{review_id='unexpected'}},has_more=true}})
+tick()
+restored=views[#views]
+expect(restored.result.items[2].review_id=='saved-extra' and restored.data.scroll_offset.y==175
+    and not restored.result.has_more,'a late Skill response replaced the continuation from storage')
+Gateway.cancel(host)
 print('gateway_book_reviews_ui_spec: ' .. checks .. ' checks')

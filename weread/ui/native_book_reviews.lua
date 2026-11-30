@@ -189,6 +189,27 @@ function M.open(host, book, selected)
         local unavailable=_('Could not load book reviews. Please try again.')
         if not NetworkLink.available(host) then show_cached(unavailable,previous);return end
         local context = {}; owner.context = context
+        local function network_view()
+            return owner.context==context and current_view()
+        end
+        context.on_disconnect=function()
+            if owner.context~=context then return end
+            if not network_view() or host._weread_suspended then
+                if host._native_reviews_owner==owner then M.cancel(host) end
+                return
+            end
+            finish()
+            if owner.worker then owner.worker:cancel() end
+            Recovery.cancel(host,context)
+            show_cached(previous and unavailable or nil,previous)
+        end
+        local function network_current()
+            if owner.context~=context then return false end
+            if not NetworkLink.available(host) then context.on_disconnect();return false end
+            if current() then return true end
+            if host._native_reviews_owner==owner then M.cancel(host) end
+            return false
+        end
         local function failed(changed)
             if owner.context ~= context then return end
             finish()
@@ -199,12 +220,13 @@ function M.open(host, book, selected)
         owner.busy = host.busy_message
         local launch
         local function complete(value)
-            if owner.context ~= context then return end
-            if not current() then if host._native_reviews_owner == owner then M.cancel(host) end return end
+            if not network_current() then return end
             if type(value) == 'table' and value.native_expired then
                 local recovering = Recovery.start(host, context, owner.selected, {
-                    capture = Source.capture, is_current = current_view,
-                    stale = function() if host._native_reviews_owner == owner then M.cancel(host) end end,
+                    capture = Source.capture, is_current = network_view,
+                    stale = function()
+                        if owner.context==context and host._native_reviews_owner==owner then M.cancel(host) end
+                    end,
                     complete = function(success, renewed)
                         owner.selected = renewed
                         if success then launch() else failed() end
@@ -221,7 +243,7 @@ function M.open(host, book, selected)
             end
         end
         local scheduled = host:runOnlineTask(_('Book reviews'), function()
-            if not current() then if host._native_reviews_owner == owner then M.cancel(host) end return end
+            if not network_current() then return end
             local ok, worker = pcall(function()
                 return owner.worker or require('weread.lib.memory_worker'):new{scheduler = UI, codec = host.client,
                     max_bytes = 4 * 1024 * 1024}
@@ -229,6 +251,7 @@ function M.open(host, book, selected)
             if not ok or not worker then failed(); return end
             owner.worker = worker
             launch = function()
+                if not network_current() then return end
                 local started_ok, started = pcall(worker.start, worker, function()
                     local valid, result = pcall(Source.fetch, host.client, id, limit, previous and previous.ids, owner.selected,
                         host.native_renewal ~= nil and not context.recovery_attempted)
@@ -248,7 +271,7 @@ function M.open(host, book, selected)
             launch()
         end,nil,{link_only=true,silent_offline=true})
         if scheduled == false and owner.context == context then
-            finish();show_cached(previous and unavailable or nil,previous)
+            context.on_disconnect()
         end
     end
     if not selected or not selected.native or not NetworkLink.available(host) then

@@ -133,4 +133,22 @@ saved=nil;open();tick()
 expect(not host._native_review_replies_owner and info=='No saved replies. Connect and try again.',
     'missing reply cache was not explained')
 expect(reads>=4 and writes>0,'reply cache was not exercised')
+online=true;parent.selected=selected
+open();schedule();tick();first=views[#views]
+local extended=source.fetch_replies(nil,'42','review_1',40,first.result.ids,selected)
+saved=extended
+first._review_scroll={getScrolledOffset=function() return {x=0,y=200} end}
+first.callbacks.on_load_more()
+local queued=table.remove(pending,1)
+local operation=host._native_review_replies_owner.context
+online=false
+if operation.on_disconnect then operation.on_disconnect() end
+expect(host._native_review_replies_owner.view==first and #started==1,'disconnect did not start a saved reply lookup')
+queued()
+expect(#started==1,'scheduled HTTP started after takeover by the saved reply lookup')
+tick()
+expect(views[#views].data.tab_text=='Saved replies' and #views[#views].result.items==40
+    and views[#views].data.scroll_offset.y==200 and not views[#views].result.has_more,
+    'interrupted reply continuation lost the longer saved list or scroll')
+Replies.cancel(host)
 print('native_review_replies_ui_spec: ' .. checks .. ' checks')

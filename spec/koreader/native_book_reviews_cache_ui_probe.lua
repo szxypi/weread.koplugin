@@ -8,7 +8,8 @@ local Device=require('device');require('document/canvascontext'):init(Device)
 local UI=require('ui/uimanager');local socket=require('socket');local json=require('json');local ffi=require('ffi')
 local public=os.getenv('WEREAD_PUBLIC_REVIEW_IMAGE')=='1'
 local skill_failure=mode=='skill_failure'
-local continuing=mode=='continuation'
+local disconnect=mode=='disconnect'
+local continuing=mode=='continuation' or disconnect
 local link_up=mode~='offline'
 local input=public and assert(json.decode(io.read('*a'))) or nil
 pcall(ffi.cdef,'void *mmap(void *, unsigned long, int, int, int, long);')
@@ -35,6 +36,7 @@ Source.capture=function() if mode=='offline' then return nil end;return selected
 Source.matches=function(_settings,value) return value==selected end
 Source.fetch=function(c,id,limit,previous)
     calls[0]=calls[0]+1;assert(mode~='offline' and id=='42')
+    if disconnect and previous then socket.sleep(5);error('synthetic_timeout') end
     if mode=='failure' or continuing and previous then error('synthetic_unavailable') end
     local raw={reviews=c:json_decode('[]')}
     for i=1,limit+1 do
@@ -48,6 +50,7 @@ Source.fetch=function(c,id,limit,previous)
 end
 Source.fetch_replies=function(c,id,review,limit,previous,_selected,_recover,kind)
     calls[1]=calls[1]+1;assert(mode~='offline' and id=='42' and review=='synthetic-1' and kind==4)
+    if disconnect and previous then socket.sleep(5);error('synthetic_timeout') end
     if mode=='failure' then error('synthetic_unavailable') end
     local comments=c:json_decode('[]')
     for i=1,limit+1 do
@@ -88,6 +91,15 @@ local function wait(test)
     local until_time=socket.gettime()+35
     while not test() do UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01);assert(socket.gettime()<until_time,'review_cache/timeout') end
 end
+local function cut_connection(owner,index)
+    wait(function() return calls[index]==2 and owner.worker.job~=nil end)
+    local old=owner.worker.job
+    local started=socket.gettime()
+    link_up=false
+    require('weread.lib.reader_lifecycle').onNetworkDisconnected(host)
+    assert(owner.worker.job~=old,'disconnect left the stopped request running')
+    return started
+end
 UI:setRunForeverMode();UI:setInputTimeout(0)
 assert(require('weread.ui.library').showBookReviews(host,{book_id='42',title='合成书籍'}))
 wait(function() return host._native_reviews_owner and host._native_reviews_owner.view end)
@@ -127,12 +139,14 @@ if mode=='online' or continuing then
     assert(#replies.result.items==20 and replies.result.has_more)
     if continuing then
         replies._review_scroll:setScrolledOffset({x=0,y=300})
-        link_up=false
+        if not disconnect then link_up=false end
     end
     replies._review_buttons[#replies._review_buttons].callback()
+    local cut=disconnect and cut_connection(host._native_review_replies_owner,1)
     wait(function() return host._native_review_replies_owner.view~=replies end)
     replies=host._native_review_replies_owner.view
-    assert(#replies.result.items==40 and calls[1]==(continuing and 1 or 2))
+    assert(#replies.result.items==40 and calls[1]==(mode=='continuation' and 1 or 2))
+    if cut then assert(socket.gettime()-cut<4) end
     if continuing then
         assert(replies.tab_text=='Saved replies' and not replies.result.has_more and replies.focus_row==22
             and replies._review_scroll:getScrolledOffset().y==300)
@@ -151,9 +165,11 @@ assert(detail.text:find('部分书评附件暂无法显示',1,true));detail:onCl
 if mode=='online' or continuing then
     if continuing then view._review_scroll:setScrolledOffset({x=0,y=300}) end
     view._review_buttons[#view._review_buttons].callback()
+    local cut=disconnect and cut_connection(host._native_reviews_owner,0)
     wait(function() return host._native_reviews_owner.view~=view end)
     view=host._native_reviews_owner.view
     assert(#view.result.items==40 and calls[0]==2)
+    if cut then assert(socket.gettime()-cut<4);link_up=true end
     if continuing then
         assert(view.tab_text=='Saved latest reviews' and not view.result.has_more and view.focus_row==22
             and view._review_scroll:getScrolledOffset().y==300)

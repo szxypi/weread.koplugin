@@ -180,6 +180,26 @@ expect(filtered.data.mode=='five_stars' and #filtered.result.items==20 and not f
     'offline filter lost cached results or scope notice')
 UI.cancel(host)
 online=true
+UI.open(host,{book_id='42'},selected);schedule();tick()
+local before_drop=views[#views]
+local retained_items=source.fetch(nil,'42',40,before_drop.result.ids,selected)
+saved_reviews=retained_items
+before_drop._review_scroll={getScrolledOffset=function() return {x=0,y=300} end}
+before_drop.callbacks.on_load_more();schedule()
+local late_network=table.remove(started,1)
+local active=host._native_reviews_owner.context
+local stopped=cancellations
+online=false
+if active.on_disconnect then active.on_disconnect() end
+expect(cancellations==stopped+1 and #started==1 and host._native_reviews_owner.view==before_drop,
+    'disconnect did not stop the network worker and keep visible reviews during lookup')
+late_network.callback({ok=true,page=retained_items})
+tick()
+expect(views[#views].data.tab_text=='Saved latest reviews' and not views[#views].result.has_more
+    and #views[#views].result.items==40 and views[#views].data.scroll_offset.y==300,
+    'late network results interfered with the saved continuation or lost scroll')
+UI.cancel(host)
+online=true
 source.fetch=function(_,book,limit,previous,value)
     assert(book=='CB_Imported' and limit==20 and not previous and value==selected)
     return {items={{review_id='imported-review',rating=5}},ids={'imported-review'},limit=20,has_more=false}

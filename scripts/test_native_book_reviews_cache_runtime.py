@@ -50,6 +50,7 @@ def main():
     if args.public_stdin:env['WEREAD_PUBLIC_REVIEW_IMAGE']='1'
     marker=b'\nWEREAD_REVIEW_CACHE_UI='
     modes=[('online',2),('offline',0),('failure',1)]
+    if not args.public_stdin:modes.append(('disconnect',2))
     if not (args.thought or args.public_stdin):modes.extend([('skill_failure',0),('continuation',2)])
     for mode,requests in modes:
         result=subprocess.run([str(runtime/'luajit'),str(probe)],cwd=runtime,env=dict(env,WEREAD_REVIEW_CACHE_MODE=mode),
