@@ -5,6 +5,7 @@ local home,evidence=assert(os.getenv('KO_HOME')),assert(os.getenv('WEREAD_EVIDEN
 local signed_out=os.getenv('WEREAD_TEST_CACHED_SIGNED_OUT')=='1'
 local no_catalog=os.getenv('WEREAD_TEST_CACHED_NO_CATALOG')=='1'
 local full=os.getenv('WEREAD_TEST_CACHED_FULL')=='1'
+local alternate_full=os.getenv('WEREAD_TEST_CACHED_ALTERNATE_FULL')=='1'
 local incomplete=os.getenv('WEREAD_TEST_CACHED_INCOMPLETE')=='1'
 local damage=os.getenv('WEREAD_TEST_CACHED_DAMAGED') or ''
 local damaged=damage~=''
@@ -85,7 +86,8 @@ end
 if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_STALE')=='1' then
     local stale=os.getenv('WEREAD_TEST_CACHED_STALE')=='1'
     local persisted=assert(settings:get_book(book_id))
-    local path=assert(full and persisted.cached_full_book or persisted.cached_chapters[second_uid])
+    local path=assert(alternate_full and persisted.cached_file
+        or full and persisted.cached_full_book or persisted.cached_chapters[second_uid])
     if legacy_copies then load_legacy_chapter_map(path,persisted.cached_chapters['1']) end
     if stale then
         assert(persisted.unindexed_resume.raw_sha256~=string.rep('f',64))
@@ -100,6 +102,7 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
     local memory=ffi.C.mmap(nil,4096,3,0x21,-1,0);assert(memory~=ffi.cast('void *',-1))
     local requests=ffi.cast('int *',memory);requests[0]=0
     function Client:request() requests[0]=requests[0]+1;error('offline reopen attempted a network request') end
+    require('ui/network/manager').isConnected=function() return false end
     local UI=require('ui/uimanager');UI:setRunForeverMode();UI:setInputTimeout(0)
     local socket=require('socket');local FM=require('apps/filemanager/filemanager')
     FM:showFiles(home);UI:shiftScheduledTasksBy(-1e9);UI:handleInput()
@@ -242,6 +245,7 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
         UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01);assert(socket.gettime()<deadline,'bookshelf reopen timed out')
     end
     local reader=Reader.instance
+    assert(not reader.weread:isNetworkConnected())
     if signed_out then assert(not reader.weread.settings:get_auth_scope()
         and not reader.weread.library_db:accountKey(), 'new-process reader was not signed out') end
     assert(reader.document:isXPointerInCurrentPage(xpointer),'reopened chapter lost its saved page')
@@ -314,17 +318,23 @@ book.cached_file=book.cached_chapters['1']
 if full then
     local full_sources=incomplete and {['1']=sources['1']} or sources
     local full_chapters=long_full and chapters or {chapters[1],chapters[2]}
-    if damaged then
+    if damaged or alternate_full then
         local middle=chapters[3]
         local uid=middle.chapterUid
         local raw='<html><body><p>Searchable amberneedle in the damaged synthetic chapter</p></body></html>'
         bodies[uid]=raw
         sources[uid]=assert(Source.capture(book,middle,raw,'web_xhtml'))
-        full_chapters={chapters[1],middle,chapters[2]}
+        full_chapters=alternate_full and {chapters[1],middle} or {chapters[1],middle,chapters[2]}
+    end
+    if alternate_full then
+        local extra={chapterUid='4',chapterIdx=4,title='备用副本章节',wordCount=1000}
+        local raw='<html><body><p>Only the alternate EPUB contains this amberneedle.</p></body></html>'
+        chapters[4]=extra;bodies['4']=raw
+        sources['4']=assert(Source.capture(book,extra,raw,'web_xhtml'))
     end
     book.cached_full_book=assert(Content.save_book_epub(settings,book,full_chapters,bodies,
         'cached-search-full',{},nil,nil,Identity.capture(book),full_sources))
-    if damaged then
+    if damaged or alternate_full then
         local fixture=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))..'epub_member_damage.lua'
         local path=book.cached_full_book
         local broken=path:gsub('%.epub$','-damaged.epub')
@@ -333,7 +343,8 @@ if full then
         dofile(fixture)(path,broken,member,false)
         book.cached_full_book=broken
     end
-    book.cached_file=book.cached_full_book
+    book.cached_file=alternate_full and assert(Content.save_book_epub(settings,book,{chapters[3],chapters[2],chapters[4]},bodies,
+        'cached-search-alternate-full',{},nil,nil,Identity.capture(book),sources)) or book.cached_full_book
     if not dual then book.cached_chapters={} end
 end
 if no_catalog then
@@ -367,13 +378,14 @@ local ffi=require('ffi')
 pcall(ffi.cdef,'void *mmap(void *, unsigned long, int, int, int, long);')
 local memory=ffi.C.mmap(nil,4096,3,0x21,-1,0);assert(memory~=ffi.cast('void *',-1))
 local requests=ffi.cast('int *',memory);requests[0]=0
-if long_full or damaged then
+if long_full or damaged or alternate_full then
     requests[1]=0
     local Archive=require('weread.lib.source_archive')
     local read_batch=Archive.read_batch
-    function Archive.read_batch(...)
+    function Archive.read_batch(file,...)
         requests[1]=requests[1]+1
-        local members=read_batch(...)
+        if alternate_full and file==book.cached_file then requests[5]=requests[5]+1 end
+        local members=read_batch(file,...)
         if not members then requests[4]=requests[4]+1 end
         return members
     end
@@ -398,7 +410,7 @@ end
 local UI=require('ui/uimanager');UI:setRunForeverMode();UI:setInputTimeout(0)
 local socket=require('socket')
 local reader=require('apps/reader/readerui'):new{dimen=Device.screen:getSize(),
-    document=require('document/documentregistry'):openDocument(book.cached_file)}
+    document=require('document/documentregistry'):openDocument(alternate_full and book.cached_full_book or book.cached_file)}
 UI:show(reader);UI:shiftScheduledTasksBy(-1e9);UI:handleInput()
 local function wait(predicate)
     local deadline=socket.gettime()+(long_full and 160 or 45)
@@ -412,6 +424,11 @@ if signed_out then
     assert(not plugin.settings:get_auth_scope() and not plugin.library_db:accountKey(), 'mock session was not signed out')
 end
 plugin.isNetworkOnline=function() return restore_catalog end;plugin.isNetworkConnected=plugin.isNetworkOnline
+if alternate_full and not no_catalog then
+    wait(function() return plugin.progress_sync.current_book_id==book_id end)
+    local startup_notice=UI:getTopmostVisibleWidget()
+    if startup_notice and startup_notice~=reader then UI:close(startup_notice) end
+end
 assert(plugin:showEndOfBookDialog(book_id))
 wait(function() return not plugin._cached_chapter_open end)
 local quick=assert(UI:getTopmostVisibleWidget());local button
@@ -511,6 +528,7 @@ local unavailable=(no_catalog or long_full) and 0 or #chapters-2
 local checked=long_full or (limit_test and 1 or count)
 if legacy_copies then unavailable=1 end
 if damage=='body' then unavailable,checked=1,3 end
+if alternate_full then count,unavailable,checked=4,0,4 end
 assert(#owner.value==count and owner.checked==checked and owner.missing==unavailable,
     'downloaded search lost healthy results or misreported coverage')
 if legacy_copies then
@@ -630,7 +648,20 @@ if restore_catalog then
         rescan=true,cancel_safe=true,missing=total-2,pending_preserved=true}))
     os.exit(0)
 end
-if full and no_catalog then
+if alternate_full then
+    local ids={}
+    for _,hit in ipairs(owner.value) do
+        assert(not ids[hit.chapter_uid],'overlapping copies yielded duplicate search hits')
+        ids[hit.chapter_uid]=true
+    end
+    assert(ids['1'] and ids[second_uid] and ids['3'] and ids['4'],
+        'search did not cover the independent chapters and the damaged member')
+    if no_catalog then
+        assert(owner.discovered and requests[5]>0,'missing catalog did not use the alternate EPUB index and batch')
+    else
+        assert(owner.catalog and owner.titles[second_uid]=='合成第二章','search did not preserve the saved catalog')
+    end
+elseif full and no_catalog then
     local partial_index=incomplete or damage=='metadata'
     assert(owner.discovered and owner.discovery_incomplete==partial_index
         and owner.queue[long_full or checked].uid==target_uid)
@@ -643,8 +674,11 @@ if full and no_catalog then
     end
 end
 UI:forceRePaint();Device.screen:shot(evidence..'/cached-search-results.png')
-local expected=owner.value[count].offset
 local target=owner.value[count];local selected
+if alternate_full then
+    for _,hit in ipairs(owner.value) do if hit.chapter_uid==target_uid then target=hit;break end end
+end
+local expected=target.offset
 local label=owner.titles[target.chapter_uid]..' · '..target.context
 for _i,item in ipairs(owner.menu.item_table) do if item.text==label then selected=item end end
 assert(selected,'cached search result missing');owner.menu:onMenuSelect(selected)
@@ -652,7 +686,8 @@ wait(function()
     local instance=require('apps/reader/readerui').instance
     if instance and instance.weread then reader=instance;plugin=instance.weread end
     local held=reader and plugin.progress_sync and plugin.progress_sync:current_source_target()
-    return reader and reader.document and reader.document.file==(full and book.cached_full_book or book.cached_chapters[second_uid])
+    local expected_file=alternate_full and book.cached_file or full and book.cached_full_book or book.cached_chapters[second_uid]
+    return reader and reader.document and reader.document.file==expected_file
         and plugin.source_navigation and plugin.source_navigation.state=='ready'
         and held and held.chapter_uid==target_uid and held.chapter_offset==expected
 end)
@@ -688,5 +723,5 @@ if long_full then
 end
 print('\nWEREAD_CACHED_SEARCH_UI='..require('json').encode({result='PASS',results=count,unavailable=unavailable,
     navigation=true,cancel_resume=true,signed_out=signed_out,imported=imported,no_catalog=no_catalog,
-    full=full,incomplete=incomplete,dual=dual,ignore_ascii_case=ignore_case,legacy_copies=legacy_copies}))
+    full=full,incomplete=incomplete,dual=dual,ignore_ascii_case=ignore_case,legacy_copies=legacy_copies,alternate_full=alternate_full}))
 os.exit(0)

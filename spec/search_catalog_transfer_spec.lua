@@ -71,6 +71,15 @@ local restored=read(write(discovered,previous),3,previous)
 assert(restored.discovered and restored.queue[1].archive.uid=='1' and restored.queue[1].paths==previous[1].paths)
 assert(restored.queue[2].title=='New chapter' and restored.queue[2].paths[1]=='/book.epub')
 
+local copies={{uid='1',title='Mapped',paths={'/chapter.epub','/book.epub','/backup.epub'}}}
+local alternate={queue={{uid='1',title='Mapped',archive={uid='1',copy=2}},
+    {uid='2',title='From backup',archive={uid='2',copy=2}}},
+    full='/book.epub',alternate_full='/backup.epub',missing=0,total=2,discovered=true,discovery_incomplete=false}
+local merged=read(write(alternate,copies),7,copies)
+assert(merged.alternate_full=='/backup.epub' and merged.queue[1].archive.copy==2)
+assert(table.concat(merged.queue[1].paths,',')=='/chapter.epub,/backup.epub,/book.epub')
+assert(table.concat(merged.queue[2].paths,',')=='/backup.epub,/book.epub')
+
 local valid_header=record('h',{chapters=1})
 local valid_row=record('c',catalog[2])
 local too_many={}
