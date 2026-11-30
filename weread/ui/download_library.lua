@@ -364,7 +364,16 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
     local dialog
     local function plan_current() return current() and Popup.current(view,menu) end
     local function ready() return plan_current() and Popup.current(menu,nil) end
-    local function finished(ok)
+    local function interrupted()
+        if not ready() then return end
+        show_plan_actions(host,entry,view,menu,current,changed,reload,discard)
+        host:showTransientInfo(_('Connect to continue the download. You can still read saved chapters.'),3)
+    end
+    local function catalog_unavailable(_,disconnected)
+        if disconnected then interrupted();return true end
+    end
+    local function finished(ok,value)
+        if not ok and value=='offline' then interrupted();return end
         if not ok or not ready() then return end
         local position=view:getBrowsePosition()
         Popup.close(view)
@@ -423,7 +432,7 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
         buttons={
             {{text=_('Continue download'),callback=action(function()
                 local resume=entry.kind=='selected' and host.confirmResumeSelectedChapters or host.confirmDownloadAllChapters
-                if ready() then resume(host,entry.book,entry.record,finished,ready) end
+                if ready() then resume(host,entry.book,entry.record,finished,ready,catalog_unavailable) end
             end,true)}},
             {{text=_('Read saved chapters'),callback=action(read_saved)}},
             {{text=_('Build EPUB offline'),callback=action(build_offline)}},
@@ -431,7 +440,7 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
     else
         buttons={
             {{text=_('Continue download'),callback=action(open({
-                batch=true,resume_plan=entry.record,on_batch_complete=finished,
+                batch=true,resume_plan=entry.record,on_batch_complete=finished,on_resume_interrupted=interrupted,
             }),true)}},
             {{text=_('Saved E-Ink chapters'),callback=action(open({cached=true,saved_plan=entry.record}))}},
         }

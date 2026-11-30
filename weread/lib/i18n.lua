@@ -1932,6 +1932,7 @@ local zh = {
     ["Continue downloading %1 selected chapters as separate EPUBs?"] = "继续将所选 %1 章分别下载为 EPUB？",
     ["Build EPUB offline"] = "离线生成 EPUB",
     ["Connect to continue the download. You can still read saved chapters."] = "请联网后继续下载。已保存的章节仍可阅读。",
+    ["Connection interrupted while loading the chapter list."] = "加载章节目录时连接已中断。",
     ["Unfinished EPUB downloads keep their saved chapters and catalog."] = "未完成的 EPUB 下载会保留已保存的章节和目录。",
     ["Read saved chapters"] = "阅读已保存章节",
     ["No verified chapters are available to read offline."] = "暂无通过校验、可离线阅读的章节。",

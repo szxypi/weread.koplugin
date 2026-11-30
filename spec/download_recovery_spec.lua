@@ -273,6 +273,12 @@ local entry={kind='standard',book={bookId='900001',title='Saved book'},record=sa
 local function current() return true end
 local local_job=assert(Recovery.cachedTargets(host,entry,current),'matching file catalog did not override outdated SQLite data')
 assert(#local_job.chapters==2 and local_job.book.bookVersion==7)
+state.connected=false
+local launch_count,offline_reason=state.starts,nil
+assert(not Recovery.start(host,local_job.book,local_job.chapters,'full',{resume_plan=saved,
+    on_complete=function(ok,reason) assert(not ok);offline_reason=reason end}))
+assert(offline_reason=='offline' and state.starts==launch_count and not host._full_download_recovery,
+    'confirming a resume after disconnect started an online download')
 assert(Recovery.start(host,local_job.book,local_job.chapters,'full',{local_only=true,resume_plan=local_job.plan}))
 local options=state.job.options
 assert(options.local_only and not options.full_auth_recovery and not options.manual_auth_recovery)
@@ -283,6 +289,7 @@ state.epoch=2
 assert(not Recovery.cachedTargets(host,{kind='standard',book=entry.book,record={revision=string.rep('b',32)}},current))
 
 require('weread.lib.shelf_source').web_access=function() return true end
+state.connected=true
 local scoped=Plan:new(host.library_db,scope,'standard'):catalogSlot(catalog)
 saved.slot=scoped
 host.library_db.getProfileState=function(_,key)

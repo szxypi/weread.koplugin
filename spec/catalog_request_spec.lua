@@ -95,6 +95,24 @@ for _,change in ipairs({'cancel','page','account','view','closed','cookie','book
 end
 host=fixture();local late=state.worker;Catalog.cancel(host);late.done(late.task())
 assert(state.callbacks==0 and not host._catalog_request,'cancelled worker delivered a result')
+local interrupted,notice
+host,book,old=fixture(nil,function(message,disconnected) notice,interrupted=message,disconnected;return true end)
+late=state.worker
+Catalog.network_disconnected(host);Catalog.network_disconnected(host);late.done(late.task())
+assert(interrupted and notice=='Connection interrupted while loading the chapter list.'
+    and state.cancels==1 and state.errors==0 and state.callbacks==0 and not host.busy_message
+    and not host._catalog_request and book.chapters==old,'disconnect accepted a late catalog or changed saved chapters')
+host=fixture()
+state.catalog_error='book_reading/web_expired';run()
+local interrupted_renewal=assert(request)
+Catalog.network_disconnected(host)
+assert(not request and not interrupted_renewal.guard() and not host._catalog_request and not host.busy_message)
+interrupted_renewal.callback(true,{revision=string.rep('a',64)})
+assert(state.starts==1 and state.callbacks==0 and state.errors==1,'disconnected renewal resumed the catalog')
+local cached_request={}
+host._catalog_request=cached_request
+Catalog.network_disconnected(host)
+assert(host._catalog_request==cached_request,'disconnect stopped a local catalog read')
 local cancelled=0
 local function on_cancel() cancelled=cancelled+1 end
 local _,cancel

@@ -187,6 +187,11 @@ function M.view_changed(host)
     if ctx and ctx.reader_current and not ctx.reader_current() then M.cancel(host) end
 end
 
+function M.network_disconnected(host)
+    local ctx=host._native_direct_reading
+    if ctx and ctx.phase=='catalog' and ctx.on_resume_interrupted then ctx.on_resume_interrupted() end
+end
+
 function M.start(host,book,view,options)
     local from_reader=type(options)=='table' and options.from_reader==true
     local shelf_current=type(options)=='table' and options.shelf_current
@@ -301,6 +306,13 @@ function M.start(host,book,view,options)
     end
     local function view_current()
         return worker_view_current() and (not reader_current or reader_current())
+    end
+    if resume_plan and type(options.on_resume_interrupted)=='function' then
+        ctx.on_resume_interrupted=function()
+            local live=view_current()
+            M.cancel(host)
+            if live and origin_current() then options.on_resume_interrupted() end
+        end
     end
     local function saved_unavailable()
         M.cancel(host)
@@ -735,6 +747,7 @@ function M.start(host,book,view,options)
         end
     end
     local function start_batch(range)
+        if ctx.on_resume_interrupted and not connected(host) then ctx.on_resume_interrupted();return end
         ctx.batch_range=range
         ctx.batch_progress=nil
         ctx.phase='batch';host._native_direct_worker.timeout=3600

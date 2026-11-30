@@ -170,14 +170,26 @@ return function(host,evidence)
     assert(native_notice==tr('Could not load the E-Ink chapter list. Check the connection and try again.')
         and view._shelf_popup==menu and not menu._shelf_popup and not host._native_direct_reading)
     native_notice=nil
-    menu:onMenuSelect(menu.item_table[1])
+    Catalog.read=function() socket.sleep(5);return catalog end
+    local expected=assert(batch_store:read('42',current))
+    action(1,'Continue download')
+    pump(function() return host._native_direct_reading and host._native_direct_worker.job end)
+    local pid=host._native_direct_worker.job.pid
+    host.isNetworkConnected=function() return false end
+    host:onNetworkDisconnected()
     actions=assert(menu._shelf_popup)
+    assert(native_notice==tr('Connect to continue the download. You can still read saved chapters.')
+        and view._shelf_popup==menu and not host._native_direct_reading and not host.busy_message)
+    assert(batch_store:read('42',current).revision==expected.revision)
+    pump(function() return require('ffi/util').isSubProcessDone(pid) end)
+    native_notice=nil
     assert(actions.buttons[2][1].text==tr('Saved E-Ink chapters'))
     actions.buttons[2][1].callback()
     pump(function() return native_notice end)
     assert(native_notice==tr('No saved E-Ink chapters are available in this download range.')
         and view._shelf_popup==menu and not menu._shelf_popup)
 
+    host.isNetworkConnected=function() return true end
     Catalog.read=function() return catalog end
     local Batch=require('weread.lib.native_direct_batch')
     local batch_run=Batch.run
@@ -189,6 +201,15 @@ return function(host,evidence)
     pump(function() return host._native_direct_reading and host._native_direct_reading.confirm end)
     local resume_dialog=host._native_direct_reading.confirm
     assert(view._shelf_popup==menu and resume_dialog.choice1_text==tr('Continue download'))
+    host.isNetworkConnected=function() return false end
+    host:onNetworkDisconnected()
+    resume_dialog.choice1_callback()
+    assert(not host._native_direct_reading and not host._native_direct_worker.job
+        and menu._shelf_popup and batch_store:read('42',current).revision==expected.revision)
+    Popup.close(menu);host.isNetworkConnected=function() return true end
+    action(1,'Continue download')
+    pump(function() return host._native_direct_reading and host._native_direct_reading.confirm end)
+    resume_dialog=host._native_direct_reading.confirm
     resume_dialog.choice1_callback()
     UI:close(resume_dialog)
     pump(function() return host.shelf_view~=view and not host._download_library_job end)

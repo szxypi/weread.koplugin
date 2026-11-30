@@ -43,6 +43,11 @@ function M.cancel(host,view)
     if ctx.on_cancel then ctx.on_cancel() end
 end
 
+function M.network_disconnected(host)
+    local ctx=host._catalog_request
+    if ctx and ctx.on_network_disconnected then ctx.on_network_disconnected() end
+end
+
 -- Recover the catalog without installing it as the book's current edition.
 function M.start_saved(host,book,current,callback,on_missing)
     local Access=require('weread.lib.read_access')
@@ -110,9 +115,9 @@ end
 
 function M.start(host,book,callback,options)
     options=options or {}
-    local function report_unavailable(message)
+    local function report_unavailable(message,disconnected)
         local notice=_(message or 'Could not load this book’s chapter list. Check your connection and login, then try again.')
-        if not options.on_unavailable or not options.on_unavailable(notice) then host:showInfo(notice) end
+        if not options.on_unavailable or not options.on_unavailable(notice,disconnected) then host:showInfo(notice) end
     end
     M.cancel(host)
     local valid,id=pcall(ReaderContext.book_id,book)
@@ -136,11 +141,14 @@ function M.start(host,book,callback,options)
             and (not ctx.chapter_view or host._chapter_list_view==ctx.chapter_view and not ctx.chapter_view._catalog_closed)
             and host.settings:auth_scope_matches(scope) and host.settings:get('api_key','')==ctx.api_key
     end
-    local function fail(message)
+    local function fail(message,disconnected)
         if host._catalog_request~=ctx then return end
         if not current() then cancel();return end
         release(host,ctx)
-        report_unavailable(message)
+        report_unavailable(message,disconnected)
+    end
+    ctx.on_network_disconnected=function()
+        fail('Connection interrupted while loading the chapter list.',true)
     end
     host:showBusy(_('Loading chapter list...'),cancel)
     ctx.busy=host.busy_message

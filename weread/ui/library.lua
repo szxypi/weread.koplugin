@@ -2522,10 +2522,15 @@ local function fetch_chapter_list(self, book, callback, force_refresh, request_c
     local function current() return page_current() and (not request_current or request_current()) end
     local link_only=request_current~=nil
     local chapter_view = force_refresh and self._chapter_list_view or nil
+    local function disconnected()
+        local message=_('Connection interrupted while loading the chapter list.')
+        if not on_unavailable or not on_unavailable(message,true) then self:showInfo(message) end
+    end
     local queued=self:runOnlineTask(_("Loading chapter list..."), function()
         local same_id,current_id=pcall(reader_context.book_id,book)
         if not same_id or current_id~=requested_id or not current()
             or chapter_view and (self._chapter_list_view~=chapter_view or chapter_view._catalog_closed) then return end
+        if link_only and not require('weread.lib.network_link').available(self) then disconnected();return end
         require('weread.ui.catalog_request').start(self,book,function(chapters,version)
             if #chapters==0 and on_unavailable and on_unavailable(failed_label) then return end
             local indexes = self.settings:get_book_indexes()
@@ -2560,7 +2565,7 @@ local function fetch_chapter_list(self, book, callback, force_refresh, request_c
     end,nil,link_only and {link_only=true,silent_offline=on_unavailable~=nil} or nil)
     if queued==false and on_unavailable and current() then
         local message=_('No saved chapter list. Connect to load it.')
-        if not on_unavailable(message) then self:showInfo(message) end
+        if not on_unavailable(message,true) then self:showInfo(message) end
     end
 end
 
@@ -4260,7 +4265,7 @@ function M:downloadChapterAndRead(book, chapter, on_downloaded, current, confirm
     })
 end
 
-function M:confirmDownloadAllChapters(book, resume_plan, on_complete, resume_current)
+function M:confirmDownloadAllChapters(book, resume_plan, on_complete, resume_current, on_unavailable)
     self:loadChapters(book, function(chapters,version)
         local target=book
         if version~=nil then
@@ -4274,10 +4279,10 @@ function M:confirmDownloadAllChapters(book, resume_plan, on_complete, resume_cur
             confirmation_text = T(prompt, tostring(#chapters)), resume_plan=resume_plan, on_complete=on_complete,
             recovery_current=resume_current,
         })
-    end,resume_plan~=nil,nil,resume_current)
+    end,resume_plan~=nil,nil,resume_current,on_unavailable)
 end
 
-function M:confirmResumeSelectedChapters(book, reference, on_complete, resume_current)
+function M:confirmResumeSelectedChapters(book, reference, on_complete, resume_current, on_unavailable)
     local current=resume_current or require('weread.ui.page_scope').capture(self,self.shelf_view)
     self:loadChapters(book,function(chapters,version)
         if not current() then return end
@@ -4291,7 +4296,7 @@ function M:confirmResumeSelectedChapters(book, reference, on_complete, resume_cu
             recovery_current=resume_current,
             confirmation_text=T(_('Continue downloading %1 selected chapters as separate EPUBs?'),tostring(#selected)),
         })
-    end,true,nil,resume_current)
+    end,true,nil,resume_current,on_unavailable)
 end
 
 -- Annotation matching is a reading action, shared by all download forms.

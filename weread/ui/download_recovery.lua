@@ -286,6 +286,11 @@ function M.start(host,book,chapters,suffix,options)
     local catalog=Reading.catalog(chapters)
     local scope=host.settings:get_auth_scope()
     local local_only=options.local_only==true
+    if options.resume_plan and not local_only and not Link.available(host) then
+        if type(options.on_complete)=='function' then options.on_complete(false,'offline')
+        else host:showOffline(_('Continue download')) end
+        return false
+    end
     if not id or not catalog or not scope or not (local_only or Source.web_access(host.settings)) then
         if options.resume_plan then host:showInfo(_(options.separate_chapters and selection_changed or resume_changed));return false end
         return host.downloader:start(book,chapters,suffix,options)

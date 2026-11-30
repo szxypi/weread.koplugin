@@ -159,11 +159,18 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 return total
             end
             if interruption=='service' or interruption=='selection' then
-                local original_info,original_online=host.showInfo,host.isNetworkOnline
-                local resume_notice
+                local original_info,original_online,original_transient=host.showInfo,host.isNetworkOnline,host.showTransientInfo
+                local resume_notice,disconnect_notice
                 host.showInfo=function(_,text) resume_notice=text end
+                host.showTransientInfo=function(_,text) disconnect_notice=text end
                 host.isNetworkOnline=function() error('resuming a saved task did an online probe in the interface') end
                 local catalog_path='/web/book/chapterInfos'
+                local function catalog_pending()
+                    for target,n in pairs(request('/__state').active_requests) do
+                        if n>0 and target:find(catalog_path,1,true) then return true end
+                    end
+                    return false
+                end
                 local catalogs,renewals,bodies=count(catalog_path),count('/web/login/renewal'),count(path)
                 request('/__control',{match=catalog_path,times=1,status=selected and 429 or 503})
                 local options,queue,task=actions()
@@ -184,16 +191,44 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
                 local Popup=require('weread.ui.shelf_popup')
                 Popup.close(queue)
 
+                local catalogs_before_disconnect=count(catalog_path)
+                request('/__control',{match=catalog_path,times=0,delay=1})
+                queue:onMenuSelect(task)
+                queue._shelf_popup.buttons[1][1].callback()
+                pump(catalog_pending)
+                local worker=assert(host._catalog_request_worker)
+                local pid=assert(worker.job).pid
+                local page=queue.page
+                set_offline(true)
+                host:onNetworkDisconnected()
+                local resumed_actions=assert(queue._shelf_popup)
+                assert(disconnect_notice==tr('Connect to continue the download. You can still read saved chapters.')
+                    and host.shelf_view==owner and owner._shelf_popup==queue and queue.page==page
+                    and not host._catalog_request and not host.busy_message and not worker.job
+                    and not host.downloader._active_job)
+                assert(count(path)==bodies and store:read(id,current,slot).revision==plan.revision)
+                pump(function()
+                    return require('ffi/util').isSubProcessDone(pid) and count(catalog_path)==catalogs_before_disconnect+1
+                end)
+                assert(resumed_actions.buttons[2][1].text==tr('Read saved chapters'))
+                local after_disconnect=server_requests()
+                resumed_actions.buttons[2][1].callback()
+                pump(function() return queue._shelf_popup and queue._shelf_popup.item_table end)
+                assert(#queue._shelf_popup.item_table==committed and server_requests()==after_disconnect)
+                Popup.close(queue);set_offline(false)
+                host.isNetworkOnline=function() error('resuming a saved task did an online probe in the interface') end
+
+                local catalogs_before_close=count(catalog_path)
                 request('/__control',{match=catalog_path,times=0,delay=.5})
                 queue:onMenuSelect(task)
                 queue._shelf_popup.buttons[1][1].callback()
-                pump(function() return host._catalog_request end)
+                pump(catalog_pending)
                 Popup.close(owner)
-                pump(function() return not host._catalog_request end)
+                pump(function() return not host._catalog_request and count(catalog_path)==catalogs_before_close+1 end)
                 assert(not host.downloader._active_job and count(path)==bodies
                     and store:read(id,current,slot).revision==plan.revision,'closed download queue accepted a later resume')
                 request('/__control',{match='',times=0,delay=0})
-                host.showInfo,host.isNetworkOnline=original_info,original_online
+                host.showInfo,host.isNetworkOnline,host.showTransientInfo=original_info,original_online,original_transient
             end
             if failed_resume then
                 local first_chapter=job.chapters[1]
