@@ -37,6 +37,18 @@ end
 local function valid_digest(value)
     return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil
 end
+local function current_position_saved(reader)
+    local config=reader.doc_settings
+    if not config then return true end
+    local pointer=config:readSetting('last_xpointer')
+    if pointer~=nil then
+        if not valid_pointer(pointer) then return false end
+        local ok,found=pcall(reader.document.isXPointerInDocument,reader.document,pointer)
+        return ok and found==true
+    end
+    local percent=config:readSetting('last_percent')
+    return type(percent)=='number' and percent>=0 and percent<=1
+end
 
 local function matches_document(document,entry)
     local identity=Identity.read_document(document,entry.book_id)
@@ -236,6 +248,7 @@ local function open(host,book,id,view,view_current,detail)
     if not M.can_resume(host,book,id) or type(view_current)~='function' then return false end
     local scope=host.settings:get_auth_scope();local owner=account(host,scope)
     local pointer=book.native_home_resume
+    local has_backup=valid_pointer(pointer.xpointer) and valid_digest(pointer.render_sha256)
     M.cancel(host)
     local ctx={scope=scope,owner=owner,view=view,shelf_owner=not detail and view or nil,
         session=host._reader_session_gen or 0,pointer=pointer}
@@ -259,9 +272,9 @@ local function open(host,book,id,view,view_current,detail)
         local file_id=pointer.entry.file_id
         if not Cache.valid_entry(pointer.entry,id,scope.vid) or type(file_id)~='string' or #file_id~=64
             or not file_id:match('^[a-f0-9]+$') then return {error='invalid_pointer'} end
-        local value=Cache.open(host.settings,scope.vid,id,pointer.entry,current)
+        local value=Cache.open(host.settings,scope.vid,id,pointer.entry,current,false,has_backup)
         if value and value.file_id==file_id then return value end
-        if valid_pointer(pointer.xpointer) and valid_digest(pointer.render_sha256) then
+        if has_backup then
             local rows=Cache.list(host.settings,scope.vid,id,current,pointer.entry.chapter_uid,function(candidate)
                 return candidate.key==pointer.entry.key and candidate.copy~=pointer.entry.copy
                     and candidate.book_version==pointer.entry.book_version and candidate.source_sha256==pointer.entry.source_sha256
@@ -302,10 +315,9 @@ local function open(host,book,id,view,view_current,detail)
             or value.file_id~=pointer.entry.file_id or value.book_version~=pointer.entry.book_version
             or value.source_sha256~=pointer.entry.source_sha256
             or alternate and (not Cache.valid_entry(entry,id,scope.vid) or not same_content(pointer.entry,entry)
-                or entry.copy==pointer.entry.copy or not valid_pointer(pointer.xpointer)
-                or value.render_sha256~=pointer.render_sha256) then fail();return end
+                or entry.copy==pointer.entry.copy or not has_backup or value.render_sha256~=pointer.render_sha256) then fail();return end
         local path=value.path
-        local function resume_copy(reader)
+        local function resume_position(reader)
             local active=reader and reader.weread
             local document=reader and reader.document
             if not active or active.ui~=reader or not document or document.file~=path or account(active,scope)~=owner
@@ -313,6 +325,9 @@ local function open(host,book,id,view,view_current,detail)
             local proof=active._native_home_verified_open
             if not proof or not same_reader(active,proof) or not same_content(proof.entry,entry) or proof.entry.copy~=entry.copy then return end
             proof.render_sha256=value.render_sha256
+            -- The same file can also be read outside this shortcut. Keep its
+            -- current KOReader position whenever that position is usable.
+            if not alternate and current_position_saved(reader) then return end
             local xpointer=pointer.xpointer
             local ok,found=pcall(document.isXPointerInDocument,document,xpointer)
             local position=require('weread.lib.reader_position')
@@ -335,7 +350,8 @@ local function open(host,book,id,view,view_current,detail)
             active:showInfo(_('Could not confirm the saved offline position. Please check the current page.'))
         end
         M.cancel(host)
-        host:openFile(path,M.for_verified_open(path,entry,scope,alternate and resume_copy or nil))
+        local restore=has_backup and value.render_sha256==pointer.render_sha256
+        host:openFile(path,M.for_verified_open(path,entry,scope,restore and resume_position or nil))
     end)
     if not ok or not started then fail();return false end
     return true

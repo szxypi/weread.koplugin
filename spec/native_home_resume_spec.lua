@@ -20,7 +20,7 @@ package.preload['weread.lib.native_direct_cache']=function() return {
                 render_sha256=alternate_digest},alternate
         end
         if exists and vid=='123' and id=='42' and value.key==entry.key and current() then
-            return {path=path,book_version=2,file_id=entry.file_id,source_sha256=entry.source_sha256} end
+            return {path=path,book_version=2,file_id=entry.file_id,source_sha256=entry.source_sha256,render_sha256=current_digest} end
     end,
     list=function(_,vid,id,current,uid,matches)
         assert(vid=='123' and id=='42' and uid=='1' and current())
@@ -212,5 +212,20 @@ for _,change in ipairs({'rendered','position','replacement'}) do
     elseif change=='replacement' then alternate_digest=nil end
     job.callback(proof)
     expect(not s.path and (change=='position' and s.message or host.alternatives),'stale or different duplicate opened: '..change)
+end
+for _,case in ipairs({'missing','invalid','native','percent','mismatched'}) do
+    host,s=fixture();current_digest=digest
+    assert(Resume.record(host));s.finish(1);host.ui.document.location={xpointer='/chapter/backup'}
+    assert(Resume.record_closed(host));host.shelf_view=view
+    local config={last_xpointer=case=='invalid' and '/chapter/deleted' or case=='native' and '/chapter/newer' or nil,
+        last_percent=case=='percent' and 0 or nil}
+    host.ui.weread=host
+    host.ui.doc_settings={readSetting=function(_,name) return config[name] end}
+    function host.ui.document:isXPointerInDocument(candidate) return candidate~='/chapter/deleted' end
+    if case=='mismatched' then current_digest=string.rep('e',64) end
+    assert(Resume.open(host,s.book,'42',view,function() return true end));s.finish(2)
+    assert(s.path==path and s.opened);s.opened(host.ui)
+    local at=(case=='missing' or case=='invalid') and '/chapter/backup' or nil
+    expect(host.ui.at==at and not s.message,'sidecar recovery used the wrong page: '..case)
 end
 print('PASS: native home recording and verified offline resume ('..checks..' checks)')

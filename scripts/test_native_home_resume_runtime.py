@@ -218,7 +218,7 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
 
 def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoint_retry_only=False,
         catalog_selection_only=False, mixed_navigation_only=False, paused_resume_only=False, archive=None,
-        duplicate_only=False):
+        duplicate_only=False, sidecar_only=False):
     standard_modes = ('standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads')
     paused_cases = ('paused_home_standard', 'paused_home_selected', 'paused_home_damaged', 'paused_downloads_mixed',
                     'paused_home_index', 'paused_home_index_selected', 'paused_home_index_incomplete',
@@ -251,7 +251,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                                check=True, capture_output=True)
             for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
                 if not (offline_fallback_only or checkpoint_retry_only or catalog_selection_only or mixed_navigation_only
-                        or paused_resume_only or duplicate_only):
+                        or paused_resume_only or duplicate_only or sidecar_only):
                     for entry in ('details_txt_start', 'shelf_txt_start', 'details_txt_exact', 'shelf_txt_exact',
                                   'shelf_txt_missing', 'details_txt_wrong', 'details_txt', 'shelf_txt', 'details_preferred',
                                   'shelf_preferred', 'details', 'details_exact', 'details_new', 'catalog', 'catalog_pending',
@@ -284,8 +284,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                                            capture_output=True, timeout=150)
                     prepared = frame(child, 'WEREAD_DIRECT_NAV_PREPARED=')
                     path, alternative = Path(prepared['37']), Path(prepared['38'])
-                    if duplicate_only:
-                        duplicate = Path(prepared['duplicate'])
+                    if duplicate_only or sidecar_only:
                         before = (list(server.chapters), server.progress_requests, server.tar_requests, server.image_requests)
                         def reader(mode, chosen, **options):
                             payload = dict(mode=mode, path=str(chosen), alternative=str(alternative), **options)
@@ -293,6 +292,16 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                                                      str(REPO)], input=json.dumps(payload), text=True, env=env, cwd=runtime,
                                                     capture_output=True, timeout=150)
                             assert frame(result, 'WEREAD_NATIVE_HOME=', mode) == dict(ok=True, mode=mode, network_blocked=True)
+                        if sidecar_only:
+                            primary = path.read_bytes()
+                            reader('record', path, sidecar=True)
+                            for mode in ('sidecar_missing', 'sidecar_newer', 'sidecar_invalid'):
+                                reader(mode, path)
+                            assert path.read_bytes() == primary and server.valid and not server.leaked
+                            assert before == (server.chapters, server.progress_requests, server.tar_requests, server.image_requests)
+                            print(f'PASS: offline position recovery, bookmark, and newer page at {width}x{height}', flush=True)
+                            continue
+                        duplicate = Path(prepared['duplicate'])
                         reader('record', path, duplicate=True)
                         damaged = b'damaged original chapter'
                         path.write_bytes(damaged)
@@ -404,7 +413,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
         if mixed_navigation_only:
             print('PASS: E-Ink reader opened adjacent chapters from paused full and selected downloads at both sizes')
             return
-        if duplicate_only:
+        if duplicate_only or sidecar_only:
             return
         if paused_resume_only:
             print('PASS: home and Downloads recovered paused chapters and indexed positions, and rejected invalid catalogs at both sizes')
@@ -459,6 +468,8 @@ if __name__ == '__main__':
     modes.add_argument('--mixed-navigation-only', action='store_true')
     modes.add_argument('--paused-resume-only', action='store_true')
     modes.add_argument('--duplicate-only', action='store_true')
+    modes.add_argument('--sidecar-only', action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(), args.read_entries_only, args.offline_fallback_only, args.checkpoint_retry_only,
-        args.catalog_selection_only, args.mixed_navigation_only, args.paused_resume_only, args.candidate, args.duplicate_only)
+        args.catalog_selection_only, args.mixed_navigation_only, args.paused_resume_only, args.candidate,
+        args.duplicate_only, args.sidecar_only)

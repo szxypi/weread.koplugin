@@ -12,6 +12,19 @@ local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
 local id=input.book_id or '42';local vid=input.vid or '12345678'
 assert(type(id)=='string' and type(vid)=='string')
 local settings=require('weread.lib.settings'):new()
+local sidecar_case=input.mode:match('^sidecar_')
+if sidecar_case then
+    local prefs=require('docsettings'):open(input.path)
+    assert(prefs:readSetting('annotations'),'sidecar fixture lost its original bookmark')
+    prefs:delSetting('last_xpointer');prefs:delSetting('last_percent');prefs:delSetting('last_page')
+    if input.mode=='sidecar_newer' then
+        local first=assert(io.open(home..'/sidecar-first','rb'))
+        prefs:saveSetting('last_xpointer',assert(first:read('*a')));assert(first:close())
+    elseif input.mode=='sidecar_invalid' then
+        prefs:saveSetting('last_xpointer','/body[1]/p[99999]/text().0')
+    end
+    assert(prefs:flush())
+end
 if input.duplicate or input.mode=='reopen_duplicate' then require('ui/network/manager').isConnected=function() return false end end
 if input.mode=='duplicate_interrupted' then require('weread.ui.native_home_resume').record=function() return false end end
 local suspend_record=input.mode=='record_suspended'
@@ -245,6 +258,11 @@ if record then
     assert(reader:getCurrentPage()==next_page and anchor~=first,'page navigation did not move')
     local anchor_path=record_alternative and '/alternative-anchor' or '/anchor'
     local file=assert(io.open(home..anchor_path,'wb'));assert(file:write(anchor));file:close()
+    if input.sidecar then
+        local first_file=assert(io.open(home..'/sidecar-first','wb'));assert(first_file:write(first));assert(first_file:close())
+        reader.bookmark:onToggleBookmark()
+        assert(#reader.annotation.annotations==1)
+    end
     if close_home then
         local active=reader.weread
         assert(not active.settings:get_book(id).native_home_resume,'the open-time check hid the close-time fallback')
@@ -1189,9 +1207,18 @@ else
     end
     pump(function() return Reader.instance and Reader.instance.document and Reader.instance.document.file==input.path end)
     local reader=Reader.instance
-    local file=assert(io.open(home..'/anchor','rb'));local anchor=assert(file:read('*a'));file:close()
+    local expected_page=input.mode=='sidecar_newer' and '/sidecar-first' or '/anchor'
+    local file=assert(io.open(home..expected_page,'rb'));local anchor=assert(file:read('*a'));file:close()
     assert(reader.document:isXPointerInCurrentPage(anchor),'native page was not restored')
     assert(not reader.weread:detectWeReadBook(),'native resume gained Web position authority')
+    if sidecar_case then
+        assert(#reader.annotation.annotations==1,'recovering the page lost the bookmark')
+        if input.mode=='sidecar_missing' then
+            reader:onClose(false)
+            local restored=require('docsettings'):open(input.path):readSetting('last_xpointer')
+            assert(type(restored)=='string' and restored~='','the restored page was not saved to KOReader')
+        end
+    end
     if input.mode=='duplicate_interrupted' then
         local active=reader.weread
         local proof=assert(active._native_home_verified_open)
