@@ -14,7 +14,8 @@ local scope={vid=user,epoch=1};local settings={data_dir=home,get=function(_,key,
 local library=require('weread.lib.library_db'):new(settings);local account=assert(library:accountKey())
 local bytes=require('weread.lib.native_missing_image')
 local root='https://weread-picture-1258476243.file.myqcloud.com/'
-local urls={root..'one.png',root..'two.png',root..'quota.png',root..'cancel.png',root..'changed.png'}
+local urls={root..'one.png',root..'two.png',root..'quota.png',root..'cancel.png',root..'changed.png',
+    root..'bulk-first.png',root..'bulk-interrupted.png'}
 if public then urls[2]=input.url end
 local mem=ffi.C.mmap(nil,4096,3,0x21,-1,0);assert(mem~=ffi.cast('void *',-1));local calls=ffi.cast('int *',mem)
 local client
@@ -24,6 +25,7 @@ client={json_encode=function(_,value) return json.encode(value) end,json_decode=
         assert(allowed and options.method=='GET' and options.skip_cookie and options.sensitive
             and not options.persist_response_cookies and not options.headers.Cookie and not options.headers.Authorization)
         calls[0]=calls[0]+1;if mode=='cancel' then socket.sleep(3) end
+        if mode=='disconnect' and options.url==urls[7] then socket.sleep(5);error('synthetic_timeout') end
         if mode=='changed' then
             local raw={reviews={{reviewId='r6',review={reviewId='r6',bookId='46',userVid=tonumber(user),
                 content='updated elsewhere',type=1,isPrivate=1,createTime=1000,pictures={{url=urls[5]}}}}},totalCount=1,hasMore=0}
@@ -86,6 +88,8 @@ elseif mode=='quota' then
     Images.MAX_ENTRIES=2;assert(notes:write(snapshot('44','r4',{{url=urls[3]}})))
 elseif mode=='cancel' then
     assert(notes:write(snapshot('45','r5',{{url=urls[4]}})))
+elseif mode=='disconnect' then
+    assert(notes:write(snapshot('48','r8',{{url=urls[6]},{url=urls[7]}})))
 elseif mode=='changed' then
     assert(notes:write(snapshot('46','r6',{{url=urls[5]}})))
 elseif mode=='clear' or mode=='empty' or mode=='clear_failure' then
@@ -98,7 +102,9 @@ elseif mode=='clear' or mode=='empty' or mode=='clear_failure' then
     end
 else error('unsupported fixture mode') end
 local host={settings=settings,library_db=library,client=client}
-function host:isNetworkOnline() return true end
+local link_up=true
+function host:isNetworkConnected() return link_up end
+function host:isNetworkOnline() error('bulk save used a synchronous Internet check') end
 function host:showInfo(value) self.message=value end
 function host:showOffline(value) self.message=value end
 function host:showTransientInfo(value) self.message=value end
@@ -108,8 +114,9 @@ function host:showBusy(value,cancel)
 end
 local menu=require('ui/widget/menu'):new{title='Synthetic',item_table={}}
 local books=mode=='online' and {{bookId='41'},{bookId='42'},{bookId='43'},{bookId='47'}}
-    or {{bookId=mode=='quota' and '44' or mode=='changed' and '46' or '45'}}
+    or {{bookId=mode=='quota' and '44' or mode=='changed' and '46' or mode=='disconnect' and '48' or '45'}}
 local owner={account=account,scope=scope,menu=menu,value={books=books}}
+host._notebook_owner=owner
 local active=true;local function current() return active and library:accountKey()==account and settings:auth_scope_matches(scope) end
 local bulk=require('weread.ui.notebook_image_bulk')
 local clearing=mode=='clear' or mode=='empty' or mode=='clear_failure'
@@ -128,6 +135,16 @@ if mode=='cancel' then
     while calls[0]==0 do tick() end
     job.dialog.buttons[1][1].callback();assert(not owner.image_bulk_context and not host.busy_message)
     assert(not image_store:read(account,key('45','r5',urls[4])))
+elseif mode=='disconnect' then
+    while calls[0]<2 do tick() end
+    assert(job.saved==1 and job.worker.job~=nil)
+    link_up=false
+    require('weread.lib.reader_lifecycle').onNetworkDisconnected(host)
+    assert(not owner.image_bulk_context and not job.worker.job and not host.busy_message
+        and UI:getTopmostVisibleWidget()==menu and host.message)
+    assert(image_store:read(account,key('48','r8',urls[6]))==bytes
+        and not image_store:read(account,key('48','r8',urls[7]))
+        and image_store:read(account,one)==bytes and valid_second(),'disconnect lost a finished image or saved an incomplete response')
 elseif clearing then
     while owner.image_bulk_context do tick() end
     if mode=='clear_failure' then

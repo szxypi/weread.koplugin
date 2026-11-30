@@ -32,7 +32,8 @@ def main():
                 env=dict(os.environ,KO_HOME=str(root),XDG_RUNTIME_DIR=str(root/'xdg'),LD_LIBRARY_PATH=str(runtime/'libs'),
                     SDL_VIDEODRIVER='dummy',EMULATE_READER='1',EMULATE_BW_SCREEN='1',EMULATE_BB_TYPE='BB8',
                     EMULATE_READER_W=str(width),EMULATE_READER_H=str(height),EMULATE_READER_DPI=str(dpi),WEREAD_SYNTHETIC='1')
-                for mode in (('public','public-offline') if args.public_stdin else ('live','offline','foreign','corrupt','quota')):
+                for mode in (('public','public-offline') if args.public_stdin else (
+                    'live','disconnect','review-disconnect','offline','foreign','corrupt','quota')):
                     result=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/thought_images_probe.lua'),mode],
                         env=env,cwd=runtime,input=raw,capture_output=True,timeout=90)
                     if result.returncode or ('WEREAD_THOUGHT_IMAGE=PASS:'+mode).encode() not in result.stdout:

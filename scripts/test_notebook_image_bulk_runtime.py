@@ -30,7 +30,7 @@ def main():
                     SDL_VIDEODRIVER='dummy',EMULATE_READER='1',EMULATE_BW_SCREEN='1',EMULATE_BB_TYPE='BB8',
                     EMULATE_READER_W=str(width),EMULATE_READER_H=str(height),EMULATE_READER_DPI=str(dpi),WEREAD_SYNTHETIC='1')
                 if args.public_stdin:env['WEREAD_PUBLIC_NOTE_IMAGE']='1'
-                for mode in ('online','offline','foreign','changed','quota','cancel','clear_failure','clear','empty'):
+                for mode in ('online','offline','foreign','changed','quota','cancel','disconnect','clear_failure','clear','empty'):
                     child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/notebook_image_bulk_probe.lua'),mode],
                         cwd=runtime,env=env,input=raw,capture_output=True,timeout=90)
                     if child.returncode or ('WEREAD_NOTE_IMAGE_BULK=PASS:'+mode).encode() not in child.stdout:

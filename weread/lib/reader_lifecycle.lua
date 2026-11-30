@@ -954,6 +954,8 @@ function M:onNetworkDisconnected()
         local context=owner and owner.context
         if context and context.on_disconnect then context.on_disconnect() end
     end
+    local images=package.loaded['weread.ui.thought_images'];if images then images.network_disconnected(self) end
+    local image_bulk=package.loaded['weread.ui.notebook_image_bulk'];if image_bulk then image_bulk.network_disconnected(self) end
     if self.downloader and self.downloader.networkDisconnected then self.downloader:networkDisconnected() end
     local reading=package.loaded['weread.ui.book_reading']
     if reading then reading.network_disconnected(self) end

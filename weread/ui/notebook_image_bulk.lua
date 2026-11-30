@@ -5,6 +5,7 @@ local Thoughts=require('weread.lib.my_cloud_thoughts')
 local Notes=require('weread.lib.my_cloud_marks_store')
 local Attachment=require('weread.lib.thought_attachments')
 local Contract=require('weread.lib.thought_edit_contract')
+local NetworkLink=require('weread.lib.network_link')
 local Popup=require('weread.ui.shelf_popup')
 local UI=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
@@ -24,10 +25,15 @@ function M.cancel(host,owner,closed)
     end
     if host.busy_message==job.dialog then host.busy_message=nil end
 end
+function M.network_disconnected(host)
+    local owner=host._notebook_owner
+    local job=owner and owner.image_bulk_context
+    if job and job.on_disconnect then job.on_disconnect() end
+end
 
 function M.start(host,owner,is_current)
     if not is_current(host,owner) or owner.image_bulk_context or owner.bulk_context or owner.context or not owner.value then return false end
-    if not host:isNetworkOnline() then host:showOffline(_('My notebooks'));return false end
+    if not NetworkLink.available(host) then host:showOffline(_('My notebooks'));return false end
     local ids,seen,skipped={}, {},0
     for _,book in ipairs(owner.value.books or {}) do
         local id=type(book)=='table' and Marks.display_id(book.bookId)
@@ -58,6 +64,9 @@ function M.start(host,owner,is_current)
             if outcome=='failed' or missing>0 or partial>0 or unverified>0 or skipped_count>0 then host:showInfo(message)
             else host:showTransientInfo(message,5) end
         end
+    end
+    job.on_disconnect=function()
+        if owner.image_bulk_context==job then finish('failed') end
     end
     local shown,dialog=pcall(function() return require('weread.ui.download_dialog'):new{
         title=T(_('Saving thought images: %1/%2 books'),'0',tostring(#ids)),progress_max=#ids,
@@ -91,7 +100,7 @@ function M.start(host,owner,is_current)
         if job.index>#ids then finish('complete') else later() end
     end
     launch=function()
-        if not valid() or not host:isNetworkOnline() then finish('failed');return end
+        if not valid() or not NetworkLink.available(host) then finish('failed');return end
         local id=ids[job.index]
         if not job.snapshot then
             local delivered=false
