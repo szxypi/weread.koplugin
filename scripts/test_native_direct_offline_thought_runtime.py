@@ -46,6 +46,8 @@ def run(runtime,plain_text=False,unindexed=False):
                         assert server.valid and not server.leaked
                         return list(server.calls)
                     reader('selection_direct_thought_forced_close',True,credential_state='missing_native')
+                    reader('selection_direct_thought_checkpoint_exit',True,credential_state='missing_native')
+                    reader('selection_direct_recover_after_restart',True,credential_state='missing_native')
                     reader('selection_direct_thought_suspend',True,credential_state='missing_native')
                     if unindexed:
                         reader('selection_direct_thought_offline_draft',True,credential_state='missing_native')

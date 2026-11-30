@@ -87,6 +87,47 @@ end
 active.showInfo=function(self,message) self.checked_message=message end
 active.showTransientInfo=function(self,message) self.transient_message=message end
 end
+local function restart_draft_text()
+    return 'Synthetic offline text through restart 😀\n'..string.rep('Draft paragraph.\n',4300)..'Last line.'
+end
+if input.mode=='selection_direct_recover_after_restart' then
+    assert(input.offline and not Reader.instance)
+    local FM=require('apps/filemanager/filemanager')
+    FM:showFiles(home);wait(function() return FM.instance and FM.instance.weread end)
+    local host=FM.instance.weread;configure(host)
+    local journal=require('weread.lib.thought_edit_store'):new(host.library_db,host.client)
+    local Recovery=require('weread.lib.thought_recovery_store')
+    local backup=Recovery:new(host.settings.data_dir,host.library_db:accountKey())
+    local previews=assert(backup:previews());assert(#previews==1)
+    local checkpoint=assert(backup:read(previews[1]))
+    assert(checkpoint.content==restart_draft_text() and #assert(journal:drafts())==0)
+    local catalog=require('weread.ui.notebook_catalog')
+    assert(catalog.show(host));local notebook=assert(host._notebook_owner)
+    wait(function() return not notebook.context end)
+    local tr=require('weread.lib.plugin_util').tr
+    local open
+    for _,item in ipairs(notebook.menu.item_table) do if item.text==tr('Local thought drafts') then open=item.callback;break end end
+    assert(open);open()
+    wait(function() return notebook.editor and notebook.editor.dialog and notebook.editor.dialog.item_table end)
+    local entry=notebook.editor.dialog.item_table[1]
+    assert(entry.mandatory==tr('Unsaved thought'));entry.callback()
+    wait(function() return notebook.editor and notebook.editor.input end)
+    local recovery=notebook.editor.input
+    assert(recovery:getInputText()==checkpoint.content)
+    recovery:setInputText(checkpoint.content..'\nEdited after restart')
+    local remove=Recovery.remove;Recovery.remove=function() return false end
+    UI:forceRePaint();assert(recovery.button_table:getButtonById('save_thought_draft')):onTapSelectButton()
+    Recovery.remove=remove
+    local values=assert(journal:drafts())
+    assert(#values==1 and values[1].content==checkpoint.content..'\nEdited after restart'
+        and values[1].reference_id==checkpoint.reference_id and #assert(backup:previews())==1)
+    open();wait(function() return notebook.editor and notebook.editor.dialog and notebook.editor.dialog.item_table end)
+    assert(#notebook.editor.dialog.item_table==1 and notebook.editor.dialog.item_table[1].mandatory~=tr('Unsaved thought')
+        and #assert(backup:previews())==0,'an interrupted cleanup showed a saved thought as unsaved')
+    assert(journal:delete_draft(values[1]))
+    print('WEREAD_POSITION_READER='..json.encode{ok=true,mode=input.mode})
+    return
+end
 if input.mode:find('^selection_direct_notebook_draft') then
     local submit=input.mode=='selection_direct_notebook_draft_submit'
     assert(input.offline~=submit)
@@ -340,6 +381,19 @@ if input.mode:find('^selection_direct') then
                     elseif input.mode~='selection_direct_thought_web_index_changed' then
                         owner.editor.input:setInputText('Synthetic private thought')
                     end
+                    if input.mode=='selection_direct_thought_checkpoint_exit' then
+                        local Recovery=require('weread.lib.thought_recovery_store')
+                        local backup=Recovery:new(host.settings.data_dir,host.library_db:accountKey())
+                        local locked=assert(host.library_db:open());locked:exec('BEGIN IMMEDIATE')
+                        local body=restart_draft_text()
+                        owner.editor.input:setInputText(body)
+                        reader:onClose(false)
+                        locked:exec('ROLLBACK');locked:close()
+                        local previews=assert(backup:previews());assert(#previews==1)
+                        assert(backup:read(previews[1]).content==body and not Reader.instance)
+                        print('WEREAD_POSITION_READER='..json.encode{ok=true,mode=input.mode})
+                        return
+                    end
                     if input.mode=='selection_direct_thought_forced_close' then
                         local Store=require('weread.lib.thought_edit_store')
                         local journal=Store:new(host.library_db,host.client)
@@ -366,10 +420,12 @@ if input.mode:find('^selection_direct') then
                             if item.text==tr('Local thought drafts') then drafts_action=item.callback;break end
                         end
                         assert(drafts_action);drafts_action()
+                        wait(function() return notebook.editor and notebook.editor.dialog and notebook.editor.dialog.item_table end)
                         local list=assert(notebook.editor and notebook.editor.dialog,
                             'the file manager could not find the unsaved text')
                         assert(list.item_table[1].mandatory==tr('Unsaved thought'))
                         list.item_table[1].callback()
+                        wait(function() return notebook.editor and notebook.editor.input end)
                         local recovery=assert(notebook.editor.input)
                         UI:forceRePaint()
                         assert(recovery:getInputText()==body and not recovery.button_table:getButtonById('submit_thought'))

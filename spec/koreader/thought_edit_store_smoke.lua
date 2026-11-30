@@ -19,6 +19,33 @@ local empty_db=assert(library:open());empty_db:close()
 expect(store:peek().phase=='idle','missing journal table reported an intent')
 expect(#assert(store:drafts())==0,'account database without a drafts table was not treated as empty')
 expect(store:read().phase=='idle','new journal not idle')
+local Recovery=require('weread.lib.thought_recovery_store')
+local backup=Recovery:new(root,library:accountKey())
+expect(not backup:exists(),'a new account already had a recovery file')
+local staged={book_id='CB_Synthetic',operation='create',reference_id='synthetic-recovery',
+    base_hash=C.row_hash(F.row()),token=false,content='Unwritten text 😀\nSecond line'}
+local held=assert(library:open());held:exec('BEGIN IMMEDIATE')
+expect(not store:save_draft(staged.book_id,staged.operation,staged.reference_id,staged.base_hash,staged.content,false),
+    'the primary library was not write-locked')
+local checkpoint=assert(backup:put(staged))
+held:exec('ROLLBACK');held:close()
+local other=Recovery:new(root,'11111111111111111111')
+expect(not other:exists() and not other:read(checkpoint),'a separate account could read the backup')
+backup=Recovery:new(root,library:accountKey())
+local restored=assert(backup:read(checkpoint))
+expect(restored.content==staged.content and restored.token==false and #assert(backup:previews())==1,
+    'a fresh backup store did not recover the exact text')
+restored.content='Updated checkpoint'
+local checkpoint2=assert(backup:put(restored))
+expect(not backup:put(restored) and not backup:remove(checkpoint) and not backup:read(checkpoint),
+    'a stale checkpoint was modified or removed')
+local recovered=assert(store:save_draft(staged.book_id,staged.operation,staged.reference_id,
+    staged.base_hash,'Edited after recovery',false,checkpoint2))
+expect(store:recovery_receipts({checkpoint2})[checkpoint2.id]==checkpoint2.revision and backup:read(checkpoint2),
+    'primary save did not leave a durable receipt before separate cleanup')
+expect(store:delete_draft(recovered) and not store:save_draft(staged.book_id,staged.operation,staged.reference_id,
+    staged.base_hash,'Stale recovery',false,checkpoint2),'a retired checkpoint was replayed after deletion')
+expect(backup:remove(checkpoint2) and #assert(backup:previews())==0,'the recorded recovery could not be retired')
 local draft=assert(store:save_draft('900001','edit','synthetic-note',C.row_hash(F.row()),'New text'))
 expect(store:draft(draft.draft_key).content=='New text','draft not durable')
 local record,reason=store:begin(metadata,scope,0,draft);expect(record and not reason and record.phase=='prepared','prepare not durable')

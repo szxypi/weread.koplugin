@@ -7,6 +7,7 @@ local Store=require('weread.lib.thought_edit_store')
 local NetworkLink=require('weread.lib.network_link')
 local _=require('weread.lib.plugin_util').tr
 local M={}
+local DRAFT_RESULT_LIMIT=6*Contract.MAX_CONTENT+8192 -- JSON escaping and bounded draft metadata.
 -- Reserve a slot while input is open, so closing a widget can always keep its
 -- text after a failed write. Slots survive ReaderUI/FileManager replacement.
 local recovery_slots={}
@@ -31,15 +32,25 @@ end
 local function draft_book(ctx)
     return ctx.draft_only and ctx.draft.book_id or ctx.owner.id
 end
+local function recovery_store(ctx)
+    if not ctx.recovery_store then
+        ctx.recovery_store=require('weread.lib.thought_recovery_store'):new(ctx.host.settings.data_dir,ctx.owner.account)
+    end
+    return ctx.recovery_store
+end
 local function save(ctx,text)
     if ctx.operation=='delete' then return true end
     if not Contract.valid_content(text) then return false,'invalid_content' end
     if not local_current(ctx) then return false end
     local book_id=draft_book(ctx)
-    local draft=ctx.journal:save_draft(book_id,ctx.operation,ctx.reference_id,ctx.base_hash,text,ctx.draft and ctx.draft.token or false)
+    local slot=ctx.recovery_slot
+    local checkpoint=slot and slot.id and slot or nil
+    local draft=ctx.journal:save_draft(book_id,ctx.operation,ctx.reference_id,ctx.base_hash,text,
+        ctx.draft and ctx.draft.token or false,checkpoint)
     if not draft then return false end
     ctx.draft,ctx.text,ctx.saved_input=draft,text,text
-    if ctx.recovery_slot then ctx.recovery_slot.content=nil end
+    if checkpoint then recovery_store(ctx):remove(checkpoint) end
+    if slot then slot.content=nil;slot.id=nil;slot.revision=nil end
     if ctx.draft_only or ctx.reference.selection then drafts_changed(ctx.host,book_id) end
     return true
 end
@@ -55,7 +66,13 @@ local function save_on_close(ctx,input)
         slot.content=text
         slot.book_id,slot.operation,slot.reference_id,slot.base_hash=draft_book(ctx),ctx.operation,ctx.reference_id,ctx.base_hash
         slot.token=ctx.draft and ctx.draft.token or false
-        ctx.host:showInfo(_('Draft could not be saved. Open Local thought drafts to recover the text before exiting KOReader.'))
+        local saved_copy=local_current(ctx) and recovery_store(ctx):put(slot)
+        if saved_copy then
+            slot.content=nil
+            ctx.host:showInfo(_('Recovery copy saved. Open Local thought drafts to recover the text.'))
+        else
+            ctx.host:showInfo(_('Draft could not be saved. Open Local thought drafts to recover the text before exiting KOReader.'))
+        end
     end
 end
 local function cancel_drafts_read(ctx)
@@ -245,6 +262,9 @@ local function show_input(ctx,title,input,recovery)
             ok_callback=function()
                 if ctx.close_prompt~=prompt or not valid() then return end
                 ctx.close_prompt=nil
+                if slot.id and (not local_current(ctx) or not recovery_store(ctx):remove(slot)) then
+                    ctx.host:showInfo(_('Could not remove the recovery copy. Try again.'));return
+                end
                 slot.content=nil
                 done(ctx)
             end,
@@ -278,7 +298,8 @@ local function read_drafts(ctx,read,complete)
     local host,owner=ctx.host,ctx.owner
     local unavailable='Could not load local thought drafts.'
     local ok,worker=pcall(function()
-        return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,fast_start=true}
+        return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,fast_start=true,
+            max_bytes=DRAFT_RESULT_LIMIT}
     end)
     if not ok or not worker then message(ctx,unavailable);return false end
     local job={worker=worker};ctx.draft_job=job
@@ -363,7 +384,7 @@ local function start_editor(host,owner,operation,reference,current,redraw,restor
         ctx.source_lease=lease
         viewer(ctx,'Checking selected text…','Closing this window stops the check.')
         local worker_ok,worker=pcall(function()
-            return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client}
+            return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=DRAFT_RESULT_LIMIT}
         end)
         if not worker_ok or not worker then message(ctx,'The selected source is unavailable or changed. Your local draft is kept.');return false end
         ctx.source_worker=worker
@@ -595,65 +616,131 @@ local function present_draft(ctx,preview,draft)
     dialog=require('weread.ui.thought_text').viewer{title=_('Local thought draft'),text=draft.content,buttons_table=buttons,add_default_buttons=true}
     show(ctx,dialog)
 end
-local function show_saved_drafts(ctx)
+local function read_saved_previews(ctx)
     local host,owner=ctx.host,ctx.owner
-    return read_drafts(ctx,function()
-        local values=ctx.journal:draft_previews()
-        if not values then return nil end
-        local labels={}
-        for _,draft in ipairs(values) do
-            if draft.book_id~=owner.id then
-                local label=labels[draft.book_id] or draft_book_label(host,draft.book_id)
-                labels[draft.book_id]=label
-                draft.label=label
-            end
+    local values=ctx.journal:draft_previews()
+    if not values then return {} end
+    local labels={}
+    for _,draft in ipairs(values) do
+        if draft.book_id~=owner.id then
+            local label=labels[draft.book_id] or draft_book_label(host,draft.book_id)
+            labels[draft.book_id]=label
+            draft.label=label
         end
-        return {drafts=values}
-    end,function(result)
-        local values=result.drafts
-        if type(values)~='table' then message(ctx,'Could not load local thought drafts.');return end
-        if #values==0 then message(ctx,'No local thought drafts.');return end
-        local items,menu={}
-        for _,preview in ipairs(values) do
-            items[#items+1]={text=preview.preview,mandatory=preview.label,callback=function()
-                if not alive(ctx) or not local_current(ctx) or not Popup.current(owner.menu,menu) then return end
-                read_drafts(ctx,function()
-                    return read_draft(ctx.journal,preview.draft_key)
-                end,function(value)
-                    present_draft(ctx,preview,value.draft)
-                end)
-            end}
-        end
-        menu=require('weread.ui.thought_text').menu{title=_('Local thought drafts'),item_table=items,is_popout=true,is_borderless=false}
-        show(ctx,menu)
+    end
+    return {drafts=values}
+end
+local function show_saved_previews(ctx,result)
+    local values=result.drafts
+    if type(values)~='table' then message(ctx,'Could not load local thought drafts.');return end
+    if #values==0 then message(ctx,'No local thought drafts.');return end
+    local owner=ctx.owner
+    local items,menu={}
+    for _,preview in ipairs(values) do
+        items[#items+1]={text=preview.preview,mandatory=preview.label,callback=function()
+            if not alive(ctx) or not local_current(ctx) or not Popup.current(owner.menu,menu) then return end
+            read_drafts(ctx,function()
+                return read_draft(ctx.journal,preview.draft_key)
+            end,function(value)
+                present_draft(ctx,preview,value.draft)
+            end)
+        end}
+    end
+    menu=require('weread.ui.thought_text').menu{title=_('Local thought drafts'),item_table=items,is_popout=true,is_borderless=false}
+    show(ctx,menu)
+end
+local function show_saved_drafts(ctx)
+    return read_drafts(ctx,function() return read_saved_previews(ctx) end,function(result)
+        show_saved_previews(ctx,result)
     end)
+end
+local function show_recoveries(ctx,previews,saved)
+    local host,owner=ctx.host,ctx.owner
+    local function same_account(slot)
+        return slot.account==owner.account and slot.data_dir==host.settings.data_dir
+    end
+    local function available(slot)
+        return slot.content and not slot.active and same_account(slot)
+    end
+    local function open_recovery(slot)
+        ctx.draft_only=true;ctx.draft={book_id=slot.book_id,token=slot.token}
+        ctx.operation,ctx.reference_id,ctx.base_hash=slot.operation,slot.reference_id,slot.base_hash
+        show_input(ctx,'Recover unsaved thought',slot.content,slot)
+    end
+    local items,seen,menu={},{}
+    local function valid()
+        return alive(ctx) and local_current(ctx) and Popup.current(owner.menu,menu)
+    end
+    local function add(preview,callback)
+        local text=require('weread.lib.protocol').utf8_substr(preview,60):gsub('[%z%c]',' ')
+        items[#items+1]={text=text,mandatory=_('Unsaved thought'),callback=callback}
+    end
+    for _i,slot in ipairs(recovery_slots) do
+        if slot.id and same_account(slot) then seen[slot.id]=true end
+        if available(slot) then
+            add(slot.content,function()
+                if not valid() then return end
+                if not available(slot) then message(ctx,'This draft changed or is unavailable. Open local thought drafts again.');return end
+                open_recovery(slot)
+            end)
+        end
+    end
+    for _i,preview in ipairs(previews) do
+        if not seen[preview.id] then
+            add(preview.preview,function()
+                if not valid() or ctx.draft_job then return end
+                read_drafts(ctx,function()
+                    local receipts=ctx.journal:recovery_receipts({preview})
+                    return {slot=not (receipts and (receipts[preview.id] or 0)>=preview.revision)
+                        and recovery_store(ctx):read(preview) or nil}
+                end,function(result)
+                    if not result.slot then message(ctx,'This draft changed or is unavailable. Open local thought drafts again.');return end
+                    if #recovery_slots>=Store.MAX_DRAFTS then
+                        message(ctx,'Recover or discard unsaved thoughts in Local thought drafts before opening another editor.');return
+                    end
+                    local slot=result.slot
+                    for _,active in ipairs(recovery_slots) do
+                        if active.id==slot.id and same_account(active) then
+                            message(ctx,'This draft changed or is unavailable. Open local thought drafts again.');return
+                        end
+                    end
+                    slot.account=owner.account;slot.data_dir=host.settings.data_dir
+                    recovery_slots[#recovery_slots+1]=slot
+                    open_recovery(slot)
+                end)
+            end)
+        end
+    end
+    if #items==0 then
+        if saved then show_saved_previews(ctx,saved);return true end
+        return show_saved_drafts(ctx)
+    end
+    items[#items+1]={text=_('Saved local thought drafts'),callback=function()
+        if valid() then show_saved_drafts(ctx) end
+    end}
+    menu=require('weread.ui.thought_text').menu{title=_('Local thought drafts'),item_table=items,is_popout=true,is_borderless=false}
+    show(ctx,menu)
+    return true
 end
 function M.drafts(host,owner,current,redraw)
     if not current(host,owner) then return false end
     local ctx=new_context(host,owner,current,redraw)
     if not local_current(ctx) then done(ctx);return false end
-    local function available(slot)
-        return slot.content and not slot.active and slot.account==owner.account and slot.data_dir==host.settings.data_dir
-    end
-    local items,menu={}
-    for _i,slot in ipairs(recovery_slots) do
-        if available(slot) then
-            local preview=require('weread.lib.protocol').utf8_substr(slot.content,60):gsub('[%z%c]',' ')
-            items[#items+1]={text=preview,mandatory=_('Unsaved thought'),callback=function()
-                if not alive(ctx) or not local_current(ctx) or not Popup.current(owner.menu,menu) then return end
-                if not available(slot) then message(ctx,'This draft changed or is unavailable. Open local thought drafts again.');return end
-                ctx.draft_only=true;ctx.draft={book_id=slot.book_id,token=slot.token}
-                ctx.operation,ctx.reference_id,ctx.base_hash=slot.operation,slot.reference_id,slot.base_hash
-                show_input(ctx,'Recover unsaved thought',slot.content,slot)
-            end}
+    local recovery=recovery_store(ctx)
+    if not recovery:exists() then return show_recoveries(ctx,{}) end
+    return read_drafts(ctx,function()
+        local previews=recovery:previews()
+        local receipts=previews and #previews>0 and ctx.journal:recovery_receipts(previews)
+        local visible={}
+        for _,row in ipairs(previews or {}) do
+            if receipts and (receipts[row.id] or 0)>=row.revision then
+                if local_current(ctx) then recovery:remove(row) end
+            else visible[#visible+1]=row end
         end
-    end
-    if #items==0 then return show_saved_drafts(ctx) end
-    items[#items+1]={text=_('Saved local thought drafts'),callback=function()
-        if alive(ctx) and local_current(ctx) and Popup.current(owner.menu,menu) then show_saved_drafts(ctx) end
-    end}
-    menu=require('weread.ui.thought_text').menu{title=_('Local thought drafts'),item_table=items,is_popout=true,is_borderless=false}
-    show(ctx,menu)
-    return true
+        return {previews=visible,unavailable=previews==nil,saved=#visible==0 and read_saved_previews(ctx) or nil}
+    end,function(result)
+        show_recoveries(ctx,result.previews,result.saved)
+        if result.unavailable then host:showInfo(_('Could not read the recovery copies. Try again.')) end
+    end)
 end
 return M

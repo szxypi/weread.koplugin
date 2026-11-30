@@ -11,6 +11,7 @@ local function nonce()
 end
 local function token(v) return type(v)=='string' and #v==32 and v:match('^[a-f0-9]+$')~=nil end
 local function integer(v) return type(v)=='number' and v>=0 and v%1==0 and v<2^53-1 end
+M.valid_token,M.new_token=token,nonce
 local function same_metadata(a,b)
     for k,v in pairs(a) do if b[k]~=v then return false end end
     for k,v in pairs(b) do if a[k]~=v then return false end end
@@ -160,10 +161,13 @@ function M:finish(record,phase,keep_draft)
         return true
     end,true)==true
 end
-function M:save_draft(book,operation,reference,base_hash,content,expected)
+function M:save_draft(book,operation,reference,base_hash,content,expected,recovery)
     if not require('weread.lib.my_cloud_marks').display_id(book) or not draft_operation(self,operation)
         or not Contract.key(reference) or not Contract.hash(base_hash) or not Contract.valid_content(content)
-        or expected~=nil and expected~=false and not token(expected) then return nil,'invalid' end
+        or expected~=nil and expected~=false and not token(expected)
+        or recovery and (self.marks or type(recovery)~='table' or not token(recovery.id)
+            or not integer(recovery.revision) or recovery.revision==0)
+        then return nil,'invalid' end
     local version=self.nonce();if not token(version) then return nil,'storage' end
     local key=M.draft_key(book,operation,reference)
     return run(self,function(db)
@@ -178,6 +182,15 @@ function M:save_draft(book,operation,reference,base_hash,content,expected)
         local serial=tonumber(db:rowexec('SELECT COALESCE(MAX(serial),0)+1 FROM '..self.draft_table));if not integer(serial) then error('thought_store/serial',0) end
         statement(db,[[INSERT INTO ]]..self.draft_table..[[(draft_key,book_id,operation,reference_id,base_hash,content,token,serial) VALUES(?,?,?,?,?,?,?,?)
             ON CONFLICT(draft_key) DO UPDATE SET base_hash=excluded.base_hash,content=excluded.content,token=excluded.token,serial=excluded.serial]],key,book,operation,reference,base_hash,content,version,serial)
+        if recovery then
+            -- This receipt commits with the draft, even if the separate
+            -- recovery database cannot be cleaned up immediately.
+            db:exec('CREATE TABLE IF NOT EXISTS thought_recovery_saved (id TEXT PRIMARY KEY, revision INTEGER NOT NULL) WITHOUT ROWID')
+            local saved=statement(db,'SELECT revision FROM thought_recovery_saved WHERE id=?',recovery.id)
+            if saved and tonumber(saved[1])>=recovery.revision then error('thought_store/recovery_saved',0) end
+            statement(db,[[INSERT INTO thought_recovery_saved(id,revision) VALUES(?,?)
+                ON CONFLICT(id) DO UPDATE SET revision=excluded.revision]],recovery.id,recovery.revision)
+        end
         return {draft_key=key,book_id=book,operation=operation,reference_id=reference,base_hash=base_hash,content=content,token=version,serial=serial}
     end,true,true)
 end
@@ -222,6 +235,16 @@ local function read_local(self,table_name,task,empty)
     pcall(db.close,db)
     if not ok then return nil,'storage' end
     return value
+end
+function M:recovery_receipts(records)
+    return read_local(self,'thought_recovery_saved',function(db)
+        local saved={}
+        for _,record in ipairs(records) do
+            local row=statement(db,'SELECT revision FROM thought_recovery_saved WHERE id=?',record.id)
+            if row then saved[record.id]=tonumber(row[1]) end
+        end
+        return saved
+    end,{})
 end
 function M:peek()
     local key=self.library and self.library:accountKey()

@@ -9,6 +9,7 @@ package.preload['ui/widget/menu']=function() return {new=function(_self,v) retur
 package.preload['ui/widget/confirmbox']=function() return {new=function(_self,v) return v end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(v) return v end} end
 package.preload['weread.lib.thought_edit_contract']=function() return {
+    MAX_CONTENT=131072,
     reference_hash=function(_op,row) return row.hash end,valid_content=function(v) return type(v)=='string' and v~='' end,
     key=function(v) return type(v)=='string' and v~='' end,hash=function(v) return type(v)=='string' and #v==64 end} end
 local state
@@ -43,6 +44,9 @@ package.preload['weread.lib.thought_edit_store']=function() return {MAX_DRAFTS=1
     delete_draft=function() return false end,
 } end,draft_key=function() return 'draft' end} end
 package.preload['weread.lib.my_cloud_marks_store']=function() return {new=function() return {} end} end
+package.preload['weread.lib.thought_recovery_store']=function() return {new=function() return {
+    exists=function() return false end,put=function() return nil end,
+} end} end
 package.preload['weread.lib.thought_edit_service']=function() return {new=function() return {
     cancel=function() end,prepare=function() error('local action started cloud work') end,
 } end} end
