@@ -487,9 +487,10 @@ function M.start(host,book,view,options)
         end
         load_saved_chapters(message,try_standard)
     end
-    local function begin_open(phase,missing_notice)
+    local function begin_open(phase,missing_notice,show_saved_list)
         close_busy()
         ctx.phase,ctx.saved_notice=phase,missing_notice
+        ctx.show_saved_list=show_saved_list
         if phase=='saved_matches' and ctx.menu then ctx.cloud_target=nil end
         local busy
         host:showBusy(_(phase=='chapter' and 'Preparing E-Ink chapter...' or 'Checking saved E-Ink chapter...'),function()
@@ -508,7 +509,7 @@ function M.start(host,book,view,options)
             Recovery.cancel(host,ctx)
             ctx.renewing=nil
             if ctx.phase=='chapter' then
-                begin_open('saved_matches')
+                begin_open('saved_matches',nil,true)
             else
                 load_saved_chapters(nil,false,ctx.target and 'Chapter unavailable offline' or nil)
             end
@@ -1095,13 +1096,12 @@ function M.start(host,book,view,options)
                 ctx.auto_open=result.cloud_chapter or ctx.auto_open
                 show_resume_catalog();return
             end
-            if phase=='chapter' and (ctx.menu or ctx.auto_open or ctx.target)
-                and (reason=='transport' or reason=='timeout' or from_reader and reason=='rate_limited') then
+            if phase=='chapter' and (ctx.menu or ctx.auto_open or ctx.target) and (reason=='transport' or reason=='timeout') then
                 begin_open('saved_matches');return
             end
             if reason=='rate_limited' and try_saved_choice('WeRead is limiting requests. Please try again later.') then return end
             if reason=='unavailable' and try_saved_choice('Could not prepare the E-Ink chapter. Please try again.') then return end
-            if (ctx.target or from_reader) and phase=='saved_matches' and reason then
+            if (ctx.target or ctx.show_saved_list) and phase=='saved_matches' and reason then
                 load_saved_chapters('No saved copy matches this chapter. Connect to download it.',false,
                     'Chapter unavailable offline');return
             end
