@@ -12,7 +12,8 @@ local source={book_id='41',chapter_uid='2',book_version=3,file_id=string.rep('a'
 local destination={book_id='41',chapter_uid='3',book_version=3,file_id=string.rep('b',64),key='t',copy=0,
     source_sha256=Crypto.sha256_hex(raw),catalog_sha256='catalog',catalog_order=2,catalog_count=2,catalog_prev='2'}
 local state
-local cache={}
+local position_same=require('weread.lib.native_direct_position').same
+local cache={same_edition=require('weread.lib.native_direct_cache').same_edition}
 function cache.valid_entry(entry,book,vid) return type(entry)=='table' and entry.book_id==book and vid=='7' end
 function cache.identify(_,_,path,current,with_snapshot)
     if not current() then return nil end
@@ -40,7 +41,7 @@ function cache.read_sibling_source(_,account,entry,current)
 end
 package.loaded['weread.lib.native_direct_cache']=cache
 package.loaded['weread.lib.native_direct_path']={contains=function(_,path) return path=='/native/target' or path=='/native/source' end}
-package.loaded['weread.lib.native_direct_position']={same=function(a,b) return a==b end,
+package.loaded['weread.lib.native_direct_position']={same=position_same,
     verified_source=function(_,_,entry,path,_,_,current,options)
         assert((path=='/native/target' and entry==state.target or path=='/native/source' and entry==state.source) and current()
             and options.allow_txt==true)
@@ -70,12 +71,21 @@ local function fixture()
         native={scope=scope,credentials={vid='7'},fingerprint='fingerprint'},web={web={cookies={wr_vid='7'}}},
         catalog={version=3,reading_digest='catalog',chapters={{chapterUid='2'}, {chapterUid='3',downloadable=true}}}}
 end
-local function resolve(download,selected,saved)
+local function resolve(download,selected,saved,origin)
     if saved then
-        return Search.resolve_saved(settings,source,'/native/source',selected or hit,scope)
+        return Search.resolve_saved(settings,origin or source,'/native/source',selected or hit,scope)
     end
-    return Search.resolve({},settings,source,'/native/source',selected or hit,state.native,state.web,
+    return Search.resolve({},settings,origin or source,'/native/source',selected or hit,state.native,state.web,
         function() return state.valid end,download,{book_id='41'})
+end
+local function bound(entry,with_ref,reading_digest)
+    local copy={}
+    for key,value in pairs(entry) do copy[key]=value end
+    copy.source_catalog_sha256=reading_digest
+    if not with_ref then
+        copy.catalog_sha256,copy.catalog_order,copy.catalog_count,copy.catalog_prev,copy.catalog_next=nil,nil,nil,nil,nil
+    end
+    return copy
 end
 local checks=0
 local function expect(value,label) checks=checks+1;assert(value,label or ('check '..checks)) end
@@ -131,6 +141,24 @@ state.raw=raw:gsub('needle','changed');result,why=resolve(true,nil,true)
 expect(not result and why=='source_changed' and state.reads==0,'saved lookup accepted changed source bytes')
 fixture();state.rows={};result,why=resolve(true,nil,true)
 expect(not result and why=='not_saved' and state.built==0,'saved lookup downloaded a missing chapter')
+local before_loss=bound(source,true,'catalog')
+local current_copy=bound(source,false,'catalog')
+local other_copy=bound(destination,false,'catalog')
+fixture();state.reject_auth=true;state.source=current_copy;state.target=other_copy;state.rows={other_copy}
+result,why=resolve(false,nil,true,before_loss)
+expect(result and not why and result.entry==other_copy and state.reads==0 and state.built==0,
+    'loaded results lost their verified file after the chapter records were removed')
+result,why=resolve(false,same,true,current_copy)
+expect(result and not why and result.entry==current_copy and state.reads==0,'a saved result could not open within the current chapter')
+fixture();state.source=current_copy;state.rows={};state.published=other_copy;state.target=other_copy
+result,why=resolve(true,nil,false,current_copy)
+expect(result and not why and result.entry==other_copy and state.built==1,'online download ignored the bound catalog digest')
+fixture();state.source=bound(source,false,'other')
+result,why=resolve(false,nil,true,before_loss)
+expect(not result and why=='source_changed','a change in the current copy was mistaken for loss of its chapter record')
+fixture();state.source=current_copy;state.rows={bound(destination,true,'other')}
+result,why=resolve(false,nil,true,current_copy)
+expect(not result and why=='not_saved','a saved chapter with contradictory catalog evidence was used')
 fixture();local conflicting={}
 for key,value in pairs(destination) do conflicting[key]=value end
 conflicting.source_sha256=Crypto.sha256_hex('a different edition');state.rows[2]=conflicting

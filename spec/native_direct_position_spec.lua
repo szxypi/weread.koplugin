@@ -6,6 +6,7 @@ local body='<html><body><p>Test source text.</p></body></html>'
 local entry={book_id='42',chapter_uid='37',chapter_idx=2,book_version=7,source_sha256=Crypto.sha256_hex(body),
     file_id=string.rep('a',64),key=string.rep('b',64),copy=0,catalog_sha256=string.rep('c',64),
     catalog_order=2,catalog_count=3,catalog_prev='36',catalog_next='38'}
+local remote_catalog=entry.catalog_sha256
 local scope={vid='123',epoch=1};local native={scope=scope};local web={web={cookies={wr_vid='123'}}}
 local live=true;local source_changed=false;local file_changed=false;local change_file_during_fetch=false;local web_error;local anchor_ok=true
 local target_reversible=true;local source_requests=0;local web_requests=0
@@ -20,7 +21,7 @@ package.preload['weread.lib.native_read_access']=function() return {matches=func
 package.preload['weread.lib.native_chapter_source']=function() return {fetch=function()
     source_requests=source_requests+1
     if change_file_during_fetch then file_changed=true end
-    return {is_text=txt==true,book_version=7,reading_catalog_sha256=entry.catalog_sha256,body=source_changed and body..'x' or body}
+    return {is_text=txt==true,book_version=7,reading_catalog_sha256=remote_catalog,body=source_changed and body..'x' or body}
 end} end
 package.preload['weread.lib.source_currentness']=function() return {
     matches=function() return live end,
@@ -113,6 +114,21 @@ expect(not verified and reason=='file_changed','selection proof exposed an unver
 change_file_during_fetch=true;verified,reason=Position.verified_source({}, {},entry,context.file,native,web,function() return live end)
 expect(not verified and reason=='file_changed','selection proof missed a cache replaced during source read')
 file_changed=false;change_file_during_fetch=false
+local cached_catalog=entry.catalog_sha256
+entry.catalog_sha256,entry.catalog_order,entry.catalog_count,entry.catalog_prev,entry.catalog_next=nil,nil,nil,nil,nil
+entry.source_catalog_sha256=cached_catalog
+local function check_bound_catalog()
+    return Position.verified_source({}, {},entry,context.file,native,web,function() return live end)
+end
+expect(check_bound_catalog()==body,'missing chapter record blocked an independently bound catalog')
+remote_catalog=string.rep('9',64)
+previous_web_requests=web_requests
+verified,reason=check_bound_catalog()
+expect(not verified and reason=='source_changed' and web_requests==previous_web_requests,
+    'changed online catalog passed an independently bound download')
+entry.source_catalog_sha256=nil
+entry.catalog_sha256,entry.catalog_order,entry.catalog_count,entry.catalog_prev,entry.catalog_next=cached_catalog,2,3,'36','38'
+remote_catalog=cached_catalog
 txt=true
 value,_,_,summary=Position.prepare({}, {},entry,context.file,context,native,web,function() return live end,nil,{prepare_summary=true})
 expect(Position.matches_point(entry,value) and value.basis=='raw_txt_utf16' and summary=='原文😀\r\n\t字面 <tag>',

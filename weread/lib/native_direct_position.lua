@@ -10,11 +10,14 @@ local Crypto=require('weread.lib.crypto')
 local Protocol=require('weread.lib.native_position_protocol')
 local M={}
 local function hash(value) return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil end
-local fields={'book_id','chapter_uid','book_version','chapter_idx','source_sha256','key','copy','file_id',
-    'catalog_sha256','catalog_order','catalog_count','catalog_prev','catalog_next'}
-local function same(first,second)
+local fields={'book_id','chapter_uid','book_version','chapter_idx','source_sha256','key','copy','file_id','source_catalog_sha256'}
+local catalog_fields={'catalog_sha256','catalog_order','catalog_count','catalog_prev','catalog_next'}
+local function same(first,second,allow_missing_catalog)
     if type(first)~='table' or type(second)~='table' then return false end
     for _,key in ipairs(fields) do if first[key]~=second[key] then return false end end
+    if allow_missing_catalog and first.catalog_sha256 and not second.catalog_sha256
+        and first.source_catalog_sha256==first.catalog_sha256 then return true end
+    for _,key in ipairs(catalog_fields) do if first[key]~=second[key] then return false end end
     return true
 end
 M.same=same
@@ -23,8 +26,10 @@ local function source_map(client,settings,entry,file,native,web,active,options,a
     if not same(first,entry) then return nil,'file_changed' end
     local source,why=NativeSource.fetch(client,settings,native,entry.book_id,entry.chapter_uid,{is_current=active})
     if not source then return nil,why or 'unavailable' end
+    local catalog_digest=entry.source_catalog_sha256 or entry.catalog_sha256
     if (source.is_text~=false and not (allow_txt and source.is_text==true)) or source.book_version~=entry.book_version
-        or source.reading_catalog_sha256~=entry.catalog_sha256 and entry.catalog_sha256~=nil
+        or catalog_digest and source.reading_catalog_sha256~=catalog_digest
+        or entry.catalog_sha256 and entry.catalog_sha256~=catalog_digest
         or type(source.body)~='string' or #source.body<1 or #source.body>Coordinates.MAX_BYTES
         or Crypto.sha256_hex(source.body)~=entry.source_sha256 then return nil,'source_changed' end
     local expected={book_id=entry.book_id,chapter_uid=entry.chapter_uid,chapter_idx=entry.chapter_idx,

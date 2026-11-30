@@ -31,19 +31,24 @@ local function resolve(client,settings,source,file,hit,scope,live,allow_download
     local row=type(source)=='table' and Target.row(source.book_id,hit)
     local uid=row and Protocol.id(row.chapterUid)
     if type(scope)~='table' or type(scope.vid)~='string' or not row or not uid
-        or not Cache.valid_entry(source,source and source.book_id,scope.vid) or not source.catalog_sha256
+        or not Cache.valid_entry(source,source and source.book_id,scope.vid)
         or not live() then return nil,'invalid' end
-    local function source_current()
+    local catalog_digest=source.source_catalog_sha256 or source.catalog_sha256
+    if not catalog_digest or source.catalog_sha256 and source.catalog_sha256~=catalog_digest then return nil,'invalid' end
+    local function source_current(expected,allow_missing_catalog)
         local initial=Cache.identify(settings,scope.vid,file,live)
-        if Position.same(source,initial) and live() then return initial end
+        if Position.same(expected,initial,allow_missing_catalog) and live() then return initial end
     end
     local ok,result=pcall(function()
-        local original=source_current()
+        -- The loaded results may outlive the chapter's order record. Match
+        -- the saved content first, then pin the current file for this lookup.
+        local original=source_current(source,true)
         if not original then return {error='source_changed'} end
         local function matches(entry)
             return Cache.valid_entry(entry,source.book_id,scope.vid) and entry.chapter_uid==uid
-                and entry.book_version==source.book_version and entry.catalog_sha256==source.catalog_sha256
-                and entry.catalog_count==source.catalog_count
+                and (entry.source_catalog_sha256 or entry.catalog_sha256)==catalog_digest
+                and Cache.same_edition(source,entry)
+                and (not source.catalog_count or not entry.catalog_count or entry.catalog_count==source.catalog_count)
         end
         local function prepare(pinned,path)
             if not pinned or not matches(pinned) or not Path.contains(settings,path) or not live() then return nil,'source_changed' end
@@ -70,7 +75,7 @@ local function resolve(client,settings,source,file,hit,scope,live,allow_download
             local anchor=map and same_anchor(map,projected.chapter_offset)
             if not anchor then return nil,'target_unavailable' end
             local later,opened=Cache.identify(settings,scope.vid,path,live,true)
-            if not opened or not Position.same(pinned,later) or not source_current() then return nil,'source_changed' end
+            if not opened or not Position.same(pinned,later) or not source_current(original) then return nil,'source_changed' end
             return {path=path,entry=pinned,file=opened,anchor=anchor,local_only=true},nil
         end
         if uid==source.chapter_uid then
@@ -107,13 +112,14 @@ local function resolve(client,settings,source,file,hit,scope,live,allow_download
         local succeeded,value=pcall(function()
             local model=require('weread.lib.native_book_catalog').read(auth,native.credentials,source.book_id,'native_catalog')
             local catalog=require('weread.ui.native_direct_reading').project(model,source.book_id)
-            if not catalog or catalog.version~=source.book_version or catalog.reading_digest~=source.catalog_sha256
-                or #catalog.chapters~=source.catalog_count then return {error='catalog_changed'} end
-            local chapter
+            if not catalog or catalog.version~=source.book_version or catalog.reading_digest~=catalog_digest
+                or source.catalog_count and #catalog.chapters~=source.catalog_count then return {error='catalog_changed'} end
+            local chapter,source_seen
             for _,candidate in ipairs(catalog.chapters) do
-                if candidate.chapterUid==uid then if chapter then return {error='catalog_changed'} end;chapter=candidate end
+                if candidate.chapterUid==uid then chapter=candidate end
+                if candidate.chapterUid==source.chapter_uid then source_seen=true end
             end
-            if not chapter then return {error='catalog_changed'} end
+            if not chapter or not source_seen then return {error='catalog_changed'} end
             if not chapter.downloadable then return {error='not_entitled'} end
             local expected={book_id=source.book_id,chapter_uid=uid,book_version=catalog.version,
                 reading_catalog_sha256=catalog.reading_digest,access_fingerprint=native.fingerprint}

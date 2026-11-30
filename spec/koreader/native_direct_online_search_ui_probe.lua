@@ -498,7 +498,13 @@ local function expire_login()
     assert(not require('weread.lib.native_read_access').capture(host.settings)
         and not require('weread.lib.source_currentness').capture(host.settings))
 end
-local saved_without_auth=input.case=='target_offline_account' or input.case=='target_offline_sibling'
+if input.case=='target_offline_no_catalog' then
+    assert(owner.native_entry.catalog_sha256 and owner.native_entry.source_catalog_sha256==owner.native_entry.catalog_sha256)
+    assert(os.remove(input.path:gsub('[^/]+$','catalog.txt')))
+    assert(os.remove(input.second:gsub('[^/]+$','catalog.txt')))
+end
+local saved_without_auth=input.case=='target_offline_account' or input.case=='target_offline_no_catalog'
+    or input.case=='target_offline_sibling'
 if saved_without_auth then expire_login();block_network();disconnect() end
 if input.case=='checkpoint' or input.case=='target_offline' or input.case=='resume_online' then disconnect() end
 if input.case=='checkpoint_interrupt' then

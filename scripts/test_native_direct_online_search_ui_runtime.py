@@ -17,8 +17,10 @@ REPO=Path(__file__).resolve().parent.parent
 CASES=('same','cached','download','cancel','denied','mismatch','offline','fallback',
        'service_down','disconnect_input','offline_scan','checkpoint','checkpoint_interrupt','checkpoint_local',
        'checkpoint_fallback','checkpoint_overlap','checkpoint_damaged','target_native_down','target_web_down',
-       'target_offline','target_offline_account','target_offline_sibling','target_recheck_disconnect','resume_local','resume_online')
+       'target_offline','target_offline_account','target_offline_no_catalog','target_offline_sibling','target_recheck_disconnect',
+       'resume_local','resume_online')
 LOCAL_CHECKPOINT_CASES=('checkpoint_local','checkpoint_overlap','checkpoint_damaged')
+OFFLINE_CROSS_CASES=('target_offline_account','target_offline_no_catalog')
 
 
 class Handler(fixture.Handler):
@@ -96,7 +98,7 @@ def main():
                         credentials=dict(vid='12345678',accessToken='synthetic-access',refreshToken='synthetic-refresh',
                             deviceId='eink334691225'+'0'*19)
                         payload=dict(credentials=credentials,mock_endpoint='http://127.0.0.1:'+str(server.server_port),case=case,
-                            mode='cross_cached' if case in ('cached','target_native_down','resume_local','resume_online','target_offline_account')
+                            mode='cross_cached' if case in ('cached','target_native_down','resume_local','resume_online',*OFFLINE_CROSS_CASES)
                             else 'cross_denied' if case=='denied' else 'cross_download',
                             alternate_source=case=='target_offline_sibling')
                         server.case=case
@@ -161,10 +163,13 @@ def main():
                             assert result['visible'] and result['cross'] and result['checkpoint_kept']
                             search=('GET','weread.qq.com','/web/book/search_v2')
                             assert server.calls and server.calls[-1]==search and server.calls.count(search)==1,server.calls
-                        elif case in ('target_offline_account','target_offline_sibling'):
-                            assert result['visible'] and result['cross']==(case=='target_offline_account')
+                        elif case in (*OFFLINE_CROSS_CASES,'target_offline_sibling'):
+                            assert result['visible'] and result['cross']==(case in OFFLINE_CROSS_CASES)
                             search=('GET','weread.qq.com','/web/book/search_v2')
                             assert server.calls and server.calls[-1]==search and server.calls.count(search)==1,server.calls
+                            if case=='target_offline_no_catalog':
+                                assert not any(Path(payload[name]).with_name('catalog.txt').exists() for name in ('path','second'))
+                                print(f'PASS: offline cross-chapter search after losing both chapter records at {width}x{height}',flush=True)
                         elif case=='target_recheck_disconnect':
                             assert result['visible'] and not result['cross'] and server.hold_marker.is_file()
                             assert server.calls.count(('GET','i.weread.qq.com','/book/info'))==2
