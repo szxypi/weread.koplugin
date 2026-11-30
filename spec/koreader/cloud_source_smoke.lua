@@ -66,7 +66,11 @@ local function request(path,data)
     assert(code==200);return client:json_decode(table.concat(chunks))
 end
 local function count(path)
-    local total=0;for _,row in ipairs(request('/__state').requests) do if row.path==path then total=total+1 end end;return total
+    local total=0
+    for _,row in ipairs(request('/__state').totals) do
+        if row.path==path then total=total+row.count end
+    end
+    return total
 end
 local function control(data) request('/__control',data) end
 local function close_info()
