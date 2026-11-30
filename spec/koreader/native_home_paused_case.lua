@@ -10,7 +10,8 @@ return function(input,id,host,pump)
     local indexed=input.mode:match('^paused_home_index')~=nil
     local incomplete=input.mode=='paused_home_index_incomplete'
     local ambiguous=input.mode=='paused_home_index_ambiguous'
-    local competing=input.mode=='paused_home_index_competing'
+    local no_weights=input.mode=='paused_home_index_no_weights'
+    local competing=input.mode=='paused_home_index_competing' or no_weights
     local changed=input.mode=='paused_home_index_changed'
     local selected=input.mode=='paused_home_selected' or incomplete or input.mode=='paused_home_index_selected' or mixed
     local damaged=input.mode=='paused_home_damaged'
@@ -19,7 +20,7 @@ return function(input,id,host,pump)
     local pointer=assert(record.native_home_resume)
     local uid='37'
     assert(pointer.entry.chapter_uid==uid)
-    local chapter={chapterUid=uid,chapterIdx=1,title='Chapter from a paused download',wordCount=21000}
+    local chapter={chapterUid=uid,chapterIdx=1,title='Chapter from a paused download',wordCount=no_weights and 0 or 21000}
     local second={chapterUid='38',chapterIdx=ambiguous and 1 or 2,title='Second chapter',wordCount=300}
     local chapters={chapter,second}
     local version=pointer.entry.book_version
@@ -205,6 +206,11 @@ return function(input,id,host,pump)
             assert(pending and (pending.chapter_offset==exact_offset
                 or pending.source_position and pending.source_position.chapter_offset==exact_offset),
                 'restoring paused text discarded the pending position')
+            if no_weights then
+                local sync=reader.weread.progress_sync
+                assert(sync.file_resume and sync.file_resume.anchor_only and not sync:sync_now(),
+                    'verified text was treated as synchronized progress without chapter weights')
+            end
         end
         reader:onClose(false)
     end

@@ -208,7 +208,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
     standard_modes = ('standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads')
     paused_cases = ('paused_home_standard', 'paused_home_selected', 'paused_home_damaged', 'paused_downloads_mixed',
                     'paused_home_index', 'paused_home_index_selected', 'paused_home_index_incomplete',
-                    'paused_home_index_ambiguous', 'paused_home_index_competing', 'paused_home_index_changed')
+                    'paused_home_index_ambiguous', 'paused_home_index_competing', 'paused_home_index_changed',
+                    'paused_home_index_no_weights')
     paused_modes = tuple(mode for case in paused_cases for mode in ('record', case))
     fallback_modes = ('fallback_eink_web_unavailable', 'fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
                       'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',

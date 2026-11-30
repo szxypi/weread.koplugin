@@ -170,7 +170,9 @@ function M.open(host,path,book,dispatch,is_target_current,recreated_position)
             local viewport=view and sync._viewport and sync:_viewport(doc)
             local target,reason=M.bind(doc,position,view,owner,viewport,recreated_position~=nil)
             if not target and reason~='source_changed' then return false end
-            local started,frame=pcall(sync.begin_file_resume,sync)
+            local started,frame=pcall(sync.begin_file_resume,sync,{
+                preserve_unmapped_source=target~=nil and recreated_position~=nil,
+            })
             if not started or not frame then notify(next_host);return false end
             if not target then finish(next_host,frame,false);notify(next_host);return false end
             local active={frame=frame};next_host._read_resume_active=active

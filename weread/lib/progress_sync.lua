@@ -194,8 +194,11 @@ function ProgressSync:begin_file_resume(options)
         or options.allow_partial_combined==true and reason=='partial_combined_book'
     if preserve_only and not baseline and reason~='catalog_unavailable' and reason~='partial_combined_book' then return nil end
     local missing_catalog=not baseline and reason=='catalog_unavailable'
+    -- A verified text anchor is usable even when this edition has no usable chapter weights.
+    local missing_weights=not baseline and (reason=='catalog_empty' or reason=='current_chapter_not_found')
     local anchor_only=missing_catalog and options.preserve_missing_catalog==true
-    local local_only=preserve_only or missing_catalog and (options.allow_missing_catalog==true or anchor_only)
+        or (missing_catalog or missing_weights) and options.preserve_unmapped_source==true
+    local local_only=preserve_only or anchor_only or missing_catalog and options.allow_missing_catalog==true
     if not baseline and not local_only then return nil end
     local saved=self.get_book(id) or {}
     local owner=saved.pending_upload_account or saved.recent_read_account
