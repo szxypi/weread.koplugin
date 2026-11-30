@@ -44,6 +44,85 @@ return function(reader,host,id,saved_path,format,scenario,pump,clean,set_offline
     local pending=assert(record.pending_upload_position)
     assert(tostring(pending.chapter_uid)=='4')
     local before=mock('/__state')
+    if scenario=='catalog-selection' then
+        clean(reader)
+        local scope=assert(host.settings:get_auth_scope())
+        assert(not require('weread.lib.native_direct_cache').book_directory(host.settings,scope.vid,id)
+            and not require('weread.ui.checkpoint_reading').has_plan(host,record),
+            'fixture must exercise a standard catalog without an E-Ink copy or paused download')
+        assert(host:onShowWeReadQuickMenu());pump(function() return not host._cached_chapter_open end)
+        UI:forceRePaint()
+        assert(UI:getTopmostVisibleWidget():getButtonById('chapter_list')):onTapSelectButton()
+        pump(function() return host._chapter_list_view and not host._catalog_download_status end)
+        local view=assert(host._chapter_list_view)
+        local position=view:browsingPosition()
+        local function still_in_catalog()
+            assert(host._chapter_list_view==view and reader:getCurrentPage()==page and reader.document:getXPointer()==point,
+                'network disconnect closed the catalog or moved the reader')
+            local current=view:browsingPosition()
+            assert(current.offset.y==position.offset.y and current.focused==position.focused,
+                'disconnect changed the catalog position')
+        end
+        local function dismiss_notice()
+            local widget=UI:getTopmostVisibleWidget()
+            if widget and widget~=view then UI:close(widget) end
+        end
+        local function select_row(index,uid)
+            assert(tostring(view.chapters[index].source.chapterUid)==uid)
+            view._chapter_rows[index].callback()
+        end
+
+        set_offline(true);view.on_refresh()
+        still_in_catalog()
+        assert(not host._catalog_request and requests(mock('/__state'))==requests(before),
+            'offline refresh attempted a network request')
+        set_offline(false);dismiss_notice()
+
+        accept_download(false)
+        select_row(3,'3')
+        pump(function() return host._reading_download_confirmation end)
+        local dialog=assert(host._reading_download_confirmation.dialog)
+        set_offline(true);host:onNetworkDisconnected()
+        pump(function() return not host._native_direct_reading end)
+        still_in_catalog()
+        set_offline(false);dialog.ok_callback()
+        assert(not host._reading_download_confirmation and not host._full_download_recovery
+            and not host.downloader._active_job and requests(mock('/__state'))==requests(before),
+            'an obsolete catalog confirmation started a download')
+        dismiss_notice()
+
+        mock('/__control',{match=catalog,times=1,status=503,delay=3})
+        view.on_refresh()
+        pump(function() return active(catalog) end)
+        set_offline(true);host:onNetworkDisconnected()
+        assert(not host._catalog_request and active(catalog),'catalog refresh did not stop before the delayed response')
+        still_in_catalog()
+        pump(function() return not active(catalog) end)
+        set_offline(false);dismiss_notice()
+
+        accept_download(true)
+        mock('/__control',{match=shard,times=1,status=503,delay=6})
+        select_row(3,'3');pump(function() return active(shard) end)
+        set_offline(true);host:onNetworkDisconnected()
+        pump(function() return not host.downloader._active_job and not host._full_download_recovery and not host._native_direct_reading end)
+        still_in_catalog()
+        assert(active(shard) and not host.settings:get_book(id).cached_chapters['3'],
+            'the catalog waited for the abandoned request or published an incomplete chapter')
+        local saved_pending=assert(host.settings:get_book(id).pending_upload_position)
+        assert(saved_pending.chapter_uid==pending.chapter_uid and saved_pending.percent==pending.percent)
+        dismiss_notice()
+        local in_flight=requests(mock('/__state'))
+        select_row(2,'2')
+        pump(function() return Reader.instance and Reader.instance.document.file==saved_path end)
+        local after=mock('/__state')
+        assert(requests(after)==in_flight and active(shard),'opening a saved chapter waited for or used the network')
+        pump(function() return not active(shard) end)
+        assert(count(mock('/__state'),shard)==count(before,shard)+1,'the interrupted chapter was fetched twice')
+        mock('/__control',{match='',times=0,delay=0})
+        set_offline(false)
+        print('PASS: standard catalog cancels refresh and chapter requests on disconnect, keeps its view and opens a cached chapter')
+        return
+    end
     local show_busy=host.showBusy
     if scenario=='disconnect' then
         mock('/__control',{match=shard,times=1,status=503,delay=8})

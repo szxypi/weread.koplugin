@@ -137,6 +137,7 @@ local downloaded_options, downloaded_targets
 local returned_to_parent = false
 local opened_chapter
 local single_chapter_refresh
+local chapter_open_options
 local host = {
     safeCallback = function(_self, _label, callback) return callback end,
     loadChapters = function(_self, _book, callback) callback(chapters) end,
@@ -163,9 +164,10 @@ local host = {
         downloaded_targets = targets
     end,
     showTransientInfo = function() end,
-    openChapter = function(_self, _book, chapter, on_downloaded)
+    openChapter = function(_self, _book, chapter, on_downloaded, options)
         opened_chapter = chapter
         single_chapter_refresh = on_downloaded
+        chapter_open_options = options
     end,
 }
 for key, value in pairs(Library) do
@@ -204,10 +206,20 @@ expect(catalog_view_data.chapters[1].status == "100 words",
 expect(type(catalog_view_callbacks.on_refresh) == "function"
     and type(catalog_view_callbacks.on_select_download) == "function",
     "chapter catalog keeps refresh and multi-download actions")
+local original_load,offline_notice=host.loadChapters,false
+host.isNetworkLinkAvailable=function() return false end
+host.loadChapters=function() error('offline refresh launched a catalog request') end
+host.showOffline=function() offline_notice=true end
+catalog_view_callbacks.on_refresh()
+expect(offline_notice and host._chapter_list_view==original_view,'offline refresh interrupted the saved catalog')
+host.loadChapters,host.isNetworkLinkAvailable,host.showOffline=original_load,nil,nil
 catalog_view_callbacks.on_select(chapters[1])
 expect(opened_chapter == chapters[1], "chapter row opens the selected chapter")
 expect(type(single_chapter_refresh) == "function",
     "chapter row passes a post-download refresh callback")
+expect(chapter_open_options.owner==original_view and chapter_open_options.is_current()
+    and chapter_open_options.background and type(chapter_open_options.on_network_unavailable)=='function',
+    'ordinary catalog selection did not own its background cache check and offline fallback')
 existing_files["/cache/chapter-1.epub"] = true
 persisted_books["book-1"] = {cached_chapters={["1"]="/cache/chapter-1.epub"}}
 single_chapter_refresh("/cache/chapter-1.epub", function(rebuild) rebuild() end)
@@ -342,8 +354,9 @@ manager.scheduleIn=old_schedule
 local input
 host.showInputDialog = function(_, widget) input = widget end
 local chapter_loads = 0
-host.loadChapters = function(_, _, callback, force_refresh, read_only_cache)
+host.loadChapters = function(_, _, callback, force_refresh, read_only_cache, request_current)
     assert(force_refresh == true or read_only_cache == true, "catalog browsing allowed cache writes")
+    if force_refresh then assert(not read_only_cache and request_current and request_current(),'catalog refresh lost its view') end
     chapter_loads = chapter_loads + 1
     callback(chapters)
 end

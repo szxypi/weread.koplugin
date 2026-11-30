@@ -3027,6 +3027,7 @@ function M:showChapterList(book, on_close, on_unavailable)
     local ChapterSearch = require("weread.ui.chapter_search")
     local Popup = require("weread.ui.shelf_popup")
     local DownloadStatus = require('weread.ui.catalog_download_status')
+    local NetworkLink = require('weread.lib.network_link')
     local native_uid = require('weread.lib.native_position_protocol').id
     local cached_label, text_label, eink_label = _('Cached'), _('Saved text'), _('E-Ink saved')
     local search = ""
@@ -3126,6 +3127,8 @@ function M:showChapterList(book, on_close, on_unavailable)
             browsing_position = position,
         }, {
             on_refresh = self:safeCallback(_("Refresh chapter list"), function()
+                if not current() then return end
+                if not NetworkLink.available(self) then self:showOffline(_('Refresh chapter list'));return end
                 ChapterSearch.cancel(self, view)
                 self:loadChapters(book, function(refreshed_chapters)
                     if not current() then return end
@@ -3137,7 +3140,7 @@ function M:showChapterList(book, on_close, on_unavailable)
                         self:showTransientInfo(T(_("Chapter list refreshed: %1 chapters"),
                             tostring(#refreshed_chapters)), 2)
                     end)
-                end, true)
+                end, true, false, current)
             end),
             on_select_download = not catalog.recovered and self:safeCallback(_("Select chapters to download"), function()
                 ChapterSearch.cancel(self, view)
@@ -3158,13 +3161,12 @@ function M:showChapterList(book, on_close, on_unavailable)
                 ChapterSearch.cancel(self, view)
                 local direct=package.loaded['weread.ui.native_direct_reading']
                 if direct then direct.cancel(self,view) end
-                local NetworkLink=require('weread.lib.network_link')
                 local cached_only=catalog.recovered or not NetworkLink.available(self)
                 local uid=native_uid(chapter.chapterUid or chapter.chapterId)
                 local id=native_uid(book.book_id or book.bookId)
                 local scope=not cached_only and uid and id and self.settings.get_auth_scope and self.settings:get_auth_scope()
                 local has_eink=scope and require('weread.lib.native_direct_cache').book_directory(self.settings,scope.vid,id)
-                local local_first=cached_only or has_eink or require('weread.ui.checkpoint_reading').has_plan(self,book)
+                local check_workspace=cached_only or has_eink or require('weread.ui.checkpoint_reading').has_plan(self,book)
                 local tested_eink=false
                 local function try_saved_eink(on_missing,offer_download)
                     if not current() or tested_eink or not uid then return false end
@@ -3189,7 +3191,7 @@ function M:showChapterList(book, on_close, on_unavailable)
                     UIManager:scheduleIn(0.1, function()
                         refresh_catalog(mark_downloaded)
                     end)
-                end,local_first and {background=true,owner=view,cached_only=cached_only,
+                end,{background=true,owner=view,is_current=current,cached_only=cached_only,skip_checkpoint=not check_workspace,
                     try_cached_alternative=has_eink and function(on_miss) return try_saved_eink(on_miss,true) end,
                     on_cache_miss=unavailable,on_network_unavailable=unavailable,
                     on_cache_invalid=function() return unavailable(true) end})
