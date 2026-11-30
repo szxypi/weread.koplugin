@@ -41,6 +41,19 @@ for _,index in ipairs((input.mode=='two' or input.mode=='full' or input.mode=='c
     local saved=assert(require('weread.lib.native_direct_reader').build(client,settings,
         {book_id='42',title='Synthetic',author='Fixture'},row,expected,{is_current=function() return true end}))
     output[row.chapterUid]=saved.path
+    if input.draft_copies and index==1 then
+        local live=function() return true end
+        local prepared=assert(require('weread.lib.native_direct_source').fetch(client,settings,'42',row.chapterUid,expected,
+            {is_current=live,allow_missing_images=true}))
+        local cache=require('weread.lib.native_direct_cache')
+        output.draft_alternate=assert(cache.publish(settings,scope.vid,
+            {book_id='42',title='Alternate',author='Fixture'},row,prepared,live)).path
+        prepared.book_version=prepared.book_version+1
+        prepared.reading_catalog_sha256=require('weread.lib.crypto').sha256_hex('Synthetic different catalog without stored source')
+        prepared.source_raw=nil
+        output.draft_unusable=assert(cache.publish(settings,scope.vid,
+            {book_id='42',title='Synthetic',author='Fixture'},row,prepared,live)).path
+    end
     if input.mode=='duplicate' and index==1 or input.search_recovery then
         local original_file=assert(io.open(saved.path,'rb'))
         local bytes=assert(original_file:read('*a'));assert(original_file:close())

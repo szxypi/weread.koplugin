@@ -678,20 +678,23 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         end
         busy()
         if local_direct then
+            local uid=tostring(job.row.chapterUid)
+            local source={book_id=owner.id,chapter_uid=uid,raw_sha256=local_source_sha,chapter_idx=row.source.chapter_idx}
             return run(function()
                 local function active() return host.settings:auth_scope_matches(owner.scope) end
                 if direct then
                     local entry,opened=Cache.identify(host.settings,owner.scope.vid,file,active,true)
-                    if entry and entry.book_id==owner.id and entry.chapter_uid==tostring(job.row.chapterUid)
+                    if entry and entry.book_id==owner.id and entry.chapter_uid==uid
+                        and (source.chapter_idx==nil or entry.chapter_idx==source.chapter_idx)
                         and entry.source_sha256==local_source_sha then return {path=file,entry=entry,file=opened} end
                 end
-                local _,entry,opened=require('weread.lib.mark_draft').source_file(host.settings,owner.scope,row)
-                return require('weread.lib.native_direct_note_target').prepare(host.client,host.settings,host.library_db,
-                    entry,opened,job.row,false,local_source_sha,active)
+                return require('weread.lib.native_direct_note_target').resolve_draft(host.client,host.settings,host.library_db,
+                    source,job.row,active)
             end,function(result)
                 local target=type(result)=='table' and result.entry
                 if not target or not Cache.valid_entry(target,owner.id,owner.scope.vid)
-                    or target.chapter_uid~=tostring(job.row.chapterUid) or target.source_sha256~=local_source_sha
+                    or target.chapter_uid~=uid or target.source_sha256~=local_source_sha
+                    or source.chapter_idx~=nil and target.chapter_idx~=source.chapter_idx
                     or not require('weread.lib.native_direct_path').contains(host.settings,result.path) then
                     fail('The selected source is unavailable or changed. Your local draft is kept.');return
                 end

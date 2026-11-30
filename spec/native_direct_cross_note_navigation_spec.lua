@@ -27,18 +27,14 @@ package.loaded['weread.lib.source_context']={location=function(doc) return {page
     same_location=function(a,b) return a and b and a.page==b.page end}
 local Contract=require('weread.lib.mark_edit_contract')
 target.source_sha256=string.rep('d',64)
-package.loaded['weread.lib.mark_draft']={source_file=function(_,value,row)
-    assert(value==scope and row.source.raw_sha256==target.source_sha256)
-    return state.target_file,target,proof(state.target_file,target)
-end}
 package.loaded['weread.lib.native_direct_note_target']={resolve=function(_,_,_,entry,file,book,row,online,current)
     assert(entry==source and file==state.source_file and book.book_id=='41' and row.chapterUid==3
         and type(online)=='function' and current())
     return {path=state.target_file,entry=state.bad_target and source or target,file=proof(state.target_file,target)}
-end,prepare=function(_,_,_,entry,opened,row,online,local_sha,current)
-    assert(entry==target and opened.path==state.target_file and row.chapterUid==3 and not online
-        and local_sha==target.source_sha256 and current())
-    if not state.bad_target then return {path=opened.path,entry=entry,file=opened} end
+end,resolve_draft=function(_,_,_,saved,row,current)
+    assert(saved.book_id==target.book_id and saved.chapter_uid==target.chapter_uid and row.chapterUid==3
+        and saved.raw_sha256==target.source_sha256 and current())
+    if not state.bad_target then return {path=state.target_file,entry=target,file=proof(state.target_file,target)} end
 end}
 package.loaded['weread.lib.personal_mark_task']={MAX_NATIVE_BYTES=4096,prepare_direct=function(_,_,_,file,entry,metadata,rows)
     assert(file==state.target_file and entry==target)

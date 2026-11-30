@@ -90,6 +90,7 @@ fixture.body=lambda uid: '<html><body>' + ''.join(
     for index in range(1,101)) + '</body></html>'
 
 REPO=Path(__file__).resolve().parent.parent
+DRAFT_COPY_MODES=('bookmark_copy_epub','bookmark_copy_txt','highlight_copy_epub','highlight_copy_txt')
 
 def frame(child,marker):
     if child.returncode:raise AssertionError(child.stdout[-6000:]+child.stderr[-6000:])
@@ -175,13 +176,17 @@ def run_cases(runtime,server,candidate,selected):
                     server.hierarchical=disconnected or mode in ('online','legacy','gap_online')
                     recover_catalog=mode in ('catalog_recovery_epub','catalog_recovery_txt')
                     recover_search=mode in ('search_recovery_epub','search_recovery_txt')
-                    server.plain_text=mode in ('bookmark_drafts_txt','highlight_drafts_txt','catalog_recovery_txt','search_recovery_txt')
+                    recover_draft=mode in DRAFT_COPY_MODES
+                    server.plain_text=(mode in ('bookmark_drafts_txt','highlight_drafts_txt','catalog_recovery_txt','search_recovery_txt')
+                                       or recover_draft and mode.endswith('_txt'))
                     server.catalog_without_weights=mode=='catalog_recovery_txt'
-                    drafts=mode in ('bookmark_drafts','bookmark_drafts_txt','highlight_drafts_epub','highlight_drafts_txt')
+                    drafts=mode in ('bookmark_drafts','bookmark_drafts_txt','highlight_drafts_epub','highlight_drafts_txt') or recover_draft
                     installed = mode in ('full','adjacent_resume') or mode.startswith('checkpoint') or drafts or recover_catalog or recover_search
                     payload=dict(credentials=credentials,mock_endpoint=endpoint,mode='full' if installed else mode,plugin_profile=installed)
                     if recover_search:
                         payload['search_recovery']=True
+                    if recover_draft:
+                        payload['draft_copies']=True
                     if installed or disconnected or mode in ('online','legacy','gap_online','copies'):
                         (Path(root)/'settings').mkdir();(Path(root)/'plugins').mkdir()
                         extract_candidate(candidate,Path(root)/'plugins')
@@ -193,14 +198,24 @@ def run_cases(runtime,server,candidate,selected):
                     assert ('39' in saved)==(disconnected or mode in ('gap','gap_online'))
                     if drafts:
                         command=[str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_mark_draft_probe.lua'),str(REPO)]
-                        options=dict(first=saved['37'],second=saved['38'],highlight=mode.startswith('highlight_drafts'))
+                        options=dict(first=saved['37'],second=saved['38'],highlight=mode.startswith('highlight_'))
                         child=subprocess.run(command,input=json.dumps(dict(options,stage='save')),text=True,
                                              env=env,cwd=runtime,capture_output=True,timeout=100)
                         result=frame(child,'WEREAD_BOOKMARK_DRAFT=')
                         assert result.get('ok') and result.get('anchor')
+                        if recover_draft:
+                            original=Path(saved['37'])
+                            original.write_bytes(original.read_bytes()+b'corrupt')
+                            options.update(alternate=saved['draft_alternate'],unusable=saved['draft_unusable'])
                         child=subprocess.run(command,input=json.dumps(dict(options,stage='notebook',anchor=result['anchor'])),
                                              text=True,env=env,cwd=runtime,capture_output=True,timeout=125)
-                        assert frame(child,'WEREAD_BOOKMARK_DRAFT=')==dict(ok=True,network_blocked=True,notebook=True)
+                        notebook=frame(child,'WEREAD_BOOKMARK_DRAFT=')
+                        if recover_draft:
+                            assert notebook==dict(ok=True,network_blocked=True,notebook=True,alternate=True)
+                            assert server.chapters==['37','37','38'] and server.valid and not server.leaked
+                            print(f'PASS: {mode} located from the verified notebook copy at {width}x{height}',flush=True)
+                            continue
+                        assert notebook==dict(ok=True,network_blocked=True,notebook=True)
                         child=subprocess.run(command,input=json.dumps(dict(options,stage='reopen',anchor=result['anchor'])),
                                              text=True,env=env,cwd=runtime,capture_output=True,timeout=100)
                         assert frame(child,'WEREAD_BOOKMARK_DRAFT=')==dict(ok=True,network_blocked=True,cross_chapter=True)
@@ -291,6 +306,7 @@ if __name__=='__main__':
     group.add_argument('--adjacent-resume-only',action='store_true')
     group.add_argument('--bookmark-drafts-only',action='store_true')
     group.add_argument('--highlight-drafts-only',action='store_true')
+    group.add_argument('--draft-copy-only',action='store_true')
     group.add_argument('--disconnect-only',action='store_true')
     group.add_argument('--catalog-recovery-only',action='store_true')
     group.add_argument('--search-recovery-only',action='store_true')
@@ -300,6 +316,7 @@ if __name__=='__main__':
         else ('checkpoint_backup','checkpoint_suspend','checkpoint_wake') if args.checkpoint_backup_only
         else ('bookmark_drafts','bookmark_drafts_txt') if args.bookmark_drafts_only
         else ('highlight_drafts_epub','highlight_drafts_txt') if args.highlight_drafts_only
+        else DRAFT_COPY_MODES if args.draft_copy_only
         else ('disconnect_catalog','disconnect_chapter') if args.disconnect_only
         else ('catalog_recovery_epub','catalog_recovery_txt') if args.catalog_recovery_only
         else ('search_recovery_epub','search_recovery_txt') if args.search_recovery_only else None)

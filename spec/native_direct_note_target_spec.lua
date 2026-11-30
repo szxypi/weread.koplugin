@@ -27,8 +27,9 @@ end
 package.loaded['weread.lib.native_direct_cache']=cache
 package.loaded['weread.lib.native_direct_path']={contains=function(_,path) return path=='/native/target' end}
 package.loaded['weread.lib.mark_edit_contract']={row_hash=function(r) return r.bookmarkId..':'..r.range end}
-package.loaded['weread.lib.personal_mark_task']={prepare_direct=function(_,_,_,path,entry,metadata,rows,online)
+package.loaded['weread.lib.personal_mark_task']={prepare_direct=function(_,_,_,path,entry,metadata,rows,online,local_source_sha)
     assert(path=='/native/target' and type(online)=='boolean')
+    if state.draft then assert(not online and local_source_sha==target.source_sha256) end
     state.prepared=state.prepared+1
     if state.replace_after_prepare then state.replaced=true end
     if state.bad_quote or (state.need_online or entry==state.without_source) and not online then return {metadata=metadata,rows={}} end
@@ -117,4 +118,19 @@ fixture(false);state.valid=false;result,why=detached()
 expect(not result and why=='session_changed' and state.prepared==0)
 fixture(false);result,why=detached(function() return state.prepared==0 end)
 expect(not result and why=='session_changed' and state.prepared==1)
+local function draft(current)
+    state.draft=true
+    return Target.resolve_draft({},settings,{}, {book_id=source.book_id,chapter_uid=target.chapter_uid,
+        raw_sha256=target.source_sha256,chapter_idx=2},row,current or function() return state.valid end)
+end
+fixture(false)
+local pinned=edition{chapter_idx=2}
+state.without_source=edition{chapter_idx=2,copy=1}
+state.rows={edition{chapter_idx=3},edition{chapter_idx=2,source_sha256='elsewhere'},state.without_source,pinned}
+result=draft()
+expect(result and result.entry==pinned and state.prepared==2 and state.built==0)
+fixture(false);state.rows={edition{chapter_idx=2}};state.replace_after_prepare=true
+expect(not draft() and state.prepared==1 and state.built==0)
+fixture(false);state.rows={pinned,edition{chapter_idx=2,copy=1}}
+expect(not draft(function() return state.prepared==0 end) and state.prepared==1)
 print('native_direct_note_target_spec: '..checks..' checks passed')

@@ -31,6 +31,28 @@ function M.prepare(client,settings,library,pinned,opened,row,online,local_source
     return {path=path,entry=pinned,file=opened}
 end
 
+-- A draft already records its exact raw source. Try each verified copy until
+-- both the archive and the saved point or range can be resolved offline.
+function M.resolve_draft(client,settings,library,source,row,active)
+    local scope=settings:get_auth_scope()
+    if not scope or not active() then return nil end
+    local function matches(entry)
+        return Cache.valid_entry(entry,source.book_id,scope.vid) and entry.chapter_uid==source.chapter_uid
+            and entry.source_sha256==source.raw_sha256 and (source.chapter_idx==nil or entry.chapter_idx==source.chapter_idx)
+    end
+    local rows=Cache.list(settings,scope.vid,source.book_id,active,source.chapter_uid,matches)
+    for _,entry in ipairs(rows or {}) do
+        if not active() then return nil end
+        if matches(entry) then
+            local opened,pinned=Cache.open(settings,scope.vid,source.book_id,entry,active,true)
+            if opened and pinned and matches(pinned) then
+                local result=M.prepare(client,settings,library,pinned,opened,row,false,source.raw_sha256,active)
+                if result then return result end
+            end
+        end
+    end
+end
+
 function M.resolve_saved(client,settings,library,book_id,row,current)
     local scope=settings:get_auth_scope()
     local uid=type(row)=='table' and type(row.chapterUid)=='number' and Protocol.id(row.chapterUid)

@@ -162,17 +162,34 @@ if input.stage=='notebook' then
         assert(updated.token~=saved.token and appearance.style==2 and appearance.color==3)
         saved=updated
     end
+    if input.alternate then
+        local reference=assert(editor.decode(host.client,saved,'42',operation)).reference
+        assert(editor.source_file(host.settings,host.settings:get_auth_scope(),reference)==input.unusable,
+            'the fixture did not present an intact but unlocatable chapter first')
+        local file=assert(io.open(input.alternate,'rb'));local bytes=assert(file:read('*a'));assert(file:close())
+        file=assert(io.open(input.alternate,'ab'));assert(file:write('corrupt'));assert(file:close())
+        tap(owner,highlight and 'open_local_highlight' or 'open_local_bookmark')
+        wait(function() return notice end)
+        local retained=assert(journal(host):draft(saved.draft_key))
+        assert(notice==tr('The selected source is unavailable or changed. Your local draft is kept.')
+            and not Reader.instance and retained.token==saved.token and retained.content==saved.content,
+            'a draft without usable copies opened a reader or changed local data')
+        host:cancelMyCloudMarks()
+        file=assert(io.open(input.alternate,'wb'));assert(file:write(bytes));assert(file:close())
+        owner=open_draft('42')
+    end
     tap(owner,highlight and 'open_local_highlight' or 'open_local_bookmark')
     wait(function()
         local current=Reader.instance
-        return current and current.document.file==input.first and not current.weread._native_direct_note_incoming
+        return current and current.document.file==(input.alternate or input.first)
+            and not current.weread._native_direct_note_incoming
     end)
     local current=Reader.instance
     assert(current.document:isXPointerInCurrentPage(input.anchor) and not host._notebook_owner)
     assert(assert(journal(current.weread):drafts())[1].token==saved.token)
     assert(other:delete_draft(assert(other:drafts())[1]))
     current:onClose(false)
-    print('WEREAD_BOOKMARK_DRAFT='..json.encode{ok=true,network_blocked=true,notebook=true})
+    print('WEREAD_BOOKMARK_DRAFT='..json.encode{ok=true,network_blocked=true,notebook=true,alternate=input.alternate and true})
     return
 end
 Reader:showReader(input.stage=='save' and input.first or input.second)
