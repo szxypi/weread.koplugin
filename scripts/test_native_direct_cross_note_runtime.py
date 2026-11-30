@@ -72,7 +72,7 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                             if not offline and kind=='mark':
                                 assert any(path=='/book/chapterdownload' for _,_,path in server.calls)
                             if offline: assert not server.calls
-                    if not only_cancel:
+                    if only_resume:
                         server.calls=[]
                         close=dict(payload,offline=True,kind='mark',from_notebook=True,close_for_resume=True)
                         child=subprocess.run(probe,input=json.dumps(close),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
@@ -82,7 +82,7 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                         child=subprocess.run(probe,input=json.dumps(reopen),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
                         assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,reopened=True)
                         assert not server.calls
-                        if only_resume: continue
+                        continue
                     if not only_cancel:
                         for kind in ('mark', 'thought', 'bookmark'):
                             payload.update(offline=True, kind=kind, from_notebook=True); server.calls=[]
@@ -147,9 +147,9 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                         input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
                     assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,offline=False,kind='mark')
                     assert any(path=='/book/chapterdownload' for _,_,path in server.calls) and conflict.is_file()
-        if not only_cancel:
+        if only_resume:
             print('PASS: offline notebook position survives immediate close and home resume at two sizes')
-        if not only_resume:
+        else:
             print('PASS: cross-chapter cancellation at two sizes' if only_cancel else
                   'PASS: cross-chapter and offline notebook marks, thoughts and bookmarks at two sizes')
     finally:
