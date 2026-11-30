@@ -290,6 +290,38 @@ if offline then
         assert(Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position, selected_position),
             "cloud comparison erased offline movement before a choice")
         assert(wire_posts() == before, "reconnect wrote before the local/cloud decision")
+        local function still_pending()
+            return Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position, selected_position)
+                and reader.document:isXPointerInCurrentPage(selected_xpointer) and wire_posts()==before
+        end
+        local function reopen_choice()
+            current:onNetworkConnected()
+            pump(function() return sync.state=='awaiting_choice' end)
+            return assert(UI:getTopmostVisibleWidget())
+        end
+        local function check_dismissed(dialog)
+            assert(not UI:isWidgetShown(dialog) and sync.state=='unverified' and not sync.uploading and not sync.verified
+                and still_pending(),'dismissing the comparison accepted a position or erased pending progress')
+            dialog.cancel_callback();dialog.ok_callback()
+            assert(still_pending() and not sync.uploading,'a closed comparison could still act')
+        end
+        choice:onClose()
+        check_dismissed(choice)
+        choice=reopen_choice()
+        local later=assert(choice.other_buttons and choice.other_buttons[1][1])
+        assert(later.text==require('weread.lib.plugin_util').tr('Later'))
+        later.callback();UI:close(choice)
+        check_dismissed(choice)
+        choice=reopen_choice()
+        UI:forceRePaint()
+        choice:onTapClose(nil,{pos=require('ui/geometry'):new{x=0,y=0,w=1,h=1}})
+        check_dismissed(choice)
+        choice=reopen_choice()
+        offline=true;current:onNetworkDisconnected()
+        assert(not UI:isWidgetShown(choice) and still_pending() and not sync.uploading,
+            'disconnect left a previously displayed comparison active')
+        offline=false;choice=reopen_choice()
+        print('PASS: Back, outside tap and Later kept offline progress; disconnect closed the old choice')
         shot("reading-reconnect-choice")
         current:onNetworkConnected()
         choice.cancel_callback(); UI:close(choice)

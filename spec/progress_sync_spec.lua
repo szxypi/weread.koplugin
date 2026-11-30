@@ -1022,6 +1022,18 @@ test('first-sync choice is revoked by movement, document replacement or account 
     end
 end)
 
+test('later dismisses first-sync and imported progress choices without preparing a write',function()
+    for _,make in ipairs({first_fixture,cb_first_fixture,cb_manual_fixture}) do
+        local f=make();f.sync:sync_now();f.drain()
+        local choice=assert(f.choices[1]);choice.dismiss()
+        if choice.initialize then choice.initialize() else choice.use_remote() end
+        choice.keep_local()
+        eq(f.sync.state,'unverified','dismissed choice left confirmation active')
+        eq(f.intent,nil,'dismissed choice began preparing a write')
+        eq(#f.uploads+#f.jumps,0,'dismissal wrote or moved the reading position')
+    end
+end)
+
 test('confirmed first-sync local-save failure keeps authority closed and callback fails for durable journal recovery',function()
     local f=first_fixture();f.sync:sync_now();f.drain();f.choices[1].initialize();f:plan()
     f.sync._persist=function() error('synthetic storage failure',0) end
@@ -1870,6 +1882,33 @@ test("queued pull compares the live page and local choice captures current movem
     eq(f.uploads[1].percent, 75, "keep local uses latest local page")
     f.choices[1].keep_local()
     eq(#callbacks, 3, "conflict decision only executes once")
+end)
+
+test('dismissing a comparison keeps progress and revokes both choices',function()
+    local f=fixture({bookId='book',progress=50,chapterUid=33,chapterOffset=100})
+    local show=f.sync.on_choice
+    local closed=0
+    f.sync.on_choice=function(context)
+        show(context)
+        return function() closed=closed+1;context.dismiss() end
+    end
+    f.sync:on_reader_ready();f.drain()
+    local first=assert(f.choices[1])
+    local saved=f.values.books.book
+    saved.pending_upload_position={chapter_uid=33,chapter_offset=123,percent=25}
+    saved.pending_upload_account=f.sync:_account_key()
+    first.dismiss();first.keep_local();first.use_remote()
+    eq(f.sync.state,'unverified','neutral dismissal left a modal comparison active')
+    eq(#f.uploads+#f.jumps,0,'dismissal acted on a displayed choice')
+    eq(saved.pending_upload_position.chapter_offset,123,'dismissal lost pending progress')
+    eq(closed,0,'native dismissal tried to close its own widget again')
+    eq(f.sync:on_network_connected(),true,'dismissal blocked a new reconnect comparison');f.drain()
+    local second=assert(f.choices[2]);first.dismiss()
+    eq(f.sync.state,'awaiting_choice','old dialog dismissal retired a newer one')
+    f.sync:on_network_disconnected()
+    second.keep_local();second.use_remote();second.dismiss()
+    eq(closed,1,'disconnect did not close the active dialog exactly once')
+    eq(#f.uploads+#f.jumps,0,'a closed native dialog retained a progress action')
 end)
 
 test("account transition revokes decisions and pending cross-chapter jumps", function()

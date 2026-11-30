@@ -166,11 +166,20 @@ function ProgressSync:_cancel_pull_retry()
     if task and self.scheduler.unschedule then self.scheduler:unschedule(task) end
 end
 
+function ProgressSync:_clear_choice(close_widget)
+    local choice=self.active_choice
+    if not choice then return end
+    self.active_choice=nil
+    if self.state=='awaiting_choice' then self.state='unverified' end
+    if close_widget and type(choice.close)=='function' then choice.close() end
+end
+
 function ProgressSync:_invalidate_pull()
     local job=self.pull_job
     self.pull_retry_token = self.pull_retry_token + 1
     self.reconnect_source_scope = nil
     self:_cancel_pull_retry()
+    self:_clear_choice(true)
     self.pull_job, self.pulling = nil, false
     if job then
         SourceWait.cancel(self,job)
@@ -1582,6 +1591,30 @@ function ProgressSync:_compare_source(local_position,remote,chapters)
     return remote.chapter_offset>source.chapter_offset and 'remote_ahead' or 'local_ahead'
 end
 
+function ProgressSync:_offer_choice(context,options,view_current)
+    self:_clear_choice(true)
+    local scope,choice=self:_scope(),{}
+    self.active_choice=choice
+    self.state='awaiting_choice'
+    context.dismiss=function()
+        if self.active_choice==choice then self:_clear_choice() end
+    end
+    local function guarded(action)
+        return function()
+            if self.active_choice~=choice then return end
+            self:_clear_choice()
+            if self:_session_current(scope) and scope.navigation_generation==self.navigation_generation
+                and self:_file_resume_current(options.local_resume) and (not view_current or view_current()) then
+                return action()
+            end
+        end
+    end
+    for _,key in ipairs({'initialize','keep_local','use_remote'}) do
+        if context[key] then context[key]=guarded(context[key]) end
+    end
+    choice.close=self.on_choice(context)
+end
+
 -- An absent cloud chapter offers one explicit first write; cancel/open/timer
 -- never select a chapter or grant automatic synchronization authority.
 function ProgressSync:_resolve_initial(local_position,remote,context,options)
@@ -1598,18 +1631,10 @@ function ProgressSync:_resolve_initial(local_position,remote,context,options)
         or not cb_initial and source.basis~='raw_txt_utf16' then
         self.notify('pull_failed',{error='progress_no_chapter'});return
     end
-    self.state='awaiting_choice'
-    local scope,document,marker,decided=self:_scope(),self.get_document(),self:_recovery_marker(),false
-    local function current()
-        if decided or not self:_session_current(scope) or scope.navigation_generation~=self.navigation_generation
-            or not self:_file_resume_current(options.local_resume)
-            or document~=self.get_document() or marker~=self:_recovery_marker() then return false end
-        decided=true;return true
-    end
-    self.on_choice({book_title=context.book.title or context.book_id,local_position=copy(local_position),
+    local document,marker=self.get_document(),self:_recovery_marker()
+    self:_offer_choice({book_title=context.book.title or context.book_id,local_position=copy(local_position),
         remote_position=copy(remote),initialize_cloud=true,
         initialize=function()
-            if not current() then return end
             local latest,reason=self:_capture_comparison_page(options.local_resume)
             if not latest or not ProgressReadback.same_intent(latest,local_position) then
                 self.state='unverified';self.notify('local_unavailable',{error=reason or 'source_position_unavailable'});return
@@ -1617,9 +1642,8 @@ function ProgressSync:_resolve_initial(local_position,remote,context,options)
             self:_upload_snapshot(latest,'explicit_first_sync',true,nil,nil,remote,options.local_resume)
         end,
         keep_local=function()
-            if not current() then return end
             self.state='unverified';self.notify('local_kept',{position=local_position})
-        end})
+        end},options,function() return document==self.get_document() and marker==self:_recovery_marker() end)
 end
 
 -- Imported books use a separate Web position comparison. It never grants
@@ -1646,28 +1670,19 @@ function ProgressSync:_resolve_cb(local_position,remote,context,options)
     local reconnect_choice=options.reconnect==true and local_pending and not unconfirmed
         and saved.pending_upload_reason~='upload_readback_unconfirmed'
     if not options.manual and not reconnect_choice then self.state='unverified';return end
-    self.state='awaiting_choice'
-    local scope,decided=self:_scope(),false
-    local function current()
-        if decided or not self:_session_current(scope) or scope.navigation_generation~=self.navigation_generation
-            or not self:_file_resume_current(options.local_resume) then return false end
-        decided=true;return true
-    end
-    self.on_choice({book_title=context.book.title or context.book_id,local_position=copy(local_position),
+    self:_offer_choice({book_title=context.book.title or context.book_id,local_position=copy(local_position),
         remote_position=copy(remote),source_conflict=remote.conflict==true,
         use_remote=function()
-            if not current() then return end
             local ok,reason=self:_apply_remote(remote,context,{manual=true,cb_explicit_sync=true})
             if not ok then self.state='error';self.notify('jump_failed',{error=reason}) end
         end,
         keep_local=function()
-            if not current() then return end
             local latest,reason=self:_capture_comparison_page(options.local_resume)
             if not latest or not ProgressReadback.same_intent(latest,local_position) then
                 self.state='unverified';self.notify('local_unavailable',{error=reason or 'source_position_unavailable'});return
             end
             self:_upload_snapshot(latest,'explicit_local_choice',true,nil,nil,nil,options.local_resume)
-        end})
+        end},options)
 end
 
 function ProgressSync:_resolve(local_position, remote, context, options)
@@ -1707,21 +1722,12 @@ function ProgressSync:_resolve(local_position, remote, context, options)
 
     local ask = self:_config().ask_on_conflict ~= false
     if remote.conflict or ask or needs_choice or options.force_choice then
-        self.state = "awaiting_choice"
-        local scope, decided = self:_scope(), false
-        local function choice_is_current()
-            if decided or not self:_session_current(scope) or scope.navigation_generation ~= self.navigation_generation
-                or not self:_file_resume_current(options.local_resume) then return false end
-            decided = true
-            return true
-        end
-        self.on_choice({
+        self:_offer_choice({
             book_title = context.book.title or context.book_id,
             local_position = copy(local_position),
             remote_position = copy(remote),
             source_conflict = remote.conflict == true,
             use_remote = function()
-                if not choice_is_current() then return end
                 local ok, reason = self:_apply_remote(
                     remote, context, { manual = options.manual })
                 if not ok then
@@ -1730,7 +1736,6 @@ function ProgressSync:_resolve(local_position, remote, context, options)
                 end
             end,
             keep_local = function()
-                if not choice_is_current() then return end
                 local latest, reason = self:_capture_comparison_page(options.local_resume)
                 if not latest then
                     self.notify("local_unavailable", { error = reason })
@@ -1743,7 +1748,7 @@ function ProgressSync:_resolve(local_position, remote, context, options)
                     local_resume = options.local_resume,
                 })
             end,
-        })
+        },options)
         return
     end
 
@@ -1848,6 +1853,7 @@ function ProgressSync:_pull(options)
     if retry_token == nil then
         self.reconnect_source_scope=nil
         self:_cancel_pull_retry()
+        self:_clear_choice(true)
         self:_advance_navigation()
         self.pull_retry_token = self.pull_retry_token + 1
         retry_token = self.pull_retry_token

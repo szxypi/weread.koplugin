@@ -333,7 +333,7 @@ function WeReadPlugin:init()
             return self:isNetworkConnected()
         end,
         on_choice = function(context)
-            ProgressSyncDialog.show_choice(context)
+            return ProgressSyncDialog.show_choice(context)
         end,
         notify = function(code, data)
             ProgressSyncDialog.notify(code, data)

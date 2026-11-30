@@ -35,14 +35,30 @@ function ProgressSyncDialog.show_choice(context)
             percent(context.remote_position))
     end
 
-    UIManager:show(ConfirmBox:new{
+    local dialog=ConfirmBox:new{
         title = _("Reading progress sync"),
         text = message,
         ok_text = context.initialize_cloud and _("Sync current position") or _("Use WeRead progress"),
         cancel_text = _("Keep KOReader progress"),
         ok_callback = context.initialize_cloud and context.initialize or context.use_remote,
         cancel_callback = context.keep_local,
-    })
+        other_buttons = {{{ text = _("Later"), callback = context.dismiss }}},
+    }
+    -- ConfirmBox's default Back and outside-tap handler invokes its left
+    -- button. Here that button explicitly accepts the local position.
+    function dialog:onClose()
+        UIManager:close(self)
+        return true
+    end
+    local closed=dialog.onCloseWidget
+    function dialog:onCloseWidget(...)
+        context.dismiss()
+        return closed(self,...)
+    end
+    UIManager:show(dialog)
+    return function()
+        if UIManager:isWidgetShown(dialog) then UIManager:close(dialog) end
+    end
 end
 
 function ProgressSyncDialog.notify(code, data)
