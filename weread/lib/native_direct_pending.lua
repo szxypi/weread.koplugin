@@ -109,6 +109,31 @@ function M.read(library,settings,scope,entry,guard)
     end)
     pcall(db.close,db);return ok and result or nil
 end
+
+-- The caller has opened a verified, identically rendered replacement. Change
+-- only the copy binding of the exact reminder it observed before opening.
+function M.rebind_copy(library,settings,scope,from,to,expected,guard)
+    if not valid_entry(from,scope) or not valid_entry(to,scope) or from.copy==to.copy
+        or from.file_id~=to.file_id or from.book_id~=to.book_id or from.chapter_uid~=to.chapter_uid
+        or from.book_version~=to.book_version or from.key~=to.key or from.source_sha256~=to.source_sha256
+        or not current(library,settings,scope,guard) or type(library.open)~='function' then return nil end
+    local opened,db=pcall(library.open,library)
+    if not opened or not db then return nil end
+    local transaction=false
+    local ok,result=pcall(function()
+        db:exec('PRAGMA busy_timeout=0');db:exec('PRAGMA synchronous=FULL')
+        db:exec('BEGIN IMMEDIATE');transaction=true
+        assert(current(library,settings,scope,guard) and same_record(read_row(db,from),expected))
+        query(db,'UPDATE native_direct_offline_pending SET copy=? WHERE file_id=?',to.copy,to.file_id)
+        local rebound=read_row(db,to)
+        assert(rebound and rebound.xpointer==expected.xpointer and current(library,settings,scope,guard))
+        db:exec('COMMIT');transaction=false
+        return rebound
+    end)
+    if transaction then pcall(db.exec,db,'ROLLBACK') end
+    pcall(db.close,db)
+    return ok and result or nil
+end
 -- Decorate saved-chapter candidates only after reopening each matching file.
 -- The hint carries no location and grants no sync authority.
 function M.mark(library,settings,scope,book,entries,guard)

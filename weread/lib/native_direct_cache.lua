@@ -11,6 +11,7 @@ local CHUNK=65536
 local OPERATION='.native-operation'
 local RETIRING='.native-cleanup'
 local RENDER='OEBPS/text/chapter.xhtml'
+local RENDER_LIMIT=8*1024*1024
 local ENTRY_LIMIT=16384
 M.RETIRING=RETIRING
 
@@ -89,7 +90,7 @@ local function archive_identity(path,book_id,uid,version,text_digest,text_limit)
 end
 local function archive_members(book,chapter,prepared,text_digest)
     local rendered=require('weread.lib.content').single_chapter_xhtml(book,chapter,prepared.xhtml)
-    if #rendered>8*1024*1024 then return nil end
+    if #rendered>RENDER_LIMIT then return nil end
     local identity_member={maximum=Identity.MAX_BYTES}
     identity_member.validate=function(raw)
         local identity=checked_identity(raw,book.book_id,prepared.book_version,text_digest)
@@ -852,12 +853,13 @@ end
 
 -- Callers that also need the chapter identity can take the verified entry
 -- from this same check, including the catalog reference it compared.
-function M.open(settings,account,book_id,entry,current,with_entry)
+function M.open(settings,account,book_id,entry,current,with_entry,bind_rendered)
     local lfs,book_dir,dir,actual,ref,snapshot=open_entry(settings,account,book_id,entry,current,true)
     if not lfs then return nil end
-    local opened=verify_open(settings,account,lfs,book_dir,dir,actual,current)
+    local opened,rendered=verify_open(settings,account,lfs,book_dir,dir,actual,current,bind_rendered and RENDER_LIMIT or nil)
     if not opened or not same_open(snapshot,open_snapshot(lfs,dir,opened.path)) then return nil end
     opened.open_snapshot=snapshot
+    if bind_rendered then opened.render_sha256=Crypto.sha256_hex(rendered) end
     if with_entry then
         actual.file_id=opened.file_id
         return opened,attach_ref(actual,ref)
@@ -920,7 +922,7 @@ end
 
 -- Resolve an open file back to a verified, account-bound chapter. The path is
 -- only an index: the receipt and EPUB identity are checked independently.
-function M.identify(settings,account,path,current,with_snapshot)
+function M.identify(settings,account,path,current,with_snapshot,bind_rendered)
     local root=Path.root(settings)
     if not root or type(path)~='string' or path:sub(1,#root+1)~=root..'/'
         or type(account)~='string' or NativeProtocol.id(account)~=account
@@ -943,11 +945,11 @@ function M.identify(settings,account,path,current,with_snapshot)
     if not entry or book_hash~=Crypto.sha256_hex('native-direct-book\0'..entry.book_id)
         or file~=filename(entry.book_id,entry.chapter_uid) then return nil end
     local ref=read_ref(lfs,dir,entry)
-    local opened=verify_open(settings,account,lfs,book_dir,dir,entry,current)
+    local opened,rendered=verify_open(settings,account,lfs,book_dir,dir,entry,current,bind_rendered and RENDER_LIMIT or nil)
     if not opened or with_snapshot and not same_open(snapshot,open_snapshot(lfs,dir,path)) then return nil end
     opened.open_snapshot=snapshot
     entry.file_id=opened.file_id
-    return attach_ref(entry,ref),with_snapshot and opened or nil
+    return attach_ref(entry,ref),with_snapshot and opened or nil,bind_rendered and Crypto.sha256_hex(rendered) or nil
 end
 local function content_key(account,book,chapter,prepared,source_files)
     local parts={'native-direct-content-v1',account,prepared.book_id,prepared.chapter_uid,

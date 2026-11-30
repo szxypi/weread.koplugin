@@ -241,6 +241,15 @@ function M.bind(host,entry,record,weights,reminder_loaded)
         ctx.pending=location(ctx);M.connected(host)
     end
 end
+function M.restored_copy(host,entry)
+    local ctx=host._native_direct_reconnect
+    if not ctx or ctx.entry~=entry or ctx.pending_dirty or ctx.conflict or not current(host,ctx) then return end
+    local point=location(ctx)
+    if not point then return end
+    cancel_autosave(ctx)
+    ctx.baseline=point;ctx.dirty=false
+    schedule_autosave(host,ctx)
+end
 function M.synced(host,entry,point)
     local ctx=host._native_direct_reconnect
     if not ctx or not ctx.entry or ctx.entry.file_id~=entry.file_id or not current(host,ctx)

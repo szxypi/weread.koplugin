@@ -6,17 +6,37 @@ local owner=Crypto.sha256_hex('weread-library:123'):sub(1,20)
 local path='/tmp/test/native-reader-v1/account/book/chapter/file.epub'
 local entry={book_id='42',chapter_uid='1',book_version=2,key=string.rep('a',64),copy=0,
     source_sha256=string.rep('b',64),file_id=string.rep('c',64)}
+local alternate_path='/tmp/test/native-reader-v1/account/book/chapter-1/file.epub'
+local alternate={};for k,v in pairs(entry) do alternate[k]=v end;alternate.copy=1
+local digest=string.rep('d',64)
+local current_digest,alternate_digest
 local valid,exists=true,true
 package.preload['weread.lib.native_direct_cache']=function() return {
     valid_entry=function(value,id,vid) return valid and value.book_id==id and vid=='123' end,
-    identify=function(_,vid,file,current) return exists and vid=='123' and file==path and current() and entry or nil end,
+    identify=function(_,vid,file,current) return exists and vid=='123' and file==path and current() and entry or nil,nil,current_digest end,
     open=function(_,vid,id,value,current)
+        if value==alternate and alternate_digest and current() then
+            return {path=alternate_path,book_version=2,file_id=entry.file_id,source_sha256=entry.source_sha256,
+                render_sha256=alternate_digest},alternate
+        end
         if exists and vid=='123' and id=='42' and value.key==entry.key and current() then
             return {path=path,book_version=2,file_id=entry.file_id,source_sha256=entry.source_sha256} end
     end,
-    open_current=function(_,vid,value,result) return exists and vid=='123' and value==entry and result.path==path end,
+    list=function(_,vid,id,current,uid,matches)
+        assert(vid=='123' and id=='42' and uid=='1' and current())
+        return alternate_digest and matches(alternate) and {alternate} or {}
+    end,
+    open_current=function(_,vid,value,result)
+        return vid=='123' and (exists and value==entry and result.path==path or alternate_digest and value==alternate
+            and result.path==alternate_path and result.render_sha256==alternate_digest)
+    end,
 } end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function(doc) return doc.identity end} end
+package.preload['weread.lib.source_context']=function() return {location=function(doc) return doc.location end} end
+package.preload['weread.lib.reader_position']=function() return {goto_xpointer=function(reader,value)
+    reader.at=value;return true
+end,snapshot=function() return {} end,contains_anchor=function() return true end} end
+package.preload['weread.ui.chapter_links']=function() return {attach=function() end} end
 package.preload['weread.ui.native_direct_reading']=function() return {start=function(host,book,view,options)
     assert(options.cached==true and options.resume_fallback==true)
     if options.shelf_current then
@@ -29,7 +49,7 @@ local Resume=require('weread.ui.native_home_resume')
 local checks=0
 local function expect(value,message) checks=checks+1;assert(value,message) end
 local function fixture()
-    valid,exists=true,true
+    valid,exists=true,true;current_digest,alternate_digest=nil,nil
     local state={scope={vid='123',epoch=1},owner=owner,jobs={},book={book_id='42',title='Book',_library_account_key=owner}}
     local doc={file=path,identity={book_id='42',book_version=2,file_id=entry.file_id}}
     local host={ui={document=doc},_reader_session_gen=1,client={},
@@ -45,7 +65,7 @@ local function fixture()
         closeBusy=function(self) self.busy_message=nil end,
         showInfo=function(_,message) state.message=message end,
         showBookMenu=function(self) self._book_detail_view={};return self._book_detail_view end,
-        openFile=function(_,file) state.path=file end,
+        openFile=function(_,file,callback) state.path=file;state.opened=callback end,
         _native_home_resume_worker={start=function(_,task,callback)
             state.jobs[#state.jobs+1]={task=task,callback=callback};return true end,cancel=function() end}}
     function state.finish(n) local j=state.jobs[n];j.callback(j.task()) end
@@ -166,5 +186,31 @@ for _,change in ipairs({'account','document','session','newer','identity'}) do
     elseif change=='session' then host._reader_session_gen=2
     elseif change=='newer' then s.book.home_recent_at=os.time()+10 end
     expect(not Resume.record_closed(host) and not s.patches,'close accepted a stale copy proof: '..change)
+end
+host,s=fixture();current_digest=digest
+assert(Resume.record(host));s.finish(1)
+host.ui.document.location={xpointer='/chapter/point'}
+expect(Resume.record_closed(host) and s.book.native_home_resume.xpointer=='/chapter/point'
+    and s.book.native_home_resume.render_sha256==digest,'close did not save the page with its rendered chapter proof')
+host.shelf_view=view;exists=false;alternate_digest=digest
+assert(Resume.open(host,s.book,'42',view,function() return true end));s.finish(2)
+expect(s.path==alternate_path and s.opened and not host.alternatives,'verified duplicate did not open')
+host.ui.document.file=alternate_path;host.ui.weread=host
+function host.ui.document:isXPointerInDocument(candidate) return candidate=='/chapter/point' end
+s.opened(host.ui);s.opened(host.ui)
+expect(host.ui.at=='/chapter/point' and host._native_home_verified_open.entry==alternate,'duplicate lost the verified page')
+expect(Resume.record_closed(host) and s.book.native_home_resume.entry.copy==1,'closing the duplicate kept the broken pointer')
+for _,change in ipairs({'rendered','position','replacement'}) do
+    host,s=fixture();current_digest=digest
+    assert(Resume.record(host));s.finish(1);host.ui.document.location={xpointer='/chapter/point'}
+    assert(Resume.record_closed(host));host.shelf_view=view
+    exists=false;alternate_digest=change=='rendered' and string.rep('e',64) or digest
+    assert(Resume.open(host,s.book,'42',view,function() return true end))
+    local job=s.jobs[2];local proof=job.task()
+    if change=='position' then
+        s.book.native_home_resume={at=s.book.home_recent_at,entry=entry,xpointer='/chapter/newer',render_sha256=digest}
+    elseif change=='replacement' then alternate_digest=nil end
+    job.callback(proof)
+    expect(not s.path and (change=='position' and s.message or host.alternatives),'stale or different duplicate opened: '..change)
 end
 print('PASS: native home recording and verified offline resume ('..checks..' checks)')

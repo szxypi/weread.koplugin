@@ -58,6 +58,17 @@ active=scope
 local db=helper.connect(path);db:exec('BEGIN IMMEDIATE')
 assert(not Store.save(library,settings,scope,entry,'x',live,latest),'concurrent writer was ignored')
 db:exec('ROLLBACK');db:close()
+local duplicate={};for key,value in pairs(entry) do duplicate[key]=value end;duplicate.copy=1
+assert(not Store.rebind_copy(library,settings,scope,entry,duplicate,first,live),'an old snapshot moved a newer reminder')
+calls=0
+assert(not Store.rebind_copy(library,settings,scope,entry,duplicate,latest,function() calls=calls+1;return calls<3 end),
+    'account or viewer change did not roll back the copy binding')
+assert(assert(Store.read(library,settings,scope,entry,live)).xpointer==latest.xpointer)
+local rebound=assert(Store.rebind_copy(library,settings,scope,entry,duplicate,latest,live))
+assert(rebound.copy==1 and rebound.xpointer==latest.xpointer and estimates({'42'})['42']==25)
+assert(not Store.read(library,settings,scope,entry,live) and Store.read(library,settings,scope,duplicate,live),
+    'copy binding did not move with the preserved reminder')
+assert(Store.rebind_copy(library,settings,scope,duplicate,entry,rebound,live))
 local new=assert(Store.read(library,settings,scope,entry,live));assert(Store.remove(library,settings,scope,entry,new,live))
 assert(not Store.read(library,settings,scope,entry,live),'confirmed reminder not removed')
 assert(next(estimates({'42'}))==nil,'removing the reminder kept its estimate')

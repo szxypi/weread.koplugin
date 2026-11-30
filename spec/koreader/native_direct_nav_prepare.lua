@@ -31,7 +31,8 @@ local auth=require('weread.lib.native_authorization'):new(client,{expected_vid=s
 local catalog=require('weread.lib.native_book_catalog').read(auth,input.credentials,'42','native_catalog');auth:cancel()
 local rows=assert(catalog.reading_chapters);assert(#rows==3)
 local output={}
-for _,index in ipairs((input.mode=='two' or input.mode=='full' or input.mode=='copies') and {1,2} or (input.mode=='gap' or input.mode=='gap_online') and {1,3} or {1}) do
+for _,index in ipairs((input.mode=='two' or input.mode=='full' or input.mode=='copies' or input.mode=='duplicate')
+    and {1,2} or (input.mode=='gap' or input.mode=='gap_online') and {1,3} or {1}) do
     local row=rows[index];row.catalog_order=index;row.catalog_count=#rows
     row.catalog_prev=rows[index-1] and rows[index-1].chapterUid or nil
     row.catalog_next=rows[index+1] and rows[index+1].chapterUid or nil
@@ -40,6 +41,19 @@ for _,index in ipairs((input.mode=='two' or input.mode=='full' or input.mode=='c
     local saved=assert(require('weread.lib.native_direct_reader').build(client,settings,
         {book_id='42',title='Synthetic',author='Fixture'},row,expected,{is_current=function() return true end}))
     output[row.chapterUid]=saved.path
+    if input.mode=='duplicate' and index==1 then
+        local original_file=assert(io.open(saved.path,'rb'))
+        local bytes=assert(original_file:read('*a'));assert(original_file:close())
+        local function write(value)
+            local file=assert(io.open(saved.path,'wb'));assert(file:write(value));assert(file:close())
+        end
+        write('XXXX'..bytes:sub(5))
+        local duplicate=assert(require('weread.lib.native_direct_reader').build(client,settings,
+            {book_id='42',title='Synthetic',author='Fixture'},row,expected,{is_current=function() return true end}))
+        assert(duplicate.path~=saved.path and duplicate.saved_entry.key==saved.saved_entry.key and duplicate.file_id==saved.file_id)
+        write(bytes)
+        output.duplicate=duplicate.path
+    end
     if (input.mode=='copies' and index==2) or (input.mode=='online' and index==1) then
         local prepared=assert(require('weread.lib.native_direct_source').fetch(client,settings,'42',row.chapterUid,expected,
             {is_current=function() return true end,allow_missing_images=true}))

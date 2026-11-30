@@ -5,6 +5,7 @@ local Cache=require('weread.lib.native_direct_cache')
 local Path=require('weread.lib.native_direct_path')
 local Identity=require('weread.lib.book_file_identity')
 local Crypto=require('weread.lib.crypto')
+local Context=require('weread.lib.source_context')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
@@ -22,13 +23,19 @@ local function owned(book,id,owner)
         and (book.bookId==nil or tostring(book.bookId)==id)
         and (book._library_account_key==nil or book._library_account_key==owner)
 end
+local function same_content(a,b)
+    return type(a)=='table' and type(b)=='table' and a.book_id==b.book_id and a.chapter_uid==b.chapter_uid
+        and a.key==b.key and a.file_id==b.file_id and a.book_version==b.book_version and a.source_sha256==b.source_sha256
+end
 local function same(a,b)
-    return type(a)=='table' and type(b)=='table' and a.at==b.at
-        and type(a.entry)=='table' and type(b.entry)=='table'
-        and a.entry.book_id==b.entry.book_id and a.entry.chapter_uid==b.entry.chapter_uid
-        and a.entry.key==b.entry.key and a.entry.copy==b.entry.copy
-        and a.entry.file_id==b.entry.file_id and a.entry.book_version==b.entry.book_version
-        and a.entry.source_sha256==b.entry.source_sha256
+    return type(a)=='table' and type(b)=='table' and a.at==b.at and same_content(a.entry,b.entry)
+        and a.entry.copy==b.entry.copy and a.xpointer==b.xpointer and a.render_sha256==b.render_sha256
+end
+local function valid_pointer(value)
+    return type(value)=='string' and #value>0 and #value<=4096 and not value:find('[%z%c]')
+end
+local function valid_digest(value)
+    return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil
 end
 
 local function matches_document(document,entry)
@@ -38,9 +45,15 @@ local function matches_document(document,entry)
         and identity.book_version==entry.book_version
 end
 
-local function save_recent(host,book,entry,owner,at)
+local function save_recent(host,book,entry,owner,at,xpointer,render_sha256)
     if not owned(book,entry.book_id,owner) or type(book.home_recent_at)=='number' and book.home_recent_at>at then return false end
-    local pointer={at=at,entry=entry}
+    local old=book.native_home_resume
+    if not xpointer and book.home_recent_account==owner and type(old)=='table' and same_content(old.entry,entry)
+        and valid_pointer(old.xpointer) and valid_digest(old.render_sha256)
+        and (not render_sha256 or old.render_sha256==render_sha256) then
+        xpointer,render_sha256=old.xpointer,old.render_sha256
+    end
+    local pointer={at=at,entry=entry,xpointer=xpointer,render_sha256=xpointer and render_sha256 or nil}
     if book.home_recent_account==owner and book.home_recent_at==at and same(book.native_home_resume,pointer) then return true end
     return host.settings:patch_reading_state(entry.book_id,{home_recent_at=at,home_recent_account=owner,
         native_home_resume=pointer})
@@ -56,7 +69,8 @@ function M.remember(host,entry,scope)
         or not matches_document(document,entry) then return false end
     local book=host.settings:get_book(entry.book_id)
     if M.can_resume(host,book,entry.book_id)
-        and same(book.native_home_resume,{at=book.home_recent_at,entry=entry}) then return true end
+        and same(book.native_home_resume,{at=book.home_recent_at,entry=entry,xpointer=book.native_home_resume.xpointer,
+            render_sha256=book.native_home_resume.render_sha256}) then return true end
     return save_recent(host,book,entry,owner,os.time())
 end
 
@@ -110,9 +124,13 @@ function M.for_verified_open(path,entry,scope,after_open)
             local owner=account(host,scope)
             if owner and Path.contains(host.settings,path) and matches_document(document,entry) then
                 local recording=host._native_home_resume
-                host._native_home_verified_open={reader=reader,document=document,path=path,scope=scope,owner=owner,
-                    session=host._reader_session_gen or 0,entry=entry,
-                    at=recording and recording.recording and recording.at or os.time()}
+                local previous=host._native_home_verified_open
+                if not previous or not same_reader(host,previous) or not same_content(previous.entry,entry)
+                    or previous.entry.copy~=entry.copy then
+                    host._native_home_verified_open={reader=reader,document=document,path=path,scope=scope,owner=owner,
+                        session=host._reader_session_gen or 0,entry=entry,
+                        at=recording and recording.recording and recording.at or os.time()}
+                end
                 require('weread.ui.chapter_links').attach(host,entry)
                 -- The copy is verified, but the prior reminder is only loaded
                 -- by the background job. A checkpoint must preserve any row
@@ -129,7 +147,11 @@ function M.record_closed(host)
     local opened=host._native_home_verified_open
     host._native_home_verified_open=nil
     if not opened or not same_reader(host,opened) then return false end
-    return save_recent(host,host.settings:get_book(opened.entry.book_id),opened.entry,opened.owner,opened.at)
+    local point=valid_digest(opened.render_sha256) and Context.location(opened.document,opened.reader.view and opened.reader.view.view_mode)
+    local xpointer=point and valid_pointer(point.xpointer) and point.xpointer or nil
+    if not xpointer and opened.recorded then return false end
+    local entry=opened.transfer and opened.transfer.from or opened.entry
+    return save_recent(host,host.settings:get_book(entry.book_id),entry,opened.owner,opened.at,xpointer,opened.render_sha256)
 end
 
 local function record(host,opened_at)
@@ -148,24 +170,43 @@ local function record(host,opened_at)
     local w=worker(host)
     if not w then M.cancel(host);return false end
     local ok,started=pcall(w.start,w,function()
-        local entry=Cache.identify(host.settings,scope.vid,path,current)
+        local entry,file,render_sha256=Cache.identify(host.settings,scope.vid,path,current,true,true)
         local pending,weights
         if entry and host._native_direct_reconnect then
             pending=require('weread.lib.native_direct_pending').read(host.library_db,host.settings,scope,entry,current)
             local catalog=require('weread.lib.native_direct_catalog_store')
             weights=catalog.read_weights(host.library_db,host.settings,host.client,scope,entry,current)
         end
-        return {entry=entry,pending=pending,weights=weights}
+        return {entry=entry,file=file,pending=pending,weights=weights,render_sha256=render_sha256}
     end,function(value)
         if not current() then if host._native_home_resume==ctx then M.cancel(host) end;return end
         local entry=type(value)=='table' and value.entry
         if type(entry)~='table' or not Cache.valid_entry(entry,entry.book_id,scope.vid) then M.cancel(host);return end
         if not matches_document(document,entry) then M.cancel(host);return end
+        local previous=host._native_home_verified_open
+        local transfer=previous and same_reader(host,previous) and same_content(previous.entry,entry)
+            and previous.entry.copy==entry.copy and previous.transfer or nil
+        if transfer and value.render_sha256~=transfer.render_sha256 then
+            host._native_home_verified_open=nil;M.cancel(host);return
+        end
+        if transfer and not value.pending then
+            local lease=Cache.acquire(host.settings,scope.vid,entry.book_id)
+            if lease then
+                value.pending=require('weread.lib.native_direct_pending').rebind_copy(host.library_db,host.settings,
+                    scope,transfer.from,entry,transfer.expected,function()
+                        return lease:owns() and current() and Cache.open_current(host.settings,scope.vid,entry,value.file)
+                    end)
+                lease:release()
+            end
+        end
+        if value.pending then transfer=nil end
         require('weread.ui.chapter_links').attach(host,entry)
         local reconnect=package.loaded['weread.ui.native_direct_reconnect']
         if reconnect and host._native_direct_reconnect then reconnect.bind(host,entry,value.pending,value.weights,true) end
-        if save_recent(host,host.settings:get_book(entry.book_id),entry,owner,ctx.at) then
-            host._native_home_verified_open=nil
+        local recent=transfer and transfer.from or entry
+        if save_recent(host,host.settings:get_book(entry.book_id),recent,owner,ctx.at,nil,value.render_sha256) then
+            host._native_home_verified_open={reader=reader,document=document,path=path,scope=scope,owner=owner,
+                session=ctx.session,entry=entry,at=ctx.at,recorded=true,render_sha256=value.render_sha256,transfer=transfer}
         end
         M.cancel(host)
     end)
@@ -219,14 +260,32 @@ local function open(host,book,id,view,view_current,detail)
         if not Cache.valid_entry(pointer.entry,id,scope.vid) or type(file_id)~='string' or #file_id~=64
             or not file_id:match('^[a-f0-9]+$') then return {error='invalid_pointer'} end
         local value=Cache.open(host.settings,scope.vid,id,pointer.entry,current)
-        if not value or value.file_id~=file_id then return {error='unavailable'} end
-        return value
+        if value and value.file_id==file_id then return value end
+        if valid_pointer(pointer.xpointer) and valid_digest(pointer.render_sha256) then
+            local rows=Cache.list(host.settings,scope.vid,id,current,pointer.entry.chapter_uid,function(candidate)
+                return candidate.key==pointer.entry.key and candidate.copy~=pointer.entry.copy
+                    and candidate.book_version==pointer.entry.book_version and candidate.source_sha256==pointer.entry.source_sha256
+            end)
+            for _,candidate in ipairs(rows or {}) do
+                if not current() then break end
+                local alternate,entry=Cache.open(host.settings,scope.vid,id,candidate,current,true,true)
+                if alternate and alternate.render_sha256==pointer.render_sha256 and same_content(pointer.entry,entry) then
+                    alternate.resume_entry=entry
+                    alternate.resume_pending=require('weread.lib.native_direct_pending').read(
+                        host.library_db,host.settings,scope,pointer.entry,current)
+                    return alternate
+                end
+            end
+        end
+        return {error='unavailable'}
     end,function(value)
         if not current() then if host._native_home_resume==ctx then M.cancel(host) end;return end
         local latest=host.settings:get_book(id)
         if not M.can_resume(host,latest,id) or not same(pointer,latest.native_home_resume) then fail();return end
         local reason=type(value)=='table' and value.error
-        if type(value)=='table' and value.path and not Cache.open_current(host.settings,scope.vid,pointer.entry,value) then
+        local alternate=type(value)=='table' and value.resume_entry
+        local entry=alternate or pointer.entry
+        if type(value)=='table' and value.path and not Cache.open_current(host.settings,scope.vid,entry,value) then
             reason='unavailable'
         end
         if reason=='unavailable' or reason=='invalid_pointer' then
@@ -241,10 +300,42 @@ local function open(host,book,id,view,view_current,detail)
         end
         if type(value)~='table' or not Path.contains(host.settings,value.path)
             or value.file_id~=pointer.entry.file_id or value.book_version~=pointer.entry.book_version
-            or value.source_sha256~=pointer.entry.source_sha256 then fail();return end
+            or value.source_sha256~=pointer.entry.source_sha256
+            or alternate and (not Cache.valid_entry(entry,id,scope.vid) or not same_content(pointer.entry,entry)
+                or entry.copy==pointer.entry.copy or not valid_pointer(pointer.xpointer)
+                or value.render_sha256~=pointer.render_sha256) then fail();return end
         local path=value.path
+        local function resume_copy(reader)
+            local active=reader and reader.weread
+            local document=reader and reader.document
+            if not active or active.ui~=reader or not document or document.file~=path or account(active,scope)~=owner
+                or not matches_document(document,entry) then return end
+            local proof=active._native_home_verified_open
+            if not proof or not same_reader(active,proof) or not same_content(proof.entry,entry) or proof.entry.copy~=entry.copy then return end
+            proof.render_sha256=value.render_sha256
+            local xpointer=pointer.xpointer
+            local ok,found=pcall(document.isXPointerInDocument,document,xpointer)
+            local position=require('weread.lib.reader_position')
+            if ok and found and position.goto_xpointer(reader,xpointer) then
+                local reader_view=reader.view
+                local get_height=active.progress_sync and active.progress_sync.get_viewport_height
+                local frame=position.snapshot(document,reader_view and reader_view.view_mode,get_height and get_height())
+                if position.contains_anchor(document,frame,xpointer) then
+                    if value.resume_pending then
+                        -- KOReader can update timestamps while opening a file.
+                        -- Wait for the ordinary ReaderReady proof of the new copy.
+                        proof.transfer={from=pointer.entry,expected=value.resume_pending,render_sha256=value.render_sha256}
+                        if not active._native_home_resume then M.record(active) end
+                    end
+                    local reconnect=package.loaded['weread.ui.native_direct_reconnect']
+                    if reconnect then reconnect.restored_copy(active,entry) end
+                    return
+                end
+            end
+            active:showInfo(_('Could not confirm the saved offline position. Please check the current page.'))
+        end
         M.cancel(host)
-        host:openFile(path,M.for_verified_open(path,pointer.entry,scope))
+        host:openFile(path,M.for_verified_open(path,entry,scope,alternate and resume_copy or nil))
     end)
     if not ok or not started then fail();return false end
     return true

@@ -217,7 +217,8 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
 
 
 def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoint_retry_only=False,
-        catalog_selection_only=False, mixed_navigation_only=False, paused_resume_only=False, archive=None):
+        catalog_selection_only=False, mixed_navigation_only=False, paused_resume_only=False, archive=None,
+        duplicate_only=False):
     standard_modes = ('standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads')
     paused_cases = ('paused_home_standard', 'paused_home_selected', 'paused_home_damaged', 'paused_downloads_mixed',
                     'paused_home_index', 'paused_home_index_selected', 'paused_home_index_incomplete',
@@ -249,7 +250,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                 subprocess.run(['bash', str(REPO/'scripts/package_release.sh'), str(candidate)], cwd=REPO,
                                check=True, capture_output=True)
             for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
-                if not (offline_fallback_only or checkpoint_retry_only or catalog_selection_only or mixed_navigation_only or paused_resume_only):
+                if not (offline_fallback_only or checkpoint_retry_only or catalog_selection_only or mixed_navigation_only
+                        or paused_resume_only or duplicate_only):
                     for entry in ('details_txt_start', 'shelf_txt_start', 'details_txt_exact', 'shelf_txt_exact',
                                   'shelf_txt_missing', 'details_txt_wrong', 'details_txt', 'shelf_txt', 'details_preferred',
                                   'shelf_preferred', 'details', 'details_exact', 'details_new', 'catalog', 'catalog_pending',
@@ -275,12 +277,36 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                     server.image_requests = server.tar_requests = 0
                     payload = dict(credentials=dict(vid='12345678', accessToken='synthetic-access',
                         refreshToken='synthetic-refresh', deviceId='eink334691225'+'0'*19),
-                        mock_endpoint='http://127.0.0.1:'+str(server.server_port), mode='full', plugin_profile=True)
+                        mock_endpoint='http://127.0.0.1:'+str(server.server_port),
+                        mode='duplicate' if duplicate_only else 'full', plugin_profile=True)
                     child = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_direct_nav_prepare.lua'),
                                             str(REPO)], input=json.dumps(payload), text=True, env=env, cwd=runtime,
                                            capture_output=True, timeout=150)
                     prepared = frame(child, 'WEREAD_DIRECT_NAV_PREPARED=')
                     path, alternative = Path(prepared['37']), Path(prepared['38'])
+                    if duplicate_only:
+                        duplicate = Path(prepared['duplicate'])
+                        before = (list(server.chapters), server.progress_requests, server.tar_requests, server.image_requests)
+                        def reader(mode, chosen, **options):
+                            payload = dict(mode=mode, path=str(chosen), alternative=str(alternative), **options)
+                            result = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_home_resume_probe.lua'),
+                                                     str(REPO)], input=json.dumps(payload), text=True, env=env, cwd=runtime,
+                                                    capture_output=True, timeout=150)
+                            assert frame(result, 'WEREAD_NATIVE_HOME=', mode) == dict(ok=True, mode=mode, network_blocked=True)
+                        reader('record', path, duplicate=True)
+                        damaged = b'damaged original chapter'
+                        path.write_bytes(damaged)
+                        hidden = duplicate.with_suffix('.hidden')
+                        duplicate.rename(hidden)
+                        reader('damage', path)
+                        hidden.rename(duplicate)
+                        reader('duplicate_interrupted', duplicate)
+                        reader('reopen_duplicate', duplicate)
+                        reader('reopen', duplicate)
+                        assert path.read_bytes() == damaged and server.valid and not server.leaked
+                        assert before == (server.chapters, server.progress_requests, server.tar_requests, server.image_requests)
+                        print(f'PASS: exact replacement and offline reopen at {width}x{height}', flush=True)
+                        continue
                     standard_path = root/'standard.epub'
                     standard_bytes = build_reading()
                     standard_path.write_bytes(standard_bytes)
@@ -378,6 +404,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
         if mixed_navigation_only:
             print('PASS: E-Ink reader opened adjacent chapters from paused full and selected downloads at both sizes')
             return
+        if duplicate_only:
+            return
         if paused_resume_only:
             print('PASS: home and Downloads recovered paused chapters and indexed positions, and rejected invalid catalogs at both sizes')
             print('PASS: paused chapters repaired and reused verified offline illustrations, including images over 8 MiB, at both sizes')
@@ -430,6 +458,7 @@ if __name__ == '__main__':
     modes.add_argument('--catalog-selection-only', action='store_true')
     modes.add_argument('--mixed-navigation-only', action='store_true')
     modes.add_argument('--paused-resume-only', action='store_true')
+    modes.add_argument('--duplicate-only', action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(), args.read_entries_only, args.offline_fallback_only, args.checkpoint_retry_only,
-        args.catalog_selection_only, args.mixed_navigation_only, args.paused_resume_only, args.candidate)
+        args.catalog_selection_only, args.mixed_navigation_only, args.paused_resume_only, args.candidate, args.duplicate_only)

@@ -12,6 +12,8 @@ local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
 local id=input.book_id or '42';local vid=input.vid or '12345678'
 assert(type(id)=='string' and type(vid)=='string')
 local settings=require('weread.lib.settings'):new()
+if input.duplicate or input.mode=='reopen_duplicate' then require('ui/network/manager').isConnected=function() return false end end
+if input.mode=='duplicate_interrupted' then require('weread.ui.native_home_resume').record=function() return false end end
 local suspend_record=input.mode=='record_suspended'
 local record_alternative=input.mode=='record_alternative'
 local close_home=input.mode=='close_home'
@@ -273,6 +275,18 @@ if record then
         reader.weread:onFlushSettings();reader:onClose(false)
     end
     assert(not Reader.instance)
+    if input.duplicate then
+        local fresh=require('weread.lib.settings'):new()
+        local saved=assert(fresh:get_book(id).native_home_resume)
+        assert(saved.xpointer and saved.render_sha256 and #saved.render_sha256==64 and saved.entry.copy==0,
+            'normal close did not preserve the page for a replacement copy')
+        local pending=require('weread.lib.native_direct_pending')
+        local library=require('weread.lib.library_db'):new(fresh)
+        local scope=assert(fresh:get_auth_scope())
+        local function live() return fresh:auth_scope_matches(scope) end
+        local previous=pending.read(library,fresh,scope,saved.entry,live)
+        assert(pending.save(library,fresh,scope,saved.entry,first,live,previous))
+    end
 elseif input.mode=='record_standard' then
     local checkpoint=assert(settings:get_book(id).native_home_resume)
     Reader:showReader(input.path)
@@ -1178,6 +1192,40 @@ else
     local file=assert(io.open(home..'/anchor','rb'));local anchor=assert(file:read('*a'));file:close()
     assert(reader.document:isXPointerInCurrentPage(anchor),'native page was not restored')
     assert(not reader.weread:detectWeReadBook(),'native resume gained Web position authority')
+    if input.mode=='duplicate_interrupted' then
+        local active=reader.weread
+        local proof=assert(active._native_home_verified_open)
+        local transfer=assert(proof.transfer,'pending verification was lost during the handoff')
+        reader:onClose(false)
+        local fresh=require('weread.lib.settings'):new()
+        local saved=assert(fresh:get_book(id).native_home_resume)
+        assert(saved.entry.copy==0 and saved.xpointer and saved.render_sha256,'a quick close lost the retryable source')
+        local original=assert(require('weread.lib.native_direct_pending').read(require('weread.lib.library_db'):new(fresh),
+            fresh,proof.scope,saved.entry,function() return fresh:auth_scope_matches(proof.scope) end))
+        assert(original.xpointer==transfer.expected.xpointer,'closing before rebind changed the original reminder')
+    end
+    if input.mode=='reopen_duplicate' then
+        local active=reader.weread
+        local ctx=assert(active._native_direct_reconnect)
+        pump(function() return not active._native_home_resume end)
+        local pending=require('weread.lib.native_direct_pending')
+        local function live() return reader==Reader.instance and active.settings:auth_scope_matches(ctx.scope) end
+        local restored=assert(pending.read(active.library_db,active.settings,ctx.scope,ctx.entry,live))
+        assert(restored.copy>0 and not ctx.dirty and not reader.document:isXPointerInCurrentPage(restored.xpointer),
+            'restoring a local page replaced or dirtied the older offline reminder')
+        local next_page=math.min(reader.document:getPageCount(),reader:getCurrentPage()+1)
+        assert(next_page>reader:getCurrentPage())
+        reader.rolling:onGotoPage(next_page);UI:forceRePaint()
+        local updated=assert(reader.document:getXPointer())
+        local anchor_file=assert(io.open(home..'/anchor','wb'));assert(anchor_file:write(updated));assert(anchor_file:close())
+        reader:onClose(false)
+        local fresh=require('weread.lib.settings'):new()
+        local saved=assert(fresh:get_book(id).native_home_resume)
+        assert(saved.entry.copy>0 and saved.xpointer and saved.render_sha256,'replacement page was not saved on close')
+        local latest=assert(pending.read(require('weread.lib.library_db'):new(fresh),fresh,ctx.scope,saved.entry,
+            function() return fresh:auth_scope_matches(ctx.scope) end))
+        assert(latest.xpointer~=restored.xpointer,'reading in the replacement failed to advance the offline reminder')
+    end
     if input.mode=='reopen_outage' or input.mode=='reopen_reconnect_retry' then
         local active=reader.weread
         local ctx=assert(active._native_direct_reconnect)
