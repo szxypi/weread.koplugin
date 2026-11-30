@@ -11,6 +11,11 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
     local original_file=bytes()
     local link=plugin.isNetworkLinkAvailable;local owner
     local transport=plugin.client.request;local parent=tonumber(require('ffi').C.getpid())
+    local hold_create
+    local function delayed_receipt(...)
+        require('socket').sleep(15)
+        return ...
+    end
     function plugin.client:request(options)
         local op=({['https://i.weread.qq.com/book/addBookmark']='create',['https://i.weread.qq.com/book/removeBookmark']='delete',['https://i.weread.qq.com/book/updateBookmark']='style'})[options.url]
         if op then
@@ -20,6 +25,7 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
             assert(intent.phase=='pending' and expected and intent.metadata.request_hash==require('weread.lib.mark_edit_contract').body_hash(body))
             assert(options.sensitive and options.skip_cookie and options.persist_response_cookies==false and not options.headers.Cookie)
         end
+        if op=='create' and hold_create then return delayed_receipt(transport(self,options)) end
         return transport(self,options)
     end
     local function wait_preview()
@@ -74,7 +80,20 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
     tap(owner,'confirm_highlight_change')
     assert(owner.mark_editor.service.preview and Journal:read().phase=='idle' and request('/__state').highlight_posts==extra)
     UI:close(UI:getTopmostVisibleWidget());plugin.isNetworkLinkAvailable=link
-    tap(owner,'confirm_highlight_change');notice()
+    hold_create=true
+    tap(owner,'confirm_highlight_change')
+    local in_flight=assert(owner.mark_editor.service.worker.job).pid
+    pump(function() return request('/__state').highlight_posts==extra+1 end)
+    plugin.isNetworkLinkAvailable=function() return false end
+    plugin:onNetworkDisconnected()
+    assert(plugin._selection_thought_owner==owner and not owner.mark_editor and not plugin._cloud_note_requests)
+    assert(Journal:read().phase=='pending' and Drafts:draft(draft.draft_key).token==draft.token)
+    pump(function() return require('ffi/util').isSubProcessDone(in_flight) end)
+    hold_create=false
+    UI:close(UI:getTopmostVisibleWidget());plugin.isNetworkLinkAvailable=link
+    row(owner,'Check last cloud mark change');wait_preview()
+    assert(owner.mark_editor.service.preview.confirmed)
+    tap(owner,'resolve_highlight_change');notice()
     local state=request('/__state');local created,created_row
     for key,value in pairs(state.selection_marks) do if not original[key] then
         assert(not created and value.markText==owner.reference.markText and value.range==owner.reference.range);created=key;created_row=value
@@ -200,5 +219,6 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
         personal_overlay_font_reflow=true,synthetic_offline_cache_seeded=true,
         native_styles_changed=true,style_color_and_quote_preserved=true,style_lost_receipt_confirmed=true,style_unknown_pending=true,
         mock_data_posts=6+extra,default_style_direct_create=true,default_style_snapshot_frozen=true,offline_default_saved=true,
-        offline_draft_appearance=true,draft_appearance_locked_during_intent=true,real_account_data_posts=0});file:close()
+        offline_draft_appearance=true,draft_appearance_locked_during_intent=true,
+        disconnected_after_send_readonly_recovery=true,real_account_data_posts=0});file:close()
 end

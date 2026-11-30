@@ -99,6 +99,7 @@ local zh = {
     ["Check the started-reading status online before saving a request."] = "请先联网查询开始阅读状态，再保存请求。",
     ["WeRead already has the requested started-reading status. Remove the saved request?"] = "微信读书已是请求中的开始阅读状态。要移除这条本机请求吗？",
     ["Connection interrupted. Saved changes are kept."] = "连接已中断，已保存的修改仍在本机。",
+    ["Connection interrupted. Saved drafts are kept. Check unfinished submissions in Offline changes."] = "连接已中断，已保存的草稿仍在本机。可到「离线修改」核对未完成的提交。",
     ["Review saved change"] = "核对已保存请求",
     ["Saved request: %1. The cloud state will be checked before you confirm."] = "已保存请求：%1。确认提交前会核对当前云端状态。",
     ["Save this request for later? %1. It takes effect in WeRead after you review and confirm it online."] = "暂存此请求？%1。联网核对并确认提交后才会在微信读书生效。",

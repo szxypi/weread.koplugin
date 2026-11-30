@@ -123,6 +123,11 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
     local origin=reader.document:getXPointer();local notes=copy(reader.annotation.annotations)
     local journal=require('weread.lib.thought_edit_store'):new(plugin.library_db,plugin.client)
     local client_request=plugin.client.request;local parent=tonumber(require('ffi').C.getpid())
+    local hold_create
+    local function delayed_receipt(...)
+        require('socket').sleep(15)
+        return ...
+    end
     function plugin.client:request(options)
         local operation=({['https://i.weread.qq.com/review/add']='create',['https://i.weread.qq.com/review/useredit']='edit',
             ['https://i.weread.qq.com/review/delete']='delete'})[options.url]
@@ -136,6 +141,7 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
             assert(operation=='create' and body.chapterIdx==nil and body.isPrivate==1 or operation~='create' and body.reviewId~='synthetic-existing-thought')
             assert(options.skip_cookie and options.persist_response_cookies==false and options.sensitive and not options.headers.Cookie)
         end
+        if operation=='create' and hold_create then return delayed_receipt(client_request(self,options)) end
         return client_request(self,options)
     end
     local function row(owner,label)
@@ -172,7 +178,11 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
     dofile('/source/spec/koreader/mark_editor_smoke.lua')(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
     local content='来自原生选区的私密想法 😀\n第二行内容'
     plugin.isNetworkOnline=function() return false end
-    local owner=open();owner.editor.input:setInputText(content);tap(owner,'save_thought_draft')
+    local owner=open();owner.editor.input:setInputText(content)
+    local offline_input=owner.editor.input
+    plugin:onNetworkDisconnected()
+    assert(owner.editor.input==offline_input and offline_input:getInputText()==content,'disconnect closed the local editor')
+    tap(owner,'save_thought_draft')
     assert(request('/__state').selection_posts==0 and #journal:drafts()==1)
     shot('selection-thought-offline-draft');Selection.cancel(plugin);clean_popups(reader)
     local display=assert(plugin._personal_marks)
@@ -216,8 +226,52 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
     tap(owner,'submit_thought');pump(function() return not owner.editor or owner.editor.service.preview end)
     assert(owner.editor and owner.editor.service.preview,'selection source preflight failed')
     assert(TextSmoke.emoji(owner.editor.dialog.box_widget,{['😀']=true,['🙂']=true})>=2)
-    shot('selection-thought-native-confirmation');tap(owner,'confirm_thought_change');pump(function() return not owner.editor end)
-    local state=request('/__state');assert(state.selection_posts==1 and journal:read().phase=='idle' and #journal:drafts()==0)
+    shot('selection-thought-native-confirmation')
+    hold_create=true;tap(owner,'confirm_thought_change')
+    local in_flight=assert(owner.editor.service.worker.job).pid
+    pump(function() return request('/__state').selection_posts==1 end)
+    local link=plugin.isNetworkLinkAvailable
+    plugin.isNetworkLinkAvailable=function() return false end
+    plugin:onNetworkDisconnected()
+    assert(plugin._selection_thought_owner==owner and not owner.editor and not plugin._cloud_note_requests)
+    assert(journal:read().phase=='pending' and journal:drafts()[1].content==content)
+    pump(function() return require('ffi/util').isSubProcessDone(in_flight) end)
+    hold_create=false
+    Selection.cancel(plugin);clean_popups(reader)
+    local offline_changes=require('weread.ui.offline_changes')
+    assert(offline_changes.show(plugin))
+    local changes=assert(plugin._offline_changes_menu)
+    local function pending_thought()
+        pump(function() return not changes._offline_worker end)
+        for _,item in ipairs(changes.item_table) do
+            local record=item.offline_record
+            if record and record.kind=='thought' then
+                item.callback()
+                assert(changes._shelf_popup).ok_callback()
+                return
+            end
+        end
+        error('pending thought was lost from Offline changes')
+    end
+    plugin.isNetworkLinkAvailable=link
+    request('/__control',{match='/review/list',times=0,delay=2})
+    pending_thought()
+    pump(function()
+        for target,count in pairs(request('/__state').active_requests) do
+            if count>0 and target:find('/review/list',1,true) then return true end
+        end
+        return false
+    end)
+    plugin.isNetworkLinkAvailable=function() return false end
+    plugin:onNetworkDisconnected()
+    assert(plugin._offline_changes_menu==changes and not plugin._cloud_note_requests)
+    assert(journal:read().phase=='pending' and journal:drafts()[1].content==content and request('/__state').selection_posts==1)
+    UI:close(UI:getTopmostVisibleWidget());plugin.isNetworkLinkAvailable=link
+    request('/__control',{match='',times=0,delay=0})
+    pending_thought()
+    pump(function() return journal:read().phase=='idle' and not changes._offline_worker end)
+    local state=request('/__state');assert(state.selection_posts==1 and #journal:drafts()==0)
+    offline_changes.cancel(plugin);clean_popups(reader)
     pump(function() return lane.complete end)
     assert(#lane.overlay.records==0,'submitted thought still appeared as a local draft')
     local created
@@ -266,8 +320,12 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
         return false
     end)
     assert(journal:read().phase=='prepared','source preflight claimed a write too early')
-    Selection.cancel(plugin);clean_popups(reader)
+    plugin.isNetworkLinkAvailable=function() return false end
+    plugin:onNetworkDisconnected()
+    assert(plugin._selection_thought_owner==owner and not owner.editor and not plugin._cloud_note_requests)
     assert(journal:read().phase=='idle' and request('/__state').selection_posts==3 and #journal:drafts()==1)
+    plugin.isNetworkLinkAvailable=link
+    Selection.cancel(plugin);clean_popups(reader)
     request('/__control',{match='',times=0,delay=0})
     request('/__control',{selection_thought_mode='empty'})
     owner=open();owner.editor.input:setInputText('丢失回执仍独立核对的私密选区想法');tap(owner,'submit_thought')
@@ -296,5 +354,7 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
         changed_source_refuses_post=true,original_thought_preserved=true,reader_position_and_notes_preserved=true,
         lost_receipt_independent_readback=true,unknown_result_pending_no_resend=true,unicode_entities_and_cross_paragraph=true,
         cancelled_preparation_keeps_draft=true,cancelled_source_preflight_prevents_dispatch=true,web_401_keeps_draft_without_renewal=true,
-        durable_pending_before_post=true,optional_native_index_omitted=true,mock_data_posts=6,real_account_data_posts=0});file:close()
+        durable_pending_before_post=true,optional_native_index_omitted=true,offline_input_survives_disconnect=true,
+        disconnected_before_send_keeps_draft=true,disconnected_after_send_readonly_recovery=true,
+        offline_changes_recheck_survives_disconnect=true,mock_data_posts=6,real_account_data_posts=0});file:close()
 end

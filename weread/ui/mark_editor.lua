@@ -4,6 +4,7 @@ local UI=require('ui/uimanager')
 local Popup=require('weread.ui.shelf_popup')
 local Service=require('weread.lib.mark_edit_service')
 local NetworkLink=require('weread.lib.network_link')
+local CloudRequest=require('weread.ui.cloud_note_request')
 local Draft=require('weread.lib.mark_draft')
 local Style=require('weread.lib.mark_style')
 local Color=require('weread.lib.mark_color')
@@ -24,11 +25,17 @@ local function display(host,action,value)
     local module=package.loaded['weread.ui.personal_marks'];if module then module[action](host,value) end
 end
 local function alive(ctx) return ctx.owner.mark_editor==ctx and ctx.current(ctx.host,ctx.owner) end
-function M.cancel(_host,owner)
-    local ctx=owner.mark_editor;if not ctx then return end
-    owner.mark_editor=nil;ctx.service:cancel()
+local function connected(ctx) return alive(ctx) and NetworkLink.available(ctx.host) end
+local function detach(ctx)
+    ctx.owner.mark_editor=nil
+    CloudRequest.clear(ctx)
+    ctx.service:cancel()
     if ctx.worker then ctx.worker:cancel() end
     display(ctx.host,'resume')
+end
+function M.cancel(_host,owner)
+    local ctx=owner.mark_editor;if not ctx then return end
+    detach(ctx)
     if Popup.current(owner.menu,ctx.dialog) then Popup.close(owner.menu) end
 end
 local function present(ctx,dialog)
@@ -36,10 +43,7 @@ local function present(ctx,dialog)
     Popup.show(ctx.owner.menu,dialog,function(widget) ctx.dialog=widget;UI:show(widget) end)
     local closed=dialog.onCloseWidget
     dialog.onCloseWidget=function(instance,...)
-        if ctx.dialog==instance and ctx.owner.mark_editor==ctx then
-            ctx.owner.mark_editor=nil;ctx.service:cancel();display(ctx.host,'resume')
-            if ctx.worker then ctx.worker:cancel() end
-        end
+        if ctx.dialog==instance and ctx.owner.mark_editor==ctx then detach(ctx) end
         if closed then return closed(instance,...) end
     end
     return dialog
@@ -51,6 +55,14 @@ end
 local function message(ctx,key)
     if not alive(ctx) then return end
     M.cancel(ctx.host,ctx.owner);ctx.host:showInfo(_(key))
+end
+local function interrupted(ctx)
+    if ctx.owner.mark_editor~=ctx then return end
+    local owned=alive(ctx)
+    M.cancel(ctx.host,ctx.owner)
+    if not owned then return end
+    if ctx.redraw then ctx.redraw(ctx.host,ctx.owner) end
+    ctx.host:showInfo(_(CloudRequest.interrupted))
 end
 local function failure(ctx,reason)
     message(ctx,(reason=='pending' or reason=='unconfirmed') and 'A cloud mark change needs checking. Use Check last cloud mark change before submitting again.'
@@ -88,11 +100,12 @@ function M.start(host,owner,operation,reference,current,redraw,style,color,draft
     end
     if not NetworkLink.available(host) then host:showOffline(_(bookmark and 'Bookmark' or 'Highlight'));return false end
     local ctx=context(host,owner,current,redraw,operation=='create')
+    CloudRequest.track(ctx,interrupted)
     busy(ctx,bookmark and 'Checking bookmark position…' or 'Checking this highlight…')
     local file=owner.source_file or host.ui and host.ui.document and host.ui.document.file
     if draft then file=draft.source_file end
     local started,reason=ctx.service:prepare({book_id=owner.id,operation=operation,reference=reference,style=style,color=color,
-        source_file=file,draft=draft and {draft_key=draft.draft_key,token=draft.token}},function() return alive(ctx) end,function(plan,why)
+        source_file=file,draft=draft and {draft_key=draft.draft_key,token=draft.token}},function() return connected(ctx) end,function(plan,why)
         if not alive(ctx) then return end
         if not plan then failure(ctx,why);return end
         local title=operation=='bookmark_create' and 'Save this cloud bookmark?' or operation=='bookmark_delete' and 'Delete this cloud bookmark?'
@@ -185,10 +198,12 @@ local function open_draft(ctx,draft)
         if not valid() then return end
         if not NetworkLink.available(host) then host:showOffline(_(kind.kind));return end
         local function submit(file)
+            if not connected(ctx) then interrupted(ctx);return end
             draft.source_file=file
             M.start(host,owner,kind.operation,row,ctx.current,ctx.redraw,saved.style,saved.color,draft)
         end
         if not saved.direct then submit(nil);return end
+        CloudRequest.track(ctx,interrupted)
         busy(ctx,kind.checking)
         draft_worker(ctx,function()
             return {file=Draft.source_file(host.settings,owner.scope,row)}
@@ -328,8 +343,9 @@ function M.check(host,owner,current,redraw,expected)
         failure(ctx,'pending');return false
     end
     if not NetworkLink.available(host) then M.cancel(host,owner);host:showOffline(_('Cloud mark'));return false end
+    CloudRequest.track(ctx,interrupted)
     busy(ctx,'Checking cloud mark change…')
-    local started,reason=ctx.service:prepare({},function() return alive(ctx) end,function(plan,why)
+    local started,reason=ctx.service:prepare({},function() return connected(ctx) end,function(plan,why)
         if not alive(ctx) then return end
         if not plan then message(ctx,why=='no_pending' and 'No cloud mark change needs checking.' or
             'The cloud mark or its source changed, overlaps a saved note, or could not be checked. Refresh and try again.');return end

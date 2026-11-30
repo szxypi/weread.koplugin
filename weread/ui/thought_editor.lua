@@ -5,6 +5,7 @@ local Popup=require('weread.ui.shelf_popup')
 local Contract=require('weread.lib.thought_edit_contract')
 local Store=require('weread.lib.thought_edit_store')
 local NetworkLink=require('weread.lib.network_link')
+local CloudRequest=require('weread.ui.cloud_note_request')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local DRAFT_RESULT_LIMIT=6*Contract.MAX_CONTENT+8192 -- JSON escaping and bounded draft metadata.
@@ -22,6 +23,7 @@ end
 function M.can_edit(row) return type(row)=='table' and Contract.key(row.reviewId) and (row.isPrivate==0 or row.isPrivate==1) end
 local function store(host) return Store:new(host.library_db,host.client) end
 local function alive(ctx) return ctx.owner.editor==ctx and ctx.current(ctx.host,ctx.owner) end
+local function connected(ctx) return alive(ctx) and NetworkLink.available(ctx.host) end
 local function local_current(ctx)
     return ctx.owner.account~=nil and ctx.owner.account==ctx.host.library_db:accountKey()
         and ctx.host.settings:auth_scope_matches(ctx.owner.scope)
@@ -94,6 +96,7 @@ end
 local function detach(ctx)
     if ctx.owner.editor~=ctx then return end
     ctx.owner.editor=nil;ctx.dialog=nil
+    CloudRequest.clear(ctx)
     local slot=ctx.recovery_slot
     if slot then
         ctx.recovery_slot=nil;slot.active=nil
@@ -176,6 +179,14 @@ end
 local function message(ctx,key)
     if alive(ctx) then done(ctx);ctx.host:showInfo(_(key)) end
 end
+local function interrupted(ctx)
+    if ctx.owner.editor~=ctx then return end
+    local owned=alive(ctx)
+    M.cancel(ctx.host,ctx.owner)
+    if not owned then return end
+    if ctx.redraw then ctx.redraw(ctx.host,ctx.owner) end
+    ctx.host:showInfo(_(CloudRequest.interrupted))
+end
 local function failure(ctx,reason)
     local key=reason=='source_login' and 'Log in again to verify the selected text. Your local draft is kept.'
         or (reason=='pending' or reason=='unconfirmed') and 'A thought change needs checking. Use Check last thought change before submitting again.'
@@ -214,9 +225,10 @@ local function submit(ctx)
         else ctx.host:showInfo(_('Thought draft saved on this device. Connect to Wi-Fi to continue.')) end
         return
     end
+    CloudRequest.track(ctx,interrupted)
     busy(ctx,'Checking this thought…')
     local input={book_id=ctx.owner.id,operation=ctx.operation,reference=ctx.reference,content=ctx.text,draft=ctx.draft,source_file=ctx.source_file}
-    local started,reason=ctx.service:prepare(input,function() return alive(ctx) end,function(plan,why)
+    local started,reason=ctx.service:prepare(input,function() return connected(ctx) end,function(plan,why)
         if not alive(ctx) then return end
         if not plan then failure(ctx,why);return end
         local title=ctx.operation=='create' and 'Create private thought?' or ctx.operation=='edit' and 'Save changes to this thought?' or 'Delete this thought?'
@@ -472,8 +484,9 @@ function M.check(host,owner,current,redraw,expected)
         failure(ctx,'pending');return false
     end
     if not NetworkLink.available(host) then done(ctx);host:showOffline(_('Thought'));return false end
+    CloudRequest.track(ctx,interrupted)
     busy(ctx,'Checking last thought change…')
-    local started,reason=ctx.service:prepare({},function() return alive(ctx) end,function(plan,why)
+    local started,reason=ctx.service:prepare({},function() return connected(ctx) end,function(plan,why)
         if not alive(ctx) then return end
         if not plan then
             if why=='no_pending' then message(ctx,'No thought change needs checking.') else failure(ctx,why) end;return
