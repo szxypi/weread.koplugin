@@ -63,8 +63,8 @@ package.preload['weread.ui.native_direct_search_open']=function() return {
     end,
     cancel=function() open_cancels=(open_cancels or 0)+1 end,
 } end
-package.preload['weread.lib.memory_worker']=function() return {new=function()
-    local worker={starts=0};workers[#workers+1]=worker
+package.preload['weread.lib.memory_worker']=function() return {new=function(_,options)
+    local worker={starts=0,fast_start=options.fast_start};workers[#workers+1]=worker
     function worker:start(task,callback) self.task,self.callback=task,callback;self.starts=self.starts+1;return true end
     function worker:cancel() self.cancelled=true end
     function worker:complete() local task,callback=self.task,self.callback;self.task=nil;callback(task()) end
@@ -204,28 +204,31 @@ copy.text_digest=nil;rows=original_rows
 Search.MAX_RESULTS=previous_limit
 Search.cancel(host)
 local normal_rows=rows;rows={};match_counts={};scans={}
-for index=1,9 do
+local expected_order={}
+for index=1,33 do
     local uid=tostring(index)
     rows[index]={book_id='42',chapter_uid=uid,book_version=1,source_sha256=uid,title=uid,key=uid}
-    match_counts[uid]=1
+    match_counts[uid]=1;expected_order[index]=uid
 end
+local complete_order=table.concat(expected_order,',')
 owner=start();worker=workers[#workers];worker:complete();next_task();worker:complete()
-expect(owner.checked==4 and owner.menu.redraws==1 and worker.starts==2,'one scan worker did not collect four chapters')
+expect(owner.checked==16 and owner.menu.redraws==1 and worker.starts==2 and worker.fast_start,
+    'short chapter scans did not share one promptly polled worker')
 finish(worker)
-expect(owner.finished and #owner.value==9 and worker.starts==4 and table.concat(scans,',')=='1,2,3,4,5,6,7,8,9',
+expect(owner.finished and #owner.value==33 and worker.starts==4 and table.concat(scans,',')==complete_order,
     'batched workers lost, duplicated, or reordered chapters')
 Search.cancel(host)
 scans={};damaged_key='3';owner=start();finish(workers[#workers]);damaged_key=nil
-expect(owner.finished and owner.checked==8 and owner.unavailable==1 and #owner.value==8
+expect(owner.finished and owner.checked==32 and owner.unavailable==1 and #owner.value==32
     and owner.value[2].entry.chapter_uid=='2' and owner.value[3].entry.chapter_uid=='4'
-    and table.concat(scans,',')=='1,2,3,4,5,6,7,8,9','a damaged chapter lost a valid prefix or skipped the following chapter')
+    and table.concat(scans,',')==complete_order,'a damaged chapter lost a valid prefix or skipped the following chapter')
 Search.cancel(host)
 scans={};owner=start();worker=workers[#workers];worker:complete();next_task()
 local bad_callback=worker.callback;worker.task=nil;bad_callback(nil);next_task();worker:complete()
 expect(owner.checked==1 and #owner.value==1 and scans[1]=='1' and #scans==1,
     'failed batch transport did not retry the same chapter in a single scan')
 finish(worker)
-expect(owner.finished and #owner.value==9 and table.concat(scans,',')=='1,2,3,4,5,6,7,8,9',
+expect(owner.finished and #owner.value==33 and table.concat(scans,',')==complete_order,
     'single scan recovery lost or repeated a chapter')
 rows=normal_rows;match_counts={b=1,c=1}
 Search.cancel(host)

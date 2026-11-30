@@ -7,7 +7,9 @@ local Plan=require('weread.lib.native_cached_search_plan')
 local Context=require('weread.lib.source_context')
 local _=require('weread.lib.plugin_util').tr
 local T=require('ffi/util').template
-local M={MAX_RESULTS=300,MAX_SCANS_PER_WORKER=4}
+-- Group short chapter scans to amortize subprocess startup and pipe polling.
+-- The worker still checks the time budget between chapters.
+local M={MAX_RESULTS=300,MAX_SCANS_PER_WORKER=16}
 local BATCH_TIME=Time.ms(350)
 local function location(reader,doc) return Context.location(doc,reader.view and reader.view.view_mode) end
 local function current(host,owner)
@@ -107,7 +109,7 @@ end
 start=function(host,owner)
     if not current(host,owner) or owner.job or owner.navigation or owner.finished or owner.limit or owner.show_previous then return end
     local ok,worker=pcall(function() return owner.worker or require('weread.lib.memory_worker'):new{
-        scheduler=UI,codec=host.client,max_bytes=8*1024*1024,timeout=180} end)
+        scheduler=UI,codec=host.client,max_bytes=8*1024*1024,timeout=180,fast_start=true} end)
     if not ok then host:showInfo(_('Could not search downloaded chapters.'));return end
     owner.worker=worker;local job={};owner.job=job
     host:showBusy(_('Searching downloaded chapters…\nTap or press a key to stop.'),function()
