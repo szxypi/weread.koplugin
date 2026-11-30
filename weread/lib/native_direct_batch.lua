@@ -1,6 +1,7 @@
 -- Save readable E-Ink chapters independently. A cancelled or failed batch
 -- leaves completed chapters usable; a later batch verifies and skips them.
 local Cache=require('weread.lib.native_direct_cache')
+local Catalog=require('weread.lib.native_direct_catalog_store')
 local Plan=require('weread.lib.native_direct_batch_plan')
 local Path=require('weread.lib.native_direct_path')
 local Protocol=require('weread.lib.native_position_protocol')
@@ -19,13 +20,18 @@ end
 
 local function group_copies(rows,catalog,require_matching_index)
     local by_chapter={}
-    local total=#catalog.chapters
+    local by_uid
     for _,entry in ipairs(rows) do
         local chapter=catalog.chapters[entry.catalog_order]
-        if chapter and chapter.downloadable and chapter.chapterUid==entry.chapter_uid
-            and entry.catalog_count==total and (not require_matching_index or entry.chapter_idx==chapter.chapterIdx)
-            and entry.book_version==catalog.version and entry.catalog_sha256==catalog.reading_digest
-            and entry.catalog_prev==chapter.catalog_prev and entry.catalog_next==chapter.catalog_next then
+        if not require_matching_index and not entry.catalog_sha256 and entry.source_catalog_sha256==catalog.reading_digest then
+            if not by_uid then
+                by_uid={}
+                for _,row in ipairs(catalog.chapters) do by_uid[row.chapterUid]=row end
+            end
+            chapter=by_uid[entry.chapter_uid]
+        end
+        if chapter and chapter.downloadable and (not require_matching_index or entry.chapter_idx==chapter.chapterIdx)
+            and Catalog.matches_chapter(entry,chapter,catalog) then
             local group=by_chapter[entry.chapter_uid] or {};by_chapter[entry.chapter_uid]=group
             group[#group+1]=entry
         end
@@ -33,16 +39,16 @@ local function group_copies(rows,catalog,require_matching_index)
     return by_chapter
 end
 
-local function best_saved(settings,account,id,copies,current)
+local function best_saved(settings,account,id,copies,current,matches)
     if not copies then return end
     if #copies>1 then table.sort(copies,fewer_missing) end
     for _,entry in ipairs(copies) do
-        local saved=Cache.open(settings,account,id,entry,current)
-        if saved then return saved,entry end
+        local saved,pinned=Cache.open(settings,account,id,entry,current,matches~=nil)
+        if saved and (not matches or pinned and matches(pinned)) then return saved,pinned or entry end
     end
 end
 
-function M.finish_offline(settings,account,store,record,current,progress)
+function M.finish_offline(settings,account,store,record,current,progress,lookup)
     local id=record.book_id
     local latest=store:read(id,current)
     if not latest or latest.revision~=record.revision then return {error='changed'} end
@@ -59,13 +65,16 @@ function M.finish_offline(settings,account,store,record,current,progress)
         return latest.downloadable:sub(offset,offset)=='1'
     end
     local ok,result=pcall(function()
+        local orders={}
+        local function order_of(entry) return Plan.saved_chapter_order(latest,entry,lookup) end
         local rows=Cache.list(settings,account,id,working,nil,function(entry)
-            return Plan.matches_saved_chapter(latest,entry) and required(entry.catalog_order)
+            local order=order_of(entry)
+            if order and required(order) then orders[entry]=order;return true end
         end)
         if not rows then return {error='storage'} end
         local copies,available={},0
         for _,entry in ipairs(rows) do
-            local order=entry.catalog_order
+            local order=orders[entry]
             local group=copies[order]
             if not group then
                 group={}
@@ -80,7 +89,9 @@ function M.finish_offline(settings,account,store,record,current,progress)
         local checked=0
         for order=latest.first,latest.last do
             if required(order) then
-                if not best_saved(settings,account,id,copies[order],working) then
+                if not best_saved(settings,account,id,copies[order],working,function(entry)
+                    return order_of(entry)==order
+                end) then
                     return {error='incomplete',chapter=order}
                 end
                 checked=checked+1
@@ -123,7 +134,9 @@ function M.run(client,settings,book,catalog,selected,current,progress,range)
             if current()~=true then return {error='session_changed'} end
             if not chapter.downloadable then result.unavailable=result.unavailable+1
             else
-                local found=best_saved(settings,account,book.book_id,by_chapter[chapter.chapterUid],current)
+                local found=best_saved(settings,account,book.book_id,by_chapter[chapter.chapterUid],current,function(entry)
+                    return Catalog.matches_chapter(entry,chapter,catalog)
+                end)
                 if found then result.saved=result.saved+1
                 else
                     if not capacity and not scan_each_time then

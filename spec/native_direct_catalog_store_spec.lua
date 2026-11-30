@@ -33,6 +33,16 @@ local weights=assert(Store.read_weights(library,settings,codec,scope,entry,live)
 assert(weights.before==100 and weights.chapter==200 and weights.total==1000 and weights.chapters==nil)
 assert(Store.estimate_from_weights(weights,50)==Store.estimate(first,entry,50))
 assert(first.schema==1 and not Store.saved_orders(first,{entry}),'an older snapshot implied chapter levels')
+local plan={book_id='42',version=7,digest=digest,count=3,first=2,last=3}
+local open_read,read_count=library.openRead,0
+library.openRead=function(self) read_count=read_count+1;return open_read(self) end
+local lookup=Store.plan_chapter_lookup(library,settings,codec,scope,plan,live)
+assert(read_count==0 and lookup('12')==2 and lookup('11')==nil and lookup('13')==3 and read_count==1,
+    'download recovery read the catalog eagerly or more than once, or used chapters outside the range')
+plan.count=2
+lookup=Store.plan_chapter_lookup(library,settings,codec,scope,plan,live)
+assert(not lookup('12'),'a different catalog length supplied a download range')
+library.openRead=open_read
 local unlinked={}
 for key,value in pairs(entry) do if not key:match('^catalog_') then unlinked[key]=value end end
 assert(not Store.read_reference(library,settings,codec,scope,unlinked,live),'an old entry without a digest acquired a catalog')

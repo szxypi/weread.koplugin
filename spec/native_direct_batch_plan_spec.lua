@@ -27,15 +27,23 @@ assert(persisted.revision==initial.revision)
 local range=assert(reopened:range(persisted,catalog))
 assert(range.first==2 and range.last==3)
 local matching={book_id='42',book_version=persisted.version,catalog_sha256=persisted.digest,catalog_count=3,catalog_order=2}
-assert(Plan.matches_saved_chapter(persisted,matching))
+assert(Plan.saved_chapter_order(persisted,matching)==2)
 for field,wrong in pairs({book_id='43',book_version=2,catalog_sha256=string.rep('b',64),catalog_count=4,catalog_order=1}) do
     local previous=matching[field]
     matching[field]=wrong
-    assert(not Plan.matches_saved_chapter(persisted,matching),'chapter with mismatched '..field..' joined the range')
+    assert(not Plan.saved_chapter_order(persisted,matching),'chapter with mismatched '..field..' joined the range')
     matching[field]=previous
 end
 matching.catalog_order=nil
-assert(not Plan.matches_saved_chapter(persisted,matching),'a chapter with no verified catalog slot joined the range')
+assert(not Plan.saved_chapter_order(persisted,matching),'a chapter with no verified catalog slot joined the range')
+local function lookup(uid) assert(uid=='12');return 2 end
+matching.chapter_uid='12'
+matching.source_catalog_sha256=string.rep('c',64)
+assert(not Plan.saved_chapter_order(persisted,matching,lookup),'a conflicting bound catalog joined the range')
+matching.catalog_sha256,matching.catalog_count=nil,nil
+matching.source_catalog_sha256=persisted.digest
+assert(Plan.saved_chapter_order(persisted,matching,lookup)==2,'the exact snapshot did not prove range membership')
+assert(not Plan.saved_chapter_order(persisted,matching,function() return 1 end),'an out-of-range chapter joined the task')
 catalog.reading_digest=string.rep('b',64)
 assert(not reopened:range(persisted,catalog),'a changed catalog inherited the saved range')
 assert(not reopened:begin(catalog,nil,nil,current),'an unobserved write replaced the saved plan')

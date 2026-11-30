@@ -482,8 +482,11 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
                     local scope=host.settings:get_auth_scope()
                     if not scope then return {error='changed'} end
                     local store=Plan:new(host.library_db,scope,'eink')
+                    local function live() return ready() and host.settings:auth_scope_matches(scope) end
+                    local lookup=require('weread.lib.native_direct_catalog_store').plan_chapter_lookup(
+                        host.library_db,host.settings,host.client,scope,entry.record,live)
                     return require('weread.lib.native_direct_batch').finish_offline(host.settings,scope.vid,store,entry.record,
-                        function() return ready() and host.settings:auth_scope_matches(scope) end,progress)
+                        live,progress,lookup)
                 end,function(result)
                     if result and result.ok then
                         changed(entry,view,menu)

@@ -132,15 +132,25 @@ def run_publication_cases(runtime, server, candidate, width, height, dpi, payloa
         assert process.returncode == -signal.SIGKILL and server.hold_done.wait(10)
         assert server.chapters == ['37', '38']
         launch('offline_partial', offline=True)
+        account = hashlib.sha256(b'native-direct-account\0' + b'12345678').hexdigest()
+        book = hashlib.sha256(b'native-direct-book\0' + b'42').hexdigest()
+        saved_book = root/'native-reader-v1'/account/book
+        refs = list(saved_book.glob('*/catalog.txt'))
+        assert len(refs) == 1
+        refs[0].unlink()
         launch('offline_task_range', offline=True)
         assert server.chapters == ['37', '38']
         server.catalog_faults = ['transport', 408, 429]
         launch('range_reopen', keep_plan_after_resume=True)
         assert server.chapters == ['37', '38', '38'], 'resuming after a crash downloaded an already saved chapter'
         launch('offline_retry', offline=True)
+        refs = list(saved_book.glob('*/catalog.txt'))
+        assert len(refs) == 1, 'resuming rewrote the first chapter catalog record'
+        refs[0].unlink()
         launch('offline_task_finish', offline=True)
+        assert not list(saved_book.glob('*/catalog.txt'))
         assert server.chapters == ['37', '38', '38'] and server.valid and not server.leaked
-        print(f'PASS: durable E-Ink chapter publication, whole-process loss and offline resume at {width}x{height}')
+        print(f'PASS: batch crash recovery, reuse without catalog records and offline completion at {width}x{height}', flush=True)
 
 
 def run(runtime, publication_only=False):

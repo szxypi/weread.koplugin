@@ -126,6 +126,18 @@ end
 function M.matches(value,entry)
     return valid(value) and matches(value,entry)
 end
+
+function M.matches_chapter(entry,chapter,catalog)
+    if entry.chapter_uid~=chapter.chapterUid or entry.book_version~=catalog.version
+        or entry.source_catalog_sha256 and entry.source_catalog_sha256~=catalog.reading_digest then return false end
+    if not entry.catalog_sha256 then
+        return entry.source_catalog_sha256==catalog.reading_digest
+            and (entry.chapter_idx==nil or chapter.chapterIdx==nil or entry.chapter_idx==chapter.chapterIdx)
+    end
+    return entry.catalog_sha256==catalog.reading_digest and entry.catalog_order==chapter.catalog_order
+        and entry.catalog_count==chapter.catalog_count and entry.catalog_prev==chapter.catalog_prev
+        and entry.catalog_next==chapter.catalog_next
+end
 -- Retain original ordinals only for references that match the whole catalog.
 function M.saved_orders(value,entries)
     if not valid(value) or value.schema~=2 then return nil end
@@ -200,39 +212,45 @@ function M.save(library,settings,codec,scope,catalog,current)
     pcall(db.close,db)
     return ok
 end
-local function read(library,settings,codec,scope,entry,current,purpose)
+local function load_snapshot(library,settings,codec,scope,book_id,version,digest,current)
     if not scope_current(library,settings,scope,current) or type(library.openRead)~='function'
-        or type(codec)~='table' or type(codec.json_decode)~='function'
-        or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid) then return nil end
-    local recover=purpose=='order' or purpose=='weights' and not entry.catalog_sha256
-    local digest=entry.catalog_sha256
-    if recover then digest=entry.source_catalog_sha256 end
-    if not digest or entry.source_catalog_sha256 and entry.source_catalog_sha256~=digest
-        or entry.catalog_sha256 and entry.catalog_sha256~=digest then return nil end
+        or type(codec)~='table' or type(codec.json_decode)~='function' then return nil end
     local opened,db=pcall(library.openRead,library);if not opened or not db then return nil end
-    local ok,result,reference=pcall(function()
+    local ok,result=pcall(function()
         db:exec('PRAGMA busy_timeout=200')
         local schema=query(db,"SELECT type FROM sqlite_master WHERE name='native_direct_catalog_estimate'")
         if #schema~=1 or schema[1][1]~='table' then return nil end
         local rows=query(db,[[SELECT CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload ELSE NULL END,payload_sha256
             FROM native_direct_catalog_estimate WHERE book_id=? AND digest=? AND version=?]],
-            M.MAX_BYTES,entry.book_id,digest,entry.book_version)
+            M.MAX_BYTES,book_id,digest,version)
         if #rows~=1 or type(rows[1][1])~='string' or not hash(rows[1][2])
             or Crypto.sha256_hex(rows[1][1])~=rows[1][2] then return nil end
         local decoded,value=pcall(codec.json_decode,codec,rows[1][1])
-        if not decoded or not valid(value) or value.book_id~=entry.book_id or value.digest~=digest
-            or value.version~=entry.book_version or not scope_current(library,settings,scope,current) then return nil end
-        local checked=entry
-        if recover then
-            checked=recover_reference(value,entry)
-            if not checked then return nil end
-        elseif not matches(value,entry) then return nil end
-        if purpose=='order' then return checked end
-        if purpose=='weights' then return matched_weights(value,checked),checked end
+        if not decoded or not valid(value) or value.book_id~=book_id or value.digest~=digest
+            or value.version~=version or not scope_current(library,settings,scope,current) then return nil end
         return value
     end)
     pcall(db.close,db)
-    if ok then return result,reference end
+    if ok then return result end
+end
+
+local function read(library,settings,codec,scope,entry,current,purpose)
+    if type(scope)~='table' or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid) then return nil end
+    local recover=purpose=='order' or purpose=='weights' and not entry.catalog_sha256
+    local digest=entry.catalog_sha256
+    if recover then digest=entry.source_catalog_sha256 end
+    if not digest or entry.source_catalog_sha256 and entry.source_catalog_sha256~=digest
+        or entry.catalog_sha256 and entry.catalog_sha256~=digest then return nil end
+    local value=load_snapshot(library,settings,codec,scope,entry.book_id,entry.book_version,digest,current)
+    if not value then return nil end
+    local checked=entry
+    if recover then
+        checked=recover_reference(value,entry)
+        if not checked then return nil end
+    elseif not matches(value,entry) then return nil end
+    if purpose=='order' then return checked end
+    if purpose=='weights' then return matched_weights(value,checked),checked end
+    return value
 end
 
 M.read=read
@@ -245,6 +263,22 @@ end
 -- Recover only from the exact digest recorded when this copy was saved.
 function M.read_reference(library,settings,codec,scope,entry,current)
     return read(library,settings,codec,scope,entry,current,'order')
+end
+
+-- One lazy snapshot read covers every copy in the same download range.
+function M.plan_chapter_lookup(library,settings,codec,scope,plan,current)
+    local orders,loaded
+    return function(uid)
+        if not loaded then
+            loaded=true
+            local snapshot=load_snapshot(library,settings,codec,scope,plan.book_id,plan.version,plan.digest,current)
+            if snapshot and #snapshot.chapters==plan.count then
+                orders={}
+                for index=plan.first,plan.last do orders[snapshot.chapters[index].uid]=index end
+            end
+        end
+        return orders and orders[uid]
+    end
 end
 
 return M

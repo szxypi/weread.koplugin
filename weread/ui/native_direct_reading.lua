@@ -4,6 +4,7 @@ local UIManager=require('ui/uimanager')
 local Access=require('weread.lib.native_read_access')
 local Recovery=require('weread.lib.native_read_recovery')
 local Protocol=require('weread.lib.native_position_protocol')
+local Catalog=require('weread.lib.native_direct_catalog_store')
 local ChapterSearch=require('weread.ui.chapter_search')
 local Popup=require('weread.ui.shelf_popup')
 local Crypto=require('weread.lib.crypto')
@@ -136,17 +137,7 @@ local function connected(host)
         or not host.isNetworkConnected and host:isNetworkOnline()
 end
 
-local function matches_catalog(entry,chapter,catalog)
-    if entry.chapter_uid~=chapter.chapterUid or entry.book_version~=catalog.version
-        or entry.source_catalog_sha256 and entry.source_catalog_sha256~=catalog.reading_digest then return false end
-    if not entry.catalog_sha256 then
-        return entry.source_catalog_sha256==catalog.reading_digest
-            and (entry.chapter_idx==nil or chapter.chapterIdx==nil or entry.chapter_idx==chapter.chapterIdx)
-    end
-    return entry.catalog_sha256==catalog.reading_digest and entry.catalog_order==chapter.catalog_order
-        and entry.catalog_count==chapter.catalog_count and entry.catalog_prev==chapter.catalog_prev
-        and entry.catalog_next==chapter.catalog_next
-end
+local matches_catalog=Catalog.matches_chapter
 
 local function valid_saved_rows(rows,id,vid,chapter_uid,matches)
     local cache=require('weread.lib.native_direct_cache')
@@ -244,13 +235,12 @@ function M.start(host,book,view,options)
         host:showInfo(_('Sign in to the account that saved these E-Ink chapters.'))
         return false
     end
-    local plan_store,matches_saved_plan
+    local plan_store
+    local Plan=require('weread.lib.native_direct_batch_plan')
     if saved_plan then
         if not cached or not from_shelf or batch or catalog_uid or not host.library_db then return false end
-        local Plan=require('weread.lib.native_direct_batch_plan')
         plan_store=Plan:new(host.library_db,scope)
         if not plan_store:verified(saved_plan,id) then host:showInfo(_(plan_changed));return false end
-        matches_saved_plan=function(entry) return Plan.matches_saved_chapter(saved_plan,entry) end
     end
     local Cache=require('weread.lib.native_direct_cache')
     if catalog_uid and not Cache.book_directory(host.settings,scope.vid,id) then return false end
@@ -293,7 +283,7 @@ function M.start(host,book,view,options)
         book={book_id=id,title=title,author=author},scope=scope,offline=offline,target=target,batch=batch,
         shelf_owner=from_shelf and view or nil,catalog_owner=catalog_owner}
     if batch and not repair_images and host.library_db then
-        ctx.batch_store=require('weread.lib.native_direct_batch_plan'):new(host.library_db,scope)
+        ctx.batch_store=Plan:new(host.library_db,scope)
     end
     if resume_plan and (not ctx.batch_store or not ctx.batch_store:verified(resume_plan,id)) then return false end
     M.cancel(host)
@@ -573,7 +563,7 @@ function M.start(host,book,view,options)
             end})
         if not started then unavailable() end
     end
-    show_chapter_menu=function(rows,picker,saved_catalog,cloud_chapter,standard_copy)
+    show_chapter_menu=function(rows,picker,saved_catalog,cloud_chapter,standard_copy,recovered_orders)
         if #rows==0 then
             if saved_plan then fail('No saved E-Ink chapters are available in this download range.');return end
             if catalog_uid then
@@ -597,7 +587,14 @@ function M.start(host,book,view,options)
         close_busy()
         local orders,sections,depths,headings
         if saved_catalog then
-            orders=require('weread.lib.native_direct_catalog_store').saved_orders(saved_catalog,rows)
+            orders=Catalog.saved_orders(saved_catalog,rows)
+            if saved_plan and recovered_orders and saved_catalog.digest==saved_plan.digest
+                and saved_catalog.version==saved_plan.version then
+                orders=orders or {}
+                for index,row in ipairs(rows) do
+                    if not row.catalog_sha256 then orders[index]=recovered_orders[row.chapter_uid] end
+                end
+            end
             if orders then
                 local positions={}
                 for index=1,#rows do positions[index]=index end
@@ -1023,13 +1020,33 @@ function M.start(host,book,view,options)
             end
             if phase=='offline_list' then
                 if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
-                local rows=Cache.list(host.settings,scope.vid,id,task_current,catalog_uid or nil,matches_saved_plan)
+                local recovered,filter,positions
+                if saved_plan then
+                    recovered,positions={},{}
+                    local lookup=Catalog.plan_chapter_lookup(host.library_db,host.settings,host.client,scope,saved_plan,task_current)
+                    local function recover(uid)
+                        local order=lookup(uid);recovered[uid]=order;return order
+                    end
+                    filter=function(entry)
+                        local order=Plan.saved_chapter_order(saved_plan,entry,recover)
+                        if order then positions[entry]=order;return true end
+                    end
+                end
+                local rows=Cache.list(host.settings,scope.vid,id,task_current,catalog_uid or nil,filter)
+                if rows and recovered and next(recovered) then
+                    local indices={}
+                    for index,entry in ipairs(rows) do indices[entry]=index end
+                    table.sort(rows,function(a,b)
+                        if positions[a]~=positions[b] then return positions[a]<positions[b] end
+                        return indices[a]<indices[b]
+                    end)
+                end
                 local catalog
                 if rows and host.library_db then
                     pcall(require('weread.lib.native_direct_pending').mark,host.library_db,host.settings,scope,id,rows,task_current)
                     local entry=not catalog_uid and saved_catalog_entry(rows,anchor)
                     if entry then
-                        local ok,snapshot=pcall(require('weread.lib.native_direct_catalog_store').read,
+                        local ok,snapshot=pcall(Catalog.read,
                             host.library_db,host.settings,host.client,scope,entry,task_current)
                         if ok and snapshot and snapshot.schema==2 then catalog=snapshot end
                     end
@@ -1044,13 +1061,20 @@ function M.start(host,book,view,options)
                         standard_copy='paused'
                     end
                 end
-                return {rows=rows,catalog=catalog,standard_copy=standard_copy}
+                return {rows=rows,catalog=catalog,standard_copy=standard_copy,recovered_orders=recovered}
             elseif phase=='offline_open' then
-                if saved_plan and (not matches_saved_plan(saved_entry) or not saved_plan_current(task_current)) then
-                    return {error='saved_plan_changed'}
+                local lookup,order
+                if saved_plan then
+                    if not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
+                    lookup=Catalog.plan_chapter_lookup(host.library_db,host.settings,host.client,scope,saved_plan,task_current)
+                    order=Plan.saved_chapter_order(saved_plan,saved_entry,lookup)
+                    if not order then return {error='damaged'} end
                 end
                 local result=open_saved(saved_entry,task_current)
                 if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
+                if result and saved_plan and Plan.saved_chapter_order(saved_plan,result.saved_entry,lookup)~=order then
+                    return {error='damaged'}
+                end
                 return result or {error='damaged'}
             elseif phase=='saved_matches' then
                 local saved,reason=lookup_saved(task_current,false)
@@ -1073,7 +1097,7 @@ function M.start(host,book,view,options)
                 end
                 auth:cancel()
                 if result and host.library_db then
-                    pcall(require('weread.lib.native_direct_catalog_store').save,host.library_db,host.settings,host.client,
+                    pcall(Catalog.save,host.library_db,host.settings,host.client,
                         scope,result,task_current)
                 end
                 if result and not ctx.catalog and ctx.batch_store then
@@ -1176,7 +1200,14 @@ function M.start(host,book,view,options)
             end
             if phase=='offline_list' then
                 local rows=type(result)=='table' and result.rows
-                if not valid_saved_rows(rows,id,scope.vid,catalog_uid,matches_saved_plan) then fail(fallback_reason);return end
+                local recovered=type(result)=='table' and result.recovered_orders
+                local filter
+                if saved_plan then
+                    if type(recovered)~='table' then fail(fallback_reason);return end
+                    local function lookup(uid) return recovered[uid] end
+                    filter=function(entry) return Plan.saved_chapter_order(saved_plan,entry,lookup) end
+                end
+                if not valid_saved_rows(rows,id,scope.vid,catalog_uid,filter) then fail(fallback_reason);return end
                 if failed_copy then
                     for index,row in ipairs(rows) do
                         if row.key==failed_copy.key and row.copy==failed_copy.copy then table.remove(rows,index);break end
@@ -1184,7 +1215,7 @@ function M.start(host,book,view,options)
                 end
                 local standard_copy=result.standard_copy
                 show_chapter_menu(rows,nil,result.catalog,nil,
-                    (standard_copy=='epub' or standard_copy=='paused') and standard_copy or nil);return
+                    (standard_copy=='epub' or standard_copy=='paused') and standard_copy or nil,recovered);return
             end
             if phase=='catalog' then
                 local checked=type(result)=='table' and project({book_id=result.book_id,version=result.version,

@@ -16,7 +16,7 @@ package.preload['weread.lib.native_direct_cache']=function() return {
     end,
     open=function(_,_,_,entry)
         opened_copies[#opened_copies+1]=entry.missing_images
-        return usable[entry.chapter_uid] and not entry.damaged and {missing_images=entry.missing_images}
+        return usable[entry.chapter_uid] and not entry.damaged and {missing_images=entry.missing_images},entry
     end,
     begin_capacity=function()
         acquires=acquires+1
@@ -60,9 +60,9 @@ end} end
 local Batch=require('weread.lib.native_direct_batch')
 local book={book_id='42'};local selected={scope={vid='123'},fingerprint='fingerprint'}
 local catalog={book_id='42',version=1,reading_digest='digest',chapters={
-    {chapterUid='1',downloadable=true,catalog_next='2'},
-    {chapterUid='2',downloadable=false,catalog_prev='1',catalog_next='3'},
-    {chapterUid='3',downloadable=true,catalog_prev='2'},
+    {chapterUid='1',downloadable=true,catalog_order=1,catalog_count=3,catalog_next='2'},
+    {chapterUid='2',downloadable=false,catalog_order=2,catalog_count=3,catalog_prev='1',catalog_next='3'},
+    {chapterUid='3',downloadable=true,catalog_order=3,catalog_count=3,catalog_prev='2'},
 }}
 local function setup()
     rows={{chapter_uid='1',book_version=1,catalog_sha256='digest',catalog_order=1,catalog_count=3,
@@ -108,8 +108,20 @@ do
     expect(finish({book_id='42',revision='old'}).error=='changed' and removed==0,'a stale confirmation retired the download')
     expect(finish().ok and removed==1 and releases==4 and #downloads==0 and table.concat(checked,',')=='1,2',
         'one inaccessible chapter prevented the completion of otherwise fully saved chapters')
+    rows[2].catalog_sha256,rows[2].catalog_order,rows[2].catalog_count=nil,nil,nil
+    rows[2].source_catalog_sha256='digest'
+    local function lookup(uid)
+        assert(uid=='3','task unnecessarily looked up a chapter with a sidecar')
+        return 3
+    end
+    expect(finish().error=='missing','unverified catalog order was counted')
+    expect(Batch.finish_offline({},'123',store,plan,function() return live end,nil,lookup).ok and removed==2,
+        'the task could not reuse the matching catalog snapshot')
+    rows[2].damaged=true
+    expect(Batch.finish_offline({},'123',store,plan,function() return live end,nil,lookup).error=='incomplete' and removed==2,
+        'matching catalog metadata bypassed the chapter archive verification')
     plan.downloadable=nil
-    expect(finish().error=='verification' and removed==1,'legacy download was closed without online availability evidence')
+    expect(finish().error=='verification' and removed==2,'legacy download was closed without online availability evidence')
 end
 do
     setup()
@@ -136,6 +148,12 @@ setup();usable['1']=false;result=run()
 expect(result.ok and result.downloaded==2 and downloads[1]=='1','damaged copy was treated as usable')
 setup();rows[1].catalog_sha256='old';result=run()
 expect(result.ok and result.downloaded==2,'different catalog was treated as current')
+setup();rows[1].catalog_sha256,rows[1].catalog_order,rows[1].catalog_count,rows[1].catalog_next=nil,nil,nil,nil
+rows[1].source_catalog_sha256='digest';result=run()
+expect(result.ok and result.saved==1 and #downloads==1 and downloads[1]=='3',
+    'resuming the batch fetched a saved chapter without a sidecar')
+rows[1].source_catalog_sha256='old';downloads={};result=run()
+expect(result.ok and result.saved==0 and downloads[1]=='1','a different bound catalog was reused')
 setup();failed='3';result=run()
 expect(not result.ok and result.error=='rate_limited' and result.saved==1 and #downloads==1,'failure did not stop batch')
 setup();room=0;result=run()
