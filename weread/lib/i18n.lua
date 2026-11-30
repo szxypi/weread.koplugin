@@ -652,6 +652,7 @@ local zh = {
     ["No readable E-Ink chapters are available for this book."] = "这本书没有可读的墨水屏章节。",
     ["WeRead is limiting requests. Completed chapters were kept; try again later."] = "微信读书正在限制请求，已完成章节已保留，请稍后再试。",
     ["The download connection was interrupted. Completed chapters were kept. Reconnect to retry."] = "下载连接中断，已完成的章节已保留。请联网后重试。",
+    ["The download connection was interrupted. Completed chapters were kept. Try again later."] = "下载连接中断，已完成的章节已保留。请稍后重试。",
     ["Could not load the E-Ink chapter list. Check the connection and try again."] = "无法载入墨水屏章节目录，请检查网络后重试。",
     ["Retry loading the chapter list?"] = "重新载入章节目录？",
     ["Retry chapters %1–%2?"] = "重试第 %1–%2 章？",

@@ -339,26 +339,26 @@ batch_job.progress(99)
 batch_job.callback({ok=false,error='transport'})
 expect(host._native_direct_reading.confirm==retry,'a late batch update replaced the retry confirmation')
 host.isNetworkConnected=function() return false end
-retry.ok_callback()
+retry.choice2_callback()
 local offline_retry=assert(host._native_direct_reading.confirm)
 expect(#s.jobs==2 and not host.busy_message,'offline retry tried to load the catalog')
 host.isNetworkConnected=function() return true end
-offline_retry.ok_callback()
+offline_retry.choice2_callback()
 expect(#s.jobs==3 and host._native_direct_reading.phase=='catalog','retry did not refresh the catalog first')
 catalog_error='native_auth/native_catalog_catalog/timeout';s.finish(3)
 local retry_again=assert(host._native_direct_reading.confirm)
 expect(#s.jobs==3 and not host.busy_message,'failed catalog refresh lost the retry or restarted automatically')
-catalog_error=nil;retry_again.ok_callback();s.finish(4)
+catalog_error=nil;retry_again.choice2_callback();s.finish(4)
 expect(#s.jobs==5 and host._native_direct_reading.batch_range==range and not host._native_direct_reading.batch_progress,
     'retry did not reuse the selected range or reset progress')
-retry_again.ok_callback()
+retry_again.choice2_callback()
 expect(#s.jobs==5,'an old retry confirmation started another download')
 s.jobs[5].callback({ok=true,downloaded=0,saved=1,unavailable=1,missing=0})
 expect(not host._native_direct_reading and not host.busy_message,'resumed batch did not finish')
 host,s=fixture();UI.start(host,{book_id='456'},s.view,{batch=true});s.finish(1)
 confirm=assert(host._native_direct_reading.confirm);confirm.choice2_callback()
 s.jobs[2].callback({ok=false,error='rate_limited'})
-retry=assert(host._native_direct_reading.confirm);retry.ok_callback()
+retry=assert(host._native_direct_reading.confirm);retry.choice2_callback()
 sample.version=8;s.finish(3);sample.version=7
 expect(#s.jobs==3 and not host._native_direct_reading and s.message=='The chapter list changed. Please open it again.',
     'retry used old chapter bounds in a changed catalog')
@@ -379,11 +379,11 @@ for _,mode in ipairs({'same','updated','catalog_changed'}) do
     expect(catalog_retry and catalog_retry.text:find('Retry loading the chapter list?',1,true)
         and #s.jobs==1 and not host.busy_message,'initial catalog failure dismissed the unfinished download')
     host.isNetworkConnected=function() return false end
-    catalog_retry.ok_callback()
+    catalog_retry.choice2_callback()
     local offline_prompt=assert(host._native_direct_reading.confirm)
     expect(#s.jobs==1 and not host.busy_message,'offline catalog retry tried to download')
     host.isNetworkConnected=function() return true end
-    catalog_error=nil;offline_prompt.ok_callback();catalog_retry.ok_callback()
+    catalog_error=nil;offline_prompt.choice2_callback();catalog_retry.choice2_callback()
     expect(#s.jobs==2 and host._native_direct_reading.phase=='catalog','old catalog prompt restarted the download')
     if mode=='catalog_changed' then sample.version=8 end
     s.finish(2);sample.version=7
@@ -397,7 +397,7 @@ end
 host,s=fixture();UI.start(host,{book_id='456'},s.view,{batch=true})
 catalog_error='native_auth/native_catalog_info/timeout';s.finish(1)
 local catalog_retry=assert(host._native_direct_reading.confirm)
-account_valid=false;catalog_retry.ok_callback()
+account_valid=false;catalog_retry.choice2_callback()
 expect(not host._native_direct_reading and #s.jobs==1,'old account restarted the batch catalog')
 host,s=fixture();UI.start(host,{book_id='456'},s.view,{batch=true});s.finish(1)
 confirm=assert(host._native_direct_reading.confirm);require('ui/uimanager'):close(confirm);confirm.choice2_callback()

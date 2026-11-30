@@ -91,7 +91,7 @@ function M.fetch(client,settings,selected,book_id,uid,options)
         code=tonumber(code)
         if code==429 then error('native_chapter/rate_limited',0) end
         if code==401 then error('native_chapter/auth_expired',0) end
-        if code==500 or code==502 or code==503 or code==504 then error('native_chapter/transport',0) end
+        if code==408 or code==500 or code==502 or code==503 or code==504 then error('native_chapter/transport',0) end
         if not code and size<=M.MAX_BYTES and (type(raw_body)~='string' or #raw_body<=M.MAX_BYTES) then
             error('native_chapter/transport',0)
         end

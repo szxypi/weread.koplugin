@@ -364,14 +364,27 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
     local dialog
     local function plan_current() return current() and Popup.current(view,menu) end
     local function ready() return plan_current() and Popup.current(menu,nil) end
-    local function reopen()
-        if not ready() then return end
-        show_plan_actions(host,entry,view,menu,current,changed,reload,discard,update_record)
-        host:showTransientInfo(_('Connect to continue the download. You can still read saved chapters.'),3)
+    local function open(options)
+        return function()
+            if not ready() then return end
+            options.shelf_current=ready
+            require('weread.ui.native_direct_reading').start(host,entry.book,view,options)
+        end
     end
-    local function interrupted(transferring)
+    local function reopen(read_saved)
         if not ready() then return end
-        if not transferring then reopen();return end
+        if read_saved then
+            open({cached=true,saved_plan=entry.record})()
+            return
+        end
+        show_plan_actions(host,entry,view,menu,current,changed,reload,discard,update_record)
+        if read_saved==nil then
+            host:showTransientInfo(_('Connect to continue the download. You can still read saved chapters.'),3)
+        end
+    end
+    local function interrupted(transferring,read_saved)
+        if not ready() then return end
+        if not transferring then reopen(read_saved);return end
         -- A transfer replaces the plan before saving any chapters. Re-read it
         -- after the old worker exits, keeping the current queue page and focus.
         local id=entry.record.book_id
@@ -381,7 +394,7 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
         end,function(record)
             if record then
                 update_record(record)
-                reopen()
+                reopen(read_saved)
             else
                 -- It may have finished before the disconnect reached the UI.
                 local position=view:getBrowsePosition()
@@ -411,13 +424,6 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
                 Popup.close(menu)
                 if callback and current() then callback() end
             end)
-        end
-    end
-    local function open(options)
-        return function()
-            if not ready() then return end
-            options.shelf_current=ready
-            require('weread.ui.native_direct_reading').start(host,entry.book,view,options)
         end
     end
     local function read_saved()

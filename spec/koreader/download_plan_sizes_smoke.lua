@@ -167,10 +167,13 @@ return function(host,evidence)
     native_notice=nil
     host.isNetworkConnected=function() return true end
     actions.buttons[1][1].callback()
-    pump(function() return native_notice or view._shelf_popup~=menu end)
-    assert(native_notice==tr('Could not load the E-Ink chapter list. Check the connection and try again.')
-        and view._shelf_popup==menu and not menu._shelf_popup and not host._native_direct_reading)
-    native_notice=nil
+    pump(function() return host._native_direct_reading and host._native_direct_reading.confirm end)
+    local service_dialog=host._native_direct_reading.confirm
+    assert(service_dialog.text:find(tr('Could not load the E-Ink chapter list. Check the connection and try again.'),1,true)
+        and service_dialog.choice1_text==tr('Saved E-Ink chapters'))
+    UI:close(service_dialog)
+    assert(view._shelf_popup==menu and menu._shelf_popup and not host._native_direct_reading and not native_notice)
+    Popup.close(menu)
     Catalog.read=function() socket.sleep(5);return catalog end
     local expected=assert(batch_store:read('42',current))
     action(1,'Continue download')
@@ -200,12 +203,13 @@ return function(host,evidence)
         if not file then return '' end
         local report=file:read('*a');file:close();return report
     end
-    local holding=true
+    local holding,service_failed=true,false
     Reader.build=function(_,settings,book,chapter,access,options)
         local uid=chapter.chapterUid
         assert(tonumber(ffi.C.getpid())~=parent and book.book_id=='42' and options.is_current())
         local log=assert(io.open(attempts,'ab'));assert(log:write(uid));assert(log:close())
         if holding and uid=='2' then while true do socket.sleep(.1) end end
+        if service_failed and uid=='2' then return nil,'rate_limited' end
         local raw='<html><body><p>Synthetic interruption chapter '..uid..'.</p></body></html>'
         local content={book_id=book.book_id,chapter_uid=uid,book_version=catalog.version,missing_images=0,
             catalog_sha256=access.reading_catalog_sha256,reading_catalog_sha256=access.reading_catalog_sha256,
@@ -261,18 +265,41 @@ return function(host,evidence)
     local document=assert(require('document/documentregistry'):openDocument(opened))
     assert(document:loadDocument());document:setFontFace('Noto Sans');document:render()
     assert(assert(document:findAllText('Synthetic interruption chapter 1.',false,0,8,false,0))[1]);document:close()
-    host.openFile=original_open
-
     holding=false
+    service_failed=true
     host.isNetworkConnected=function() return true end
     action(1,'Continue download')
     pump(function() return host._native_direct_reading and host._native_direct_reading.confirm end)
     resume_dialog=host._native_direct_reading.confirm
     resume_dialog.choice1_callback()
     UI:close(resume_dialog)
+    pump(function() return host._native_direct_reading and host._native_direct_reading.confirm end)
+    service_dialog=host._native_direct_reading.confirm
+    local limited=assert(batch_store:read('42',current))
+    assert(limited.revision~=active.revision and host.isNetworkConnected()
+        and service_dialog.text:find(tr('WeRead is limiting requests. Completed chapters were kept; try again later.'),1,true)
+        and service_dialog.choice1_text==tr('Saved E-Ink chapters'))
+    service_dialog.choice1_callback()
+    UI:close(service_dialog)
+    pump(function() return host._native_direct_reading and host._native_direct_reading.menu end)
+    saved=host._native_direct_reading.menu
+    assert(view._shelf_popup==menu and saved.subtitle==Util.T(tr('Download range · %1–%2'),1,3) and #saved.item_table==1)
+    opened=nil
+    saved:onMenuSelect(saved.item_table[1])
+    pump(function() return opened end)
+    assert(batch_store:read('42',current).revision==limited.revision and read_attempts()=='122')
+    host.openFile=original_open
+
+    service_failed=false
+    action(1,'Continue download')
+    pump(function() return host._native_direct_reading and host._native_direct_reading.confirm end)
+    resume_dialog=host._native_direct_reading.confirm
+    resume_dialog.choice1_callback()
+    UI:close(resume_dialog)
     pump(function() return host.shelf_view~=view and not host._download_library_job end)
+    local resumed_attempts='12223'
     assert(host.shelf_view and host.shelf_view._discovery_tab=='downloads'
-        and not host._native_direct_reading and not batch_store:read('42',current) and read_attempts()=='1223')
+        and not host._native_direct_reading and not batch_store:read('42',current) and read_attempts()==resumed_attempts)
     for _,button in ipairs(host.shelf_view._action_buttons or {}) do
         assert(button.text~=Util.T(tr('Unfinished downloads · %1'),1))
     end
@@ -292,7 +319,7 @@ return function(host,evidence)
     download_dialog=host._native_direct_reading.confirm
     download_dialog.choice2_callback()
     UI:close(download_dialog)
-    pump(function() return read_attempts()=='122312' end)
+    pump(function() return read_attempts()==resumed_attempts..'12' end)
     host.isNetworkConnected=no_network
     host:onNetworkDisconnected()
     local pause
@@ -303,7 +330,7 @@ return function(host,evidence)
     assert(host._book_detail_view==detail and not host._native_direct_reading and not host.busy_message)
     pause.ok_callback();UI:close(pause)
     pump(function() return host._native_direct_reading and host._native_direct_reading.menu end)
-    assert(host._native_direct_reading.menu.title==tr('Saved E-Ink chapters') and read_attempts()=='122312')
+    assert(host._native_direct_reading.menu.title==tr('Saved E-Ink chapters') and read_attempts()==resumed_attempts..'12')
     local incomplete=assert(batch_store:read('42',current))
     assert(incomplete.version==8 and batch_store:remove('42',incomplete,current))
     host:closeWeReadUI()

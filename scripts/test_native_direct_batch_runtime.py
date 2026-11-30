@@ -38,9 +38,13 @@ class Handler(fixture.Handler):
             return
         if (self.server.interrupt_download and self.command == 'GET' and target.hostname == 'i.weread.qq.com'
                 and target.path == '/book/chapterdownload' and parse_qs(target.query).get('chapters') == ['0,38']):
+            failure = self.server.interrupt_download
             self.server.interrupt_download = False
             self.server.chapters.append('38')
-            self.close_connection = True
+            if failure == 'transport':
+                self.close_connection = True
+            else:
+                self.send_error(failure)
             return
         if (self.server.hold and self.command == 'GET' and target.path == '/book/chapterdownload'
                 and parse_qs(target.query).get('chapters') == ['0,38']):
@@ -130,7 +134,7 @@ def run_publication_cases(runtime, server, candidate, width, height, dpi, payloa
         launch('offline_partial', offline=True)
         launch('offline_task_range', offline=True)
         assert server.chapters == ['37', '38']
-        server.catalog_faults = ['transport', 429]
+        server.catalog_faults = ['transport', 408, 429]
         launch('range_reopen', keep_plan_after_resume=True)
         assert server.chapters == ['37', '38', '38'], 'resuming after a crash downloaded an already saved chapter'
         launch('offline_retry', offline=True)
@@ -309,7 +313,8 @@ def run(runtime, publication_only=False):
                         assert len(frames) == 1 and json.loads(frames[0][len(marker):]) == expected
                         assert server.chapters == ([] if mode == 'range_cancel' else ['38'])
                         assert server.valid and not server.leaked
-                for modes in (('range_retry', 'offline_retry'), ('range_interrupted', 'range_reopen', 'offline_retry')):
+                for modes in (('range_retry', 'offline_retry'), ('range_read_saved', 'range_reopen', 'offline_retry'),
+                              ('range_interrupted', 'range_reopen', 'offline_retry')):
                     with tempfile.TemporaryDirectory(prefix='weread-native-batch-retry-', dir='/dev/shm') as directory:
                         root = Path(directory)
                         for name in ('plugins', 'xdg'):
@@ -317,14 +322,14 @@ def run(runtime, publication_only=False):
                         extract_candidate(candidate, root/'plugins')
                         env.update(KO_HOME=str(root), XDG_RUNTIME_DIR=str(root/'xdg'))
                         server.resume, server.expired, server.locked = False, False, False
-                        server.interrupt_download = modes[0] == 'range_retry'
+                        server.interrupt_download = {'range_retry': 'transport', 'range_read_saved': 503}.get(modes[0], False)
                         server.hold = modes[0] == 'range_interrupted'
                         server.hold_marker = root/'hold'
                         server.hold_release, server.hold_done = threading.Event(), threading.Event()
                         server.chapters = []
                         for mode in modes:
                             if mode == 'range_reopen':
-                                server.catalog_faults = ['transport', 429]
+                                server.catalog_faults = ['transport', 408, 429]
                             child = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_direct_batch_probe.lua'),
                                                     str(REPO)], input=json.dumps(dict(payload, mode=mode)), text=True,
                                                    env=env, cwd=runtime, capture_output=True, timeout=150)
@@ -336,9 +341,9 @@ def run(runtime, publication_only=False):
                             marker = 'WEREAD_DIRECT_BATCH='
                             frames = [line for line in child.stdout.splitlines() if line.startswith(marker)]
                             expected = dict(ok=True, mode=mode)
-                            if mode == 'offline_retry': expected['network_blocked'] = True
+                            if mode in ('offline_retry', 'range_read_saved'): expected['network_blocked'] = True
                             assert len(frames) == 1 and json.loads(frames[0][len(marker):]) == expected
-                            expected_chapters = ['37', '38'] if mode == 'range_interrupted' else ['37', '38', '38']
+                            expected_chapters = ['37', '38'] if mode in ('range_interrupted', 'range_read_saved') else ['37', '38', '38']
                             assert not server.interrupt_download and not server.catalog_faults and server.chapters == expected_chapters
                             assert server.valid and not server.leaked
                 with tempfile.TemporaryDirectory(prefix='weread-native-batch-cancel-', dir='/dev/shm') as directory:

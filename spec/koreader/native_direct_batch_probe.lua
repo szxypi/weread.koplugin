@@ -687,6 +687,7 @@ local host={settings=settings,client=client,discovery_epoch=1,_reader_session_ge
     cancelBookMetadata=function() end,cancelBookReading=function() end,
     safeCallback=function(_,_,callback) return callback end,openFile=function() error('batch unexpectedly opened reader') end}
 local range_retry=input.mode=='range_retry'
+local range_read_saved=input.mode=='range_read_saved'
 local range_crash=input.mode=='range_crash'
 local range_interrupted=input.mode=='range_interrupted' or range_crash
 local range_reopen=input.mode=='range_reopen'
@@ -694,7 +695,7 @@ local range_copies=input.mode=='range_copies' or input.mode=='range_damaged_copy
 local repair_mode=input.mode=='repair_cancel' or input.mode=='repair_retry' or input.mode=='repair_repeat'
 local repair_seed=input.mode=='repair_seed'
 if input.mode=='catalog_capture' or input.mode=='locked' or input.mode=='range' or input.mode=='range_repeat'
-    or range_retry or range_interrupted or range_reopen or repair_seed or repair_mode then
+    or range_retry or range_read_saved or range_interrupted or range_reopen or repair_seed or repair_mode then
     settings.get=function(_,key,default) if key=='account' then return {user_vid=scope.vid} end return default end
     host.library_db=require('weread.lib.library_db'):new(settings)
 end
@@ -727,7 +728,7 @@ if repair_mode then
             pump(function() return ctx.confirm or host.message end)
             local retry=assert(ctx.confirm)
             assert(retry.text:find(util.tr('Retry recovering missing chapter images?'),1,true) and not pending_plan())
-            assert(assert(io.open(home..'/resume','wb')):close());retry.ok_callback();UI:close(retry)
+            assert(assert(io.open(home..'/resume','wb')):close());retry.choice2_callback();UI:close(retry)
         end
         pump(function() return host.message end)
         local expected=util.T(util.tr('Images recovered in %1 chapters. %2 chapters still have missing images. %3 could not be verified.'),
@@ -744,7 +745,8 @@ if range_reopen then
             and not host.busy_message and not host._native_direct_worker.job and pending_plan(),
             'catalog error lost the saved range or started a download')
         local previous=confirm
-        confirm.ok_callback();UI:close(previous)
+        assert(confirm.choice1_text==util.tr('Saved E-Ink chapters') and confirm.choice2_text==util.tr('Retry'))
+        confirm.choice2_callback();UI:close(previous)
         pump(function() return host._native_direct_reading and host._native_direct_reading.confirm end)
         confirm=host._native_direct_reading.confirm
         assert(confirm~=previous,'catalog retry reused an old prompt')
@@ -754,9 +756,10 @@ if range_reopen then
     retry_catalog(transport)
     connected=true
     retry_catalog(transport)
+    retry_catalog(transport)
     retry_catalog('WeRead is limiting requests. Please try again later.')
 end
-local first_range=range_retry or range_interrupted or repair_seed
+local first_range=range_retry or range_read_saved or range_interrupted or repair_seed
 local range_mode=input.mode=='range' or input.mode=='range_repeat' or input.mode=='range_cancel' or first_range or range_copies
 if range_copies then
     local ctx=host._native_direct_reading
@@ -884,17 +887,38 @@ else
         assert(not host._native_direct_reading and not host.busy_message)
         print('WEREAD_DIRECT_BATCH='..json.encode{ok=true,mode=input.mode});os.exit(0)
     end
-    if input.mode=='fail' or range_retry then
+    if input.mode=='fail' or range_retry or range_read_saved then
         local ctx=host._native_direct_reading
         pump(function() return ctx.confirm or host.message end)
         local retry=assert(ctx.confirm,host.message)
-        local headline=util.tr(range_retry and 'The download connection was interrupted. Completed chapters were kept. Reconnect to retry.'
+        local headline=util.tr((range_retry or range_read_saved)
+            and 'The download connection was interrupted. Completed chapters were kept. Try again later.'
             or 'WeRead is limiting requests. Completed chapters were kept; try again later.')
-        assert(retry.text:find(headline,1,true) and not host.busy_message and UI:getTopmostVisibleWidget()==retry)
-        if range_retry then
+        assert(retry.text:find(headline,1,true) and not host.busy_message and UI:getTopmostVisibleWidget()==retry
+            and retry.choice1_text==util.tr('Saved E-Ink chapters') and retry.choice2_text==util.tr('Retry'))
+        if range_read_saved then
+            assert(dofile(assert(arg[1])..'/spec/koreader/offline_network_guard.lua')())
+            local record=assert(pending_plan())
+            local opened
+            host.openFile=function(_,path) opened=path end
+            retry.choice1_callback();UI:close(retry)
+            pump(function() return host._native_direct_reading and host._native_direct_reading.menu end)
+            local saved=host._native_direct_reading.menu
+            assert(connected and saved.title==util.tr('Saved E-Ink chapters') and #saved.item_table==1)
+            saved:onMenuSelect(saved.item_table[1])
+            pump(function() return opened end)
+            local current=function() return true end
+            local cache=require('weread.lib.native_direct_cache')
+            local entry=assert(cache.identify(settings,scope.vid,opened,current))
+            assert(entry.chapter_uid=='37' and pending_plan().revision==record.revision)
+            local doc=assert(require('document/documentregistry'):openDocument(opened))
+            assert(doc:loadDocument());doc:setFontFace('Noto Sans');doc:render()
+            assert(assert(doc:findAllText('Chapter 37, synthetic paragraph',false,0,8,false,0))[1]);doc:close()
+            print('WEREAD_DIRECT_BATCH='..json.encode{ok=true,mode=input.mode,network_blocked=true});return
+        elseif range_retry then
             local rows=assert(require('weread.lib.native_direct_cache').list(settings,scope.vid,'42',function() return true end))
             assert(#rows==1 and rows[1].chapter_uid=='37' and retry.text:find(util.T(util.tr('Retry chapters %1–%2?'),1,2),1,true))
-            retry.ok_callback()
+            retry.choice2_callback()
         else
             retry.cancel_callback()
         end

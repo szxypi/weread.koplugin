@@ -23,6 +23,7 @@ local read_failures = {
     http_429 = "rate_limited",
     transport = "temporary",
     timeout = "temporary",
+    http_408 = "temporary",
     http_500 = "temporary",
     http_502 = "temporary",
     http_503 = "temporary",

@@ -41,7 +41,7 @@ local client={request=function(_self,request)
     assert(request.url:find(chapter_fields,1,true))
     if mode=='429' then return nil,429,{} end
     if mode=='401' then return nil,401,{} end
-    if mode=='503' then return nil,503,{} end
+    if mode=='408' or mode=='503' then return nil,tonumber(mode),{} end
     if mode=='403' then return nil,403,{} end
     if mode=='download_transport' then return nil,nil,nil,'closed' end
     if mode=='download_thrown' then error('sensitive_request_failed',0) end
@@ -70,7 +70,7 @@ assert(value.body=='body' and #calls==4,'invalid display metadata blocked an oth
 for _,case in ipairs({{'paid','not_entitled',2},{'429','rate_limited',3},{'401','auth_expired',3},
     {'catalog429','rate_limited',1},{'rejected','service_rejected',1},{'info_transport','transport',1},
     {'catalog_timeout','transport',2},{'download_transport','transport',3},{'download_thrown','transport',3},
-    {'catalog_unavailable','transport',2},{'503','transport',3},{'403','unavailable',3},
+    {'catalog_unavailable','transport',2},{'408','transport',3},{'503','transport',3},{'403','unavailable',3},
     {'response_limit','unavailable',3},
     {'header','unavailable',3},{'duplicate_header','unavailable',3},
     {'large','unavailable',3},{'decode_error','unavailable',4},{'changed','session_changed',3}}) do
@@ -80,7 +80,7 @@ calls={};valid=false;local result,reason=Source.fetch(client,{},selected,'456','
 assert(not result and reason=='session_changed' and #calls==0)
 valid=true;result,reason=Source.fetch(client,{},selected,'456','9007199254740992',options)
 assert(not result and reason=='invalid' and #calls==0)
-assert(closed==20,'authorization not closed')
+assert(closed==21,'authorization not closed')
 options.expected_catalog=expected
 for _,change in ipairs({'version_changed','catalog_changed'}) do
     result,reason=run(change)

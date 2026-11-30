@@ -11,7 +11,8 @@ local PluginUtil=require('weread.lib.plugin_util')
 local _,T=PluginUtil.tr,PluginUtil.T
 local M={}
 local catalog_errors={http_401='auth_expired',http_429='rate_limited',transport='transport',timeout='transport',
-    http_500='server_unavailable',http_502='server_unavailable',http_503='server_unavailable',http_504='server_unavailable'}
+    http_408='server_unavailable',http_500='server_unavailable',http_502='server_unavailable',
+    http_503='server_unavailable',http_504='server_unavailable'}
 local expired_notice='E-Ink authorization expired. Please authorize again.'
 local plan_changed='This download plan changed. Reopen the unfinished downloads list.'
 
@@ -192,7 +193,7 @@ function M.network_disconnected(host)
     local ctx=host._native_direct_reading
     if not ctx then return end
     if ctx.phase=='batch' and ctx.on_batch_interrupted then ctx.on_batch_interrupted()
-    elseif ctx.phase=='catalog' and ctx.on_resume_interrupted then ctx.on_resume_interrupted() end
+    elseif ctx.phase=='catalog' and ctx.on_resume_interrupted then ctx.on_resume_interrupted(ctx.batch_started) end
 end
 
 function M.start(host,book,view,options)
@@ -311,10 +312,10 @@ function M.start(host,book,view,options)
         return worker_view_current() and (not reader_current or reader_current())
     end
     if resume_plan and type(options.on_resume_interrupted)=='function' then
-        ctx.on_resume_interrupted=function()
+        ctx.on_resume_interrupted=function(transferring,read_saved)
             local live=view_current()
             M.cancel(host)
-            if live and origin_current() then options.on_resume_interrupted() end
+            if live and origin_current() then options.on_resume_interrupted(transferring,read_saved) end
         end
     end
     local function saved_unavailable()
@@ -357,14 +358,22 @@ function M.start(host,book,view,options)
         end
         if after_close then UIManager:nextTick(show) else show() end
     end
-    local function show_confirmation(dialog)
+    local function show_confirmation(dialog,on_dismiss)
         ctx.confirm=dialog
         local closed=dialog.onCloseWidget
         dialog.onCloseWidget=function(widget,...)
-            if ctx.confirm==widget then ctx.confirm=nil;M.cancel(host) end
+            if ctx.confirm==widget then
+                ctx.confirm=nil
+                if on_dismiss then on_dismiss() else M.cancel(host) end
+            end
             if closed then return closed(widget,...) end
         end
         UIManager:show(dialog)
+    end
+    local function open_batch_saved()
+        if origin_current() and not host._native_direct_reading and not host.busy_message then
+            M.start(host,ctx.book,view,{cached=true,shelf_current=from_shelf and shelf_current or nil})
+        end
     end
     if batch then
         ctx.on_batch_interrupted=function()
@@ -380,11 +389,7 @@ function M.start(host,book,view,options)
                         or 'The download connection was interrupted. Completed chapters were kept. Reconnect to retry.'
                     local dialog=require('ui/widget/confirmbox'):new{
                         text=_(message),ok_text=_('Saved E-Ink chapters'),cancel_text=_('Close'),
-                        ok_callback=function()
-                            if origin_current() and not host._native_direct_reading then
-                                M.start(host,ctx.book,view,{cached=true,shelf_current=from_shelf and shelf_current or nil})
-                            end
-                        end,
+                        ok_callback=open_batch_saved,
                     }
                     UIManager:show(dialog)
                 end)
@@ -776,12 +781,13 @@ function M.start(host,book,view,options)
     end
     local function start_batch(range)
         if not connected(host) then
-            if ctx.on_resume_interrupted then ctx.on_resume_interrupted()
+            if ctx.on_resume_interrupted then ctx.on_resume_interrupted(ctx.batch_started)
             else M.cancel(host);host:showOffline(batch_title) end
             return
         end
         ctx.batch_range=range
         ctx.batch_progress=nil
+        ctx.batch_started=true
         ctx.phase='batch';host._native_direct_worker.timeout=3600
         local ok,widget=pcall(function() return require('weread.ui.download_dialog'):new{
             title=batch_title,
@@ -817,7 +823,7 @@ function M.start(host,book,view,options)
             local range=ctx.batch_range
             local first,last=range and range.first or 1,range and range.last or #ctx.catalog.chapters
             message=_(reason=='rate_limited' and 'WeRead is limiting requests. Completed chapters were kept; try again later.'
-                or 'The download connection was interrupted. Completed chapters were kept. Reconnect to retry.')
+                or 'The download connection was interrupted. Completed chapters were kept. Try again later.')
             prompt=repair_images and _('Retry recovering missing chapter images?') or T(_('Retry chapters %1–%2?'),first,last)
         else
             message=_(reason=='rate_limited' and 'WeRead is limiting requests. Please try again later.'
@@ -825,18 +831,27 @@ function M.start(host,book,view,options)
             prompt=_('Retry loading the chapter list?')
         end
         local dialog
-        dialog=require('ui/widget/confirmbox'):new{
+        local function leave(read_saved)
+            if ctx.on_resume_interrupted then
+                ctx.on_resume_interrupted(ctx.batch_started,read_saved)
+            else
+                M.cancel(host)
+                if read_saved then UIManager:nextTick(open_batch_saved) end
+            end
+        end
+        dialog=require('ui/widget/multiconfirmbox'):new{
             text=message..'\n\n'..prompt,
-            ok_text=_('Retry'),cancel_text=_('Cancel'),
-            ok_callback=function()
+            choice1_text=_('Saved E-Ink chapters'),choice2_text=_('Retry'),cancel_text=_('Cancel'),
+            choice1_callback=function() if take_confirmation(dialog) then leave(true) end end,
+            choice2_callback=function()
                 if not take_confirmation(dialog) then return end
-                if not connected(host) then show_batch_retry('transport');return end
+                if not connected(host) then show_batch_retry(reason);return end
                 ctx.recovery_attempted=nil
                 load_chapters('catalog')
             end,
-            cancel_callback=function() if take_confirmation(dialog) then M.cancel(host) end end,
+            cancel_callback=function() if take_confirmation(dialog) then leave(false) end end,
         }
-        show_confirmation(dialog)
+        show_confirmation(dialog,function() leave(false) end)
     end
     local function show_batch_options(chapters)
         local function count_readable(first,last)
@@ -1071,7 +1086,7 @@ function M.start(host,book,view,options)
             end
             if reason=='auth_expired' then renew();return end
             if ctx.batch and (phase=='batch' or phase=='catalog')
-                and (reason=='transport' or reason=='rate_limited') then
+                and (reason=='transport' or reason=='rate_limited' or reason=='server_unavailable') then
                 show_batch_retry(reason);return
             end
             if phase=='catalog' and reason then
