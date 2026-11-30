@@ -23,7 +23,7 @@ class DisconnectHandler(Handler):
         super().dispatch()
 
 
-def run(runtime,plain_text=False,unindexed=False):
+def run(runtime,plain_text=False,unindexed=False,alternate_source=False):
     server=ThreadingHTTPServer(('127.0.0.1',0),DisconnectHandler)
     server.plain_text=plain_text
     server.unindexed_native_catalog=unindexed
@@ -41,12 +41,13 @@ def run(runtime,plain_text=False,unindexed=False):
                         EMULATE_READER_W=str(width),EMULATE_READER_H=str(height),EMULATE_READER_DPI=str(dpi),WEREAD_SYNTHETIC='1')
                     creds=dict(vid='12345678',accessToken='synthetic-access',refreshToken='synthetic-refresh',deviceId='eink334691225'+'0'*19)
                     payload=dict(credentials=creds,mock_endpoint='http://127.0.0.1:'+str(server.server_port),
-                                 mode='match',plain_text=plain_text,unindexed=unindexed)
+                                 mode='match',plain_text=plain_text,unindexed=unindexed,alternate_source=alternate_source)
                     server.mode='match';server.calls=[];server.leaked=False;server.valid=True;server.mark=None;server.review=None
                     server.cloud_offset=CLOUD_OFFSET;server.cloud_summary='Synthetic cloud point'
                     child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_position_prepare.lua'),str(REPO)],
                         input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
-                    payload['path']=frame(child,'WEREAD_POSITION_PREPARED=')['path']
+                    prepared=frame(child,'WEREAD_POSITION_PREPARED=')
+                    payload['path']=prepared['path']
                     source_name='native-plain-source.txt' if plain_text else 'native-source.txt'
                     native_source=Path(payload['path']).with_name(source_name)
                     native_raw=native_source.read_bytes();assert native_raw.decode()==(TXT if plain_text else BODY)
@@ -61,6 +62,25 @@ def run(runtime,plain_text=False,unindexed=False):
                         if offline or credential_state:assert not server.calls,'local draft requested network'
                         assert server.valid and not server.leaked
                         return list(server.calls)
+                    if alternate_source:
+                        alternate=Path(prepared['second'])
+                        alternate_archive=alternate.read_bytes()
+                        alternate_raw=alternate.with_name(source_name)
+                        assert alternate.parent!=native_source.parent and alternate_raw.read_bytes()==native_raw
+                        original_archive=Path(payload['path']).read_bytes()
+                        native_source.write_bytes(b'tampered')
+                        reader('selection_direct_thought_offline_draft',True,credential_state='missing_native')
+                        reader('selection_direct_inline_draft',True,credential_state='missing_native')
+                        alternate.write_bytes(b'XXXX'+alternate_archive[4:])
+                        reader('selection_direct_offline_missing',True)
+                        reader('selection_direct_inline_draft_missing',True)
+                        alternate.write_bytes(alternate_archive)
+                        alternate_raw.write_bytes(b'tampered')
+                        reader('selection_direct_offline_missing',True)
+                        assert native_source.read_bytes()==b'tampered' and Path(payload['path']).read_bytes()==original_archive
+                        print(json.dumps(dict(result='PASS',width=width,height=height,alternate_source=True,
+                                              offline_requests=0,synthetic_only=True)),flush=True)
+                        continue
                     reader('selection_direct_thought_forced_close',True,credential_state='missing_native')
                     reader('selection_direct_thought_checkpoint_exit',True,credential_state='missing_native')
                     reader('selection_direct_recover_after_restart',True,credential_state='missing_native')
@@ -166,5 +186,6 @@ def run(runtime,plain_text=False,unindexed=False):
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--koreader',type=Path,required=True)
     parser.add_argument('--txt',action='store_true')
-    parser.add_argument('--unindexed',action='store_true');args=parser.parse_args()
-    run(args.koreader.resolve(),args.txt,args.unindexed)
+    parser.add_argument('--unindexed',action='store_true')
+    parser.add_argument('--alternate-source',action='store_true');args=parser.parse_args()
+    run(args.koreader.resolve(),args.txt,args.unindexed,args.alternate_source)

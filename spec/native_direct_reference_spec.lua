@@ -7,6 +7,7 @@ local scope=native.scope
 local row={selection=true};local input={first={},last={},text='quote'}
 local identified=entry;local library={};local cached='verified source';local reads,writes=0,0
 local switch_on_read
+local sibling,after_sibling
 local downloaded,chapter_opens,opened_account={},0
 function settings:auth_scope_matches(candidate) return live and candidate==scope end
 local captures=0
@@ -23,6 +24,11 @@ package.preload['weread.lib.native_direct_cache']=function() return {identify=fu
         assert(account=='123' and book=='42' and candidate==entry and current() and with_entry)
         chapter_opens=chapter_opens+1
         if file_ok then return {path=file},entry end
+    end,
+    read_sibling_source=function(_,account,pinned,current)
+        assert(account=='123' and pinned==entry and current())
+        if after_sibling then after_sibling() end
+        return sibling,sibling and 'web_xhtml'
     end,
 } end
 package.preload['weread.lib.native_direct_mark_source_store']=function() return {new=function(_,db)
@@ -114,4 +120,14 @@ expect(Direct.verify({},settings,native,row,file,current,false,false,library)==r
 file_ok=false
 expect(not Direct.capture_selection({},settings,library,entry,file,input,scope,false,true)
     and calls==previous+2 and captures==1,'a changed file was recovered using a different source')
+file_ok=true;sibling='verified source'
+expect(Direct.capture_selection({},settings,library,entry,file,input,scope,false,true)==row
+    and Direct.restore_cached(settings,library,entry,file,'draft',scope)==row and calls==previous+2 and captures==1,
+    'a verified local copy did not prevent a cloud lookup for a selection or draft')
+after_sibling=function() file_ok=false end
+result,why=Direct.restore_cached(settings,library,entry,file,'draft',scope)
+expect(not result and why=='source_changed','changed target file used the sibling cache')
+file_ok=true;after_sibling=function() live=false end
+result,why=Direct.restore_cached(settings,library,entry,file,'draft',scope)
+expect(not result and why=='session_changed','changed account used the sibling cache')
 print('PASS: native selection and draft bind both source channels to the account ('..checks..' checks)')

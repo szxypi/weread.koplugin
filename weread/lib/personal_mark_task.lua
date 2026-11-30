@@ -108,6 +108,11 @@ function M.prepare_direct(client,settings,library,file,entry,metadata,rows,onlin
         raw=DirectCache.read_raw_source(file,entry,'txt')
         if raw then format='web_txt' end
     end
+    if not raw and local_source_sha then
+        raw,format=DirectCache.read_sibling_source(settings,scope.vid,entry,function()
+            return settings:auth_scope_matches(scope)
+        end)
+    end
     if not raw and (type(online)=='function' and online() or online==true) then
         local access=require('weread.lib.native_read_access').capture(settings)
         local web=require('weread.lib.source_currentness').capture(settings)

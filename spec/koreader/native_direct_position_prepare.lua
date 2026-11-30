@@ -24,7 +24,12 @@ local expected={book_id='42',chapter_uid='37',book_version=catalog.version,
 local result=assert(require('weread.lib.native_direct_reader').build(client,settings,
     {book_id='42',title='Synthetic',author='Fixture'},row,expected,{is_current=function() return true end}))
 local second
-if input.mode=='cross_cached' then
+if input.alternate_source then
+    second=assert(require('weread.lib.native_direct_reader').build(client,settings,
+        {book_id='42',title='Alternate synthetic edition label',author='Fixture'},row,expected,
+        {is_current=function() return true end})).path
+    assert(second~=result.path)
+elseif input.mode=='cross_cached' then
     local next_row=assert(catalog.reading_chapters[2]);assert(next_row.chapterUid=='38' and next_row.downloadable)
     next_row.catalog_order=2;next_row.catalog_count=#catalog.reading_chapters;next_row.catalog_prev=row.chapterUid
     local next_expected={book_id='42',chapter_uid='38',book_version=catalog.version,

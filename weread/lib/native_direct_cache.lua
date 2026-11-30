@@ -865,6 +865,30 @@ function M.open(settings,account,book_id,entry,current,with_entry)
     return opened
 end
 
+-- Reuse the original bytes from another downloaded copy while leaving the
+-- reader bound to its existing EPUB and catalog entry.
+function M.read_sibling_source(settings,account,entry,current)
+    if type(entry)~='table' or not valid_entry(entry,entry.book_id,account) then return nil end
+    local book,uid=entry.book_id,entry.chapter_uid
+    local _,book_dir=existing_book_dir(settings,account,book)
+    if not book_dir then return nil end
+    local entries=M.list(settings,account,book,current,uid,function(candidate)
+        return (candidate.key~=entry.key or candidate.copy~=entry.copy)
+            and candidate.book_version==entry.book_version and candidate.source_sha256==entry.source_sha256
+    end)
+    local name=filename(book,uid)
+    for _,candidate in ipairs(entries or {}) do
+        if current()~=true then return nil end
+        local path=book_dir..'/'..name_of(candidate)..'/'..name
+        local raw,format=M.read_raw_source(path,candidate),'web_xhtml'
+        if not raw then raw,format=M.read_raw_source(path,candidate,'txt'),'web_txt' end
+        if raw then
+            local opened=M.open(settings,account,book,candidate,current)
+            if opened and opened.path==path and current()==true then return raw,format end
+        end
+    end
+end
+
 -- Recheck the original EPUB bytes and sidecars after text or DOM matching.
 -- The search has already decoded and matched those bytes.
 function M.recheck_search(settings,account,entry,opened,current)

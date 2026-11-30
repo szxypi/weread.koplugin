@@ -55,7 +55,17 @@ local function cached(settings,library,entry,file,scope)
     for _,key in ipairs({'owner','book_id','chapter_uid','chapter_idx','book_version','key','copy','file_id','source_sha256'}) do
         if pinned[key]~=entry[key] then return nil,'source_changed' end
     end
-    return cached_source(library,pinned,file,live)
+    local raw,reason,format=cached_source(library,pinned,file,live)
+    if reason~='offline_source_unavailable' then return raw,reason,format end
+    raw,format=Cache.read_sibling_source(settings,scope.vid,pinned,live)
+    if not live() then return nil,'session_changed' end
+    if not raw then return nil,reason end
+    local later=Cache.identify(settings,scope.vid,file,live)
+    if not live() then return nil,'session_changed' end
+    if not later or later.file_id~=pinned.file_id or later.source_sha256~=pinned.source_sha256 then
+        return nil,'source_changed'
+    end
+    return raw,nil,format
 end
 function M.capture_cached(settings,library,entry,file,input,scope,bookmark)
     local raw,why,format=cached(settings,library,entry,file,scope)
