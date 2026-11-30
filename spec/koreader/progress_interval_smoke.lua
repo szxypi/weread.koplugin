@@ -70,6 +70,18 @@ return function(reader,plugin,pump,shot,clean_popups)
         end
         return count
     end
+    local function block_checkpoint(reject, action)
+        local original_patch, blocked=plugin.settings.patch_reading_state,false
+        function plugin.settings:patch_reading_state(book_id,patch)
+            if reject(patch) then blocked=true;return false,'synthetic unavailable storage' end
+            return original_patch(self,book_id,patch)
+        end
+        local ran=pcall(action)
+        plugin.settings.patch_reading_state=original_patch
+        assert(ran and blocked,'timed checkpoint failure escaped the reader')
+        assert(not sync.verified and not timer.task and not timer.cycle,
+            'timed checkpoint failure retained automatic synchronization')
+    end
     local before=http_count()
     for _i=1,3 do UI:shiftScheduledTasksBy(-1e9);UI:setInputTimeout(0);UI:handleInput() end
     assert(counters[0]==0 and timer.task and clock<timer.due,'accelerated UI fired before timer deadline')
@@ -83,6 +95,18 @@ return function(reader,plugin,pump,shot,clean_popups)
     sync.dirty=true;timer:refresh();due()
     pump(function() return not timer.cycle end)
     assert(counters[0]==successful_posts and not timer.task and not sync.dirty,'equal cloud position was uploaded twice')
+    sync.dirty=true;sync:checkpoint_local('synthetic_equal_interval');timer:refresh()
+    block_checkpoint(function(patch) return patch.verified_source=='interval_positions_match' end,function()
+        due();pump(function() return not timer.cycle end)
+    end)
+    assert(plugin.settings:get_book(id).pending_upload_position and sync.lifecycle_checkpoint_pending
+        and counters[0]==successful_posts,'failed equal-position save erased the previous checkpoint')
+    sync:on_network_connected()
+    assert(not sync.lifecycle_checkpoint_pending and counters[0]==successful_posts,
+        'reconnect did not save the equal page locally')
+    clean_popups(reader);assert(plugin:onWeReadSyncProgress());pump(function() return not sync.pulling end)
+    assert(sync.verified and not timer.task and not plugin.settings:get_book(id).pending_upload_position,
+        'manual comparison did not settle the previous equal page')
 
     move();due()
     pump(function() return sync.uploading and plugin.source_position.preview_worker and plugin.source_position.preview_worker.job end)
@@ -122,6 +146,26 @@ return function(reader,plugin,pump,shot,clean_popups)
     request('/__control',{progress_confirmation='plain'})
     clean_popups(reader);assert(plugin:onWeReadSyncProgress());pump(function() return not sync.pulling end)
     assert(sync.verified and not plugin.source_dispatch:pending(id),'read-only comparison did not restore timer session')
+    move()
+    local compare_link=sync.is_online
+    sync.is_online=function() return false end
+    local offline_requests=http_count()
+    block_checkpoint(function(patch) return patch.pending_upload_reason=='interval_offline' end,due)
+    assert(sync.lifecycle_checkpoint_pending and http_count()==offline_requests,
+        'failed offline deadline did not defer the local save or contacted the server')
+    sync.is_online=compare_link
+    local latest=assert(sync:capture_local())
+    sync:on_network_connected()
+    local reopened=assert(require('weread.lib.settings'):new():get_book(id))
+    local same=require('weread.lib.position_mapper').same_position
+    assert(same(reopened.last_local_position,latest) and same(reopened.pending_upload_position,latest)
+        and not sync.lifecycle_checkpoint_pending and http_count()==offline_requests,
+        'reconnect did not save the latest offline page without network traffic')
+    clean_popups(reader);assert(plugin:onWeReadSyncProgress());pump(function() return not sync.pulling end)
+    choice=UI:getTopmostVisibleWidget()
+    if choice and choice.cancel_text==tr('Keep KOReader progress') then choice.cancel_callback();UI:close(choice) end
+    pump(function() return not sync.uploading end)
+    assert(sync.verified,'explicit synchronization did not resume after storage recovered')
     items[1].callback();timer.now=original_now;plugin.client.request=original
     assert(not timer.task and not timer.cycle and plugin.settings:get('read_report').enabled==false,
         'independent position timer changed periodic reading-time settings')
@@ -132,5 +176,6 @@ return function(reader,plugin,pump,shot,clean_popups)
         equal_cloud_skips_duplicate_upload=true,
         no_idle_deadline=true,disable_cancelled_worker=true,cancelled_worker_reaped=true,
         changed_cloud_requires_choice=true,unknown_write_not_replayed=true,readonly_recheck_restored=true,
+        offline_storage_retry_is_local=true,equal_cloud_save_preserves_pending=true,
         reading_time_setting_unchanged=true,real_account_data_writes_attempted=0});file:close()
 end

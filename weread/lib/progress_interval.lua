@@ -60,6 +60,13 @@ function M:_eligible()
     return type(point)=='table' and point.book_id==sync.current_book_id
         and Source.is_coordinate_basis(point.basis) and point.upload_verified==false
 end
+function M:_save_and_pause(checkpoint_reason, verification_reason)
+    local sync=self.sync
+    sync:checkpoint_for_lifecycle(checkpoint_reason)
+    if not sync.lifecycle_checkpoint_pending then
+        sync:_clear_verified(verification_reason or checkpoint_reason)
+    end
+end
 function M:refresh()
     if not self:_eligible() then self:halt();return false end
     local minutes=M.minutes(self.sync:_config().upload_interval_minutes)
@@ -76,7 +83,8 @@ function M:refresh()
         if not self:_eligible() then self:halt();return end
         if self.sync.uploading or self.sync.pulling or self.is_report_busy() then self:refresh();return end
         if not self.sync.is_online() then
-            self.sync:checkpoint_local('interval_offline');self.sync:_clear_verified('network_disconnected');return
+            self:_save_and_pause('interval_offline','network_disconnected')
+            return
         end
         self:_begin(minutes)
     end
@@ -93,8 +101,7 @@ function M:finish(cycle)
 end
 function M:_failed(cycle)
     if not self:current(cycle) then return end
-    self.sync:checkpoint_local('interval_unavailable')
-    self.sync:_clear_verified('interval_unavailable')
+    self:_save_and_pause('interval_unavailable')
 end
 function M:_begin(minutes)
     local sync=self.sync
@@ -114,9 +121,12 @@ function M:_begin(minutes)
                 position=sync:capture_local()
                 if not position then self:_failed(cycle);return end
                 if not remote.conflict and sync:_compare_source(position,remote,context.chapters)=='same' then
-                    self.cycle=nil;sync.dirty=false;sync:_discard_pending_upload(context.book_id)
+                    self.cycle=nil;sync.dirty=false
                     local verified_reason=context.book_id:sub(1,3)=='CB_' and 'cb_interval_positions_match' or 'interval_positions_match'
-                    sync:_mark_verified(context.book_id,verified_reason,position,remote);return
+                    if not pcall(sync._mark_verified,sync,context.book_id,verified_reason,position,remote,nil,true) then
+                        sync:_sync_save_failed(cycle.scope)
+                    end
+                    return
                 end
                 local imported=context.book_id:sub(1,3)=='CB_'
                 local same_baseline
@@ -130,7 +140,11 @@ function M:_begin(minutes)
                 end
                 -- Another client changed the cloud since the last decision. The
                 -- timer cannot silently choose or navigate, even with ask=false.
-                self.cycle=nil;sync:_clear_verified('interval_remote_changed')
+                self.cycle=nil
+                if not sync:_clear_verified('interval_remote_changed') then
+                    sync:_sync_save_failed(cycle.scope)
+                    return
+                end
                 sync:_resolve(position,remote,context,{force_choice=true,manual=imported})
             end)
         end)

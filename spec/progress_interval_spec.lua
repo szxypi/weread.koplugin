@@ -129,6 +129,37 @@ expect(f.values.books['900001'].pending_upload_position,'offline timer lost loca
 f=fixture();f.verify();f.read_failure=true;f.advance(60)
 expect(f.reads==1 and f.writes==0 and not f.sync.verified and not f.sync.interval.cycle,'failed comparison retained automatic authority')
 
+for _,scenario in ipairs({'offline','unavailable','matched','changed'}) do
+    f=fixture()
+    if scenario=='matched' then f.remote.chapter_offset=1000 end
+    f.verify()
+    if scenario=='changed' then f.remote.chapter_offset=750 end
+    local book=f.values.books['900001']
+    local previous=copy(f.position)
+    book.pending_upload_position,book.pending_upload_account=previous,f.sync:_account_key()
+    f.position.chapter_offset=15
+    f.online=scenario~='offline'
+    f.read_failure=scenario=='unavailable'
+    local persist=f.sync._persist
+    f.sync._persist=function(self,id,patch)
+        if patch.last_local_position or scenario=='changed' and patch.verified_source=='interval_remote_changed' then
+            error('synthetic unavailable storage',0)
+        end
+        return persist(self,id,patch)
+    end
+    expect(pcall(f.advance,60),'timer let a storage failure escape: '..scenario)
+    expect(not f.sync.verified and not f.sync.interval.cycle and not f.sync.interval.task and not f.choice,
+        'failed timer retained automatic authority: '..scenario)
+    expect(book.pending_upload_position==previous and f.sync.lifecycle_checkpoint_pending,
+        'failed timer discarded the prior position or omitted the local retry: '..scenario)
+    f.sync._persist=persist;f.online=true
+    f.sync:on_network_connected()
+    expect(book.pending_upload_position.chapter_offset==15 and not f.sync.lifecycle_checkpoint_pending,
+        'reconnect did not save the latest page: '..scenario)
+    expect(f.writes==0 and f.reads==(scenario=='offline' and 0 or 1) and not f.sync.interval.task,
+        'timer or local retry contacted the cloud unexpectedly: '..scenario)
+end
+
 f=fixture();f.verify();f.unknown=true;f.advance(60)
 expect(f.writes==1 and f.journal:pending('900001') and not f.sync.verified,'unknown timed write was cleared')
 expect(#f.notifications==1 and f.notifications[1]=='upload_unconfirmed','unknown timed write did not explain recovery once')
