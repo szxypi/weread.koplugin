@@ -53,6 +53,16 @@ function M.local_positions(local_book, account)
     return {pending,recent}
 end
 
+function M.same_chapter_hints(left,right,account)
+    if left.chapter_uid~=right.chapter_uid or left.chapter_idx~=right.chapter_idx then return false end
+    local positions=M.local_positions(left,account)
+    for index,other in ipairs(M.local_positions(right,account)) do
+        local hint=positions[index]
+        if hint.chapter_uid~=other.chapter_uid or hint.chapter_idx~=other.chapter_idx then return false end
+    end
+    return true
+end
+
 function M.resume_index(chapters, local_book, remote, account)
     local_book=type(local_book)=='table' and local_book or {}
     local positions=M.local_positions(local_book,account)
@@ -98,7 +108,7 @@ function M.resume_uid(chapters, local_book, account, load_catalog)
             if type(chapters)=='table' then
                 local index=M.resume_index(chapters,{pending_upload_position=hint},nil,account)
                 local chapter=index and chapters[index]
-                if chapter then return Access.book_id(chapter.chapterUid or chapter.chapterId) end
+                if chapter then return Access.book_id(chapter.chapterUid or chapter.chapterId),integer(hint.chapter_idx,1000000) end
             end
         end
     end

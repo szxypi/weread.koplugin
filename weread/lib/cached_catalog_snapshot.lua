@@ -48,10 +48,10 @@ function M.matches_document(document,book_id,version)
         and (version==0 or identity.book_version==0 or version==identity.book_version)
 end
 
-function M.current(host,book,source,stamp)
+function M.current(host,book,source,stamp,restored)
     if not source then return false end
     if source.kind=='download' then
-        return M.current(host,book,source.regular,stamp)
+        return M.current(host,book,source.regular,stamp,restored)
             and require('weread.ui.checkpoint_reading').order_current(host,book,source,stamp)
     end
     if source.kind=='inline' then
@@ -61,7 +61,10 @@ function M.current(host,book,source,stamp)
     end
     if type(book.chapters)=='table' and #book.chapters>0 then return false end
     local path=require('weread.lib.content').catalog_cache_path(host.settings,book)
-    if path~=source.path or stamp(path)~=source.stamp then return false end
+    local expected=source.stamp
+    -- The chapter opener may have just republished the missing catalog.
+    if not expected and source.kind=='sqlite' and restored and restored.path==path then expected=restored.stamp end
+    if path~=source.path or stamp(path)~=expected then return false end
     if source.kind=='file' then return source.stamp~=nil end
     local db=host.library_db
     return source.kind=='sqlite' and (db and db:getChapterCatalogRevision(book.book_id or book.bookId) or false)==source.revision

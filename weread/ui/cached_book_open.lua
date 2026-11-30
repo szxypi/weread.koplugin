@@ -19,15 +19,10 @@ end
 local function same_resume(left,right,account)
     if left.cached_full_book~=right.cached_full_book or left.cached_file~=right.cached_file
         or not same_fields(left.cached_chapters,right.cached_chapters)
-        or left.chapter_uid~=right.chapter_uid or left.chapter_idx~=right.chapter_idx or left.progress~=right.progress
+        or left.progress~=right.progress
         or not same_fields(left.unindexed_resume,right.unindexed_resume)
         or not same_fields(left.cb_cloud_view_resume,right.cb_cloud_view_resume) then return false end
-    local positions=Reading.local_positions(left,account)
-    for index,other in ipairs(Reading.local_positions(right,account)) do
-        local hint=positions[index]
-        if hint.chapter_uid~=other.chapter_uid or hint.chapter_idx~=other.chapter_idx then return false end
-    end
-    return true
+    return Reading.same_chapter_hints(left,right,account)
 end
 
 local function file_unchanged(copy)
@@ -72,10 +67,15 @@ function M.start(host,book,view,origin,resolve,open,on_miss)
         end
         local latest=Access.load_cached_book(host.settings,book.book_id or book.bookId)
         if not latest or not same_resume(book,latest,account) then return changed() end
+        local function catalog_current()
+            return not result.resume_catalog or require('weread.lib.cached_catalog_snapshot').current(
+                host,latest,result.resume_catalog,Worker.stamp)
+        end
+        if not catalog_current() then return changed() end
         if result.path then
             return open(host,latest,result,function()
                 if not current() then return false end
-                if not file_unchanged(result) then return changed() end
+                if not file_unchanged(result) or not catalog_current() then return changed() end
                 return true
             end)
         end
@@ -83,7 +83,7 @@ function M.start(host,book,view,origin,resolve,open,on_miss)
             for _,copy in ipairs(result.copies) do if not file_unchanged(copy) then return changed() end end
             return open(host,latest,result)
         end
-        return on_miss(result.reason,result.uid)
+        return on_miss(result.reason,result.uid,result.resume_catalog,result.resume_idx)
     end,{message=_('Checking downloaded copy…\nTap or press a key to cancel.'),max_bytes=65536,
         shelf_owner=not view and owner or nil})
 end

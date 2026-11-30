@@ -7,20 +7,52 @@ return function(input,id,host,pump)
     local tr=require('weread.lib.plugin_util').tr
     require('ui/network/manager').isConnected=function() return false end
     local mixed=input.mode=='paused_downloads_mixed'
-    local selected=input.mode=='paused_home_selected' or mixed
+    local indexed=input.mode:match('^paused_home_index')~=nil
+    local incomplete=input.mode=='paused_home_index_incomplete'
+    local ambiguous=input.mode=='paused_home_index_ambiguous'
+    local competing=input.mode=='paused_home_index_competing'
+    local changed=input.mode=='paused_home_index_changed'
+    local selected=input.mode=='paused_home_selected' or incomplete or input.mode=='paused_home_index_selected' or mixed
     local damaged=input.mode=='paused_home_damaged'
     local scope=assert(host.settings:get_auth_scope())
     local record=assert(host.settings:get_book(id))
     local pointer=assert(record.native_home_resume)
     local uid='37'
     assert(pointer.entry.chapter_uid==uid)
-    local chapter={chapterUid=uid,chapterIdx=1,title='Chapter from a paused download'}
-    local second={chapterUid='38',chapterIdx=2,title='Second chapter'}
+    local chapter={chapterUid=uid,chapterIdx=1,title='Chapter from a paused download',wordCount=21000}
+    local second={chapterUid='38',chapterIdx=ambiguous and 1 or 2,title='Second chapter',wordCount=300}
     local chapters={chapter,second}
     local version=pointer.entry.book_version
+    local Source=require('weread.lib.position_source')
+    local exact_text='Verified pending text after the first page'
+    local exact_body='<html><body>'..('<p>'..('The fixture uses a long passage to span multiple pages. '):rep(8)..'</p>'):rep(45)
+        ..'<p>'..exact_text..'</p></body></html>'
+    local exact_offset
     record.bookVersion=version
     record.cached_chapters={}
     record.cached_full_book,record.cached_file,record.chapters=nil,nil,nil
+    if indexed then
+        record.native_home_resume=nil
+        record.chapter_uid,record.chapter_idx='38',2
+        record.pending_upload_account=host.library_db:accountKey()
+        record.pending_upload_position={book_id=id,chapter_idx=1,chapter_offset=7}
+        record.last_local_position={book_id=id,chapter_uid='38',chapter_idx=2}
+        os.remove(Content.catalog_cache_path(host.settings,record))
+        assert(host.library_db:putChapters(id,{}))
+        assert(not host.library_db:getChapters(id),'test still had a shared catalog')
+        if competing then
+            local identity=require('weread.lib.book_file_identity').capture(record)
+            record.cached_chapters['38']=assert(Content.save_chapter_epub(host.settings,record,second,
+                '<p>Old local chapter, not the pending resume target</p>',{},'',identity))
+            local map=assert(require('weread.lib.source_coordinates').build(exact_body,{format='web_xhtml'}))
+            exact_offset=assert(map:locate(exact_text)).co
+            record.pending_upload_position.chapter_offset=exact_offset
+            record.pending_upload_position.source_position={book_id=id,chapter_uid=uid,chapter_offset=exact_offset,
+                raw_sha256=require('weread.lib.crypto').sha256_hex(exact_body),file_id=string.rep('a',64),
+                render_path='OEBPS/text/legacy.xhtml',book_version=version,basis=Source.coordinate_basis('web_xhtml'),
+                upload_verified=false}
+        end
+    end
     local books=host.settings:get('books',{})
     books[id]=record
     host.settings:set('books',books);assert(host.settings:flush())
@@ -37,10 +69,17 @@ return function(input,id,host,pump)
         local selection=kind=='selected' and require('weread.lib.crypto').sha256_hex(store.account..':'..plan.digest)
         local workspace=assert(Content.open_full_download_workspace(host.settings,record,selection,nil,nil,plan.slot))
         workspace.checkpoint_scope=assert(store:checkpointScope(plan))
-        assert(Content.save_download_catalog(workspace,chapters,true))
+        if incomplete then os.remove(Content.download_catalog_path(workspace)) end
+        assert(Content.save_download_catalog(workspace,incomplete and {chapter} or chapters,not incomplete))
         assert(Content.save_full_download_css(workspace,''))
         local marker='Original saved text from a '..kind..' download'
-        local body=assert(Content.save_full_download_chapter(workspace,chapter,1,'<p>'..marker..'</p>',version))
+        local rendered,source_receipt='<p>'..marker..'</p>'
+        if competing then
+            marker,rendered=exact_text,exact_body
+            local source=assert(Source.capture(record,chapter,exact_body,'web_xhtml'))
+            source_receipt=assert(Content.store_position_source(workspace,record,chapter,source))
+        end
+        local body=assert(Content.save_full_download_chapter(workspace,chapter,1,rendered,version,source_receipt))
         local receipt=assert(Content.full_download_checkpoint_path(workspace,chapter,1))
         if corrupt then
             local file=assert(io.open(body,'ab'));assert(file:write('damaged'));assert(file:close())
@@ -51,9 +90,12 @@ return function(input,id,host,pump)
             local latest=assert(store:read(id,live,plan.slot))
             assert(latest.revision==plan.revision and latest.digest==plan.digest)
             assert(store:remove(id,plan,live))
+        end,function()
+            local replacement={chapterUid=chapter.chapterUid,chapterIdx=12,title=chapter.title}
+            assert(Content.save_download_catalog(workspace,{replacement,second},true))
         end
     end
-    local marker,verify=seed(selected and 'selected' or 'standard',damaged)
+    local marker,verify,replace_catalog=seed(selected and 'selected' or 'standard',damaged)
     local verify_damaged
     if mixed then local _;_,verify_damaged=seed('standard',true) end
     lease:release()
@@ -65,6 +107,14 @@ return function(input,id,host,pump)
     end
     local message
     host.showInfo=function(_,text) message=text end
+    if changed then
+        local checkpoints=require('weread.ui.checkpoint_reading')
+        local open=checkpoints.open
+        checkpoints.open=function(...)
+            replace_catalog()
+            return open(...)
+        end
+    end
     local function downloaded_chapters(popup)
         local button
         for _,buttons in ipairs(popup.buttons) do
@@ -75,7 +125,21 @@ return function(input,id,host,pump)
     local function book_row(view)
         for _,book in ipairs(view.books) do if book.bookId==id then return book end end
     end
-    if mixed then
+    if indexed then
+        host:showHome()
+        local view=assert(host.shelf_view)
+        view.on_select(assert(book_row(view)))
+        pump(function() return Reader.instance or host._book_detail_view or message end)
+        if incomplete or ambiguous or changed then
+            assert(not Reader.instance,'unverified chapter index was used as an exact match')
+            if changed then
+                assert(not host._book_detail_view and message==tr('Reading position or cache changed. Please try again.'))
+            else assert(host._book_detail_view) end
+            assert(host.settings:get_book(id).pending_upload_position.chapter_idx==1)
+            host:closeWeReadUI();verify();return
+        end
+        assert(Reader.instance,'index-only position did not open the chapter from its saved plan')
+    elseif mixed then
         require('weread.ui.download_library').show(host)
         pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
         local view=host.shelf_view
@@ -130,6 +194,18 @@ return function(input,id,host,pump)
         local reader=assert(Reader.instance,message)
         assert(reader.document.file~=input.path and reader.document.file~=input.alternative)
         assert(#assert(reader.document:findAllText(marker,false,0,4,false,0))==1)
+        if exact_offset then
+            local reference=assert(require('weread.lib.source_dom').open(reader.document,id,uid))
+            local point=assert(reference:locate(exact_offset))
+            local deadline=require('socket').gettime()+8
+            local function placed() return reader:getCurrentPage()>1 and reader.document:isXPointerInCurrentPage(point.xpointer) end
+            pump(function() return placed() or require('socket').gettime()>=deadline end)
+            assert(placed(),'paused chapter opened without restoring the verified page')
+            local pending=assert(reader.weread.settings:get_book(id)).pending_upload_position
+            assert(pending and (pending.chapter_offset==exact_offset
+                or pending.source_position and pending.source_position.chapter_offset==exact_offset),
+                'restoring paused text discarded the pending position')
+        end
         reader:onClose(false)
     end
     verify()
