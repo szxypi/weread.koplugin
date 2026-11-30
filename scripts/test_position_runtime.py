@@ -167,6 +167,7 @@ def main():
     parser.add_argument('--cached-full', action='store_true')
     parser.add_argument('--cached-alternate-full', action='store_true', help='Search complementary EPUBs with one damaged member')
     parser.add_argument('--cached-long-full', action='store_true', help='Discover and search 20,000 chapters in one EPUB')
+    parser.add_argument('--cached-sparse-full', action='store_true', help='Search two downloaded chapters in a 20,000-chapter catalog')
     parser.add_argument('--cached-archive-budget', action='store_true', help='Use a smaller EPUB that exceeds one batch of decompressed data')
     parser.add_argument('--cached-incomplete', action='store_true')
     parser.add_argument('--cached-damaged', choices=('body', 'metadata'), help='Search an EPUB with one damaged chapter member')
@@ -225,7 +226,8 @@ def main():
         parser.error('local interruption fixture requires local download')
     if args.search_local_restart and not args.search_local_interrupt:
         parser.error('local restart fixture requires local interruption')
-    if (args.cached_signed_out or args.cached_no_catalog or args.cached_full or args.cached_incomplete or args.cached_alternate_full
+    if (args.cached_signed_out or args.cached_no_catalog or args.cached_full or args.cached_incomplete
+            or args.cached_alternate_full or args.cached_sparse_full
             or args.cached_damaged or args.cached_legacy_copies or args.cached_dual or args.cached_ignore_case or args.cached_restore_catalog
             or args.cached_limit or args.cached_large_uid) and args.probe!='cached-search':
         parser.error('cached search options require --probe cached-search')
@@ -237,8 +239,12 @@ def main():
             or args.search_large_uid or args.cached_large_uid or args.cached_full or args.cached_limit
             or args.search_current_fallback or args.search_select_chapter or args.search_local_download):
         parser.error('--search-long-catalog uses the ordinary book-search or cached-search fixture')
-    if args.cached_full and not (args.cached_no_catalog or args.cached_long_full or args.cached_alternate_full):
-        parser.error('--cached-full requires --cached-no-catalog, --cached-long-full or --cached-alternate-full')
+    if args.cached_full and not (args.cached_no_catalog or args.cached_long_full or args.cached_alternate_full or args.cached_sparse_full):
+        parser.error('--cached-full requires a whole-archive search fixture')
+    if args.cached_sparse_full and (not args.cached_full or args.cached_no_catalog or args.cached_long_full
+                                    or args.cached_alternate_full or args.cached_damaged or args.cached_incomplete
+                                    or args.cached_dual or args.cached_large_uid or args.cached_limit):
+        parser.error('--cached-sparse-full requires a known catalog and two partial archives')
     if args.cached_alternate_full and (not args.cached_full or args.cached_damaged or args.cached_incomplete
                                       or args.cached_dual or args.cached_long_full or args.cached_limit):
         parser.error('--cached-alternate-full requires the complementary EPUB fixture')
@@ -351,6 +357,7 @@ def main():
                                         WEREAD_TEST_CACHED_ALTERNATE_FULL='1' if args.cached_alternate_full else '0',
                                         WEREAD_TEST_CACHED_LONG_FULL=str(CACHED_ARCHIVE_BUDGET_SIZE if args.cached_archive_budget else LONG_CATALOG_SIZE)
                                         if args.cached_long_full else '',
+                                        WEREAD_TEST_CACHED_SPARSE_FULL=str(LONG_CATALOG_SIZE) if args.cached_sparse_full else '',
                                         WEREAD_TEST_CACHED_ARCHIVE_BUDGET='1' if args.cached_archive_budget else '0',
                                         WEREAD_TEST_CACHED_INCOMPLETE='1' if args.cached_incomplete else '0',
                                         WEREAD_TEST_CACHED_DAMAGED=args.cached_damaged or '',
@@ -543,7 +550,8 @@ def main():
                 marker=b'\nWEREAD_CACHED_SEARCH_UI='
                 assert raw.count(marker)==1, 'missing cached search result'
                 value=json.loads(raw.split(marker,1)[1].splitlines()[0])
-                unavailable = 0 if args.cached_no_catalog or args.cached_long_full else LONG_CATALOG_SIZE-2 if args.search_long_catalog else 1
+                unavailable = 0 if args.cached_no_catalog or args.cached_long_full else (
+                    LONG_CATALOG_SIZE-2 if args.search_long_catalog or args.cached_sparse_full else 1)
                 if args.cached_damaged == 'body' or args.cached_legacy_copies:
                     unavailable = 1
                 if args.cached_alternate_full:
@@ -556,6 +564,12 @@ def main():
                                    ignore_ascii_case=args.cached_ignore_case,legacy_copies=args.cached_legacy_copies), 'cached search result mismatch'
                 request_log=root/'evidence/requests.jsonl'
                 assert not request_log.exists() or not request_log.read_bytes(), 'cached search made a mock request'
+                if args.cached_sparse_full:
+                    marker=b'\nWEREAD_CACHED_SPARSE_FULL='
+                    assert raw.count(marker)==1
+                    metrics=json.loads(raw.split(marker,1)[1].splitlines()[0])
+                    assert metrics['chapters']==LONG_CATALOG_SIZE and metrics['scans']==2
+                    print(json.dumps(metrics))
                 if args.cached_no_catalog:
                     reopened=(root/'evidence/reopen.log').read_bytes()
                     marker=b'\nWEREAD_CACHED_SEARCH_REOPEN='

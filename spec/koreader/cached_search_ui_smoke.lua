@@ -23,8 +23,9 @@ local restore_catalog=os.getenv('WEREAD_TEST_CACHED_RESTORE_CATALOG')=='1'
 local limit_test=os.getenv('WEREAD_TEST_CACHED_LIMIT')=='1'
 local large_uid=os.getenv('WEREAD_TEST_CACHED_LARGE_UID')=='1'
 local long_full=tonumber(os.getenv('WEREAD_TEST_CACHED_LONG_FULL'))
+local sparse_full=tonumber(os.getenv('WEREAD_TEST_CACHED_SPARSE_FULL'))
 local archive_budget=os.getenv('WEREAD_TEST_CACHED_ARCHIVE_BUDGET')=='1'
-local long_catalog=long_full or tonumber(os.getenv('WEREAD_TEST_SEARCH_LONG_CATALOG'))
+local long_catalog=long_full or sparse_full or tonumber(os.getenv('WEREAD_TEST_SEARCH_LONG_CATALOG'))
 local second_uid=long_catalog and tostring(long_catalog) or large_uid and '9007199254740993' or '2'
 local target_uid=incomplete and '1' or second_uid
 local imported=os.getenv('WEREAD_TEST_SEARCH_CB')=='1'
@@ -288,7 +289,7 @@ end
 if long_catalog then
     local last=chapters[2]
     -- The separate-download fixture exceeds the single worker message limit.
-    local long_title=long_full and '' or string.rep('长目录标题',36)
+    local long_title=(long_full or sparse_full) and '' or string.rep('长目录标题',36)
     for i=2,long_catalog-1 do
         local uid=tostring(i)
         local chapter={chapterUid=uid,chapterIdx=i,title='合成章节 '..i..long_title,wordCount=1000}
@@ -318,6 +319,7 @@ book.cached_file=book.cached_chapters['1']
 if full then
     local full_sources=incomplete and {['1']=sources['1']} or sources
     local full_chapters=long_full and chapters or {chapters[1],chapters[2]}
+    if sparse_full then full_chapters={chapters[1]} end
     if damaged or alternate_full then
         local middle=chapters[3]
         local uid=middle.chapterUid
@@ -345,6 +347,10 @@ if full then
     end
     book.cached_file=alternate_full and assert(Content.save_book_epub(settings,book,{chapters[3],chapters[2],chapters[4]},bodies,
         'cached-search-alternate-full',{},nil,nil,Identity.capture(book),sources)) or book.cached_full_book
+    if sparse_full then
+        book.cached_file=assert(Content.save_book_epub(settings,book,{chapters[sparse_full]},bodies,
+            'cached-search-sparse-alternate',{},nil,nil,Identity.capture(book),sources))
+    end
     if not dual then book.cached_chapters={} end
 end
 if no_catalog then
@@ -410,7 +416,7 @@ end
 local UI=require('ui/uimanager');UI:setRunForeverMode();UI:setInputTimeout(0)
 local socket=require('socket')
 local reader=require('apps/reader/readerui'):new{dimen=Device.screen:getSize(),
-    document=require('document/documentregistry'):openDocument(alternate_full and book.cached_full_book or book.cached_file)}
+    document=require('document/documentregistry'):openDocument((alternate_full or sparse_full) and book.cached_full_book or book.cached_file)}
 UI:show(reader);UI:shiftScheduledTasksBy(-1e9);UI:handleInput()
 local function wait(predicate)
     local deadline=socket.gettime()+(long_full and 160 or 45)
@@ -424,7 +430,7 @@ if signed_out then
     assert(not plugin.settings:get_auth_scope() and not plugin.library_db:accountKey(), 'mock session was not signed out')
 end
 plugin.isNetworkOnline=function() return restore_catalog end;plugin.isNetworkConnected=plugin.isNetworkOnline
-if alternate_full and not no_catalog then
+if (alternate_full or sparse_full) and not no_catalog then
     wait(function() return plugin.progress_sync.current_book_id==book_id end)
     local startup_notice=UI:getTopmostVisibleWidget()
     if startup_notice and startup_notice~=reader then UI:close(startup_notice) end
@@ -509,6 +515,12 @@ if damaged then
         return original(input,read_archive)
     end
 end
+if sparse_full then
+    Search.scan=function(...)
+        requests[6]=requests[6]+1
+        return original(...)
+    end
+end
 local menu_rebuilds,busy_menu_rebuilds=0,0
 discovery_frames,max_discovery_frame=0,0
 local switch_items=owner.menu.switchItemTable
@@ -519,6 +531,11 @@ owner.menu.switchItemTable=function(menu,...)
 end
 local search_start=socket.gettime()
 owner.menu:onMenuSelect(owner.menu.item_table[1])
+if sparse_full then
+    wait(function() return not owner.discovery_pending end)
+    assert(owner.total==sparse_full and #owner.queue==2 and owner.missing==sparse_full-2,
+        ('partial EPUB discovery queued %d scans for two downloaded chapters'):format(#owner.queue))
+end
 wait(function() return (owner.finished or limit_test and owner.limit) and not owner.job end)
 local search_ms=math.floor((socket.gettime()-search_start)*1000+.5)
 Client.json_decode=decode
@@ -686,7 +703,8 @@ wait(function()
     local instance=require('apps/reader/readerui').instance
     if instance and instance.weread then reader=instance;plugin=instance.weread end
     local held=reader and plugin.progress_sync and plugin.progress_sync:current_source_target()
-    local expected_file=alternate_full and book.cached_file or full and book.cached_full_book or book.cached_chapters[second_uid]
+    local expected_file=(alternate_full or sparse_full) and book.cached_file
+        or full and book.cached_full_book or book.cached_chapters[second_uid]
     return reader and reader.document and reader.document.file==expected_file
         and plugin.source_navigation and plugin.source_navigation.state=='ready'
         and held and held.chapter_uid==target_uid and held.chapter_offset==expected
@@ -711,6 +729,11 @@ if no_catalog then
         and saved.pending_upload_reason=='synthetic_pending' and saved.last_local_position.chapter_uid=='1')
 end
 assert(requests[0]==0,'offline cached search attempted a network request')
+if sparse_full then
+    assert(requests[6]==2,'search started workers for chapters absent from both EPUBs')
+    print('\nWEREAD_CACHED_SPARSE_FULL='..require('json').encode({
+        chapters=owner.total,scans=tonumber(requests[6]),search_ms=search_ms}))
+end
 if long_full then
     assert(owner.total==long_full and owner.checked==long_full and requests[1]>0 and requests[1]<500)
     if not no_catalog then

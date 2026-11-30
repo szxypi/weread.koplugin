@@ -6,6 +6,7 @@ local Search=require('weread.lib.cached_book_search')
 local Target=require('weread.lib.cached_search_target')
 local Transfer=require('weread.lib.search_catalog_transfer')
 local Navigation=require('weread.ui.my_mark_navigation')
+local stamp=require('weread.ui.cached_chapter_open').stamp
 local Popup=require('weread.ui.shelf_popup')
 local Reading=require('weread.ui.book_reading')
 local UI=require('ui/uimanager')
@@ -180,10 +181,20 @@ local function archive_entries(result)
     return result.entries,seen
 end
 
-local function discovered_plan(owner,primary,alternate)
+local function discover_archive(id,file)
+    if not file then return end
+    local before=stamp(file)
+    local result=Search.discover({book=id,file=file})
+    if before and before~=stamp(file) then return end
+    return result,before
+end
+
+local function discovered_plan(owner,primary,alternate,full_stamp,alternate_stamp)
     local first,indexed=archive_entries(primary)
-    local second=archive_entries(alternate)
+    local second,alternate_index=archive_entries(alternate)
     if not first and not second then return nil end
+    full_stamp=first and not primary.incomplete and full_stamp or nil
+    alternate_stamp=second and not alternate.incomplete and alternate_stamp or nil
     local entries=first or {}
     indexed=indexed or {}
     for _,row in ipairs(second or {}) do
@@ -197,11 +208,23 @@ local function discovered_plan(owner,primary,alternate)
     local plan,known={},{}
     for _,entry in ipairs(owner.queue) do known[entry.uid]=entry end
     local title=_('Downloaded chapter %1')
+    local missing=owner.missing
     local function append(entry,archive)
         local uid=entry and entry.uid or archive.uid
         local label=entry and entry.title
         if archive and (not owner.catalog or not entry) then label=T(title,archive.index) end
-        plan[#plan+1]={uid=uid,title=label,archive=archive}
+        local skip_full=full_stamp and (not archive or archive.copy==2) or nil
+        local skip_alternate=alternate_stamp and not alternate_index[uid] or nil
+        if entry and not entry.checkpoint and (skip_full or skip_alternate) then
+            local available=false
+            for _,path in ipairs(entry.paths) do
+                if not (skip_full and path==owner.full or skip_alternate and path==owner.alternate_full) then
+                    available=true;break
+                end
+            end
+            if not available then missing=missing+1;return end
+        end
+        plan[#plan+1]={uid=uid,title=label,archive=archive,skip_full=skip_full,skip_alternate=skip_alternate}
     end
     local discovered=false
     local incomplete=owner.discovery_incomplete==true
@@ -211,7 +234,7 @@ local function discovered_plan(owner,primary,alternate)
             incomplete=archive_incomplete
             for _,row in ipairs(entries) do
                 if not known[row.uid] then
-                    if #plan+owner.missing==Catalog.MAX_CHAPTERS then incomplete=true;break end
+                    if #plan+missing==Catalog.MAX_CHAPTERS then incomplete=true;break end
                     append(nil,row)
                 end
             end
@@ -229,7 +252,8 @@ local function discovered_plan(owner,primary,alternate)
         end
         for _,entry in ipairs(owner.queue) do if not indexed[entry.uid] then append(entry) end end
     end
-    return {queue=plan,full=owner.full,alternate_full=owner.alternate_full,missing=owner.missing,total=owner.missing+#plan,
+    return {queue=plan,full=owner.full,alternate_full=owner.alternate_full,
+        full_stamp=full_stamp,alternate_stamp=alternate_stamp,missing=missing,total=missing+#plan,
         discovered=discovered,discovery_incomplete=incomplete}
 end
 
@@ -605,17 +629,22 @@ start=function(host,owner,job)
             local previous=owner.queue
             local receive,finish=Transfer.reader(host.client,previous)
             local called,started=pcall(worker.start_stream,worker,function(send)
-                local primary=Search.discover({book=owner.id,file=owner.full})
-                local alternate=owner.alternate_full and Search.discover({book=owner.id,file=owner.alternate_full})
-                local plan=discovered_plan(owner,primary,alternate)
+                local primary,full_stamp=discover_archive(owner.id,owner.full)
+                local alternate,alternate_stamp=discover_archive(owner.id,owner.alternate_full)
+                local plan=discovered_plan(owner,primary,alternate,full_stamp,alternate_stamp)
                 if plan then return Transfer.write(host.client,plan,send,previous) end
             end,receive,function(success)
                 if owner.job~=job then return end
                 if not current(host,owner) then M.cancel(host);return end
                 local plan=finish(success)
-                if plan and plan.full==owner.full and plan.alternate_full==owner.alternate_full and plan.missing==owner.missing then
-                    owner.queue,owner.titles,owner.total=plan.queue,plan.titles,plan.total
-                    owner.discovered,owner.discovery_incomplete=plan.discovered,plan.discovery_incomplete
+                if plan and plan.full==owner.full and plan.alternate_full==owner.alternate_full
+                    and plan.missing>=owner.missing and plan.missing<=owner.missing+#previous and plan.total>=owner.total then
+                    if (not plan.full_stamp or stamp(plan.full)==plan.full_stamp)
+                        and (not plan.alternate_stamp or stamp(plan.alternate_full)==plan.alternate_stamp) then
+                        owner.queue,owner.titles,owner.total=plan.queue,plan.titles,plan.total
+                        owner.missing=plan.missing
+                        owner.discovered,owner.discovery_incomplete=plan.discovered,plan.discovery_incomplete
+                    else owner.source_changed=true end
                 elseif owner.catalog_missing or owner.catalog_from_download or owner.alternate_full then
                     owner.discovery_incomplete=true
                 end

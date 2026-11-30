@@ -32,9 +32,14 @@ package.preload['weread.lib.content']=function() return {book_epub_path=function
     end} end
 package.preload['weread.lib.worker_settings']=function() return {fingerprint=function() return 'fingerprint' end,
     capture=function() return function() return nil end end,merge=function() return true end} end
+local files={}
 package.preload['libs/libkoreader-lfs']=function()
     local missing=function() return nil,'missing',2 end
-    return {attributes=missing,symlinkattributes=missing}
+    local function attributes(path)
+        if files[path] then return files[path] end
+        return missing()
+    end
+    return {attributes=attributes,symlinkattributes=missing}
 end
 package.preload['weread.ui.book_reading']=function() return {catalog=function(rows) return rows end} end
 package.preload['weread.lib.source_dom']=function() return {normalize=function(value)
@@ -45,6 +50,7 @@ local capture_id=string.rep('a',64)
 package.preload['weread.lib.cached_book_search']=function() return {MAX_HITS=30,MAX_EXAMINED=100,MAX_ARCHIVE_BATCH=1,MAX_PATHS=4,
     valid_path=function(value) return type(value)=='string' and value~='' and #value<=4096 and not value:find('[%z%c]') end,
     valid_capture_id=function(value) return value==capture_id end,
+    valid_checkpoint=function(value) return value.kind=='standard' and value.index==3 end,
     unicode_casefold_available=function() return unicode_available end,
     discover=function() return {error='unavailable'} end,
     scan=function(input)
@@ -567,6 +573,49 @@ expect(owner.checked==257 and widths[2]==256 and owner.value[2].chapter_uid=='2'
 next_task();worker:complete();next_task()
 expect(owner.finished and owner.checked==260 and owner.value[260].chapter_uid=='260','adapted batch lost the last chapter')
 Cached.cancel(host)
+do
+    local catalog={long_catalog[1],long_catalog[2],long_catalog[3],long_catalog[4],long_catalog[5]}
+    book.cached_chapters={['1']='/one.epub'}
+    files['/full.epub']={mode='file',dev=1,ino=1,size=900,modification=1,change=1}
+    local Checkpoint=require('weread.ui.checkpoint_reading')
+    local available=Checkpoint.available
+    Checkpoint.available=function()
+        return {['3']={kind='standard',revision=string.rep('a',32),index=3}}
+    end
+    local function discover(incomplete)
+        backend.discover=function()
+            return {entries={{uid='2',index=1,raw_sha256=capture_id,
+                render_path='OEBPS/text/chapter-001.xhtml'}},incomplete=incomplete}
+        end
+    end
+    discover(false)
+    owner=open(catalog);worker:complete()
+    expect(owner.total==5 and owner.missing==2 and #owner.queue==3 and owner.checked==0,
+        'complete EPUB inventory did not count a missing chapter without a scan')
+    expect(owner.queue[1].paths[1]=='/one.epub' and #owner.queue[1].paths==1 and owner.queue[2].archive
+        and #owner.queue[3].paths==0 and owner.queue[3].checkpoint.index==3,
+        'complete EPUB inventory removed a mapped copy or paused download')
+    Cached.cancel(host)
+    discover(true)
+    owner=open(catalog);worker:complete()
+    expect(owner.missing==0 and #owner.queue==5 and owner.queue[4].paths[1]=='/full.epub',
+        'incomplete EPUB inventory suppressed an unverified candidate')
+    Cached.cancel(host)
+    discover(false)
+    local decode=host.client.json_decode
+    host.client.json_decode=function(self,value)
+        local row=decode(self,value)
+        if row and row.full_stamp then files['/full.epub'].ino=2 end
+        return row
+    end
+    owner=open(catalog);worker:complete()
+    host.client.json_decode=decode
+    expect(owner.source_changed and owner.missing==0 and #owner.queue==5 and owner.queue[4].paths[1]=='/full.epub',
+        'a replacement EPUB received a stale inventory')
+    Cached.cancel(host)
+    Checkpoint.available=available
+    files['/full.epub']=nil
+end
 do
     host.getFullBookCachePath=nil
     book={book_id='42',cached_chapters={['1']='/one.epub'}}

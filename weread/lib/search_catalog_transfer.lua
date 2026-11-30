@@ -46,7 +46,8 @@ function M.write(codec,result,send,previous_queue)
     end
     local chapters,entries=result.chapters,result.queue
     if not record('h',{chapters=chapters and #chapters,entries=entries and #entries,
-        full=result.full,alternate_full=result.alternate_full,missing=result.missing,total=result.total,
+        full=result.full,alternate_full=result.alternate_full,
+        full_stamp=result.full_stamp,alternate_stamp=result.alternate_stamp,missing=result.missing,total=result.total,
         catalog_from_download=result.catalog_from_download,discovered=result.discovered,
         discovery_incomplete=result.discovery_incomplete}) then return false end
     local index_by_uid={}
@@ -62,6 +63,7 @@ function M.write(codec,result,send,previous_queue)
         local row={uid=entry.uid,index=index_by_uid[entry.uid],title=not chapters and entry.title or nil}
         if previous_queue then
             row.prior,row.archive=previous_by_uid[entry.uid],entry.archive
+            row.skip_full,row.skip_alternate=entry.skip_full,entry.skip_alternate
             if row.prior and previous_queue[row.prior].title==row.title then row.title=nil end
         else row.paths,row.checkpoint=entry.paths,entry.checkpoint end
         if not add('q','Q',row) then return false end
@@ -71,6 +73,10 @@ end
 
 local function count(value)
     return type(value)=='number' and value>=0 and value<=MAX_ROWS and value%1==0
+end
+
+local function stamp(value)
+    return type(value)=='string' and #value<=128 and value:match('^%-?%d+:%-?%d+:%-?%d+:%-?%d+:%-?%d+$')~=nil
 end
 
 function M.reader(codec,previous_queue)
@@ -93,21 +99,30 @@ function M.reader(codec,previous_queue)
                     or value.archive and value.archive.copy~=nil
                         and (value.archive.copy~=2 or not result.alternate_full)
                     or not previous and not value.archive then return false end
+                local move_alternate=value.archive and value.archive.copy==2
+                if value.skip_full~=nil and (value.skip_full~=true or not result.full_stamp or value.archive and not move_alternate)
+                    or value.skip_alternate~=nil and (value.skip_alternate~=true or not result.alternate_stamp or move_alternate) then
+                    return false
+                end
                 title=title or previous and previous.title
                 paths=previous and previous.paths or full_paths
                 checkpoint=previous and previous.checkpoint
-                if value.archive and value.archive.copy==2 then
-                    -- This chapter was indexed only in the alternate EPUB.
-                    -- Keep any single-chapter mapping and try that EPUB before the main copy.
+                if move_alternate or value.skip_full or value.skip_alternate then
+                    -- Keep mapped copies. Prefer an indexed alternate and skip
+                    -- copies whose complete index did not contain the chapter.
                     local reordered={}
                     for _,path in ipairs(paths) do
-                        if path==result.full then reordered[#reordered+1]=result.alternate_full end
-                        if path~=result.alternate_full then reordered[#reordered+1]=path end
+                        if path==result.full and move_alternate then reordered[#reordered+1]=result.alternate_full end
+                        local excluded=value.skip_full and path==result.full
+                            or (move_alternate or value.skip_alternate) and path==result.alternate_full
+                        if not excluded then reordered[#reordered+1]=path end
                     end
+                    if #reordered==0 and not checkpoint then return false end
                     paths=reordered
                 end
             else
-                if value.archive~=nil or type(paths)~='table' or #paths>Search.MAX_PATHS or #paths<1 and not checkpoint
+                if value.archive~=nil or value.skip_full~=nil or value.skip_alternate~=nil
+                    or type(paths)~='table' or #paths>Search.MAX_PATHS or #paths<1 and not checkpoint
                     or checkpoint~=nil and not Search.valid_checkpoint(checkpoint) then return false end
                 local paths_seen=0
                 for index,path in pairs(paths) do
@@ -155,11 +170,14 @@ function M.reader(codec,previous_queue)
             or type(value.discovered)~='boolean' or type(value.discovery_incomplete)~='boolean') then return nil end
         if value.alternate_full~=nil and (not Search.valid_path(value.full)
             or not Search.valid_path(value.alternate_full) or value.alternate_full==value.full) then return nil end
+        if value.full_stamp~=nil and (not previous_queue or not stamp(value.full_stamp))
+            or value.alternate_stamp~=nil and (not previous_queue or not value.alternate_full or not stamp(value.alternate_stamp)) then return nil end
         if previous_queue then full_paths={value.full,value.alternate_full} end
         if entries and (not count(value.missing) or not count(value.total) or value.missing+entries~=value.total
             or value.full~=nil and not Search.valid_path(value.full)) then return nil end
         result={chapters=chapters and {},queue=entries and {},titles=entries and {},
             full=value.full,alternate_full=value.alternate_full,
+            full_stamp=value.full_stamp,alternate_stamp=value.alternate_stamp,
             missing=value.missing,total=value.total,catalog_from_download=value.catalog_from_download,
             discovered=value.discovered,discovery_incomplete=value.discovery_incomplete}
         return 1
