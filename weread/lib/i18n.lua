@@ -746,6 +746,7 @@ local zh = {
     ["Checking adjacent saved chapter..."] = "正在检查已保存的相邻章节…",
     ["The target chapter or its verified source is unavailable offline. Connect and try again."] = "目标章节或经过核对的原文未在离线缓存中，请联网后重试。",
     ["Multiple saved versions of the target chapter disagree. Connect and try again."] = "目标章节的已保存副本内容不一致，请联网后重试。",
+    ["More than one saved E-Ink edition matches this note. Open the intended copy first."] = "多份已下载的墨水屏版本都与这条笔记匹配，请先打开要阅读的版本。",
     ["No saved copy matches this chapter. Connect to download it."] = "本机没有与该章节匹配的副本，请联网下载。",
     ["The saved chapter changed or could not be verified. Existing files were kept."] = "已保存章节发生变化或无法核对，原文件已保留。",
     ["Untitled chapter"] = "无标题章节",

@@ -1,10 +1,10 @@
--- Prepare a personal note's other native chapter before switching readers.
--- All work here runs in the background; only local, account-bound files and
--- a note that matches their independently verified source may be returned.
+-- Resolve and verify a personal note's native chapter in the background before
+-- switching readers. A note must match the account's verified source.
 local Cache=require('weread.lib.native_direct_cache')
 local Protocol=require('weread.lib.native_position_protocol')
 local Path=require('weread.lib.native_direct_path')
 local Contract=require('weread.lib.mark_edit_contract')
+local Bookmark=require('weread.lib.bookmark_point')
 local Task=require('weread.lib.personal_mark_task')
 local M={}
 
@@ -29,6 +29,39 @@ function M.prepare(client,settings,library,pinned,opened,row,online,local_source
         or item.reference_hash~=Contract.row_hash(row) or item.bookmark~=(row.type==0 and true or nil)
         or not active() or not Cache.open_current(settings,scope.vid,pinned,opened) then return nil end
     return {path=path,entry=pinned,file=opened}
+end
+
+function M.resolve_saved(client,settings,library,book_id,row,current)
+    local scope=settings:get_auth_scope()
+    local uid=type(row)=='table' and type(row.chapterUid)=='number' and Protocol.id(row.chapterUid)
+    if not scope or type(current)~='function' or type(book_id)~='string'
+        or Protocol.id(book_id)~=book_id or not uid then return nil,'invalid' end
+    -- A point alone cannot distinguish editions when opened from a notebook.
+    if row.type==0 and not Bookmark.can_locate(row,true) then return nil,'not_saved' end
+    local function active() return current() and settings:auth_scope_matches(scope) end
+    if not active() then return nil,'session_changed' end
+    local rows=Cache.list(settings,scope.vid,book_id,active,uid)
+    if not active() then return nil,'session_changed' end
+    if not rows then return nil,'storage' end
+    local result
+    for _,candidate in ipairs(rows) do
+        if not active() then return nil,'session_changed' end
+        if Cache.valid_entry(candidate,book_id,scope.vid) and candidate.chapter_uid==uid
+            and (not result or result.entry.source_sha256~=candidate.source_sha256
+                or result.entry.book_version~=candidate.book_version) then
+            local opened,pinned=Cache.open(settings,scope.vid,book_id,candidate,active,true)
+            local match=opened and M.prepare(client,settings,library,pinned,opened,row,false,nil,active)
+            if match then
+                -- With no source reader, the note cannot choose between two
+                -- different editions whose sources both match its reference.
+                if result then return nil,'ambiguous' end
+                result=match
+            end
+        end
+    end
+    if not active() then return nil,'session_changed' end
+    if not result then return nil,'not_saved' end
+    return result
 end
 
 function M.resolve(client,settings,library,source,file,book,row,online,current,local_source_sha)

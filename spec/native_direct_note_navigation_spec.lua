@@ -12,6 +12,10 @@ package.preload['weread.lib.native_direct_cache']=function() return {
         if state.entry then return entry,{path=file} end
     end,
     open_current=function(_,vid,value,opened) return vid=='123' and value==entry and opened.path==state.file and not state.replaced end,
+    list=function(_,vid,book,current,chapter)
+        assert(vid=='123' and book=='42' and chapter=='2' and current())
+        state.other_cache_checked=true;return {}
+    end,
     valid_entry=function(value,book,vid) return value==entry and book=='41' and vid=='123' end} end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function()
     return {book_id='41',file_id=state.identity and entry.file_id or string.rep('d',64),book_version=7} end} end
@@ -54,6 +58,7 @@ local function fixture(kind)
     local doc={file=state.file,isXPointerInDocument=function(_,xp) return xp=='target' end}
     local host={ui={document=doc,view={view_mode='page'},rolling={onGotoXPointer=function(_,xp) state.moved=xp end}},
         client={},_reader_session_gen=1,settings={data_dir='/direct',get_book=function() return nil end,
+            get_auth_scope=function() return scope end,
             auth_scope_matches=function(_,v) return state.valid and v==scope end},
         library_db={accountKey=function() return state.account end},
         isNetworkOnline=function() error('locating a saved note performed a reachability probe') end,
@@ -97,5 +102,6 @@ end
 local _,other,start,finish=fixture('mark');other.id='42'
 Mark.resolve=function(book) state.generic=true;assert(book.book_id=='42');return {request_id=1} end
 expect(start());finish();finish()
-expect(state.generic and state.prepares==0 and not state.moved,'another book was treated as the current native chapter')
+expect(state.generic and state.other_cache_checked and state.prepares==0 and not state.moved,
+    'another book was treated as the current native chapter')
 print('native_direct_note_navigation_spec: '..checks..' checks passed')

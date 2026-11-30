@@ -129,8 +129,10 @@ local function open_bound(host,owner,job,result,current)
         host:openFile(result.file,receive)
     end
 end
-local function open_direct_target(host,owner,job,result,current,local_source_sha)
-    if not current() or type(result.file)~='table' or result.file.path~=result.path
+local function open_direct_target(host,owner,job,result,current,local_source_sha,local_only)
+    if not current() or type(result.entry)~='table' or result.entry.book_id~=owner.id
+        or result.entry.chapter_uid~=tostring(job.row.chapterUid)
+        or type(result.file)~='table' or result.file.path~=result.path
         or not require('weread.lib.native_direct_cache').open_current(
         host.settings,owner.scope.vid,result.entry,result.file) then return false end
     local Identity=require('weread.lib.book_file_identity')
@@ -169,7 +171,9 @@ local function open_direct_target(host,owner,job,result,current,local_source_sha
             pending.task=nil
             if next_host._native_direct_note_incoming~=pending then return end
             if not still_current() then M.cancel_incoming(next_host);return end
-            if not M.start(next_host,incoming,job.row,still_current,local_source_sha) then M.cancel_incoming(next_host) end
+            if not M.start(next_host,incoming,job.row,still_current,local_source_sha,nil,local_only) then
+                M.cancel_incoming(next_host)
+            end
         end
         next_host._native_direct_note_incoming=pending;UI:scheduleIn(.1,pending.task)
         return true
@@ -195,6 +199,12 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
     local original=owner.value
     local frozen={}
     for _i,key in ipairs({'type','chapterUid','markText','range','reviewId','bookmarkId','abstract','bookId'}) do frozen[key]=row[key] end
+    local function native_mark()
+        if owner.thoughts then
+            return {bookmarkId='\1'..frozen.reviewId,type=1,chapterUid=frozen.chapterUid,markText=frozen.abstract,range=frozen.range}
+        end
+        return frozen
+    end
     local job={started=os.time(),location=reader_location(host),row=frozen,request_id=1,
         failed_label=owner.local_search and 'Could not locate this downloaded search result. The cached chapter may have changed.'
             or owner.search_results and 'Could not locate this search result in the original text. Try downloading the chapter again.'
@@ -327,7 +337,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                 end,
             })
     end
-    local function unavailable()
+    local function no_source()
         if owner.local_search or local_source_sha then fail();return end
         if job.download_attempted then fail();return end
         if not connected() then
@@ -349,12 +359,39 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             cancel_callback=function() if owner.navigation==job and job.confirm==confirm then job.confirm=nil;M.cancel(host,owner) end end}
         job.confirm=confirm;UI:show(confirm)
     end
+    local try_native=owner.scope and not (owner.local_search or owner.search_results or local_source_sha)
+    local function resolve_native()
+        return require('weread.lib.native_direct_note_target').resolve_saved(host.client,host.settings,
+            host.library_db,owner.id,native_mark(),function()
+                return scope_current(host,owner) and owner_key(host)==owner.account
+            end)
+    end
+    local function use_native(target,reason)
+        if target then
+            if not open_direct_target(host,owner,job,target,current,nil,true) then fail() end
+        elseif reason=='ambiguous' then
+            fail('More than one saved E-Ink edition matches this note. Open the intended copy first.')
+        else
+            return no_source()
+        end
+    end
+    local function unavailable()
+        if not try_native or job.download_attempted then return no_source() end
+        busy()
+        return run(function()
+            local target,reason=resolve_native()
+            return {native=target,native_error=reason}
+        end,function(result)
+            if type(result)~='table' then fail();return end
+            return use_native(result.native,result.native_error)
+        end)
+    end
     handle=function(result)
         if type(result)~='table' or result.request_id~=job.request_id then fail();return end
         if usable(result) then return open_bound(host,owner,job,result,current) end
         local candidates=job.checkpoint and {job.checkpoint} or result.checkpoints
         if candidates and not job.checkpoint_owner then return open_checkpoint(candidates,unavailable) end
-        return unavailable()
+        return use_native(result.native,result.native_error)
     end
     launch=function(file)
         return run(function()
@@ -362,7 +399,10 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             local doc=host.ui and host.ui.document
             local path=doc and tostring(host:detectWeReadBook() or '')==owner.id and doc.file or nil
             local result=Target.resolve(book,path,frozen,job.request_id)
-            if type(result)=='table' and not usable(result) then result.checkpoints=find_checkpoints() end
+            if type(result)=='table' and not usable(result) then
+                result.checkpoints=find_checkpoints()
+                if try_native and not result.checkpoints then result.native,result.native_error=resolve_native() end
+            end
             return result
         end,handle)
     end
@@ -402,8 +442,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         end
         local function prepare(entry,opened)
             if not verified_current(entry,opened) then fail();return end
-            local mark=owner.thoughts and {bookmarkId='\1'..job.row.reviewId,type=1,chapterUid=job.row.chapterUid,
-                markText=job.row.abstract,range=job.row.range} or job.row
+            local mark=native_mark()
             local metadata=entry.file_id..entry.source_sha256..entry.key
             local hash=Contract.row_hash(mark);local point=mark.type==0
             local online=not local_source_sha and connected or false
@@ -454,9 +493,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             end)
         end
         local function other_chapter(entry,opened)
-            local mark=owner.thoughts and {bookmarkId='\1'..job.row.reviewId,type=1,chapterUid=job.row.chapterUid,
-                markText=job.row.abstract,range=job.row.range} or {bookmarkId=job.row.bookmarkId,type=job.row.type,
-                chapterUid=job.row.chapterUid,markText=job.row.markText,range=job.row.range}
+            local mark=native_mark()
             local function safe_text(value)
                 return type(value)=='string' and #value<=2048 and not value:find('[%z%c]')
                     and require('weread.lib.protocol').utf8_substr(value,#value)==value and value or ''
@@ -494,7 +531,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                             or reason=='rate_limited' and 'WeRead is limiting requests. Please try again later.'
                             or reason=='auth_expired' and 'E-Ink authorization expired. Please authorize again.' or nil);return
                     end
-                    if not open_direct_target(host,owner,job,result,current,local_source_sha) then fail() end
+                    if not open_direct_target(host,owner,job,result,current,local_source_sha,local_only) then fail() end
                 end)
             end
             resolve(true)

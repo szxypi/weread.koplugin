@@ -38,7 +38,10 @@ local function wait(predicate)
     while not predicate() do assert(socket.gettime()<deadline,'cross note timeout');UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01) end
 end
 local Display=require('weread.ui.personal_marks');local attach=Display.attach
-Display.attach=function(host)
+local configured={}
+local function configure(host)
+    if configured[host] then return end
+    configured[host]=true
     host.settings.mock_endpoint=input.mock_endpoint
     host.isNetworkConnected=function() return not input.offline end
     host.isNetworkOnline=function() return not input.offline end
@@ -50,24 +53,57 @@ Display.attach=function(host)
     end
     local show=host.showInfo
     host.showInfo=function(self,message) host.test_message=message;return show(self,message) end
+end
+Display.attach=function(host)
+    configure(host)
     return attach(host)
 end
-Reader:showReader(input.path);wait(function() return Reader.instance and Reader.instance.document and Reader.instance.weread end)
-local first=Reader.instance;local host=first.weread
-first.rolling:onGotoPage(3);UI:forceRePaint()
-local before=first.document:getCurrentPage()
+local first,host,before
+if input.from_notebook then
+    local Files=require('apps/filemanager/filemanager')
+    Files:showFiles(home)
+    host=assert(Files.instance.weread)
+    configure(host)
+    assert(not Reader.instance and not host.ui.document)
+else
+    Reader:showReader(input.path)
+    wait(function() return Reader.instance and Reader.instance.document and Reader.instance.weread end)
+    first=Reader.instance;host=first.weread
+    first.rolling:onGotoPage(3);UI:forceRePaint()
+    before=first.document:getCurrentPage()
+end
 local choices={mark={'My cloud highlights','cross-mark','open_highlight'},
     thought={'My cloud thoughts','cross-thought','open_thought_quote'},
     bookmark={'My cloud bookmarks','cross-bookmark','open_bookmark'}}
-local selected=assert(choices[input.kind]);local action;local tr=require('weread.lib.plugin_util').tr
-for _,item in ipairs(host:getMainMenuItems()) do if item.text==tr(selected[1]) then action=item.callback end end
-assert(action);action();wait(function() return host._my_marks_owner~=nil or host.test_message~=nil end)
+local selected=assert(choices[input.kind]);local tr=require('weread.lib.plugin_util').tr
+local function find(items,field,value)
+    for _,item in ipairs(items) do if item[field]==value then return item end end
+end
+if input.from_notebook then
+    assert(find(host:getMainMenuItems(),'text',tr('My notebooks'))).callback()
+    local menu=assert(host._notebook_menu)
+    local browse
+    wait(function()
+        browse=find(menu.item_table,'text',tr('Browse saved notes by book'))
+        return browse~=nil
+    end)
+    menu:onMenuSelect(browse)
+    wait(function() return menu._shelf_popup~=nil or host.test_message~=nil end)
+    local books=assert(menu._shelf_popup,host.test_message)
+    books:onMenuSelect(assert(find(books.item_table,'notebook_id','42')))
+    local variants=assert(books._shelf_popup)
+    local index=({mark=1,thought=2,bookmark=3})[input.kind]
+    variants.buttons[index][1].callback()
+else
+    assert(find(host:getMainMenuItems(),'text',tr(selected[1]))).callback()
+end
+wait(function() return host._my_marks_owner~=nil or host.test_message~=nil end)
 assert(not host.test_message,'opening cloud list failed')
 local owner=host._my_marks_owner;local row
 for _,item in ipairs(owner.menu.item_table) do if item.my_note_id==selected[2] then row=item end end
 assert(row,'cross chapter note missing');row.callback();UI:forceRePaint()
 local popup=assert(owner.menu._shelf_popup)
-if input.offline and (not input.expect_failure or input.replace_target) then
+if input.offline and not input.from_notebook and (not input.expect_failure or input.replace_target) then
     local old_link,old_online=host.isNetworkConnected,host.isNetworkOnline
     host.isNetworkConnected=function(self)
         return owner.navigation~=nil or old_link(self)
@@ -84,9 +120,10 @@ if input.replace_target then
     Worker.start=function(worker,task,callback,...)
         if not owner.navigation or owner.navigation.worker~=worker then return start(worker,task,callback,...) end
         return start(worker,task,function(value)
-            if type(value)=='table' and value.path and value.entry and value.entry.chapter_uid=='38' then
-                assert(value.file and value.file.open_snapshot)
-                local path=value.path
+            local target=type(value)=='table' and (value.native or value)
+            if target and target.path and target.entry and target.entry.chapter_uid=='38' then
+                assert(target.file and target.file.open_snapshot)
+                local path=target.path
                 local original=assert(io.open(path,'rb'))
                 local bytes=assert(original:read('*a'));assert(original:close())
                 local replacement=assert(io.open(path..'.replacement','wb'))
@@ -101,7 +138,7 @@ end
 assert(popup.button_table:getButtonById(selected[3])):onTapSelectButton()
 wait(function() return Reader.instance~=first or host.test_message~=nil end)
 if input.expect_failure then
-    assert(host.test_message and Reader.instance==first and first.document:getCurrentPage()==before,
+    assert(host.test_message and Reader.instance==first and (not first or first.document:getCurrentPage()==before),
         'damaged target changed the original reader')
     if input.replace_target then
         assert(replaced and host._my_marks_owner==owner and not owner.navigation,

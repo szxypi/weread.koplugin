@@ -57,6 +57,12 @@ local function fixture(reader,thoughts)
     package.loaded['weread.lib.memory_worker']={new=function() return {start=function(_self,task,done)
         f.starts=f.starts+1;f.works[#f.works+1]={task=task,done=done};return f.start~=false
     end,cancel=function() f.cancels=f.cancels+1 end} end}
+    package.loaded['weread.lib.native_direct_note_target']={resolve_saved=function(_,settings,library,id,mark,guard)
+        assert(settings==host.settings and library==host.library_db and id==owner.id and guard())
+        f.native_lookups=(f.native_lookups or 0)+1
+        f.native_mark=mark
+        return f.native_target,f.native_error
+    end}
     local function current() return f.current~=false and f.valid and f.account==owner.account end
     f.row=thoughts and {reviewId='synthetic-review',type=1,chapterUid=2,abstract='Unique selected text',content='Separate prose',range='15-35'}
         or {type=1,chapterUid=2,markText='Unique selected text',range='15-35'}
@@ -188,6 +194,27 @@ end
 local missing_host,missing_owner,missing_f,missing_start=fixture(true,true)
 missing_f.row.abstract=nil;missing_f.row.markText='Fallback highlight';missing_f.row.content='Fallback thought'
 expect(not missing_start() and missing_f.starts==0 and not missing_owner.navigation and not missing_host.busy_message,'missing thought quote fell back to other text')
+-- A notebook uses the verified native cache before offering to download.
+host,owner,f,start,complete=fixture(false,true)
+owner.scope.vid='42'
+f.missing=true
+f.native_target={path='/native-target.epub',file={path='/native-target.epub'},entry={book_id='41',chapter_uid='2'}}
+package.loaded['weread.lib.native_direct_cache']={open_current=function(_,vid,entry,file)
+    return vid=='42' and entry==f.native_target.entry and file==f.native_target.file
+end}
+expect(start() and not f.native_lookups,'native lookup ran on the UI thread')
+complete()
+expect(f.opened==f.native_target.path and f.native_lookups==1 and f.native_mark.bookmarkId=='\1'..f.row.reviewId
+    and f.native_mark.markText==f.row.abstract and not owner.navigation and not host.busy_message,
+    'verified native thought did not open')
+host,owner,f,start,complete=fixture(false)
+owner.scope.vid='42'
+f.missing=true;f.native_error='ambiguous'
+expect(start(),'ambiguous note lookup did not start');complete()
+expect(not f.opened and not owner.navigation and not host.busy_message
+    and #f.notices==1 and f.notices[1]:find('saved E-Ink edition',1,true),
+    'ambiguous editions offered a different download or opened a reader')
+
 -- Going from a native chapter to a verification-ready ordinary checkpoint
 -- must use the same book edition before starting the network fallback.
 local native_entry={book_id='41',chapter_uid='1',book_version=7,file_id='native-origin'}

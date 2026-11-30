@@ -24,14 +24,17 @@ def frame(child, marker):
     return json.loads(lines[0][len(marker):])
 
 
-def run(runtime, only_cancel=False, plain_text=False):
+def run(runtime, only_cancel=False, plain_text=False, archive=None):
     server = ThreadingHTTPServer(('127.0.0.1', 0), PersonalHandler)
     server.plain_text = plain_text
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
     try:
         with tempfile.TemporaryDirectory(prefix='weread-cross-note-package-', dir='/dev/shm') as package:
             candidate = Path(package) / 'candidate.zip'
-            subprocess.run(['bash', str(REPO/'scripts/package_release.sh'), str(candidate)], cwd=REPO, check=True, capture_output=True)
+            if archive is None:
+                subprocess.run(['bash', str(REPO/'scripts/package_release.sh'), str(candidate)], cwd=REPO, check=True, capture_output=True)
+            else:
+                candidate = archive
             for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
                 with tempfile.TemporaryDirectory(prefix='weread-cross-note-', dir='/dev/shm') as directory:
                     root = Path(directory); (root/'xdg').mkdir(mode=0o700); (root/'settings').mkdir(); (root/'plugins').mkdir()
@@ -69,6 +72,18 @@ def run(runtime, only_cancel=False, plain_text=False):
                                 assert any(path=='/book/chapterdownload' for _,_,path in server.calls)
                             if offline: assert not server.calls
                     if not only_cancel:
+                        for kind in ('mark', 'thought', 'bookmark'):
+                            payload.update(offline=True, kind=kind, from_notebook=True); server.calls=[]
+                            child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cross_note_probe.lua')],
+                                input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
+                            assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,offline=True,kind=kind)
+                            assert not server.calls
+                        payload.update(kind='mark', expect_failure=True, replace_target=True); server.calls=[]
+                        child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cross_note_probe.lua')],
+                            input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
+                        assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,offline=True,kind='mark',failed_safely=True)
+                        assert not server.calls
+                        payload.pop('from_notebook')
                         payload.update(offline=True,kind='mark',expect_failure=True,replace_target=True);server.calls=[]
                         child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cross_note_probe.lua')],
                             input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
@@ -95,6 +110,12 @@ def run(runtime, only_cancel=False, plain_text=False):
                         input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
                     assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,offline=True,kind='mark',failed_safely=True)
                     assert not server.calls
+                    payload['from_notebook']=True
+                    child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cross_note_probe.lua')],
+                        input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
+                    assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,offline=True,kind='mark',failed_safely=True)
+                    assert not server.calls
+                    payload.pop('from_notebook')
                     # Retain two different copies under the same catalog, then
                     # exercise the actual offline refusal and online recovery.
                     if plain_text:fixture.TXT2=TXT2+'\r\nEarlier cached edition.'
@@ -115,7 +136,7 @@ def run(runtime, only_cancel=False, plain_text=False):
                     assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,offline=False,kind='mark')
                     assert any(path=='/book/chapterdownload' for _,_,path in server.calls) and conflict.is_file()
         print('PASS: cross-chapter cancellation at two sizes' if only_cancel else
-              'PASS: cross-chapter marks, thoughts and bookmarks, online and offline at two sizes')
+              'PASS: cross-chapter and offline notebook marks, thoughts and bookmarks at two sizes')
     finally:
         server.shutdown();server.server_close();thread.join()
 
@@ -123,4 +144,5 @@ def run(runtime, only_cancel=False, plain_text=False):
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--koreader',type=Path,required=True)
     parser.add_argument('--only-cancel',action='store_true');parser.add_argument('--txt',action='store_true')
-    args=parser.parse_args();run(args.koreader.resolve(),args.only_cancel,args.txt)
+    parser.add_argument('--candidate',type=Path,help='use an existing release archive')
+    args=parser.parse_args();run(args.koreader.resolve(),args.only_cancel,args.txt,args.candidate)

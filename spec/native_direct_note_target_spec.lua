@@ -86,4 +86,35 @@ fixture(true);state.rows={};state.catalog.chapters[2].downloadable=false;result,
 fixture(true);state.rows={};state.access.renewal_pending=true;result,why=resolve();expect(not result and why=='auth_expired' and state.built==0)
 fixture(true);state.rows={};state.http_error='native_auth/native_catalog_info/http_401';result,why=resolve();expect(not result and why=='auth_expired' and state.cancelled)
 fixture(true);state.rows={};state.http_error='native_auth/native_catalog_catalog/http_429';result,why=resolve();expect(not result and why=='rate_limited' and state.cancelled)
+
+local function detached(current)
+    return Target.resolve_saved({},settings,{},'41',row,current or function() return true end)
+end
+local function edition(changes)
+    local copy={}
+    for key,value in pairs(target) do copy[key]=value end
+    for key,value in pairs(changes) do copy[key]=value end
+    return copy
+end
+fixture(false);state.need_online=true;result,why=detached()
+expect(not result and why=='not_saved' and state.prepared==1 and state.built==0)
+fixture(false);result,why=Target.resolve_saved({},settings,{},'41',
+    {bookmarkId='point',type=0,chapterUid=3,range='15'},function() return true end)
+expect(not result and why=='not_saved' and state.prepared==0)
+fixture(false);state.rows={edition{book_id='9'},edition{chapter_uid='8'},target,edition{copy=1}};result=detached()
+expect(result and result.entry==target and state.prepared==1)
+for _,change in ipairs({{source_sha256='other'},{book_version=2}}) do
+    fixture(false);state.rows={target,edition(change)};result,why=detached()
+    expect(not result and why=='ambiguous' and state.prepared==2 and state.built==0)
+end
+fixture(false);state.without_source=edition{book_version=2};state.rows={state.without_source,target}
+result=detached();expect(result and result.entry==target and state.prepared==2)
+fixture(false);state.rows={target,edition{book_version=2}};state.without_source=state.rows[2]
+result=detached();expect(result and result.entry==target and state.prepared==2)
+fixture(false);state.replace_after_prepare=true;result,why=detached()
+expect(not result and why=='not_saved' and state.prepared==1)
+fixture(false);state.valid=false;result,why=detached()
+expect(not result and why=='session_changed' and state.prepared==0)
+fixture(false);result,why=detached(function() return state.prepared==0 end)
+expect(not result and why=='session_changed' and state.prepared==1)
 print('native_direct_note_target_spec: '..checks..' checks passed')
