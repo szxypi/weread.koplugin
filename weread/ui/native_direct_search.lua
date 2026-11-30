@@ -190,7 +190,8 @@ function M.open(host,entry,initial_keyword,online_owner)
         or not host.library_db:accountKey() or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid) then return false end
     local book=host.settings.get_book and require('weread.lib.read_access').load_cached_book(host.settings,entry.book_id)
     if book and (not book._library_account_key or book._library_account_key==host.library_db:accountKey())
-        and (book.cached_full_book or book.cached_file or type(book.cached_chapters)=='table' and next(book.cached_chapters)) then
+        and (book.cached_full_book or book.cached_file or type(book.cached_chapters)=='table' and next(book.cached_chapters)
+            or require('weread.ui.checkpoint_reading').has_workspace(host,book)) then
         local function catalog(saved) return host:ensureChaptersLoaded(saved,true) end
         if require('weread.ui.cached_book_search').open(host,entry.book_id,catalog,initial_keyword,entry,online_owner) then return true end
     end

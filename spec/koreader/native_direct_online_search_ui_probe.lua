@@ -15,12 +15,20 @@ local cache=settings:get('cache');cache.show_annotations=false;cache.auto_prefet
 local report=settings:get('read_report');report.enabled=false;settings:set('read_report',report);settings:flush()
 local scope=assert(settings:get_auth_scope())
 local resume_case=input.case=='resume_local' or input.case=='resume_online'
-local link=input.case~='offline' and input.case~='resume_local'
-if resume_case then
+local checkpoint_local=input.case=='checkpoint_local'
+local checkpoint_fallback=input.case=='checkpoint_fallback'
+local search_paused=checkpoint_local or checkpoint_fallback
+local checkpoint_kind=checkpoint_fallback and 'standard' or 'selected'
+local link=input.case~='offline' and input.case~='resume_local' and not checkpoint_local
+if resume_case or search_paused then
     local network=require('ui/network/manager')
     network.isConnected=function() return link end
     network.isOnline=network.isConnected
 end
+local function block_network()
+    assert(dofile(arg[1]..'/spec/koreader/offline_network_guard.lua')())
+end
+if checkpoint_local then block_network() end
 local chapters,paths=40,{}
 local scan_reads,locate_reads
 local function check_search_archive(direct_cache,live,path)
@@ -106,7 +114,7 @@ if input.case=='offline_scan' then
 else
     assert(require('weread.lib.native_credentials'):new(settings):save(input.credentials,scope,0,1))
 end
-local checkpoint=input.case=='checkpoint' or input.case=='checkpoint_interrupt'
+local checkpoint=input.case=='checkpoint' or input.case=='checkpoint_interrupt' or search_paused
 local checkpoint_plan,checkpoint_path,checkpoint_bytes
 if checkpoint then
     local Content=require('weread.lib.content')
@@ -120,23 +128,27 @@ if checkpoint then
     local catalog={{chapterUid='37',chapterIdx=1,title='First chapter',wordCount=500},
         {chapterUid='38',chapterIdx=2,title='Second chapter',wordCount=500}}
     local row=catalog[2]
-    local selected=assert(Plan.standard_catalog(id,entry.book_version,{row}))
-    local store=Plan:new(db,scope,'selected')
-    checkpoint_plan=assert(store:begin(selected,nil,nil,current))
+    local plan_chapters=checkpoint_kind=='standard' and catalog or {row}
+    local plan_catalog=assert(Plan.standard_catalog(id,entry.book_version,plan_chapters))
+    local store=Plan:new(db,scope,checkpoint_kind)
+    local slot=search_paused and store:catalogSlot(plan_catalog) or nil
+    checkpoint_plan=assert(store:begin(plan_catalog,nil,nil,current,slot))
     local lease=assert(require('weread.lib.book_operation').prepare(Content.book_resolved_dir(settings,id,target)))
-    local marker=require('weread.lib.crypto').sha256_hex(store.account..':'..selected.reading_digest)
-    local workspace=assert(Content.open_full_download_workspace(settings,target,marker))
+    local marker=checkpoint_kind=='selected' and require('weread.lib.crypto').sha256_hex(store.account..':'..plan_catalog.reading_digest)
+    local workspace=assert(Content.open_full_download_workspace(settings,target,marker,nil,nil,slot))
     workspace.checkpoint_scope=assert(store:checkpointScope(checkpoint_plan))
+    if search_paused then assert(Content.save_download_catalog(workspace,catalog,true)) end
     assert(Content.save_full_download_css(workspace,''))
     local source=assert(Source.capture(target,row,input.checkpoint_raw,input.checkpoint_format))
     local receipt=assert(Content.store_position_source(workspace,target,row,source))
     local body=input.checkpoint_format=='web_txt' and Content.txt_to_xhtml(input.checkpoint_raw) or input.checkpoint_raw
-    assert(Content.save_full_download_chapter(workspace,row,1,body,entry.book_version,receipt))
-    checkpoint_path=assert(Content.full_download_checkpoint_path(workspace,row,1))
+    local index=checkpoint_kind=='standard' and 2 or 1
+    assert(Content.save_full_download_chapter(workspace,row,index,body,entry.book_version,receipt))
+    checkpoint_path=assert(Content.full_download_checkpoint_path(workspace,row,index))
     local file=assert(io.open(checkpoint_path,'rb'));checkpoint_bytes=file:read('*a');assert(file:close())
     lease:release()
     settings:set('books',{[id]=target});settings:flush()
-    assert(db:putChapters(id,catalog))
+    if not search_paused then assert(db:putChapters(id,catalog)) end
 end
 local loader=require('pluginloader');loader.enabled_plugins,loader.disabled_plugins,loader.loaded_plugins={},{},{}
 for _,item in ipairs(loader:_discover()) do if item.name=='weread' then loader:_load{item} end end
@@ -196,10 +208,54 @@ local function search_cached(keyword)
         return top and type(top.getButtonById)=='function' and top:getButtonById('search_cached')
     end)
     UI:getTopmostVisibleWidget():getButtonById('search_cached'):onTapSelectButton()
-    wait(function() return host._native_direct_search and host._native_direct_search.input end)
-    local owner=host._native_direct_search
+    wait(function()
+        local owner=host._native_direct_search or host._cached_book_search_owner
+        return owner and owner.input
+    end)
+    local owner=host._native_direct_search or host._cached_book_search_owner
     owner.input:setInputText(keyword);owner.input.buttons[1][2].callback()
     return owner
+end
+if search_paused then
+    local book=assert(host.settings:get_book('42'))
+    local checkpoints=require('weread.ui.checkpoint_reading')
+    assert(checkpoints.has_workspace(host,book),'fixture workspace missing')
+    local records=checkpoints.available(host,'42',book,function() return true end,nil,{probe_receipts=true})
+    assert(records[input.uid],'fixture has no readable checkpoint')
+end
+local function open_paused_search_result(owner)
+    wait(function() return owner.finished and not owner.job end)
+    local standard,native
+    for _,hit in ipairs(owner.value) do
+        if hit.checkpoint and hit.chapter_uid==input.uid then standard=hit end
+        if hit.entry and hit.entry.chapter_uid=='37' then native=hit end
+    end
+    assert(#owner.value==2 and native and standard,string.format(
+        'search omitted the saved chapter from the paused ordinary download (results: %d, shared: %s)',
+        #owner.value,tostring(host._cached_book_search_owner==owner)))
+    local tr=require('weread.lib.plugin_util').tr
+    local choice
+    for _,row in ipairs(owner.menu.item_table) do
+        if row.text:find(' · '..tr('Standard download')..' · ',1,true) then choice=row;break end
+    end
+    owner.menu:onMenuSelect(assert(choice))
+    wait(function() return Reader.instance and Reader.instance~=reader end)
+    local target=Reader.instance
+    local active=target.weread
+    wait(function()
+        return active.source_navigation and active.source_navigation.state=='ready' and active.progress_sync.source_anchor
+    end)
+    local matches=assert(target.document:findAllText(input.keyword,false,0,5,false,0))
+    assert(#matches==1 and target.document:isXPointerInCurrentPage(matches[1].start))
+    assert(active.settings:get_book('42').cached_chapters[input.uid]==target.document.file)
+    local store=require('weread.lib.native_direct_batch_plan'):new(active.library_db,scope,checkpoint_kind)
+    assert(store:read('42',function() return true end,checkpoint_plan.slot).revision==checkpoint_plan.revision)
+    local file=assert(io.open(checkpoint_path,'rb'));assert(file:read('*a')==checkpoint_bytes and file:close())
+    print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,visible=true,cross=true,checkpoint_kept=true})
+end
+if checkpoint_local then
+    open_paused_search_result(search_cached(input.keyword))
+    return
 end
 if input.case=='resume_local' then
     local owner=search_cached(input.keyword)
@@ -316,6 +372,29 @@ if input.case=='service_down' or input.case=='disconnect_input' then
 end
 wait(function() return host.checked_message or owner.state and owner.state.finished and not owner.job end)
 assert(not host.checked_message and #owner.value==1,'online result unavailable: '..tostring(host.checked_message)..' / '..#owner.value)
+if checkpoint_fallback then
+    link=false
+    block_network()
+    local action
+    for _,item in ipairs(owner.menu.item_table) do
+        if item.text==require('weread.lib.plugin_util').tr('Search downloaded chapters') then action=item;break end
+    end
+    local menu=owner.menu
+    local items=menu.item_table
+    local function start_downloaded_search()
+        menu:onMenuSelect(assert(action))
+        local cached=assert(host._cached_book_search_owner or host._native_direct_search)
+        assert(cached.input:getInputText()==input.keyword,'fallback lost its online query')
+        return cached
+    end
+    local cached=start_downloaded_search()
+    cached.input.buttons[1][1].callback()
+    assert(host._book_search_owner==owner and UI:getTopmostVisibleWidget()==menu and menu.item_table==items
+        and Reader.instance==reader and reader.document:getXPointer()==anchor,'cancel changed online results or the reading page')
+    cached=start_downloaded_search();cached.input.buttons[1][2].callback()
+    open_paused_search_result(cached)
+    return
+end
 if input.case=='fallback' then
     local action
     for _,candidate in ipairs(owner.menu.item_table) do

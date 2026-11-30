@@ -15,8 +15,8 @@ import test_native_direct_position_runtime as fixture
 
 REPO=Path(__file__).resolve().parent.parent
 CASES=('same','cached','download','cancel','denied','mismatch','offline','fallback',
-       'service_down','disconnect_input','offline_scan','checkpoint','checkpoint_interrupt',
-       'target_native_down','target_web_down','target_offline','resume_local','resume_online')
+       'service_down','disconnect_input','offline_scan','checkpoint','checkpoint_interrupt','checkpoint_local',
+       'checkpoint_fallback','target_native_down','target_web_down','target_offline','resume_local','resume_online')
 
 
 class Handler(fixture.Handler):
@@ -99,6 +99,7 @@ def main():
                         uid='37' if case in ('same','mismatch','offline','disconnect_input','service_down','fallback',
                                             'target_web_down','target_offline') else '38'
                         keyword='Unique paragraph 0100' if uid=='37' else 'Target paragraph 0100'
+                        if case in ('checkpoint_local','checkpoint_fallback'):keyword='paragraph 0100'
                         payload.update(uid=uid,keyword=keyword);server.uid,server.keyword=uid,keyword
                         if case.startswith('checkpoint'):
                             payload.update(checkpoint_raw=fixture.TXT2 if args.txt else fixture.BODY2,
@@ -132,6 +133,8 @@ def main():
                             if case in ('offline','disconnect_input'):assert not server.calls
                             if case=='service_down':
                                 assert [path for _,_,path in server.calls].count('/web/book/search_v2')==1
+                        elif case=='checkpoint_local':
+                            assert result['visible'] and result['cross'] and result['checkpoint_kept'] and not server.calls
                         elif case=='cancel':assert result['cancelled']
                         elif case=='denied':assert result['denied']
                         elif case=='mismatch':assert result['blocked']
