@@ -33,6 +33,11 @@ function cache.read_raw_source(path,entry,format)
     assert(path=='/native/target' and entry==state.target or path=='/native/source' and entry==state.source)
     if (format=='txt')==(state.format=='web_txt') then return state.raw end
 end
+function cache.read_sibling_source(_,account,entry,current)
+    assert(account==scope.vid and (entry==state.target or entry==state.source) and current())
+    state.sibling_reads=(state.sibling_reads or 0)+1
+    return state.sibling,state.format
+end
 package.loaded['weread.lib.native_direct_cache']=cache
 package.loaded['weread.lib.native_direct_path']={contains=function(_,path) return path=='/native/target' or path=='/native/source' end}
 package.loaded['weread.lib.native_direct_position']={same=function(a,b) return a==b end,
@@ -46,8 +51,10 @@ package.loaded['weread.lib.native_direct_position']={same=function(a,b) return a
         if state.revoke then state.valid=false end
         return state.raw,nil,nil,nil,state.format
     end}
-package.loaded['weread.lib.native_read_access']={matches=function(_,access) return state.valid and access==state.native end}
-package.loaded['weread.lib.source_currentness']={matches=function(_,access) return state.valid and access==state.web end}
+package.loaded['weread.lib.native_read_access']={matches=function(_,access)
+    assert(not state.reject_auth);return state.valid and access==state.native end}
+package.loaded['weread.lib.source_currentness']={matches=function(_,access)
+    assert(not state.reject_auth);return state.valid and access==state.web end}
 package.loaded['weread.lib.native_authorization']={new=function() return {cancel=function() state.cancelled=true end} end}
 package.loaded['weread.lib.native_book_catalog']={read=function() if state.http_error then error(state.http_error,0) end;return {} end}
 package.loaded['weread.ui.native_direct_reading']={project=function() return state.catalog end}
@@ -56,7 +63,7 @@ package.loaded['weread.lib.native_direct_reader']={build=function(_,_,_,chapter,
     state.built=state.built+1;return {path='/native/target',saved_entry=state.published}
 end}
 local Search=require('weread.lib.native_direct_online_search_target')
-local settings={}
+local settings={auth_scope_matches=function(_,owner) return state.valid and owner==scope end}
 local function fixture()
     state={source=source,target=destination,published=destination,rows={destination},valid=true,raw=raw,format='web_xhtml',
         reads=0,built=0,target_identifications=0,
@@ -64,8 +71,11 @@ local function fixture()
         catalog={version=3,reading_digest='catalog',chapters={{chapterUid='2'}, {chapterUid='3',downloadable=true}}}}
 end
 local function resolve(download,selected,saved)
+    if saved then
+        return Search.resolve_saved(settings,source,'/native/source',selected or hit,scope)
+    end
     return Search.resolve({},settings,source,'/native/source',selected or hit,state.native,state.web,
-        function() return state.valid end,download,{book_id='41'},saved)
+        function() return state.valid end,download,{book_id='41'})
 end
 local checks=0
 local function expect(value,label) checks=checks+1;assert(value,label or ('check '..checks)) end
@@ -115,7 +125,7 @@ expect(result and not why and result.anchor.basis=='raw_txt_utf16' and result.an
     and result.anchor.text:sub(1,7)=='Opening' and result.local_only,'hidden BOM altered the first native TXT search result')
 state.format=nil;result,why=resolve(false,txt)
 expect(not result and why=='source_changed','unknown source format was accepted')
-fixture();result,why=resolve(true,nil,true)
+fixture();state.reject_auth=true;result,why=resolve(true,nil,true)
 expect(result and not why and state.reads==0 and state.built==0,'saved lookup contacted the online source')
 state.raw=raw:gsub('needle','changed');result,why=resolve(true,nil,true)
 expect(not result and why=='source_changed' and state.reads==0,'saved lookup accepted changed source bytes')
@@ -126,4 +136,11 @@ for key,value in pairs(destination) do conflicting[key]=value end
 conflicting.source_sha256=Crypto.sha256_hex('a different edition');state.rows[2]=conflicting
 result,why=resolve(false,nil,true)
 expect(not result and why=='source_changed' and state.reads==0,'ambiguous saved editions were used for navigation')
+fixture();state.reject_auth=true;state.sibling,state.raw=raw,nil
+result,why=resolve(false,same,true)
+expect(result and not why and result.path=='/native/source' and state.sibling_reads==1 and state.reads==0,
+    'another verified copy did not locate a result in the current chapter')
+fixture();state.reject_auth=true
+result,why=Search.resolve_saved(settings,source,'/native/source',hit,{vid='7',epoch=2})
+expect(not result and why=='invalid','old account scope located a saved chapter')
 print(('native_direct_online_search_target_spec: %d checks'):format(checks))

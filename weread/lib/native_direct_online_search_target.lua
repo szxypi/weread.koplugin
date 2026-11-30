@@ -26,18 +26,13 @@ function M.is_outage(reason)
     return reason=='transport' or reason=='rate_limited'
 end
 
-function M.resolve(client,settings,source,file,hit,native,web,current,allow_download,book,saved_only)
-    local scope=type(native)=='table' and native.scope
+local function resolve(client,settings,source,file,hit,scope,live,allow_download,book,native,web)
+    local saved_only=native==nil
     local row=type(source)=='table' and Target.row(source.book_id,hit)
     local uid=row and Protocol.id(row.chapterUid)
-    if type(current)~='function' or type(scope)~='table' or type(scope.vid)~='string'
-        or native.renewal_pending or type(native.credentials)~='table' or native.credentials.vid~=scope.vid
-        or type(web)~='table' or type(web.web)~='table' or type(web.web.cookies)~='table'
-        or web.web.cookies.wr_vid~=scope.vid
+    if type(scope)~='table' or type(scope.vid)~='string' or not row or not uid
         or not Cache.valid_entry(source,source and source.book_id,scope.vid) or not source.catalog_sha256
-        or not row or not uid or type(allow_download)~='boolean' or type(book)~='table' or book.book_id~=source.book_id
-        or not active(settings,native,web,current) then return nil,'invalid' end
-    local function live() return active(settings,native,web,current) end
+        or not live() then return nil,'invalid' end
     local function source_current()
         local initial=Cache.identify(settings,scope.vid,file,live)
         if Position.same(source,initial) and live() then return initial end
@@ -57,6 +52,7 @@ function M.resolve(client,settings,source,file,hit,native,web,current,allow_down
                 raw=Cache.read_raw_source(path,pinned)
                 format='web_xhtml'
                 if not raw then raw=Cache.read_raw_source(path,pinned,'txt');format='web_txt' end
+                if not raw then raw,format=Cache.read_sibling_source(settings,scope.vid,pinned,live) end
                 why='not_saved'
             else
                 local checked,reason,_,_,source_format=Position.verified_source(client,settings,pinned,path,native,web,live,{allow_txt=true})
@@ -146,5 +142,23 @@ function M.resolve(client,settings,source,file,hit,native,web,current,allow_down
     if not ok or type(result)~='table' then return nil,'unavailable' end
     if result.error then return nil,result.error end
     return result
+end
+
+function M.resolve(client,settings,source,file,hit,native,web,current,allow_download,book)
+    local scope=type(native)=='table' and native.scope
+    if type(current)~='function' or type(scope)~='table' or native.renewal_pending
+        or type(native.credentials)~='table' or native.credentials.vid~=scope.vid
+        or type(web)~='table' or type(web.web)~='table' or type(web.web.cookies)~='table'
+        or web.web.cookies.wr_vid~=scope.vid or type(allow_download)~='boolean' or type(book)~='table'
+        or type(source)~='table' or book.book_id~=source.book_id then return nil,'invalid' end
+    return resolve(client,settings,source,file,hit,scope,function()
+        return active(settings,native,web,current)
+    end,allow_download,book,native,web)
+end
+
+function M.resolve_saved(settings,source,file,hit,scope)
+    return resolve(nil,settings,source,file,hit,scope,function()
+        return settings:auth_scope_matches(scope)
+    end,false)
 end
 return M

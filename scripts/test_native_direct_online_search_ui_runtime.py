@@ -17,13 +17,20 @@ REPO=Path(__file__).resolve().parent.parent
 CASES=('same','cached','download','cancel','denied','mismatch','offline','fallback',
        'service_down','disconnect_input','offline_scan','checkpoint','checkpoint_interrupt','checkpoint_local',
        'checkpoint_fallback','checkpoint_overlap','checkpoint_damaged','target_native_down','target_web_down',
-       'target_offline','resume_local','resume_online')
+       'target_offline','target_offline_account','target_offline_sibling','target_recheck_disconnect','resume_local','resume_online')
 LOCAL_CHECKPOINT_CASES=('checkpoint_local','checkpoint_overlap','checkpoint_damaged')
 
 
 class Handler(fixture.Handler):
     def dispatch(self):
         target=urlsplit(parse_qs(urlsplit(self.path).query).get('url',[''])[0])
+        native_info=('GET','i.weread.qq.com','/book/info')
+        if self.server.locating and self.server.case=='target_recheck_disconnect' and \
+                (self.command,target.hostname,target.path)==native_info and self.server.calls.count(native_info)==1:
+            self.server.calls.append(native_info)
+            self.server.hold_marker.touch()
+            self.server.release_recheck.wait(30)
+            return
         outage={
             'target_native_down': ('i.weread.qq.com', '/book/info'),
             'target_web_down': ('weread.qq.com', '/web/book/chapter/e_0'),
@@ -89,8 +96,9 @@ def main():
                         credentials=dict(vid='12345678',accessToken='synthetic-access',refreshToken='synthetic-refresh',
                             deviceId='eink334691225'+'0'*19)
                         payload=dict(credentials=credentials,mock_endpoint='http://127.0.0.1:'+str(server.server_port),case=case,
-                            mode='cross_cached' if case in ('cached','target_native_down','resume_local','resume_online')
-                            else 'cross_denied' if case=='denied' else 'cross_download')
+                            mode='cross_cached' if case in ('cached','target_native_down','resume_local','resume_online','target_offline_account')
+                            else 'cross_denied' if case=='denied' else 'cross_download',
+                            alternate_source=case=='target_offline_sibling')
                         server.case=case
                         server.locating=False;server.outage_count=0
                         server.mode='cross_denied' if case=='denied' else 'match';server.calls=[];server.valid=True;server.leaked=False
@@ -99,7 +107,7 @@ def main():
                                 input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
                             ready=frame(prepare,'WEREAD_POSITION_PREPARED=');payload.update(path=ready['path'],second=ready.get('second'))
                         uid='37' if case in ('same','mismatch','offline','disconnect_input','service_down','fallback',
-                                            'target_web_down','target_offline') else '38'
+                                            'target_web_down','target_offline','target_offline_sibling','target_recheck_disconnect') else '38'
                         keyword='Unique paragraph 0100' if uid=='37' else 'Target paragraph 0100'
                         if case in (*LOCAL_CHECKPOINT_CASES,'checkpoint_fallback'):keyword='paragraph 0100'
                         payload.update(uid=uid,keyword=keyword);server.uid,server.keyword=uid,keyword
@@ -108,8 +116,17 @@ def main():
                                            checkpoint_format='web_txt' if args.txt else 'web_xhtml')
                         server.mode='cross_denied' if case=='denied' else 'mismatch' if case=='mismatch' else 'match'
                         server.calls=[];server.locating=True
-                        child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_online_search_ui_probe.lua'),str(REPO)],
-                            input=json.dumps(payload,ensure_ascii=False),encoding='utf-8',env=env,cwd=runtime,capture_output=True,timeout=240)
+                        if case=='target_offline_sibling':
+                            sidecar='native-plain-source.txt' if args.txt else 'native-source.txt'
+                            assert Path(payload['second']).with_name(sidecar).is_file()
+                            Path(payload['path']).with_name(sidecar).unlink()
+                        server.hold_marker=Path(root)/'target-recheck-held'
+                        server.release_recheck=threading.Event()
+                        try:
+                            child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_online_search_ui_probe.lua'),str(REPO)],
+                                input=json.dumps(payload,ensure_ascii=False),encoding='utf-8',env=env,cwd=runtime,capture_output=True,timeout=240)
+                        finally:
+                            server.release_recheck.set()
                         result=frame(child,'WEREAD_NATIVE_ONLINE_UI=');assert result['ok'] and result['case']==case
                         if case in ('resume_local','resume_online'):
                             assert result['closed_for_resume']
@@ -144,6 +161,14 @@ def main():
                             assert result['visible'] and result['cross'] and result['checkpoint_kept']
                             search=('GET','weread.qq.com','/web/book/search_v2')
                             assert server.calls and server.calls[-1]==search and server.calls.count(search)==1,server.calls
+                        elif case in ('target_offline_account','target_offline_sibling'):
+                            assert result['visible'] and result['cross']==(case=='target_offline_account')
+                            search=('GET','weread.qq.com','/web/book/search_v2')
+                            assert server.calls and server.calls[-1]==search and server.calls.count(search)==1,server.calls
+                        elif case=='target_recheck_disconnect':
+                            assert result['visible'] and not result['cross'] and server.hold_marker.is_file()
+                            assert server.calls.count(('GET','i.weread.qq.com','/book/info'))==2
+                            assert server.calls[-1]==('GET','i.weread.qq.com','/book/info'),server.calls
                         elif case.startswith('target_'):
                             assert result['visible'] and result['cross']==(case=='target_native_down')
                             last={'target_native_down':'/book/info','target_web_down':'/web/book/chapter/e_0',

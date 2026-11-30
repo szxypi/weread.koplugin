@@ -9,6 +9,7 @@ package.preload['ui/widget/confirmbox']=function() return {new=function(_,value)
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
 local page=1;local account='owner';local valid=true;local workers={};local result,reason,allow_seen,saved_seen,standard_fallback
 local file_current=true
+local credentials=true
 local scope={vid='7',epoch=1};local native={scope=scope,credentials={vid='7'}};local web={web={cookies={wr_vid='7'}}}
 local entry={book_id='41',chapter_uid='2',book_version=3,file_id=string.rep('a',64)}
 local target={book_id='41',chapter_uid='3',book_version=3,file_id=string.rep('b',64)}
@@ -27,17 +28,31 @@ end} end
 package.preload['weread.lib.native_direct_path']=function() return {contains=function(_,p) return p=='/native/target' end} end
 package.preload['weread.lib.native_direct_online_search_target']=function() return {
     is_outage=function(why) return why=='transport' or why=='rate_limited' end,
-    resolve=function(_,_,_,_,_,_,_,current,allow,_,saved)
-        assert(current());allow_seen,saved_seen=allow,saved;return result,reason
+    resolve=function(_,_,_,_,_,_,_,current,allow)
+        assert(current() and credentials);allow_seen,saved_seen=allow,false;return result,reason
+    end,
+    resolve_saved=function(_,_,_,_,selected)
+        assert(selected==scope and valid);allow_seen,saved_seen=false,true;return result,reason
     end,
 } end
-package.preload['weread.lib.native_read_access']=function() return {capture=function() return native end,
-    matches=function(_,n) return valid and n==native end} end
-package.preload['weread.lib.source_currentness']=function() return {capture=function() return web end,
-    matches=function(_,w) return valid and w==web end} end
+package.preload['weread.lib.native_read_access']=function() return {capture=function() assert(credentials);return native end,
+    matches=function(_,n) return valid and credentials and n==native end} end
+package.preload['weread.lib.source_currentness']=function() return {capture=function() assert(credentials);return web end,
+    matches=function(_,w) return valid and credentials and w==web end} end
 package.preload['weread.lib.source_context']=function() return {location=function() return {page=page} end,
     same_location=function(a,b) return a and b and a.page==b.page end} end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function(doc) return doc.identity or {} end} end
+package.preload['weread.lib.source_dom']=function() return {open_direct_prepared=function()
+    return {locate_anchor=function(_,value)
+        assert(value==anchor)
+        return {co=anchor.co,book_id='41',chapter_uid='3',file_id=target.file_id,
+            render_path='OEBPS/text/chapter.xhtml',xpointer='/test/anchor'}
+    end}
+end} end
+package.preload['weread.lib.reader_position']=function() return {
+    goto_xpointer=function(reader,pointer) reader.point=pointer;return true end,
+    snapshot=function() return {} end,contains_anchor=function() return true end,
+} end
 package.preload['weread.lib.protocol']=function() return {utf8_substr=function(s) return s end} end
 package.preload['weread.ui.my_mark_navigation']=function() return {cancel=function(host,owner)
     local job=owner.navigation;owner.navigation=nil
@@ -55,7 +70,8 @@ package.preload['weread.lib.memory_worker']=function() return {new=function()
 end} end
 local Nav=require('weread.ui.native_direct_online_navigation')
 local function fixture()
-    page=1;account='owner';valid=true;result=nil;reason=nil;allow_seen=nil;saved_seen=nil;standard_fallback=nil;UI.tasks={};UI.shown=nil
+    page=1;account='owner';valid=true;credentials=true;result=nil;reason=nil;allow_seen=nil;saved_seen=nil;standard_fallback=nil
+    UI.tasks={};UI.shown=nil
     local doc={file='/native/source'};local host={ui={document=doc,view={view_mode='page'}},client={},_reader_session_gen=1,
         settings={auth_scope_matches=function(_,s) return valid and s==scope end,get_book=function() return {title='Book'} end},
         library_db={accountKey=function() return account end}}
@@ -110,4 +126,29 @@ host,owner,current=fixture();Nav.start(host,owner,hit,current);pending=workers[#
 reason='source_changed';pending:complete()
 expect(workers[#workers]==pending and not owner.navigation and not host.opened,
     'a verified source mismatch was routed through the outage fallback')
+host,owner,current=fixture();credentials=false;result=verified
+expect(Nav.start(host,owner,hit,current,true),'saved lookup did not start without credentials')
+workers[#workers]:complete();expect(saved_seen and host.opened==proof.path,'offline result used a cloud worker')
+local function reader_for(active)
+    return {document={file=proof.path,identity={book_id='41',file_id=target.file_id,book_version=3}},
+        view={view_mode='page'},weread=active}
+end
+next_host=fixture();credentials=false;result=verified;next_host.ui=reader_for(next_host)
+expect(host.callback(next_host.ui),'offline target did not survive the reader handoff')
+table.remove(UI.tasks,1)()
+expect(next_host._native_online_search_open and next_host._native_online_search_open.saved_only,
+    'offline handoff waited for cloud authorization')
+workers[#workers]:complete();table.remove(UI.tasks,1)();workers[#workers]:complete()
+expect(next_host.ui.point=='/test/anchor' and not next_host._native_online_search_open,'saved recheck did not apply the anchor')
+
+host=fixture();host.ui=reader_for(host);result=verified
+expect(Nav.open(host,target,hit,native,web,scope,'owner',anchor,false),'target recheck did not start')
+pending=workers[#workers];local stale=pending.callback
+credentials=false;Nav.network_disconnected(host)
+local ctx=host._native_online_search_open
+expect(pending.cancelled and ctx and ctx.saved_only and not ctx.retry_saved,'disconnect did not restart the recheck locally')
+stale({target=verified});expect(#UI.tasks==0,'cancelled online response scheduled a jump')
+pending:complete();table.remove(UI.tasks,1)();pending:complete()
+expect(host.ui.point=='/test/anchor' and saved_seen and not host._native_online_search_open,
+    'disconnect during a target recheck did not finish from the saved chapter')
 print(('native_direct_online_navigation_spec: %d checks'):format(checks))

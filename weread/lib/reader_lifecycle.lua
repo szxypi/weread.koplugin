@@ -983,6 +983,8 @@ function M:onNetworkDisconnected()
     local recovery=package.loaded['weread.ui.download_recovery']
     if recovery then recovery.network_disconnected(self) end
     local book_search=package.loaded['weread.ui.book_search'];if book_search then book_search.network_disconnected(self) end
+    local direct_online_search=package.loaded['weread.ui.native_direct_online_navigation']
+    if direct_online_search then direct_online_search.network_disconnected(self) end
     local reading_state=package.loaded['weread.ui.reading_state']
     if reading_state then reading_state.network_disconnected(self) end
     local reading_change=package.loaded['weread.ui.reading_state_change']

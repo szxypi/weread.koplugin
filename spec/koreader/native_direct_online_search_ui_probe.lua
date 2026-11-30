@@ -489,6 +489,17 @@ local function disconnect()
     link=false
     host:onNetworkDisconnected()
 end
+local function expire_login()
+    local store=require('weread.lib.native_credentials'):new(host.settings)
+    local _,revision=store:read()
+    assert(store:clear(scope,revision))
+    host.settings:set('cookies',{});assert(host.settings:flush())
+    assert(host.settings:auth_scope_matches(scope))
+    assert(not require('weread.lib.native_read_access').capture(host.settings)
+        and not require('weread.lib.source_currentness').capture(host.settings))
+end
+local saved_without_auth=input.case=='target_offline_account' or input.case=='target_offline_sibling'
+if saved_without_auth then expire_login();block_network();disconnect() end
 if input.case=='checkpoint' or input.case=='target_offline' or input.case=='resume_online' then disconnect() end
 if input.case=='checkpoint_interrupt' then
     local resolver=require('weread.lib.native_direct_online_search_target')
@@ -496,6 +507,14 @@ if input.case=='checkpoint_interrupt' then
     resolver.resolve=function(...) socket.sleep(.8);return resolve(...) end
 end
 owner.menu:onMenuSelect(item)
+if input.case=='target_recheck_disconnect' then
+    wait(function() return require('libs/libkoreader-lfs').attributes(home..'/target-recheck-held') end)
+    local context=assert(host._native_online_search_open)
+    local job=assert(context.worker.job)
+    assert(context.retry_saved and not context.saved_only)
+    expire_login();block_network();disconnect()
+    assert(context.saved_only and context.worker.job~=job and host._native_online_search_open==context)
+end
 if input.case=='checkpoint_interrupt' then
     local job=assert(owner.navigation)
     assert(job.worker.job and job.on_disconnect)
@@ -523,7 +542,8 @@ if input.case=='mismatch' then
     print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,blocked=true});return
 end
 local destination
-if input.case=='same' or input.case=='target_web_down' or input.case=='target_offline' then destination=reader
+if input.case=='same' or input.case=='target_web_down' or input.case=='target_offline'
+    or input.case=='target_offline_sibling' or input.case=='target_recheck_disconnect' then destination=reader
 else
     wait(function() return host.checked_message or Reader.instance and Reader.instance~=reader end)
     assert(not host.checked_message,host.checked_message)
