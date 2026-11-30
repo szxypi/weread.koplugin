@@ -132,7 +132,7 @@ function M:_begin(minutes)
             end)
         end)
         if not ok then self:_failed(cycle) end
-    end,{silent_offline=true})
+    end,{silent_offline=true,link_only=sync.make_remote_worker~=nil})
     if not started and self:current(cycle) then self:_failed(cycle) end
 end
 return M

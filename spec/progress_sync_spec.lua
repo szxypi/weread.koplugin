@@ -3066,6 +3066,44 @@ test('interrupted catalog loads keep the verified offline page and ignore late r
     end
 end)
 
+test('background progress reads use captured access and compare the live page',function()
+    local f=fixture({}, {book_id='41'})
+    f.sync.settings.is_cookie_configured=function() return false end
+    f.values.api_key='first-synthetic-key'
+    local child,reads,cancels=nil,0,0
+    f.sync.make_remote_worker=function()
+        return {start=function(_,task,done) child={task=task,done=done};return true end,
+            cancel=function() cancels=cancels+1 end}
+    end
+    f.client.get_progress_snapshot=function(_,id,access)
+        eq(id,'41','worker fetched a different book')
+        reads=reads+1
+        eq(access.api_key,'first-synthetic-key','capture changed during the worker request')
+        return {book={bookId=id,chapterUid=33,chapterIdx=3,chapterOffset=100,progress=50}}
+    end
+    assert(f.sync:sync_now())
+    eq(reads,0,'starting cloud comparison executed transport inline')
+    eq(f.sync:sync_now(),false,'a second action duplicated the running read')
+    local queued=assert(child)
+    local result=queued.task()
+    eq(result.access,nil,'worker returned access information')
+    f.values.api_key='other-synthetic-key';queued.done(result)
+    eq(#f.choices,0,'a result under replaced credentials opened a choice')
+    eq(f.sync:status().pulling,false,'stale result kept the pull active')
+    f.values.api_key='first-synthetic-key'
+    assert(f.sync:sync_now())
+    f.sync:on_suspend()
+    assert(child).done(result)
+    eq(#f.choices,0,'late result after suspending opened a choice')
+    eq(cancels,2,'lost authority or suspend did not release its worker')
+    f.values.sync.pull_on_open=false
+    f.sync:on_resume();assert(f.sync:sync_now())
+    f.document.page=67;f.sync:on_page_update()
+    child.done(child.task())
+    eq(assert(f.choices[1]).local_position.percent,67,'comparison used the page from before the background read')
+    eq(#f.uploads,0,'read-only comparison wrote to the cloud')
+end)
+
 test('a combined reopen refreshes missing counts and still checks the current source chapter',function()
     local mixed={{chapterUid=11,wordCount=100},{chapterUid=22,wordCount=0},{chapterUid=33,wordCount=600}}
     local visible,available,refreshes,pulls=nil,mixed,0,0

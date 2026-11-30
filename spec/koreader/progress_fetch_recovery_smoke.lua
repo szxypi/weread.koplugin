@@ -36,6 +36,42 @@ return function(reader,plugin,pump,clean_popups)
     local function fail_once(times,status)
         request('/__control',{match='/web/book/getProgress',times=times or 1,status=status or 401,web_renewal_mode='rotate'})
     end
+
+    local directory=assert(os.getenv('WEREAD_EVIDENCE'))
+    local ffi,socket=require('ffi'),require('socket')
+    local parent=tonumber(ffi.C.getpid())
+    local lfs=require('libs/libkoreader-lfs')
+    local function slow_read(label)
+        local started,finished=directory..'/progress-'..label..'-started',directory..'/progress-'..label..'-finished'
+        local original=plugin.client.get_progress_snapshot
+        plugin.client.get_progress_snapshot=function(self,...)
+            self.get_progress_snapshot=original
+            local file=assert(io.open(started,'w'));file:write(tostring(tonumber(ffi.C.getpid())));file:close()
+            socket.sleep(.9)
+            file=assert(io.open(finished,'w'));file:close()
+            return original(self,...)
+        end
+        clean_popups(reader)
+        assert(plugin:onWeReadSyncProgress())
+        pump(function() return lfs.attributes(started) end)
+        local file=assert(io.open(started));local worker=tonumber(file:read('*a'));file:close()
+        assert(worker~=parent and not lfs.attributes(finished) and sync.pulling,
+            'slow progress transport prevented the interface from running')
+        plugin.client.get_progress_snapshot=original
+        return worker,finished
+    end
+    local _,finished=slow_read('comparison')
+    pump(function() return not sync.pulling end)
+    assert(lfs.attributes(finished) and sync.verified,'slow manual read did not complete normally')
+    local cancelled,late=slow_read('disconnect')
+    local gateway_reads,web_reads=count('/book/getprogress'),count('/web/book/getProgress')
+    plugin:onNetworkDisconnected()
+    pump(function() return require('ffi/util').isSubProcessDone(cancelled) end)
+    assert(not sync.pulling and not sync.verified and not lfs.attributes(late),'disconnect did not cancel the progress worker')
+    assert(gateway_reads==count('/book/getprogress') and web_reads==count('/web/book/getProgress'),
+        'the cancelled worker read progress after network loss')
+    compare();assert(sync.verified,'a manual retry could not compare cloud progress after reconnect')
+
     clean_popups(reader)
     local before,web_before,gateway_before=count('/web/login/renewal'),count('/web/book/getProgress'),count('/book/getprogress')
     fail_once();assert(plugin:onWeReadSyncProgress())
@@ -113,11 +149,12 @@ return function(reader,plugin,pump,clean_popups)
     config.upload_interval_minutes=0;timer:reschedule();timer.now=original_now;plugin.settings:flush()
     assert(count('/web/book/read')==data_before,'progress recovery-only cases sent reading data')
     clean_popups(reader)
-    local file=assert(io.open(assert(os.getenv('WEREAD_EVIDENCE'))..'/progress-fetch-recovery-result.json','wb'))
+    local file=assert(io.open(directory..'/progress-fetch-recovery-result.json','wb'))
     file:write(Json.encode{result='PASS',synthetic_only=true,manual_401_one_parent_renewal=true,
         both_progress_sources_reread=true,web_only_recovery=true,opening_pull_recovery=true,timed_preflight_recovery=true,
         second401_stops_report_gate=true,non401_no_renewal=true,pending_dispatch_blocks_renewal=true,
         readonly_pending_resolution=true,unknown_auth_receipt_retained=true,fresh_service_no_replay=true,
         native_page_turn_cancels_recovery=true,cancelled_worker_reaped=true,no_late_progress_reads=true,
+        background_slow_read=true,disconnect_cancels_inflight_read=true,
         mock_reading_posts_during_preflight=0,real_account_requests_attempted=0});file:close()
 end

@@ -222,6 +222,9 @@ function WeReadPlugin:init()
         get_catalog=source_catalog}
     self.progress_sync = ProgressSync:new{
         recovery = self.source_recovery,
+        make_remote_worker = function()
+            return require('weread.lib.memory_worker'):new{scheduler=UIManager,codec=self.client,fast_start=true,timeout=35}
+        end,
         source_dispatch = self.source_dispatch,
         settings = self.settings,
         client = self.client,

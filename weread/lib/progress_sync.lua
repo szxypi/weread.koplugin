@@ -103,6 +103,7 @@ function ProgressSync:new(options)
         prepare_closed = options.prepare_closed,
         source_dispatch = options.source_dispatch,
         recovery = options.recovery,
+        make_remote_worker = options.make_remote_worker,
         apply_source_remote = options.apply_source_remote,
         confirm_position = options.confirm_position,
         goto_fraction = options.goto_fraction,
@@ -780,12 +781,20 @@ function ProgressSync:_clear_verified(reason, memory_only)
     return true
 end
 
-function ProgressSync:_fetch_remote(book_id, chapters, is_current)
-    local recoverable=self.recovery and self.settings:is_cookie_configured()
-    local access=recoverable and ReadAccess.capture(self.settings)
-    if recoverable and (not access or not access.web) then return nil,'progress_access_unavailable' end
+function ProgressSync:_fetch_remote(book_id, chapters, is_current, captured)
+    local gateway_configured, web_configured, access
+    if captured then
+        access=captured
+        gateway_configured,web_configured=access.gateway~=nil,access.web~=nil
+    else
+        gateway_configured,web_configured=self.settings:is_api_configured(),self.settings:is_cookie_configured()
+        if self.recovery and web_configured then
+            access=ReadAccess.capture(self.settings)
+            if not access or not access.web then return nil,'progress_access_unavailable' end
+        end
+    end
     local function access_current()
-        return (not is_current or is_current()) and (not access or ReadAccess.matches(self.settings,access))
+        return captured~=nil or (not is_current or is_current()) and (not access or ReadAccess.matches(self.settings,access))
     end
     local gateway
     local web
@@ -799,7 +808,7 @@ function ProgressSync:_fetch_remote(book_id, chapters, is_current)
         if position then position.summary=nil end
         return position,reason,conflict
     end
-    if self.settings:is_api_configured() and not cb_book(tostring(book_id)) then
+    if gateway_configured and not cb_book(tostring(book_id)) then
         local ok,result
         if access then ok,result=pcall(self.client.get_progress_snapshot,self.client,book_id,access.gateway,{classify_auth=true,fresh=true})
         else ok,result=pcall(self.client.get_progress,self.client,book_id) end
@@ -811,7 +820,7 @@ function ProgressSync:_fetch_remote(book_id, chapters, is_current)
         end
     end
     if not access_current() then return nil, "session_changed" end
-    if self.settings:is_cookie_configured() then
+    if web_configured then
         local ok,result,kind
         if access then
             local fetch=cb_book(tostring(book_id)) and self.client.get_shelf_display_progress or self.client.get_progress_snapshot
@@ -852,10 +861,37 @@ end
 function ProgressSync:cancel_remote_fetch(owner)
     if not owner then return end
     owner.remote_fetch_token,owner.recovery_marker,owner.recovery_deadline,owner.recovery_access=nil,nil,nil,nil
+    local worker=owner.remote_worker
+    owner.remote_worker,owner.remote_revision=nil,nil
+    if worker then worker:cancel() end
     if owner.recovery_timeout and self.scheduler.unschedule then self.scheduler:unschedule(owner.recovery_timeout) end
     owner.recovery_timeout=nil
     if owner.recovery and self.recovery then self.recovery:cancel(owner.recovery) end
     owner.recovery=nil
+end
+
+function ProgressSync:_read_remote(book_id,chapters,owner,current,done)
+    if not self.make_remote_worker then return done(self:_fetch_remote(book_id,chapters,current)) end
+    local access=ReadAccess.capture(self.settings)
+    if not access or self.settings:is_cookie_configured() and not access.web then
+        return done(nil,'progress_access_unavailable')
+    end
+    local made,worker=pcall(self.make_remote_worker)
+    if not made or not worker then return done(nil,'progress_unavailable') end
+    owner.remote_worker,owner.remote_revision=worker,{revision=access.revision}
+    local function receive(result)
+        if owner.remote_worker~=worker or not current() then return end
+        owner.remote_worker,owner.remote_revision=nil,nil
+        if type(result)~='table' or result.book_id~=book_id then return done(nil,'progress_unavailable') end
+        if type(result.remote)=='table' and result.remote.book_id==book_id then return done(result.remote) end
+        done(nil,type(result.reason)=='string' and result.reason or 'progress_unavailable',access)
+    end
+    local ok,started=pcall(worker.start,worker,function()
+        -- The worker uses captured, non-persisting access and returns no credentials.
+        local remote,reason=self:_fetch_remote(book_id,chapters,nil,access)
+        return {book_id=book_id,remote=remote,reason=reason}
+    end,receive)
+    if not ok or not started then receive() end
 end
 
 function ProgressSync:_recovery_marker()
@@ -878,6 +914,7 @@ function ProgressSync:fetch_remote_checked(book_id,chapters,owner,is_current,cal
         if owner.remote_fetch_token~=token then return false end
         local valid=is_current() and self.is_online()
             and (not owner.recovery_deadline or self.now()<=owner.recovery_deadline)
+            and (not owner.remote_revision or ReadAccess.matches(self.settings,owner.remote_revision))
             and (not owner.recovery_access or ReadAccess.matches(self.settings,owner.recovery_access))
             and (not owner.recovery_marker or owner.recovery_marker==self:_recovery_marker())
         if not valid then
@@ -892,15 +929,14 @@ function ProgressSync:fetch_remote_checked(book_id,chapters,owner,is_current,cal
         self:cancel_remote_fetch(owner);callback(remote,reason)
     end
     local read
-    read=function(recovered)
-        if not current() then return end
-        local remote,reason,access=self:_fetch_remote(book_id,chapters,current)
+    local function read_completed(recovered,remote,reason,access)
         if not current() then return end
         if reason~='progress_web_expired' then finish(remote,reason);return end
         if recovered or not self.recovery then finish(nil,'progress_authentication_unavailable');return end
         owner.recovery_marker=self:_recovery_marker()
         if not owner.recovery_marker then finish(nil,'progress_authentication_unavailable');return end
-        self:checkpoint_local('progress_recovery')
+        self:checkpoint_for_lifecycle('progress_recovery')
+        if not current() then return end
         local deadline=self.now()+35
         owner.recovery_deadline=deadline
         owner.recovery_timeout=function()
@@ -916,12 +952,19 @@ function ProgressSync:fetch_remote_checked(book_id,chapters,owner,is_current,cal
             owner.recovery_access=fresh
             if owner.recovery_timeout and self.scheduler.unschedule then self.scheduler:unschedule(owner.recovery_timeout) end
             owner.recovery_timeout=nil
-            local resumed=self.run_online('progress_pull_recovered',function() if current() then read(true) end end,{silent_offline=true})
+            local resumed=self.run_online('progress_pull_recovered',function() if current() then read(true) end end,
+                {silent_offline=true,link_only=self.make_remote_worker~=nil})
             if not resumed and current() then finish(nil,'progress_unavailable') end
         end)
         if owner.remote_fetch_token==token then
             if started then owner.recovery=handle else finish(nil,'progress_authentication_unavailable') end
         end
+    end
+    read=function(recovered)
+        if not current() then return end
+        self:_read_remote(book_id,chapters,owner,current,function(remote,reason,access)
+            read_completed(recovered,remote,reason,access)
+        end)
     end
     read(false)
 end
@@ -1748,10 +1791,11 @@ function ProgressSync:_pull(options)
                 self.pull_job, self.pulling = nil, false
                 if not remote then
                     self.state = pull_error=='progress_no_chapter' and 'unverified' or 'error'
-                    self:_persist(context.book_id, {
+                    local saved=pcall(self._persist,self,context.book_id, {
                         last_pull_at = self.now(),
                         last_sync_error = tostring(pull_error),
                     })
+                    if not saved then self.notify('local_checkpoint_failed');return end
                     if options.manual or pull_error=='progress_authentication_unavailable' then
                         self.notify("pull_failed", { error = tostring(pull_error) })
                     end
@@ -1765,13 +1809,14 @@ function ProgressSync:_pull(options)
                     if options.manual then self.notify("local_unavailable", { error = reason }) end
                     return
                 end
-                self:_persist(context.book_id, {
+                local saved=pcall(self._persist,self,context.book_id, {
                     last_remote_position = remote,
                     -- A comparison can end without selecting either position.
                     last_local_position = not resume and local_position or nil,
                     last_pull_at = self.now(),
                     last_sync_error = false,
                 })
+                if not saved then self.state='error';self.notify('local_checkpoint_failed');return end
                 if CloudState.none(remote.no_chapter) or require('weread.lib.cb_initial_state').none(remote.no_chapter) then
                     self:_resolve_initial(local_position,remote,context,options)
                 else self:_resolve(local_position, remote, context, options) end
@@ -1816,7 +1861,7 @@ function ProgressSync:_pull(options)
             if ok and type(cancel)=='function' then job.cancel_catalog=cancel
             else catalog_done(false,'catalog_unavailable') end
         end
-    end, { silent_offline = true, link_only = local_position==nil })
+    end, { silent_offline = true, link_only = local_position==nil or self.make_remote_worker~=nil })
     if not started and self.pull_job == job then
         SourceWait.cancel(self,job)
         self.pull_job, self.pulling = nil, false
