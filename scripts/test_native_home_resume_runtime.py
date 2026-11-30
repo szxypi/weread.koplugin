@@ -6,10 +6,12 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import threading
 from urllib.parse import parse_qs, urlsplit
+import zlib
 
 import test_native_full_book_runtime as fixture
 from test_native_chapter_archive_runtime import plain_tar
@@ -26,6 +28,17 @@ TXT_BODY = ('\ufeff\t原文 & <tag>  \r\n\r' + '\r\n'.join(
     for index in range(100)))
 TXT_START_EXCERPT = 'The unique opening words of this synthetic TXT chapter.'
 TXT_START_BODY = TXT_START_EXCERPT + '\r\n' + TXT_BODY.removeprefix('\ufeff')
+
+
+def large_illustration():
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+
+    return (b'\x89PNG\r\n\x1a\n'
+            + chunk(b'IHDR', struct.pack('>IIBBBBB', 2, 2, 8, 0, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(b'\0\x40\x40' * 2))
+            + chunk(b'tEXt', b'Comment\0' + b'a' * (8 * 1024 * 1024))
+            + chunk(b'IEND', b''))
 
 
 class ResumeHandler(fixture.Handler):
@@ -318,6 +331,10 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                             case['path'] = str(standard_path)
                         if standard or fallback or mode.startswith('select_'):
                             case['standard'] = str(standard_path)
+                        if mode == 'paused_home_images':
+                            illustration = root / 'large.png'
+                            illustration.write_bytes(large_illustration())
+                            case['large_image'] = str(illustration)
                         try:
                             child = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_home_resume_probe.lua'),
                                                     str(REPO)], input=json.dumps(case), text=True,
@@ -358,7 +375,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
             return
         if paused_resume_only:
             print('PASS: home and Downloads recovered paused chapters and indexed positions, and rejected invalid catalogs at both sizes')
-            print('PASS: paused chapters repaired and reused verified offline illustrations at both sizes')
+            print('PASS: paused chapters repaired and reused verified offline illustrations, including images over 8 MiB, at both sizes')
             return
         if not read_entries_only:
             print('PASS: E-Ink recovery offers a checked standard download, cancels a slow check and reopens its saved page at both sizes')

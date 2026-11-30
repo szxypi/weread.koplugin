@@ -1534,31 +1534,9 @@ local function commit_file(part_path, path)
     return true
 end
 
-local function write_epub(path, entries, output, before_commit, durable)
-    if output then
-        -- KOReader's optional hash-based sidecars sample the beginning of the
-        -- EPUB. Give each independently published translation copy its own
-        -- nonce inside that sample, even if the text itself did not change.
-        local random=io.open('/dev/urandom','rb')
-        local nonce=random and random:read(16)
-        if random then random:close() end
-        if not nonce or #nonce~=16 then error('translation_fetch/package_failed',0) end
-        table.insert(entries,2,{name='META-INF/weread-translation-copy-id.txt',data=Crypto.sha256_hex(nonce),store=true})
-        local writer=require('weread.lib.epub_export_writer').new(output.fd)
-        local ok=pcall(function()
-            for _,entry in ipairs(entries) do
-                if entry.path or type(entry.data)~='string' then error('translation_fetch/package_failed',0) end
-                writer:add(entry.name,entry.data,#entry.data,entry.name=='mimetype' or entry.store==true)
-            end
-        end)
-        local closed=writer:close()
-        if not ok or not closed or not output:sync() then error('translation_fetch/package_failed',0) end
-        return
-    end
+local function write_standard_epub_part(part_path,entries)
     local Archiver = require("ffi/archiver")
     local archive = Archiver.Writer:new{}
-    local part_path = path .. ".part"
-    pcall(os.remove, part_path)
     if not archive:open(part_path, "epub") then
         error("failed to open archive for writing: " .. tostring(archive.err))
     end
@@ -1585,12 +1563,6 @@ local function write_epub(path, entries, output, before_commit, durable)
                     -- while leaving err unset. A real libarchive failure sets
                     -- err, so accept only this error-free EOF case.
                     if not added and archive.err == nil then added = true end
-                elseif entry.image_file then
-                    -- Write only this chapter's verified images and keep one
-                    -- image in memory at a time on low-memory readers.
-                    local data=assert(read_bounded_resource(entry.image_file,MAX_CHAPTER_IMAGE_BYTES),
-                        'could not read a saved chapter image')
-                    added = archive:addFileFromMemory(entry.name, data, mtime)
                 else
                     added = archive:addFileFromMemory(entry.name, entry.data or "", mtime)
                 end
@@ -1603,6 +1575,56 @@ local function write_epub(path, entries, output, before_commit, durable)
         pcall(os.remove, part_path)
         error(err or (not closed and close_result) or "failed to close EPUB", 0)
     end
+end
+
+local function write_illustrated_chapter_part(part_path,entries)
+    local maximum=require('weread.lib.source_archive').MAX_FILE_BYTES
+    local lease=assert(require('weread.lib.file_lease').open(part_path,{create=true,exclusive=true}))
+    local writer
+    local ok=pcall(function()
+        writer=require('weread.lib.epub_export_writer').new(lease.fd)
+        for _,entry in ipairs(entries) do
+            if entry.image_file then
+                writer:add_file(entry.name,entry.image_file,maximum,true)
+            elseif entry.path then
+                writer:add_file(entry.name,entry.path,PositionSource.MAX_BYTES)
+            else
+                writer:add(entry.name,entry.data,#entry.data,entry.name=='mimetype' or entry.store==true)
+            end
+        end
+    end)
+    local closed=not writer or writer:close()
+    local owned=lease:owns()
+    if owned and (not ok or not closed) then os.remove(part_path) end
+    lease:release()
+    if not ok or not closed or not owned then error('could not write saved chapter EPUB',0) end
+end
+
+local function write_epub(path, entries, output, before_commit, durable)
+    if output then
+        -- KOReader's optional hash-based sidecars sample the beginning of the
+        -- EPUB. Give each independently published translation copy its own
+        -- nonce inside that sample, even if the text itself did not change.
+        local random=io.open('/dev/urandom','rb')
+        local nonce=random and random:read(16)
+        if random then random:close() end
+        if not nonce or #nonce~=16 then error('translation_fetch/package_failed',0) end
+        table.insert(entries,2,{name='META-INF/weread-translation-copy-id.txt',data=Crypto.sha256_hex(nonce),store=true})
+        local writer=require('weread.lib.epub_export_writer').new(output.fd)
+        local ok=pcall(function()
+            for _,entry in ipairs(entries) do
+                if entry.path or type(entry.data)~='string' then error('translation_fetch/package_failed',0) end
+                writer:add(entry.name,entry.data,#entry.data,entry.name=='mimetype' or entry.store==true)
+            end
+        end)
+        local closed=writer:close()
+        if not ok or not closed or not output:sync() then error('translation_fetch/package_failed',0) end
+        return
+    end
+    local part_path=path..'.part'
+    pcall(os.remove,part_path)
+    if entries.illustrated_chapter then write_illustrated_chapter_part(part_path,entries)
+    else write_standard_epub_part(part_path,entries) end
     if durable then
         -- KOReader's archiver does not return libarchive's close status.
         -- Check the completed ZIP directory before replacing a readable copy.
@@ -1645,6 +1667,7 @@ local function append_asset_entries(entries, assets)
             end
             disk_dir = parent
         else
+            if asset.image_file then entries.illustrated_chapter=true end
             table.insert(entries, {
                 name = "OEBPS/" .. asset.href,
                 data = asset.data,

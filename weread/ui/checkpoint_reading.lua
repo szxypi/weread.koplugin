@@ -108,7 +108,7 @@ local function existing_copy(book,path,uid,version,xhtml,assets,css,source)
         [style_path]={maximum=math.max(1,#css),bytes=css},
     }
     for _,asset in ipairs(assets) do
-        wanted['OEBPS/'..asset.href]={maximum=Archive.MAX_MEMBER_BYTES,file=asset.image_file}
+        wanted['OEBPS/'..asset.href]={maximum=Archive.MAX_FILE_BYTES,file=asset.image_file}
     end
     if source then
         local Position=require('weread.lib.position_source')

@@ -4,6 +4,7 @@ local Catalog = require('weread.lib.chapter_catalog')
 local M = { MAX_ENTRIES = 1000000, MAX_MEMBERS = 8, MAX_MEMBER_BYTES = 8 * 1024 * 1024 }
 M.MAX_BATCH_MEMBERS = 4097
 M.MAX_BATCH_BYTES = 16 * 1024 * 1024
+M.MAX_FILE_BYTES = 512 * 1024 * 1024
 local compare_bytes
 local function byte_comparator(ffi)
     if compare_bytes == nil then
@@ -167,7 +168,8 @@ function M.verify_members(path, wanted, epub)
     for name,item in pairs(wanted) do
         count=count+1
         if type(name)~='string' or #name>1024 or type(item)~='table'
-            or type(item.maximum)~='number' or item.maximum%1~=0 or item.maximum<1 or item.maximum>M.MAX_MEMBER_BYTES
+            or type(item.maximum)~='number' or item.maximum%1~=0 or item.maximum<1
+            or item.maximum>(item.file and M.MAX_FILE_BYTES or M.MAX_MEMBER_BYTES)
             or item.size~=nil and (type(item.size)~='number' or item.size%1~=0 or item.size<0 or item.size>item.maximum)
             or item.bytes~=nil and (type(item.bytes)~='string' or #item.bytes>item.maximum)
             or item.file~=nil and (type(item.file)~='string' or item.file=='' or #item.file>4096 or item.file:find('[%z%c]'))

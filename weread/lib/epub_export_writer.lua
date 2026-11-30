@@ -43,6 +43,23 @@ function M:add(name,source,size,store)
     lib.archive_entry_free(entry)
     if not ok then fail() end
 end
+function M:add_file(name,path,maximum,store)
+    local info=require('libs/libkoreader-lfs').symlinkattributes(path)
+    if not info or info.mode~='file' or info.size<1 or info.size>maximum then fail() end
+    local file=io.open(path,'rb')
+    if not file then fail() end
+    local ok=pcall(function()
+        self:add(name,function()
+            local chunk,err=file:read(65536)
+            if err then fail() end
+            return chunk
+        end,info.size,store)
+        local extra,err=file:read(1)
+        if extra or err then fail() end
+    end)
+    local closed=file:close()
+    if not ok or not closed then fail() end
+end
 function M:close()
     local archive=self.archive;self.archive=nil
     if not archive then return true end
