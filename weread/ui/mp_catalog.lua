@@ -1,21 +1,20 @@
 -- Cancellable native MP refresh; one confirmed Web renewal may recover a login error.
 local Model=require('weread.lib.mp_catalog')
 local Content=require('weread.lib.content')
+local NetworkLink=require('weread.lib.network_link')
 local UIManager=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
 local M={}
-local function scope(host)
+local function scope(host,source)
     return {account=host.library_db and host.library_db:accountKey(),epoch=host.discovery_epoch or 0,
         document=host.ui and host.ui.document,file=host.ui and host.ui.document and host.ui.document.file,
-        session=host._reader_session_gen,cache=host.settings.cache_dir,api_key=host.settings:get('api_key','')}
+        session=host._reader_session_gen,cache=host.settings.cache_dir,api_key=host.settings:get('api_key',''),source=source}
 end
 local function context_current(host,owner)
-    return owner.account==(host.library_db and host.library_db:accountKey()) and owner.epoch==(host.discovery_epoch or 0)
+    return (not owner.source or host._mp_article_list_view==owner.source)
+        and owner.account==(host.library_db and host.library_db:accountKey()) and owner.epoch==(host.discovery_epoch or 0)
         and owner.document==(host.ui and host.ui.document) and owner.file==(host.ui and host.ui.document and host.ui.document.file)
         and owner.session==host._reader_session_gen and owner.cache==host.settings.cache_dir and owner.api_key==host.settings:get('api_key','')
-end
-local function current(host,owner,input)
-    return context_current(host,owner) and Model.matches(host.settings,input)
 end
 function M.cancel(host)
     local job=host.mp_catalog_job;host.mp_catalog_job=nil
@@ -24,23 +23,29 @@ function M.cancel(host)
     if job.web_request then require('weread.ui.web_renewal').cancel(host,job.web_request) end
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
 end
-local function restore(host,book)
+function M.network_disconnected(host)
+    local job=host.mp_catalog_job
+    if job then job.on_disconnect() end
+end
+local function restore(host,book,source)
+    if source then return end
     local cached=host:getCachedMPArticles(book.book_id)
     if type(cached)=='table' then host:showMPArticleList(book,cached) end
 end
-local function failed(host,book,kind)
-    restore(host,book)
+local function failed(host,book,kind,source)
+    restore(host,book,source)
     host:showInfo(kind=='verification' and _('WeRead may require verification for public-account access. Complete any verification on the WeRead website, or try again later. Cached articles remain available.')
         or kind=='login' and _('WeRead could not refresh the public-account credential. Please scan the QR code again.')
         or _('Could not refresh the article list. Saved articles are kept. Please check the network and try again.'))
 end
 function M.start(host,book,options)
     options=options or {}
-    local latest=options.latest==true
+    local latest,source=options.latest==true,options.source
+    if source and (host._mp_article_list_view~=source or host.busy_message) then return false end
+    if not NetworkLink.available(host) then host:showOffline(_(latest and 'Refresh latest article' or 'Refresh article list'));return false end
     if not host:requireLogin(true,false) then return false end
-    if not host:isNetworkConnected() then host:showOffline(_(latest and 'Refresh latest article' or 'Refresh article list'));return false end
-    host:closeWeReadUI()
-    local owner=scope(host)
+    if not source then host:closeWeReadUI() end
+    local owner=scope(host,source)
     local captured,input=pcall(Model.capture,host.settings,book)
     if not captured or not input then
         host:showInfo(_('Could not read the public-account credential. Please check your login.'));return false
@@ -48,11 +53,20 @@ function M.start(host,book,options)
     local selected={book_id=input.book_id,title=type(book.title)=='string' and book.title or _('Public Account'),
         author=book.author,cache_dir=Content.book_resolved_dir(host.settings,input.book_id,book)}
     local job={owner=owner,input=input,book=selected,started=os.time()};host.mp_catalog_job=job
+    local function target_current()
+        local record=host.settings:get('books',{})[input.book_id]
+        return context_current(host,owner) and (type(record)~='table' or not record.cache_dir
+            or record.cache_dir=='' or record.cache_dir==selected.cache_dir)
+    end
+    local function stop(kind)
+        M.cancel(host);failed(host,selected,kind,source)
+    end
+    job.on_disconnect=function()
+        if target_current() and (job.web_request or Model.matches(host.settings,input)) then stop()
+        else M.cancel(host) end
+    end
     host:showBusy(_('Loading articles…\nTap or press a key to cancel.'),function() if host.mp_catalog_job==job then M.cancel(host) end end)
     job.busy=host.busy_message
-    local function stop(kind)
-        M.cancel(host);failed(host,selected,kind)
-    end
     if not host.mp_catalog_worker then
         local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{scheduler=UIManager,codec=host.client,max_bytes=Model.MAX_RESULT} end)
         if not ok then stop();return false end;host.mp_catalog_worker=worker
@@ -64,24 +78,22 @@ function M.start(host,book,options)
     end,function(result)
         if host.mp_catalog_job~=job then return end
         local age=os.time()-job.started
-        if not current(host,owner,input) or age<0 or age>120 then M.cancel(host);return end
-        local latest_record=host.settings:get('books',{})[input.book_id]
-        if type(latest_record)=='table' and latest_record.cache_dir and latest_record.cache_dir~='' and latest_record.cache_dir~=selected.cache_dir then M.cancel(host);return end
+        if not target_current() or not Model.matches(host.settings,input) or age<0 or age>120 then M.cancel(host);return end
+        if not NetworkLink.available(host) then job.on_disconnect();return end
         if type(result)=='table' and result.ok~=true and result.kind=='login' and not job.renew_attempted then
             job.renew_attempted=true
             local started,request=require('weread.ui.web_renewal').run(host,{is_current=function()
-                local record=host.settings:get('books',{})[input.book_id]
-                return host.mp_catalog_job==job and context_current(host,owner)
-                    and (not record or not record.cache_dir or record.cache_dir==selected.cache_dir)
+                return host.mp_catalog_job==job and target_current()
             end},function(ok,reason)
                 if host.mp_catalog_job~=job then return end
                 if reason=='session_changed' then M.cancel(host);return end
+                if not NetworkLink.available(host) then job.on_disconnect();return end
                 if not ok then
-                    M.cancel(host);restore(host,selected)
+                    M.cancel(host);restore(host,selected,source)
                     host:showInfo(require('weread.ui.web_renewal').error_text(reason));return
                 end
                 local valid,fresh=pcall(Model.capture,host.settings,selected)
-                if not valid or not fresh or not context_current(host,owner) then M.cancel(host);return end
+                if not valid or not fresh or not target_current() then M.cancel(host);return end
                 input=fresh;job.input=fresh;job.started=os.time();job.web_request=nil;run()
             end)
             if host.mp_catalog_job==job then
@@ -101,7 +113,7 @@ function M.start(host,book,options)
         -- the pre-request book, so concurrent progress and pending intent survive.
         local saved=pcall(host.cacheMPArticles,host,input.book_id,articles,{latest=latest})
         if not saved then
-            restore(host,selected)
+            restore(host,selected,source)
             host:showInfo(_('Could not save the refreshed article list. Please check available storage.'));return
         end
         host:showMPArticleList(selected,articles)

@@ -2356,8 +2356,8 @@ function M:fetchMPArticles(book)
     return require('weread.ui.mp_catalog').start(self,book)
 end
 
-function M:fetchMPLatest(book)
-    return require('weread.ui.mp_catalog').start(self,book,{latest=true})
+function M:fetchMPLatest(book,source)
+    return require('weread.ui.mp_catalog').start(self,book,{latest=true,source=source})
 end
 
 function M:cancelMPArticleCatalog()
@@ -2430,7 +2430,7 @@ function M:showMPArticleList(book, articles)
                 if is_cached then
                     require('weread.ui.mp_record_recovery').open(self,book,article,cached_path)
                 else
-                    self:downloadMPArticleAndRead(book, article)
+                    self:downloadMPArticleAndRead(book, article, {source=menu})
                 end
             end),
         })
@@ -2463,7 +2463,7 @@ function M:showMPArticleList(book, articles)
         text = _("Refresh latest article"),
         callback = self:safeCallback(_("Refresh latest article"), function()
             if not current() then return end
-            self:fetchMPLatest(book)
+            self:fetchMPLatest(book,menu)
         end),
     })
     menu=self:showList(book.title or _("Public Account"), items, _("No articles."));self._mp_article_list_view=menu
@@ -2471,13 +2471,17 @@ function M:showMPArticleList(book, articles)
         local on_close=menu.onCloseWidget
         menu.onCloseWidget=function(instance,...)
             if self._mp_article_list_view==instance then self._mp_article_list_view=nil end
+            local catalog=self.mp_catalog_job
+            if catalog and catalog.owner.source==instance then self:cancelMPArticleCatalog() end
+            local download=self.mp_download_job
+            if download and download.owner.source==instance then self:cancelMPArticleDownload() end
             if on_close then return on_close(instance,...) end
         end
     end
 end
 
-function M:downloadMPArticleAndRead(book, article)
-    return require('weread.ui.mp_download').start(self,book,article)
+function M:downloadMPArticleAndRead(book, article, options)
+    return require('weread.ui.mp_download').start(self,book,article,options)
 end
 
 function M:cancelMPArticleDownload()

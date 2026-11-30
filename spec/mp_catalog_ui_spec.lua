@@ -42,6 +42,19 @@ end
 local host,book,deliver=fixture();expect(Catalog.start(host,book),'did not start');book.title='mutated';state.record.progress=.8;state.record.pending_upload_position.offset=12;deliver()
 expect(state.saves==1 and state.shown.rows==state.new and state.shown.book.title=='Captured' and not host.busy_message and not host.mp_catalog_job,'success lost snapshot or loading')
 expect(state.record.progress==.8 and state.record.pending_upload_position.offset==12,'fresh local state overwritten')
+host,book,deliver=fixture();local menu={page=3};host._mp_article_list_view=menu
+expect(Catalog.start(host,book,{latest=true,source=menu}) and host.discovery_epoch==0,'refresh closed its existing article list')
+state.offline=true;Catalog.network_disconnected(host);deliver()
+expect(state.cancelled and not state.shown and state.saves==0 and menu.page==3 and host._mp_article_list_view==menu
+    and not host.busy_message and not host.mp_catalog_job,'disconnect discarded the displayed catalog or applied a late result')
+state.offline=false;expect(Catalog.start(host,book,{latest=true,source=menu}),'reconnect could not refresh the retained list')
+deliver();expect(state.saves==1 and state.shown.rows==state.cached and #state.cached==2,'successful refresh from the retained list lost saved rows')
+host,book,deliver=fixture();Catalog.start(host,book);state.offline=true;deliver()
+expect(state.shown and state.shown.rows==state.cached and state.saves==0 and not host.busy_message,
+    'a late catalog result was saved after link loss')
+host,book,deliver=fixture();host._mp_article_list_view=menu;Catalog.start(host,book,{source=menu})
+host._mp_article_list_view={};deliver()
+expect(not state.shown and state.saves==0 and not host.mp_catalog_job,'a refresh reopened a closed source list')
 host,book,deliver=fixture();state.new={{reviewId='latest'}};expect(Catalog.start(host,book,{latest=true}),'latest request did not start')
 deliver();expect(state.latest and #state.cached==2 and state.cached[1].reviewId=='latest' and state.cached[2].reviewId=='old','latest lost saved articles')
 host,book,deliver=fixture();state.new={{reviewId='latest'}};Catalog.start(host,book,{latest=true})
@@ -80,4 +93,9 @@ host,book,deliver=fixture();Catalog.start(host,book);deliver(1,{ok=false,kind='l
 expect(state.renewals==1 and state.saves==0 and state.shown.rows==state.cached,'persistent login error renewed repeatedly')
 host,book,deliver=fixture();Catalog.start(host,book);deliver(1,{ok=false,kind='login'});local pending=state.renewal
 Catalog.cancel(host);pending.callback(true);expect(state.renewal_cancelled and #state.jobs==1 and state.saves==0,'cancelled renewal restarted catalog')
+host,book,deliver=fixture();host._mp_article_list_view=menu;Catalog.start(host,book,{source=menu})
+deliver(1,{ok=false,kind='login'});pending=state.renewal
+state.offline=true;Catalog.network_disconnected(host);state.offline=false;pending.callback(true)
+expect(state.renewal_cancelled and #state.jobs==1 and not state.shown and state.saves==0 and not host.busy_message,
+    'disconnect left a renewal running or rebuilt the saved article list')
 print('PASS: MP catalog UI scope, cancel, fallback and empty page ('..checks..' checks)')

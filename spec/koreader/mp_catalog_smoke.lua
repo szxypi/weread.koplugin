@@ -1,5 +1,5 @@
 -- Real first-page HTTP, large pipe, native lists and per-book file persistence.
-return function(plugin,count,flush,home,pump,control)
+return function(plugin,count,flush,home,pump,control,active)
     local UIManager=require('ui/uimanager')
     local Screen=require('device').screen
     local Content=require('weread.lib.content')
@@ -87,6 +87,22 @@ return function(plugin,count,flush,home,pump,control)
     assert(#menu.item_table==105 and #settings:get('books',{})[large.book_id].mp_articles==100,'large catalog pipe truncated rows')
     assert(menu.item_table[101].text==require('weread.lib.i18n').tr('First 100 articles loaded.') and menu.item_table[101].select_enabled==false,'first-page bound not visible')
     assert(menu.page_num>1);menu:onGotoPage(menu.page_num);UIManager:forceRePaint();Screen:shot(home..'/../evidence/mp-catalog-first-batch.png')
+    local latest_route='/api/mp/cover'
+    control{match=latest_route,status=503,times=1,delay=4}
+    local rows,page=menu.item_table,menu.page
+    local before=Settings:new():get('books',{})[large.book_id]
+    menu:onMenuSelect(rows[#rows]);pump(function() return active(latest_route) end)
+    assert(plugin._mp_article_list_view==menu and plugin.mp_catalog_job.owner.source==menu)
+    local loading=assert(plugin.busy_message)
+    plugin.isNetworkConnected=function() return false end;plugin:onNetworkDisconnected()
+    assert(active(latest_route) and plugin._mp_article_list_view==menu and menu.item_table==rows and menu.page==page
+        and UIManager:isWidgetShown(menu) and not UIManager:isWidgetShown(loading)
+        and not plugin.mp_catalog_job and not plugin.busy_message,'disconnect blocked or redrew the open catalog')
+    local saved_large=Settings:new():get('books',{})[large.book_id]
+    assert(#saved_large.mp_articles==100 and saved_large.mp_articles_time==before.mp_articles_time
+        and saved_large.mp_latest_only==before.mp_latest_only)
+    plugin.isNetworkConnected=connected;close_info()
+    pump(function() return not active(latest_route) end);control{match='',times=0,delay=0}
     -- Every ownership change cancels or discards the old result without a save.
     for _,change in ipairs({'dismiss','close','suspend','session','epoch','cookie','header','cache','move'}) do
         local sample=setup('900096');assert(plugin:fetchMPArticles(sample))
@@ -128,7 +144,7 @@ return function(plugin,count,flush,home,pump,control)
     assert(count('/web/login/renewal')==renewal+1 and count('/web/book/read')==writes and require('weread.lib.cookie').to_header(settings:get('cookies'))==cookies,'catalog changed credentials/cloud reading data')
     local report={result='PASS',synthetic_only=true,first_page_only=true,ui_heartbeat=true,http_in_child=true,
         cached_body_opened_after_title_change=true,fresh_progress_intent_preserved=true,new_settings_instance_catalog_readback=true,
-        offline_keeps_menu=true,malformed_missing_object_dates_and_oversize_preserve_cache=true,failed_refresh_restores_list=true,
+        offline_keeps_menu=true,disconnect_keeps_page_and_catalog=true,malformed_missing_object_dates_and_oversize_preserve_cache=true,failed_refresh_restores_list=true,
         valid_empty_page_label_and_persistence=true,valid_empty_catalog_reopens_offline=true,empty_page_does_not_delete_files=true,large_pipe_100_rows_and_native_pagination=true,
         first_batch_label_visible=true,cancel_close_suspend_session_epoch_cookie_header_cache_move_guards=true,
         http_429_no_retry=true,storage_error_fallback=true,native_key_dismiss_closes_window=true,returns_to_visible_reader=true,credential_renewals=1,login_recovery_bounded_once=true,account_data_writes=0}

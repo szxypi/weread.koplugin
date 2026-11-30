@@ -13,6 +13,15 @@ return function(plugin, count, flush_tasks, home, pump_until)
             source=ltn12.source.string(body),sink=ltn12.sink.null()}
         assert(code==200)
     end
+    local function active(route)
+        local chunks={}
+        local _,code=http.request{url=settings.mock_endpoint..'/__state',proxy=settings.mock_endpoint,sink=ltn12.sink.table(chunks)}
+        assert(code==200)
+        for url in pairs(client:json_decode(table.concat(chunks)).active_requests) do
+            if url:find(route,1,true) then return true end
+        end
+        return false
+    end
     local login=require("weread.lib.qr_login"):new({},client,settings)
     login.login_cookies={wr_fp="1234567890"}
     login:_complete_protocol({succeed=true,webLoginVid="900000",accessToken="mock-web-access"},login.generation)
@@ -91,7 +100,7 @@ return function(plugin, count, flush_tasks, home, pump_until)
     dofile(fixtures.."reader_link_smoke.lua")(plugin,count,flush_tasks,home,pump_until)
     dofile(fixtures.."notes_export_smoke.lua")(plugin,count,flush_tasks,home,pump_until)
     dofile(fixtures.."mp_cache_identity_smoke.lua")(plugin,count,flush_tasks,home,pump_until,assert_snapshot)
-    dofile(fixtures.."mp_download_smoke.lua")(plugin,count,flush_tasks,home,pump_until,assert_snapshot)
+    dofile(fixtures.."mp_download_smoke.lua")(plugin,count,flush_tasks,home,pump_until,assert_snapshot,control,active)
     dofile(fixtures.."mp_versions_smoke.lua")(plugin,count,flush_tasks,home,pump_until,control)
     dofile(fixtures.."mp_metadata_smoke.lua")(plugin,count,flush_tasks,home)
     dofile(fixtures.."shelf_membership_smoke.lua")(plugin,home)
@@ -99,7 +108,7 @@ return function(plugin, count, flush_tasks, home, pump_until)
     dofile(fixtures.."mp_recovery_smoke.lua")(plugin,count,flush_tasks,home,pump_until)
     dofile(fixtures.."mp_export_smoke.lua")(plugin,count,flush_tasks,home,pump_until,assert_snapshot)
     dofile(fixtures.."reader_context_smoke.lua")(plugin,count,flush_tasks,home)
-    dofile(fixtures.."mp_catalog_smoke.lua")(plugin,count,flush_tasks,home,pump_until,control)
+    dofile(fixtures.."mp_catalog_smoke.lua")(plugin,count,flush_tasks,home,pump_until,control,active)
     local renewals=count("/web/login/renewal")
     local mp_reads=count("/web/mp/articles")
     local auth_uid_reads=count("/api/auth/getLoginUid")

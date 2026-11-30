@@ -1,5 +1,5 @@
 -- Real fork, HTTP, exclusive staging, cancellation and generation-scoped images.
-return function(plugin,count,flush,home,pump,assert_snapshot)
+return function(plugin,count,flush,home,pump,assert_snapshot,control,active)
     local UIManager=require('ui/uimanager')
     local Screen=require('device').screen
     local lfs=require('libs/libkoreader-lfs')
@@ -69,6 +69,24 @@ return function(plugin,count,flush,home,pump,assert_snapshot)
     UIManager:scheduleIn(.1,function() plugin:cancelMPArticleDownload() end)
     pump(function() return not plugin.mp_download_job and not lfs.symlinkattributes(pending) end)
     assert(not opened and read(path)==previous and read(root..'/'..relative)==old_bitmap,'cancel changed previous body or image')
+    local article_route='/web/mp/content'
+    local connected=plugin.isNetworkConnected
+    plugin:showMPArticleList(book,{article,{reviewId='disconnect-fixture',title='未下载的合成文章'}})
+    local menu=assert(plugin._mp_article_list_view);local rows,page=menu.item_table,menu.page
+    control{match=article_route,status=503,times=1,delay=4}
+    menu:onMenuSelect(rows[2]);pump(function() return active(article_route) end)
+    local interrupted=assert(plugin.mp_download_job)
+    assert(interrupted.owner.source==menu and plugin._mp_article_list_view==menu and UIManager:isWidgetShown(menu))
+    plugin.isNetworkConnected=function() return false end;plugin:onNetworkDisconnected()
+    assert(active(article_route) and not plugin.busy_message and not plugin.mp_download_job
+        and menu.item_table==rows and menu.page==page and plugin._mp_article_list_view==menu and not opened)
+    pump(function() return not lfs.symlinkattributes(interrupted.stage.directory) end)
+    assert(not Identity.valid(book.cache_dir,interrupted.input.key) and read(path)==previous
+        and read(root..'/'..relative)==old_bitmap,'interrupted download damaged or published saved files')
+    close_info();menu:onMenuSelect(rows[1]);pump(function() return not plugin.mp_records_job end)
+    assert(opened==path and not plugin.mp_download_job,'the saved article could not open from the retained offline list')
+    plugin.isNetworkConnected=connected
+    pump(function() return not active(article_route) end);control{match='',times=0,delay=0}
     -- Closing, suspending and changing ownership must invalidate results.
     for _,change in ipairs({'close','suspend','session','epoch','ticket','cache'}) do
         local job=start();local directory=job.stage.directory
@@ -137,7 +155,7 @@ return function(plugin,count,flush,home,pump,assert_snapshot)
     assert(count('/web/book/read')==writes and count('/web/login/renewal')==renewals,'background article wrote reading data or renewed credentials')
     local report={result='PASS',synthetic_only=true,record_json_order_only_changed=order_only,ui_heartbeat=true,http_in_child=true,anonymous_cdn=true,
         images_streamed_and_deduplicated=true,cre_rendered_body=true,generation_images_in_epub=true,
-        cancel_preserves_old_body_and_images=true,close_suspend_session_epoch_auth_config_guard=true,
+        cancel_preserves_old_body_and_images=true,disconnect_keeps_list_and_saved_article=true,close_suspend_session_epoch_auth_config_guard=true,
         failed_publish_preserves_old_generation=true,concurrent_file_replacement_preserved=true,
         replacement_stage_body_preserved=true,replaced_stage_root_preserved=true,invalid_receipts_rejected=true,symlink_cleanup_does_not_follow=true,
         successful_refresh_retains_prior_images=true,metadata_failure_keeps_complete_cache=true,local_progress_intent_preserved=true,account_data_writes=0,credential_renewals=0}

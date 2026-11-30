@@ -42,6 +42,19 @@ end
 local host,deliver=fixture();expect(Download.start(host,{},{}),'start failed');deliver()
 expect(state.commits==1 and state.opened and not host.mp_download_job and not host.busy_message,'completed job not opened')
 expect(state.books.MP_WXS_1.progress==.4 and state.books.MP_WXS_1.pending_upload_position.offset==12 and state.books.MP_WXS_1.cache_dir=='/cache/book','progress or intent overwritten')
+host,deliver=fixture();local menu={page=3};host._mp_article_list_view=menu
+expect(Download.start(host,{},{},{source=menu}) and host.discovery_epoch==0,'download closed its article list')
+state.running=true;state.offline=true;Download.network_disconnected(host);deliver()
+expect(state.cancelled and not host.mp_download_job and not host.busy_message and not state.opened and state.commits==0
+    and state.cleanups==0 and state.closed==1 and host._mp_article_list_view==menu and menu.page==3,
+    'disconnect committed an incomplete article, discarded the list or deleted a running stage')
+state.running=false;state.pending()
+expect(state.cleanups==1 and state.notice,'interrupted work did not clean up or indicate the failed download')
+state.offline=false;expect(Download.start(host,{},{},{source=menu}),'reconnect could not retry from the retained list')
+deliver();expect(state.commits==1 and state.opened and not host.mp_download_job,'retry from the retained list did not open the saved article')
+host,deliver=fixture();host._mp_article_list_view=menu;Download.start(host,{},{},{source=menu})
+host._mp_article_list_view={};deliver()
+expect(not state.opened and state.commits==0 and state.cleanups==1,'a closed list opened a stale download')
 for _,change in ipairs({'account','epoch','document','file','session','auth','cache','move','timeout'}) do
     host,deliver=fixture();Download.start(host,{},{})
     if change=='account' then state.account='two' elseif change=='epoch' then host.discovery_epoch=9
@@ -79,6 +92,10 @@ host,deliver=fixture();Download.start(host,{},{});deliver(1,{ok=false,kind='logi
 expect(not state.opened and state.renewals==1 and state.cleanups==2,'persistent login failure looped or kept staging')
 host,deliver=fixture();Download.start(host,{},{});deliver(1,{ok=false,kind='login'});local pending=state.renewal
 Download.cancel(host);pending.callback(true);expect(state.renewal_cancelled and #state.jobs==1 and not state.opened,'cancelled renewal restarted download')
+host,deliver=fixture();Download.start(host,{},{});deliver(1,{ok=false,kind='login'});pending=state.renewal
+state.offline=true;Download.network_disconnected(host);state.offline=false;pending.callback(true)
+expect(state.renewal_cancelled and #state.jobs==1 and not host.mp_download_job and not state.opened and state.cleanups==1,
+    'disconnect restarted renewal or published a partial article')
 host,deliver=fixture();Download.start(host,{},{});deliver(1,{ok=false,kind='login'});state.target_changed=true;state.renewal.callback(true)
 expect(not host.mp_download_job and not state.opened and state.commits==0 and #state.jobs==1 and state.cleanups==2,'renewal rebased onto a concurrently replaced cache')
 host,deliver=fixture();state.running=true;state.throw_after_job=true
