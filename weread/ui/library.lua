@@ -3477,7 +3477,7 @@ local function resolve_cached_read(host,book,options,stamp)
     local confirmed_missing_uid=options and options.confirmed_missing_uid
     local claims=require('weread.lib.chapter_cache_claim')
     local Reading=require('weread.ui.book_reading')
-    local resume_catalog,resume_idx
+    local resume_target,resume_catalog,resume_idx
     local unusable_shared=false
     local function body_readable(path,uid,proof)
         local chapters=checked_bodies[path]
@@ -3506,8 +3506,16 @@ local function resolve_cached_read(host,book,options,stamp)
         if damaged then return {reason='damaged_cache'} end
         return {}
     end
-    local function selected(path)
-        return {path=path,stamp=stamps[path],resume_catalog=resume_catalog,resume_idx=resume_idx}
+    local function selected(path,uid)
+        local result={path=path,stamp=stamps[path],resume_catalog=resume_catalog,resume_idx=resume_idx}
+        if stamp and uid then
+            result.repair_candidate=require('weread.ui.checkpoint_reading').illustration_repair_candidate(host,book,uid,path)
+            if result.repair_candidate then
+                result.uid=uid
+                if uid~=resume_target then result.resume_idx=nil end
+            end
+        end
+        return result
     end
     local function exact_chapter_path(uid)
         for _,path in ipairs({ReadAccess.cached_chapter_candidates(cached_chapters,uid)}) do
@@ -3520,9 +3528,8 @@ local function resolve_cached_read(host,book,options,stamp)
     if account==nil and host.progress_sync and host.progress_sync._account_key then account=host.progress_sync:_account_key() end
     local function exact_uid(catalog,load_catalog)
         if not stamp then return Reading.resume_uid(catalog,book,account,load_catalog) end
-        local uid
-        uid,resume_catalog,resume_idx=require('weread.ui.checkpoint_reading').resume_uid(host,book,account,stamp)
-        return uid
+        resume_target,resume_catalog,resume_idx=require('weread.ui.checkpoint_reading').resume_uid(host,book,account,stamp)
+        return resume_target
     end
     local function missing(uid)
         return {reason='resume_not_cached',uid=uid,resume_catalog=resume_catalog,resume_idx=resume_idx}
@@ -3571,7 +3578,7 @@ local function resolve_cached_read(host,book,options,stamp)
             local combined=uid and claims.combined(book,full_path,claim_cache)
             if combined and not combined.items['chapter_'..uid] then
                 local target=exact_chapter_path(uid)
-                if target then return selected(target) end
+                if target then return selected(target,uid) end
                 if uid~=confirmed_missing_uid then return missing(uid) end
             elseif combined then
                 full_readable=body_readable(full_path,uid,combined)
@@ -3603,7 +3610,7 @@ local function resolve_cached_read(host,book,options,stamp)
     if options and options.prefer_exact then
         local uid=exact_uid(chapters,load_chapters)
         local target=uid and exact_chapter_path(uid)
-        if target then return selected(target) end
+        if target then return selected(target,uid) end
         if uid and uid~=confirmed_missing_uid then
             local ambiguous_target=unusable_shared
             for _id,path in pairs(cached_chapters) do
@@ -3626,18 +3633,18 @@ local function resolve_cached_read(host,book,options,stamp)
         local function cached_at(index)
             local chapter = chapters[index]
             local uid = tostring(chapter.chapterUid or chapter.chapterId or index)
-            return exact_chapter_path(uid)
+            return exact_chapter_path(uid),uid
         end
         if length>0 then
             target_index=math.min(target_index or 1,length)
-            local path=cached_at(target_index)
+            local path,uid=cached_at(target_index)
             for distance=1,math.max(target_index-1,length-target_index) do
                 if path then break end
                 local before,after=target_index-distance,target_index+distance
-                if before>=1 then path=cached_at(before) end
-                if not path and after<=length then path=cached_at(after) end
+                if before>=1 then path,uid=cached_at(before) end
+                if not path and after<=length then path,uid=cached_at(after) end
             end
-            if path then return selected(path) end
+            if path then return selected(path,uid) end
         end
     end
 
@@ -3655,7 +3662,7 @@ local function resolve_cached_read(host,book,options,stamp)
             end
         end
     end
-    if fallback then return selected(fallback.path) end
+    if fallback then return selected(fallback.path,fallback.uid) end
     return unavailable()
 end
 
@@ -3692,9 +3699,18 @@ function M:openCachedReading(book,view,origin,options,on_miss)
     local has_claim=book.cached_full_book or book.cached_file or type(book.cached_chapters)=='table' and next(book.cached_chapters)
     if has_claim and self.client and owner then
         local Open=require('weread.ui.cached_book_open')
+        local function open(host,fresh,result,current)
+            local function read_copy() return apply_cached_read(host,fresh,result,current) end
+            if result.repair_candidate then
+                if not current() then return false end
+                if require('weread.ui.checkpoint_reading').resume(host,fresh,result.uid,view,origin,read_copy,
+                    result.resume_catalog,result.resume_idx,result.repair_candidate) then return true end
+            end
+            return read_copy()
+        end
         return Open.start(self,book,view,origin,function(stamp)
             return resolve_cached_read(self,book,options,stamp)
-        end,apply_cached_read,on_miss)
+        end,open,on_miss)
     end
     local opened,reason,uid=self:openBookForReading(book,true,options)
     return opened or on_miss(reason,uid)

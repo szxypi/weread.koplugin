@@ -357,6 +357,35 @@ local function load_chapter(host,metadata,id,uid,candidate,dir,current,allow_pre
     if html then return target,chapter,html,assets,css,source,resolved end
 end
 
+-- An EPUB previously generated from a paused chapter can pass the usual
+-- container and text checks even when its illustrations no longer match.
+function M.illustration_repair_candidate(host,book,uid,path)
+    if not path:match('%-saved%-[0-9a-f]+%.epub$') then return end
+    local id=Access.display_book_id(book.book_id or book.bookId)
+    if not id or not Access.book_id(uid) then return end
+    local dir=root(host,book)
+    if not Cache.is_saved_copy(path,dir,id,uid) or not M.has_workspace(host,book) then return end
+    local scope=host.settings:get_auth_scope()
+    if not scope then return end
+    local lease=Operations.open(dir,false)
+    if not lease then return end
+    local function current() return host.settings:auth_scope_matches(scope) and lease:owns() end
+    local ok,result=pcall(function()
+        for _,candidate in ipairs(M.find(host,id,uid,scope,current) or {}) do
+            if not current() then return end
+            local target,chapter,html,assets,css,_,source=load_chapter(host,book,id,uid,candidate,dir,current)
+            if target and #assets>0 then
+                local rendered=Content.single_chapter_xhtml(target.book,chapter,html)
+                if existing_copy(target.book,path,uid,target.plan.version,rendered,assets,css,source) then return end
+                if existing_copy(target.book,path,uid,target.plan.version,rendered,{},css,source) then return candidate end
+            end
+        end
+    end)
+    local live=current()
+    lease:release()
+    if ok and live then return result end
+end
+
 function M.open(host,metadata,uid,candidates,current,options)
     options=options or {}
     local allow_previous_version=options.previous_version==true and not options.bind and not options.on_ready
@@ -496,7 +525,7 @@ function M.open(host,metadata,uid,candidates,current,options)
 end
 -- Recover the exact chapter before offering another cached chapter or an
 -- online download. Seeking is enabled only for a matching local text point.
-function M.resume(host,book,uid,view,origin,on_unavailable,known_catalog,known_index)
+function M.resume(host,book,uid,view,origin,on_unavailable,known_catalog,known_index,checked_candidate)
     local db=host.library_db
     if not host.client or not db or not db.getProfileState then return false end
     local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
@@ -515,13 +544,7 @@ function M.resume(host,book,uid,view,origin,on_unavailable,known_catalog,known_i
     end
     if not current() then return false end
     local Resume=require('weread.ui.read_resume')
-    Open.start(host,owner,current,function()
-        local target,source,index=Access.book_id(uid),known_catalog,known_index
-        if not target then target,source,index=M.resume_uid(host,book,account,Open.stamp) end
-        if not target then return end
-        local candidates=M.find(host,id,target,scope,current)
-        if candidates then return {uid=target,candidates=candidates,source=source,index=index} end
-    end,function(result)
+    local function open_resume(result)
         if not result or not result.candidates then return on_unavailable() end
         local position=Resume.from_book(book,account)
         if position and position.chapter_uid~=result.uid then position=nil end
@@ -553,7 +576,18 @@ function M.resume(host,book,uid,view,origin,on_unavailable,known_catalog,known_i
                 return host:openFile(path,nil,latest,function() return current() and matching_book(restored) end,position)
             end,
         })
-    end,{max_bytes=65536,message=_('Checking saved chapters…')})
+    end
+    if checked_candidate then
+        open_resume({uid=uid,candidates={checked_candidate},source=known_catalog,index=known_index})
+    else
+        Open.start(host,owner,current,function()
+            local target,source,index=Access.book_id(uid),known_catalog,known_index
+            if not target then target,source,index=M.resume_uid(host,book,account,Open.stamp) end
+            if not target then return end
+            local candidates=M.find(host,id,target,scope,current)
+            if candidates then return {uid=target,candidates=candidates,source=source,index=index} end
+        end,open_resume,{max_bytes=65536,message=_('Checking saved chapters…')})
+    end
     return true
 end
 

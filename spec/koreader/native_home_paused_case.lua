@@ -8,14 +8,14 @@ return function(input,id,host,pump)
     require('ui/network/manager').isConnected=function() return false end
     local mixed=input.mode=='paused_downloads_mixed'
     local indexed=input.mode:match('^paused_home_index')~=nil
+    local illustrated=input.large_image~=nil
     local incomplete=input.mode=='paused_home_index_incomplete'
     local ambiguous=input.mode=='paused_home_index_ambiguous'
     local no_weights=input.mode=='paused_home_index_no_weights'
-    local competing=input.mode=='paused_home_index_competing' or no_weights
+    local competing=input.mode=='paused_home_index_competing' or no_weights or illustrated and indexed
     local changed=input.mode=='paused_home_index_changed'
     local selected=input.mode=='paused_home_selected' or incomplete or input.mode=='paused_home_index_selected' or mixed
     local damaged=input.mode=='paused_home_damaged'
-    local illustrated=input.mode=='paused_home_images'
     local scope=assert(host.settings:get_auth_scope())
     local record=assert(host.settings:get_book(id))
     local pointer=assert(record.native_home_resume)
@@ -89,14 +89,20 @@ return function(input,id,host,pump)
             image=decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGNwcGBwcAAAAwYBAesR74MAAAAASUVORK5CYII=')
             image_path=workspace.asset_dir..'/'..image_name
             local file=assert(io.open(image_path,'wb'));assert(file:write(image));assert(file:close())
-            rendered=rendered..'<img src="../images/'..image_name..'" alt="Illustration"/>'
+            local images='<img src="../images/'..image_name..'" alt="Illustration"/>'
             large_path=workspace.asset_dir..'/large.png'
             assert(os.rename(assert(input.large_image),large_path))
-            rendered=rendered..'<img src="../images/large.png" alt="Large illustration"/>'
+            images=images..'<img src="../images/large.png" alt="Large illustration"/>'
             web_images=assert(require('weread.lib.web_image_receipt').stage(workspace,
                 {{href='images/'..image_name,path=image_path,media_type='image/png'},
                  {href='images/large.png',path=large_path,media_type='image/png'}}))
-            rendered='<html><body>'..rendered..'</body></html>'
+            if indexed then
+                rendered=exact_body:gsub('</body>',images..'</body>',1)
+                record.pending_upload_position.source_position.raw_sha256=require('weread.lib.crypto').sha256_hex(rendered)
+                host.settings:set('books',books);assert(host.settings:flush())
+            else
+                rendered='<html><body>'..rendered..images..'</body></html>'
+            end
             local source=assert(Source.capture(record,chapter,rendered,'web_xhtml'))
             source_receipt=assert(Content.store_position_source(workspace,record,chapter,source))
         end
@@ -163,27 +169,44 @@ return function(input,id,host,pump)
     local function book_row(view)
         for _,book in ipairs(view.books) do if book.bookId==id then return book end end
     end
-    if illustrated then
+    local function verify_images(path)
+        assert(path~=old_copy,'offline resume reused an EPUB with stale illustrations')
+        local Archive=require('weread.lib.source_archive')
+        local image_entry='OEBPS/images/'..image_name
+        local members=assert(Archive.read(path,{[image_entry]=#image}))
+        assert(members[image_entry]==image,'repaired chapter did not include the verified illustration')
+        assert(Archive.verify_members(path,{['OEBPS/images/large.png']={maximum=Archive.MAX_FILE_BYTES,file=large_path}},true),
+            'repaired chapter did not include the verified large illustration')
+    end
+    if illustrated and not indexed then
         local Checkpoint=require('weread.ui.checkpoint_reading')
         local candidates=assert(Checkpoint.find(host,id,uid,scope,live))
         local repaired
         Checkpoint.open(host,record,uid,candidates,live,{on_ready=function(path) repaired=path end})
         pump(function() return repaired or message end)
-        assert(repaired and repaired~=old_copy,message or 'paused chapter reused an EPUB with stale illustrations')
-        local Archive=require('weread.lib.source_archive')
-        local image_entry='OEBPS/images/'..image_name
-        local members=assert(Archive.read(repaired,{[image_entry]=#image}))
-        assert(members[image_entry]==image,'repaired chapter did not include the verified illustration')
-        assert(Archive.verify_members(repaired,{['OEBPS/images/large.png']={maximum=Archive.MAX_FILE_BYTES,file=large_path}},true),
-            'repaired chapter did not include the verified large illustration')
+        verify_images(assert(repaired,message))
         Checkpoint.open(host,record,uid,candidates,live)
         pump(function() return Reader.instance or message end)
         assert(Reader.instance and Reader.instance.document.file==repaired,message or 'verified EPUB was not reused')
         assert(require('weread.lib.source_dom').open(Reader.instance.document,id,uid))
     elseif indexed then
-        host:showHome()
+        local shelf=input.mode=='paused_home_index_images_shelf'
+        if shelf then
+            host:applyShelfSnapshot({{bookId=id,title=record.title,author=record.author}},{})
+            host:showShelfView('books',nil,nil,{skip_cover_fetch_once=true,skip_progress_fetch_once=true})
+        else
+            host:showHome()
+        end
         local view=assert(host.shelf_view)
-        view.on_select(assert(book_row(view)))
+        local row=assert(book_row(view))
+        if shelf then
+            view.on_hold(row)
+            local read=assert(view._shelf_popup).buttons[1][1]
+            assert(read.text==tr('Read now'))
+            read.callback()
+        else
+            view.on_select(row)
+        end
         pump(function() return Reader.instance or host._book_detail_view or message end)
         if incomplete or ambiguous or changed then
             assert(not Reader.instance,'unverified chapter index was used as an exact match')
@@ -248,6 +271,7 @@ return function(input,id,host,pump)
         end
         local reader=assert(Reader.instance,message)
         assert(reader.document.file~=input.path and reader.document.file~=input.alternative)
+        if illustrated and indexed then verify_images(reader.document.file) end
         assert(#assert(reader.document:findAllText(marker,false,0,4,false,0))==1)
         if exact_offset then
             local reference=assert(require('weread.lib.source_dom').open(reader.document,id,uid))
