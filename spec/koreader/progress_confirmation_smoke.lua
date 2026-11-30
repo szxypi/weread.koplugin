@@ -19,12 +19,13 @@ return function(reader, plugin, pump, shot, clean_popups)
         return result
     end
     local book_id = assert(plugin:detectWeReadBook())
-    local function choose_local()
+    local function choose_local(before_choice)
         clean_popups(reader)
         assert(plugin:onWeReadSyncProgress())
         pump(function() return not plugin.progress_sync.pulling end)
         local choice = UI:getTopmostVisibleWidget()
         if choice and choice.cancel_text == require("weread.lib.plugin_util").tr("Keep KOReader progress") then
+            if before_choice then before_choice() end
             choice.cancel_callback(); UI:close(choice)
         end
     end
@@ -105,6 +106,42 @@ return function(reader, plugin, pump, shot, clean_popups)
     sync()
     assert(plugin.progress_sync.verified and not plugin.source_dispatch:pending(book_id),'manual recheck did not recover')
     local same = require("weread.lib.position_mapper").same_position
+    for _i,stage in ipairs({'verification','intent'}) do
+        request('/__control',{progress_confirmation='noack'})
+        reader.rolling:onGotoPage(reader:getCurrentPage()==1 and reader.document:getPageCount() or 1)
+        sync()
+        local old=assert(plugin.settings:get_book(book_id).source_dispatch)
+        request('/__control',{progress_confirmation='plain'})
+        reader.rolling:onGotoPage(reader:getCurrentPage()==1 and reader.document:getPageCount() or 1)
+        local page=reader.document:getXPointer()
+        local before=writes()
+        local persist,blocked=plugin.settings.patch_reading_state,false
+        local called=pcall(choose_local,function()
+            function plugin.settings:patch_reading_state(id,patch)
+                if stage=='verification' and patch.verified_source=='local_selected'
+                    or stage=='intent' and patch.pending_upload_position and patch.last_local_position then
+                    blocked=true
+                    return false,'synthetic unavailable storage'
+                end
+                return persist(self,id,patch)
+            end
+        end)
+        plugin.settings.patch_reading_state=persist
+        assert(called and blocked,'storage failure escaped the keep-local button: '..stage)
+        local journal=assert(plugin.settings:get_book(book_id).source_dispatch)
+        assert(journal.id==old.id and not plugin.progress_sync.verified and not plugin.progress_sync.uploading
+            and writes()==before and reader.document:getXPointer()==page,
+            'failed local choice changed the page, journal or cloud: '..stage)
+        local message=assert(UI:getTopmostVisibleWidget())
+        assert(message.text==require('weread.lib.plugin_util').tr(
+            'Could not save the local reading progress. Check the device storage before syncing again.'),
+            'storage failure did not explain how to retry: '..stage)
+        plugin:onNetworkConnected()
+        assert(writes()==before and plugin.source_dispatch:pending(book_id),'reconnect replayed the write: '..stage)
+        sync()
+        assert(plugin.progress_sync.verified and not plugin.source_dispatch:pending(book_id),
+            'explicit sync did not recover after storage came back: '..stage)
+    end
     local function move_during_readback(mode, fail_save)
         request('/__control',{progress_confirmation=mode})
         reader.rolling:onGotoPage(reader:getCurrentPage()==1 and reader.document:getPageCount() or 1)
@@ -216,5 +253,6 @@ return function(reader, plugin, pump, shot, clean_popups)
         cases = cases, automatic_write_retries = 0, authorization_posts = 0, native_location_preserved = true,
         pending_intent_preserved = true, explicit_recheck_recovered = true, background_slow_upload=true,
         disconnect_cancels_upload=true, movement_with_unconfirmed_upload=true,
-        checkpoint_retried_after_failed_result_save=true }); out:close()
+        checkpoint_retried_after_failed_result_save=true,
+        failed_local_choice_preserved_old_dispatch=true }); out:close()
 end

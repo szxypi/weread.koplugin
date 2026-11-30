@@ -791,6 +791,16 @@ function ProgressSync:_clear_verified(reason, memory_only)
     return true
 end
 
+function ProgressSync:_sync_save_failed(scope, notice, data)
+    if not self:_session_current(scope) then return end
+    self:_clear_verified('local_save_failed', true)
+    self.dirty, self.state = true, 'error'
+    -- A protected offline resume still owns its saved page. It can retry the
+    -- explicit comparison without replacing that checkpoint first.
+    if not self.file_resume then self.lifecycle_checkpoint_pending = true end
+    if notice then pcall(self.notify, notice, data) end
+end
+
 function ProgressSync:_fetch_remote(book_id, chapters, is_current, captured)
     local gateway_configured, web_configured, access
     if captured then
@@ -1106,7 +1116,9 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
     if local_resume and (not self:_file_resume_current(local_resume) or local_resume.scope.book_id~=book_id
         or not show_result or close_token or interval_cycle
         or reason~='explicit_local_choice' and reason~='explicit_first_sync') then return false end
-    if self.source_dispatch and self.source_dispatch:pending(book_id) then return false end
+    local pending_dispatch = self.source_dispatch and self.source_dispatch:pending(book_id)
+    if pending_dispatch and (reason~='explicit_local_choice' or not show_result
+        or close_token or interval_cycle or initial_remote) then return false end
     local cb_first=cb_book(book_id) and initial_remote
         and require('weread.lib.cb_initial_state').expected_remote(initial_remote,book_id)~=nil
     if initial_remote and (reason~='explicit_first_sync' or not show_result or close_token or interval_cycle or not self.prepare_upload
@@ -1118,14 +1130,20 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
     local scope = self:_scope()
     scope.book_id = book_id
     if not scope.account then return false end
-    local start_live = self:_session_current(scope) and (self:capture_local() or self.local_position or position) or nil
+    local session_active = self:_session_current(scope)
+    if pending_dispatch and not session_active then return false end
+    local start_live = session_active and (self:capture_local() or self.local_position or position) or nil
     local start_view = start_live and self:_viewport(self.get_document()) or nil
-    self:_persist(book_id, {
+    local intent_saved = pcall(self._persist, self, book_id, {
         last_local_position = position,
         pending_upload_position = position,
-        pending_upload_reason = reason or "unspecified",
+        pending_upload_reason = pending_dispatch and 'upload_readback_unconfirmed' or reason or "unspecified",
         pending_upload_account = scope.account,
     })
+    if not intent_saved then
+        self:_sync_save_failed(scope, show_result and 'local_checkpoint_failed')
+        return false
+    end
     if local_resume then self.file_resume=nil end
     local cb_manual=cb_book(book_id) and reason=='explicit_local_choice' and show_result==true
         and not close_token and not interval_cycle and not initial_remote and self.source_dispatch
@@ -1152,6 +1170,12 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
         if show_result then self.notify("offline", {}) end
         return false
     end
+    -- An explicit replacement can retire the older uncertain dispatch only
+    -- once the new local intent is durable and the upload can proceed.
+    if pending_dispatch and not self.source_dispatch:resolve(book_id) then
+        self:_sync_save_failed(scope, 'local_checkpoint_failed')
+        return false
+    end
     self.uploading = true
     if self:_session_current(scope) then self.state = "uploading" end
     local job = { scope = scope, book_id = book_id, interval_cycle=interval_cycle }
@@ -1175,12 +1199,6 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
         -- not movement when the original anchor remains visible.
         return not ReaderPosition.layout_changed(start_view,view)
             or start_view.xpointer and not ReaderPosition.contains_anchor(document,view,start_view.xpointer)
-    end
-    local function result_save_failed(active, notice, data)
-        self:_clear_verified('local_save_failed', true)
-        self.dirty, self.state = true, 'error'
-        if active then self.lifecycle_checkpoint_pending = true end
-        if notice then pcall(self.notify, notice, data) end
     end
     local attempts = 0
     local attempt, finish
@@ -1272,7 +1290,7 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
                     -- Keep the native verified receipt: the sender accepts it
                     -- only when this callback returns normally. Do not write
                     -- another reading-state patch while storage is failing.
-                    result_save_failed(active, cb_first and 'upload_initial_save_failed' or 'upload_local_save_failed',
+                    self:_sync_save_failed(scope, cb_first and 'upload_initial_save_failed' or 'upload_local_save_failed',
                         {acknowledged=outcome.acknowledged==true})
                     if cb_first or job.background_web then return end
                     error('native_position/local_save_failed',0)
@@ -1292,7 +1310,7 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
                         local marked=pcall(self._mark_verified,self,book_id,'cb_upload_confirmed',position,self.remote_position,
                             (moved or not unchanged) and live or nil)
                         if not marked or not self.verified then
-                            result_save_failed(active, show_result
+                            self:_sync_save_failed(scope, show_result
                                 and (cb_first and 'upload_initial_save_failed' or 'upload_local_save_failed') or nil,
                                 {acknowledged=true})
                             return
@@ -1388,7 +1406,12 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
                     local saved=self.get_book(book_id) or {}
                     local own=ProgressReadback.same_intent(saved.pending_upload_position,position)
                     position.source_position=copy(plan.source_position)
-                    if own then self:_persist(book_id,{pending_upload_position=position,last_local_position=position}) end
+                    if own and not pcall(self._persist,self,book_id,{pending_upload_position=position,last_local_position=position}) then
+                        self.upload_job,self.uploading=nil,false
+                        if plan.release then plan.release() end
+                        self:_sync_save_failed(scope, show_result and 'local_checkpoint_failed')
+                        return
+                    end
                     -- A source point can become available while this same
                     -- viewport is being prepared. Bind it to the starting
                     -- snapshot only when both the original intent and the
@@ -1451,8 +1474,8 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
             end
             local function finish_web(ok, accepted, outcome)
                 job.cancel, job.check_view = nil, nil
-                if not pcall(finish, ok, accepted, outcome) and self:_session_current(scope) then
-                    result_save_failed(true, 'local_checkpoint_failed')
+                if not pcall(finish, ok, accepted, outcome) then
+                    self:_sync_save_failed(scope, 'local_checkpoint_failed')
                 end
             end
             local called,cancel,check_view=pcall(self.dispatch_web_position,book_id,copy(job.plan.position),job.plan,live,
@@ -1479,17 +1502,20 @@ function ProgressSync:_keep_local(local_position, remote, options)
         if options.manual then self.notify('local_unavailable',{error='source_position_unavailable'}) end
         return
     end
-    if options.reason=='explicit_local_choice' and self.source_dispatch then self.source_dispatch:resolve(local_position.book_id) end
     if self.prepare_upload then
         local chapters=self.get_chapters(self.get_book(local_position.book_id) or {})
         self.dirty=self:_compare_source(local_position,remote,chapters)~='same'
     else self.dirty = not PositionMapper.same_position(local_position, remote) end
-    self:_mark_verified(
+    local scope=self:_scope()
+    if not pcall(self._mark_verified, self,
         local_position.book_id,
         "local_selected",
         local_position,
         remote
-    )
+    ) then
+        self:_sync_save_failed(scope, (options.manual or options.reason=='explicit_local_choice') and 'local_checkpoint_failed')
+        return
+    end
     if options.upload_now then
         self:_upload_snapshot(local_position, options.reason, true)
     elseif options.manual then
@@ -1599,9 +1625,6 @@ function ProgressSync:_resolve_cb(local_position,remote,context,options)
             local latest,reason=self:_capture_comparison_page(options.local_resume)
             if not latest or not ProgressReadback.same_intent(latest,local_position) then
                 self.state='unverified';self.notify('local_unavailable',{error=reason or 'source_position_unavailable'});return
-            end
-            if self.source_dispatch:pending(context.book_id) and not self.source_dispatch:resolve(context.book_id) then
-                self.state='unverified';self.notify('upload_failed',{error='upload_readback_unconfirmed'});return
             end
             self:_upload_snapshot(latest,'explicit_local_choice',true,nil,nil,nil,options.local_resume)
         end})
