@@ -28,6 +28,7 @@ package.preload['weread.lib.memory_worker']=function() return {new=function()
     local worker={cancel=function(self) self.cancelled=true end,start=function(self,task,callback)
         local snapshot,uid=fixture.snapshot(),fixture.source_uid
         self.task=task
+        fixture.state.worker_starts=(fixture.state.worker_starts or 0)+1
         self.deliver=callback
         self.callback=function(result)
             if result.kind then
@@ -105,11 +106,13 @@ local function setup()
         function host:isNetworkLinkAvailable() return not state.disconnected end
         function host:showBusy(_text,cancel) self.busy_message={};state.cancel=cancel end
         function host:closeBusy() self.busy_message=nil end
-        function host:showTransientInfo() state.messages=state.messages+1 end
+        function host:showTransientInfo(message) state.messages=state.messages+1;state.message=message end
         host.downloader={cancelRequest=function() state.cancels=state.cancels+1 end,
             start=function(_self,_book,chapters,suffix,options)
                 expect(chapters[1].chapterUid==2 and suffix=='chapter' and options.single_chapter and options.silent_completion and not options.offer_read,'existing single chapter producer not used')
-                state.downloads=state.downloads+1;state.download_callback=options.on_complete
+                state.downloads=state.downloads+1;state.download_options=options
+                if state.start_outage then options.on_complete(false,'reading_unavailable') end
+                state.download_callback=options.on_complete
                 return state.download_started~=false
             end}
         function host:openFile(target,callback)
@@ -246,6 +249,39 @@ workers[1].callback({kind='needs_download',target_uid='2'})
 expect(state.downloads==1 and state.messages==1,'unverified download was blindly retried')
 host,state,book,click=setup();click();state.disconnected=true;workers[1].callback({kind='needs_download',target_uid='2'})
 expect(state.downloads==0 and state.messages==1 and not host._chapter_link_job,'lost Wi-Fi started a download')
+for _,outage in ipairs({'disconnect','service','during_start'}) do
+    host,state,book,click,ready=setup();book.cached_chapters['2']=nil
+    click();state.start_outage=outage=='during_start';state.download_started=not state.start_outage
+    workers[1].callback({kind='needs_download',target_uid='2'})
+    local download=assert(state.download_callback)
+    expect(state.download_options.reading_cached_fallback,'chapter link download did not opt into cached recovery')
+    book.cached_chapters['2']='/b.epub'
+    if outage=='disconnect' then
+        state.disconnected=true;M.network_disconnected(host);state.disconnected=false
+    end
+    if outage~='during_start' then download(false,'reading_unavailable') end
+    download(true);pump()
+    expect(state.worker_starts==2 and state.opens==0 and state.cancels==0,
+        outage..' did not reverify the saved chapter exactly once')
+    workers[1].callback(ready())
+    expect(state.opens==1 and state.applied and state.downloads==1 and not host._chapter_link_job,
+        outage..' did not open the verified target')
+end
+host,state,book,click=setup();click();M.network_disconnected(host)
+workers[1].callback({kind='needs_download',target_uid='2'})
+expect(state.worker_starts==1 and state.downloads==0 and state.opens==0 and not host._chapter_link_job
+    and state.message=='The linked chapter is unavailable offline. Connect to download it.',
+    'disconnect replaced the local check or a quick reconnect started its download')
+host,state,book,click=setup();click();workers[1].callback({kind='needs_download',target_uid='2'})
+M.network_disconnected(host);state.download_callback(false,'reading_unavailable');pump()
+workers[1].callback({kind='needs_download',target_uid='2'})
+expect(state.downloads==1 and state.opens==0 and not host._chapter_link_job
+    and state.message=='The linked chapter is unavailable offline. Connect to download it.',
+    'an interrupted request with no target did not stay at the original reader')
+host,state,book,click,ready=setup();click();workers[1].callback({kind='needs_download',target_uid='2'})
+M.network_disconnected(host);expect(state.cancels==0 and host._chapter_link_job,'disconnect cancelled local publication')
+state.download_callback(true);pump();workers[1].callback(ready())
+expect(state.applied and state.opens==1,'the chapter published offline did not open its anchor')
 host,state,book,click,ready=setup()
 expect(host.ui.link:onGotoLink({xpointer='https://example.org/book'})=='native','external URL claimed')
 expect(host.ui.link:onGotoLink({xpointer='#_doc_fragment_0_ local'})=='native','local native link claimed')

@@ -131,6 +131,9 @@ local function live(job)
     local elapsed=os.time()-job.started
     return not job.cancelled and elapsed>=0 and elapsed<=180
 end
+local function network_available(host)
+    return host.isNetworkLinkAvailable and host:isNetworkLinkAvailable()
+end
 local function same_view(host,job)
     local ui=host.ui
     return host._chapter_link_job==job and ui and ui.document==job.document
@@ -170,6 +173,10 @@ function M.view_changed(host)
     -- Repeated viewport notifications only check the active reader. Results
     -- still recheck the catalog and authorization before they are used.
     if job and not job.dispatched and not (live(job) and same_view(host,job)) then M.cancel(host) end
+end
+function M.network_disconnected(host)
+    local job=host._chapter_link_job
+    if job and not job.dispatched then job.offline=true end
 end
 local function fail(host,job,message)
     if host._chapter_link_job~=job then return end
@@ -315,25 +322,26 @@ local function download(host,job,result,book)
     local chapter=result.download_chapter
     if not chapter or tostring(chapter.chapterUid or chapter.uid or '')~=result.target_uid then fail(host,job);return end
     job.downloaded=true;dismiss(host,job)
-    local callback
-    callback=function(ok)
+    local function callback(ok,reason)
         if job.download_callback~=callback then return end
         job.download_callback=nil
+        if not ok and (reason=='reading_unavailable' or not network_available(host)) then job.offline=true end
         UI:scheduleIn(0.1,function()
             local refreshed=current_book(host,job,true)
             if not refreshed then return end
-            if not ok then fail(host,job);return end
-            busy(host,job);run_local_check(host,job)
+            if not ok and not job.offline then fail(host,job);return end
+            if not host.busy_message then busy(host,job) end
+            run_local_check(host,job)
         end)
     end
     job.download_callback=callback
     local ok,started=pcall(host.downloader.start,host.downloader,book,{chapter},'chapter',{
-        single_chapter=true,silent_completion=true,offer_read=false,on_complete=callback,
+        single_chapter=true,silent_completion=true,offer_read=false,reading_cached_fallback=true,on_complete=callback,
         read_current=function()
             return live(job) and same_view(host,job) and Open.stamp(job.path)==job.source_stamp
                 and account(host)==job.owner and host.settings:auth_scope_matches(job.auth)
         end})
-    if not ok or not started then fail(host,job) end
+    if (not ok or not started) and job.download_callback==callback then fail(host,job) end
 end
 
 local function saved_target(host,job,result,current,rows)
@@ -355,7 +363,7 @@ local function saved_target(host,job,result,current,rows)
 end
 
 local function find_saved_target(host,job,result,source_stamp,book,chapters,archive)
-    if not result.target_uid or result.kind=='ready' or job.tried_checkpoint or not source_stamp
+    if not result.target_uid or result.kind=='ready' or not source_stamp
         or Open.stamp(job.path)~=source_stamp then return result end
     local function current() return host.settings:auth_scope_matches(job.auth) end
     if saved_target(host,job,result,current) then return result end
@@ -373,6 +381,7 @@ local function find_saved_target(host,job,result,source_stamp,book,chapters,arch
             end
         end
     end
+    if job.tried_checkpoint then return result end
     result.checkpoints=require('weread.ui.checkpoint_reading').find(host,job.book_id,result.target_uid,job.auth,current)
     if result.checkpoints then
         result.local_only=result.kind~='needs_download'
@@ -381,15 +390,12 @@ local function find_saved_target(host,job,result,source_stamp,book,chapters,arch
     return result
 end
 
-local function network_available(host)
-    return host.isNetworkLinkAvailable and host:isNetworkLinkAvailable()
-end
 local function follow(host,job,result,book)
     local has_target=result.kind=='ready'
     if has_target and not result.checkpoints then return open(host,job,result,book) end
     local function unavailable(latest)
         if result.local_only then return fail(host,job) end
-        if not network_available(host) then
+        if job.offline or not network_available(host) then
             return fail(host,job,_('The linked chapter is unavailable offline. Connect to download it.'))
         end
         if not job.allow_download then return fail(host,job) end

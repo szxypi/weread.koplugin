@@ -101,6 +101,23 @@ local function assert_local_link()
     assert(network:isConnected() and not service_available and not require('libs/libkoreader-lfs').attributes(failed_requests),
         'the reader contacted an unavailable service while following a saved link')
 end
+local shard='/web/book/chapter/e_0'
+local function mock(path_,data)
+    local endpoint=assert(reader.weread.settings.mock_endpoint)
+    local http,ltn12=require('socket.http'),require('ltn12')
+    local chunks,raw={},data and json.encode(data)
+    local _,code=http.request{url=endpoint..path_,proxy=endpoint,method=raw and 'POST' or 'GET',
+        source=raw and ltn12.source.string(raw),sink=ltn12.sink.table(chunks),
+        headers=raw and {['Content-Type']='application/json',['Content-Length']=tostring(#raw)} or {}}
+    assert(code==200)
+    return json.decode(table.concat(chunks))
+end
+local function chapter_request_active()
+    for url in pairs(mock('/__state').active_requests) do
+        if url:find(shard,1,true) then return true end
+    end
+    return false
+end
 local function current()
     reader=ReaderUI.instance
     return reader and reader.document and reader.weread and reader.weread._chapter_links
@@ -853,13 +870,65 @@ end,function()
         'online sync did not restore the full catalog context')
     receipts.full_context_restored_online=true
     assert(os.rename(native_path,native_path..'.held'))
+    mock('/__control',{match=shard,times=1,status=503,delay=6})
+    local host=reader.weread
+    local notice=host.showTransientInfo
+    missing=false
+    function host:showTransientInfo(message,...)
+        if message==tr('The linked chapter is unavailable offline. Connect to download it.') then missing=true end
+        return notice(self,message,...)
+    end
+    history_count=#reader.link.location_stack
+    tap(4)
+end,function()
+    if not chapter_request_active() then return false end
+    offline=true;reader.weread:onNetworkDisconnected()
+end,function()
+    if not arrived(path) then return false end
+    local host=reader.weread
+    assert(missing and not host.downloader._active_job and reader.rolling.xpointer==origin
+        and #reader.link.location_stack==history_count and not host.settings:get_book(book.bookId).cached_chapters['4'])
+    assert(chapter_request_active(),'the reader waited for the abandoned HTTP response')
+    receipts.disconnected_link_kept_page_and_history=true
+    while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
+end,function()
+    if chapter_request_active() then return false end
+    offline=false
+    mock('/__control',{match=shard,times=1,status=503,delay=6})
+    tap(4)
+end,function()
+    if not chapter_request_active() then return false end
+    assert(os.rename(native_path..'.held',native_path))
+    offline=true;reader.weread:onNetworkDisconnected()
+end,function()
+    if not arrived(native_path) then return false end
+    assert(chapter_request_active() and reader.rolling.xpointer=='#_doc_fragment_0_ note1')
+    receipts.disconnected_link_opened_verified_cache=true
+    backward()
+end,function()
+    if not arrived(path) or chapter_request_active() then return false end
+    assert(reader.rolling.xpointer==origin and os.rename(native_path,native_path..'.held'))
+    offline=false
+    mock('/__control',{match='',times=0,delay=0})
+    local host=reader.weread
+    local schedule=host.downloader._scheduleGuarded
+    function host.downloader:_scheduleGuarded(dl,step,...)
+        if dl.reading_cached_fallback and dl.index>dl.total then
+            self._scheduleGuarded=schedule
+            offline=true;host:onNetworkDisconnected()
+            assert(not dl.cancelled and host._chapter_link_job,'disconnect stopped local publication')
+            receipts.disconnected_link_finished_epub=true
+        end
+        return schedule(self,dl,step,...)
+    end
     tap(4)
 end,function()
     if not current() then return false end
     local saved=reader.weread.settings:get_book(book.bookId)
     downloaded_path=saved and saved.cached_chapters and saved.cached_chapters['4']
     if not downloaded_path or not arrived(downloaded_path) then return false end
-    assert(reader.rolling.xpointer=='#_doc_fragment_0_ note1','downloaded actual anchor not opened')
+    assert(receipts.disconnected_link_finished_epub and reader.rolling.xpointer=='#_doc_fragment_0_ note1',
+        'offline EPUB publication did not open the downloaded anchor')
     assert(os.rename(native_path..'.held',native_path))
     receipts.missing_chapter_real_downloader=true
     receipts.download_reverified_before_open=true;backward()

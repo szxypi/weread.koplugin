@@ -963,6 +963,7 @@ function M:onNetworkDisconnected()
     local note_bulk=package.loaded['weread.ui.notebook_bulk'];if note_bulk then note_bulk.network_disconnected(self) end
     local marks=package.loaded['weread.ui.my_cloud_marks'];if marks then marks.network_disconnected(self) end
     local note_target=package.loaded['weread.ui.my_mark_navigation'];if note_target then note_target.network_disconnected(self) end
+    local chapter_links=package.loaded['weread.ui.chapter_links'];if chapter_links then chapter_links.network_disconnected(self) end
     if self.downloader and self.downloader.networkDisconnected then self.downloader:networkDisconnected() end
     local reading=package.loaded['weread.ui.book_reading']
     if reading then reading.network_disconnected(self) end
