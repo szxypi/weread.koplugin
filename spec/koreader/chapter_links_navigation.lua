@@ -66,12 +66,14 @@ local history_count
 local receipts={}
 local checkpoint_kind=os.getenv('WEREAD_TEST_CHAPTER_LINK_CHECKPOINT') or 'standard'
 local checkpoint_catalog_only=os.getenv('WEREAD_TEST_CHAPTER_LINK_CATALOG_ONLY')=='1'
+local illustrated=os.getenv('WEREAD_TEST_CHAPTER_LINK_ILLUSTRATIONS')=='1'
 local legacy_catalog=os.getenv('WEREAD_TEST_CHAPTER_LINK_LEGACY_CATALOG')
 local use_paused_catalog=checkpoint_catalog_only or legacy_catalog~=nil
 local checkpoint,receipt_path,checkpoint_bytes,checkpoint_copy
+local checkpoint_body,checkpoint_image
 local paused_catalog_path,paused_catalog_bytes
 local legacy_proof
-local wrong_anchor_path,wrong_anchor_bytes
+local previous_target_path,previous_target_bytes
 local native_path,native_bytes,native_reference
 local native_origin
 local pure_source,pure_target,pure_collision,pure_origin
@@ -158,7 +160,16 @@ local function save_link_checkpoint(host,html)
     paused_catalog_bytes=bytes(paused_catalog_path)
     assert(Content.save_full_download_css(workspace,''))
     local index=selected and 1 or 4
-    assert(Content.save_full_download_chapter(workspace,catalog[4],index,html,book.bookVersion))
+    local images
+    if illustrated then
+        local href,image_path='images/link.png',workspace.asset_dir..'/link.png'
+        checkpoint_image=assert(require('mime').unb64('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGNwcGBwcAAAAwYBAesR74MAAAAASUVORK5CYII='))
+        restore(image_path,checkpoint_image)
+        images=assert(require('weread.lib.web_image_receipt').stage(workspace,
+            {{href=href,path=image_path,media_type='image/png'}}))
+        html=html..'<img src="../'..href..'"/>'
+    end
+    checkpoint_body=assert(Content.save_full_download_chapter(workspace,catalog[4],index,html,book.bookVersion,nil,nil,nil,images))
     receipt_path=assert(Content.full_download_checkpoint_path(workspace,catalog[4],index))
     checkpoint_bytes=bytes(receipt_path)
     lease:release()
@@ -451,18 +462,28 @@ end,function()
     assert(Content.save_catalog_cache(host.client,host.settings,book,chapters))
     receipts.stale_checkpoint_not_published=true
     function host.downloader:start() error('the saved link tried to download again') end
-    offline=checkpoint_kind=='standard' or use_paused_catalog
+    offline=checkpoint_kind=='standard' or use_paused_catalog or illustrated
     local books=host.settings:get('books',{})
     if use_paused_catalog then
         service_available=false
         books[book.bookId].chapters=nil
         assert(host.library_db:putChapters(book.bookId,{}))
         assert(os.remove(cache_file))
+    elseif illustrated then
+        service_available=false
+        local Cache=require('weread.lib.chapter_cache_path')
+        local stage=Cache.plan({book_id=book.bookId},chapters[4],book.cache_dir,true,true)
+        local stale,copy=Content.save_chapter_epub(host.settings,book,chapters[4],bytes(checkpoint_body),
+            {},'',Identity.capture(book),nil,nil,live,stage)
+        assert(Cache.publish_copy(copy))
+        previous_target_path,previous_target_bytes=stale,bytes(stale)
+        books[book.bookId].cached_chapters['4']=stale
+        Content.register_annotation_document(books[book.bookId],stale,{chapters[4]})
     else
-        wrong_anchor_path=assert(Content.save_chapter_epub(host.settings,book,chapters[4],
+        previous_target_path=assert(Content.save_chapter_epub(host.settings,book,chapters[4],
             '<aside id="wrong">独立缓存缺少请求的锚点</aside>',{},'',Identity.capture(book)))
-        wrong_anchor_bytes=bytes(wrong_anchor_path)
-        books[book.bookId].cached_chapters['4']=wrong_anchor_path
+        previous_target_bytes=bytes(previous_target_path)
+        books[book.bookId].cached_chapters['4']=previous_target_path
     end
     host.settings:set('books',books);assert(host.settings:flush())
     if legacy_catalog then
@@ -518,6 +539,16 @@ end,function()
     if not file or not arrived(file) then return false end
     checkpoint_copy=file
     assert(reader.rolling.xpointer=='#_doc_fragment_0_ note1','staged target did not open at the exact anchor')
+    if illustrated then
+        assert(file~=previous_target_path,'the offline link reused an EPUB with a missing illustration')
+        local member='OEBPS/images/link.png'
+        local assets=assert(require('weread.lib.source_archive').read(file,{[member]=#checkpoint_image}))
+        assert(assets[member]==checkpoint_image,'the repaired target did not contain the original illustration')
+        assert(host.settings:get_book(book.bookId).annotation_documents[previous_target_path], 'the original note document was removed')
+        assert(not require('libs/libkoreader-lfs').attributes(failed_requests),'the repaired link made a network request')
+        service_available=true
+        receipts.checkpoint_repaired_illustrations=true
+    end
     assert(bytes(receipt_path)==checkpoint_bytes
         and assert(checkpoint_store(host):read(book.bookId,live,checkpoint.slot)).revision==checkpoint.revision,
         'the link changed the paused download')
@@ -565,9 +596,9 @@ end,function()
         receipts.checkpoint_catalog_only=checkpoint_catalog_only or nil
         receipts.checkpoint_legacy_catalog=legacy_catalog
     else
-        assert(checkpoint_copy~=wrong_anchor_path and bytes(wrong_anchor_path)==wrong_anchor_bytes)
-        assert(os.remove(wrong_anchor_path))
-        receipts.checkpoint_replaced_bad_anchor_mapping=true
+        assert(checkpoint_copy~=previous_target_path and bytes(previous_target_path)==previous_target_bytes)
+        assert(os.remove(previous_target_path))
+        receipts.checkpoint_replaced_bad_anchor_mapping=not illustrated or nil
     end
     -- Remove the synthetic result so the original online download test still
     -- exercises a genuinely missing chapter.

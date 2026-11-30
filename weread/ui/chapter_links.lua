@@ -367,7 +367,8 @@ local function network_available(host)
     return host.isNetworkLinkAvailable and host:isNetworkLinkAvailable()
 end
 local function follow(host,job,result,book)
-    if result.kind=='ready' then return open(host,job,result,book) end
+    local has_target=result.kind=='ready'
+    if has_target and not result.checkpoints then return open(host,job,result,book) end
     local function unavailable(latest)
         if result.local_only then return fail(host,job) end
         if not network_available(host) then
@@ -391,11 +392,17 @@ local function follow(host,job,result,book)
         preserve_catalog=job.snapshot.kind=='download',
         on_cancel=cancel,
         on_stale=cancel,
-        on_unavailable=function() return unavailable(current_book(host,job)) end,
+        on_unavailable=function()
+            local latest=current_book(host,job)
+            if not latest then return end
+            if has_target then return open(host,job,result,latest) end
+            return unavailable(latest)
+        end,
         bind=function(path)
             local stamp=Open.stamp(path)
             local bound=stamp and Task.bind_target(result,path)
-            if bound and Open.stamp(path)==stamp then bound.target_stamp=stamp;return bound end
+            if bound and (not has_target or bound.target_file_id==result.target_file_id and bound.target_sha256==result.target_sha256)
+                and Open.stamp(path)==stamp then bound.target_stamp=stamp;return bound end
         end,
         on_ready=function(path,bound)
             local latest=current_book(host,job,true)
@@ -556,6 +563,14 @@ local function prepare_local(host,job)
     end
     result.uid,result.catalog,result.snapshot=result.uid or uid,digest,snapshot
     result.target_stamp=result.target_stamp or stamps[result.target_path]
+    if not destination and not job.tried_checkpoint and result.kind=='ready' and result.target_stamp
+        and not result.native and not result.combined and result.target_path~=job.path then
+        local candidate=require('weread.ui.checkpoint_reading').illustration_repair_candidate(
+            host,book,result.target_uid,result.target_path)
+        if candidate then
+            result.checkpoints,result.source_stamp={candidate},job.source_stamp
+        end
+    end
     return result
 end
 run_local_check=function(host,job)
