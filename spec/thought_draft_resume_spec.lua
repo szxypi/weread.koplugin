@@ -92,6 +92,10 @@ local function open_list(host,owner,current)
     state.complete(state.task())
     return true
 end
+local function select_draft(owner)
+    owner.editor.dialog.item_table[1].callback()
+    state.complete(state.task())
+end
 local host,owner,current=fixture()
 expect(Editor.resume(host,owner,'draft','v1',current),'matching draft did not resume')
 expect(owner.editor and owner.editor.input.input=='Saved draft','draft text not restored')
@@ -161,7 +165,10 @@ expect(open_list(host,owner,current),'cross-book draft list did not open')
 expect(owner.editor.dialog.item_table[1].mandatory=='Book ID 42','cross-book draft did not identify its book')
 local selected_row=owner.editor.dialog.item_table[1]
 expect(not state.draft_reads,'opening the draft list read the full selected draft')
-selected_row.callback();local viewer=owner.editor.dialog
+selected_row.callback()
+expect(owner.editor.draft_job and not state.draft_reads,'selection read the draft body inline')
+state.complete(state.task())
+local viewer=owner.editor.dialog
 expect(selected_row.text==string.rep('字',60) and viewer.text==full_draft and state.draft_reads==1,
     'opening a preview did not read its full text')
 selected_row.callback()
@@ -178,7 +185,7 @@ for _,case in ipairs({{operation='create',reference='selection'},{operation='edi
     owner.id,owner.value=nil,nil
     state.draft.operation,state.draft.reference_id=case.operation,case.reference
     assert(open_list(host,owner,current))
-    owner.editor.dialog.item_table[1].callback()
+    select_draft(owner)
     local action=owner.editor.dialog.buttons_table[2][1]
     expect(action.id=='edit_local_thought_text','local text action missing')
     action.callback()
@@ -199,7 +206,7 @@ for _,case in ipairs({{operation='create',reference='selection'},{operation='edi
 end
 host,owner,current=fixture()
 assert(open_list(host,owner,current))
-owner.editor.dialog.item_table[1].callback();owner.editor.dialog.buttons_table[2][1].callback()
+select_draft(owner);owner.editor.dialog.buttons_table[2][1].callback()
 owner.editor.input.input='Old account text'
 host.settings.auth_scope_matches=function() return false end
 UI:close(owner.editor.input)
@@ -218,7 +225,7 @@ local rows=owner.editor.dialog.item_table
 expect(rows[1].text==prefix:gsub('\n',' ') and rows[1].mandatory=='Saved book'
     and rows[2].mandatory=='Saved book' and titles==1,'draft preview split UTF-8, changed text, or repeated a title lookup')
 host,owner,current=fixture();owner.id='41';host._notebook_owner={child=owner}
-open_list(host,owner,current);owner.editor.dialog.item_table[1].callback()
+open_list(host,owner,current);select_draft(owner)
 owner.editor.dialog.buttons_table[1][2].callback();owner.menu._shelf_popup={}
 state.apply()
 expect(not host._my_marks_owner and host._notebook_owner.child==owner,'delayed handoff displaced a newer popup')
@@ -227,20 +234,36 @@ owner.value={reviews={{reviewId='review',isPrivate=1,content='Original',hash='or
 expect(Editor.resume(host,owner,'draft','v1',current) and owner.editor.input.input=='Saved draft',
     'matching edited-thought draft did not restore')
 host,owner,current=fixture();state.draft.operation='edit';state.draft.reference_id='review';owner.id='41'
-open_list(host,owner,current);owner.editor.dialog.item_table[1].callback();viewer=owner.editor.dialog
+open_list(host,owner,current);select_draft(owner);viewer=owner.editor.dialog
 viewer.buttons_table[1][2].callback()
 expect(state.opened and state.opened.variant=='thoughts' and state.opened.options.resume_draft.operation=='edit',
     'cross-book edit draft opened the wrong notes list')
 host,owner,current=fixture();owner.thoughts=true;owner.value={reviews={}}
-open_list(host,owner,current);owner.editor.dialog.item_table[1].callback();viewer=owner.editor.dialog
+open_list(host,owner,current);select_draft(owner);viewer=owner.editor.dialog
 viewer.buttons_table[1][2].callback()
 expect(state.opened and state.opened.id=='42' and state.opened.variant==nil,
     'same-book mark draft could not switch from the thoughts list')
 host,owner,current=fixture();expect(open_list(host,owner,current))
 local stale_row=owner.editor.dialog.item_table[1];state.draft.token='v2'
-stale_row.callback()
+stale_row.callback();state.complete(state.task())
 expect(not owner.editor and state.draft_reads==1 and state.message:find('draft changed',1,true),
     'changing a draft after listing opened the newer body using stale controls')
+host,owner,current=fixture();expect(open_list(host,owner,current))
+local body_menu=owner.editor.dialog
+body_menu.item_table[1].callback()
+local old_body,body_result=state.complete,state.task()
+body_menu.item_table[1].callback()
+old_body(body_result)
+expect(owner.editor.dialog==body_menu and owner.editor.draft_job,'superseded body load replaced the active list')
+state.complete(state.task())
+expect(owner.editor.dialog.text=='Saved draft','latest body request did not open the draft')
+host,owner,current=fixture();expect(open_list(host,owner,current))
+owner.editor.dialog.item_table[1].callback()
+local read_body=state.complete
+local loaded_body=state.task()
+host.settings.auth_scope_matches=function() return false end
+read_body(loaded_body)
+expect(not owner.editor and not owner.menu._shelf_popup,'body loaded under an earlier account')
 host,owner,current=fixture();expect(Editor.drafts(host,owner,current))
 local old_complete,old_result=state.complete,state.task()
 UI.notice()

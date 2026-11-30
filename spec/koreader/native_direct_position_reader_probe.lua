@@ -109,7 +109,9 @@ if input.mode:find('^selection_direct_notebook_draft') then
     for _,item in ipairs(notebook.menu.item_table) do if item.text==tr('Local thought drafts') then open=item.callback end end
     assert(open);open()
     wait(function() return notebook.editor and notebook.editor.dialog and notebook.editor.dialog.item_table end)
-    notebook.editor.dialog.item_table[1].callback();UI:forceRePaint()
+    notebook.editor.dialog.item_table[1].callback()
+    wait(function() return not (notebook.editor and notebook.editor.draft_job) end)
+    UI:forceRePaint()
     assert(notebook.menu._shelf_popup.button_table:getButtonById('resume_other_book_draft')):onTapSelectButton()
     wait(function()
         local owner=host._my_marks_owner
@@ -374,7 +376,9 @@ if input.mode:find('^selection_direct') then
                         assert(owner.editor and owner.editor.dialog.item_table[1])
                         local network=host.isNetworkOnline
                         host.isNetworkOnline=function() error('resuming a cached selection checked the network') end
-                        owner.editor.dialog.item_table[1].callback();tap('resume_thought_draft')
+                        owner.editor.dialog.item_table[1].callback()
+                        wait(function() return not (owner.editor and owner.editor.draft_job) end)
+                        tap('resume_thought_draft')
                         wait(function() return owner.editor and owner.editor.input or host.checked_message end)
                         host.isNetworkOnline=network
                         assert(owner.editor.input:getInputText()=='Synthetic private thought','direct draft did not restore')

@@ -420,9 +420,38 @@ local function draft_book_label(host,id)
     local short=require('weread.lib.protocol').utf8_substr(title,20)
     return #short<#title and short..'…' or short
 end
-local function open_draft(ctx,preview)
-    local draft,why=ctx.journal:draft(preview.draft_key)
-    if why or not draft or draft.token~=preview.token or draft.book_id~=preview.book_id then
+local function read_drafts(ctx,read,complete)
+    cancel_drafts_read(ctx)
+    local host,owner=ctx.host,ctx.owner
+    local unavailable='Could not load local thought drafts.'
+    local ok,worker=pcall(function()
+        return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,fast_start=true}
+    end)
+    if not ok or not worker then message(ctx,unavailable);return false end
+    local job={worker=worker};ctx.draft_job=job
+    local function valid()
+        return alive(ctx) and local_current(ctx) and Popup.current(owner.menu,ctx.dialog)
+    end
+    job.notice=function()
+        if ctx.draft_job~=job then return end
+        if valid() then viewer(ctx,'Loading local thought drafts…','Closing this window stops the check.')
+        else done(ctx) end
+    end
+    UI:scheduleIn(.35,job.notice)
+    local started,active=pcall(worker.start,worker,read,function(result)
+        if ctx.draft_job~=job then return end
+        cancel_drafts_read(ctx)
+        if not valid() then done(ctx);return end
+        if type(result)~='table' then message(ctx,unavailable);return end
+        complete(result)
+    end)
+    if not started or not active then message(ctx,unavailable);return false end
+    return true
+end
+
+local function present_draft(ctx,preview,draft)
+    if type(draft)~='table' or draft.draft_key~=preview.draft_key
+        or draft.token~=preview.token or draft.book_id~=preview.book_id then
         message(ctx,'This draft changed or is unavailable. Open local thought drafts again.')
         return
     end
@@ -458,20 +487,7 @@ end
 function M.drafts(host,owner,current,redraw)
     if not current(host,owner) then return false end
     local ctx=new_context(host,owner,current,redraw)
-    local unavailable='Could not load local thought drafts.'
-    local ok,worker=pcall(function()
-        return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,fast_start=true}
-    end)
-    if not ok or not worker then message(ctx,unavailable);return false end
-    local job={worker=worker};ctx.draft_job=job
-    local function valid() return alive(ctx) and Popup.current(owner.menu,ctx.dialog) end
-    job.notice=function()
-        if ctx.draft_job~=job then return end
-        if valid() then viewer(ctx,'Loading local thought drafts…','Closing this window stops the check.')
-        else done(ctx) end
-    end
-    UI:scheduleIn(.35,job.notice)
-    local started,active=pcall(worker.start,worker,function()
+    return read_drafts(ctx,function()
         local values=ctx.journal:draft_previews()
         if not values then return nil end
         local labels={}
@@ -484,22 +500,23 @@ function M.drafts(host,owner,current,redraw)
         end
         return {drafts=values}
     end,function(result)
-        if ctx.draft_job~=job then return end
-        cancel_drafts_read(ctx)
-        if not valid() then done(ctx);return end
-        local values=type(result)=='table' and result.drafts
-        if type(values)~='table' then message(ctx,unavailable);return end
+        local values=result.drafts
+        if type(values)~='table' then message(ctx,'Could not load local thought drafts.');return end
         if #values==0 then message(ctx,'No local thought drafts.');return end
         local items,menu={}
         for _,preview in ipairs(values) do
             items[#items+1]={text=preview.preview,mandatory=preview.label,callback=function()
-                if alive(ctx) and Popup.current(owner.menu,menu) then open_draft(ctx,preview) end
+                if not alive(ctx) or not local_current(ctx) or not Popup.current(owner.menu,menu) then return end
+                read_drafts(ctx,function()
+                    local draft=ctx.journal:draft(preview.draft_key)
+                    return {draft=draft}
+                end,function(value)
+                    present_draft(ctx,preview,value.draft)
+                end)
             end}
         end
         menu=require('weread.ui.thought_text').menu{title=_('Local thought drafts'),item_table=items,is_popout=true,is_borderless=false}
         show(ctx,menu)
     end)
-    if not started or not active then message(ctx,unavailable);return false end
-    return true
 end
 return M

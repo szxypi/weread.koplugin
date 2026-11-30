@@ -153,6 +153,10 @@ local ok,reason=pcall(function()
         wait(function() return not (owner.editor and owner.editor.draft_job) end)
         return assert(owner.menu._shelf_popup)
     end
+    local function select_draft(owner,list)
+        list:onMenuSelect(list.item_table[1])
+        wait(function() return not (owner.editor and owner.editor.draft_job) end)
+    end
     local function confirm(owner)
         wait(function() local ctx=owner.editor;return ctx and ctx.service.preview end)
         tap(owner,'confirm_thought_change')
@@ -194,7 +198,7 @@ local ok,reason=pcall(function()
         owner.editor.input:setInputText('合成本机草稿 😀\n可在离线后继续。');expect(TextSmoke.input(owner.editor.input,{['😀']=true})==1);shot('draft')
         tap(owner,'save_thought_draft');notice(owner);expect(#journal:drafts()==1 and state().posts==0)
         local initial=assert(journal:drafts()[1])
-        local list=draft_list(owner);list:onMenuSelect(list.item_table[1]);tap(owner,'resume_thought_draft')
+        local list=draft_list(owner);select_draft(owner,list);tap(owner,'resume_thought_draft')
         expect(owner.editor.input:getInputText():find('合成本机草稿',1,true))
         -- Reopen the same saved draft through the account-wide notebook with
         -- no current book and no network. The exact cached mark must match.
@@ -209,7 +213,7 @@ local ok,reason=pcall(function()
             list=draft_list(notebook)
             expect(list.item_table[1].mandatory=='合成测试书籍')
             if screenshot then TextSmoke.menu_emoji(list,'😀');shot('notebook-drafts') end
-            list:onMenuSelect(list.item_table[1]);tap(notebook,'resume_other_book_draft')
+            select_draft(notebook,list);tap(notebook,'resume_other_book_draft')
             expect(notebook.menu.saved_note_open and not plugin._my_marks_owner)
             return notebook
         end
@@ -217,6 +221,34 @@ local ok,reason=pcall(function()
         local memory=ffi.C.mmap(nil,4096,3,0x21,-1,0);assert(memory~=ffi.cast('void *',-1))
         local gate=ffi.cast('int *',memory)
         local saved=journal:drafts()[1]
+        local read_draft=Journal.draft
+        Journal.draft=function(...)
+            if tonumber(ffi.C.getpid())==parent then
+                socket.sleep(.7)
+                return read_draft(...)
+            end
+            gate[0]=1
+            local deadline=socket.gettime()+10
+            while gate[1]==0 do assert(socket.gettime()<deadline,'draft body read was not released');socket.sleep(.01) end
+            return read_draft(...)
+        end
+        list=draft_list(owner)
+        local started=socket.gettime()
+        list:onMenuSelect(list.item_table[1])
+        report.draft_body_click_ms=math.floor((socket.gettime()-started)*1000)
+        local body_worker=owner.editor.draft_job and owner.editor.draft_job.worker
+        assert(body_worker and body_worker.job,'opening a draft read its body on the interface thread')
+        local body_pid=body_worker.job.pid
+        local body_heartbeat=false;UI:scheduleIn(.1,function() body_heartbeat=true end)
+        wait(function() return body_heartbeat and gate[0]==1 end)
+        UI:close(owner.editor.dialog);gate[1]=1
+        wait(function() return body_worker.runner.done(body_pid) end)
+        expect(not owner.editor and not owner.menu._shelf_popup and journal:drafts()[1].token==saved.token)
+        Journal.draft=read_draft;gate[0],gate[1]=0,0
+        list=draft_list(owner);select_draft(owner,list)
+        expect(owner.editor and owner.editor.dialog and owner.editor.dialog.text==saved.content)
+        UI:close(owner.editor.dialog)
+        report.draft_body_background_cancelled=true
         local previews=Journal.draft_previews
         Journal.draft_previews=function(...)
             assert(tonumber(ffi.C.getpid())~=parent,'draft list loaded on the interface thread')
@@ -291,7 +323,7 @@ local ok,reason=pcall(function()
         expect(state().posts==3 and journal:read().phase=='idle' and #journal:drafts()==1)
         remote(function(db) local v=load(db);v.snapshot=F.snapshot(codec);save(db,v) end)
         -- View and delete a stale draft without exposing a submit action.
-        local drafts=draft_list(owner);drafts:onMenuSelect(drafts.item_table[1])
+        local drafts=draft_list(owner);select_draft(owner,drafts)
         tap(owner,'delete_thought_draft');notice(owner);expect(#journal:drafts()==0)
         report.phase='unknown-readback'
         owner=open(false);select(owner,'synthetic-mark');tap(owner,'thought_create');owner.editor.input:setInputText('合成未确认的想法')
@@ -351,7 +383,7 @@ local ok,reason=pcall(function()
         local read_cache=Cache.read
         Cache.read=function() error('editing draft text consulted the quote cache',0) end
         local local_list=draft_list(local_notebook)
-        local_list:onMenuSelect(local_list.item_table[1])
+        select_draft(local_notebook,local_list)
         tap(local_notebook,'edit_local_thought_text')
         local input=assert(local_notebook.editor.input)
         expect(input:getInputText()==pending.content and not input.button_table:getButtonById('submit_thought'))
@@ -390,7 +422,7 @@ local ok,reason=pcall(function()
         -- Cleanup is synthetic only. The original thought remains exact.
         plugin:closeWeReadUI();local owner=open(true)
         local remaining=draft_list(owner)
-        remaining:onMenuSelect(remaining.item_table[1]);tap(owner,'delete_thought_draft');notice(owner)
+        select_draft(owner,remaining);tap(owner,'delete_thought_draft');notice(owner)
         expect(#journal:drafts()==0 and state().posts==5)
         select(owner,'synthetic-created');tap(owner,'thought_delete');confirm(owner);notice(owner)
         expect(state().posts==6 and #state().snapshot.reviews==1 and state().snapshot.reviews[1].content==F.row().content)

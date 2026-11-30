@@ -97,6 +97,7 @@ return function(input,mode,counters)
         self.report.phase='restore';row('Local thought drafts')
         pump(function() return not (owner.editor and owner.editor.draft_job) end)
         owner.editor.dialog.item_table[1].callback()
+        pump(function() return not (owner.editor and owner.editor.draft_job) end)
         tap('resume_thought_draft');pump(function() return owner.editor and owner.editor.input end)
         assert(owner.editor.input:getInputText()==cfg.body.content and same(owner.editor.reference,cfg.reference))
         self.capture.draft_text=owner.editor.input:getInputText();self.report.draft_preserved=true
