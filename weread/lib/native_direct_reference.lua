@@ -104,7 +104,7 @@ function M.restore_downloaded(settings,library,scope,book_id,key,origin)
             and (not origin or (entry.key~=origin.key or entry.copy~=origin.copy)
                 and entry.chapter_idx==origin.chapter_idx and Cache.same_edition(origin,entry))
     end
-    local entries=Cache.list(settings,scope.vid,book_id,live,selection.chapter_uid,matches)
+    local entries=Cache.list(settings,scope.vid,book_id,live,selection.chapter_uid,origin and matches or nil)
     for _,entry in ipairs(entries or {}) do
         if not live() then return nil end
         if matches(entry) then
