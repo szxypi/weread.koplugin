@@ -1,5 +1,5 @@
 -- Real native dialog, worker, local HTTP and SQLite; synthetic books only.
-return function(plugin,books,count,control,wait_progress,evidence,imported)
+return function(plugin,books,count,control,wait_progress,evidence,imported,active)
     local UI=require('ui/uimanager');local Screen=require('device').screen;local socket=require('socket')
     local settings=plugin.settings
     local old_key,old_cookies=settings:get('api_key'),settings:get('cookies')
@@ -60,6 +60,28 @@ return function(plugin,books,count,control,wait_progress,evidence,imported)
     local retained=assert(plugin.library_db:getShelfProgress({sample[1].bookId})[sample[1].bookId])
     assert(job.done==0 and #notices==1 and count('/web/book/getProgress')-before<=1 and retained.percent==17,
         'cancelling an active request committed an incomplete batch or started more reads')
+    do
+        pump(function() return not active('/web/book/getProgress') end)
+        control{match='',times=0,delay=0}
+        local target=sample[7].bookId
+        assert(plugin.library_db:putShelfProgress({{book_id=target,percent=9,fetched_at=1,source='web'}}))
+        local connected,dns=plugin.isNetworkConnected,plugin.isNetworkOnline
+        plugin.isNetworkOnline=function() error('bulk progress used a synchronous Internet check') end
+        notices={};job=start()
+        pump(function() return job.done==5 end)
+        control{match='/web/book/getProgress',times=0,delay=1.5}
+        pump(function() return active('/web/book/getProgress') end)
+        plugin.isNetworkConnected=function() return false end
+        plugin:onNetworkDisconnected()
+        assert(job.done==5 and not plugin.shelf_progress_all_context and not plugin.busy_message
+            and #notices==1 and notices[1]:find('5/8',1,true),'disconnect left bulk progress open or miscounted saved books')
+        wait_done();pump(function() return not active('/web/book/getProgress') end)
+        assert(plugin.library_db:getShelfProgress({target})[target].fetched_at==1
+            and settings:get('books',{})[sample[1].bookId].pending_upload_position.percent==83)
+        plugin.isNetworkConnected,plugin.isNetworkOnline=connected,dns
+        control{match='',times=0,delay=0}
+        print('PASS: disconnect retained the first committed shelf progress batch and pending local position')
+    end
     notices={};before=count('/web/book/getProgress')
     assert(plugin.library_db:putShelfProgress({{book_id=sample[1].bookId,percent=9,fetched_at=1,source='web'}}))
     control{match='/web/book/getProgress',times=1,status=429,delay=0}

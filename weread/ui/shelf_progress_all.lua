@@ -4,6 +4,7 @@ local Recovery=require('weread.ui.shelf_progress_recovery')
 local Identity=require('weread.lib.shelf_snapshot')
 local NativeAccess=require('weread.lib.native_read_access')
 local ShelfSource=require('weread.lib.shelf_source')
+local NetworkLink=require('weread.lib.network_link')
 local Popup=require('weread.ui.shelf_popup')
 local UI=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
@@ -32,6 +33,10 @@ function M.cancel(host,already_closed)
         elseif job.dialog then UI:close(job.dialog) end
     end
     if host.busy_message==job.dialog then host.busy_message=nil end
+end
+function M.network_disconnected(host)
+    local job=host.shelf_progress_all_context
+    if job and job.on_disconnect then job.on_disconnect() end
 end
 
 local function valid_snapshot(value)
@@ -76,7 +81,7 @@ end
 
 function M.start(host,origin,on_done)
     if not origin or not origin.owner or not origin.is_current() or host.shelf_progress_all_context then return false end
-    if not host:isNetworkOnline() then host:showInfo(_('Connect to Wi-Fi to update bookshelf progress.'));return false end
+    if not NetworkLink.available(host) then host:showInfo(_('Connect to Wi-Fi to update bookshelf progress.'));return false end
     local db=host.library_db;local account=db and db:accountKey()
     local access=Data.selection(host.settings)
     if not account or not access then host:showInfo(_('Sign in to update bookshelf progress.'));return false end
@@ -118,9 +123,12 @@ function M.start(host,origin,on_done)
         M.cancel(host)
         if origin.is_current() and on_done then on_done({skip_progress_fetch_once=true}) end
         local text=outcome=='cancelled' and _('Progress update cancelled: %1/%2 books saved; %3 skipped.')
-            or outcome=='failed' and _('Progress update stopped: %1/%2 books saved; %3 skipped.')
-            or _('Progress updated: %1/%2 books saved; %3 skipped.')
+            or outcome=='complete' and _('Progress updated: %1/%2 books saved; %3 skipped.')
+            or _('Progress update stopped: %1/%2 books saved; %3 skipped.')
         host:showTransientInfo(T(text,tostring(done),tostring(total),tostring(missing)),4)
+    end
+    job.on_disconnect=function()
+        if host.shelf_progress_all_context==job then finish('offline') end
     end
     local function cancel() if host.shelf_progress_all_context==job then finish('cancelled') end end
     local shown,dialog=pcall(function() return require('weread.ui.download_dialog'):new{
@@ -150,6 +158,7 @@ function M.start(host,origin,on_done)
             if delivered then return end;delivered=true
             if not current(host,job) then if host.shelf_progress_all_context==job then M.cancel(host) end;return end
             job.request=nil
+            if not NetworkLink.available(host) then job.on_disconnect();return end
             complete(result)
         end
         local ok,started,request=pcall(worker.start,worker,options)
@@ -174,7 +183,8 @@ function M.start(host,origin,on_done)
     end
     launch=function()
         if not current(host,job) then M.cancel(host);return end
-        if not host:isNetworkOnline() or not Data.matches(host.settings,job.access) then finish('failed');return end
+        if not NetworkLink.available(host) then return job.on_disconnect() end
+        if not Data.matches(host.settings,job.access) then finish('failed');return end
         local batch={}
         for i=processed+1,math.min(#pending,processed+M.BATCH_SIZE) do batch[#batch+1]=pending[i] end
         local batch_access=job.access

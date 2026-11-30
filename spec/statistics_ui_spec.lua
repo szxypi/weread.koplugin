@@ -112,6 +112,26 @@ f=fixture();f.state.codes={429};f.host:loadReadStats("monthly");f.schedule();f.t
 expect(f.state.renewals==0 and f.state.gateway==0 and f.state.writes==0,"rate limiting renewed or cached false data")
 f=fixture();f.state.save_ok=false;f.host:loadReadStats("monthly");f.schedule();f.tick()
 expect(f.host._read_stats_view and not f.host._read_stats_view.data.cached and f.state.writes==0 and f.state.info,"cache failure discarded successful fetched data")
+f=fixture()
+f.host:loadReadStats('weekly');f.schedule();f.tick()
+f.host:loadReadStats('monthly',nil,f.host._read_stats_view);f.schedule();f.tick()
+local monthly=f.host._read_stats_view
+f.host:loadReadStats('weekly',nil,monthly);f.schedule()
+f.state.online=false
+if Request.network_disconnected then Request.network_disconnected(f.host) end
+expect(f.host._read_stats_view~=monthly and f.host._read_stats_view.data.cached
+    and f.host._read_stats_view.data.mode=='weekly' and not f.host.busy_message,
+    'disconnect did not open the cached requested period')
+f.tick()
+expect(f.state.writes==2 and f.host._read_stats_view.data.cached,'late statistics wrote over the cached period')
+local weekly=f.host._read_stats_view
+f.state.online=true;f.host:loadReadStats('annually',nil,weekly)
+f.state.online=false;Request.network_disconnected(f.host);f.schedule()
+expect(f.queued()==0 and f.host._read_stats_view==weekly and not f.host.busy_message,
+    'disconnected queued request started or reset statistics to an uncached period')
+f.state.online=true;f.host:loadReadStats('weekly',nil,weekly);f.schedule()
+f.state.online=false;Request.network_disconnected(f.host);f.tick()
+expect(f.host._read_stats_view==weekly and f.state.writes==2,'same-period disconnect replaced the existing view')
 f=fixture();f.host:showProfile()
 expect(f.host.profile_request and f.queued()==1,"keyless native profile did not refresh automatically")
 f.tick()

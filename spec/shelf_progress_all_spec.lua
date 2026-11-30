@@ -82,6 +82,17 @@ assert(#state.saves==1 and state.redraws==1 and state.redraw_options.skip_progre
     and #scheduled==0 and not host.shelf_progress_all_context
     and state.notices[1]:find('cancelled',1,true),'cancel did not preserve completed batch')
 host,origin,state,done=fixture(8);assert(Bulk.start(host,origin,done));first=state.tasks[1]
+first.options.on_done{ok=true,value=run_task(first)}
+next_scheduled();second=state.tasks[2]
+local last_batch=run_task(second)
+state.online=false
+if Bulk.network_disconnected then Bulk.network_disconnected(host) end
+assert(not host.shelf_progress_all_context and not host.busy_message and state.cancelled==1
+    and state.notices[1]:find('5/8',1,true),'disconnect did not stop the pending batch and report completed books')
+second.options.on_done{ok=true,value=last_batch}
+assert(#state.saves==1 and state.redraws==1 and state.redraw_options.skip_progress_fetch_once,
+    'late batch overwrote the saved prefix or reopened the progress dialog')
+host,origin,state,done=fixture(8);assert(Bulk.start(host,origin,done));first=state.tasks[1]
 state.account='b';first.options.on_done{ok=true,value=run_task(first)}
 assert(#state.saves==0 and state.redraws==0 and not host.shelf_progress_all_context,'foreign account received data')
 host,origin,state,done=fixture(8);assert(Bulk.start(host,origin,done));first=state.tasks[1]

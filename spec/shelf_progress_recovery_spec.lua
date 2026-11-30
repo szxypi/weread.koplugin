@@ -70,6 +70,20 @@ local function fixture()
     return host,state
 end
 local host,state=fixture();state:start()
+local interrupted=state.jobs[1]
+if host.onShelfProgressDisconnected then host:onShelfProgressDisconnected() end
+expect(not host.shelf_progress_context and state.stopped[1]==interrupted,'disconnect did not cancel the visible progress worker')
+interrupted.options.on_done({ok=true,value={snapshots={{book_id=ids[1],percent=60,fetched_at=1000,source='web'}}}})
+expect(#state.writes==0 and state.redraws==0,'late visible progress callback changed the shelf')
+host,state=fixture();state:start();state:complete()
+local interrupted_renewal=assert(renewals[1])
+host:onShelfProgressDisconnected()
+expect(cancelled[1]==interrupted_renewal and not host.shelf_progress_context and state.redraws==1
+    and state.cache[ids[1]].percent==37 and host.settings:get('books')[ids[1]].pending_upload_position.percent==83,
+    'disconnect hid the committed prefix, retained renewal, or changed pending local progress')
+interrupted_renewal.callback(true)
+expect(#state.jobs==1 and state.redraws==1,'late renewal restarted the visible progress worker')
+host,state=fixture();state:start()
 local old,batch=state:complete()
 expect(batch.web_expired and batch.next_index==2 and #batch.snapshots==1 and #state.requests==2,'login failure did not stop at a bounded valid prefix')
 expect(#renewals==1 and state.cache[ids[1]].percent==37 and state.redraws==0,'prefix lost or renewal not owned before redraw')
@@ -81,6 +95,8 @@ state:complete();expect(#state.requests==4 and state.requests[3].id==ids[2] and 
     and state.requests[3].cookie=='synthetic-new-access','resumption replayed prefix or used stale cookies')
 expect(state.redraws==1 and state.cache[ids[3]].percent==37 and #renewals==1,'resumption lost final cache or repeated renewal')
 old.options.on_done({ok=true,value=batch});renewals[1].callback(true)
+host:onShelfProgressDisconnected()
+expect(state.redraws==1,'disconnect redrew progress that was already shown from the cache')
 expect(#state.jobs==2 and #renewals==1 and state.redraws==1,'late callbacks restarted finished operation')
 
 host,state=fixture();state.api='synthetic-gateway';state:start();state:complete();state:renew(true);state:complete()

@@ -7,11 +7,19 @@ return function(plugin,count,flush_tasks,home,pump_until)
     local settings,client=plugin.settings,plugin.client
     local old_key=settings:get("api_key")
     settings:set("api_key","");settings:flush()
-    local function control(value)
-        local body=client:json_encode(value)
-        local _,code=http.request{url=settings.mock_endpoint.."/__control",proxy=settings.mock_endpoint,method="POST",
-            source=ltn12.source.string(body),sink=ltn12.sink.null(),headers={["content-type"]="application/json",["content-length"]=#body}}
+    local function mock(path,value)
+        local body=value and client:json_encode(value)
+        local chunks={}
+        local _,code=http.request{url=settings.mock_endpoint..path,proxy=settings.mock_endpoint,method=body and "POST" or "GET",
+            source=body and ltn12.source.string(body),sink=ltn12.sink.table(chunks),
+            headers=body and {["content-type"]="application/json",["content-length"]=#body} or nil}
         assert(code==200)
+        return client:json_decode(table.concat(chunks))
+    end
+    local function control(value) mock('/__control',value) end
+    local function active()
+        for url in pairs(mock('/__state').active_requests) do if url:find('/readdata/detail',1,true) then return true end end
+        return false
     end
     local function wait() flush_tasks();pump_until(function() return not plugin.profile_request and not plugin.statistics_request end) end
     local function paint(name,view)
@@ -41,7 +49,8 @@ return function(plugin,count,flush_tasks,home,pump_until)
     assert(plugin._read_stats_view.data.base_time==previous and plugin._read_stats_view.data.allow_next,"historical native month not normalized")
     local reads=count("/readdata/detail")
     plugin:closeWeReadUI()
-    plugin.isNetworkOnline=function() return false end
+    local connected=plugin.isNetworkConnected
+    plugin.isNetworkConnected=function() return false end
     plugin:loadReadStats("monthly",previous)
     assert(plugin._read_stats_view and plugin._read_stats_view.data.cached and plugin._read_stats_view.data.base_time==previous
         and count("/readdata/detail")==reads,"offline exact-period cache fetched or lost statistics")
@@ -53,7 +62,7 @@ return function(plugin,count,flush_tasks,home,pump_until)
     end}
     assert(other:databasePath()~=plugin.library_db:databasePath() and not other:getProfileState("statistics")
         and not other:getProfileState("reading-statistics:monthly:"..previous),"statistics SQLite cache crossed accounts")
-    plugin.isNetworkOnline=function() return true end
+    plugin.isNetworkConnected=connected
     plugin:showProfile();wait()
     control{match="/readdata/detail",times=1,status=401,delay=0}
     plugin:refreshProfile(false);wait()
@@ -76,6 +85,35 @@ return function(plugin,count,flush_tasks,home,pump_until)
     plugin:closeWeReadUI()
     local snapshot=plugin.library_db:getProfileState("statistics")
     snapshot.fetched_at=1000;assert(plugin.library_db:putProfileState("statistics",snapshot))
+    do
+        local dns_probe=plugin.isNetworkOnline
+        plugin.isNetworkOnline=function() error('statistics used a synchronous Internet check') end
+        control{match="/readdata/detail",times=0,delay=1.0}
+        local visible=plugin:showProfile()
+        pump_until(function() return plugin.profile_request and active() end)
+        plugin.isNetworkConnected=function() return false end
+        plugin:onNetworkDisconnected()
+        assert(plugin._profile_view==visible and not plugin.profile_request and not plugin.profile_worker.job
+            and visible.data.fetched_at==1000,'disconnect changed the cached My page')
+        pump_until(function() return not active() end)
+        plugin:closeWeReadUI()
+        plugin:loadReadStats('monthly')
+        visible=assert(plugin._read_stats_view)
+        plugin.isNetworkConnected=connected
+        plugin:loadReadStats('weekly',nil,visible)
+        pump_until(function() return plugin.statistics_request and active() end)
+        plugin.isNetworkConnected=function() return false end
+        plugin:onNetworkDisconnected()
+        assert(not plugin.statistics_request and not plugin.statistics_worker.job and not plugin.busy_message
+            and plugin._read_stats_view~=visible and plugin._read_stats_view.data.cached
+            and plugin._read_stats_view.data.mode=='weekly','disconnect did not open the requested saved period')
+        pump_until(function() return not active() end)
+        plugin.isNetworkConnected,plugin.isNetworkOnline=connected,dns_probe
+        assert(plugin.library_db:getProfileState("statistics").fetched_at==1000
+            and plugin.library_db:getProfileState(month_key).fetched_at==1000)
+        plugin:closeWeReadUI()
+        print('PASS: disconnect dropped My/calendar HTTP and reopened exactly the requested cached statistics period')
+    end
     control{match="/readdata/detail",times=0,delay=0.6}
     local online=plugin.isNetworkOnline
     plugin.isNetworkOnline=function() error('cached profile attempted synchronous Internet check') end

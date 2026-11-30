@@ -40,15 +40,26 @@ function M:prepareShelfProgress(books,saved_books)
     return snapshots
 end
 
+local function cancel_visible(host,reason)
+    local context = host.shelf_progress_context
+    host.shelf_progress_context = nil
+    if context and context.request and host.shelf_progress_worker then
+        host.shelf_progress_worker:cancel(context.request,reason)
+    end
+    if context then Recovery.cancel(host,context) end
+end
+
 function M:cancelShelfProgress()
     local all=package.loaded['weread.ui.shelf_progress_all']
     if all then all.cancel(self) end
-    local context = self.shelf_progress_context
-    self.shelf_progress_context = nil
-    if context and context.request and self.shelf_progress_worker then
-        self.shelf_progress_worker:cancel(context.request, "view_changed")
-    end
-    if context then Recovery.cancel(self, context) end
+    cancel_visible(self,"view_changed")
+end
+
+function M:onShelfProgressDisconnected()
+    local context=self.shelf_progress_context
+    if context and context.on_disconnect then context.on_disconnect() end
+    local all=package.loaded['weread.ui.shelf_progress_all']
+    if all then all.network_disconnected(self) end
 end
 
 function M:refreshVisibleShelfProgress(view, books, snapshots, options)
@@ -120,13 +131,12 @@ function M:refreshVisibleShelfProgress(view, books, snapshots, options)
         self.shelf_progress_retry_at=os.time()+30
         self.shelf_progress_retry_revision=access.revision
     end
-    local function finish(failure)
-        if not owner_current() then return end
-        context.renewing=false
-        if failure then failed() end
+    local function show_saved_progress()
+        local committed=saved_progress
+        saved_progress={}
         local visible = context.view and context.view._visible_status_snapshots or context.snapshots
         local changed = false
-        for id, snapshot in pairs(saved_progress) do
+        for id, snapshot in pairs(committed) do
             local before, _, before_exact = Data.display(nil, visible[id] or context.snapshots[id])
             local after, _, after_exact = Data.display(nil, snapshot)
             -- Exact zero and unknown legacy zero render alike, but filter differently.
@@ -139,8 +149,21 @@ function M:refreshVisibleShelfProgress(view, books, snapshots, options)
         end
         if changed and context.redraw and self.shelf_view then context.redraw() end
     end
+    local function finish(failure)
+        if not owner_current() then return end
+        context.renewing=false
+        if failure then failed() end
+        show_saved_progress()
+    end
+    context.on_disconnect=function()
+        if self.shelf_progress_context~=context then return end
+        local live=owner_current() and not self._weread_suspended
+        cancel_visible(self,'network_disconnected')
+        if live then show_saved_progress() end
+    end
     local launch
     launch=function()
+    if not owner_current() then return end
     context.generation=(context.generation or 0)+1
     local generation=context.generation
     local batch_access,batch_needed,web_only=access,needed,context.web_only
@@ -153,6 +176,7 @@ function M:refreshVisibleShelfProgress(view, books, snapshots, options)
             if delivered then return end;delivered=true
             if not owner_current() or context.generation~=generation then return end
             context.request = nil
+            if not NetworkLink.available(self) then return context.on_disconnect() end
             if not Data.matches(self.settings, access) then return end
             if type(result)~='table' or not result.ok or type(result.value) ~= "table" then
                 finish(true)
@@ -181,6 +205,7 @@ function M:refreshVisibleShelfProgress(view, books, snapshots, options)
                     is_current=function() return owner_current() and context.generation==generation end,
                     stale=function() if self.shelf_progress_context==context then self:cancelShelfProgress() end end,
                     complete=function(ok,fresh,resumed_web_only,message)
+                        if not NetworkLink.available(self) then return context.on_disconnect() end
                         if not ok then
                             finish(true)
                             if message and self.showTransientInfo then self:showTransientInfo(message,4) end

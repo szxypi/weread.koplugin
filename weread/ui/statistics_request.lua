@@ -3,6 +3,7 @@ local Source=require("weread.lib.statistics_source")
 local Data=require("weread.lib.statistics_data")
 local Stats=require("weread.lib.read_stats")
 local Recovery=require("weread.lib.native_read_recovery")
+local NetworkLink=require("weread.lib.network_link")
 local UIManager=require("ui/uimanager")
 local _=require("weread.lib.plugin_util").tr
 local M={}
@@ -15,6 +16,10 @@ function M.cancel(host)
     Recovery.cancel(host,context)
     if host._stats_busy_generation==context.generation then host._stats_busy_generation=nil end
     if context.busy and host.busy_message==context.busy then host:closeBusy() end
+end
+function M.network_disconnected(host)
+    local context=host.statistics_request
+    if context and context.on_disconnect then context.on_disconnect() end
 end
 
 function M.access_needed(host,reason)
@@ -32,8 +37,6 @@ function M.load(host,mode,base_time,old_view)
     if old_view and old_view~=host._read_stats_view then return false end
     old_view=old_view or host._read_stats_view
     M.cancel(host)
-    local access,reason=Source.capture(host.settings)
-    if reason=="login_required" then M.access_needed(host,reason);return false end
     local account=host.library_db and host.library_db:accountKey()
     local epoch=host.discovery_epoch or 0
     local canonical=mode=="overall" and 0 or Stats.period_start(mode,base_time>0 and base_time or os.time())
@@ -61,14 +64,15 @@ function M.load(host,mode,base_time,old_view)
     end
     local function cached()
         if not account or not host.library_db.getProfileState then return false end
-        local record=host.library_db:getProfileState(cache_key)
-        if type(record)~="table" or type(record.raw)~="table" then return false end
+        local ok,record=pcall(host.library_db.getProfileState,host.library_db,cache_key)
+        if not ok or type(record)~="table" or type(record.raw)~="table" then return false end
         return pcall(show,record.raw,record.source_kind,true,record.fetched_at)
     end
-    if host.isNetworkOnline and not host:isNetworkOnline() then
+    if not NetworkLink.available(host) then
         if cached() then return true end
         host:showOffline(_("Reading statistics"));return false
     end
+    local access,reason=Source.capture(host.settings)
     if not access then M.access_needed(host,reason);return false end
     host._stats_generation=(host._stats_generation or 0)+1
     local context={generation=host._stats_generation}
@@ -76,10 +80,14 @@ function M.load(host,mode,base_time,old_view)
     host._stats_busy_generation=context.generation
     host:showBusy(_("Loading reading statistics..."),function() M.cancel(host) end)
     context.busy=host.busy_message
+    local auth_epoch=host.settings:get('auth_epoch',0)
+    local document,session=host.ui and host.ui.document,host._reader_session_gen
     local function current_view()
         return host.statistics_request==context and epoch==(host.discovery_epoch or 0)
             and (not host.library_db or host.library_db:accountKey()==account)
-            and (not old_view or host._read_stats_view==old_view)
+            and host._read_stats_view==old_view and not host._weread_suspended
+            and document==(host.ui and host.ui.document) and session==host._reader_session_gen
+            and auth_epoch==host.settings:get('auth_epoch',0)
     end
     local function current()
         return current_view() and (context.renewing and Recovery.current(host.settings,access,Source.capture)
@@ -94,9 +102,25 @@ function M.load(host,mode,base_time,old_view)
         done()
         if not cached() then host:showInfo(_("Could not refresh reading statistics. Your cached data is kept.")) end
     end
+    context.on_disconnect=function()
+        if host.statistics_request~=context then return end
+        local live=current_view()
+        M.cancel(host)
+        if not live then return end
+        local visible=old_view and old_view.data
+        if visible and visible.mode==mode and visible.base_time==canonical then return end
+        if not cached() then host:showInfo(_("No network connection. Please connect Wi-Fi and try again.")) end
+    end
     local launch
+    local function network_current()
+        if host.statistics_request~=context then return false end
+        if not NetworkLink.available(host) then context.on_disconnect();return false end
+        if current() then return true end
+        M.cancel(host)
+        return false
+    end
     local function complete(result)
-        if not current() then if host.statistics_request==context then M.cancel(host) end return end
+        if not network_current() then return end
         if type(result)=="table" and result.native_expired then
             local recovering=Recovery.start(host,context,access,{capture=Source.capture,is_current=current_view,
                 stale=function() if host.statistics_request==context then M.cancel(host) end end,
@@ -120,7 +144,7 @@ function M.load(host,mode,base_time,old_view)
         if not saved then host:showInfo(_("Statistics loaded but could not be saved for offline use. Check storage.")) end
     end
     local started=host:runOnlineTask(_("Reading statistics"),function()
-        if not current() then if host.statistics_request==context then M.cancel(host) end return end
+        if not network_current() then return end
         if not host.statistics_worker then
             local ok,worker=pcall(function()
                 return require("weread.lib.memory_worker"):new{scheduler=UIManager,codec=host.client,max_bytes=4*1024*1024}
@@ -129,6 +153,7 @@ function M.load(host,mode,base_time,old_view)
             host.statistics_worker=worker
         end
         launch=function(skip_native)
+            if not network_current() then return end
             local ok,running=pcall(host.statistics_worker.start,host.statistics_worker,function()
                 local valid,raw=pcall(host.client.get_read_stats,host.client,mode,base_time,access,{
                     recover_auth=host.native_renewal~=nil and not context.recovery_attempted,skip_native=skip_native,
@@ -139,8 +164,8 @@ function M.load(host,mode,base_time,old_view)
             if not ok or not running then failed() end
         end
         launch(false)
-    end)
-    if started==false and host.statistics_request==context then M.cancel(host) end
+    end,nil,{link_only=true,silent_offline=true})
+    if started==false then context.on_disconnect() end
     return started~=false
 end
 

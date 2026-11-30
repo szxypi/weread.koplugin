@@ -9,15 +9,22 @@ return function(plugin, flush_tasks, evidence, paint, wait_progress)
     local old_key,old_cookies=settings:get("api_key"),settings:get("cookies")
     local old_shelf=client:json_encode(settings:get("shelf"))
     local account=plugin.library_db:accountKey()
-    local function count(path,api)
+    local function mock_state()
         local chunks={}
         local _,code=http.request{url=endpoint.."/__state",proxy=endpoint,sink=ltn12.sink.table(chunks)}
         assert(code==200)
+        return client:json_decode(table.concat(chunks))
+    end
+    local function count(path,api)
         local total=0
-        for _,request in ipairs(client:json_decode(table.concat(chunks)).totals) do
+        for _,request in ipairs(mock_state().totals) do
             if request.path==path and (not api or request.api==api) then total=total+request.count end
         end
         return total
+    end
+    local function active(path)
+        for url in pairs(mock_state().active_requests) do if url:find(path,1,true) then return true end end
+        return false
     end
     local function control(value)
         local body=client:json_encode(value)
@@ -73,6 +80,31 @@ return function(plugin, flush_tasks, evidence, paint, wait_progress)
     end
     assert_local_badge(plugin.shelf_view._item_rows[1])
     paint("web-shelf-progress-cover")
+    do
+        local connected,dns=plugin.isNetworkConnected,plugin.isNetworkOnline
+        local view=plugin.shelf_view
+        local saved=assert(progress(seed))
+        control{match='/web/book/getProgress',times=0,delay=1.0}
+        plugin.isNetworkOnline=function() error('visible progress used a synchronous Internet check') end
+        plugin:refreshVisibleShelfProgress(view,visible,plugin:prepareShelfProgress(visible),{force=true,
+            on_redraw=function() error('disconnected progress redrew the page') end})
+        local socket=require('socket')
+        local until_time=socket.gettime()+5
+        while not active('/web/book/getProgress') do
+            assert(socket.gettime()<until_time);flush_tasks();socket.sleep(.01)
+        end
+        plugin.isNetworkConnected=function() return false end
+        plugin:onNetworkDisconnected()
+        assert(not plugin.shelf_progress_context and plugin.shelf_view==view and view.books[1]._shelf_progress==83,
+            'disconnect lost the visible shelf or the pending progress badge')
+        wait_progress()
+        while active('/web/book/getProgress') do
+            assert(socket.gettime()<until_time);socket.sleep(.01)
+        end
+        assert(progress(seed).fetched_at==saved.fetched_at and progress(seed).percent==saved.percent)
+        plugin.isNetworkConnected,plugin.isNetworkOnline=connected,dns
+        control{match='',times=0,delay=0}
+    end
     before=count("/web/book/getProgress")
     plugin.shelf_view.on_page_changed(2)
     wait_progress()
@@ -235,7 +267,7 @@ return function(plugin, flush_tasks, evidence, paint, wait_progress)
         ordinary_gateway_continued=true,unavailable_progress_not_invented=true,reading_writes_unchanged=true})))
     assert(report:close())
     local bulk_smoke=dofile(assert(debug.getinfo(1,'S').source:match('^@(.*/)'))..'shelf_progress_all_smoke.lua')
-    bulk_smoke(plugin,books,count,control,wait_progress,evidence,cb)
+    bulk_smoke(plugin,books,count,control,wait_progress,evidence,cb,active)
     settings:update_auth({api_key="",cookies={wr_vid="900000",wr_skey="synthetic-web-progress"}},{replace_cookies=true})
 
     local a={bookId='990701',title='合成进度回填',finishReading=0,secret=1}

@@ -89,6 +89,7 @@ function M:refreshProfileName()
     end,function(result)
         if not current() then if self.profile_name_request==marker then self.profile_name_request=nil end;return end
         self.profile_name_request=nil
+        if not NetworkLink.available(self) then return end
         if type(result)~='table' or not AccountName.valid_name(result.name) then return end
         if not self.library_db:putProfileState('account_name',{name=result.name,epoch=scope.epoch}) then return end
         if self._profile_view and not self._profile_goal_dialog then self:showProfile() end
@@ -98,15 +99,15 @@ end
 
 function M:refreshProfile(automatic)
     if self.profile_request then return end
+    if not NetworkLink.available(self) then
+        if not automatic then self:showOffline(_("Reading statistics")) end
+        return
+    end
     local access, reason = Source.capture(self.settings)
     if not access then
         if not automatic then
             Request.access_needed(self, reason)
         end
-        return
-    end
-    if not NetworkLink.available(self) then
-        if not automatic then self:showOffline(_("Reading statistics")) end
         return
     end
     local account, epoch = self.library_db:accountKey(), self.discovery_epoch or 0
@@ -136,6 +137,7 @@ function M:refreshProfile(automatic)
             if self.profile_request == marker then self:cancelProfileRefresh() end
             return
         end
+        if not NetworkLink.available(self) then self:cancelProfileRefresh();return end
         if type(result) == "table" and result.native_expired then
             local recovering = Recovery.start(self, marker, access, {capture = Source.capture,is_current = current_view,
                 stale = function() if self.profile_request == marker then self:cancelProfileRefresh() end end,
@@ -158,6 +160,8 @@ function M:refreshProfile(automatic)
     end
     local now = os.time()
     launch = function(skip_native)
+        if not current_view() then return end
+        if not NetworkLink.available(self) then self:cancelProfileRefresh();return end
         local ok, started = pcall(self.profile_worker.start, self.profile_worker, function()
             local valid, result = pcall(Data.fetch, self.client, {checkCancelled = function()
                 if not Source.matches(self.settings, access) then error("statistics/session_changed", 0) end
