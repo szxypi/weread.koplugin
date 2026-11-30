@@ -193,10 +193,26 @@ if offline then
         local before = wire_posts()
         local reads_before=wire_requests('/web/book/getProgress')
         local sync=current.progress_sync
+        local service_failure=os.getenv('WEREAD_TEST_RECONNECT_SERVICE_FAILURE')=='1'
+        if service_failure then
+            local times=current.settings:is_api_configured() and 2 or 1
+            local payload=json.encode{match='/book/get',times=times,status=503}
+            local _,code=require('socket.http').request{
+                url=current.settings.mock_endpoint..'/__control',method='POST',
+                source=require('ltn12').source.string(payload),
+                headers={['Content-Type']='application/json',['Content-Length']=tostring(#payload)},
+            }
+            assert(code==200,'could not inject a temporary progress service failure')
+        end
         current:onNetworkConnected()
-        pump(function() return sync.reconnect_source_scope or sync.state=='awaiting_choice' end)
-        local selected_position=expected.position
-        if sync.reconnect_source_scope then
+        local function compare_or_retry()
+            return sync.reconnect_source_scope or sync.state=='awaiting_choice'
+                or service_failure and (sync.state=='error' or sync.state=='unverified' and sync.pull_retry_task)
+        end
+        pump(compare_or_retry)
+        local selected_position,selected_xpointer=expected.position,expected.xpointer
+        local source_waited=sync.reconnect_source_scope~=nil
+        if source_waited then
             assert(os.getenv('WEREAD_TEST_READER_TYPOGRAPHY')=='1' and os.getenv('WEREAD_TEST_READER_MARGINS')=='1',
                 'ordinary text unexpectedly lost its source position')
             assert(reader.document:isXPointerInCurrentPage(expected.xpointer) and wire_posts()==before
@@ -211,9 +227,25 @@ if offline then
             UI:close(notice)
             reader.rolling:onGotoPage(reader:getCurrentPage()-1)
             selected_position=assert(sync:checkpoint_local('local_checkpoint'))
-            pump(function() return sync.state=='awaiting_choice' end)
+            selected_xpointer=reader.document:getXPointer()
+            pump(function() return not sync.reconnect_source_scope and compare_or_retry() end)
             assert(not Mapper.same_position(selected_position,expected.position) and not sync.reconnect_source_scope,
                 'automatic comparison did not use the new original text page')
+        end
+        if service_failure then
+            local retry=assert(sync.pull_retry_task,'the failed progress read did not schedule recovery')
+            assert(sync.state=='unverified' and wire_requests('/web/book/getProgress')==reads_before+1
+                and wire_posts()==before and reader.document:isXPointerInCurrentPage(selected_xpointer)
+                and Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position,selected_position),
+                'a failed progress read changed the reading page or its pending position')
+            current:onNetworkConnected()
+            assert(sync.pull_retry_task==retry,'a duplicate link event replaced the bounded retry')
+            pump(function() return sync.state=='awaiting_choice' end)
+            assert(not sync.pull_retry_task and wire_requests('/web/book/getProgress')==reads_before+2 and wire_posts()==before,
+                'service recovery did not perform exactly one read-only retry before user choice')
+            print('PASS: reconnect retried a temporary progress outage without replaying a write')
+        end
+        if source_waited then
             print('PASS: reconnect kept the image page offline and resumed read-only comparison after returning to original text')
         end
         local choice = assert(UI:getTopmostVisibleWidget())

@@ -593,6 +593,18 @@ expect(not data and kind=='web_expired','preflight lost the confirmed numeric HT
 responses[#responses+1]={code=200,body='progress'}
 client:get_progress_snapshot('900001',{kind='web',cookies={}},{classify_auth=true,fresh=true})
 expect(requests[#requests].url:match('bookId=900001&_=%d+$'),'synchronization lost its cache-busting query')
+for _,response in ipairs({{code=408},{code=500},{code=502},{code=503},{code=504},
+    {status='timeout'},{status='closed'},{status='connection refused'}}) do
+    responses[#responses+1]=response
+    local value,failure=client:get_progress_snapshot('900001',{kind='web',cookies={}},{classify_temporary=true})
+    expect(value==nil and failure=='temporary','transient progress failure was not classified')
+end
+for _,response in ipairs({{code=400},{code=403},{code=429},{status='certificate verify failed'},
+    {code=503,body=string.rep('x',65537)},{raise='private-transport-response'}}) do
+    responses[#responses+1]=response
+    expect(not pcall(client.get_progress_snapshot,client,'900001',{kind='web',cookies={}},{classify_temporary=true}),
+        'unsafe or unclassified response was marked retryable')
+end
 for _i,response in ipairs({{code=403,body='private-progress'},{code=429,body='private-progress'},
     {code=401,body=string.rep('x',65537)},{raise='web_expired'}}) do
     responses[#responses+1]=response

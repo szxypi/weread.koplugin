@@ -31,8 +31,11 @@ local function fixture(outcomes)
             f.web_reads=f.web_reads+1
             local status=f.outcomes[f.web_reads] or 200
             if status==401 then return nil,'web_expired' end
+            if status==503 then return nil,'temporary' end
             if status=='transport' then error('web_expired',0) end
             if status~=200 then error('display_progress/unavailable',0) end
+        elseif f.gateway_unavailable then
+            return nil,'temporary'
         end
         return copy(f.remote)
     end}
@@ -135,4 +138,55 @@ f.live_marker='/synthetic/2';f.sync:on_page_update()
 expect(f.cancelled==1 and not f.sync.interval.cycle and not f.sync.verified,
     'page turn did not immediately cancel the guarded timed recovery')
 f.complete();expect(#f.reads==2,'cancelled timed recovery resumed remote reads')
+
+local function reconnect_fixture(outcomes,gateway)
+    local state=fixture(outcomes)
+    state.gateway=gateway==true
+    state.gateway_unavailable=state.gateway
+    if not state.gateway then state.values.api_key='' end
+    state.values.sync.pull_on_open=true
+    state.values.sync.ask_on_conflict=false
+    local saved=state.values.books['900001']
+    saved.pending_upload_position=copy(state.position)
+    saved.pending_upload_account=state.sync.checkpoint_account
+    state.point.chapter_offset=1200
+    state.position.source_position=copy(state.point)
+    expect(state.sync:on_network_connected(),'reconnect did not start')
+    function state:run_retry()
+        local retry=assert(self.sync.pull_retry_task)
+        self.clock=assert(self.tasks[retry]);self.tasks[retry]=nil;retry()
+    end
+    return state,saved
+end
+local saved
+f,saved=reconnect_fixture({503,200},true)
+local retry=assert(f.sync.pull_retry_task)
+expect(f.sync.state=='unverified' and not f.sync.pulling and f.tasks[retry]==115 and #f.reads==2
+    and saved.pending_upload_position.chapter_offset==7 and not f.choice,'temporary failure changed the pending position')
+expect(not f.sync:on_network_connected() and f.sync.pull_retry_task==retry,'link event bypassed retry delay')
+f.point.chapter_offset=1500;f.position.source_position=copy(f.point)
+f:run_retry()
+expect(f.sync.state=='awaiting_choice' and f.choice and not f.sync.pull_retry_task and #f.reads==4
+    and f.choice.local_position.source_position.chapter_offset==1500
+    and saved.pending_upload_position.chapter_offset==7 and f.renewals==0,'transient retry did not compare the live page with a choice')
+f,saved=reconnect_fixture({503,503,503,503})
+for _=1,3 do f:run_retry() end
+expect(#f.reads==4 and f.sync.state=='error' and not f.sync.pull_retry_task and not f.choice
+    and saved.pending_upload_position.chapter_offset==7 and f.notifications[1].data.error=='progress_temporary',
+    'retries did not stop and explain the outage while preserving local intent')
+for _,status in ipairs({403,429,'transport'}) do
+    f,saved=reconnect_fixture({status},true)
+    expect(not f.sync.pull_retry_task and f.sync.state=='error' and #f.reads==2 and f.renewals==0
+        and saved.pending_upload_position.chapter_offset==7,'another source masked a terminal failure')
+end
+for _,event in ipairs({'on_network_disconnected','on_account_changed','begin_local_navigation','on_suspend','on_close_document'}) do
+    f=reconnect_fixture({503,200})
+    retry=assert(f.sync.pull_retry_task)
+    f.sync[event](f.sync);retry()
+    expect(not f.tasks[retry] and not f.sync.pull_retry_task and #f.reads==1,event..' left a stale service retry')
+end
+f,saved=reconnect_fixture({503,200});saved.pending_upload_position=nil;f:run_retry()
+expect(#f.reads==1 and not f.sync.pull_retry_task,'retry ran after the pending position was removed')
+f=reconnect_fixture({503,200});f.values.sync.pull_on_open=false;f:run_retry()
+expect(#f.reads==1 and not f.sync.pull_retry_task,'retry ran after automatic comparisons were disabled')
 print(('progress_fetch_recovery_spec: %d checks'):format(checks))

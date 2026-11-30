@@ -95,7 +95,9 @@ function ProgressSyncDialog.notify(code, data)
     elseif code == "local_kept" then
         text = _("Kept the current KOReader position.")
     elseif code == "pull_failed" then
-        if data.error=='progress_book_sync_unsupported' then
+        if data.error=='progress_temporary' then
+            text=_("WeRead progress is temporarily unavailable. Your local position is kept. Try syncing again later.")
+        elseif data.error=='progress_book_sync_unsupported' then
             text=_("Cloud progress sync is not supported for this book yet. Your local reading position is kept.")
         elseif data.error=='progress_authentication_unavailable' then
             text=_("Could not restore login for checking this position. Your local position is kept. Please check login and sync again.")

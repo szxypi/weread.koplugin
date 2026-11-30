@@ -160,10 +160,17 @@ function ProgressSync:_session_current(scope)
         and scope.path == document_path(self.get_document())
 end
 
+function ProgressSync:_cancel_pull_retry()
+    local task=self.pull_retry_task
+    self.pull_retry_task=nil
+    if task and self.scheduler.unschedule then self.scheduler:unschedule(task) end
+end
+
 function ProgressSync:_invalidate_pull()
     local job=self.pull_job
     self.pull_retry_token = self.pull_retry_token + 1
     self.reconnect_source_scope = nil
+    self:_cancel_pull_retry()
     self.pull_job, self.pulling = nil, false
     if job then
         SourceWait.cancel(self,job)
@@ -818,6 +825,7 @@ function ProgressSync:_fetch_remote(book_id, chapters, is_current, captured)
     local web_error
     local web_none
     local web_conflict
+    local flags={classify_auth=true,classify_temporary=true,fresh=true}
     local function normalize(value,kind)
         if not self.prepare_upload then return PositionMapper.normalize_remote(value,book_id,kind,chapters) end
         local position,reason,conflict=SourceRemote.resolve(value,book_id,chapters,kind)
@@ -825,11 +833,13 @@ function ProgressSync:_fetch_remote(book_id, chapters, is_current, captured)
         return position,reason,conflict
     end
     if gateway_configured and not cb_book(tostring(book_id)) then
-        local ok,result
-        if access then ok,result=pcall(self.client.get_progress_snapshot,self.client,book_id,access.gateway,{classify_auth=true,fresh=true})
+        local ok,result,kind
+        if access then ok,result,kind=pcall(self.client.get_progress_snapshot,self.client,book_id,access.gateway,flags)
         else ok,result=pcall(self.client.get_progress,self.client,book_id) end
         if not access_current() then return nil,'session_changed' end
-        if ok then
+        if access and ok and not result and kind=='temporary' then
+            gateway_error='progress_temporary'
+        elseif ok then
             gateway, gateway_error = normalize(result,"gateway")
         else
             gateway_error = access and 'progress_unavailable' or tostring(result)
@@ -840,11 +850,13 @@ function ProgressSync:_fetch_remote(book_id, chapters, is_current, captured)
         local ok,result,kind
         if access then
             local fetch=cb_book(tostring(book_id)) and self.client.get_shelf_display_progress or self.client.get_progress_snapshot
-            ok,result,kind=pcall(fetch,self.client,book_id,access.web,{classify_auth=true,fresh=true})
+            ok,result,kind=pcall(fetch,self.client,book_id,access.web,flags)
         else ok,result=pcall(self.client.get_web_progress,self.client,book_id) end
         if not access_current() then return nil,'session_changed' end
         if access and ok and not result and kind=='web_expired' then return nil,'progress_web_expired',access end
-        if ok then
+        if access and ok and not result and kind=='temporary' then
+            web_error='progress_temporary'
+        elseif ok then
             web, web_error, web_conflict = normalize(result,"web")
             if web_error=='progress_no_chapter' then
                 web_none=cb_book(tostring(book_id)) and require('weread.lib.cb_initial_state').from(result,book_id)
@@ -869,6 +881,7 @@ function ProgressSync:_fetch_remote(book_id, chapters, is_current, captured)
         SOURCE_CONFLICT_THRESHOLD_PERCENT
     )
     if not selected then
+        if gateway_error=='progress_temporary' and web_error then return nil,web_error end
         return nil, gateway_error or web_error or "remote_unavailable"
     end
     return selected
@@ -1745,7 +1758,7 @@ function ProgressSync:_resolve(local_position, remote, context, options)
     end
 end
 
-function ProgressSync:_schedule_pull_retry(options, retry_token)
+function ProgressSync:_schedule_pull_retry(options, retry_token, service_retry)
     local attempt = (options.retry or 0) + 1
     if attempt > PULL_MAX_RETRIES then
         log("warn", "pull retries exhausted:",
@@ -1753,19 +1766,27 @@ function ProgressSync:_schedule_pull_retry(options, retry_token)
         return false
     end
     local scope = self:_scope()
-    self.scheduler:scheduleIn(PULL_RETRY_DELAY_SECONDS, function()
+    local task
+    task=function()
+        if self.pull_retry_task~=task then return end
+        self.pull_retry_task=nil
         if not self:_session_current(scope) then return end
         if retry_token ~= self.pull_retry_token then return end
         if self.verified or self.pulling then return end
         if self.state == "awaiting_choice" then return end
+        if service_retry and (not self.is_online() or not self:_config().pull_on_open or not self:_has_pending_reconnect(scope)) then return end
         self:_pull({
             manual = false,
             reconnect = options.reconnect == true,
             resume = options.resume == true,
+            force_choice = service_retry or options.force_choice == true,
             retry = attempt,
             retry_token = retry_token,
         })
-    end)
+    end
+    self:_cancel_pull_retry()
+    self.pull_retry_task=task
+    self.scheduler:scheduleIn(PULL_RETRY_DELAY_SECONDS,task)
     log("info", "pull retry scheduled:",
         "book=", tostring(self.current_book_id),
         "attempt=", tostring(attempt),
@@ -1820,6 +1841,7 @@ function ProgressSync:_pull(options)
     local retry_token = options.retry_token
     if retry_token == nil then
         self.reconnect_source_scope=nil
+        self:_cancel_pull_retry()
         self:_advance_navigation()
         self.pull_retry_token = self.pull_retry_token + 1
         retry_token = self.pull_retry_token
@@ -1888,12 +1910,18 @@ function ProgressSync:_pull(options)
                 if not current() then return end
                 self.pull_job, self.pulling = nil, false
                 if not remote then
+                    local service_retry=options.reconnect and not options.manual and pull_error=='progress_temporary'
+                        and self:_has_pending_reconnect(scope)
+                    if service_retry then
+                        self.state='unverified'
+                        if self:_schedule_pull_retry(options,retry_token,true) then return end
+                    end
                     self.state = pull_error=='progress_no_chapter' and 'unverified' or 'error'
                     self:_persist(context.book_id, {
                         last_pull_at = self.now(),
                         last_sync_error = tostring(pull_error),
                     })
-                    if options.manual or pull_error=='progress_authentication_unavailable' then
+                    if options.manual or service_retry or pull_error=='progress_authentication_unavailable' then
                         self.notify("pull_failed", { error = tostring(pull_error) })
                     end
                     return
@@ -2306,6 +2334,7 @@ function ProgressSync:on_network_connected(force_choice)
     end
     if self.file_resume or self.reconnect_source_scope or not self.current_book_id
         or self.checkpoint_account ~= self:_account_key() then return false end
+    if self.pull_retry_task and self.state=='unverified' then return false end
     if self.lifecycle_checkpoint_pending and not self:checkpoint_for_lifecycle("network_connected") then return false end
     if self:_config().pull_on_open ~= true or self.pulling or self.state == "awaiting_choice"
         or self.pending_jump or self:current_source_target() then return false end

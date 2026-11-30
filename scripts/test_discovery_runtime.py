@@ -36,6 +36,7 @@ def main():
     parser.add_argument('--guest-hold-login-read',action='store_true',help='Exercise guest book hold through synthetic QR login into the native reader')
     parser.add_argument('--guest-rank-login-read',action='store_true',help='Exercise first-entry public ranking through synthetic QR login and offline reading')
     parser.add_argument("--offline-progress", action="store_true", help="Also exercise offline movement and fresh-process reconnection")
+    parser.add_argument('--reconnect-service-failure',action='store_true',help='Inject a temporary progress-service failure on reconnection')
     parser.add_argument('--offline-checkpoint-crash',action='store_true',
                         help='Force-close the isolated reader after its minute checkpoint and reopen offline')
     parser.add_argument('--checkpoint-service-unavailable', action='store_true',
@@ -130,6 +131,8 @@ def main():
     if args.reading_auth_recovery and not args.reading_flow:parser.error('--reading-auth-recovery requires --reading-flow')
     if args.offline_progress and not args.reading_flow:
         parser.error("--offline-progress requires --reading-flow")
+    if args.reconnect_service_failure and not args.offline_progress:
+        parser.error('--reconnect-service-failure requires --offline-progress')
     if args.progress_response and not args.reading_flow:
         parser.error("--progress-response requires --reading-flow")
     if args.progress_confirmation and not args.reading_flow:
@@ -276,6 +279,8 @@ def main():
     environment["WEREAD_MOCK_PORT"] = str(server.server_port)
     if args.offline_progress:
         environment["WEREAD_TEST_OFFLINE_PROGRESS"] = "1"
+    if args.reconnect_service_failure:
+        environment['WEREAD_TEST_RECONNECT_SERVICE_FAILURE']='1'
     if args.quick_read:environment['WEREAD_TEST_QUICK_READ']='1'
     if args.shelf_tap_read:environment['WEREAD_TEST_SHELF_TAP_READ']=args.shelf_tap_read
     if args.eink_standard_fallback:environment['WEREAD_TEST_EINK_STANDARD_FALLBACK']='1'

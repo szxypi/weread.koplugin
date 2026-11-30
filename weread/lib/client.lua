@@ -934,11 +934,15 @@ function Client:get_shelf_display_progress(book_id, access, flags)
     else
         error("display_progress/access_required", 0)
     end
-    local _, code, headers = self:request(options)
+    local _, code, headers, status = self:request(options)
     if exceeded then error("display_progress/unavailable", 0) end
     if code == 401 and access.kind == "web" then
         if flags and flags.classify_auth == true then return nil,"web_expired" end
         error("display_progress/login", 0)
+    end
+    if flags and flags.classify_temporary == true and (code == 408 or code == 500 or code == 502 or code == 503
+        or code == 504 or code == nil and (status == "timeout" or status == "closed" or status == "connection refused")) then
+        return nil, "temporary"
     end
     if code ~= 200 then error("display_progress/unavailable", 0) end
     return self:decode_http_json(table.concat(chunks), { sensitive = true, api_name = "shelf_progress", code = code, headers = headers })
