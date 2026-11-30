@@ -1221,7 +1221,7 @@ else
         pump(function() return ctx.reminder_loaded end)
         local stored=assert(require('weread.lib.native_direct_pending').read(active.library_db,active.settings,ctx.scope,ctx.entry,
             function() return reader==Reader.instance and active.settings:auth_scope_matches(ctx.scope) end))
-        assert(stored.xpointer==input.reminder and not reader.document:isXPointerInCurrentPage(stored.xpointer),
+        assert(stored.xpointer==input.reminder and (input.backup_wake or not reader.document:isXPointerInCurrentPage(stored.xpointer)),
             'home backup restored the older reminder as the reading page or changed that reminder')
     end
     if sidecar_case then

@@ -109,7 +109,7 @@ function M.checkpoint(host,replace_conflict,force,idle)
             ctx.home_backup_retry=(not ok or saved==false) and point or nil
         end
     end
-    if not save_reminder then lease:release();return true end
+    if not save_reminder then lease:release();return true,save_page end
     local estimate
     if ctx.weights then
         local viewport=require('weread.lib.reader_progress_context').capture(host)
@@ -130,7 +130,7 @@ function M.checkpoint(host,replace_conflict,force,idle)
     ctx.pending_dirty=false;ctx.unsaved=nil;ctx.attempted_pending=nil;ctx.conflict=nil
     ctx.saved_page=point
     if local_only(ctx) then ctx.baseline=point;ctx.dirty=false end
-    return true
+    return true,true
 end
 local function can_autosave(ctx)
     return ctx.entry and ctx.reminder_loaded and (local_only(ctx) or ctx.pending_dirty or ctx.home_backup_retry)
@@ -146,13 +146,13 @@ local function schedule_autosave(host,ctx,delay,point)
     local function save()
         if ctx.autosave_task~=save then return end
         ctx.autosave_task=nil
+        -- A retry of the local backup can finish while the online reminder is open.
+        local backup_only=ctx.home_backup_retry and not local_only(ctx) and not ctx.pending_dirty
         if not current(host,ctx) or host._weread_suspended or not can_autosave(ctx)
-            or not ctx.pending_dirty and (ctx.dialog or ctx.task
+            or not ctx.pending_dirty and ((ctx.dialog or ctx.task) and not backup_only
                 or not ctx.home_backup_retry and not ctx.service_unavailable and online(host)) then return end
-        local saved=M.checkpoint(host,false,false,true)
-        if saved==true then
-            ctx.dismissed=nil
-        end
+        local saved,position_saved=M.checkpoint(host,false,false,true)
+        if position_saved then ctx.dismissed=nil end
         if (saved==false or ctx.home_backup_retry) and remaining>0 then
             remaining=remaining-1
             ctx.autosave_task=save
@@ -265,7 +265,8 @@ function M.synced(host,entry,point)
         or not Context.same_location(point,location(ctx)) then return end
     ctx.saved_page=point
     if ctx.service_unavailable then
-        cancel_autosave(ctx);ctx.service_unavailable=nil;ctx.baseline=point;ctx.dirty=false
+        if not ctx.home_backup_retry then cancel_autosave(ctx) end
+        ctx.service_unavailable=nil;ctx.baseline=point;ctx.dirty=false
     end
     if ctx.pending_dirty and Context.same_location(ctx.unsaved,point) then
         ctx.pending_dirty=false;ctx.unsaved=nil;ctx.attempted_pending=nil
@@ -362,8 +363,8 @@ function M.suspend(host)
     local ctx=host._native_direct_reconnect
     if ctx then
         cancel_autosave(ctx)
-        local save_page=local_only(ctx) or ctx.pending_dirty
-        if M.checkpoint(host,false,false,save_page)==false then warn(host) end
+        local save_local=local_only(ctx) or ctx.pending_dirty or ctx.home_backup_retry~=nil
+        if M.checkpoint(host,false,false,save_local)==false then warn(host) end
         dismiss(ctx)
     end
 end
@@ -372,8 +373,10 @@ function M.resume(host)
     if not ctx or host._weread_suspended then return end
     if not current(host,ctx) then M.cancel(host);return end
     ctx.attempted_pending=nil
-    if not ctx.service_unavailable and online(host) then return M.connected(host) end
-    schedule_autosave(host,ctx,CHECKPOINT_RETRY_DELAY)
+    local connected
+    if not ctx.service_unavailable and online(host) then connected=M.connected(host) end
+    if host._native_direct_reconnect==ctx then schedule_autosave(host,ctx,CHECKPOINT_RETRY_DELAY) end
+    return connected
 end
 function M.connected(host,manual)
     local ctx=host._native_direct_reconnect

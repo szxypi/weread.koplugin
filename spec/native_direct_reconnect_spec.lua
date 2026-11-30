@@ -501,5 +501,42 @@ page=4;Reconnect.view_changed(host);backup_fails=false;pump()
 expect(backups[1]=='xp2' and backups[2]=='xp4' and #backups==2 and saved.xpointer=='xp4',
     'a retry saved the previous page after the reader moved')
 Reconnect.cancel(host)
+
+saved=nil;host,s=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
+backup_fails=true;backups={};page=3;Reconnect.view_changed(host);pump()
+s.online=true;Reconnect.connected(host)
+local before_sleep=assert(tasks[1]);local stored=saved
+Reconnect.suspend(host);host._weread_suspended=true
+expect(#backups==2 and #tasks==0 and saved==stored,'online suspend skipped the unfinished local backup')
+before_sleep();Reconnect.resume(host)
+expect(#backups==2 and #tasks==0,'a stale timer retried a backup during sleep')
+host._weread_suspended=nil;backup_fails=false;s.enabled=true;s.flush_failed=true
+Reconnect.resume(host);Reconnect.resume(host)
+expect(#tasks==2,'online wake did not queue one backup retry and one reminder prompt')
+pump()
+local prompt=assert(shown)
+pump()
+expect(shown==prompt and #backups==3 and backups[3]=='xp3' and saved==stored and save_calls==1 and not invoked,
+    'the unanswered reminder blocked the backup retry or the retry rewrote the reminder')
+Reconnect.cancel(host)
+
+saved=nil;host,s=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
+backup_fails=true;backups={};page=3;Reconnect.view_changed(host);pump()
+s.enabled=true;s.online=true;Reconnect.connected(host)
+-- Show the prompt before the later backup timer, as KOReader does.
+tasks[1],tasks[2]=tasks[2],tasks[1];pump()
+shown.buttons[#shown.buttons][1].callback()
+backup_fails=false;pump();Reconnect.connected(host)
+expect(#backups==2 and #tasks==0 and not shown and not invoked,'a backup retry reopened a dismissed reminder')
+Reconnect.cancel(host)
+
+saved=nil;host,s=offline_reader();s.online=true;Reconnect.ready(host);Reconnect.bind(host,entry,nil,nil,true)
+backup_fails=true;backups={};page=3;Reconnect.view_changed(host);Reconnect.service_unavailable(host,entry);pump()
+Reconnect.synced(host,entry,{xpointer='xp3'})
+expect(not saved and #tasks==1,'successful sync cancelled the unfinished local backup')
+backup_fails=false;pump()
+expect(#backups==2 and backups[2]=='xp3' and not saved and #tasks==0 and not invoked,
+    'backup retry recreated a synchronized offline reminder')
+Reconnect.cancel(host)
 package.loaded['weread.ui.native_home_resume']=nil
 print('PASS: native offline reconnect choices and session guards ('..checks..' checks)')

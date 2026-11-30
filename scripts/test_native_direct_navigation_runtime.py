@@ -117,7 +117,8 @@ def verify_offline_process_loss(runtime, env, payload, profile, return_to_openin
     if backup_mode:
         home_command=[str(runtime/'luajit'),str(REPO/'spec/koreader/native_home_resume_probe.lua'),str(REPO)]
         mode='checkpoint_no_sidecar'
-        reopened=subprocess.run(home_command,input=json.dumps(dict(path=payload['first'],mode=mode,**positions)),
+        reopened=subprocess.run(home_command,input=json.dumps(dict(path=payload['first'],mode=mode,
+                                                                   backup_wake=backup_mode=='wake',**positions)),
                                 text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
         assert frame(reopened,'WEREAD_NATIVE_HOME=')==dict(ok=True,mode=mode,network_blocked=True)
         label=f'{backup_mode} checkpoint and missing KOReader position'
@@ -204,7 +205,7 @@ def run_cases(runtime,server,candidate,selected):
                     payload.update(first=saved['37'],second=saved.get('38'),missing_copy=saved.get('missing_copy'),last=saved.get('39'))
                     if not disconnected and mode not in ('online','legacy','gap_online'):payload.pop('credentials')
                     if mode.startswith('checkpoint'):
-                        backup_modes={'checkpoint_backup':'timed','checkpoint_suspend':'suspend'}
+                        backup_modes={'checkpoint_backup':'timed','checkpoint_suspend':'suspend','checkpoint_wake':'wake'}
                         verify_offline_process_loss(runtime,env,payload,Path(root),return_to_opening=mode=='checkpoint_return',
                                                     backup_mode=backup_modes.get(mode))
                         assert server.chapters==['37','38'] and server.valid and not server.leaked
@@ -267,7 +268,7 @@ if __name__=='__main__':
     args=parser.parse_args()
     run(args.koreader.resolve(),('full',) if args.full_only else ('adjacent_resume',) if args.adjacent_resume_only
         else ('checkpoint','checkpoint_return') if args.checkpoint_only
-        else ('checkpoint_backup','checkpoint_suspend') if args.checkpoint_backup_only
+        else ('checkpoint_backup','checkpoint_suspend','checkpoint_wake') if args.checkpoint_backup_only
         else ('bookmark_drafts','bookmark_drafts_txt') if args.bookmark_drafts_only
         else ('highlight_drafts_epub','highlight_drafts_txt') if args.highlight_drafts_only
         else ('disconnect_catalog','disconnect_chapter') if args.disconnect_only else None)

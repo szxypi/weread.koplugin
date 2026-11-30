@@ -21,6 +21,7 @@ end
 local crash_reopen=input.stage=='crash_reopen'
 local crash_checkpoint=input.stage=='crash_checkpoint'
 local backup_mode=type(input.backup_mode)=='string' and input.backup_mode
+local wake_backup=backup_mode=='wake'
 assert(not owner_test or not (crash_checkpoint or crash_reopen))
 if crash_checkpoint and backup_mode then
     settings:set('books',{['42']={book_id='42',title='Synthetic book',author='Fixture'}})
@@ -30,7 +31,8 @@ local manual=input.stage=='manual_offline' or input.stage=='manual_restore' or i
 local sync=settings:get('sync',{});sync.pull_on_open=not manual;sync.upload_on_close=false;sync.upload_interval_minutes=0
 settings:set('sync',sync);settings:flush()
 local Common=require('weread.ui.common')
-Common.isNetworkConnected=function() return input.stage~='save' and not manual and not crash_checkpoint end
+local link_available=false
+Common.isNetworkConnected=function() return link_available or input.stage~='save' and not manual and not crash_checkpoint end
 Common.isNetworkOnline=Common.isNetworkConnected
 local loader=require('pluginloader');loader.enabled_plugins,loader.disabled_plugins,loader.loaded_plugins={},{},{}
 for _,entry in ipairs(loader:_discover()) do if entry.name=='weread' then loader:_load{entry} end end
@@ -70,17 +72,48 @@ if crash_checkpoint then
         local opening=reader:getCurrentPage()
         assert(opening==1,'a fresh chapter did not start on page one')
         anchor=point()
-        reminder=reader.document:getNormalizedXPointer(reader.document:getPageXPointer(3))
-        assert(reminder and not reader.document:isXPointerInCurrentPage(reminder))
-        assert(store.save(host.library_db,host.settings,scope,owner.entry,reminder,function() return true end))
-        require('weread.ui.native_direct_reconnect').bind(host,owner.entry,read(),nil,true)
+        local attempts=0
+        if wake_backup then
+            local patch=host.settings.patch_reading_state
+            host.settings.patch_reading_state=function(instance,id,fields,durable)
+                if durable and fields.native_home_resume then
+                    attempts=attempts+1
+                    if attempts<=2 then return false,'injected backup write failure' end
+                end
+                return patch(instance,id,fields,durable)
+            end
+        else
+            reminder=reader.document:getNormalizedXPointer(reader.document:getPageXPointer(3))
+            assert(reminder and not reader.document:isXPointerInCurrentPage(reminder))
+            assert(store.save(host.library_db,host.settings,scope,owner.entry,reminder,function() return true end))
+            require('weread.ui.native_direct_reconnect').bind(host,owner.entry,read(),nil,true)
+        end
         local schedule=UI.scheduleIn
         UI.scheduleIn=function(instance,delay,task,...)
-            if task==owner.autosave_task then assert(delay==60);delay=.1 end
+            if task==owner.autosave_task then
+                assert(delay==60 or wake_backup and delay==15)
+                delay=delay==60 and .1 or .4
+            end
             return schedule(instance,delay,task,...)
         end
         turn(4);assert(owner.autosave_task)
-        if backup_mode=='suspend' then
+        if wake_backup then
+            local Event=require('ui/event')
+            reminder=point()
+            pump(function() return attempts==1 end)
+            assert(disk_pointer()==reminder and read().xpointer==reminder and owner.autosave_task)
+            local record=assert(owner.record)
+            link_available=true;host:onNetworkConnected()
+            UI:broadcastEvent(Event:new('Suspend'))
+            assert(host._weread_suspended and attempts==2 and not owner.autosave_task and owner.record==record)
+            UI:broadcastEvent(Event:new('Resume'))
+            assert(not host._weread_suspended and owner.autosave_task)
+            pump(function() return owner.dialog~=nil end)
+            local dialog=owner.dialog
+            pump(function() return attempts>=3 end)
+            assert(attempts==3 and owner.dialog==dialog and not owner.home_backup_retry and not owner.autosave_task
+                and owner.record==record,'the online wake changed the reminder or skipped its local backup')
+        elseif backup_mode=='suspend' then
             UI:broadcastEvent(require('ui/event'):new('Suspend'))
             assert(host._weread_suspended and not owner.autosave_task)
         else pump(function() return not owner.autosave_task end) end
@@ -88,7 +121,7 @@ if crash_checkpoint then
         if backup_mode then
             anchor=point()
             local backup=assert(Settings:new():get_book('42').native_home_resume)
-            assert(backup.xpointer==anchor and backup.render_sha256 and anchor~=reminder,
+            assert(backup.xpointer==anchor and backup.render_sha256 and (wake_backup or anchor~=reminder),
                 'verified checkpoint did not preserve the newest local page independently')
         else
             turn(opening);assert(owner.autosave_task,'returning to the opening page skipped the timed save')
