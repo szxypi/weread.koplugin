@@ -56,7 +56,8 @@ return function(plugin,count,flush_tasks,home,pump_until)
     plugin:loadDiscoveryBatch("search","测试作者",0);wait()
     assert(plugin.discovery_state.source_kind=="native" and #plugin.discovery_state.books==20
         and count("/login","native_renewal")==posts+2,"keyless search did not recover 401")
-    local state=plugin.discovery_state
+    local first_native=plugin.discovery_state
+    local state=first_native
     control{match="/store/search",times=1,status=401,delay=0}
     plugin:loadDiscoveryBatch("search",state.keyword,state.next_cursor,false,false,state);wait()
     assert(plugin.discovery_state.source_kind=="native" and #plugin.discovery_state.books==6 and plugin.discovery_state.history[1]==0
@@ -79,12 +80,20 @@ return function(plugin,count,flush_tasks,home,pump_until)
     assert(plugin.discovery_state.source_kind=='public' and #plugin.discovery_state.books==6
         and plugin.discovery_state.history[1]==0 and count('/web/search/global')==public_reads+2,
         'public fallback mixed sources or lost its next page')
-    local public_page=plugin.discovery_state
+    local function assert_saved_first_page()
+        local restored=plugin.discovery_state
+        assert(restored.cached and restored.source_kind=='native' and restored.cursor==0
+            and restored._cache_view.generation==first_native._cache_view.generation
+            and #restored.books==20,'429 did not restore the selected saved first page')
+        local notice=UIManager:getTopmostVisibleWidget()
+        if notice~=plugin.shelf_view then UIManager:close(notice) end
+    end
+    local native_reads=count('/store/search')
     control{match='/store/search',times=1,status=429,delay=0}
     plugin:loadDiscoveryBatch('search','测试作者',0);wait()
-    assert(plugin.discovery_state==public_page and count('/web/search/global')==public_reads+2
-        and count('/login','native_renewal')==posts+5,'429 fanned out or replaced public results')
-    UIManager:close(UIManager:getTopmostVisibleWidget())
+    assert(count('/store/search')==native_reads+1 and count('/web/search/global')==public_reads+2
+        and count('/login','native_renewal')==posts+5,'native 429 caused more network requests')
+    assert_saved_first_page()
     settings:set("api_key",previous_key);settings:flush()
     -- Exercise the real gateway and public transport without native access.
     -- Override only the synthetic store's reader; never alter its on-disk grant.
@@ -102,12 +111,12 @@ return function(plugin,count,flush_tasks,home,pump_until)
     assert(plugin.discovery_state.source_kind=='public' and #plugin.discovery_state.books==6
         and count('/api/agent/gateway','/store/search')==gateway_reads+1
         and count('/web/search/global')==public_reads+2,'gateway fallback mixed next-page sources')
-    local gateway_page=plugin.discovery_state
     control{match='/store/search',times=1,status=429,delay=0}
     plugin:loadDiscoveryBatch('search','测试作者',0);wait()
-    assert(plugin.discovery_state==gateway_page and count('/web/search/global')==public_reads+2
-        and count('/api/agent/gateway','/store/search')==gateway_reads+2,'gateway 429 fanned out or replaced results')
-    UIManager:close(UIManager:getTopmostVisibleWidget())
+    assert(count('/web/search/global')==public_reads+2
+        and count('/api/agent/gateway','/store/search')==gateway_reads+2
+        and count('/login','native_renewal')==posts+5,'gateway 429 caused more network requests')
+    assert_saved_first_page()
     Credentials.read=read_grant
     control{match="/store/search",times=2,status=401,delay=0}
     plugin:loadDiscoveryBatch("search","测试作者",0);wait()

@@ -124,6 +124,7 @@ return function(plugin,count,flush_tasks,home,pump_until)
     control{match='',delay=0,times=0}
     later_view.on_refresh();wait()
     assert(plugin.discovery_state~=later_state and plugin.discovery_state.cursor==0,'successful retry did not start a new first batch')
+    local native_recommend=plugin.discovery_state
     press(plugin.shelf_view,'Next batch');wait()
 
     -- The parent event loop remains responsive while the real HTTP child waits.
@@ -156,19 +157,23 @@ return function(plugin,count,flush_tasks,home,pump_until)
     assert(plugin.discovery_state==saved,"closed seed applied similar result")
     control{match="",delay=0,times=0}
 
-    -- First-page safe fallback binds later pages to Skill; 429 retains cache.
+    -- First-page fallback binds later pages to Skill. A 429 can use the saved query.
     settings:set("api_key",saved_key);settings:flush()
     control{match="/store/search",delay=0,times=1,status=503}
     plugin:loadDiscoveryBatch("search","测试作者",0);wait()
     assert(plugin.discovery_state.source_kind=="gateway" and #plugin.discovery_state.books==20)
     press(plugin.shelf_view,"Next batch");wait()
     assert(plugin.discovery_state.source_kind=="gateway" and #plugin.discovery_state.books==6)
-    saved=plugin.discovery_state
     local gateway_before=count("/api/agent/gateway","/book/recommend")
     control{match="/book/recommend",delay=0,times=1,status=429}
     plugin:loadDiscoveryBatch("recommend",nil,0);wait()
-    assert(plugin.discovery_state==saved and count("/api/agent/gateway","/book/recommend")==gateway_before,"rate failure fell back or discarded cache")
-    UIManager:close(UIManager:getTopmostVisibleWidget())
+    local cached_recommend=plugin.discovery_state
+    assert(cached_recommend.kind=='recommend' and cached_recommend.cached and cached_recommend.source_kind=='native'
+        and cached_recommend._cache_view.generation==native_recommend._cache_generation
+        and count("/api/agent/gateway","/book/recommend")==gateway_before,
+        'rate failure did not restore the saved recommendations or issued another online request')
+    local notice=UIManager:getTopmostVisibleWidget()
+    if notice and notice~=plugin.shelf_view then UIManager:close(notice) end
     control{match="",delay=0,times=0}
     control{empty_native_recommend=true}
     local native_before=count('/book/recommend')

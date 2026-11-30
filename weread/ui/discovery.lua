@@ -194,6 +194,8 @@ function M:showDiscoveryPage(tab, books, options)
                         if not require('weread.ui.checkpoint_reading').resume(self,stored,nil,nil,origin,details) then details() end
                     end
                 else self:showBookRecord(book) end
+            elseif tab=='store' and options.bookstore_state and options.bookstore_state.cached then
+                self:showBookRecord(book,{cached_only=true})
             else self:showBookRecord(book) end
         end),
         on_hold = hold and Scope.guard(current, function(book) hold(book, view, current) end),

@@ -50,7 +50,10 @@ function M.open(host,owner,book,current,local_groups,local_pin)
         {{text=_('Read now'),callback=action(function()
             host:readFromBookList(book,owner,current)
         end)}},
-        {{text=_('Book details'),callback=action(function() host:showBookRecord(book) end)}},
+        {{text=_('Book details'),callback=action(function()
+            local bookstore=owner._bookstore_state
+            host:showBookRecord(book,bookstore and bookstore.cached and {cached_only=true} or nil)
+        end)}},
     }
     if host.settings and host.settings.get_auth_scope then
         local cached,conflict=require('weread.lib.read_access').load_cached_book(host.settings,id)

@@ -305,15 +305,17 @@ elseif stage=='interrupted' then
     end
     local status=429
     local attempts=home..'/bookstore-attempts'
+    local expected=query
     host.client.request=function(self,options)
         assert(options.skip_cookie and options.persist_response_cookies==false)
         if personal then
             local data=self:json_decode(options.body)
             assert(options.diagnostic_api=='discovery' and data.api_name=='/store/search'
-                and data.maxIdx==0 and data.keyword==query.keyword)
+                and data.maxIdx==0 and data.keyword==expected.keyword)
         else
+            local suffix='/'..expected.category_id..'?rank=1&maxIndex=0'
             assert(options.diagnostic_api=='public_category_books'
-                and options.url:match('/rising%?rank=1&maxIndex=0$'))
+                and options.url:sub(-#suffix)==suffix)
         end
         local log=assert(io.open(attempts,'a'));assert(log:write(status,'\n'));assert(log:close())
         return nil,status
@@ -366,8 +368,67 @@ elseif stage=='interrupted' then
     assert(host.discovery_state==live and host.shelf_view==view and view.page==2
         and view:getFocusedBookId()==focused and message==tr('Bookstore requests are limited. Please try again later.'),
         'limit response switched the visible list to a different generation')
+    local other=personal and account_fallback or {kind='category',category_id='popular',category_title='Saved rank',rank=true}
+    local other_first,other_second=batch(other,0),batch(other,20)
+    other_first.source_kind,other_second.source_kind=live.source_kind,live.source_kind
+    other_first.books[1].title='Saved first batch of another query'
+    local saved_intro='Saved introduction for the selected book'
+    other_first.books[1]._public_info={intro=saved_intro}
+    other_second.books[1].title='Saved second batch of another query'
+    other_second.history={0}
+    assert(Cache.save(host,other_first) and Cache.save(host,other_second,other_first,true))
+    if personal then
+        local public=batch(other,0);public.source_kind='public';public.books[1].title='Public search with the same keyword'
+        assert(Cache.save(host,public))
+    end
+    local function select(query_to_open)
+        expected=query_to_open
+        host:loadDiscoveryBatch(expected.kind,expected.keyword,0,false,false,expected)
+        flush_actions();wait_for_store()
+    end
+    select(other)
+    local result=host.discovery_state
+    assert(result.cached and result.cursor==0 and result.books[1].title==other_first.books[1].title
+        and result._cache_view.generation==other_first._cache_generation,
+        'a rate-limited selection did not open its own saved list')
+    host.shelf_view.on_select(result.books[1])
+    local function check_cached_details()
+        local details=assert(host._book_detail_view,'a saved bookstore card waited for a metadata request')
+        assert(not host.book_metadata_context and details.data.intro==saved_intro
+            and details.data.title==other_first.books[1].title,'cached details did not open from the selected saved result')
+        details:onClose();flush_actions()
+        assert(not host._book_detail_view and host.discovery_state==result)
+    end
+    check_cached_details()
+    local list=host.shelf_view
+    list.on_hold(result.books[1],list,list._discovery_current)
+    local details_action
+    for _,row in ipairs(assert(list._shelf_popup).buttons) do
+        if row[1].text==tr('Book details') then details_action=row[1];break end
+    end
+    assert(details_action).callback();flush_actions()
+    check_cached_details()
+    press('Next batch')
+    assert(host.discovery_state.cached and host.discovery_state.books[1].title==other_second.books[1].title)
+    press('Previous batch')
+    host.shelf_view.on_page_changed(2);flush_actions();focus(2)
+    local current_view,current_state=host.shelf_view,host.discovery_state
+    local current_focus=assert(current_view:getFocusedBookId())
+    current_view.on_refresh();flush_actions();wait_for_store()
+    local unsaved=personal and {kind='search',keyword='Uncached search'}
+        or {kind='category',category_id='missing',category_title='Uncached rank',rank=true}
+    select(unsaved)
+    assert(host.discovery_state==current_state and host.shelf_view==current_view
+        and current_view.page==2 and current_view:getFocusedBookId()==current_focus,
+        'a failed refresh or an uncached selection changed the page or focus')
+    host:showHome()
+    assert(host.shelf_view._discovery_tab=='home' and host.discovery_state==current_state)
+    select(other)
+    assert(host.shelf_view._discovery_tab=='store' and host.discovery_state.cached
+        and host.discovery_state.books[1].title==other_first.books[1].title,
+        'the same saved query could not reopen from Home after a rate limit')
     local log=assert(io.open(attempts,'r'));local requests=log:read('*a');assert(log:close())
-    assert(requests=='429\n503\n429\n','cached navigation issued an unexpected request')
+    assert(requests=='429\n503\n429\n429\n429\n429\n429\n','cached navigation issued an unexpected request')
 else
     assert(shared and stage=='reopen-stale')
     host:openBookstore();wait_for_store()

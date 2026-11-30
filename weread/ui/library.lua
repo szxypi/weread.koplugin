@@ -1736,10 +1736,10 @@ function M:showBookRecord(book, options)
         end
         saved=display
     end
-    if not has_details and not (options and options.verified_metadata) then
-        self:refreshBookRecord(saved, nil, { automatic = true })
-    else
+    if has_details or options and (options.verified_metadata or options.cached_only) then
         self:showBookMenu(saved)
+    else
+        self:refreshBookRecord(saved, nil, { automatic = true })
     end
 end
 

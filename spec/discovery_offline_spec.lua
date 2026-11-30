@@ -39,7 +39,10 @@ local cache_task,cache_done
 local host={library_db={accountKey=function() return account end},settings={},client={},
     isNetworkConnected=function() return not offline end,
     isNetworkOnline=function() error('bookstore requested DNS on the UI thread') end,
-    showBookstore=function() rendered=rendered+1 end,showInfo=function(_self,text) message=text end,
+    showBookstore=function(self)
+        rendered=rendered+1
+        self.shelf_view={_discovery_tab='store',_bookstore_state=self.discovery_state}
+    end,showInfo=function(_self,text) message=text end,
     showBusy=function(self,_label,stop) self.busy_message={stop=stop} end,
     closeBusy=function(self) self.busy_message=nil end,
     runOnlineTask=function(_self,_label,fn,_delay,options)
@@ -104,8 +107,11 @@ expect(host.discovery_state~=earlier_query and host.discovery_state.cached and r
     'failed new search did not restore its own saved results')
 local cached=host.discovery_state
 Request.load(host,'search','限流',0);callback({ok=false,rate_limited=true})
-expect(host.discovery_state==cached and message:find('requests are limited',1,true),
-    'rate limiting switched the current list or omitted the notice')
+expect(host.discovery_state==cached and cache_task,'rate limiting skipped local lookup for the selected search')
+finish_cache()
+expect(host.discovery_state~=cached and host.discovery_state.keyword=='限流' and message:find('requests are limited',1,true),
+    'rate limiting did not restore the newly selected search or omitted the notice')
+cached=host.discovery_state
 available=false
 Request.load(host,'search','无缓存',0);callback({ok=false})
 finish_cache()

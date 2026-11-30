@@ -119,6 +119,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
     local auth_scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
     local auth_epoch=host.settings.get and host.settings:get('auth_epoch',0)
     local owner=host.shelf_view
+    local showing_source=source_state and owner and not owner._shelf_closed and owner._bookstore_state==source_state and not detail
     local popup=owner and owner._shelf_popup
     local document=host.ui and host.ui.document
     local session=host._reader_session_gen
@@ -224,8 +225,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
             local limited=type(value)=="table" and value.rate_limited==true
             local message=limited and _("Bookstore requests are limited. Please try again later.")
                 or _("Bookstore request failed. Cached books are still available.")
-            local use_cached=not refreshing_visible and not is_visible_batch(source_state,query,cursor)
-                and (not limited or not source_state or continuation)
+            local use_cached=not refreshing_visible and not (showing_source and is_visible_batch(source_state,query,cursor))
             if use_cached then
                 use_saved(function(opened)
                     if opened and host.showTransientInfo then host:showTransientInfo(message,3)
