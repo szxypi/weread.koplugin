@@ -60,14 +60,14 @@ function M:new(library,codec,account,mode)
         table_name=mode and 'gateway_book_reviews' or 'native_book_reviews'},self)
 end
 local function current(self) return self.account~=nil and self.library:accountKey()==self.account end
-local function same_prefix(previous,current_page)
-    if not current_page.has_more or #previous.items<=#current_page.items then return false end
+function M.extends(previous,current_page)
+    if not previous or not current_page.has_more or #previous.items<=#current_page.items then return false end
     for index,item in ipairs(current_page.items) do
         local old=previous.items[index]
-        if not item.review_id then return false end
-        for _,field in ipairs({'review_id','author','content','rating','create_time','is_finish','idx',
+        if not item.review_id or not old or not previous.mode and old.idx~=item.idx then return false end
+        for _,field in ipairs({'review_id','author','content','rating','create_time','is_finish',
             'attachment_state','attachment_urls'}) do
-            if not old or old[field]~=item[field] then return false end
+            if old[field]~=item[field] then return false end
         end
     end
     return true
@@ -114,7 +114,7 @@ function M:write(id,page,now)
             local previous_ok,previous=pcall(function()
                 return M.validate(self.codec,self.codec:json_decode(cached_row[1]),id,self.mode)
             end)
-            if previous_ok and same_prefix(previous,model) then payload=cached_row[1] end
+            if previous_ok and M.extends(previous,model) then payload=cached_row[1] end
         end
         stmt=db:prepare('INSERT INTO '..self.table_name..[[(book_id,payload,serial)
             VALUES(?,?,(SELECT COALESCE(MAX(serial),0)+1 FROM ]]..self.table_name..[[))

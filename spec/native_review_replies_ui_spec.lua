@@ -2,7 +2,9 @@ package.path = './?.lua;' .. package.path
 local pending, started, views, closed = {}, {}, {}, 0
 local source_error, valid, recovery_callback, allow_recovery = nil, true, nil, false
 local saved,reads,writes=nil,0,0
-package.preload['weread.lib.native_review_replies_cache']=function() return {validate=function(_codec,page)
+local extends=require('weread.lib.native_review_replies_cache').extends
+package.loaded['weread.lib.native_review_replies_cache']=nil
+package.preload['weread.lib.native_review_replies_cache']=function() return {extends=extends,validate=function(_codec,page)
     assert(type(page)=='table' and type(page.items)=='table');return page
 end,new=function()
     return {write=function(_self,_book,_id,_kind,page) writes=writes+1;saved=page;return true end,
@@ -82,11 +84,14 @@ host._native_review_replies_owner.viewer.close_callback()
 local schedule_online=host.runOnlineTask
 host.runOnlineTask=function() return false end
 first.callbacks.on_load_more()
-expect(host._native_review_replies_owner.view==first and #started==0 and not host.busy_message,
-    'link loss during pagination replaced the visible replies or read another cache')
+expect(host._native_review_replies_owner.view==first and #started==1,'link loss did not check saved replies')
+tick()
+expect(host._native_review_replies_owner.view==first and not host.busy_message,'same-size cache replaced visible replies')
 host.runOnlineTask=schedule_online
 first.callbacks.on_load_more(); schedule(); tick()
 expect(#views[#views].result.items == 40 and not views[#views].result.has_more and closed > 0, 'pagination failed')
+first.callbacks.on_load_more();first.callbacks.on_select(first.result.items[1])
+expect(#pending==0 and not host._native_review_replies_owner.viewer,'replaced reply list reacted to stale actions')
 views[#views].callbacks.on_close(); expect(not host._native_review_replies_owner, 'close did not cancel owner')
 open(); schedule(); host.cancel_busy(); tick()
 expect(not host._native_review_replies_owner and #views == 2, 'cancelled result reopened')

@@ -19,7 +19,9 @@ package.preload['weread.lib.gateway_book_reviews_source'] = function() return so
 package.preload['weread.lib.plugin_util'] = function()
     return {tr = function(v) return v end, T = function(pattern) return pattern end}
 end
-package.preload['weread.lib.native_book_reviews_cache'] = function() return {new = function(_self, _library, _codec, owner, mode)
+local extends=require('weread.lib.native_book_reviews_cache').extends
+package.loaded['weread.lib.native_book_reviews_cache']=nil
+package.preload['weread.lib.native_book_reviews_cache'] = function() return {extends=extends,new = function(_self, _library, _codec, owner, mode)
     local key=owner..':'..(mode or 'native')
     return {write=function(_, id, page, now)
         assert(id=='42')
@@ -94,7 +96,7 @@ expect(latest.data.mode == 'latest' and requests[3].mode == 'latest', 'latest mo
 latest.callbacks.on_switch('recommended')
 local cached = views[#views]
 expect(#requests == 3 and #cached.result.items == 2, 'mode cache refetched or lost results')
-source_error = 'failure'; cached.callbacks.on_load_more(); schedule(); tick(); source_error = nil
+source_error = 'failure'; cached.callbacks.on_load_more(); schedule(); tick(); tick(); source_error = nil
 expect(host._gateway_reviews_owner.view == cached and info == 'Could not load book reviews. Please try again.', 'failure lost old page')
 cached.callbacks.on_load_more(); schedule(); host.cancel_busy(); tick({ok=true,page=cached.result})
 expect(host._gateway_reviews_owner.view == cached and #views == 4, 'cancelled continuation reopened view')
@@ -220,4 +222,25 @@ native_error=nil;renewal_callback(true);tick()
 expect(views[#views].data.mode=='latest' and #views[#views].result.items==20
     and native_requests[#native_requests].recover==false,'verified renewal lost or repeated the native latest request')
 Gateway.cancel(host)
+Gateway.open(host,book,selected);schedule();tick()
+local first_page=views[#views]
+local original=snapshots['a:recommended']
+local first_item=first_page.result.items[1]
+local changed_item={}
+for key,value in pairs(first_item) do changed_item[key]=value end
+changed_item.content='Different cached text'
+snapshots['a:recommended']={items={changed_item,{review_id='extra'}},mode='recommended',saved_at=1000}
+source_error='gateway_reviews/unavailable'
+first_page.callbacks.on_load_more();schedule();tick();tick()
+expect(host._gateway_reviews_owner.view==first_page,'changed saved text replaced the visible Skill page')
+snapshots['a:recommended']={items={first_item,{review_id='extra'}},mode='recommended',saved_at=1000}
+first_page._review_scroll={getScrolledOffset=function() return {x=0,y=100} end}
+local before_requests=#requests
+first_page.callbacks.on_load_more();schedule();tick();tick()
+local restored=views[#views]
+expect(restored~=first_page and restored.data.mode=='recommended' and not restored.result.has_more
+    and restored.result.saved_at==1000 and #restored.result.items==2 and #requests==before_requests+1
+    and restored.data.scroll_offset.y==100 and restored.data.focus_row==3,
+    'Skill continuation did not use the corresponding saved list and preserve scroll')
+source_error=nil;snapshots['a:recommended']=original;Gateway.cancel(host)
 print('gateway_book_reviews_ui_spec: ' .. checks .. ' checks')

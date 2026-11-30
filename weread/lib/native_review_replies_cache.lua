@@ -39,8 +39,8 @@ function M.validate(codec,value,book,id,kind)
 end
 function M:new(library,codec,account) return setmetatable({library=library,codec=codec,account=account},self) end
 local function current(self) return self.account~=nil and self.library:accountKey()==self.account end
-local function same_prefix(old,new)
-    if not new.has_more or #old.items<=#new.items then return false end
+function M.extends(old,new)
+    if not old or not new.has_more or #old.items<=#new.items then return false end
     for index,item in ipairs(new.items) do
         local prior=old.items[index]
         for _,key in ipairs({'review_id','author','content','rating','create_time','is_finish','idx'}) do
@@ -83,7 +83,7 @@ function M:write(book,id,kind,page,now)
         local existing=stmt:bind(M.MAX_PAYLOAD,book,id,kind):step();stmt:close();stmt=nil
         if existing and type(existing[1])=='string' then
             local valid,prior=pcall(function() return M.validate(self.codec,self.codec:json_decode(existing[1]),book,id,kind) end)
-            if valid and same_prefix(prior,model) then payload=existing[1] end
+            if valid and M.extends(prior,model) then payload=existing[1] end
         end
         stmt=db:prepare([[INSERT INTO native_review_replies(book_id,review_id,review_type,payload,serial)
             VALUES(?,?,?,?,(SELECT COALESCE(MAX(serial),0)+1 FROM native_review_replies))

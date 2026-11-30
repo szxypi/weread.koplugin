@@ -10,6 +10,8 @@ local pid = tonumber(ffi.C.getpid())
 local scope = {vid = '123', epoch = 1}
 local key_only=os.getenv('WEREAD_GATEWAY_KEY_ONLY')=='1'
 local offline=os.getenv('WEREAD_GATEWAY_REOPEN')=='1'
+local continue_offline=os.getenv('WEREAD_GATEWAY_CONTINUE_OFFLINE')=='1'
+local connected=not offline
 local vid='123'
 local settings = {data_dir = assert(os.getenv('KO_HOME')), get = function(_, key, fallback)
     if key == 'api_key' then return 'synthetic-key' end
@@ -84,10 +86,10 @@ local host = {settings = settings, client = client, library_db = require('weread
 function host:showBusy(_, cancel) self.busy_message = {}; self.cancel_busy = cancel end
 function host:closeBusy() self.busy_message = nil end
 function host:showInfo() error('unexpected failure') end
-function host:isNetworkConnected() return not offline end
+function host:isNetworkConnected() return connected end
 host.isNetworkOnline=host.isNetworkConnected
 function host:runOnlineTask(_, fn)
-    assert(not offline,'offline reviews scheduled network work')
+    assert(connected,'offline reviews scheduled network work')
     UI:scheduleIn(0.01, fn); return true
 end
 host.showBookReviewDetail = require('weread.ui.library').showBookReviewDetail
@@ -138,6 +140,20 @@ wait(function() return host._gateway_reviews_owner.view end)
 local view = host._gateway_reviews_owner.view
 assert(view.mode == 'recommended' and #view.result.items == 20 and #view._tab_buttons == 2)
 UI:forceRePaint()
+if continue_offline then
+    view._review_scroll:setScrolledOffset({x=0,y=500})
+    connected=false
+    view._review_buttons[#view.result.items+1].callback()
+    wait(function() return host._gateway_reviews_owner.view~=view end)
+    local saved=host._gateway_reviews_owner.view
+    assert(saved.mode=='recommended' and #saved.result.items==100 and not saved.result.has_more
+        and saved.result.saved_at and not saved.result.seen_cursors
+        and saved.result.items[21].review_id=='recommended-21'
+        and saved._review_scroll:getScrolledOffset().y==500 and saved.focus_row==22,
+        'offline continuation did not retain the view position and use its saved list')
+    saved:onClose()
+    print('GATEWAY_BOOK_REVIEWS_CONTINUATION_PASS');os.exit(0)
+end
 view._review_buttons[1].callback()
 local detail = assert(host._gateway_reviews_owner.detail)
 if mock_port then

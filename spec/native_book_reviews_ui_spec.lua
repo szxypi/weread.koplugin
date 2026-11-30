@@ -4,7 +4,9 @@ local access_valid, source_error = true, nil
 local allow_recovery, recovery_callback = false, nil
 local reply_opens, reply_cancels = 0, 0
 local saved_reviews,cache_writes,cache_reads,fetch_calls=nil,0,0,0
-package.preload['weread.lib.native_book_reviews_cache']=function() return {validate=function(_codec,page)
+local extends=require('weread.lib.native_book_reviews_cache').extends
+package.loaded['weread.lib.native_book_reviews_cache']=nil
+package.preload['weread.lib.native_book_reviews_cache']=function() return {extends=extends,validate=function(_codec,page)
     assert(type(page)=='table' and type(page.items)=='table');return page
 end,new=function()
     return {write=function(_self,_id,page) cache_writes=cache_writes+1;saved_reviews=page;return true end,
@@ -148,8 +150,9 @@ local latest=views[#views];local calls,writes=fetch_calls,cache_writes
 expect(latest.data.mode=='latest' and latest.data.native_filters and #latest.result.items==20,'latest filter missing')
 host.runOnlineTask=function() return false end
 latest.callbacks.on_load_more()
-expect(host._native_reviews_owner.view==latest and #started==0 and not host.busy_message,
-    'link loss during pagination replaced the visible reviews or read another cache')
+expect(host._native_reviews_owner.view==latest and #started==1,'link loss did not check saved reviews')
+tick()
+expect(host._native_reviews_owner.view==latest and not host.busy_message,'same-size cache replaced visible reviews')
 host.runOnlineTask=original_schedule
 latest.callbacks.on_switch('five_stars')
 local filtered=views[#views]

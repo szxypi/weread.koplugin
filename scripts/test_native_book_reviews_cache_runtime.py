@@ -50,7 +50,7 @@ def main():
     if args.public_stdin:env['WEREAD_PUBLIC_REVIEW_IMAGE']='1'
     marker=b'\nWEREAD_REVIEW_CACHE_UI='
     modes=[('online',2),('offline',0),('failure',1)]
-    if not (args.thought or args.public_stdin):modes.append(('skill_failure',0))
+    if not (args.thought or args.public_stdin):modes.extend([('skill_failure',0),('continuation',2)])
     for mode,requests in modes:
         result=subprocess.run([str(runtime/'luajit'),str(probe)],cwd=runtime,env=dict(env,WEREAD_REVIEW_CACHE_MODE=mode),
                               input=raw,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=90)
@@ -58,7 +58,7 @@ def main():
         assert result.returncode==0 and result.stdout.count(marker)==1,mode
         report=json.loads(result.stdout.split(marker,1)[1].splitlines()[0])
         assert report==dict(result='PASS',mode=mode,items=40,requests=0 if args.thought else requests,
-                            reply_requests=requests),mode
+                            reply_requests=1 if mode=='continuation' else requests),mode
     print('PASS: packaged native reviews, saved offline and failure fallback')
 
 

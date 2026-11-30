@@ -8,6 +8,8 @@ local Device=require('device');require('document/canvascontext'):init(Device)
 local UI=require('ui/uimanager');local socket=require('socket');local json=require('json');local ffi=require('ffi')
 local public=os.getenv('WEREAD_PUBLIC_REVIEW_IMAGE')=='1'
 local skill_failure=mode=='skill_failure'
+local continuing=mode=='continuation'
+local link_up=mode~='offline'
 local input=public and assert(json.decode(io.read('*a'))) or nil
 pcall(ffi.cdef,'void *mmap(void *, unsigned long, int, int, int, long);')
 local memory=ffi.C.mmap(nil,4096,3,0x21,-1,0);assert(memory~=ffi.cast('void *',-1))
@@ -33,7 +35,7 @@ Source.capture=function() if mode=='offline' then return nil end;return selected
 Source.matches=function(_settings,value) return value==selected end
 Source.fetch=function(c,id,limit,previous)
     calls[0]=calls[0]+1;assert(mode~='offline' and id=='42')
-    if mode=='failure' then error('synthetic_unavailable') end
+    if mode=='failure' or continuing and previous then error('synthetic_unavailable') end
     local raw={reviews=c:json_decode('[]')}
     for i=1,limit+1 do
         local key='synthetic-'..i
@@ -68,7 +70,7 @@ end
 local host={settings=settings,client=client,library_db=library,_book_detail_view={},discovery_epoch=1,
     _reader_session_gen=1,ui={document={}}}
 local parent=tonumber(ffi.C.getpid())
-function host:isNetworkConnected() return mode~='offline' end
+function host:isNetworkConnected() return link_up end
 function host:isNetworkOnline()
     assert(tonumber(ffi.C.getpid())~=parent,'book reviews used a synchronous Internet check')
     return mode=='online'
@@ -78,7 +80,7 @@ function host:showBusy(_text,cancel) self.busy_message={};self.cancel_busy=cance
 function host:closeBusy() self.busy_message=nil end
 function host:showInfo() error('unexpected_info') end
 function host:runOnlineTask(_label,fn,_delay,options)
-    assert(options.link_only and options.silent_offline)
+    assert(link_up and options.link_only and options.silent_offline)
     UI:scheduleIn(.01,fn);return true
 end
 host.showBookReviewDetail=require('weread.ui.library').showBookReviewDetail
@@ -90,7 +92,7 @@ UI:setRunForeverMode();UI:setInputTimeout(0)
 assert(require('weread.ui.library').showBookReviews(host,{book_id='42',title='合成书籍'}))
 wait(function() return host._native_reviews_owner and host._native_reviews_owner.view end)
 local view=host._native_reviews_owner.view
-if mode=='online' then
+if mode=='online' or continuing then
     assert(#view.result.items==20 and view.result.has_more)
 else
     assert(view.tab_text=='Saved latest reviews' and view.incomplete_text:find('书评可能不完整',1,true))
@@ -121,12 +123,21 @@ assert(not host._native_reviews_owner.review_image_owner and host._native_review
 detail.buttons_table[1][1].callback()
 wait(function() return host._native_review_replies_owner and host._native_review_replies_owner.view end)
 local replies=host._native_review_replies_owner.view
-if mode=='online' then
+if mode=='online' or continuing then
     assert(#replies.result.items==20 and replies.result.has_more)
+    if continuing then
+        replies._review_scroll:setScrolledOffset({x=0,y=300})
+        link_up=false
+    end
     replies._review_buttons[#replies._review_buttons].callback()
     wait(function() return host._native_review_replies_owner.view~=replies end)
     replies=host._native_review_replies_owner.view
-    assert(#replies.result.items==40 and calls[1]==2)
+    assert(#replies.result.items==40 and calls[1]==(continuing and 1 or 2))
+    if continuing then
+        assert(replies.tab_text=='Saved replies' and not replies.result.has_more and replies.focus_row==22
+            and replies._review_scroll:getScrolledOffset().y==300)
+        link_up=true
+    end
 else
     assert(#replies.result.items==40 and not replies.result.has_more and replies.tab_text=='Saved replies')
     assert(replies.incomplete_text:find('回复可能不完整',1,true) and calls[1]==(mode=='failure' and 1 or 0))
@@ -137,11 +148,16 @@ assert(reply_viewer.text:find('合成回复 1',1,true));reply_viewer:onClose()
 replies:onClose();detail:onClose()
 view._review_buttons[2].callback();detail=assert(host._native_reviews_owner.detail)
 assert(detail.text:find('部分书评附件暂无法显示',1,true));detail:onClose()
-if mode=='online' then
+if mode=='online' or continuing then
+    if continuing then view._review_scroll:setScrolledOffset({x=0,y=300}) end
     view._review_buttons[#view._review_buttons].callback()
     wait(function() return host._native_reviews_owner.view~=view end)
     view=host._native_reviews_owner.view
     assert(#view.result.items==40 and calls[0]==2)
+    if continuing then
+        assert(view.tab_text=='Saved latest reviews' and not view.result.has_more and view.focus_row==22
+            and view._review_scroll:getScrolledOffset().y==300)
+    end
 end
 -- Both tabs use the same fetched/cached snapshot and retain its pagination.
 local prior_calls=calls[0];assert(#view._tab_buttons==2)

@@ -97,7 +97,14 @@ def main():
                                           capture_output=True, timeout=90)
                 if reopened.returncode or b'GATEWAY_BOOK_REVIEWS_OFFLINE_PASS' not in reopened.stdout:
                     failure = reopened
+            if failure is None and not args.key_only:
+                continued = subprocess.run(command, cwd=runtime, env=env | {'WEREAD_GATEWAY_CONTINUE_OFFLINE': '1'},
+                                           capture_output=True, timeout=90)
+                if continued.returncode or b'GATEWAY_BOOK_REVIEWS_CONTINUATION_PASS' not in continued.stdout:
+                    failure = continued
         expected = [(mode, cursor) for mode in (1, 3) for cursor in (None, 20, 60)]
+        if not args.key_only:
+            expected.append((1, None))
         got = [(row.get('reviewListType'), row.get('maxIdx')) for row in server.calls]
         if failure is not None or server.invalid or got != expected:
             if failure is not None:
@@ -107,7 +114,8 @@ def main():
             return 1
         print(json.dumps({'result': 'SYNTHETIC_GATEWAY_HTTP_UI_VERIFIED', 'width': args.width, 'height': args.height,
                           'mock_requests': len(server.calls), 'invalid_requests': server.invalid,
-                          'fresh_offline_reopen': True, 'credentials_forwarded': False}))
+                          'fresh_offline_reopen': True, 'offline_continuation': not args.key_only,
+                          'credentials_forwarded': False}))
         return 0
     finally:
         server.shutdown()

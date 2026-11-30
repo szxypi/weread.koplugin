@@ -138,7 +138,7 @@ function M.open(host, book, selected)
             end,
             on_load_more = function()
                 if current_view() and owner.view == view and not owner.context and page.has_more then
-                    fetch(math.min(Data.MAX_ITEMS, page.limit + Data.PAGE_SIZE), page.ids)
+                    fetch(math.min(Data.MAX_ITEMS, page.limit + Data.PAGE_SIZE), page)
                 end
             end,
             on_close = function()
@@ -147,44 +147,53 @@ function M.open(host, book, selected)
         })
         owner.view = view
     end
-    show_cached = function(message)
+    show_cached = function(message, previous)
         if not current_view() or owner.context then return end
+        local function failed()
+            if not owner.view then M.cancel(host) end
+            host:showInfo(message or _('No saved book reviews. Connect and try again.'))
+        end
         local context={};owner.context=context
-        host:showBusy(_('Loading saved book reviews...'),function() M.cancel(host) end)
+        host:showBusy(_('Loading saved book reviews...'),function()
+            if owner.context~=context then return end
+            if not owner.view then M.cancel(host);return end
+            if owner.worker then owner.worker:cancel() end
+            finish()
+        end)
         owner.busy=host.busy_message
         local ok,worker=pcall(function()
             return owner.worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,
                 max_bytes=4*1024*1024}
         end)
         if not ok or not worker then
-            finish();M.cancel(host);host:showInfo(message or _('No saved book reviews. Connect and try again.'));return
+            finish();failed();return
         end
         owner.worker=worker
         local started_ok,started=pcall(worker.start,worker,function()
-            return Cache:new(host.library_db,host.client,owner.account):read(id)
+            local page=Cache:new(host.library_db,host.client,owner.account):read(id)
+            if not previous or Cache.extends(page,previous) then return page end
         end,function(page)
             if owner.context~=context then return end
             if not current_view() then if host._native_reviews_owner==owner then M.cancel(host) end;return end
             finish()
             local valid,normalized=pcall(Cache.validate,host.client,page,id)
-            if not valid then
-                M.cancel(host);host:showInfo(message or _('No saved book reviews. Connect and try again.'));return
-            end
+            if not valid then failed();return end
             normalized.has_more=false;normalized.limited=false;render(normalized,true)
         end)
         if not started_ok or not started then
-            finish();M.cancel(host);host:showInfo(message or _('No saved book reviews. Connect and try again.'))
+            finish();failed()
         end
     end
     fetch = function(limit, previous)
         if not current_view() or owner.context then return end
+        local unavailable=_('Could not load book reviews. Please try again.')
+        if not NetworkLink.available(host) then show_cached(unavailable,previous);return end
         local context = {}; owner.context = context
         local function failed(changed)
             if owner.context ~= context then return end
             finish()
-            local message=changed and _('Book reviews changed. Close and open them again.')
-                or _('Could not load book reviews. Please try again.')
-            if not owner.view and not changed then show_cached(message) else host:showInfo(message) end
+            if changed then host:showInfo(_('Book reviews changed. Close and open them again.'))
+            else show_cached(unavailable,previous) end
         end
         host:showBusy(_('Loading book reviews...'), function() M.cancel(host) end)
         owner.busy = host.busy_message
@@ -221,7 +230,7 @@ function M.open(host, book, selected)
             owner.worker = worker
             launch = function()
                 local started_ok, started = pcall(worker.start, worker, function()
-                    local valid, result = pcall(Source.fetch, host.client, id, limit, previous, owner.selected,
+                    local valid, result = pcall(Source.fetch, host.client, id, limit, previous and previous.ids, owner.selected,
                         host.native_renewal ~= nil and not context.recovery_attempted)
                     local saved
                     if valid then
@@ -239,7 +248,7 @@ function M.open(host, book, selected)
             launch()
         end,nil,{link_only=true,silent_offline=true})
         if scheduled == false and owner.context == context then
-            if owner.view then failed() else finish();show_cached() end
+            finish();show_cached(previous and unavailable or nil,previous)
         end
     end
     if not selected or not selected.native or not NetworkLink.available(host) then

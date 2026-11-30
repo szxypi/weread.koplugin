@@ -161,12 +161,18 @@ function M.open(host, book, selected)
         end
         local function saved()
             if not live() then return end
-            if more or not owner.account then
+            if not owner.account then
                 if context.empty_skill then present(context.empty_skill,mode,false) else failed(false) end
                 return
             end
             local message = _('No saved book reviews. Connect and try again.')
             local running = start(function()
+                if more then
+                    local saved_mode=not native_previous and mode or nil
+                    local page=Cache:new(host.library_db,host.client,owner.account,saved_mode):read(id)
+                    if Cache.extends(page,previous) then return {page=page,native=not not native_previous} end
+                    return {}
+                end
                 local page = Cache:new(host.library_db,host.client,owner.account,mode):read(id)
                 if mode=='latest' and NativeData.list_book_id(id) and (not page or #page.items==0) then
                     local native = Cache:new(host.library_db,host.client,owner.account):read(id)
@@ -180,14 +186,16 @@ function M.open(host, book, selected)
                 if not live() then return end
                 local page = type(value)=='table' and value.page
                 if not page then
-                    if context.empty_skill then present(context.empty_skill,mode,false) else failed(true,message) end
+                    if context.empty_skill then present(context.empty_skill,mode,false)
+                    else failed(not more,not more and message or nil) end
                     return
                 end
                 page.has_more, page.limited = false, false
                 present(page,value.native and 'latest' or page.mode,value.native==true)
             end)
             if not running then
-                if context.empty_skill then present(context.empty_skill,mode,false) else failed(true,message) end
+                if context.empty_skill then present(context.empty_skill,mode,false)
+                else failed(not more,not more and message or nil) end
             end
         end
         local function can_fetch_native()
