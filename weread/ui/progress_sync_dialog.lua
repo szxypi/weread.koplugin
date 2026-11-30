@@ -107,6 +107,10 @@ function ProgressSyncDialog.notify(code, data)
     elseif code == "jump_failed" then
         if data.error=='source_book_sync_unsupported' then
             text=_("Cloud progress sync is not supported for this book yet. Your local reading position is kept.")
+        elseif data.error=='local_checkpoint_failed' then
+            text=_("Could not save the local reading progress. Check the device storage before syncing again.")
+        elseif data.error=='cloud_position_save_failed' then
+            text=_("Cloud position opened, but sync state could not be saved. Check storage before syncing.")
         else text = T(_("Could not jump to WeRead progress:\n%1"),
             tostring(data.error or "")) end
     elseif code == "local_unavailable" then

@@ -3001,6 +3001,38 @@ test('a successful cloud jump supersedes a verified reopened page',function()
     eq(#f.uploads,0,'choosing the cloud page uploaded progress')
 end)
 
+test('a cloud jump cannot retire an older offline page when saving the new page fails',function()
+    local f=fixture({}, {book_id='41',get_file_context=function() return 2,chapters[2],false end})
+    local saved=f.values.books['41']
+    local prior={book_id='41',chapter_uid=33,chapter_offset=100,percent=50}
+    saved.last_local_position=prior
+    saved.pending_upload_position=prior
+    saved.pending_upload_account=f.sync:_account_key()
+    local frame=assert(f.sync:begin_file_resume({reuse_local_page=true}))
+    local remote={book_id='41',chapter_uid=22,chapter_idx=2,chapter_offset=180,has_chapter_offset=true,percent=28}
+    f.sync.fetch_remote_checked=function(_self,_id,_chapters,_job,_current,callback)
+        callback(remote)
+    end
+    assert(f.sync:sync_now())
+    local persist=f.sync._persist
+    f.sync._persist=function(self,id,patch)
+        if patch.verified_source=='remote_selected' then error('synthetic unavailable storage',0) end
+        return persist(self,id,patch)
+    end
+    assert(f.choices[1]).use_remote()
+    eq(#f.jumps,1,'the already opened cloud page was lost')
+    eq(f.sync.file_resume,frame,'failed save retired the offline page guard')
+    eq(saved.pending_upload_position,prior,'failed save retired pending progress')
+    eq(saved.last_local_position,prior,'failed save replaced the persisted page')
+    eq(f.sync.verified,false,'failed save left the reader verified')
+    eq(f.notifications[#f.notifications].data.error,'cloud_position_save_failed','storage notice was not reported')
+    f.sync._persist=persist
+    assert(f.sync:sync_now())
+    eq(f.sync.verified,true,'manual comparison could not retry after storage recovered')
+    eq(saved.pending_upload_position,nil,'confirmed retry retained the old pending progress')
+    eq(#f.uploads,0,'recovering the selected cloud page wrote progress')
+end)
+
 test('manual sync after local reopening can recover a missing chapter catalog',function()
     local online,available,refreshes=false,nil,0
     local refresh_fails=true

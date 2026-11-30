@@ -344,18 +344,13 @@ function ProgressSync:accept_cloud_source_target(position,sync_choice,checked_re
         selected={book_id=remote.book_id,chapter_uid=remote.chapter_uid,chapter_idx=index,chapter_offset=remote.chapter_offset,
             percent=remote.percent,raw_percent=remote.percent,has_chapter_index=true,has_chapter_offset=true,source='web'}
     end
-    self:_clear_verified('cloud_source_selected')
-    self:_discard_pending_upload(position.book_id)
+    self:_clear_verified('cloud_source_selected', true)
     self.dirty,self.state=false,'unverified'
-    if self.prepare_upload and sync_choice==true then
-        local local_position=self:capture_local()
-        if local_position then
-            local_position.source_position=copy(held)
-            self.source_local_anchor=copy(held)
-            self:_mark_verified(position.book_id,'cloud_source_selected',local_position,selected or self.remote_position)
-        end
-    end
-    return true
+    local local_position=self:capture_local()
+    if not local_position then return true end
+    local_position.source_position=copy(held)
+    local reason=self.prepare_upload and sync_choice==true and 'cloud_source_selected' or nil
+    return self:_commit_cloud_page(position.book_id,local_position,selected or self.remote_position,reason)
 end
 
 function ProgressSync:chapter_request_current(pending, scope)
@@ -737,7 +732,7 @@ function ProgressSync:_unsupported_book(book_id,position,manual)
     return false
 end
 
-function ProgressSync:_mark_verified(book_id, reason, local_position, remote, resume_position)
+function ProgressSync:_mark_verified(book_id, reason, local_position, remote, resume_position, discard_pending)
     if cb_book(tostring(book_id)) then
         local allowed=reason=='cb_positions_match' or reason=='cb_upload_confirmed' or reason=='cb_interval_positions_match'
         local chapters=self.get_chapters(self.get_book(book_id) or {})
@@ -747,13 +742,11 @@ function ProgressSync:_mark_verified(book_id, reason, local_position, remote, re
         end
     end
     local verified_at = self.now()
-    self:_persist(book_id, {
-        verified_at = verified_at,
-        verified_source = reason,
-        last_local_position = resume_position or local_position,
-        last_remote_position = remote,
-        last_sync_error = false,
-    })
+    local patch=discard_pending and self:_pending_upload_discard_patch(book_id) or {}
+    patch.verified_at,patch.verified_source=verified_at,reason
+    patch.last_local_position,patch.last_remote_position=resume_position or local_position,remote
+    patch.last_sync_error=false
+    self:_persist(book_id, patch)
     local frame=self.file_resume
     if frame and frame.scope.book_id==tostring(book_id) and self:_file_resume_current(frame) then
         self.file_resume=nil
@@ -996,18 +989,64 @@ function ProgressSync:fetch_remote_checked(book_id,chapters,owner,is_current,cal
     read(false)
 end
 
-function ProgressSync:_discard_pending_upload(book_id)
+function ProgressSync:_pending_upload_discard_patch(book_id)
     if self.upload_job and self.upload_job.book_id == book_id then
         self:_abandon_upload()
     end
-    if self.source_dispatch then self.source_dispatch:resolve(book_id) end
+    local patch={}
+    if self.source_dispatch and self.source_dispatch:pending(book_id) then patch.source_dispatch=false end
     local saved = self.get_book(book_id) or {}
     local owner = saved.pending_upload_account or saved.recent_read_account
     if saved.pending_upload_position and owner and owner == self:_account_key() then
-        self:_persist(book_id, {
-            pending_upload_position = false, pending_upload_reason = false, pending_upload_account = false,
-        })
+        patch.pending_upload_position,patch.pending_upload_reason,patch.pending_upload_account=false,false,false
     end
+    return patch
+end
+
+function ProgressSync:_discard_pending_upload(book_id)
+    local patch=self:_pending_upload_discard_patch(book_id)
+    if next(patch) then self:_persist(book_id,patch) end
+end
+
+-- Retiring the old intent and saving the selected page must publish together.
+function ProgressSync:_commit_cloud_page(book_id, position, remote, reason)
+    if not position or position.book_id~=book_id then return false,'jump_failed' end
+    local saved
+    self.dirty=false
+    if reason then
+        saved=pcall(self._mark_verified,self,book_id,reason,position,remote,nil,true)
+    else
+        local patch=self:_pending_upload_discard_patch(book_id)
+        patch.last_local_position=position
+        patch.verified_at,patch.verified_source=false,'cloud_source_selected'
+        saved=pcall(self._persist,self,book_id,patch)
+    end
+    self.local_position=copy(position)
+    if saved then return true end
+    self:_sync_save_failed(self:_scope())
+    -- The engine already jumped. A flush of the same page must not be treated
+    -- as a new local upload intent and overwrite the previous pending one.
+    self.dirty=false
+    return false,'cloud_position_save_failed'
+end
+
+function ProgressSync:_finish_remote_jump(context, target, remote, reason, notify)
+    self:_retain_target(context,target)
+    local ok,error_reason=self:_commit_cloud_page(context.book_id,self:capture_local(),remote,reason)
+    if not ok then return false,error_reason end
+    if notify then self.notify('remote_applied',{position=remote}) end
+    local scope=self:_scope()
+    self.scheduler:scheduleIn(0.15,function()
+        if not self:_session_current(scope) then return end
+        local position=self:capture_local()
+        if position then
+            self.local_position=position
+            if not pcall(self._persist,self,context.book_id,{last_local_position=position}) then
+                self:_sync_save_failed(scope,notify and 'local_checkpoint_failed')
+            end
+        end
+    end)
+    return true
 end
 
 function ProgressSync:_apply_remote(remote, context, options)
@@ -1019,21 +1058,24 @@ function ProgressSync:_apply_remote(remote, context, options)
             self:_unsupported_book(context.book_id,point,false)
             return false,'source_book_sync_unsupported'
         end
-        self:checkpoint_local('cloud_navigation')
-        self:_clear_verified('cloud_navigation')
-        self.dirty=false
-        if self.apply_source_remote then return self.apply_source_remote(copy(remote),options) end
-        return false,'source_position_unavailable'
     end
     -- Park the latest movement before revoking writes. A rejected target or
     -- failed engine navigation or chapter download must not lose this checkpoint.
-    self:checkpoint_local("cloud_navigation")
+    local scope=self:_scope()
+    if not pcall(self.checkpoint_local,self,'cloud_navigation') then
+        self:_sync_save_failed(scope)
+        return false,'local_checkpoint_failed'
+    end
     if self.upload_job and self.upload_job.book_id == context.book_id then
         self:_abandon_upload()
     end
-    self:_clear_verified("cloud_navigation")
+    if not self:_clear_verified('cloud_navigation') then
+        self:_sync_save_failed(scope)
+        return false,'local_checkpoint_failed'
+    end
     self.dirty = false
     if self.apply_source_remote then return self.apply_source_remote(copy(remote),options) end
+    if cb_book(context.book_id) then return false,'source_position_unavailable' end
     local target, reason = PositionMapper.remote_to_local(
         context.chapters,
         remote,
@@ -1080,31 +1122,7 @@ function ProgressSync:_apply_remote(remote, context, options)
     end
     local ok, err = self.goto_fraction(target.fraction)
     if not ok then return false, err or "jump_failed" end
-    self:_discard_pending_upload(context.book_id)
-    self:_retain_target(context, target)
-    local selected_position = self:capture_local()
-    self.dirty = false
-    self:_mark_verified(
-        context.book_id,
-        "remote_selected",
-        selected_position or self.local_position,
-        remote
-    )
-    if options.manual then
-        self.notify("remote_applied", { position = remote })
-    end
-    local scope = self:_scope()
-    self.scheduler:scheduleIn(0.15, function()
-        if not self:_session_current(scope) then return end
-        local position = self:capture_local()
-        if position then
-            self.local_position = position
-            self:_persist(context.book_id, {
-                last_local_position = position,
-            })
-        end
-    end)
-    return true
+    return self:_finish_remote_jump(context,target,remote,'remote_selected',options.manual)
 end
 
 function ProgressSync:_upload_snapshot(position, reason, show_result, close_token, interval_cycle, initial_remote, local_resume)
@@ -1652,13 +1670,12 @@ function ProgressSync:_resolve(local_position, remote, context, options)
     end
 
     if comparison == "same" and not remote.conflict and not needs_choice then
-        self:_discard_pending_upload(context.book_id)
         self.dirty = false
         self:_mark_verified(
             context.book_id,
             "positions_match",
             local_position,
-            remote
+            remote, nil, true
         )
         if options.manual then
             self.notify("already_synced", { position = local_position })
@@ -1951,7 +1968,7 @@ function ProgressSync:_apply_pending_jump(book_id)
     if not pending or tostring(pending.book_id) ~= tostring(book_id) then
         return false
     end
-    local local_position, _reason, context = self:capture_local()
+    local _, _reason, context = self:capture_local()
     if not context or (pending.expected_path and context.path ~= pending.expected_path) then
         return false
     end
@@ -1971,28 +1988,11 @@ function ProgressSync:_apply_pending_jump(book_id)
         self.notify("jump_failed", { error = err })
         return true
     end
-    self:_discard_pending_upload(book_id)
-    self:_retain_target(context, target)
-    local_position = self:capture_local() or local_position
-    self.dirty = false
-    self:_mark_verified(
-        book_id,
-        "remote_chapter_applied",
-        local_position,
-        pending.remote
-    )
-    if pending.notify then
-        self.notify("remote_applied", { position = pending.remote })
+    local saved,reason=self:_finish_remote_jump(context,target,pending.remote,'remote_chapter_applied',pending.notify)
+    if not saved then
+        self.state='error'
+        self.notify('jump_failed',{error=reason})
     end
-    local scope = self:_scope()
-    self.scheduler:scheduleIn(0.15, function()
-        if not self:_session_current(scope) then return end
-        local position = self:capture_local()
-        if position then
-            self.local_position = position
-            self:_persist(book_id, { last_local_position = position })
-        end
-    end)
     return true
 end
 

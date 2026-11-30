@@ -160,6 +160,39 @@ assert(not plugin.progress_sync.verified and not plugin.settings:get('books')['9
 assert(document:getCurrentPage()>1,'whole-book cloud target did not cross chapters')
 close_info();UIManager:forceRePaint();Device.screen:shot(evidence..'/cloud-source-target.png')
 document.getDocumentFileContent=original_read
+reader.rolling:onGotoPage(1)
+local prior_page=assert(plugin.progress_sync:capture_local())
+assert(plugin.settings:patch_reading_state('900001',{pending_upload_position=prior_page,
+    pending_upload_reason='upload_readback_unconfirmed',pending_upload_account=plugin.progress_sync:_account_key()}))
+local prior_dispatch=assert(plugin.source_dispatch:begin('900001',{book_id='900001',chapter_uid=held.chapter_uid,
+    chapter_idx=6,chapter_offset=held.chapter_offset,percent=remote.progress},held,'position'))
+local persist,blocked=plugin.settings.patch_reading_state,false
+function plugin.settings:patch_reading_state(id,patch)
+    if patch.verified_source=='cloud_source_selected' and patch.last_local_position then
+        blocked=true;return false,'synthetic unavailable storage'
+    end
+    return persist(self,id,patch)
+end
+assert(plugin:showCloudSourcePosition(true))
+pump(function() return not plugin.cloud_source_request end)
+plugin.settings.patch_reading_state=persist
+assert(blocked and document:isXPointerInCurrentPage(target.xpointer) and not plugin.progress_sync.verified,
+    'failed cloud checkpoint moved away from the chosen page or granted sync authority')
+local same_page=require('weread.lib.position_mapper').same_position
+assert(plugin.source_dispatch:owns(prior_dispatch)
+    and same_page(Settings:new():get_book('900001').pending_upload_position,prior_page),
+    'failed cloud checkpoint erased the previous pending position or dispatch')
+plugin:onNetworkConnected()
+assert(count('/web/book/read')==writes and plugin.source_dispatch:owns(prior_dispatch)
+    and same_page(Settings:new():get_book('900001').pending_upload_position,prior_page),
+    'reconnect replayed or threw away the previous dispatch')
+close_info()
+assert(plugin:showCloudSourcePosition(true))
+pump(function() return not plugin.cloud_source_request end)
+assert(plugin.progress_sync.verified and not plugin.source_dispatch:pending('900001')
+    and not plugin.settings:get_book('900001').pending_upload_position and count('/web/book/read')==writes,
+    'retry did not save the cloud choice without a write')
+close_info()
 control{match='',times=0,delay=0}
 
 -- Offline and rate failures preserve the current native viewport.
@@ -544,6 +577,7 @@ reader:onClose()
 assert(count('/web/book/getProgress')==reads_before_history,'the other account synchronized a retained chapter')
 assert(count('/web/book/read')==writes,'cross-file continuation wrote progress or reading time')
 local report={result='PASS',synthetic_only=true,source_target_visible=true,cross_chapter_full_book=true,
+    failed_cloud_save_kept_previous_dispatch=true,
     background_http=true,independent_archive=true,retained_original_offset=true,upload_verified=false,
     offline_no_request=true,rate_no_retry=true,dismiss_cancelled=true,suspend_cancelled=true,account_cancelled=true,
     navigator_cancelled=true,reader_reopen_cancelled=true,old_queued_upload_cancelled=true,report_gate_not_granted=true,
