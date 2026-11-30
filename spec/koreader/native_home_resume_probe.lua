@@ -509,14 +509,16 @@ else
         if catalog_badges then
             book.cached_file,book.cached_full_book,book.cached_chapters=nil,nil,{}
             if ordinary_badges then
-                local lfs=require('libs/libkoreader-lfs')
-                book.cached_chapters['37']=input.standard
-                book.cached_chapters['39']=home..'/missing-chapter.epub'
-                for index=30,329 do
-                    local path=home..'/standard-chapter-'..index..'.epub'
-                    assert(lfs.link(input.standard,path))
-                    book.cached_chapters[tostring(index+1000)]=path
+                local Content=require('weread.lib.content')
+                local identity=require('weread.lib.book_file_identity').capture(book)
+                local function save(uid)
+                    local chapter={chapterUid=uid,title='Chapter '..uid}
+                    book.cached_chapters[uid]=assert(Content.save_chapter_epub(host.settings,book,chapter,
+                        '<p>Saved chapter '..uid..'</p>',{},'',identity))
                 end
+                save('37')
+                book.cached_chapters['39']=home..'/missing-chapter.epub'
+                for index=30,329 do save(tostring(index+1000)) end
             end
         elseif fallback_catalog then
             book.cached_full_book=nil
@@ -746,6 +748,15 @@ else
             local label=tr('E-Ink saved')
             local first_label=ordinary_badges and tr('Cached') or label
             assert(host._catalog_download_status==before and catalog.chapters[1].status~=first_label)
+            local deferred
+            if ordinary_badges then
+                local update=catalog.updateChapterStatuses
+                catalog.updateChapterStatuses=function(self,...)
+                    local result=update(self,...)
+                    deferred=self._chapter_status_update~=nil and self._chapter_rows[1].status~=first_label
+                    return result
+                end
+            end
             if input.mode=='fallback_eink_catalog_badges' then
                 host:onSuspend()
                 assert(not host._catalog_download_status and not before.worker.job)
@@ -763,10 +774,7 @@ else
             end
             assert(io.open(release_scan,'wb')):close()
             pump(function() return not host._catalog_download_status end)
-            if ordinary_badges then
-                assert(catalog._chapter_status_update and catalog._chapter_rows[1].status~=first_label,
-                    'the dense badge update applied before yielding')
-            end
+            if ordinary_badges then assert(deferred,'the dense badge update did not yield') end
             pump(function() return not catalog._chapter_status_update end)
             UI.setDirty=set_dirty;cache.saved_chapter_ids=scan
             if claims then claims.usable=usable end
