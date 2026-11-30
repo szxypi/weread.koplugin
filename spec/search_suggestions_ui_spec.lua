@@ -10,9 +10,11 @@ local selected={native={scope={vid='123'},credentials={},revision=1},revision='f
 local valid_access=true
 package.preload['weread.lib.native_gateway_access']=function() return {
     capture=function() return selected end,matches=function() return valid_access end} end
-local cancelled=0;local recovery_mode=false;local recovery
+local cancelled,renewals_cancelled=0,0;local recovery_mode=false;local recovery
 package.preload['weread.lib.native_read_recovery']=function() return {
-    current=function() return valid_access end,cancel=function() end,start=function(_host,job,_selected,options)
+    current=function() return valid_access end,cancel=function(_host,job)
+        if job.renewing then renewals_cancelled=renewals_cancelled+1 end
+    end,start=function(_host,job,_selected,options)
         if not recovery_mode or job.recovery_attempted then return false end
         job.recovery_attempted=true;job.renewing=true;recovery={job=job,options=options};return true
     end} end
@@ -27,10 +29,11 @@ local worker={start=function(self,task,callback) self.task=task;self.callback=ca
     cancel=function() cancelled=cancelled+1 end}
 local host={shelf_view=owner,discovery_epoch=0,library_db={accountKey=function() return account end},
     settings={get=function() return {source='auto'} end},client={},search_suggestions_worker=worker,
-    isNetworkConnected=function() return online end,showOffline=function() info='offline' end,
+    isNetworkConnected=function() return online end,
     isNetworkOnline=function() error('suggestions checked Internet on the UI thread') end,
     showBusy=function(self,_message,cancel) self.busy_message={cancel=cancel} end,
     closeBusy=function(self) self.busy_message=nil end,showInfo=function(_self,text) info=text end,
+    showTransientInfo=function(_self,text) info=text end,
     showList=function(_self,title,rows) menu={title=title,item_table=rows};return menu end,
     loadDiscoveryBatch=function(_self,kind,keyword,cursor) opened={kind,keyword,cursor} end,
     showDiscoverySearch=function(_self,keyword) edited=keyword;edit_calls=edit_calls+1 end}
@@ -69,8 +72,22 @@ expect(host.search_suggestions_job==recovery.job,'successful renewal did not ret
 worker.callback({ok=false,expired=true})
 expect(not host.search_suggestions_job and info=='Could not load search suggestions.',
     'repeated expiration retried indefinitely')
+expect(Suggestions.open(host,input))
+worker.callback({ok=false,expired=true})
+local former=worker.callback
+online=false;Suggestions.network_disconnected(host)
+expect(renewals_cancelled==1 and not host.search_suggestions_job and not host.busy_message
+    and owner._shelf_popup==input and input.value=='term'
+    and info:find('search saved results',1,true),'disconnect lost the query or retained the renewal')
+former({ok=true,words={'late'}})
+expect(not host._discovery_menu and owner._shelf_popup==input,'late suggestion replaced the retained query')
 recovery_mode=false
-online=false;expect(not Suggestions.open(host,input) and info=='offline','offline request attempted');online=true
+expect(not Suggestions.open(host,input) and info:find('search saved results',1,true)
+    and owner._shelf_popup==input,'starting offline lost the input or requested suggestions');online=true
+expect(Suggestions.open(host,input))
+local stopped=cancelled
+input.value='different';info=nil;Suggestions.network_disconnected(host)
+expect(cancelled==stopped+1 and not info and input.value=='different','disconnect interfered with an edited query')
 input.value='  ';expect(not Suggestions.open(host,input) and info=='Enter a search term first.','empty query accepted')
 input.value='term';selected={native=nil};expect(not Suggestions.open(host,input)
     and info=='Search suggestions need E-Ink authorization.','missing native authorization accepted')

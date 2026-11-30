@@ -13,12 +13,16 @@ return function(plugin,count,flush_tasks,home,pump_until)
     settings:set("books",books);settings:flush()
     local writes=count("/web/book/read")
     local progress=count("/web/book/getProgress")+count("/api/agent/gateway","/book/getprogress")
-    local function control(value)
-        local body=client:json_encode(value)
-        local _,code=http.request{url=settings.mock_endpoint.."/__control",proxy=settings.mock_endpoint,method="POST",
-            headers={["content-type"]="application/json",["content-length"]=#body},source=ltn12.source.string(body),sink=ltn12.sink.null()}
+    local function mock(path,value)
+        local body=value and client:json_encode(value)
+        local chunks={}
+        local _,code=http.request{url=settings.mock_endpoint..path,proxy=settings.mock_endpoint,method=body and "POST" or "GET",
+            headers=body and {["content-type"]="application/json",["content-length"]=#body} or nil,
+            source=body and ltn12.source.string(body),sink=ltn12.sink.table(chunks)}
         assert(code==200)
+        return client:json_decode(table.concat(chunks))
     end
+    local function control(value) mock('/__control',value) end
     local function cached() return settings:get("books",{})[id] end
     local function refresh()
         plugin._book_detail_view._refresh_button.callback()
@@ -37,6 +41,36 @@ return function(plugin,count,flush_tasks,home,pump_until)
     plugin.refreshVisibleShelfProgress=function() end
     plugin:showShelfView('books')
     local owner=assert(plugin.shelf_view)
+    do
+        local function reader_active()
+            for target in pairs(mock('/__state').active_requests) do
+                if target:find('/web/reader/',1,true) then return true end
+            end
+        end
+        local connected=plugin.isNetworkConnected
+        control{match='/web/reader/',times=0,delay=0.8}
+        local function disconnect()
+            pump_until(function() return plugin.book_metadata_worker.job and reader_active() end)
+            plugin.isNetworkConnected=function() return false end
+            plugin:onNetworkDisconnected()
+            assert(not plugin.book_metadata_context and not plugin.book_metadata_worker.job and not plugin.busy_message)
+            pump_until(function() return not reader_active() end)
+            assert(not cached().detail_updated_at and cached().pending_upload_position.percent==83)
+            plugin.isNetworkConnected=connected
+            flush_tasks()
+        end
+        assert(plugin.library_db:putBook(cached()))
+        plugin:showBookRecord(cached())
+        assert(plugin.book_metadata_context and not plugin._book_detail_view)
+        disconnect()
+        local detail=assert(plugin._book_detail_view)
+        assert(plugin.shelf_view==owner and detail._excerpt_book.book_id==id and has_text(detail,'Cached synthetic title'),
+            'disconnect did not open the saved details on the original page')
+        refresh();disconnect()
+        assert(plugin._book_detail_view==detail,'manual refresh replaced the open detail on disconnect')
+        plugin:closeWeReadUI();plugin:showShelfView('books');owner=assert(plugin.shelf_view)
+        print('PASS: in-flight metadata disconnect opened cached details and kept manual refresh on its original view')
+    end
     control{match='/web/reader/',times=0,delay=0.5}
     assert(plugin:refreshBookRecord(cached(),nil,{automatic=true}) and plugin.book_metadata_context)
     plugin:showShelfView('books',nil,owner,{page=2})

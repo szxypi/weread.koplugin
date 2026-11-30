@@ -34,6 +34,11 @@ function M.cancel(host)
     resume_shelf(host, context)
 end
 
+function M.network_disconnected(host)
+    local context=host.book_metadata_context
+    if context and context.on_disconnect then context.on_disconnect() end
+end
+
 function M.refresh(host, book, old_view, options)
     options = options or {}
     if old_view and host._book_detail_view ~= old_view then return false end
@@ -123,6 +128,12 @@ function M.refresh(host, book, old_view, options)
             or "Book information could not be updated. Showing cached details."
         host:showTransientInfo(_(message), 3)
     end
+    context.on_disconnect=function()
+        if host.book_metadata_context~=context then return end
+        local live=current_view() and not host._weread_suspended
+        M.cancel(host)
+        if live then failed() end
+    end
     host:showBusy(_("Loading book info..."), function() M.cancel(host) end)
     context.busy = host.busy_message
     if not host.book_metadata_worker then
@@ -155,6 +166,7 @@ function M.refresh(host, book, old_view, options)
             delivered = true
             if host.book_metadata_context ~= context then return end
             context.web_request = nil
+            if not NetworkLink.available(host) then return context.on_disconnect() end
             if not context.web_current() or receipt == 'session_changed' then M.cancel(host); return end
             if not success then finish(); failed(); return end
             local verified, fresh = pcall(Auth.capture, host.settings)
@@ -178,6 +190,7 @@ function M.refresh(host, book, old_view, options)
             if host.book_metadata_context == context then M.cancel(host) end
             return
         end
+        if not NetworkLink.available(host) then return context.on_disconnect() end
         if not guest and type(result) == "table" and result.native_expired then
             local recovering = Recovery.start(host, context, access, { capture = Metadata.capture,
                 is_current = current_view, stale = function()
@@ -236,6 +249,7 @@ function M.refresh(host, book, old_view, options)
         if not preserved then host:showTransientInfo(_("Book information updated."), 2) end
     end
     launch = function(skip_native, web_only)
+        if not NetworkLink.available(host) then context.on_disconnect();return false end
         local ok, started = pcall(host.book_metadata_worker.start, host.book_metadata_worker, function()
             local valid,result
             if guest then valid,result=pcall(Metadata.fetch_public,host.client,id)

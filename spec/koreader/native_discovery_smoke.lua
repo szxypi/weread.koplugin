@@ -8,13 +8,16 @@ return function(plugin,count,flush_tasks,home,pump_until)
     local covers=plugin.fetchVisibleShelfCovers
     plugin.fetchVisibleShelfCovers=function() end
     settings:set("api_key","");settings:flush()
-    local function control(options)
-        local bytes=client:json_encode(options)
-        local _,code=http.request{url=settings.mock_endpoint.."/__control",proxy=settings.mock_endpoint,
-            method="POST",source=ltn12.source.string(bytes),sink=ltn12.sink.null(),
-            headers={["content-type"]="application/json",["content-length"]=#bytes}}
+    local function mock(path,options)
+        local bytes=options and client:json_encode(options)
+        local body={}
+        local _,code=http.request{url=settings.mock_endpoint..path,proxy=settings.mock_endpoint,
+            method=bytes and "POST" or "GET",source=bytes and ltn12.source.string(bytes),sink=ltn12.sink.table(body),
+            headers=bytes and {["content-type"]="application/json",["content-length"]=#bytes} or nil}
         assert(code==200)
+        return client:json_decode(table.concat(body))
     end
+    local function control(options) mock('/__control',options) end
     local function press(view,label)
         for _,button in ipairs(view._action_buttons) do
             if button.text==require("weread.lib.i18n").tr(label) then button.callback();return end
@@ -72,6 +75,38 @@ return function(plugin,count,flush_tasks,home,pump_until)
     assert(state.kind=="search" and state.source_kind=="native" and #state.books==20 and state.has_more)
     assert(count("/api/agent/gateway","/store/search")==gateway,"keyless native search used gateway")
     assert(state.keyword=='测试作者','selected suggestion was not searched')
+    do
+        plugin.shelf_view.on_search()
+        input=assert(plugin.shelf_view._shelf_popup)
+        local query=input:getInputText()
+        assert(query==state.keyword)
+        control{match='/store/suggest',delay=0.8,times=0}
+        local function active()
+            for target in pairs(mock('/__state').active_requests) do
+                if target:find('/store/suggest?',1,true) then return true end
+            end
+        end
+        input.buttons[2][1].callback()
+        pump_until(function() return plugin.search_suggestions_worker.job and active() end)
+        local connected=plugin.isNetworkConnected
+        plugin.isNetworkConnected=function() return false end
+        plugin:onNetworkDisconnected()
+        assert(not plugin.search_suggestions_job and not plugin.search_suggestions_worker.job
+            and not plugin.busy_message and plugin.shelf_view._shelf_popup==input and input:getInputText()==query,
+            'interrupting suggestions lost the search input')
+        local before=count('/store/search')
+        input.buttons[1][2].callback();wait()
+        assert(plugin.discovery_state.cached and plugin.discovery_state.keyword==query
+            and count('/store/search')==before,'retained query did not open the saved search')
+        pump_until(function() return not active() end)
+        assert(not plugin._discovery_menu,'late suggestions replaced saved results')
+        plugin.isNetworkConnected=connected
+        control{match='',delay=0,times=0}
+        plugin.shelf_view.on_refresh();wait()
+        state=assert(plugin.discovery_state)
+        assert(not state.cached and state.keyword==query)
+        print('PASS: disconnect stops native search suggestions and the retained input opens the saved search')
+    end
     plugin.shelf_view.on_page_changed(2)
     local list=plugin.shelf_view
     local chosen=focus_book(list)
@@ -211,7 +246,8 @@ return function(plugin,count,flush_tasks,home,pump_until)
     assert(plugin.shelf_view==offline_view and plugin.discovery_state==offline_state and offline_view.page==offline_page
         and offline_view:getFocusItem()==offline_focus and not plugin.discovery_worker.job,
         'offline store refresh discarded the active batch or its focus')
-    UIManager:close(UIManager:getTopmostVisibleWidget())
+    notice=UIManager:getTopmostVisibleWidget()
+    if notice and notice~=offline_view then UIManager:close(notice) end
     press(plugin.shelf_view,'Previous batch');wait()
     assert(plugin.discovery_state.cursor==0 and plugin.discovery_state.cached and plugin.discovery_state.source_kind=='public')
     plugin:loadDiscoveryBatch('search','测试作者',0);wait()

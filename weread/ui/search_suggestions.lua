@@ -17,13 +17,22 @@ function M.cancel(host)
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
 end
 
+function M.network_disconnected(host)
+    local job=host.search_suggestions_job
+    if job and job.on_disconnect then job.on_disconnect() end
+end
+
+local function show_offline(host)
+    host:showTransientInfo(_('Connect to Wi-Fi for suggestions. You can still search saved results.'),3)
+end
+
 function M.open(host,input)
     M.cancel(host)
     local owner=host.shelf_view
     if not owner or owner._shelf_closed or not input or not Popup.current(owner,input) then return false end
     local keyword=Model.keyword(input:getInputText())
     if not keyword then host:showInfo(_('Enter a search term first.'));return false end
-    if not NetworkLink.available(host) then host:showOffline(_('Search suggestions'));return false end
+    if not NetworkLink.available(host) then show_offline(host);return false end
     local selected=Access.capture(host.settings)
     if not selected or not selected.native then
         host:showInfo(_('Search suggestions need E-Ink authorization.'));return false
@@ -38,6 +47,12 @@ function M.open(host,input)
         return current_view() and (job.renewing and Recovery.current(host.settings,selected,Access.capture)
             or Access.matches(host.settings,selected))
     end
+    job.on_disconnect=function()
+        if host.search_suggestions_job~=job then return end
+        local live=current_view() and not host._weread_suspended
+        M.cancel(host)
+        if live then show_offline(host) end
+    end
     host:showBusy(_('Loading search suggestions…'),function() M.cancel(host) end);job.busy=host.busy_message
     local ok,worker=pcall(function()
         return host.search_suggestions_worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=64*1024}
@@ -47,6 +62,7 @@ function M.open(host,input)
     local launch
     local function complete(value)
         if not current() then if host.search_suggestions_job==job then M.cancel(host) end;return end
+        if not NetworkLink.available(host) then return job.on_disconnect() end
         if type(value)=='table' and value.expired then
             local recovering=Recovery.start(host,job,selected,{capture=Access.capture,is_current=current_view,
                 stale=function() if host.search_suggestions_job==job then M.cancel(host) end end,
@@ -104,6 +120,7 @@ function M.open(host,input)
         Popup.show(owner,menu,function() end)
     end
     launch=function()
+        if not NetworkLink.available(host) then return job.on_disconnect() end
         local called,started=pcall(worker.start,worker,function()
             local success,words=pcall(Model.fetch,host.client,selected,keyword)
             return success and {ok=true,words=words} or {ok=false,expired=words=='native_auth/suggest/http_401'}

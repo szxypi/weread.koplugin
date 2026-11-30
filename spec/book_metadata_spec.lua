@@ -371,4 +371,23 @@ for _,change in ipairs({'cancel','account','epoch','book','offline','view'}) do
     expect(select(4,state())==0 and calls()==1 and not host.book_metadata_context and not host.busy_message,
         'stale metadata renewal was applied: '..change)
 end
+host,state,update,selected,_,calls=expired_fixture();run_job(state)
+local old=assert(pending)
+update{online=false};UI.network_disconnected(host)
+expect(not host.book_metadata_context and not host.busy_message and not pending and renewal_cancels==1
+    and select(3,state())==selected and select(4,state())==0,'disconnect lost cached book details or retained renewal')
+old.callback(true,{revision=string.rep('a',64)})
+expect(calls()==1 and select(4,state())==0,'late renewal retried metadata after disconnect')
+host,state,alter=fixture()
+local detail={};host._book_detail_view=detail
+UI.refresh(host,{book_id='900001'},detail);job=state()
+result=job.task()
+alter{online=false};UI.network_disconnected(host);job.cb(result)
+expect(host._book_detail_view==detail and select(3,state())==nil and select(4,state())==0
+    and not host.book_metadata_context and not host.busy_message,'disconnect rebuilt or wrote manually refreshed details')
+host,state,alter=fixture()
+UI.refresh(host,{book_id='900001'},nil,{automatic=true});job=state()
+result=job.task();alter{owner='account-b',online=false};UI.network_disconnected(host);job.cb(result)
+expect(select(3,state())==nil and select(4,state())==0 and not host.busy_message,
+    'disconnect displayed details for an old account')
 print("PASS: "..checks.." metadata projection/routing/async ownership/local-state checks")

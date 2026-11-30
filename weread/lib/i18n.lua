@@ -1435,6 +1435,7 @@ local zh = {
     ["Edit search text"] = "修改搜索文字",
     ["Enter a search term first."] = "请先输入搜索词。",
     ["Search suggestions need E-Ink authorization."] = "搜索建议需要墨水屏授权。",
+    ["Connect to Wi-Fi for suggestions. You can still search saved results."] = "连接 Wi-Fi 后可查看搜索建议。现在仍可搜索已保存的结果。",
     ["Loading search suggestions…"] = "正在加载搜索建议…",
     ["Could not load search suggestions."] = "无法加载搜索建议。",
     ["No search suggestions found."] = "没有找到搜索建议。",
