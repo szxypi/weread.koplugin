@@ -519,7 +519,7 @@ function M.open(host,metadata,uid,candidates,current,options)
         if options.on_ready then return options.on_ready(path,result.bound,result.restored_catalog) end
         return host:openFile(path,nil,saved or metadata,function()
             return current() and host.settings:auth_scope_matches(scope) and file_stamp(path)==stamp
-        end)
+        end,result.copy and {recreated_chapter_uid=uid} or nil)
     end,{max_bytes=65536,message=_('Opening saved chapter…'),cleanup=cleanup,
         on_cancel=options.on_cancel,on_stale=options.on_stale})
 end
@@ -573,7 +573,8 @@ function M.resume(host,book,uid,view,origin,on_unavailable,known_catalog,known_i
                     host:showInfo(_('Reading position or cache changed. Please try again.'))
                     return
                 end
-                return host:openFile(path,nil,latest,function() return current() and matching_book(restored) end,position)
+                return host:openFile(path,nil,latest,function() return current() and matching_book(restored) end,
+                    position and {position=position} or nil)
             end,
         })
     end

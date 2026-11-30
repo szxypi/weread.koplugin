@@ -100,7 +100,7 @@ local function finish(host,frame,applied)
     end
     return ok and saved
 end
-function M.open(host,path,book,dispatch,is_target_current,recreated_position)
+function M.open(host,path,book,dispatch,is_target_current,options)
     M.cancel(host)
     if is_target_current and not is_target_current() then return false end
     -- CB_ uses the same archive-bound local receipts; this does not authorize
@@ -168,10 +168,11 @@ function M.open(host,path,book,dispatch,is_target_current,recreated_position)
                 or tostring(next_host:detectWeReadBook() or '')~=id or sync.chapter_navigation_generation~=0
                 or sync.pending_jump or sync.verified or next_host.cloud_source_request then return false end
             local viewport=view and sync._viewport and sync:_viewport(doc)
-            local target,reason=M.bind(doc,position,view,owner,viewport,recreated_position~=nil)
+            local recreated=options and (options.position~=nil or options.recreated_chapter_uid==position.chapter_uid)
+            local target,reason=M.bind(doc,position,view,owner,viewport,recreated)
             if not target and reason~='source_changed' then return false end
             local started,frame=pcall(sync.begin_file_resume,sync,{
-                preserve_unmapped_source=target~=nil and recreated_position~=nil,
+                preserve_unmapped_source=target~=nil and recreated==true,
             })
             if not started or not frame then notify(next_host);return false end
             if not target then finish(next_host,frame,false);notify(next_host);return false end
@@ -189,8 +190,8 @@ function M.open(host,path,book,dispatch,is_target_current,recreated_position)
             return true
         end)
     end
-    if recreated_position then
-        launch(recreated_position)
+    if options and options.position then
+        launch(options.position)
         return true
     end
     local live=host.progress_sync and document and tostring(host:detectWeReadBook() or '')==id

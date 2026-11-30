@@ -9,6 +9,8 @@ return function(input,id,host,pump)
     local mixed=input.mode=='paused_downloads_mixed'
     local indexed=input.mode:match('^paused_home_index')~=nil
     local illustrated=input.large_image~=nil
+    local from_menu=input.mode=='paused_home_index_images_menu'
+    local from_reader=input.mode=='paused_home_index_images_reader_catalog'
     local incomplete=input.mode=='paused_home_index_incomplete'
     local ambiguous=input.mode=='paused_home_index_ambiguous'
     local no_weights=input.mode=='paused_home_index_no_weights'
@@ -27,8 +29,13 @@ return function(input,id,host,pump)
     local version=pointer.entry.book_version
     local Source=require('weread.lib.position_source')
     local exact_text='Verified pending text after the first page'
-    local exact_body='<html><body>'..('<p>'..('The fixture uses a long passage to span multiple pages. '):rep(8)..'</p>'):rep(45)
-        ..'<p>'..exact_text..'</p></body></html>'
+    local paragraphs={}
+    for p=1,45 do
+        local sentences={}
+        for s=1,8 do sentences[s]=('Paragraph %02d, sentence %02d has a unique marker for verifying the page. '):format(p,s) end
+        paragraphs[p]='<p>'..table.concat(sentences)..'</p>'
+    end
+    local exact_body='<html><body>'..table.concat(paragraphs)..'<p>'..exact_text..'</p></body></html>'
     local exact_offset
     record.bookVersion=version
     record.cached_chapters={}
@@ -119,6 +126,14 @@ return function(input,id,host,pump)
             Content.register_annotation_document(download,target,{chapter})
             assert(host.settings:record_download(id,record,download))
             old_copy,old_bytes=target,bytes(target)
+            if from_menu or from_reader then
+                local member=Source.meta_path(uid)
+                local saved=assert(require('weread.lib.source_archive').read(target,{[member]=Source.MAX_META_BYTES}))
+                local source=assert(Source.decode_metadata(saved[member]))
+                local pending=record.pending_upload_position
+                pending.source_position.file_id,pending.source_position.render_path=source.file_id,source.render_path
+                assert(host.settings:patch_reading_state(id,{pending_upload_position=pending}))
+            end
         end
         local receipt=assert(Content.full_download_checkpoint_path(workspace,chapter,1))
         if corrupt then
@@ -189,8 +204,25 @@ return function(input,id,host,pump)
         pump(function() return Reader.instance or message end)
         assert(Reader.instance and Reader.instance.document.file==repaired,message or 'verified EPUB was not reused')
         assert(require('weread.lib.source_dom').open(Reader.instance.document,id,uid))
+    elseif from_reader then
+        host:openFile(old_copy)
+        pump(function() return Reader.instance end)
+        local previous=assert(Reader.instance)
+        local current=assert(previous.weread)
+        local reference=assert(require('weread.lib.source_dom').open(previous.document,id,uid))
+        local point=assert(reference:locate(exact_offset))
+        previous.rolling:onGotoXPointer(point.xpointer)
+        current.source_position:on_view_changed(true)
+        UI:forceRePaint()
+        assert(previous:getCurrentPage()>1 and previous.document:isXPointerInCurrentPage(point.xpointer))
+        assert(current.library_db:putChapters(id,chapters))
+        current:showChapterList(assert(current.settings:get_book(id)))
+        local catalog=assert(current._chapter_list_view)
+        assert(catalog.chapters[1].source.chapterUid==uid)
+        catalog.on_select(catalog.chapters[1].source)
+        pump(function() return Reader.instance and Reader.instance~=previous or message end)
     elseif indexed then
-        local shelf=input.mode=='paused_home_index_images_shelf'
+        local shelf=from_menu or input.mode=='paused_home_index_images_shelf'
         if shelf then
             host:applyShelfSnapshot({{bookId=id,title=record.title,author=record.author}},{})
             host:showShelfView('books',nil,nil,{skip_cover_fetch_once=true,skip_progress_fetch_once=true})
@@ -199,7 +231,16 @@ return function(input,id,host,pump)
         end
         local view=assert(host.shelf_view)
         local row=assert(book_row(view))
-        if shelf then
+        if from_menu then
+            view.on_select(row,'books')
+            local detail=assert(host._book_detail_view)
+            host:showSavedChapters(id,detail)
+            pump(function() return host._saved_chapter_menu or message end)
+            local menu=assert(host._saved_chapter_menu,message)
+            local item
+            for _,entry in ipairs(menu.item_table) do if entry.chapter_id==uid then item=entry end end
+            menu:onMenuSelect(assert(item))
+        elseif shelf then
             view.on_hold(row)
             local read=assert(view._shelf_popup).buttons[1][1]
             assert(read.text==tr('Read now'))
@@ -207,7 +248,7 @@ return function(input,id,host,pump)
         else
             view.on_select(row)
         end
-        pump(function() return Reader.instance or host._book_detail_view or message end)
+        pump(function() return Reader.instance or not from_menu and host._book_detail_view or message end)
         if incomplete or ambiguous or changed then
             assert(not Reader.instance,'unverified chapter index was used as an exact match')
             if changed then
@@ -281,9 +322,11 @@ return function(input,id,host,pump)
             pump(function() return placed() or require('socket').gettime()>=deadline end)
             assert(placed(),'paused chapter opened without restoring the verified page')
             local pending=assert(reader.weread.settings:get_book(id)).pending_upload_position
-            assert(pending and (pending.chapter_offset==exact_offset
-                or pending.source_position and pending.source_position.chapter_offset==exact_offset),
-                'restoring paused text discarded the pending position')
+            if not from_reader then
+                assert(pending and (pending.chapter_offset==exact_offset
+                    or pending.source_position and pending.source_position.chapter_offset==exact_offset),
+                    'restoring paused text discarded the pending position')
+            end
             if no_weights then
                 local sync=reader.weread.progress_sync
                 assert(sync.file_resume and sync.file_resume.anchor_only and not sync:sync_now(),

@@ -3422,7 +3422,7 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
     end
 end
 
-function M:openFile(path, after_open_callback, resume_book, resume_current, recreated_position)
+function M:openFile(path, after_open_callback, resume_book, resume_current, resume_options)
     if not path or path == "" then
         self:showInfo(_("No cached file."))
         return
@@ -3434,7 +3434,7 @@ function M:openFile(path, after_open_callback, resume_book, resume_current, recr
         else self.ui:openFile(path,nil,nil,nil,callback) end
     end
     if resume_book and not after_open_callback then
-        return require('weread.ui.read_resume').open(self,path,resume_book,dispatch,resume_current,recreated_position)
+        return require('weread.ui.read_resume').open(self,path,resume_book,dispatch,resume_current,resume_options)
     end
     return dispatch(after_open_callback)
 end
@@ -4015,7 +4015,15 @@ function M:openChapter(book, chapter, on_downloaded, options)
             or background and result.path and (not result.stamp or loader.stamp(result.path)~=result.stamp) then
             return unavailable(options and options.on_cache_invalid)
         end
-        if result.proof then
+        if result.checkpoints then
+            local candidates=result.checkpoints
+            result.checkpoints=nil
+            return require('weread.ui.checkpoint_reading').open(self,book,chapter_id,candidates,current,{
+                owner=options.owner,preserve_catalog=options.preserve_catalog,
+                on_unavailable=function() return finish(result) end,
+                on_cancel=options.on_cache_cancel,on_stale=options.on_cache_cancel,
+            })
+        elseif result.proof then
             return require('weread.ui.combined_chapter_navigation').open(self,book,chapter,result.path,current,result.proof,result.partial)
         elseif result.path then
             local resume_current=background and function()
@@ -4026,14 +4034,6 @@ function M:openChapter(book, chapter, on_downloaded, options)
             end
             self:openFile(result.path,nil,book,resume_current)
             return true
-        elseif result.checkpoints then
-            local candidates=result.checkpoints
-            result.checkpoints=nil
-            return require('weread.ui.checkpoint_reading').open(self,book,chapter_id,candidates,current,{
-                owner=options.owner,preserve_catalog=options.preserve_catalog,
-                on_unavailable=function() return finish(result) end,
-                on_cancel=options.on_cache_cancel,on_stale=options.on_cache_cancel,
-            })
         end
         if not cached_only and options and options.try_cached_alternative
             and options.try_cached_alternative(function() return after_cache_miss(result) end) then return true end
@@ -4043,8 +4043,14 @@ function M:openChapter(book, chapter, on_downloaded, options)
         if self._read_resume_token then require('weread.ui.read_resume').cancel(self) end
         return loader.start(self,options.owner,current,function()
             local result=resolve_chapter_file(self,book,chapter_uid,file,cached_only,loader.stamp)
-            if scope and not options.skip_checkpoint and not result.path and not result.changed then
-                result.checkpoints=require('weread.ui.checkpoint_reading').find(self,book_id,chapter_id,scope,current)
+            if scope and not options.skip_checkpoint and not result.changed then
+                local Checkpoint=require('weread.ui.checkpoint_reading')
+                if not result.path then
+                    result.checkpoints=Checkpoint.find(self,book_id,chapter_id,scope,current)
+                elseif not result.proof then
+                    local repair=Checkpoint.illustration_repair_candidate(self,book,chapter_id,result.path)
+                    if repair then result.checkpoints={repair} end
+                end
             end
             return result
         end,finish,{on_cancel=options.on_cache_cancel,on_stale=options.on_cache_cancel})
