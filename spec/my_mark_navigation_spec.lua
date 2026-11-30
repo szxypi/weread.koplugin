@@ -197,7 +197,7 @@ expect(not missing_start() and missing_f.starts==0 and not missing_owner.navigat
 
 -- A repair may keep the quote text but change which occurrence it points to.
 -- Recheck the original file before falling back to it.
-for _,original_available in ipairs({true,false}) do
+for _,original in ipairs({'same','missing','changed'}) do
     host,owner,f,start,complete=fixture(false)
     host.library_db.getProfileState=function() end
     f.online=false
@@ -213,15 +213,15 @@ for _,original_available in ipairs({true,false}) do
         end,
     }
     Target.bind_file=function(path)
-        if path=='/cached.epub' and not original_available then return {request_id=1,error='source_changed'} end
+        if path=='/cached.epub' and original=='missing' then return {request_id=1,error='source_changed'} end
         local result=bound(path)
-        if path=='/repair.epub.pending' then result.position.chapter_offset=16 end
+        if path=='/repair.epub.pending' or original=='changed' then result.position.chapter_offset=16 end
         return result
     end
     expect(start(),'illustration repair lookup did not start');complete()
     expect(not f.opened and f.starts==2 and owner.navigation,'fallback opened the original before rechecking')
     complete()
-    expect(f.opened==(original_available and '/cached.epub' or nil) and not owner.navigation and not f.downloads,
+    expect(f.opened==(original=='same' and '/cached.epub' or nil) and not owner.navigation and not f.downloads,
         'illustration repair fallback used an unverified file or network download')
 end
 package.loaded['weread.ui.checkpoint_reading']=nil

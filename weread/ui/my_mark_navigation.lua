@@ -311,6 +311,9 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         return type(result)=='table' and result.position and result.identity and result.file
             and (not local_source_sha or result.position.raw_sha256==local_source_sha)
     end
+    local function matches_position(expected,result)
+        return not expected or require('weread.ui.read_resume').same_position(expected,result.position)
+    end
     local function find_checkpoints()
         if owner.local_search or local_direct or not owner.scope or not host.library_db
             or not host.library_db.getProfileState
@@ -333,7 +336,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                 bind=function(path)
                     local bound=Target.bind_file(path,owner.id,frozen,job.request_id)
                     if usable(bound) and (not version or bound.identity.book_version==version)
-                        and (not expected_position or require('weread.ui.read_resume').same_position(expected_position,bound.position)) then
+                        and matches_position(expected_position,bound) then
                         return bound
                     end
                 end,
@@ -398,7 +401,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             if result.repair then
                 return open_checkpoint({result.repair},function()
                     busy()
-                    return launch(result.file)
+                    return launch(result.file,result.position)
                 end,result.identity.book_version,result.position)
             end
             return open_bound(host,owner,job,result,current)
@@ -407,7 +410,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         if candidates and not job.checkpoint_owner then return open_checkpoint(candidates,unavailable) end
         return use_native(result.native,result.native_error)
     end
-    launch=function(file)
+    launch=function(file,expected_position)
         return run(function()
             if file then return Target.bind_file(file,owner.id,frozen,job.request_id) end
             local doc=host.ui and host.ui.document
@@ -425,7 +428,10 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                 end
             end
             return result
-        end,handle)
+        end,function(result)
+            if expected_position and (not usable(result) or not matches_position(expected_position,result)) then fail();return end
+            return handle(result)
+        end)
     end
     -- Native single-chapter files do not carry the Web archive metadata used
     -- by Target.resolve. Bind the selected note to the current chapter's own
