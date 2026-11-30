@@ -59,13 +59,17 @@ local function compact(catalog)
     end
     if hierarchy then
         for index,row in ipairs(catalog.chapters) do rows[index].level=row.level end
-    elseif not all_words or total<=0 then return nil end
-    return {schema=hierarchy and 2 or 1,book_id=catalog.book_id,version=catalog.version,
+    elseif not all_words or total<=0 then
+        for _,row in ipairs(rows) do row.words=nil end
+    end
+    local schema=hierarchy and 2 or all_words and total>0 and 1 or 3
+    return {schema=schema,book_id=catalog.book_id,version=catalog.version,
         digest=catalog.reading_digest,chapters=rows}
 end
 M.compact=compact
 local function valid(value)
-    if type(value)~='table' or value.schema~=1 and value.schema~=2 or not identifier(value.book_id) or not hash(value.digest)
+    if type(value)~='table' or value.schema~=1 and value.schema~=2 and value.schema~=3
+        or not identifier(value.book_id) or not hash(value.digest)
         or not Protocol.integer(value.version,0,2147483647) or type(value.chapters)~='table' then return false end
     for key in pairs(value) do
         if key~='schema' and key~='book_id' and key~='version' and key~='digest' and key~='chapters' then return false end
@@ -76,16 +80,18 @@ local function valid(value)
     if n~=count then return false end
     local seen,total,hierarchy={},0,false
     local outline=value.schema==2
+    local order_only=value.schema==3
     for _,row in ipairs(value.chapters) do
         if type(row)~='table' or not identifier(row.uid) or seen[row.uid]
-            or (not outline or row.words~=nil) and not Protocol.integer(row.words,0,100000000)
+            or order_only and row.words~=nil
+            or (value.schema==1 or row.words~=nil) and not Protocol.integer(row.words,0,100000000)
             or outline and not Protocol.integer(row.level,0,100) then return false end
         for key in pairs(row) do
             if key~='uid' and key~='words' and not (outline and (key=='level' or key=='title')) then return false end
         end
         seen[row.uid]=true;total=total+(row.words or 0)
     end
-    if not outline then return total>0 end
+    if not outline then return order_only or total>0 end
     for index,row in ipairs(value.chapters) do
         local following=value.chapters[index+1]
         if following and following.level>row.level then
@@ -182,10 +188,13 @@ function M.save(library,settings,codec,scope,catalog,current)
     pcall(db.close,db)
     return ok
 end
-local function read(library,settings,codec,scope,entry,current,weights_only)
+local function read(library,settings,codec,scope,entry,current,purpose)
     if not scope_current(library,settings,scope,current) or type(library.openRead)~='function'
         or type(codec)~='table' or type(codec.json_decode)~='function'
-        or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid) or not entry.catalog_sha256 then return nil end
+        or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid) then return nil end
+    local digest=entry.catalog_sha256
+    if purpose=='order' then digest=entry.source_catalog_sha256 end
+    if not digest then return nil end
     local opened,db=pcall(library.openRead,library);if not opened or not db then return nil end
     local ok,result=pcall(function()
         db:exec('PRAGMA busy_timeout=200')
@@ -193,12 +202,27 @@ local function read(library,settings,codec,scope,entry,current,weights_only)
         if #schema~=1 or schema[1][1]~='table' then return nil end
         local rows=query(db,[[SELECT CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload ELSE NULL END,payload_sha256
             FROM native_direct_catalog_estimate WHERE book_id=? AND digest=? AND version=?]],
-            M.MAX_BYTES,entry.book_id,entry.catalog_sha256,entry.book_version)
+            M.MAX_BYTES,entry.book_id,digest,entry.book_version)
         if #rows~=1 or type(rows[1][1])~='string' or not hash(rows[1][2])
             or Crypto.sha256_hex(rows[1][1])~=rows[1][2] then return nil end
         local decoded,value=pcall(codec.json_decode,codec,rows[1][1])
-        if not decoded or not M.matches(value,entry) or not scope_current(library,settings,scope,current) then return nil end
-        if weights_only then return matched_weights(value,entry) end
+        if not decoded or not valid(value) or value.book_id~=entry.book_id or value.digest~=digest
+            or value.version~=entry.book_version or not scope_current(library,settings,scope,current) then return nil end
+        if purpose=='order' then
+            for index,row in ipairs(value.chapters) do
+                if row.uid==entry.chapter_uid then
+                    local order={}
+                    for key,field in pairs(entry) do order[key]=field end
+                    order.catalog_sha256,order.catalog_order,order.catalog_count=digest,index,#value.chapters
+                    order.catalog_prev=value.chapters[index-1] and value.chapters[index-1].uid
+                    order.catalog_next=value.chapters[index+1] and value.chapters[index+1].uid
+                    return order
+                end
+            end
+            return nil
+        end
+        if not matches(value,entry) then return nil end
+        if purpose=='weights' then return matched_weights(value,entry) end
         return value
     end)
     pcall(db.close,db)
@@ -208,7 +232,12 @@ end
 M.read=read
 
 function M.read_weights(library,settings,codec,scope,entry,current)
-    return read(library,settings,codec,scope,entry,current,true)
+    return read(library,settings,codec,scope,entry,current,'weights')
+end
+
+-- Recover only from the exact digest recorded when this copy was saved.
+function M.read_reference(library,settings,codec,scope,entry,current)
+    return read(library,settings,codec,scope,entry,current,'order')
 end
 
 return M

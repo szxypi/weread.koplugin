@@ -14,6 +14,7 @@ local next_entry={book_id='42',chapter_uid='38',book_version=1,source_sha256=str
     title='Next',file_id=string.rep('1',64),missing_images=2,catalog_sha256=source.catalog_sha256,catalog_order=3,catalog_count=3,catalog_prev='37'}
 local full_entry={book_id='42',chapter_uid='38',book_version=1,source_sha256=string.rep('d',64),key=string.rep('f',64),copy=0,
     title='Next',file_id=string.rep('2',64),missing_images=0,catalog_sha256=source.catalog_sha256,catalog_order=3,catalog_count=3,catalog_prev='37'}
+local recovered_order,verified_override
 local rows={next_entry};local source_ok=true;local can_open=true
 local changed_copy
 local listed_uid
@@ -23,7 +24,9 @@ package.preload['weread.lib.source_context']=function() return {
     same_location=function(a,b) return a and b and a.page==b.page end,
 } end
 package.preload['weread.lib.native_direct_cache']=function() return {MAX_ENTRIES=2000,
-    valid_entry=function(entry,id,account) return (entry==source or entry==next_entry or entry==full_entry) and id=='42' and account=='123' end,
+    valid_entry=function(entry,id,account)
+        return (entry==source or entry==next_entry or entry==full_entry or entry and entry==recovered_order) and id=='42' and account=='123'
+    end,
     identify=function(_,_,path,current)
         if current() and source_ok then return source,{path=path,file_id=source.file_id} end
     end,
@@ -35,7 +38,7 @@ package.preload['weread.lib.native_direct_cache']=function() return {MAX_ENTRIES
         assert(with_entry)
         if (entry==next_entry or entry==full_entry) and current() and can_open then return {
             path=entry==next_entry and '/tmp/x/native-reader-v1/next.epub' or '/tmp/x/native-reader-v1/full.epub',
-            book_version=1,source_sha256=entry.source_sha256,file_id=entry.file_id,missing_images=entry.missing_images},entry end
+            book_version=1,source_sha256=entry.source_sha256,file_id=entry.file_id,missing_images=entry.missing_images},verified_override or entry end
     end,
 } end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function(document) return document.identity or {} end} end
@@ -64,6 +67,10 @@ package.preload['weread.ui.reader_progress']=function() return {show=function(_,
 local catalog=require('weread.lib.native_direct_catalog_store')
 local weights,reads
 catalog.read=function() error('navigation read the complete catalog') end
+catalog.read_reference=function(_,_,_,_,entry,current)
+    assert(in_worker and entry==source and current(),'reference recovery escaped the reader session or ran on the UI')
+    return recovered_order
+end
 catalog.read_weights=function(_,_,_,_,entry,current)
     assert(in_worker and entry==source and current(),'estimate left the chapter worker or the reader session')
     reads=reads+1
@@ -72,7 +79,7 @@ end
 local Nav=require('weread.ui.native_direct_navigation')
 local function fixture()
     shown=nil;auto_target=nil;refresh_entry=nil;position_entry=nil;manual_entry=nil;rows={next_entry};source_ok=true;can_open=true;page=1
-    progress_options=nil;scheduled={};reads=0;weights={before=100,chapter=200,total=1000};changed_copy=nil
+    progress_options=nil;scheduled={};reads=0;weights={before=100,chapter=200,total=1000};changed_copy=nil;verified_override=nil
     local s={jobs={},opened=0,online=false,account='owner',scope={vid='123',epoch=1}}
     local document={file='/tmp/x/native-reader-v1/current.epub',identity={book_id='42',file_id=source.file_id,book_version=1}}
     local host={ui={document=document},client={},_reader_session_gen=1,
@@ -325,7 +332,26 @@ expect(progress_options and #s.jobs==1 and not progress_options.estimate(50)
 progress_options.previous_action()
 expect(auto_target and auto_target.options.adjacent_direction==-1 and s.opened==0,
     'legacy progress action did not request the previous chapter')
+source.source_catalog_sha256=sha
+host,s=fixture();Nav.start(host,1);s.finish(1);s.finish(2)
+expect(auto_target and auto_target.options.cached and s.opened==0,'missing catalog snapshot skipped the saved list')
+recovered_order={book_id='42',chapter_uid='37',catalog_sha256=sha,catalog_order=2,catalog_count=3,catalog_prev='36',catalog_next='38'}
+host,s=fixture();Nav.start(host,1);s.finish(1);s.finish(2);s.finish(3)
+expect(s.opened==1 and listed_uid=='38' and s.on_open,'matching local snapshot did not recover the neighbor')
+host,s=fixture();Nav.start(host,1);s.finish(1);page=2;s.finish(2)
+expect(s.opened==0 and not auto_target and #s.jobs==2,'a stale catalog recovery turned the newly opened page')
 source.catalog_sha256=sha
+next_entry.catalog_sha256=nil;next_entry.source_catalog_sha256=sha
+host,s=fixture();Nav.start(host,1);s.finish(1);s.finish(2)
+expect(s.opened==1,'a verified target without its catalog record did not open')
+host,s=fixture();Nav.start(host,1);s.finish(1)
+verified_override={book_version=1,chapter_uid='38',catalog_sha256=string.rep('3',64)}
+s.finish(2)
+expect(s.opened==0 and auto_target and auto_target.options.cached,'a conflicting target catalog registered during open was followed')
+next_entry.source_catalog_sha256=string.rep('3',64)
+host,s=fixture();Nav.start(host,1);s.finish(1);s.finish(2)
+expect(s.opened==0 and auto_target and auto_target.options.cached,'a target without proof of the catalog was opened')
+source.source_catalog_sha256=nil;next_entry.source_catalog_sha256=nil;next_entry.catalog_sha256=sha;recovered_order=nil
 for _,variant in ipairs({'marks','bookmarks','thoughts'}) do
     host,s=fixture();expect(Nav.open_notes(host,variant),'direct notes did not start');s.finish(1)
     expect(s.notes and s.notes[1]==variant and s.notes[2]=='42' and not host._native_direct_navigation and s.opened==0,

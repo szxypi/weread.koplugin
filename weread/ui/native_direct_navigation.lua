@@ -125,19 +125,34 @@ function M.start(host,direction,notes)
             if optional then complete(nil) else fail('Could not check this saved E-Ink chapter.') end
         end
     end
-    local function step(which)
+    local function step(which,recovered)
         if not current() then M.cancel(host);return end
         local entry=ctx.entry
         ctx.step_current=capture_step_page()
-        if not entry.catalog_sha256 then
+        local order=entry.catalog_sha256 and entry or recovered
+        if not order then
             if connected(host) then
                 choose_chapter({anchor=entry,adjacent_direction=which})
+            elseif entry.source_catalog_sha256 and ctx.account then
+                busy('Checking adjacent saved chapter...')
+                run(function()
+                    return require('weread.lib.native_direct_catalog_store').read_reference(
+                        host.library_db,host.settings,host.client,scope,entry,current)
+                end,function(reference)
+                    close_busy()
+                    if Cache.valid_entry(reference,entry.book_id,scope.vid) and reference.chapter_uid==entry.chapter_uid
+                        and reference.catalog_sha256==entry.source_catalog_sha256 then
+                        step(which,reference)
+                    else
+                        choose_saved('Chapter order is unavailable offline')
+                    end
+                end,true)
             else
                 choose_saved('Chapter order is unavailable offline')
             end
             return
         end
-        local uid=entry[which==1 and 'catalog_next' or 'catalog_prev']
+        local uid=order[which==1 and 'catalog_next' or 'catalog_prev']
         if not uid then
             fail(which==1 and 'You have reached the last chapter.' or 'You have reached the first chapter.');return
         end
@@ -149,19 +164,22 @@ function M.start(host,direction,notes)
             local source,proof=Cache.identify(host.settings,scope.vid,path,current,true)
             if source and source.key==entry.key and source.copy==entry.copy and source.file_id==entry.file_id
                 and source.source_sha256==entry.source_sha256 and source.book_version==entry.book_version
+                and source.source_catalog_sha256==entry.source_catalog_sha256
                 and source.catalog_sha256==entry.catalog_sha256 and source.catalog_order==entry.catalog_order
                 and source.catalog_count==entry.catalog_count and source.catalog_prev==entry.catalog_prev
                 and source.catalog_next==entry.catalog_next then return proof end
         end
         local function matches(candidate)
+            if candidate.chapter_uid~=uid or candidate.book_version~=entry.book_version then return false end
+            if not candidate.catalog_sha256 then return candidate.source_catalog_sha256==order.catalog_sha256 end
             local reciprocal=candidate[which==1 and 'catalog_prev' or 'catalog_next']
-            return candidate.chapter_uid==uid and candidate.book_version==entry.book_version
-                and candidate.catalog_sha256==entry.catalog_sha256 and candidate.catalog_count==entry.catalog_count
-                and candidate.catalog_order==entry.catalog_order+which and reciprocal==entry.chapter_uid
+            return candidate.catalog_sha256==order.catalog_sha256 and candidate.catalog_count==order.catalog_count
+                and candidate.catalog_order==order.catalog_order+which and reciprocal==entry.chapter_uid
         end
         local function open_saved(candidate,source_proof)
             local opened,verified=Cache.open(host.settings,scope.vid,entry.book_id,candidate,current,true)
-            if opened then opened.saved_entry,opened.source_proof=verified,source_proof end
+            if not opened or not verified or not matches(verified) then return nil end
+            opened.saved_entry,opened.source_proof=verified,source_proof
             return opened
         end
         local function try_standard(on_unavailable)
@@ -238,8 +256,8 @@ function M.start(host,direction,notes)
                         choose_saved('Chapter unavailable offline',value.failed_copy)
                         return
                     end
-                    local target={uid=uid,from_uid=entry.chapter_uid,catalog_sha256=entry.catalog_sha256,
-                        book_version=entry.book_version,count=entry.catalog_count,order=entry.catalog_order+which,direction=which}
+                    local target={uid=uid,from_uid=entry.chapter_uid,catalog_sha256=order.catalog_sha256,
+                        book_version=entry.book_version,count=order.catalog_count,order=order.catalog_order+which,direction=which}
                     choose_chapter({anchor=entry,target=target,failed_copy=value.failed_copy})
                 end
                 if not try_standard(unavailable) then unavailable() end

@@ -22,6 +22,13 @@ class Handler(fixture.Handler):
     def book_format(self):
         return 'txt' if self.server.plain_text else 'epub'
 
+    def chapter_rows(self):
+        rows = super().chapter_rows()
+        if self.server.catalog_without_weights:
+            for row in rows:
+                row.pop('wordCount')
+        return rows
+
     def chapter_archive(self,uid):
         if not self.server.plain_text:
             return super().chapter_archive(uid)
@@ -144,7 +151,7 @@ def run(runtime, selected=None):
 
 def run_cases(runtime,server,candidate,selected):
         modes = selected or ('disconnect_catalog','disconnect_chapter','gap_online','legacy','two','gap','online',
-                             'full','copies','adjacent_resume')
+                             'full','copies','adjacent_resume','catalog_recovery_epub','catalog_recovery_txt')
         for width,height,dpi in ((600,800,167),(1264,1680,300)):
             for mode in modes:
                 with tempfile.TemporaryDirectory(prefix='weread-native-nav-',dir='/dev/shm') as root:
@@ -165,9 +172,11 @@ def run_cases(runtime,server,candidate,selected):
                     server.interrupt_catalog=Path(root)/'interrupt-catalog'
                     server.catalog_interruptions=0
                     server.hierarchical=disconnected or mode in ('online','legacy','gap_online')
-                    server.plain_text=mode in ('bookmark_drafts_txt','highlight_drafts_txt')
+                    recover_catalog=mode in ('catalog_recovery_epub','catalog_recovery_txt')
+                    server.plain_text=mode in ('bookmark_drafts_txt','highlight_drafts_txt','catalog_recovery_txt')
+                    server.catalog_without_weights=mode=='catalog_recovery_txt'
                     drafts=mode in ('bookmark_drafts','bookmark_drafts_txt','highlight_drafts_epub','highlight_drafts_txt')
-                    installed = mode in ('full','adjacent_resume') or mode.startswith('checkpoint') or drafts
+                    installed = mode in ('full','adjacent_resume') or mode.startswith('checkpoint') or drafts or recover_catalog
                     payload=dict(credentials=credentials,mock_endpoint=endpoint,mode='full' if installed else mode,plugin_profile=installed)
                     if installed or disconnected or mode in ('online','legacy','gap_online','copies'):
                         (Path(root)/'settings').mkdir();(Path(root)/'plugins').mkdir()
@@ -210,7 +219,9 @@ def run_cases(runtime,server,candidate,selected):
                                                     backup_mode=backup_modes.get(mode))
                         assert server.chapters==['37','38'] and server.valid and not server.leaked
                         continue
-                    probe='native_direct_full_reader_probe.lua' if mode=='full' else 'native_direct_nav_probe.lua'
+                    probe='native_direct_full_reader_probe.lua' if mode=='full' or recover_catalog else 'native_direct_nav_probe.lua'
+                    if recover_catalog:
+                        payload['catalog_recovery']=True
                     if disconnected:
                         server.hold_stage=mode.removeprefix('disconnect_')
                         server.hold_marker=Path(root)/'held-navigation'
@@ -220,7 +231,11 @@ def run_cases(runtime,server,candidate,selected):
                     if disconnected:
                         server.hold_release.set()
                         if not child.returncode: assert server.hold_done.wait(10)
-                    if mode=='full':
+                    if recover_catalog:
+                        assert frame(child,'WEREAD_DIRECT_CATALOG_RECOVERY=')==dict(ok=True,network_blocked=True,
+                            roundtrip=True,list_fallback=True)
+                        print(f'PASS: offline {mode.rsplit("_",1)[1].upper()} chapter order recovery at {width}x{height}',flush=True)
+                    elif mode=='full':
                         assert frame(child,'WEREAD_DIRECT_FULL_READER=')==dict(ok=True,network_blocked=True,plugin_loaded=True,
                             roundtrip=True,native_page_restored=True,end_of_book=True,web_coordinates=False,offline_search=True,
                             search_cancel=True,same_chapter=True)
@@ -265,10 +280,12 @@ if __name__=='__main__':
     group.add_argument('--bookmark-drafts-only',action='store_true')
     group.add_argument('--highlight-drafts-only',action='store_true')
     group.add_argument('--disconnect-only',action='store_true')
+    group.add_argument('--catalog-recovery-only',action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(),('full',) if args.full_only else ('adjacent_resume',) if args.adjacent_resume_only
         else ('checkpoint','checkpoint_return') if args.checkpoint_only
         else ('checkpoint_backup','checkpoint_suspend','checkpoint_wake') if args.checkpoint_backup_only
         else ('bookmark_drafts','bookmark_drafts_txt') if args.bookmark_drafts_only
         else ('highlight_drafts_epub','highlight_drafts_txt') if args.highlight_drafts_only
-        else ('disconnect_catalog','disconnect_chapter') if args.disconnect_only else None)
+        else ('disconnect_catalog','disconnect_chapter') if args.disconnect_only
+        else ('catalog_recovery_epub','catalog_recovery_txt') if args.catalog_recovery_only else None)

@@ -30,7 +30,9 @@ reject(function(e) e.catalog_next='14' end)
 local zero={};for k,v in pairs(entry) do zero[k]=v end
 zero.chapter_uid='13';zero.catalog_order=3;zero.catalog_prev='12';zero.catalog_next='14'
 assert(Store.matches(value,zero) and not Store.estimate(value,zero,50),'zero-weight current chapter was estimated')
-catalog.chapters[2].wordCountKnown=false;assert(not Store.compact(catalog))
+catalog.chapters[2].wordCountKnown=false
+local order_only=assert(Store.compact(catalog))
+assert(order_only.schema==3 and Store.matches(order_only,entry) and not Store.estimate(order_only,entry,50))
 catalog.chapters[2].wordCountKnown=true;catalog.chapters[2].wordCount=-1;assert(not Store.compact(catalog))
 catalog.chapters[2].wordCount=200;catalog.chapters[2].chapterUid='11';assert(not Store.compact(catalog))
 catalog.chapters[2].chapterUid='12';catalog.chapters.extra=true;assert(not Store.compact(catalog))

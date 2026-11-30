@@ -196,14 +196,14 @@ local function same_source_files(first,second)
     return true
 end
 local function entry_payload(entry)
-    local fields={entry.source_files and 'native-direct-entry-v2' or 'native-direct-entry-v1',
+    local fields={entry.source_catalog_sha256 and 'native-direct-entry-v2' or 'native-direct-entry-v1',
         'owner='..entry.owner,'book='..entry.book_id,'chapter='..entry.chapter_uid,
         'version='..tostring(entry.book_version),'index='..(entry.chapter_idx and tostring(entry.chapter_idx) or '-'),
         'title='..entry.title,'missing='..tostring(entry.missing_images),'text='..entry.text_digest,
         'source='..entry.source_sha256}
-    if entry.source_files then
+    if entry.source_catalog_sha256 then
         fields[#fields+1]='source_catalog='..entry.source_catalog_sha256
-        for _,file in ipairs(entry.source_files) do fields[#fields+1]='file='..file end
+        for _,file in ipairs(entry.source_files or {}) do fields[#fields+1]='file='..file end
     end
     fields[#fields+1]=''
     return table.concat(fields,'\n')
@@ -219,7 +219,7 @@ local function valid_entry(entry,book_id,account)
         and safe_text(entry.title) and NativeProtocol.integer(entry.missing_images,0,64)
         and hash(entry.text_digest) and hash(entry.source_sha256) and hash(entry.key)
         and (entry.source_files==nil and entry.source_catalog_sha256==nil
-            or hash(entry.source_catalog_sha256) and valid_source_files(entry.source_files))
+            or hash(entry.source_catalog_sha256) and (entry.source_files==nil or valid_source_files(entry.source_files)))
         and NativeProtocol.integer(entry.copy,0,M.MAX_COPIES-1)
         and (entry.catalog_sha256==nil and entry.catalog_order==nil and entry.catalog_count==nil
                 and entry.catalog_prev==nil and entry.catalog_next==nil
@@ -296,8 +296,11 @@ local function read_entry(lfs,dir,key,copy,book_id,account,chapter_set)
     if schema=='2' then
         local digest,files=extra:match('^source_catalog=([a-f0-9]+)\n(.*)$')
         if not hash(digest) then return nil end
-        entry.source_catalog_sha256,entry.source_files=digest,{}
-        for file in files:gmatch('file=([^\n]+)\n') do entry.source_files[#entry.source_files+1]=file end
+        entry.source_catalog_sha256=digest
+        if files~='' then
+            entry.source_files={}
+            for file in files:gmatch('file=([^\n]+)\n') do entry.source_files[#entry.source_files+1]=file end
+        end
     end
     if not valid_entry(entry,book_id or entry.book_id,account) or entry_payload(entry)~=payload then return nil end
     return entry
@@ -351,7 +354,7 @@ local function publish_entry(lfs,dir,entry,account,prepare)
         if existing.chapter_uid==entry.chapter_uid and existing.book_version==entry.book_version
             and existing.text_digest==entry.text_digest and existing.source_sha256==entry.source_sha256
             and existing.title==entry.title and existing.missing_images==entry.missing_images
-            and existing.source_catalog_sha256==entry.source_catalog_sha256
+            and (not existing.source_catalog_sha256 or existing.source_catalog_sha256==entry.source_catalog_sha256)
             and same_source_files(existing.source_files,entry.source_files) and prepare(true) then return existing end
         return nil
     end
@@ -635,7 +638,7 @@ function M.link_catalog(settings,account,source,current)
     local chapters,by_uid={},{}
     local source_seen=false
     local ok,complete=pcall(scan_list_entries,lfs,book_dir,account,book_id,current,nil,nil,function(entry)
-        if entry.book_version~=source.book_version or entry.source_catalog_sha256~=source.source_catalog_sha256
+        if not entry.source_files or entry.book_version~=source.book_version or entry.source_catalog_sha256~=source.source_catalog_sha256
             or not candidate_present(lfs,book_dir,entry) then return end
         local uid=entry.chapter_uid
         if uid==source.chapter_uid then
@@ -833,28 +836,26 @@ local function verify_open(settings,account,lfs,book_dir,dir,entry,current,text_
         missing_images=entry.missing_images,file_id=identity.file_id},text,digest
 end
 
-local function open_entry(settings,account,book_id,entry,current,with_snapshot)
+local function open_entry(settings,account,book_id,entry,current,read_catalog)
     if not valid_entry(entry,book_id,account) or type(current)~='function' or current()~=true then return nil end
     local lfs,book_dir=existing_book_dir(settings,account,book_id)
     if not lfs then return nil end
     local dir=book_dir..'/'..name_of(entry);local attr=mode(lfs,dir)
     if not attr or attr.mode~='directory' or mode(lfs,dir..'/'..RETIRING) then return nil end
-    local snapshot=with_snapshot and open_snapshot(lfs,dir,dir..'/'..filename(book_id,entry.chapter_uid))
-    if with_snapshot and not snapshot then return nil end
+    local snapshot=open_snapshot(lfs,dir,dir..'/'..filename(book_id,entry.chapter_uid))
+    if not snapshot then return nil end
     local actual=read_entry(lfs,dir,entry.key,entry.copy,book_id,account)
     if not actual or entry_payload(actual)~=entry_payload(entry) then return nil end
     local ref
-    if entry.catalog_sha256 then
-        ref=read_ref(lfs,dir,actual)
-        if not ref or ref_payload(ref)~=ref_payload(entry) then return nil end
-    end
+    if entry.catalog_sha256 or read_catalog then ref=read_ref(lfs,dir,actual) end
+    if entry.catalog_sha256 and (not ref or ref_payload(ref)~=ref_payload(entry)) then return nil end
     return lfs,book_dir,dir,actual,ref,snapshot
 end
 
 -- Callers that also need the chapter identity can take the verified entry
 -- from this same check, including the catalog reference it compared.
 function M.open(settings,account,book_id,entry,current,with_entry,bind_rendered)
-    local lfs,book_dir,dir,actual,ref,snapshot=open_entry(settings,account,book_id,entry,current,true)
+    local lfs,book_dir,dir,actual,ref,snapshot=open_entry(settings,account,book_id,entry,current,with_entry)
     if not lfs then return nil end
     local opened,rendered=verify_open(settings,account,lfs,book_dir,dir,actual,current,bind_rendered and RENDER_LIMIT or nil)
     if not opened or not same_open(snapshot,open_snapshot(lfs,dir,opened.path)) then return nil end
@@ -896,7 +897,7 @@ end
 function M.recheck_search(settings,account,entry,opened,current)
     if type(opened)~='table' or not hash(opened.archive_digest) then return false end
     local book_id=type(entry)=='table' and entry.book_id
-    local lfs,_,dir,actual,_,snapshot=open_entry(settings,account,book_id,entry,current,true)
+    local lfs,_,dir,actual,_,snapshot=open_entry(settings,account,book_id,entry,current)
     if not lfs or not same_open(opened.open_snapshot,snapshot) then return false end
     local path=dir..'/'..filename(book_id,actual.chapter_uid)
     return path==opened.path and receipt_digest(lfs,dir,path,actual)==opened.archive_digest
@@ -907,7 +908,7 @@ end
 -- and sidecars that will be checked again after scanning and before opening.
 function M.open_search(settings,account,entry,current)
     local book_id=type(entry)=='table' and entry.book_id
-    local lfs,book_dir,dir,actual,ref,snapshot=open_entry(settings,account,book_id,entry,current,true)
+    local lfs,book_dir,dir,actual,ref,snapshot=open_entry(settings,account,book_id,entry,current)
     if not lfs then return nil end
     local limit=require('weread.lib.source_coordinates').MAX_BYTES
     local opened,text,digest=verify_open(settings,account,lfs,book_dir,dir,actual,current,limit)
@@ -1083,10 +1084,8 @@ function M.publish(settings,account,book,chapter,prepared,current,capacity)
         local entry={owner=Crypto.sha256_hex('native-direct-account\0'..account),
             book_id=book.book_id,chapter_uid=chapter.chapterUid,book_version=prepared.book_version,
             chapter_idx=chapter.chapterIdx,title=chapter.title,missing_images=prepared.missing_images,
-            text_digest=text_digest,source_sha256=prepared.source_sha256,key=key,copy=index}
-        if source_files then
-            entry.source_files,entry.source_catalog_sha256=source_files,prepared.reading_catalog_sha256
-        end
+            text_digest=text_digest,source_sha256=prepared.source_sha256,key=key,copy=index,
+            source_files=source_files,source_catalog_sha256=prepared.reading_catalog_sha256}
         if chapter.catalog_order then
             entry.catalog_sha256,entry.catalog_order,entry.catalog_count=prepared.reading_catalog_sha256,
                 chapter.catalog_order,chapter.catalog_count

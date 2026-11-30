@@ -13,18 +13,32 @@ assert(settings.data_dir==home..'/weread')
 settings:set('account',{user_vid='12345678',name='Synthetic',login_method='qr'})
 settings:set('cookies',{wr_vid='12345678',wr_skey='synthetic'});settings:flush()
 assert(settings:auth_scope_matches(settings:get_auth_scope()))
+if input.catalog_recovery then
+    local Common=require('weread.ui.common')
+    Common.isNetworkConnected=function() return false end
+    Common.isNetworkOnline=Common.isNetworkConnected
+end
 local PluginLoader=require('pluginloader')
 PluginLoader.enabled_plugins,PluginLoader.disabled_plugins,PluginLoader.loaded_plugins={},{},{}
 for _,entry in ipairs(PluginLoader:_discover()) do if entry.name=='weread' then PluginLoader:_load{entry} end end
 assert(#PluginLoader.enabled_plugins==1,'candidate plugin was not loaded')
 package.path=plugin..'/?.lua;'..package.path
 local UI=require('ui/uimanager');local socket=require('socket');local Reader=require('apps/reader/readerui')
-local function pump(predicate)
+local function pump(predicate,stage)
     local deadline=socket.gettime()+90
     while not predicate() do
-        assert(socket.gettime()<deadline,'installed reader navigation timeout')
+        assert(socket.gettime()<deadline,'installed reader navigation timeout'..(stage and ' during '..stage or ''))
         UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
     end
+end
+local function quick(active,id)
+    assert(active:onShowWeReadQuickMenu())
+    pump(function()
+        local top=UI:getTopmostVisibleWidget()
+        return top and type(top.getButtonById)=='function' and top:getButtonById(id)~=nil
+    end,id)
+    UI:forceRePaint();local button=assert(UI:getTopmostVisibleWidget():getButtonById(id))
+    assert(button.enabled~=false);button:onTapSelectButton()
 end
 Reader:showReader(input.first)
 pump(function() return Reader.instance and Reader.instance.document and Reader.instance.weread end)
@@ -34,6 +48,41 @@ assert(not host:detectWeReadBook() and not host._current_weread_book_id)
 local report_id,_,reason=host.read_report:resolve_target();assert(not report_id and reason=='native_direct_local_only')
 assert(first.document:getPageCount()>2 and first.rolling)
 first.rolling:onGotoPage(2);UI:forceRePaint();local anchor=assert(first.document:getXPointer())
+if input.catalog_recovery then
+    local function catalog_path(path) return assert(path:match('^(.+)/[^/]+$'))..'/catalog.txt' end
+    local source_ref,target_ref=catalog_path(input.first),catalog_path(input.second)
+    local cache=require('weread.lib.native_direct_cache')
+    local function identify(path) return assert(cache.identify(settings,'12345678',path,function() return true end)) end
+    local source,target=identify(input.first),identify(input.second)
+    assert(source.source_catalog_sha256==source.catalog_sha256 and target.source_catalog_sha256==source.catalog_sha256,
+        'test copies have no independent reading catalog digest')
+    local function change_chapter(id,path)
+        local active=assert(Reader.instance)
+        assert(not active.weread:isNetworkConnected(),'recovery fixture still reports an online reader')
+        quick(active.weread,id)
+        pump(function() return Reader.instance~=active and Reader.instance and Reader.instance.document.file==path end,id..' reopen')
+        assert(not Reader.instance.weread:detectWeReadBook(),'catalog recovery granted Web position authority')
+    end
+    assert(os.remove(target_ref))
+    change_chapter('next_chapter',input.second)
+    assert(not identify(input.second).catalog_sha256,'opening the target rewrote its catalog reference')
+    local damaged=assert(io.open(source_ref,'wb'));assert(damaged:write('damaged'));assert(damaged:close())
+    change_chapter('previous_chapter',input.first)
+    assert(Reader.instance.document:isXPointerInCurrentPage(anchor),'catalog recovery lost the current saved page')
+    change_chapter('next_chapter',input.second)
+    assert(not io.open(target_ref,'rb'),'catalog recovery repaired the sidecar in place')
+    damaged=assert(io.open(source_ref,'rb'));assert(damaged:read('*a')=='damaged');damaged:close()
+    local active=Reader.instance
+    local db=assert(active.weread.library_db:open())
+    db:exec('DELETE FROM native_direct_catalog_estimate');db:close()
+    quick(active.weread,'previous_chapter')
+    pump(function() return active.weread._native_direct_reading and active.weread._native_direct_reading.menu end,'saved-list fallback')
+    local menu=assert(active.weread._native_direct_reading.menu)
+    assert(Reader.instance==active and menu.subtitle==require('weread.lib.plugin_util').tr('Chapter order is unavailable offline'),
+        'missing matching catalog did not leave the current chapter open with a saved-list fallback')
+    print('WEREAD_DIRECT_CATALOG_RECOVERY='..json.encode{ok=true,network_blocked=true,roundtrip=true,list_fallback=true})
+    os.exit(0)
+end
 -- Exercise the installed plugin's reconnect reminder without allowing any
 -- network request or account write. The position entry is still resolved by
 -- the actual cache worker before the separately tested position flow starts.
@@ -74,15 +123,6 @@ local index=assert(require('weread.lib.source_dom').open_direct_prepared(first.d
 local point=assert(index:locate_anchor(found.hits[1].anchor))
 assert(point.file_id==entry.file_id and point.chapter_uid==entry.chapter_uid and point.xpointer)
 assert(first.document:isXPointerInCurrentPage(anchor),'search moved the page')
-local function quick(active,id)
-    assert(active:onShowWeReadQuickMenu())
-    pump(function()
-        local top=UI:getTopmostVisibleWidget()
-        return top and type(top.getButtonById)=='function' and top:getButtonById(id)~=nil
-    end)
-    UI:forceRePaint();local button=assert(UI:getTopmostVisibleWidget():getButtonById(id))
-    assert(button.enabled~=false);button:onTapSelectButton()
-end
 quick(host,'reader_display')
 pump(function() return host._weread_reader_display~=nil end)
 local display=assert(host._weread_reader_display).dialog

@@ -33,6 +33,24 @@ local weights=assert(Store.read_weights(library,settings,codec,scope,entry,live)
 assert(weights.before==100 and weights.chapter==200 and weights.total==1000 and weights.chapters==nil)
 assert(Store.estimate_from_weights(weights,50)==Store.estimate(first,entry,50))
 assert(first.schema==1 and not Store.saved_orders(first,{entry}),'an older snapshot implied chapter levels')
+local unlinked={}
+for key,value in pairs(entry) do if not key:match('^catalog_') then unlinked[key]=value end end
+assert(not Store.read_reference(library,settings,codec,scope,unlinked,live),'an old entry without a digest acquired a catalog')
+unlinked.source_catalog_sha256=digest
+local function reference() return Store.read_reference(library,settings,codec,scope,unlinked,live) end
+local recovered=assert(reference())
+assert(recovered.catalog_order==2 and recovered.catalog_prev=='11' and recovered.catalog_next=='13'
+    and not unlinked.catalog_order,'reference recovery changed the actual entry')
+unlinked.book_version=0;assert(not reference(),'another version acquired a catalog');unlinked.book_version=7
+unlinked.chapter_uid='99';assert(not reference(),'an unlisted chapter acquired a catalog');unlinked.chapter_uid='12'
+unlinked.source_catalog_sha256=string.rep('e',64);assert(not reference(),'a different digest acquired a catalog')
+unlinked.source_catalog_sha256=digest
+catalog.chapters[2].wordCountKnown=false
+assert(Store.save(library,settings,codec,scope,catalog,live))
+assert(reference() and not Store.read_weights(library,settings,codec,scope,entry,live),
+    'order recovery required weights or created an estimate')
+catalog.chapters[2].wordCountKnown=true
+assert(Store.save(library,settings,codec,scope,catalog,live))
 local calls=0;catalog.chapters[2].wordCount=201
 assert(not Store.save(library,settings,codec,scope,catalog,function() calls=calls+1;return calls<3 end),
     'changed session committed a catalog')
@@ -62,6 +80,7 @@ current_scope={vid='456',epoch=2}
 assert(not Store.read(library,settings,codec,scope,entry,live) and not Store.save(library,settings,codec,scope,catalog,live),
     'changed account could access old catalog')
 assert(not Store.read_weights(library,settings,codec,scope,entry,live),'old account could read catalog weights')
+assert(not reference(),'old account could recover a catalog reference')
 current_scope=scope
 local db=helper.connect(db_path);db:exec('BEGIN IMMEDIATE')
 assert(not Store.save(library,settings,codec,scope,catalog,live),'concurrent writer was ignored')
@@ -80,5 +99,6 @@ assert(tonumber(query:bind('42'):step()[1])==Store.MAX_PER_BOOK);query:close()
 db:exec("UPDATE native_direct_catalog_estimate SET payload='corrupt'");db:close()
 assert(not Store.read(library,settings,codec,scope,entry,live),'damaged catalog was accepted')
 assert(not Store.read_weights(library,settings,codec,scope,entry,live),'damaged catalog returned weights')
+unlinked.source_catalog_sha256=entry.catalog_sha256;assert(not reference(),'damaged catalog recovered a reference')
 os.remove(db_path);os.remove(db_path..'-wal');os.remove(db_path..'-shm')
 print('PASS: native catalog cache protects account, transactions, quota and integrity')
