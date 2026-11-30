@@ -19,14 +19,15 @@ from run_my_mark_navigation_ui import FRAME,DOWNLOAD_FRAME,validate
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--koreader',type=Path,required=True);parser.add_argument('--run-dir',type=Path,required=True)
     parser.add_argument('--imported',action='store_true',help='exercise imported-book quote navigation')
+    parser.add_argument('--no-catalog',action='store_true',help='locate saved notes without a shared catalog')
     cached=parser.add_mutually_exclusive_group()
-    cached.add_argument('--no-catalog',action='store_true',help='locate saved notes using only the downloaded EPUB source')
     cached.add_argument('--partial-book',action='store_true',help='locate saved notes in a book with some chapters downloaded')
     cached.add_argument('--checkpoint',choices=('standard','selected'),help='locate notes from a paused download without an EPUB')
     parser.add_argument('--download-missing',action='store_true');parser.add_argument('--variant',choices=['thoughts','bookmarks']);parser.add_argument('--personal-display',action='store_true');parser.add_argument('--txt',action='store_true');parser.add_argument('--txt-utf16',action='store_true');parser.add_argument('--width',type=int,default=600);parser.add_argument('--height',type=int,default=800);parser.add_argument('--dpi',type=int,default=167);args=parser.parse_args()
     if args.imported and args.download_missing:parser.error('imported fixture uses cached navigation')
     if args.txt and not args.imported:parser.error('TXT fixture requires an imported book')
     if args.txt_utf16 and not args.txt:parser.error('UTF-16 range requires TXT')
+    if args.no_catalog and args.partial_book:parser.error('partial book fixtures require a catalog')
     if (args.no_catalog or args.partial_book or args.checkpoint) and (args.download_missing or args.personal_display):
         parser.error('incomplete book fixtures use cached note navigation')
     root=args.run_dir.resolve();root.mkdir(parents=True,exist_ok=False);repo=Path(__file__).resolve().parent.parent

@@ -51,7 +51,7 @@ local function reader_location(host)
     local doc=host.ui and host.ui.document
     return doc and Context.location(doc,host.ui.view and host.ui.view.view_mode or 'page')
 end
-local function open_bound(host,owner,job,result,current)
+local function open_bound(host,owner,job,result,current,from_checkpoint)
     if not current() then return end
     local account=owner.account
     local document,session=host.ui and host.ui.document,host._reader_session_gen or 0
@@ -77,7 +77,7 @@ local function open_bound(host,owner,job,result,current)
                         and (departure_generation==nil or old_sync.generation==departure_generation+(document and 1 or 0))
                         and old_sync.account_generation==departure_account)) then return false end
         local sync=next_host.progress_sync
-        local local_destination=owner.local_search or not owner.search_results or job.offline_search
+        local local_destination=from_checkpoint or owner.local_search or not owner.search_results or job.offline_search
             or not NetworkLink.available(host)
         local ok,frame=pcall(sync.begin_file_resume,sync,
             local_destination and {allow_missing_catalog=true,allow_partial_combined=true} or nil)
@@ -325,6 +325,8 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         return require('weread.ui.checkpoint_reading').open(host,book,tostring(frozen.chapterUid),
             candidates,current,{
                 owner=job.checkpoint_owner,
+                -- Binding the note only needs the verified chapter source.
+                preserve_catalog=true,
                 on_cancel=cancel,
                 on_stale=cancel,
                 on_unavailable=on_unavailable,
@@ -334,7 +336,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                 end,
                 on_ready=function(path,bound)
                     bound.file=path
-                    return open_bound(host,owner,job,bound,current)
+                    return open_bound(host,owner,job,bound,current,true)
                 end,
             })
     end

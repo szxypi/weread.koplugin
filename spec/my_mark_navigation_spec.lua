@@ -246,6 +246,7 @@ for _,version in ipairs({7,6}) do
         end,
         open=function(_,book,uid,plans,current,options)
             assert(book.book_id==owner.id and uid=='2' and plans[1]==candidate and current())
+            assert(options.preserve_catalog,'note navigation tried to restore the shared catalog')
             local result=options.bind('/checkpoint.epub.pending')
             if result then return options.on_ready('/checkpoint.epub',result) end
             return options.on_unavailable()
