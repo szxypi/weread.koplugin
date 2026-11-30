@@ -831,10 +831,10 @@ function M:onSuspend()
     require('weread.ui.chapter_links').cancel(self)
     if self.closeOfflineTimeUI then self:closeOfflineTimeUI() end
     personal_action(self,'suspend')
-    selection_action(self,'cancel')
+    selection_action(self,'suspend')
     local notebook=self._notebook_owner
     if notebook then
-        if notebook.editor then require('weread.ui.thought_editor').cancel(self,notebook) end
+        if notebook.editor then require('weread.ui.thought_editor').suspend(self,notebook) end
         if notebook.note_search_job then require('weread.ui.notebook_search').cancel(self,notebook) end
     end
     excerpt_action(self,'cancel')
@@ -854,7 +854,7 @@ function M:onSuspend()
     if self.cancelMPArticleExport then self:cancelMPArticleExport() end
     if self.cancelShelfState then self:cancelShelfState() end
     if self.cancelReadingLanguage then self:cancelReadingLanguage() end
-    if self.cancelMyCloudMarks then self:cancelMyCloudMarks() end
+    local marks=package.loaded['weread.ui.my_cloud_marks'];if marks then marks.suspend(self) end
     if self.cancelBookSearch then self:cancelBookSearch() end
     if self.cancelLocalNotesExport then self:cancelLocalNotesExport() end
     if self.closeReaderLinkUI then self:closeReaderLinkUI() end
@@ -882,6 +882,12 @@ end
 function M:onResume()
     M.cancelStartupShelfSync(self)
     self._weread_suspended=nil
+    local thoughts=package.loaded['weread.ui.thought_editor']
+    if thoughts then
+        thoughts.wake(self,self._selection_thought_owner)
+        thoughts.wake(self,self._notebook_owner)
+        thoughts.wake(self,self._my_marks_owner)
+    end
     local detail=self._book_detail_view
     if detail and detail._refresh_book_cache_status then detail._refresh_book_cache_status() end
     local catalog=self._chapter_download_selection or self._chapter_list_view

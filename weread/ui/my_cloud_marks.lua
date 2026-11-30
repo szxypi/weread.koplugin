@@ -55,6 +55,11 @@ function M.cancel(host)
     if owner then stop(host,owner) end
     if menu then menu._shelf_closed=true;Popup.close(menu);UI:close(menu) end
 end
+function M.suspend(host)
+    local owner=host._my_marks_owner
+    if owner and owner.editor and require('weread.ui.thought_editor').suspend(host,owner) then return end
+    M.cancel(host)
+end
 local function kind(row,owner)
     if owner.thoughts then return row.isPrivate==1 and _('Private thought') or _('Thought') end
     return row.type==1 and _('Highlight') or row.type==0 and _('Bookmark') or _('Cloud mark')

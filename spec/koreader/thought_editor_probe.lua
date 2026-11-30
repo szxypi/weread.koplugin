@@ -272,6 +272,30 @@ local ok,reason=pcall(function()
         expect(not owner.editor and #journal:drafts()==1 and journal:drafts()[1].content==draft_text)
         report.discard_keeps_saved_draft=true
         expect(journal:drafts()[1].token==initial.token and journal:drafts()[1].serial==initial.serial)
+        list=draft_list(owner);select_draft(owner,list)
+        tap(owner,'resume_thought_draft')
+        wait(function() return owner.editor and owner.editor.input end)
+        local sleeping_input=assert(owner.editor.input)
+        local sleeping_text=draft_text..'\n休眠后保存。'
+        sleeping_input:setInputText(sleeping_text)
+        online=false;local sleep_requests=state().requests
+        Journal.save_draft=function() return nil,'storage' end
+        plugin:onSuspend()
+        assert(plugin._my_marks_owner==owner and owner.editor and owner.editor.input==sleeping_input,
+            'sleep discarded the thought editor after a local save failure')
+        expect(sleeping_input:getInputText()==sleeping_text and journal:drafts()[1].token==initial.token)
+        plugin:onResume()
+        expect(owner.editor and owner.editor.input==sleeping_input and sleeping_input:getInputText()==sleeping_text
+            and journal:drafts()[1].token==initial.token)
+        plugin:onSuspend()
+        Journal.save_draft=original_save
+        plugin:onResume()
+        expect(owner.editor and owner.editor.input==sleeping_input and journal:drafts()[1].content==sleeping_text
+            and state().requests==sleep_requests)
+        sleeping_input:setInputText(draft_text)
+        tap(owner,'close')
+        expect(not owner.editor and journal:drafts()[1].content==draft_text and state().requests==sleep_requests)
+        report.sleep_save_retry_preserved_text=true
         online=false;local before=state().requests
         local Catalog=require('weread.ui.notebook_catalog')
         local function choose_draft(screenshot)
@@ -458,7 +482,14 @@ local ok,reason=pcall(function()
         expect(input:getInputText()==pending.content and not input.button_table:getButtonById('submit_thought'))
         input:setInputText(edited_pending_text)
         expect(TextSmoke.input(input,{['😀']=true})==1);shot('draft-text-offline')
-        tap(local_notebook,'save_thought_draft');notice(local_notebook)
+        Journal.save_draft=function() return nil,'storage' end
+        plugin:onSuspend()
+        expect(local_notebook.editor and local_notebook.editor.input==input
+            and input:getInputText()==edited_pending_text and journal:drafts()[1].token==pending.token)
+        Journal.save_draft=original_save
+        plugin:onResume()
+        expect(local_notebook.editor and local_notebook.editor.input==input)
+        tap(local_notebook,'close');expect(not local_notebook.editor)
         Cache.read=read_cache
         local edited=journal:drafts()[1]
         expect(edited.content==edited_pending_text and edited.token~=pending.token

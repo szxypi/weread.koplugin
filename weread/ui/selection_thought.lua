@@ -46,6 +46,9 @@ function M.cancel(host)
     if not owner then return end
     stop(host,owner);owner.menu._shelf_closed=true;Popup.close(owner.menu);UI:close(owner.menu)
 end
+function M.suspend(host)
+    if not Editor.suspend(host,host._selection_thought_owner) then M.cancel(host) end
+end
 function M.view_changed(host)
     local owner=host._selection_thought_owner
     if owner and not current(host,owner) then owner.error='view_changed';M.cancel(host) end

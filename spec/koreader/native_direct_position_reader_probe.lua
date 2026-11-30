@@ -346,6 +346,17 @@ if input.mode:find('^selection_direct') then
                         local key=Store.draft_key(owner.id,'create',owner.reference.bookmarkId)
                         assert(not journal:draft(key))
                         local page=reader:getCurrentPage()
+                        local write_draft=Store.save_draft
+                        local editor=owner.editor.input
+                        Store.save_draft=function() return nil,'storage' end
+                        host:onSuspend()
+                        assert(host._selection_thought_owner==owner and owner.editor and owner.editor.input==editor,
+                            'a failed suspend save closed the selected-text editor')
+                        assert(editor:getInputText()=='Synthetic private thought' and not journal:draft(key))
+                        Store.save_draft=write_draft
+                        host:onResume()
+                        assert(owner.editor and owner.editor.input==editor
+                            and assert(journal:draft(key)).content=='Synthetic private thought')
                         host:onSuspend()
                         assert(not owner.editor and not host._selection_thought_owner)
                         local draft=assert(journal:draft(key))

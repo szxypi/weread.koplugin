@@ -93,6 +93,33 @@ local function done(ctx)
     local dialog=ctx.dialog;detach(ctx)
     if Popup.current(ctx.owner.menu,dialog) then Popup.close(ctx.owner.menu) end
 end
+function M.suspend(host,owner)
+    local ctx=owner and owner.editor
+    if not ctx then return false end
+    if not ctx.input or ctx.dialog~=ctx.input or not alive(ctx) or not local_current(ctx) then
+        M.cancel(host,owner);return false
+    end
+    if save_input_changes(ctx,ctx.input) then
+        done(ctx);return false
+    end
+    -- Keep the live input only when its local checkpoint failed. The input
+    -- phase has no remote operation, and its source stays pinned as usual.
+    ctx.suspended=true
+    return true
+end
+function M.wake(host,owner)
+    local ctx=owner and owner.editor
+    if not ctx or not ctx.suspended then return end
+    ctx.suspended=nil
+    if not alive(ctx) or not local_current(ctx) or not Popup.current(owner.menu,ctx.input) then
+        done(ctx);return
+    end
+    local saved,reason=save_input_changes(ctx,ctx.input)
+    if not saved and not ctx.close_prompt then
+        host:showInfo(_(reason=='invalid_content' and 'Thought draft text is empty or invalid.'
+            or 'Could not save this draft. It may have changed elsewhere, or storage is full.'))
+    end
+end
 local function message(ctx,key)
     if alive(ctx) then done(ctx);ctx.host:showInfo(_(key)) end
 end
@@ -166,7 +193,7 @@ end
 local function show_input(ctx,title,input)
     ctx.saved_input=input
     local dialog
-    local function valid() return alive(ctx) and Popup.current(ctx.owner.menu,dialog) end
+    local function valid() return not ctx.suspended and alive(ctx) and Popup.current(ctx.owner.menu,dialog) end
     local buttons={{id='save_thought_draft',text=_('Save local draft'),callback=function()
         if not valid() then return end
         if save(ctx,dialog:getInputText()) then message(ctx,'Thought draft saved on this device.')

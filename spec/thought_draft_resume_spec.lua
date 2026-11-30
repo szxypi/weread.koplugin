@@ -193,6 +193,31 @@ expect(owner.editor.input==current_input and UI.top.text=='Thought draft text is
     'invalid content closed the editor without giving a choice')
 Editor.cancel(host,owner)
 expect(not owner.editor,'closing the owner kept the draft confirmation active')
+host,owner,current=fixture();resume_loaded(host,owner,current);state.save_failed=true
+current_input=owner.editor.input
+current_input.input='Added before suspend'
+expect(Editor.suspend(host,owner) and owner.editor.input==current_input and state.saves==1,
+    'suspend closed the input after the local save failed')
+current_input.buttons[1][3].callback()
+expect(state.saves==1 and not owner.editor.close_prompt,'input acted while suspended')
+Editor.wake(host,owner)
+expect(owner.editor.input.input=='Added before suspend' and state.saves==2 and not state.saved_body,
+    'a failed wake retry lost the unsaved text')
+Editor.suspend(host,owner)
+state.save_failed=false
+Editor.wake(host,owner)
+expect(owner.editor.input==current_input and state.saved_body=='Added before suspend' and state.save_expected=='v1',
+    'wake retry failed to checkpoint the exact edit against the original version')
+Editor.wake(host,owner)
+expect(not Editor.suspend(host,owner) and not owner.editor and state.saves==4,
+    'another wake or suspend rewrote the unchanged input')
+host,owner,current=fixture();resume_loaded(host,owner,current);state.save_failed=true
+owner.editor.input.input='Private unsaved edit'
+expect(Editor.suspend(host,owner),'unsaved edit was not retained during suspend')
+state.save_failed=false
+function host.library_db:accountKey() return 'other account' end
+Editor.wake(host,owner)
+expect(not owner.editor and state.saves==1 and not state.saved_body,'wake kept or wrote a draft after the account changed')
 host,owner,current=fixture();state.draft.token='v2'
 expect(not resume_loaded(host,owner,current) and not owner.editor and state.message:find('changed',1,true),'stale token opened editor')
 host,owner,current=fixture();state.draft.book_id='43'
