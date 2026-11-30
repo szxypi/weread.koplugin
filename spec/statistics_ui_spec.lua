@@ -139,7 +139,10 @@ expect(f.host._profile_view.data.has_data and f.state.cache.a.statistics.source_
 f=fixture();f.state.codes={401};f.host:showProfile();f.tick()
 expect(f.state.renewals==1 and f.host.profile_request.renewing,"profile 401 did not renew")
 f.state.renew(true);f.tick()
-expect(f.host._profile_view.data.has_data and f.state.native==2,"profile did not refetch whole snapshot after renewal")
+local refreshed=f.state.cache.a and f.state.cache.a.statistics
+-- An empty first day includes a lookup of yesterday in the previous month.
+local requests=refreshed and (Stats.cst_fmt('%d',refreshed.fetched_at)=='01' and 3 or 2)
+expect(f.host._profile_view.data.has_data and f.state.native==requests,"profile did not refetch whole snapshot after renewal")
 f=fixture();f.state.valid=false
 f.host.qr_login={start=function() f.state.scan_started=true end}
 f.host.showTransientInfo=function() f.state.login_hint=true end
