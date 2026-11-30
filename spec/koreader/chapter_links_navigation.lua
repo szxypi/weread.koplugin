@@ -81,6 +81,8 @@ local native_path,native_bytes,native_reference
 local native_origin
 local pure_source,pure_target,pure_collision,pure_origin
 local partial_path,full_path,partial_position,partial_bytes
+local previous_cached_file,linked_position,restore_book_lookup
+local link_test_pending={book_id=book.bookId,chapter_uid='4',chapter_idx=4,chapter_offset=27,percent=60}
 local outbound_path,outbound_position,singleton_path,singleton_position
 local offline=true
 local network=require('ui/network/manager')
@@ -994,13 +996,89 @@ end,function()
     if not arrived(path) then return false end
     assert(reader.rolling.xpointer==origin)
     assert_local_link()
-    offline,service_available=true,true
+    offline,service_available=true,false
+    receipts.combined_link_return_exact=true
+    local host=reader.weread
+    local books=host.settings:get('books',{})
+    local saved=books[book.bookId]
+    previous_cached_file=saved.cached_file
+    saved.cached_full_book=assert(Content.save_book_epub(host.settings,book,{chapters[1],chapters[3]},
+        {['1']=body,['3']='<p id="资料">首选副本不含所引用的章节。</p>'},'link-without-target',
+        {},'',nil,Identity.capture(book)))
+    saved.cached_file=partial_path
+    saved.cached_chapters['2']=nil
+    host.settings:set('books',books);host.settings:flush()
+    tap(1)
+end,function()
+    if not arrived(partial_path) then return false end
+    local host=reader.weread
+    local hint=assert(host.settings:get_book(book.bookId).unindexed_resume,'partial-linked page was not saved for Home')
+    linked_position=assert(reader.rolling.xpointer)
+    assert(linked_position=='#_doc_fragment_1_ 中' and reader.document:isXPointerInCurrentPage(linked_position))
+    assert(hint.schema==2 and hint.combined and hint.chapter_uid=='2'
+        and hint.file_id==Identity.read_document(reader.document,book.bookId).file_id)
+    assert(host.progress_sync.file_resume.preserve_only and not host.progress_sync.verified)
+    local owner=host.library_db:accountKey()
+    assert(host.settings:patch_reading_state(book.bookId,{pending_upload_position=link_test_pending,
+        pending_upload_account=owner,home_recent_at=os.time(),home_recent_account=owner}))
+    receipts.alternate_combined_link_anchors_offline=true
+    reader:onClose(false)
+    local FileManager=require('apps/filemanager/filemanager')
+    if not FileManager.instance then FileManager:showFiles(home) end
+    local plugin=assert(FileManager.instance.weread)
+    plugin:showHome()
+    local view=assert(plugin.shelf_view)
+    local row
+    for _,item in ipairs(view.books) do if item.bookId==book.bookId then row=item;break end end
+    UIManager:forceRePaint()
+    view.on_select(assert(row,'the last linked book is missing from Home'))
+end,function()
+    if not arrived(partial_path) or not reader.weread.progress_sync.file_resume then return false end
+    assert(reader.document:isXPointerInCurrentPage(linked_position),'Home lost the linked page in the alternate EPUB')
+    local host=reader.weread
+    local saved=assert(host.settings:get_book(book.bookId)).pending_upload_position
+    assert(saved.chapter_uid==link_test_pending.chapter_uid and saved.chapter_offset==link_test_pending.chapter_offset)
+    assert(not require('libs/libkoreader-lfs').attributes(failed_requests),'offline link or resume used the service')
+    receipts.home_reopens_linked_alternate_and_keeps_pending=true
+    local books=host.settings:get('books',{})
+    books[book.bookId].cached_file=previous_cached_file
+    host.settings:set('books',books);host.settings:flush()
+    assert(host.settings:patch_reading_state(book.bookId,{unindexed_resume=false}))
+    host:openFile(path,function(next_reader) next_reader.rolling:onGotoXPointer(origin) end)
+end,function()
+    if not arrived(path) then return false end
+    assert(reader.rolling.xpointer==origin)
+    local Settings=require('weread.lib.settings')
+    local get_book=Settings.get_book
+    restore_book_lookup=function() Settings.get_book=get_book end
+    function Settings:get_book(id,...)
+        local saved,reason=get_book(self,id,...)
+        if tostring(id)~=book.bookId or not saved then return saved,reason end
+        local record,mappings={},{}
+        for key,value in pairs(saved) do record[key]=value end
+        for uid,file in pairs(saved.cached_chapters or {}) do mappings[uid]=file end
+        mappings['1'],mappings[1]=path..'.missing',path
+        mappings['2'],mappings[2]=target_path..'.missing',target_path
+        record.cached_chapters=mappings
+        return record,reason
+    end
+    tap(2)
+end,function()
+    if not arrived(target_path) then return false end
+    assert(reader.rolling.xpointer=='#_doc_fragment_0_ literal%2A')
+    backward()
+end,function()
+    if not arrived(path) then return false end
+    assert(reader.rolling.xpointer==origin)
+    restore_book_lookup()
+    assert(not require('libs/libkoreader-lfs').attributes(failed_requests),'legacy-copy link used the service')
+    receipts.link_and_history_use_legacy_aliases=true
+    service_available=true
     local host=reader.weread
     local books=host.settings:get('books',{})
     books[book.bookId].cached_full_book=nil
     books[book.bookId].cached_chapters['2']=target_path
     host.settings:set('books',books);host.settings:flush()
-    receipts.combined_link_return_exact=true
     local selected={chapters[1],chapters[3]}
     local text='<p><a href="notes.xhtml#literal%252A">打开标准副本</a> '
         ..'<a href="chapter-four.xhtml#note1">打开墨水屏副本</a> <a href="#local">本章链接</a></p>'

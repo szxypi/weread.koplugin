@@ -46,6 +46,12 @@ function M.cached_chapter_candidates(entries,value)
     return preferred
 end
 
+function M.is_cached_chapter(entries,value,path)
+    if type(path)~='string' or path=='' then return false end
+    local preferred,alternate=M.cached_chapter_candidates(entries,value)
+    return path==preferred or path==alternate
+end
+
 -- A table key alone is not proof of ownership if stored metadata names a
 -- different book. Return a separate conflict so a writer can preserve the entry.
 local function exact_book_id(value)

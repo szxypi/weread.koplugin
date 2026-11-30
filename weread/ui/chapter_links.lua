@@ -112,7 +112,7 @@ local function checked_book(host,job,target,cache_committed)
     end
     if not book or not (current.native and current.native.chapter_uid==uid
         or current.combined and combined_claimed(book,path)
-        or not current.native and not current.combined and ReadAccess.cached_chapter(book.cached_chapters,uid)==path) then return end
+        or not current.native and not current.combined and ReadAccess.is_cached_chapter(book.cached_chapters,uid,path)) then return end
     if Catalog.current(host,book,job.snapshot,Open.stamp) then return book end
     -- Opening the reader can migrate an inline catalog. Publishing the
     -- saved chapter can also change the inline metadata's file stamp.
@@ -190,7 +190,8 @@ end
 local function open(host,job,result,book)
     if type(result.target_path)~='string' or result.target_path==''
         or result.combined and not combined_claimed(book,result.target_path)
-        or not result.native and not result.combined and ReadAccess.cached_chapter(book.cached_chapters,result.target_uid)~=result.target_path
+        or not result.native and not result.combined
+            and not ReadAccess.is_cached_chapter(book.cached_chapters,result.target_uid,result.target_path)
         or not result.target_stamp or Open.stamp(result.target_path)~=result.target_stamp then
         fail(host,job);return
     end
@@ -218,7 +219,8 @@ local function open(host,job,result,book)
         if host._chapter_link_job==job then host._chapter_link_job=nil end
         local next_host=reader and reader.weread
         if not valid or not next_host or next_host==host then return false end
-        if not checked_book(next_host,job,result) then return false end
+        local target_book=checked_book(next_host,job,result)
+        if not target_book then return false end
         local doc=reader.document
         local point=job.destination and job.destination.location
         local xp=point and point.xpointer or result.anchor and '#_doc_fragment_0_ ' .. result.anchor
@@ -240,8 +242,13 @@ local function open(host,job,result,book)
             if not next_sync or next_sync.navigation_generation~=0 or next_sync.pending_jump or next_sync.verified
                 or next_host.cloud_source_request then return false end
             -- A checked link or history position is usable without a progress mapping.
-            resume=next_sync:begin_file_resume({partial_combined=result.combined and result.combined.partial,
+            local partial=result.combined and result.combined.partial
+            local can_reopen=partial and (target_book.cached_full_book==result.target_path
+                or target_book.cached_file==result.target_path
+                or ReadAccess.is_cached_chapter(target_book.cached_chapters,result.target_uid,result.target_path))
+            resume=next_sync:begin_file_resume({partial_combined=partial,
                 combined_target_uid=result.combined and result.target_uid,
+                remember_partial_page=can_reopen,
                 allow_missing_catalog=true,allow_missing_weights=true})
             if not resume then return false end
         end
@@ -257,7 +264,7 @@ local function open(host,job,result,book)
             History.restore(reader.link,job.destination,job.direction,departing,reader.link:getCurrentLocation())
         end
         if resume then
-            local chapter=applied and resume.local_only and not resume.preserve_only and {
+            local chapter=applied and resume.local_only and (not resume.preserve_only or resume.remember_partial_page) and {
                 book_id=job.book_id,chapter_uid=result.target_uid,file_id=result.target_file_id,
                 render_sha256=result.target_sha256,combined=result.combined and true or nil,upload_verified=false,
             } or nil
@@ -352,8 +359,8 @@ local function find_saved_target(host,job,result,source_stamp,book,chapters,arch
         or Open.stamp(job.path)~=source_stamp then return result end
     local function current() return host.settings:auth_scope_matches(job.auth) end
     if saved_target(host,job,result,current) then return result end
-    local paths={ReadAccess.cached_chapter(book.cached_chapters,result.target_uid) or false,
-        book.cached_full_book or false,book.cached_file or false}
+    local preferred,alternate=ReadAccess.cached_chapter_candidates(book.cached_chapters,result.target_uid)
+    local paths={preferred or false,alternate or false,book.cached_full_book or false,book.cached_file or false}
     local seen={}
     for _,path in ipairs(paths) do
         if type(path)=='string' and path~=job.path and not seen[path] then
@@ -497,7 +504,7 @@ local function prepare_local(host,job)
     if not uid and not job.combined then
         local evidence=host:getChapterFileEvidence(book,job.path)
         uid=evidence.uid and tostring(evidence.uid)
-        if not uid or evidence.combined or ReadAccess.cached_chapter(book.cached_chapters,uid)~=job.path then return end
+        if not uid or evidence.combined or not ReadAccess.is_cached_chapter(book.cached_chapters,uid,job.path) then return end
     end
     local stamps={}
     local function archive(path,members)

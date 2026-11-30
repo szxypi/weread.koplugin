@@ -40,6 +40,22 @@ expect(result.anchor=='note' and result.anchor_verified==true,'actual target anc
 expect(result.source_file_id==input.file_id and result.source_sha256==Crypto.sha256_hex(body),'source identity and member digest retained')
 expect(#reads==2 and result.target_file_id==Identity.decode(archives['/target.epub'][Identity.PATH]).file_id,'independent target identity checked')
 expect(result.html==nil and result.upload_verified~=true,'no body or cloud upload grant returned')
+do
+    local legacy,members,read_archive,visited=setup()
+    legacy.cached_chapters[191]=legacy.file
+    legacy.cached_chapters['191']='/stale-source.epub'
+    legacy.cached_chapters[192]='/target.epub'
+    legacy.cached_chapters['192']='/stale-target.epub'
+    members['/stale-target.epub']=package_for('192','<p>没有目标锚点</p>')
+    local recovered=Worker.prepare(legacy,read_archive)
+    expect(recovered.kind=='ready' and recovered.target_path=='/target.epub' and recovered.anchor_verified
+        and recovered.reason==nil and #visited==3 and visited[1]==legacy.file
+        and visited[2]=='/stale-target.epub','verified numeric aliases must work for both ends of the link')
+    members['/target.epub']=package_for('192','<p id="note">冲突版本</p>',8)
+    recovered=Worker.prepare(legacy,read_archive)
+    expect(recovered.kind=='unavailable' and recovered.reason=='anchor_missing',
+        'a conflicting alternate cannot bypass the preferred anchor failure')
+end
 local Links=require('weread.lib.book_link_paths')
 local unknown_index=Links.build({['191']={chapter=chapters[1],anchors={ref=true}},
     ['192']={chapter=chapters[2],anchors={},anchors_unknown=true}},chapters,{['192']='chapter-002.xhtml'})

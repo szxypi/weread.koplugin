@@ -117,7 +117,9 @@ function M.prepare(input,reader,read_saved_source)
         source,reason=read_saved_source(input.file,input.file_id)
         if source and source.identity.file_id~=input.file_id then return failure('file_changed') end
     else
-        if Access.cached_chapter(input.cached_chapters,input.chapter_uid)~=input.file then return failure('source_unavailable') end
+        if not Access.is_cached_chapter(input.cached_chapters,input.chapter_uid,input.file) then
+            return failure('source_unavailable')
+        end
         source,reason=read(input.file,input.book_id,input.chapter_uid,input.file_id,reader)
     end
     if not source then return failure(reason or 'source_unavailable') end
@@ -139,17 +141,21 @@ function M.prepare(input,reader,read_saved_source)
     local result={kind='needs_download',book_id=input.book_id,source_uid=input.chapter_uid,
         source_file_id=source.identity.file_id,source_sha256=source.sha256,source_version=source.identity.book_version,
         target_uid=planned.uid,anchor=planned.anchor,anchor_verified=false}
-    local path=Access.cached_chapter(input.cached_chapters,planned.uid)
-    if not text(path,4096) then return result end
-    local target,target_reason=read(path,input.book_id,planned.uid,nil,reader)
-    if not target then result.reason=target_reason;return result end
-    local bound,bind_reason=bind(result,path,target)
-    if not bound then
-        result.kind,result.reason='unavailable',bind_reason
-        return result
+    local preferred,alternate=Access.cached_chapter_candidates(input.cached_chapters,planned.uid)
+    for _,path in ipairs({preferred or false,alternate or false}) do
+        if text(path,4096) then
+            local target,target_reason=read(path,input.book_id,planned.uid,nil,reader)
+            if target then
+                local bound,bind_reason=bind(result,path,target)
+                if bound then
+                    result.kind,result.reason='ready',nil
+                    for key,value in pairs(bound) do result[key]=value end
+                    return result
+                end
+                if result.kind~='unavailable' then result.kind,result.reason='unavailable',bind_reason end
+            elseif not result.reason then result.reason=target_reason end
+        end
     end
-    result.kind='ready'
-    for key,value in pairs(bound) do result[key]=value end
     return result
 end
 M.read=read
