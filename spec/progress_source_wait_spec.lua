@@ -1,6 +1,7 @@
 package.path='./?.lua;./?/init.lua;'..package.path
 local Sync=require('weread.lib.progress_sync')
 local Wait=require('weread.lib.progress_source_wait')
+local ReadAccess=require('weread.lib.read_access')
 local checks=0
 local function expect(value,label) checks=checks+1;assert(value,label) end
 local function fixture()
@@ -36,6 +37,7 @@ local function fixture()
         sync:on_source_position_changed('ready',self.point)
     end
     f.sync,f.book=sync,book
+    f.settings=values
     return f
 end
 local control=fixture();local original=Wait.start
@@ -131,4 +133,57 @@ for _,event in ipairs({'account','navigation','disconnect','pending_cleared'}) d
     f:ready(70)
     expect(f.gets==0 and f.posts==0 and not f.sync.reconnect_source_scope,event..' kept an obsolete deferred comparison')
 end
+
+local function changed_page_fixture(reconnect)
+    local state=fixture()
+    local sync=state.sync
+    state:ready(70)
+    sync.current_book_id,sync.checkpoint_account='900001',sync:_account_key()
+    state.book.pending_upload_account=sync.checkpoint_account
+    state.settings.api_key='synthetic-access'
+    function sync:fetch_remote_checked(_id,_chapters,_job,current,callback)
+        assert(current())
+        state.gets=state.gets+1
+        state.reply=function()
+            callback({book_id='900001',chapter_uid='11',chapter_idx=1,chapter_offset=50,
+                has_chapter_offset=true,has_chapter_index=true,percent=25},nil,assert(ReadAccess.capture(sync.settings)).revision)
+        end
+    end
+    local start=reconnect and sync.on_network_connected or sync.sync_now
+    expect(start(sync) and sync.pulling and state.gets==1,'cloud comparison did not start at the first page')
+    state.point=nil
+    sync:on_source_position_changed('waiting',nil)
+    state.reply()
+    expect(sync.pulling and sync.pull_job.source_wait and not sync.verified and state.choices==0
+        and not state.book.last_pull_at and #state.queue==1,'cloud reply compared before the new page was prepared')
+    return state
+end
+f=changed_page_fixture();f:ready(50)
+expect(f.gets==1 and f.choices==0 and f.sync.verified and not f.sync.pulling and #f.queue==0,
+    'a matching new page triggered a false choice or a second cloud read')
+f=changed_page_fixture();f:ready(88)
+expect(f.gets==1 and f.choices==1 and f.sync.local_position.source_position.chapter_offset==88
+    and f.book.pending_upload_position.chapter_offset==999,'comparison did not use the new text position')
+f=changed_page_fixture(true)
+f.sync:on_source_position_changed('unavailable',nil)
+expect(f.sync.reconnect_source_scope and f.gets==1 and f.choices==0 and not f.book.last_pull_at,
+    'a reply for the previous text page was used on an unverified page')
+f:ready(88);f.reply()
+expect(f.gets==2 and f.choices==1 and not f.sync.reconnect_source_scope and f.posts==0,
+    'moving beyond the unverified page did not start a fresh read-only comparison')
+for _,event in ipairs({'account','navigation','disconnect','access_changed'}) do
+    f=changed_page_fixture()
+    if event=='account' then f.account='two';f.sync:on_account_changed()
+    elseif event=='navigation' then f.sync:begin_local_navigation()
+    elseif event=='disconnect' then f.sync:on_network_disconnected()
+    else f.settings.api_key='synthetic-replacement' end
+    f:ready(50)
+    expect(f.gets==1 and f.choices==0 and not f.sync.pulling and not f.sync.verified and f.posts==0,
+        event..' accepted a deferred cloud reply from an old comparison')
+end
+f=changed_page_fixture()
+f.sync._persist=function() error('synthetic storage failure') end
+f:ready(50)
+expect(not f.sync.pulling and f.sync.state=='error' and f.notices[1]=='local_checkpoint_failed' and not f.sync.verified,
+    'storage error while resuming comparison stranded the job')
 print('progress_source_wait_spec: '..checks..' checks')

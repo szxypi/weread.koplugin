@@ -912,7 +912,7 @@ function ProgressSync:_read_remote(book_id,chapters,owner,current,done)
         if owner.remote_worker~=worker or not current() then return end
         owner.remote_worker,owner.remote_revision=nil,nil
         if type(result)~='table' or result.book_id~=book_id then return done(nil,'progress_unavailable') end
-        if type(result.remote)=='table' and result.remote.book_id==book_id then return done(result.remote) end
+        if type(result.remote)=='table' and result.remote.book_id==book_id then return done(result.remote,nil,access) end
         done(nil,type(result.reason)=='string' and result.reason or 'progress_unavailable',access)
     end
     local ok,started=pcall(worker.start,worker,function()
@@ -935,6 +935,17 @@ function ProgressSync:_recovery_marker()
     return self:_navigation_marker()
 end
 
+function ProgressSync:_remote_result_failed(owner)
+    if self.pull_job==owner then
+        SourceWait.cancel(self,owner)
+        self.pull_job,self.pulling=nil,false
+    end
+    if not self:_session_current(owner.scope) then return end
+    self:_clear_verified('progress_result_failed',true)
+    self.state='error'
+    self.notify('local_checkpoint_failed')
+end
+
 -- A preflight may recover its Web read once, then reread both progress sources.
 -- This path never renews or repeats an already-dispatched position write.
 function ProgressSync:fetch_remote_checked(book_id,chapters,owner,is_current,callback)
@@ -953,21 +964,16 @@ function ProgressSync:fetch_remote_checked(book_id,chapters,owner,is_current,cal
         end
         return valid
     end
-    local function finish(remote,reason)
+    local function finish(remote,reason,access)
         if not current() then return end
         self:cancel_remote_fetch(owner)
-        if pcall(callback,remote,reason) then return end
-        -- A worker completes outside the online task's error handler.
-        if self.pull_job==owner then self.pull_job,self.pulling=nil,false end
-        if not self:_session_current(owner.scope) then return end
-        self:_clear_verified('progress_result_failed',true)
-        self.state='error'
-        self.notify('local_checkpoint_failed')
+        if pcall(callback,remote,reason,access and access.revision) then return end
+        self:_remote_result_failed(owner)
     end
     local read
     local function read_completed(recovered,remote,reason,access)
         if not current() then return end
-        if reason~='progress_web_expired' then finish(remote,reason);return end
+        if reason~='progress_web_expired' then finish(remote,reason,access);return end
         if recovered or not self.recovery then finish(nil,'progress_authentication_unavailable');return end
         owner.recovery_marker=self:_recovery_marker()
         if not owner.recovery_marker then finish(nil,'progress_authentication_unavailable');return end
@@ -1903,70 +1909,82 @@ function ProgressSync:_pull(options)
     end
     self.pulling = true
     self.state = "pulling"
-    local function compare()
-        local function fetch()
-            if not current() then return end
-            self:fetch_remote_checked(context.book_id,context.chapters,job,current,function(remote,pull_error)
-                if not current() then return end
-                self.pull_job, self.pulling = nil, false
-                if not remote then
-                    local service_retry=options.reconnect and not options.manual and pull_error=='progress_temporary'
-                        and self:_has_pending_reconnect(scope)
-                    if service_retry then
-                        self.state='unverified'
-                        if self:_schedule_pull_retry(options,retry_token,true) then return end
-                    end
-                    self.state = pull_error=='progress_no_chapter' and 'unverified' or 'error'
-                    self:_persist(context.book_id, {
-                        last_pull_at = self.now(),
-                        last_sync_error = tostring(pull_error),
-                    })
-                    if options.manual or service_retry or pull_error=='progress_authentication_unavailable' then
-                        self.notify("pull_failed", { error = tostring(pull_error) })
-                    end
-                    return
-                end
-                -- The user may have turned pages while the online task was queued.
-                -- Compare the cloud result with the live page, not the opening page.
-                local_position,reason,context=self:_capture_comparison_page(resume)
-                if not local_position then
-                    self.state = "unsafe"
-                    if options.manual then self.notify("local_unavailable", { error = reason }) end
-                    return
-                end
-                self:_persist(context.book_id, {
-                    last_remote_position = remote,
-                    -- A comparison can end without selecting either position.
-                    last_local_position = not resume and local_position or nil,
-                    last_pull_at = self.now(),
-                    last_sync_error = false,
-                })
-                if CloudState.none(remote.no_chapter) or require('weread.lib.cb_initial_state').none(remote.no_chapter) then
-                    self:_resolve_initial(local_position,remote,context,options)
-                else self:_resolve(local_position, remote, context, options) end
-            end)
+    local function unavailable(why,quiet)
+        if not current() then return end
+        self.pull_job,self.pulling=nil,false
+        if options.reconnect and not options.manual and why=='source_position_unavailable'
+            and self:_has_pending_reconnect(scope) then
+            self.reconnect_source_scope=scope
+            self.state='unverified'
+            self.notify('reconnect_source_unavailable')
+            return
         end
-        local function unavailable(why,quiet)
-            if not current() then return end
-            self.pull_job,self.pulling=nil,false
-            if options.reconnect and not options.manual and why=='source_position_unavailable'
-                and self:_has_pending_reconnect(scope) then
-                self.reconnect_source_scope=scope
-                self.state='unverified'
-                self.notify('reconnect_source_unavailable')
-                return
-            end
-            self.state=quiet and 'unverified' or 'error'
-            if not quiet then
-                self:_persist(context.book_id,{last_sync_error=why})
-                if options.manual then self.notify('local_unavailable',{error=why}) end
-            end
+        self.state=quiet and 'unverified' or 'error'
+        if not quiet then
+            self:_persist(context.book_id,{last_sync_error=why})
+            if options.manual then self.notify('local_unavailable',{error=why}) end
         end
+    end
+    local function with_source(proceed,wait_paused)
         if options.reconnect and self.prepare_upload and self.get_source_position
             and self.source_state=='unavailable' and not self.get_source_position() and self:_has_pending_reconnect(scope) then
             unavailable('source_position_unavailable');return
         end
-        if not SourceWait.start(self,job,current,fetch,unavailable,options.resume==true) then fetch() end
+        if not SourceWait.start(self,job,current,proceed,unavailable,wait_paused) then proceed() end
+    end
+    local function compare_remote(remote,access_revision)
+        if not current() then return end
+        if not self.is_online() or access_revision and not ReadAccess.matches(self.settings,{revision=access_revision}) then
+            unavailable(nil,true);return
+        end
+        self.pull_job,self.pulling=nil,false
+        -- A reader can move or reflow while the remote read is in flight.
+        -- Only compare against the newly prepared position of the live page.
+        local_position,reason,context=self:_capture_comparison_page(resume)
+        if not local_position then
+            self.state = "unsafe"
+            if options.manual then self.notify("local_unavailable", { error = reason }) end
+            return
+        end
+        self:_persist(context.book_id, {
+            last_remote_position = remote,
+            -- A comparison can end without selecting either position.
+            last_local_position = not resume and local_position or nil,
+            last_pull_at = self.now(),
+            last_sync_error = false,
+        })
+        if CloudState.none(remote.no_chapter) or require('weread.lib.cb_initial_state').none(remote.no_chapter) then
+            self:_resolve_initial(local_position,remote,context,options)
+        else self:_resolve(local_position, remote, context, options) end
+    end
+    local function compare()
+        with_source(function()
+            if not current() then return end
+            self:fetch_remote_checked(context.book_id,context.chapters,job,current,function(remote,pull_error,access_revision)
+                if not current() then return end
+                if remote then
+                    with_source(function()
+                        if not pcall(compare_remote,remote,access_revision) then self:_remote_result_failed(job) end
+                    end)
+                    return
+                end
+                self.pull_job,self.pulling=nil,false
+                local service_retry=options.reconnect and not options.manual and pull_error=='progress_temporary'
+                    and self:_has_pending_reconnect(scope)
+                if service_retry then
+                    self.state='unverified'
+                    if self:_schedule_pull_retry(options,retry_token,true) then return end
+                end
+                self.state = pull_error=='progress_no_chapter' and 'unverified' or 'error'
+                self:_persist(context.book_id, {
+                    last_pull_at = self.now(),
+                    last_sync_error = tostring(pull_error),
+                })
+                if options.manual or service_retry or pull_error=='progress_authentication_unavailable' then
+                    self.notify("pull_failed", { error = tostring(pull_error) })
+                end
+            end)
+        end,options.resume==true)
     end
     local started = self.run_online("progress_pull", function()
         if not current() then return end

@@ -194,9 +194,10 @@ if offline then
         local reads_before=wire_requests('/web/book/getProgress')
         local sync=current.progress_sync
         local service_failure=os.getenv('WEREAD_TEST_RECONNECT_SERVICE_FAILURE')=='1'
-        if service_failure then
-            local times=current.settings:is_api_configured() and 2 or 1
-            local payload=json.encode{match='/book/get',times=times,status=503}
+        local interrupt_read=os.getenv('WEREAD_TEST_RECONNECT_PAGE_CHANGE')=='1'
+        if service_failure or interrupt_read then
+            local times=service_failure and (current.settings:is_api_configured() and 2 or 1) or 0
+            local payload=json.encode{match='/book/get',times=times,status=503,delay=interrupt_read and .45 or 0}
             local _,code=require('socket.http').request{
                 url=current.settings.mock_endpoint..'/__control',method='POST',
                 source=require('ltn12').source.string(payload),
@@ -204,13 +205,49 @@ if offline then
             }
             assert(code==200,'could not inject a temporary progress service failure')
         end
+        local selected_position,selected_xpointer=expected.position,expected.xpointer
         current:onNetworkConnected()
+        if interrupt_read then
+            local function reading_cloud() return sync.pull_job and sync.pull_job.remote_worker end
+            pump(reading_cloud)
+            local interrupted=assert(sync.pull_job)
+            offline=true;current:onNetworkDisconnected()
+            assert(not sync.pull_job and not interrupted.remote_worker and wire_posts()==before
+                and reader.document:isXPointerInCurrentPage(expected.xpointer),
+                'a second disconnect left the old cloud read active or moved the page')
+            offline=false
+            local received
+            local fetch=sync.fetch_remote_checked
+            sync.fetch_remote_checked=function(self,id,chapters,owner,guard,done)
+                return fetch(self,id,chapters,owner,guard,function(remote,...)
+                    received=remote~=nil
+                    return done(remote,...)
+                end)
+            end
+            current:onNetworkConnected();pump(reading_cloud)
+            local service=current.source_position
+            local schedule=service._schedule
+            local queued
+            service._schedule=function(_,job,delay,task) queued={job,delay,task} end
+            reader.rolling:onGotoPage(1)
+            selected_position=assert(sync:checkpoint_local('local_checkpoint'))
+            selected_xpointer=reader.document:getXPointer()
+            pump(function() return received end)
+            assert(sync.pull_job and sync.pull_job.source_wait and sync.state=='pulling'
+                and wire_posts()==before and reader.document:isXPointerInCurrentPage(selected_xpointer)
+                and Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position,selected_position),
+                'the cloud reply compared before the new page had an original text position')
+            service._schedule=schedule
+            assert(queued and queued[1]==service.job)
+            schedule(service,unpack(queued))
+            sync.fetch_remote_checked=fetch
+            print('PASS: reconnected cloud read waited for the new page after cancelling the interrupted read')
+        end
         local function compare_or_retry()
             return sync.reconnect_source_scope or sync.state=='awaiting_choice'
                 or service_failure and (sync.state=='error' or sync.state=='unverified' and sync.pull_retry_task)
         end
         pump(compare_or_retry)
-        local selected_position,selected_xpointer=expected.position,expected.xpointer
         local source_waited=sync.reconnect_source_scope~=nil
         if source_waited then
             assert(os.getenv('WEREAD_TEST_READER_TYPOGRAPHY')=='1' and os.getenv('WEREAD_TEST_READER_MARGINS')=='1',
@@ -272,7 +309,7 @@ if offline then
         -- A later cloud choice must discard the new local checkpoint without
         -- uploading it or recreating it when the native document closes.
         clean_popups(reader)
-        reader.rolling:onGotoPage(1); tick()
+        reader.rolling:onGotoPage(interrupt_read and 2 or 1); tick()
         local restore_storage=fail_local_checkpoint()
         offline = true; current:onNetworkDisconnected()
         offline = false; current:onNetworkConnected()

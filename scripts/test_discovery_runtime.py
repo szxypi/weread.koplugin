@@ -37,6 +37,7 @@ def main():
     parser.add_argument('--guest-rank-login-read',action='store_true',help='Exercise first-entry public ranking through synthetic QR login and offline reading')
     parser.add_argument("--offline-progress", action="store_true", help="Also exercise offline movement and fresh-process reconnection")
     parser.add_argument('--reconnect-service-failure',action='store_true',help='Inject a temporary progress-service failure on reconnection')
+    parser.add_argument('--reconnect-page-change',action='store_true',help='Interrupt a cloud read and move pages during the next read')
     parser.add_argument('--offline-checkpoint-crash',action='store_true',
                         help='Force-close the isolated reader after its minute checkpoint and reopen offline')
     parser.add_argument('--checkpoint-service-unavailable', action='store_true',
@@ -133,6 +134,8 @@ def main():
         parser.error("--offline-progress requires --reading-flow")
     if args.reconnect_service_failure and not args.offline_progress:
         parser.error('--reconnect-service-failure requires --offline-progress')
+    if args.reconnect_page_change and (not args.offline_progress or args.reconnect_service_failure):
+        parser.error('--reconnect-page-change requires --offline-progress without an injected service failure')
     if args.progress_response and not args.reading_flow:
         parser.error("--progress-response requires --reading-flow")
     if args.progress_confirmation and not args.reading_flow:
@@ -281,6 +284,8 @@ def main():
         environment["WEREAD_TEST_OFFLINE_PROGRESS"] = "1"
     if args.reconnect_service_failure:
         environment['WEREAD_TEST_RECONNECT_SERVICE_FAILURE']='1'
+    if args.reconnect_page_change:
+        environment['WEREAD_TEST_RECONNECT_PAGE_CHANGE']='1'
     if args.quick_read:environment['WEREAD_TEST_QUICK_READ']='1'
     if args.shelf_tap_read:environment['WEREAD_TEST_SHELF_TAP_READ']=args.shelf_tap_read
     if args.eink_standard_fallback:environment['WEREAD_TEST_EINK_STANDARD_FALLBACK']='1'
