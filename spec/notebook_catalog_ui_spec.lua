@@ -200,6 +200,9 @@ do
     end
     search('alpha guide')
     local notice=assert(owner.context.notice);local cancelled=value.complete
+    local local_search=owner.context
+    Catalog.network_disconnected(host)
+    expect(owner.context==local_search,'disconnect cancelled the local notebook search')
     expect(not owner.search and menu.item_table==all and UI.pending[notice]==.35 and not host.busy_message,
         'pending search redrew the UI or showed a premature dialog')
     notice();host.busy_message.cancel()
@@ -271,6 +274,21 @@ local retained_rows=menu.item_table
 row(menu,'Refresh my notebooks').callback();value.complete({error='unavailable'})
 expect(menu.item_table==retained_rows and row(menu,'Synthetic book') and not host.busy_message and #value.notices==2,
     'network failure closed or redrew the cached notebook list')
+host,value=fixture(snapshot());value.online=true
+expect(Catalog.show(host),'local catalog load did not start')
+Catalog.network_disconnected(host)
+expect(host._notebook_owner.context and not value.cancelled,'disconnect cancelled the local catalog load')
+value.cache_complete(saved_result(value));menu=host._notebook_menu
+retained_rows=menu.item_table
+row(menu,'Refresh my notebooks').callback();local late_refresh=value.complete
+value.online=false;Catalog.network_disconnected(host)
+late_refresh(changed)
+expect(value.cancelled==1 and value.writes==0 and #value.notices==1 and menu.item_table==retained_rows
+    and not host.busy_message and not host._notebook_owner.context,'disconnect did not preserve the displayed notebook catalog')
+value.online=true;row(menu,'Refresh my notebooks').callback();value.online=false;value.complete(changed)
+expect(value.writes==0 and menu.item_table==retained_rows and not host.busy_message,
+    'catalog accepted a result after link loss before the event arrived')
+Catalog.cancel(host)
 host,value=fixture()
 host.isNetworkOnline=function() error('catalog list probed Internet on the UI thread') end
 open_catalog(host,value);menu=host._notebook_menu
@@ -291,6 +309,17 @@ row(menu,'Refresh my notebooks').callback();value.complete({native_expired=true}
 expect(renewals==1 and value.started==2 and host._notebook_owner.context,'expiry did not recover once')
 value.complete({native_expired=true})
 expect(renewals==1 and value.writes==0 and not host._notebook_owner.context and #value.notices==1,'repeated expiry renewed again')
+host,value=fixture(snapshot());value.online=true;open_catalog(host,value);menu=host._notebook_menu
+local renewal_job,renewed={},nil
+host.native_renewal={start=function(_self,_options,complete) renewed=complete;return true,renewal_job end,
+    cancel=function(_self,job) expect(job==renewal_job,'disconnect cancelled an unrelated renewal') end}
+row(menu,'Refresh my notebooks').callback();value.complete({native_expired=true})
+expect(renewed and host._notebook_owner.context.renewing,'catalog did not wait for renewal')
+value.online=false;Catalog.network_disconnected(host)
+value.online=true;value.revision=3;renewed(true)
+expect(value.started==1 and value.writes==0 and not host.busy_message and not host._notebook_owner.context,
+    'late renewal restarted a disconnected catalog refresh')
+Catalog.cancel(host)
 local original_editor=package.loaded['weread.ui.thought_editor'];local draft_owner
 local original_marks=package.loaded['weread.ui.mark_editor'];local annotation_owner
 package.loaded['weread.ui.thought_editor']={cancel=function() end,drafts=function(selected,owner,is_current)

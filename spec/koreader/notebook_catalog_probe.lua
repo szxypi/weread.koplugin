@@ -127,7 +127,12 @@ local ok,reason=pcall(function()
     end
     report.transport_guard=true
     local Client=require('weread.lib.client');local request=Client.request
+    local hold_catalog=false
     function Client:request(options)
+        if synthetic and hold_catalog and allowed(options) and tonumber(ffi.C.getpid())~=parent then
+            counters[6]=counters[6]+1
+            require('socket').sleep(20);error('catalog worker was not cancelled',0)
+        end
         if allowed(options) and counters[0]<1 and tonumber(ffi.C.getpid())~=parent then
             counters[0]=counters[0]+1
             if synthetic then require('socket').sleep(.35);return json.encode(input.source),200 end
@@ -156,7 +161,8 @@ local ok,reason=pcall(function()
     assert(#Loader.enabled_plugins==1)
     local FM=require('apps/filemanager/filemanager');FM:showFiles(home);plugin=assert(FM.instance.weread)
     assert(plugin.ui==FM.instance and not plugin.ui.document);report.native_filemanager=true
-    local online=function() return mode=='live' end
+    local connected=mode=='live'
+    local online=function() return connected end
     local function unexpected_probe() error('notebook open probed Internet on the UI thread') end
     plugin.isNetworkOnline=unexpected_probe;plugin.isNetworkConnected=online
     local UI,socket=require('ui/uimanager'),require('socket')
@@ -195,12 +201,27 @@ local ok,reason=pcall(function()
     local heartbeat=false;UI:scheduleIn(.1,function() heartbeat=true end);wait(function() return heartbeat end)
     if mode=='reopen' then
         assert(owner.context and not owner.value and counters[0]==0)
+        plugin:onNetworkDisconnected()
+        assert(owner.context and not owner.value,'disconnect stopped the local notebook lookup')
         counters[release_cache_read]=1
     end
     report.worker_heartbeat=true;wait(function() return not owner.context end)
     Store.read=read_saved
-    plugin.isNetworkOnline=online
     assert(same(owner.value,expected))
+    if synthetic and mode=='live' then
+        local rows,page=menu.item_table,menu.page
+        local info,notices=plugin.showInfo,0
+        plugin.showInfo=function() notices=notices+1 end
+        hold_catalog=true
+        assert(rows[1].text==tr('Refresh my notebooks'));menu:onMenuSelect(rows[1])
+        wait(function() return counters[6]==1 end)
+        local busy=assert(plugin.busy_message)
+        connected=false;plugin:onNetworkDisconnected()
+        assert(not owner.context and not plugin.busy_message and not UI:isWidgetShown(busy) and notices==1
+            and menu.item_table==rows and menu.page==page and same(owner.value,expected),'cached catalog changed on disconnect')
+        connected=true;hold_catalog=false;plugin.showInfo=info
+    end
+    plugin.isNetworkOnline=online
     if synthetic then
         dofile('/source/spec/koreader/notebook_bulk_case.lua')(plugin,owner,mode,counters,wait,tick)
     end

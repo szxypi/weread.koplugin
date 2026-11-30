@@ -25,7 +25,12 @@ return function(plugin,owner,mode,counters,wait,tick)
     end
     if mode=='live' then
         local parent=tonumber(ffi.C.getpid());local transient=plugin.showTransientInfo
-        plugin.showTransientInfo=function() end
+        local connected,hold_mark,hold_thought=true,nil,nil
+        local previous_connected,previous_online=plugin.isNetworkConnected,plugin.isNetworkOnline
+        plugin.isNetworkConnected=function() return connected end
+        plugin.isNetworkOnline=function() error('note workers probed Internet on the interface') end
+        local notice
+        plugin.showTransientInfo=function(_,message) notice=message end
         local image_url='https://weread-picture-1258476243.file.myqcloud.com/notebook-fixture.png'
         function client:request(options)
             local h=options.headers or {};local id=options.url and options.url:match('bookId=(%d+)')
@@ -42,6 +47,10 @@ return function(plugin,owner,mode,counters,wait,tick)
                 and options.skip_cookie and options.persist_response_cookies==false and options.sensitive
                 and h.vid=='900000' and h.accessToken=='synthetic-notebook-access' and not h.Cookie
                 and tonumber(ffi.C.getpid())~=parent then
+                if marks and id==hold_mark or thoughts and id==hold_thought then
+                    counters[13]=counters[13]+1
+                    socket.sleep(20);error('note worker was not cancelled',0)
+                end
                 counters[10]=counters[10]+1
                 if marks then return json.encode({updated={{bookmarkId='bulk-mark-'..id,type=1,markText='bulk saved mark'}},chapters=json.decode('[]')}),200 end
                 return json.encode({reviews={{review={reviewId='bulk-thought-'..id,bookId=id,userVid='900000',content='bulk saved thought'}}},
@@ -64,13 +73,18 @@ return function(plugin,owner,mode,counters,wait,tick)
         wait(function() return job.done==1 end)
         job.dialog.buttons[1][1].callback();tick()
         assert(not owner.bulk_context and job.done==1 and counters[10]==5 and counters[11]==0)
-        -- Cancel one new book after its first set, then resume only the three
-        -- missing sets; repeat once to verify the all-cached no-request path.
-        owner.value.books={all[5],all[6]}
+        -- Disconnect during the second request. The saved first set survives,
+        -- and the missing-only action later resumes exactly the other sets.
+        owner.value.books={all[5],all[6]};hold_thought=c
         owner.menu:onMenuSelect(item('Save all notebook notes for offline use'))
         wait(function() return owner.bulk_context~=nil end);job=owner.bulk_context
-        wait(function() return job.done==1 end);job.dialog.buttons[1][1].callback();tick()
-        assert(not owner.bulk_context and counters[10]==6)
+        wait(function() return counters[13]==1 end)
+        assert(job.done==1)
+        connected=false;plugin:onNetworkDisconnected();tick()
+        assert(not owner.bulk_context and not plugin.busy_message and not owner.menu._shelf_popup and counters[10]==6
+            and notice:find('1/4',1,true) and read(c,'marks').updated[1].bookmarkId=='bulk-mark-'..c
+            and not cache:new(plugin.library_db,plugin.client,'thoughts'):read(c))
+        connected=true;hold_thought=nil
         owner.menu:onMenuSelect(item('Save only missing notebook notes'))
         wait(function() return owner.bulk_context~=nil end);job=owner.bulk_context
         wait(function() return not owner.bulk_context end)
@@ -83,6 +97,26 @@ return function(plugin,owner,mode,counters,wait,tick)
         assert(read(c,'thoughts').reviews[1].reviewId=='bulk-thought-'..c)
         assert(read(d,'marks').updated[1].bookmarkId=='bulk-mark-'..d)
         assert(read(d,'thoughts').reviews[1].reviewId=='bulk-thought-'..d)
+        local UI=require('ui/uimanager')
+        local notices,info=0,plugin.showInfo;plugin.showInfo=function() notices=notices+1 end
+        for index,variant in ipairs({'Marks','Thoughts'}) do
+            assert(plugin['showMyCloud'..variant](plugin,a,{source=owner.menu}))
+            wait(function() return plugin._my_marks_owner~=nil end)
+            local notes=assert(plugin._my_marks_owner);local rows=notes.menu.item_table
+            local snapshot=assert(notes.value);local page=notes.menu.page
+            if variant=='Marks' then hold_mark=a else hold_thought=a end
+            notes.menu:onMenuSelect(rows[1]);wait(function() return counters[13]==index+1 end)
+            local busy=assert(plugin.busy_message)
+            connected=false;plugin:onNetworkDisconnected()
+            assert(not notes.context and not plugin.busy_message and not UI:isWidgetShown(busy)
+                and notes.value==snapshot and notes.menu.item_table==rows and notes.menu.page==page and notices==index)
+            plugin:cancelMyCloudMarks()
+            assert(plugin['showMyCloud'..variant](plugin,a,{source=owner.menu}))
+            wait(function() return plugin._my_marks_owner~=nil end)
+            assert(plugin._my_marks_owner.value and not plugin._my_marks_owner.context and counters[13]==index+1)
+            plugin:cancelMyCloudMarks();connected=true;hold_mark,hold_thought=nil,nil
+        end
+        plugin.showInfo=info
         owner.value.books=large
         owner.menu:onMenuSelect(item('Save all notebook notes for offline use'))
         wait(function() return owner.bulk_context~=nil end);job=owner.bulk_context
@@ -115,6 +149,7 @@ return function(plugin,owner,mode,counters,wait,tick)
         wait(function() return owner.image_bulk_context~=nil end);wait(function() return not owner.image_bulk_context end)
         assert(not image_store:read(account,image_key) and read(a,'thoughts').reviews[1].reviewId=='bulk-thought-'..a)
         owner.value.books=all;client.request=request;plugin.showTransientInfo=transient
+        plugin.isNetworkConnected,plugin.isNetworkOnline=previous_connected,previous_online
     else
         assert(read(a,'marks').updated[1].bookmarkId=='bulk-mark-'..a)
         assert(read(a,'thoughts').reviews[1].reviewId=='bulk-thought-'..a)
@@ -128,7 +163,7 @@ return function(plugin,owner,mode,counters,wait,tick)
             assert(read(book.bookId,'marks').updated[1].bookmarkId=='bulk-mark-'..book.bookId)
             assert(read(book.bookId,'thoughts').reviews[1].reviewId=='bulk-thought-'..book.bookId)
         end
-        assert(counters[10]==0 and counters[11]==0)
+        assert(counters[10]==0 and counters[11]==0 and counters[13]==0)
     end
     print('PASS: notebook bulk native worker, SQLite, cancellation and offline cache')
 end

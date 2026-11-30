@@ -81,6 +81,15 @@ assert(#saved==4 and saved[1].value.kind=='marks' and saved[2].variant=='thought
     and saved[3].value.id=='2' and not owner.bulk_context and state.notices[1]:find('4/4',1,true))
 assert(#displayed==2 and displayed[1]=='1' and displayed[2]=='2','saved marks did not refresh the open reader')
 tasks[4].callback(tasks[4].task());assert(#saved==4,'duplicate completion saved again')
+host,owner,state,current=fixture();host._notebook_owner=owner
+host.isNetworkLinkAvailable=function() return state.online end
+host.isNetworkOnline=function() error('notebook bulk save probed Internet on the interface') end
+assert(Bulk.start(host,owner,current));complete(1);step()
+local second=tasks[2]
+state.online=false;Bulk.network_disconnected(host)
+second.callback(second.task())
+assert(#saved==1 and #tasks==2 and #scheduled==0 and not owner.bulk_context and not host.busy_message
+    and state.notices[1]:find('1/4 sets saved',1,true),'disconnect did not stop the batch at the saved prefix')
 host,owner,state,current=fixture();assert(Bulk.start(host,owner,current));complete(1)
 owner.bulk_context.dialog.buttons[1][1].callback()
 assert(#saved==1 and #scheduled==0 and not owner.bulk_context and state.notices[1]:find('cancelled',1,true))
@@ -128,6 +137,12 @@ host,owner,state,current=fixture();assert(Bulk.start(host,owner,current));tasks[
 local pending=renewal_callback;owner.bulk_context.dialog.buttons[1][1].callback();pending(true)
 assert(not owner.bulk_context and #scheduled==0 and #tasks==1 and #state.notices==1,
     'cancelled renewal resumed the batch')
+host,owner,state,current=fixture();host._notebook_owner=owner
+assert(Bulk.start(host,owner,current));tasks[1].callback({native_expired=true})
+job=owner.bulk_context;assert(job.renewing and renewal_callback)
+state.online=false;Bulk.network_disconnected(host);state.online=true;renewal_callback(true)
+assert(job.renewal_cancelled and not owner.bulk_context and not host.busy_message and #tasks==1 and #scheduled==0,
+    'late renewal restarted the disconnected bulk save')
 host,owner,state,current=fixture();assert(Bulk.start(host,owner,current));owner.value={books={}}
 tasks[1].callback(tasks[1].task());assert(#saved==0 and not owner.bulk_context and #state.notices==0,
     'replaced notebook list accepted an old response')

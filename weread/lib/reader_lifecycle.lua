@@ -959,6 +959,9 @@ function M:onNetworkDisconnected()
     end
     local images=package.loaded['weread.ui.thought_images'];if images then images.network_disconnected(self) end
     local image_bulk=package.loaded['weread.ui.notebook_image_bulk'];if image_bulk then image_bulk.network_disconnected(self) end
+    local notebooks=package.loaded['weread.ui.notebook_catalog'];if notebooks then notebooks.network_disconnected(self) end
+    local note_bulk=package.loaded['weread.ui.notebook_bulk'];if note_bulk then note_bulk.network_disconnected(self) end
+    local marks=package.loaded['weread.ui.my_cloud_marks'];if marks then marks.network_disconnected(self) end
     if self.downloader and self.downloader.networkDisconnected then self.downloader:networkDisconnected() end
     local reading=package.loaded['weread.ui.book_reading']
     if reading then reading.network_disconnected(self) end

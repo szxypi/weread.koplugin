@@ -317,6 +317,17 @@ end
 host,value=fixture(snapshot());value.online=true;value.save_fail=true;open_view(host,'900001');menu=host._my_marks_menu
 row(menu,'Refresh my cloud marks').callback();changed=snapshot();changed.updated[1].markText='New unsaved';value.complete(changed)
 expect(value.writes==0 and row(menu,'合成引用') and #value.notices==1,'failed save replaced cache')
+host,value=fixture(snapshot());value.online=true;open_view(host,'900001');menu=host._my_marks_menu
+local retained_rows=menu.item_table
+row(menu,'Refresh my cloud marks').callback();local late_refresh=value.complete
+value.online=false;Marks.network_disconnected(host)
+late_refresh(changed)
+expect(value.writes==0 and #value.notices==1 and menu.item_table==retained_rows
+    and not host.busy_message and not host._my_marks_owner.context,'disconnect lost saved notes or left the refresh running')
+value.online=true;row(menu,'Refresh my cloud marks').callback();value.online=false;value.complete(changed)
+expect(value.writes==0 and menu.item_table==retained_rows and not host.busy_message,
+    'notes accepted a result after link loss before the event arrived')
+Marks.cancel(host)
 host,value=fixture();value.online=true;open_view(host,'900001');expect(value.started==1,'empty first visit did not load')
 value.complete({error='worker_failed'});expect(value.writes==0 and #value.notices==1,'failed response saved as empty success')
 Marks.cancel(host)

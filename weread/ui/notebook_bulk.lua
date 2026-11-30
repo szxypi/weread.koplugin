@@ -3,6 +3,7 @@ local Marks=require('weread.lib.my_cloud_marks')
 local Thoughts=require('weread.lib.my_cloud_thoughts')
 local Store=require('weread.lib.my_cloud_marks_store')
 local Recovery=require('weread.lib.native_read_recovery')
+local NetworkLink=require('weread.lib.network_link')
 local Popup=require('weread.ui.shelf_popup')
 local UI=require('ui/uimanager')
 local util=require('weread.lib.plugin_util')
@@ -22,11 +23,16 @@ function M.cancel(host,owner,closed)
     end
     if host.busy_message==job.dialog then host.busy_message=nil end
 end
+function M.network_disconnected(host)
+    local owner=host._notebook_owner
+    local job=owner and owner.bulk_context
+    if job and job.on_disconnect then job.on_disconnect() end
+end
 
 function M.start(host,owner,is_current,missing_only)
     missing_only=missing_only==true
     if not is_current(host,owner) or owner.bulk_context or owner.image_bulk_context or owner.context or not owner.value then return false end
-    if not host:isNetworkOnline() then host:showOffline(_('My notebooks'));return false end
+    if not NetworkLink.available(host) then host:showOffline(_('My notebooks'));return false end
     local access=Marks.capture(host.settings)
     if not access then host:showInfo(_('Authorize or renew E-Ink login in settings, then try again.'));return false end
     local ids,seen,skipped={}, {},0
@@ -66,6 +72,7 @@ function M.start(host,owner,is_current,missing_only)
             or _('Notes saved: %1/%2 sets saved; %3 books skipped.')
         if is_current(host,owner) then host:showTransientInfo(T(text,tostring(done),tostring(total),tostring(skipped_count)),4) end
     end
+    job.on_disconnect=function() finish('failed') end
     local shown,dialog=pcall(function() return require('weread.ui.download_dialog'):new{
         title=missing_only and _('Checking saved notes…') or T(_('Saving cloud notes: %1/%2 sets'),'0',tostring(#ids*2)),
         description=_('Each book has marks and thoughts. Saved sets are kept if you cancel.'),progress_max=#ids*2,
@@ -92,7 +99,7 @@ function M.start(host,owner,is_current,missing_only)
         UI:scheduleIn(M.PAUSE,job.next_task)
     end
     launch=function()
-        if not valid() or not host:isNetworkOnline() then finish('failed');return end
+        if not valid() or not NetworkLink.available(host) then finish('failed');return end
         local ordinal=job.plan and job.plan[job.done+1] or job.done+1
         local id=ids[math.floor((ordinal-1)/2)+1]
         local thoughts=ordinal%2==0
@@ -105,6 +112,7 @@ function M.start(host,owner,is_current,missing_only)
         end,function(result)
             if delivered then return end;delivered=true
             if not valid() then if owner.bulk_context==job then M.cancel(host,owner) end;return end
+            if not NetworkLink.available(host) then finish('failed');return end
             if type(result)=='table' and result.native_expired then
                 local recovering=Recovery.start(host,job,job.access,{capture=Marks.capture,
                     is_current=function() return is_current(host,owner) and owner.bulk_context==job end,

@@ -31,6 +31,18 @@ local function cancel_search(host,owner)
     job.worker:cancel()
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
 end
+local function stop_refresh(host,owner)
+    local context=owner.context;owner.context=nil
+    if not context then return end
+    if owner.worker then owner.worker:cancel() end
+    Recovery.cancel(host,context)
+    if context.busy and host.busy_message==context.busy then host:closeBusy() end
+end
+function M.network_disconnected(host)
+    local owner=host._my_marks_owner
+    local context=owner and owner.context
+    if context and context.on_disconnect then context.on_disconnect() end
+end
 local function stop(host,owner)
     M.cancel_saved(host,owner.menu)
     cancel_search(host,owner)
@@ -41,11 +53,7 @@ local function stop(host,owner)
     require('weread.ui.my_mark_navigation').cancel(host,owner)
     require('weread.ui.thought_editor').cancel(host,owner)
     require('weread.ui.mark_editor').cancel(host,owner)
-    local context=owner.context;owner.context=nil
-    if not context then return end
-    if owner.worker then owner.worker:cancel() end
-    Recovery.cancel(host,context)
-    if context.busy and host.busy_message==context.busy then host:closeBusy() end
+    stop_refresh(host,owner)
 end
 function M.cancel(host)
     local source=host._my_marks_loading_source
@@ -501,27 +509,37 @@ refresh=function(host,owner,resume_draft,automatic)
     local function failed()
         if current(host,owner) then host:showInfo(_(owner.labels.failed)) end
     end
-    host:showBusy(_(owner.labels.loading),function() if owner.context==context then stop(host,owner) end end)
+    local function cancel()
+        if owner.context==context then stop_refresh(host,owner) end
+    end
+    context.on_disconnect=function()
+        if owner.context~=context then return end
+        cancel()
+        if not automatic or resume_draft then failed() end
+    end
+    host:showBusy(_(owner.labels.loading),cancel)
     context.busy=host.busy_message
     if not owner.worker then
         local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{
             scheduler=UI,codec=host.client,max_bytes=Store.MAX_PAYLOAD+TITLE_WIRE_LIMIT+65536} end)
-        if not ok then stop(host,owner);failed();return false end
+        if not ok then cancel();failed();return false end
         owner.worker=worker
     end
     local launch
     local function complete(result)
-        if not valid() then if owner.context==context then stop(host,owner) end;return end
+        if not valid() then cancel();return end
+        if not NetworkLink.available(host) then context.on_disconnect();return end
         if type(result)=='table' and result.native_expired then
             local recovering=Recovery.start(host,context,access,{capture=owner.data.capture,
                 is_current=function() return current(host,owner) and owner.context==context end,
-                stale=function() if owner.context==context then stop(host,owner) end end,complete=function(success,renewed)
+                stale=cancel,complete=function(success,renewed)
                     access=renewed
-                    if success then launch() else stop(host,owner);failed() end
+                    if not NetworkLink.available(host) then context.on_disconnect()
+                    elseif success then launch() else cancel();failed() end
                 end})
             if recovering then return end
         end
-        stop(host,owner)
+        cancel()
         local ok,value=pcall(owner.data.validate,host.client,result,owner.id)
         if not ok then failed();return end
         -- Persist before replacing the visible snapshot. A failed save leaves
@@ -542,14 +560,14 @@ refresh=function(host,owner,resume_draft,automatic)
         end
     end
     launch=function()
-        if not valid() then stop(host,owner);return false end
+        if not valid() then cancel();return false end
         local ok,started=pcall(owner.worker.start,owner.worker,function()
             local success,value=pcall(owner.data.fetch,host.client,owner.id,access,{recover_auth=host.native_renewal~=nil and not context.recovery_attempted})
             if not success then return {native_expired=value==(owner.data.EXPIRED or 'my_marks/native_expired')} end
             value.catalog_titles=snapshot_catalog_titles(host,owner,value,TITLE_WIRE_LIMIT)
             return value
         end,complete)
-        if not ok or not started then stop(host,owner);failed();return false end
+        if not ok or not started then cancel();failed();return false end
         return true
     end
     return launch()
