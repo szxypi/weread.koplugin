@@ -192,15 +192,16 @@ function ProgressSync:begin_file_resume(options)
     options=type(options)=='table' and options or {}
     local preserve_only=options.partial_combined==true
         or options.allow_partial_combined==true and reason=='partial_combined_book'
-        or options.preserve_missing_catalog==true and reason=='catalog_unavailable'
     if preserve_only and not baseline and reason~='catalog_unavailable' and reason~='partial_combined_book' then return nil end
-    local local_only=preserve_only or not baseline and reason=='catalog_unavailable' and options.allow_missing_catalog==true
+    local missing_catalog=not baseline and reason=='catalog_unavailable'
+    local anchor_only=missing_catalog and options.preserve_missing_catalog==true
+    local local_only=preserve_only or missing_catalog and (options.allow_missing_catalog==true or anchor_only)
     if not baseline and not local_only then return nil end
     local saved=self.get_book(id) or {}
     local owner=saved.pending_upload_account or saved.recent_read_account
     local frame={scope=self:_scope(),baseline=copy(baseline),marker=self:_navigation_marker(),
         had_pending=type(saved.pending_upload_position)=='table' and owner==self:_account_key(),local_only=local_only or nil,
-        auth_epoch=self.settings:get('auth_epoch',0),preserve_only=preserve_only or nil}
+        auth_epoch=self.settings:get('auth_epoch',0),preserve_only=preserve_only or nil,anchor_only=anchor_only or nil}
     self.current_book_id,self.checkpoint_account=id,self:_account_key()
     self.local_position,self.dirty=copy(baseline),false
     self.file_resume=frame
@@ -221,7 +222,7 @@ function ProgressSync:finish_file_resume(frame, applied, source_position)
     -- rest of this reader session. KOReader still owns this file's page state.
     if frame.local_only then
         self.state='unverified'
-        if frame.preserve_only then return true end
+        if frame.preserve_only or frame.anchor_only then return true end
         if applied then
             if frame.auth_epoch~=self.settings:get('auth_epoch',0) then return false end
             local hint=require('weread.lib.unindexed_resume').make(source_position,frame.scope.book_id,

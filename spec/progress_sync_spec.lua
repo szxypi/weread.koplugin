@@ -2896,6 +2896,7 @@ test('locally verified anchor keeps old reading intent when the catalog is missi
     f.drain();f.document.page=40;f.sync:on_page_update()
     eq(f.sync:finish_file_resume(frame,true),true,'literal anchor needed an unrelated source-text position')
     eq(f.sync:sync_now(),false,'literal anchor was treated as synchronized progress')
+    eq(f.notifications[#f.notifications].data.error,'catalog_unavailable','link displayed the wrong reason for stopping sync')
     f.sync:on_close_document()
     eq(saved.unindexed_resume,nil,'literal anchor invented a source offset')
     eq(saved.last_local_position,old,'literal anchor overwrote prior reading intent')
@@ -2904,18 +2905,21 @@ test('locally verified anchor keeps old reading intent when the catalog is missi
 end)
 
 test('catalog-free manual sync may resume only after a real catalog is available',function()
-    local available=false
-    local f=fixture({}, {book_id='41',get_chapters=function() return available and chapters or nil end})
-    local frame=assert(f.sync:begin_file_resume({allow_missing_catalog=true}))
-    assert(f.sync:finish_file_resume(frame,true,{book_id='41',chapter_uid='22',file_id=string.rep('a',64),
-        raw_sha256=string.rep('b',64),basis='filtered_xhtml_utf16',upload_verified=false}))
-    local called=0
-    f.sync._pull=function(_self,options) called=called+1;eq(options.manual,true,'sync was not explicit');return true end
-    eq(f.sync:sync_now(),false,'sync proceeded while catalog was absent')
-    eq(called,0,'catalog-free explicit sync invoked the cloud comparison')
-    available=true
-    eq(f.sync:sync_now(),true,'explicit sync did not resume after catalog was restored')
-    eq(called,1,'restored catalog did not start exactly one explicit comparison')
+    for _,option in ipairs({'allow_missing_catalog','preserve_missing_catalog'}) do
+        local available=false
+        local f=fixture({}, {book_id='41',get_chapters=function() return available and chapters or nil end})
+        local frame=assert(f.sync:begin_file_resume({[option]=true}))
+        local point=option=='allow_missing_catalog' and {book_id='41',chapter_uid='22',file_id=string.rep('a',64),
+            raw_sha256=string.rep('b',64),basis='filtered_xhtml_utf16',upload_verified=false} or nil
+        assert(f.sync:finish_file_resume(frame,true,point))
+        local called=0
+        f.sync._pull=function(_self,options) called=called+1;eq(options.manual,true,'sync was not explicit');return true end
+        eq(f.sync:sync_now(),false,'sync proceeded while catalog was absent')
+        eq(called,0,'catalog-free explicit sync invoked the cloud comparison')
+        available=true
+        eq(f.sync:sync_now(),true,'explicit sync did not resume after catalog was restored')
+        eq(called,1,'restored catalog did not start exactly one explicit comparison')
+    end
 end)
 
 test('new indexed progress clears only its own catalog-free chapter hint',function()
