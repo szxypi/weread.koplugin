@@ -35,6 +35,14 @@ local function close_busy(host,job)
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
     job.busy=nil
 end
+local function close_confirm(job)
+    local confirm=job.confirm;job.confirm=nil
+    if confirm then UI:close(confirm) end
+end
+local function cancel_download(host,job,reason)
+    local complete=job.download;job.download=nil
+    if complete and host.downloader then host.downloader:cancelRequest(complete,reason) end
+end
 local function release_incoming(host,owner)
     local incoming=host._native_direct_note_incoming
     if not incoming or owner and incoming.owner~=owner then return nil end
@@ -54,13 +62,22 @@ function M.cancel(host,owner)
     local job=owner.navigation;owner.navigation=nil
     if not job then return end
     release_incoming(host,owner)
+    job.work=nil
     if job.worker then job.worker:cancel() end
     if job.checkpoint_owner then Open.cancel(host,job.checkpoint_owner) end
     if job.task then UI:unschedule(job.task) end
-    local confirm=job.confirm;job.confirm=nil
-    if confirm then UI:close(confirm) end
-    if job.download and host.downloader then host.downloader:cancelJob(job.download,'cancelled') end
+    close_confirm(job)
+    cancel_download(host,job,'cancelled')
     close_busy(host,job)
+end
+function M.network_disconnected(host)
+    local incoming=host._native_direct_note_incoming
+    local function notify(owner)
+        local job=owner and owner.navigation
+        if job and job.on_disconnect then job.on_disconnect() end
+    end
+    notify(host._my_marks_owner)
+    if incoming then notify(incoming.owner) end
 end
 local function owner_key(host) return host.library_db and host.library_db:accountKey() end
 local function scope_current(host,owner)
@@ -282,11 +299,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         host:showInfo(_(message or job.failed_label))
     end
     local missing_search_source='No matching source is saved for this result. Search downloaded chapters or reconnect.'
-    if owner.search_results and not owner.local_search then
-        job.on_disconnect=function()
-            if job.confirm then fail(missing_search_source) end
-        end
-    end
+    local missing_saved_source='The target chapter or its verified source is unavailable offline. Connect and try again.'
     local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=4*1024*1024,timeout=180} end)
     if not ok then fail();return false end
     job.worker=worker
@@ -301,28 +314,60 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
     local launch,handle
     local function connected() return not local_only and NetworkLink.available(host) end
     job.offline_search=owner.search_results and not owner.local_search and not connected()
-    local function run(task,done)
+    local function launch_saved()
+        book=host.settings:get_book(owner.id) or book
+        job.started,job.downloading=os.time(),false
+        if not host.busy_message then busy() end
+        return launch()
+    end
+    job.on_disconnect=function(retry)
+        if local_only or owner.navigation~=job then return end
+        if not current() then M.cancel(host,owner);return end
+        local_only=true
+        job.offline_search=owner.search_results and not owner.local_search
+        -- Let an in-flight archive lookup finish. Replace only work that can
+        -- request the network or wait on the download confirmation.
+        retry=retry or job.work and job.work.retry
+        if job.confirm or job.download then retry=launch_saved end
+        if not retry then return end
+        if job.work then job.work=nil;worker:cancel() end
+        close_confirm(job)
+        cancel_download(host,job,'network_unavailable')
+        retry()
+    end
+    local function run(task,done,retry)
+        local work={retry=retry};job.work=work
         local called,started=pcall(worker.start,worker,task,function(result)
+            if job.work~=work then return end
             if not current() then if owner.navigation==job then M.cancel(host,owner) end;return end
+            job.work=nil
             done(result)
         end)
-        if not called or not started then fail();return false end
+        if (not called or not started) and job.work==work then fail();return false end
         return true
     end
     local function download()
         if not current() then return end
-        if not connected() or not host:requireLogin(true,false) then fail();return end
+        if not connected() then job.on_disconnect(launch_saved);return end
+        if not host:requireLogin(true,false) then fail();return end
         local Content=require('weread.lib.content')
         local Reading=require('weread.ui.book_reading')
+        local ReadClient=require('weread.lib.book_reading_client')
         local fingerprint=WorkerSettings.fingerprint(host.settings)
         busy()
         run(function()
             local auth=WorkerSettings.capture(host.settings)
             local copy={book_id=owner.id,title=book.title,author=book.author,reader_url=book.reader_url}
-            Content.ensure_reader_state(host.client,copy)
-            return {book_id=owner.id,chapters=Reading.catalog(Content.fetch_catalog(host.client,copy)),auth=auth()}
+            local client=ReadClient.wrap(host.client,copy,nil,{reading_cached_fallback=true})
+            local fetched,chapters=pcall(function()
+                Content.ensure_reader_state(client,copy)
+                return Reading.catalog(Content.fetch_catalog(client,copy))
+            end)
+            if not fetched then return {unavailable=ReadClient.is_unavailable(chapters)} end
+            return {book_id=owner.id,chapters=chapters,auth=auth()}
         end,function(result)
             if WorkerSettings.fingerprint(host.settings)~=fingerprint then fail();return end
+            if not connected() or type(result)=='table' and result.unavailable then job.on_disconnect(launch_saved);return end
             local chapters=type(result)=='table' and result.book_id==owner.id and Reading.catalog(result.chapters)
             if not chapters or result.auth and not WorkerSettings.merge(host.settings,fingerprint,result.auth) then fail();return end
             local chapter
@@ -339,22 +384,25 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             end)
             if not saved or not persisted then fail();return end
             close_busy(host,job);job.started,job.downloading=os.time(),true
+            local function complete(success,path)
+                if job.download~=complete then return end
+                if not current() then if owner.navigation==job then M.cancel(host,owner) end;return end
+                if not success and (not connected() or path=='reading_unavailable') then job.on_disconnect();return end
+                job.download=nil
+                if not success then fail();return end
+                job.task=function()
+                    job.task=nil
+                    if not current() then if owner.navigation==job then M.cancel(host,owner) end;return end
+                    job.started,job.downloading=os.time(),false;busy();launch(path)
+                end
+                UI:scheduleIn(0.1,job.task)
+            end
+            job.download=complete
             local called,accepted=pcall(host.downloader.start,host.downloader,book,{chapter},'chapter',{
                 single_chapter=true,include_annotations=false,offer_read=false,silent_completion=true,
-                on_complete=function(success,path)
-                    if not current() then if owner.navigation==job then M.cancel(host,owner) end;return end
-                    job.download=nil
-                    if not success then fail();return end
-                    job.task=function()
-                        job.task=nil
-                        if not current() then if owner.navigation==job then M.cancel(host,owner) end;return end
-                        job.started,job.downloading=os.time(),false;busy();launch(path)
-                    end
-                    UI:scheduleIn(0.1,job.task)
-                end})
-            if owner.navigation==job then job.download=host.downloader._active_job end
-            if not called or not accepted then fail() end
-        end)
+                reading_cached_fallback=true,on_complete=complete})
+            if (not called or not accepted) and job.download==complete then fail() end
+        end,launch_saved)
     end
     local function usable(result)
         return type(result)=='table' and result.position and result.identity and result.file
@@ -402,11 +450,11 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
     end
     local function no_source()
         if owner.local_search or local_source_sha then fail();return end
-        if job.download_attempted then fail();return end
         if not connected() then
-            fail(owner.search_results and missing_search_source or nil)
+            fail(owner.search_results and missing_search_source or missing_saved_source)
             return
         end
+        if job.download_attempted then fail();return end
         close_busy(host,job)
         local confirm
         confirm=require('ui/widget/confirmbox'):new{
@@ -417,7 +465,8 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             ok_text=_('Download target chapter'),cancel_text=_('Cancel'),keep_dialog_open=true,
             ok_callback=function()
                 if not current() or job.confirm~=confirm then return end
-                job.confirm=nil;UI:close(confirm);job.download_attempted=true;download()
+                if not connected() then job.on_disconnect();return end
+                close_confirm(job);job.download_attempted=true;download()
             end,
             cancel_callback=function() if owner.navigation==job and job.confirm==confirm then job.confirm=nil;M.cancel(host,owner) end end}
         job.confirm=confirm;UI:show(confirm)
@@ -530,7 +579,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             local mark=native_mark()
             local metadata=entry.file_id..entry.source_sha256..entry.key
             local hash=Contract.row_hash(mark);local point=mark.type==0
-            local online=not local_source_sha and connected or false
+            local online=not local_source_sha and not local_only and connected or false
             run(function()
                 return Task.prepare_direct(host.client,host.settings,host.library_db,file,entry,metadata,{mark},online,local_source_sha)
             end,function(value)
@@ -575,7 +624,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                     end)
                 end
                 job.task=advance;UI:scheduleIn(.1,advance)
-            end)
+            end,online and function() prepare(entry,opened) end or nil)
         end
         local function other_chapter(entry,opened)
             local mark=native_mark()
@@ -586,13 +635,13 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             local target_book={book_id=owner.id,title=safe_text(book.title),author=safe_text(book.author)}
             local Resolver=require('weread.lib.native_direct_note_target')
             local function resolve(check_saved)
+                local online=not local_source_sha and not local_only and connected or false
                 run(function()
                     local candidates=check_saved and entry.book_version>0 and find_checkpoints()
                     -- Resolve the native cache first and permit online work
                     -- only once the local copies have been tried.
-                    local online=not candidates and not local_source_sha and connected or false
                     local resolved,why=Resolver.resolve(host.client,host.settings,
-                        host.library_db,entry,file,target_book,mark,online,function() return scope_current(host,owner) end,
+                        host.library_db,entry,file,target_book,mark,not candidates and online,function() return scope_current(host,owner) end,
                         local_source_sha)
                     return resolved or {error=why or 'unavailable',checkpoints=why=='not_saved' and candidates or nil}
                 end,function(result)
@@ -608,7 +657,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                                 if verified_current(entry,opened) then busy();resolve(false) else M.cancel(host,owner) end
                             end,entry.book_version)
                         end
-                        fail(reason=='not_saved' and 'The target chapter or its verified source is unavailable offline. Connect and try again.'
+                        fail(reason=='not_saved' and missing_saved_source
                             or reason=='ambiguous' and 'Multiple saved versions of the target chapter disagree. Connect and try again.'
                             or reason=='catalog_missing' and 'Chapter order is unavailable. Reopen this chapter online to update it.'
                             or reason=='catalog_changed' and 'The chapter list changed. Please open it again.'
@@ -617,7 +666,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                             or reason=='auth_expired' and 'E-Ink authorization expired. Please authorize again.' or nil);return
                     end
                     if not open_direct_target(host,owner,job,result,current,local_source_sha,local_only) then fail() end
-                end)
+                end,online and function() resolve(check_saved) end or nil)
             end
             resolve(true)
         end

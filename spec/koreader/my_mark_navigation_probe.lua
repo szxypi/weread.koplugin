@@ -56,7 +56,8 @@ local ok,reason=pcall(function()
     local function shot(name)
         if synthetic and os.getenv('WEREAD_MARKNAV_SHOTS') then Device.screen:shot(os.getenv('WEREAD_MARKNAV_SHOTS')..'/'..mode..'-'..name..'.png') end
     end
-    local Network=require('ui/network/manager');Network.isOnline=function() return downloading and mode=='live' end;Network.isConnected=Network.isOnline
+    local link_up=downloading and mode=='live'
+    local Network=require('ui/network/manager');Network.isOnline=function() return link_up end;Network.isConnected=Network.isOnline
     package.path=home..'/plugins/weread.koplugin/?.lua;'..package.path
     pcall(ffi.cdef,'int memfd_create(const char *, unsigned int); void *mmap(void *, unsigned long, int, int, int, long); int munmap(void *, unsigned long);')
     local function anonymous(data)
@@ -157,6 +158,17 @@ local ok,reason=pcall(function()
         local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
         local gate=dofile(fixtures..'note_download_transport.lua'):new(input,mode,counters,tonumber(ffi.C.getpid()))
         gate:install(Client)
+        if synthetic then
+            local guarded=Client.request
+            function Client:request(options)
+                if counters[9]==1 and tonumber(ffi.C.getpid())~=gate.parent and gate:classify(self,options)==1 then
+                    counters[9]=2
+                    require('socket').sleep(20)
+                    error('interrupted catalog worker was not cancelled',0)
+                end
+                return guarded(self,options)
+            end
+        end
     else
         Client.request=function(_,options)
             if checkpoint and counters[7]==1 and options.sensitive==true and not options.body
@@ -561,6 +573,22 @@ local ok,reason=pcall(function()
                     report.cancel_zero_requests=true
                     button:onTapSelectButton();wait(function() return owner.navigation and owner.navigation.confirm end)
                     confirm=owner.navigation.confirm;UI:forceRePaint()
+                    if synthetic then
+                        local notice,show=nil,plugin.showInfo
+                        plugin.showInfo=function(_,message) notice=message end
+                        counters[5],counters[9]=1,1
+                        confirm.ok_callback();wait(function() return counters[9]==2 end)
+                        local child=assert(owner.navigation.worker.job).pid
+                        link_up=false;plugin:onNetworkDisconnected()
+                        wait(function() return not owner.navigation end)
+                        wait(function() return require('ffi/util').isSubProcessDone(child) end)
+                        assert(notice==tr('The target chapter or its verified source is unavailable offline. Connect and try again.')
+                            and plugin._my_marks_owner==owner and menu._shelf_popup==popup
+                            and not plugin.busy_message and not plugin.downloader._active_job and counters[0]==requests_before)
+                        counters[5],counters[9]=0,0;link_up=true;plugin.showInfo=show
+                        button:onTapSelectButton();wait(function() return owner.navigation and owner.navigation.confirm end)
+                        confirm=owner.navigation.confirm
+                    end
                 end
                 counters[5]=1;report.confirmations=report.confirmations+1;confirm.ok_callback();downloaded[uid]=true
             end
@@ -575,11 +603,15 @@ local ok,reason=pcall(function()
             busy:onTapClose()
             assert(not owner.navigation and not require('apps/reader/readerui').instance)
             wait(function() return require('ffi/util').isSubProcessDone(child) end)
-            Target.resolve=resolve
             button:onTapSelectButton()
             local replacement=assert(owner.navigation)
+            local local_work=assert(replacement.worker.job)
             old_dismiss()
             assert(owner.navigation==replacement,'old busy action cancelled new lookup')
+            plugin:onNetworkDisconnected()
+            assert(owner.navigation==replacement and replacement.worker.job==local_work,
+                'disconnect replaced the in-flight local archive reader')
+            Target.resolve=resolve
         else button:onTapSelectButton() end
         assert(button.text==tr(thoughts and 'Open thought quoted text' or bookmarks and 'Open bookmark position' or 'Open highlighted text'));report.buttons=report.buttons+1
         local beat=false;UI:scheduleIn(.1,function() beat=true end)

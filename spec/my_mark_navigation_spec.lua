@@ -49,7 +49,10 @@ local function fixture(reader,thoughts)
         f.downloads=(f.downloads or 0)+1;f.options=options;f.download_chapter=chapters[1];f.download_book=book
         host.downloader._active_job={};return true
     end
-    host.downloader.cancelJob=function(_self,job) f.download_cancelled=job end
+    host.downloader.cancelRequest=function(_self,callback)
+        f.download_cancelled=callback==f.options.on_complete and host.downloader._active_job
+    end
+    host._my_marks_owner=owner
     Context.location=function() return f.location end
     Auth.fingerprint=function() return f.fingerprint or 'same' end
     Auth.capture=function() return function() return nil end end
@@ -185,6 +188,63 @@ end
 host,owner,f,start,complete=fixture(false);f.missing=true;f.online=false;start();complete()
 expect(#f.notices==1 and not f.opened and not owner.navigation,'offline failure moved or started a download')
 expect(host.busy_message==nil,'offline failure kept busy message')
+for _,stage in ipairs({'prompt','catalog','download','queued'}) do
+    host,owner,f,start,complete=fixture(false);f.missing=true;start();complete()
+    local confirm=UI.top
+    if stage~='prompt' then confirm.ok_callback() end
+    local old_work=f.works[2]
+    if stage=='download' or stage=='queued' then
+        if stage=='queued' then
+            host.downloader._active_job={}
+            host.downloader.start=function(_,_,_,_,options)
+                f.options=options;return true
+            end
+        end
+        complete()
+    end
+    local canceled_callback
+    if stage=='queued' then
+        host.downloader.cancelRequest=function(_,callback) canceled_callback=callback end
+    end
+    local notice_count=#f.notices
+    f.missing,f.online=false,false;Nav.network_disconnected(host)
+    expect(confirm.closed and owner.navigation,'disconnect did not switch '..stage..' to a local check')
+    local active=owner.navigation
+    if stage=='catalog' then old_work.done({book_id='41',chapters={{chapterUid=2,title='Old response'}}}) end
+    if stage=='download' or stage=='queued' then f.options.on_complete(true,'/late.epub') end
+    if stage=='queued' then expect(canceled_callback==f.options.on_complete,'disconnect tried to cancel an unrelated active download') end
+    expect(owner.navigation==active and not active.task and not f.opened and #f.notices==notice_count,
+        'superseded '..stage..' callback changed the local operation')
+    expect(stage~='catalog' or not f.catalog_saved and not f.downloads,'a late catalog initiated a download')
+    complete()
+    expect(f.opened=='/cached.epub' and not owner.navigation and not host.busy_message,
+        'disconnect during '..stage..' did not open the verified cache')
+end
+host,owner,f,start,complete=fixture(false);f.missing=true;start();complete()
+local other_busy={};host.busy_message=other_busy;f.online=false
+Nav.network_disconnected(host);complete()
+expect(host.busy_message==other_busy and not owner.navigation and not f.opened,
+    'a failed offline lookup dismissed another operation')
+host,owner,f,start,complete=fixture(true);start()
+f.online=false;Nav.network_disconnected(host)
+expect(f.starts==1 and f.cancels==0,'disconnect restarted a local archive read')
+complete()
+expect(f.jumped and not owner.navigation,'disconnect lost the local archive result')
+for _,stage in ipairs({'catalog','download'}) do
+    local _,active,state,begin,finish=fixture(false)
+    state.missing=true;begin();finish();UI.top.ok_callback()
+    if stage=='catalog' then
+        package.loaded['weread.lib.content'].fetch_catalog=function() error('book_reading/unavailable',0) end
+    else
+        finish()
+    end
+    state.missing=false
+    if stage=='catalog' then finish() else state.options.on_complete(false,'reading_unavailable') end
+    expect(active.navigation and not state.opened,'unreachable service did not fall back before moving')
+    finish()
+    expect(state.opened=='/cached.epub' and not active.navigation and state.online,
+        'unreachable '..stage..' did not open the verified cache with Wi-Fi still connected')
+end
 host,owner,f,start,complete=fixture(false);f.missing=true;start();complete()
 local old_confirm=UI.top;expect(old_confirm.ok_callback and not f.downloads,'missing cache downloaded without choice')
 start();local replacement=owner.navigation;old_confirm.cancel_callback()
@@ -340,6 +400,20 @@ for _,version in ipairs({7,6}) do
             'native fallback did not keep its original behavior')
     end
 end
+host,owner,f,start,complete=fixture(true)
+owner.scope.vid='42'
+local attempted_online
+package.loaded['weread.lib.native_direct_note_target']={resolve=function(_,_,_,_,_,_,_,online)
+    attempted_online=online;return nil,'not_saved'
+end}
+expect(start(),'native target verification did not start');complete()
+local online_work=f.works[2];local active=owner.navigation
+f.online=false;Nav.network_disconnected(host)
+expect(owner.navigation==active and #f.works==3 and f.cancels==1,'disconnect left the native target worker running')
+online_work.done({error='auth_expired'})
+f.online=true;complete()
+expect(attempted_online==false and not owner.navigation and not f.jumped and #f.notices==1,
+    'native fallback retried online or accepted an old target after disconnect')
 host,owner,f,start,complete=fixture(false)
 owner.scope.vid='42'
 host.library_db.getProfileState=function() return nil end
