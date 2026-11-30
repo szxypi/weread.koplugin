@@ -3,6 +3,7 @@
 local MarkTarget=require('weread.lib.my_mark_target')
 local ThoughtTarget=require('weread.lib.my_thought_target')
 local BookmarkTarget=require('weread.lib.my_bookmark_target')
+local Open=require('weread.ui.cached_chapter_open')
 local Context=require('weread.lib.source_context')
 local NetworkLink=require('weread.lib.network_link')
 local ReadAccess=require('weread.lib.read_access')
@@ -10,6 +11,26 @@ local WorkerSettings=require('weread.lib.worker_settings')
 local UI=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
 local M={}
+local cache_changed='Reading position or cache changed. Please try again.'
+
+local function locate_in_archive(locate)
+    local read=require('weread.lib.source_archive').read
+    local stamps={}
+    local result=locate(function(path,members)
+        local stamp=Open.stamp(path)
+        if stamps[path]==nil then stamps[path]=stamp or false end
+        if not stamp or stamp~=stamps[path] then return end
+        local data,reason=read(path,members)
+        if Open.stamp(path)==stamp then return data,reason end
+        stamps[path]=false
+    end)
+    if type(result)=='table' and result.position and result.file then result.file_stamp=stamps[result.file] end
+    return result
+end
+
+local function same_file(result)
+    return type(result.file_stamp)=='string' and Open.stamp(result.file)==result.file_stamp
+end
 local function close_busy(host,job)
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
     job.busy=nil
@@ -34,7 +55,7 @@ function M.cancel(host,owner)
     if not job then return end
     release_incoming(host,owner)
     if job.worker then job.worker:cancel() end
-    if job.checkpoint_owner then require('weread.ui.cached_chapter_open').cancel(host,job.checkpoint_owner) end
+    if job.checkpoint_owner then Open.cancel(host,job.checkpoint_owner) end
     if job.task then UI:unschedule(job.task) end
     local confirm=job.confirm;job.confirm=nil
     if confirm then UI:close(confirm) end
@@ -54,6 +75,9 @@ local function reader_location(host)
 end
 local function open_bound(host,owner,job,result,current,from_checkpoint)
     if not current() then return end
+    if not same_file(result) then
+        M.cancel(host,owner);host:showInfo(_(cache_changed));return
+    end
     local account=owner.account
     local document,session=host.ui and host.ui.document,host._reader_session_gen or 0
     local navigation=host.progress_sync and host.progress_sync.navigation_generation
@@ -77,6 +101,9 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
                     and (not old_sync or old_sync.navigation_generation==departure_navigation
                         and (departure_generation==nil or old_sync.generation==departure_generation+(document and 1 or 0))
                         and old_sync.account_generation==departure_account)) then return false end
+        if not Open.matches_opened_file(result.file,result.file_stamp) then
+            next_host:showInfo(_(cache_changed));return false
+        end
         local sync=next_host.progress_sync
         local local_destination=from_checkpoint or owner.local_search or not owner.search_results or job.offline_search
             or not NetworkLink.available(host)
@@ -330,6 +357,9 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
     local function matches_position(expected,result)
         return not expected or require('weread.ui.read_resume').same_position(expected,result.position)
     end
+    local function bind_file(path)
+        return locate_in_archive(function(read) return Target.bind_file(path,owner.id,frozen,job.request_id,read) end)
+    end
     local function find_checkpoints()
         if owner.local_search or local_direct or not owner.scope or not host.library_db
             or not host.library_db.getProfileState
@@ -350,14 +380,16 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                 on_stale=cancel,
                 on_unavailable=on_unavailable,
                 bind=function(path)
-                    local bound=Target.bind_file(path,owner.id,frozen,job.request_id)
-                    if usable(bound) and (not version or bound.identity.book_version==version)
+                    local bound=bind_file(path)
+                    if usable(bound) and same_file(bound) and (not version or bound.identity.book_version==version)
                         and matches_position(expected_position,bound) then
                         return bound
                     end
                 end,
                 on_ready=function(path,bound)
-                    bound.file=path
+                    local stamp=Open.stamp(path)
+                    if not stamp or not Open.matches_opened_file(path,bound.file_stamp) then return fail(cache_changed) end
+                    bound.file,bound.file_stamp=path,stamp
                     return open_bound(host,owner,job,bound,current,true)
                 end,
             })
@@ -415,6 +447,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         if type(result)~='table' or result.request_id~=job.request_id then fail();return end
         if usable(result) then
             if result.repair then
+                if not same_file(result) then return fail(cache_changed) end
                 return open_checkpoint({result.repair},function()
                     busy()
                     return launch(result.file,result.position)
@@ -428,10 +461,10 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
     end
     launch=function(file,expected_position)
         return run(function()
-            if file then return Target.bind_file(file,owner.id,frozen,job.request_id) end
+            if file then return bind_file(file) end
             local doc=host.ui and host.ui.document
             local path=doc and tostring(host:detectWeReadBook() or '')==owner.id and doc.file or nil
-            local result=Target.resolve(book,path,frozen,job.request_id)
+            local result=locate_in_archive(function(read) return Target.resolve(book,path,frozen,job.request_id,read) end)
             if type(result)=='table' then
                 if usable(result) then
                     if owner.scope and host.library_db and host.library_db.getProfileState then

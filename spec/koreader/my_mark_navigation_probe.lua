@@ -30,7 +30,7 @@ local ok,reason=pcall(function()
     local synthetic=os.getenv('WEREAD_MARKNAV_SYNTHETIC')=='1'
     local no_catalog=input.no_catalog==true
     local partial_book=input.partial_book==true
-    if partial_book then report.partial_offline_reopen=false end
+    if partial_book then report.partial_offline_reopen=false;report.partial_replacement_preserved=false end
     local checkpoint=input.checkpoint
     assert(checkpoint==os.getenv('WEREAD_NOTE_CHECKPOINT'))
     if checkpoint then
@@ -479,6 +479,42 @@ local ok,reason=pcall(function()
         UI:forceRePaint()
         local popup=assert(menu._shelf_popup);local button=assert(popup.button_table:getButtonById(thoughts and 'open_thought_quote' or bookmarks and 'open_bookmark' or 'open_highlight'))
         if _i==1 then shot('highlight') end
+        if partial_book and mode=='live' and uid=='2' and not report.partial_replacement_preserved then
+            local first_reader=assert(reader)
+            local first_document=first_reader.document
+            local first_page=first_document:getXPointer()
+            local path=assert(plugin.settings:get_book(id)).cached_file
+            assert(first_document.file~=path)
+            local client,decode=plugin.client,plugin.client.json_decode
+            local replaced,attempted
+            local open=plugin.openFile
+            plugin.openFile=function(self,...)
+                attempted=true
+                return open(self,...)
+            end
+            function client:json_decode(payload)
+                local value=decode(self,payload)
+                if type(value)=='table' and value.file==path and value.position then
+                    local bytes=file_bytes(path)
+                    assert(os.rename(path,path..'.verified'))
+                    local output=assert(io.open(path,'wb'));assert(output:write(bytes));assert(output:close())
+                    replaced=true
+                    self.json_decode=decode
+                end
+                return value
+            end
+            button:onTapSelectButton()
+            wait(function() return replaced and not owner.navigation end)
+            plugin.openFile=open
+            assert(not attempted and require('apps/reader/readerui').instance==first_reader
+                and first_reader.document==first_document and first_document:getXPointer()==first_page,
+                'the note opened an EPUB that was replaced during handoff')
+            pending_preserved()
+            assert(os.rename(path..'.verified',path))
+            local notice=UI:getTopmostVisibleWidget()
+            assert(notice and notice~=popup);UI:close(notice)
+            report.partial_replacement_preserved=true
+        end
         if checkpoint and mode=='live' and _i==1 then
             local displayed=assert(menu.item_table[index].note)
             local key=thoughts and 'abstract' or 'markText'

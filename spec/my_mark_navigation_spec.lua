@@ -8,12 +8,17 @@ package.preload['weread.lib.plugin_util']=function() return {tr=function(s) retu
 local Target=require('weread.lib.my_mark_target')
 local Bookmark=require('weread.lib.my_bookmark_target')
 local Nav=require('weread.ui.my_mark_navigation')
+local Open=require('weread.ui.cached_chapter_open')
 local Context=require('weread.lib.source_context')
 local Auth=require('weread.lib.worker_settings')
 local checks=0
 local function expect(value,label) checks=checks+1;assert(value,label) end
 local function position() return {book_id='41',chapter_uid='2',chapter_offset=15,basis='filtered_xhtml_utf16',upload_verified=false} end
-local function bound(path) return {file=path or '/cached.epub',position=position(),identity={book_id='41',file_id=string.rep('a',64)},request_id=1} end
+local function bound(path,read)
+    path=path or '/cached.epub'
+    if not read(path,{}) then return {request_id=1,error='my_mark_target/source_changed'} end
+    return {file=path,position=position(),identity={book_id='41',file_id=string.rep('a',64)},request_id=1}
+end
 local function fixture(reader,thoughts)
     local f={valid=true,account='account',scope={},online=true,works={},starts=0,cancels=0,notices={},location={page=1},frame={},nav_generation=0}
     local owner={id='41',account=f.account,scope=f.scope,value={},thoughts=thoughts}
@@ -52,8 +57,14 @@ local function fixture(reader,thoughts)
     package.loaded['weread.lib.content']={ensure_reader_state=function() f.reader_read=true end,
         fetch_catalog=function() return {{chapterUid='2',title='Target',chapterIdx=2,wordCount=200}} end,
         save_catalog_cache=function() return f.save~=false end}
-    Target.resolve=function() return f.missing and {error='my_mark_target/source_unavailable',request_id=1} or bound() end
-    Target.bind_file=function(path) return f.bad_download and {request_id=1,error='my_mark_target/quote_changed'} or bound(path) end
+    f.file_stamp='1:2:3:4:5'
+    Open.stamp=function() return f.file_stamp end
+    package.loaded['weread.lib.source_archive']={read=function()
+        if f.replace_on_read then f.file_stamp='1:8:3:4:5' end
+        return {}
+    end}
+    Target.resolve=function(_,_,_,_,read) return f.missing and {error='my_mark_target/source_unavailable',request_id=1} or bound(nil,read) end
+    Target.bind_file=function(path,_,_,_,read) return f.bad_download and {request_id=1,error='my_mark_target/quote_changed'} or bound(path,read) end
     package.loaded['weread.lib.memory_worker']={new=function() return {start=function(_self,task,done)
         f.starts=f.starts+1;f.works[#f.works+1]={task=task,done=done};return f.start~=false
     end,cancel=function() f.cancels=f.cancels+1 end} end}
@@ -99,7 +110,7 @@ expect(not f.jumped and not f.opened and not owner.navigation and not host._read
 host,owner,f,start,complete=fixture(true)
 owner.local_search,owner.search_results=true,true
 f.frame.local_only=true
-package.loaded['weread.lib.cached_search_target']={can_locate=function() return true end,resolve=function() return bound() end}
+package.loaded['weread.lib.cached_search_target']={can_locate=function() return true end,resolve=function(...) return Target.resolve(...) end}
 expect(start(),'catalog-free search result did not start');complete()
 expect(f.resume_options and f.resume_options.allow_missing_catalog==true,'catalog-free handoff did not request a local-only frame')
 f.applied(nil)
@@ -108,7 +119,7 @@ expect(not host._read_resume_active and f.notices[1]=='Could not locate this res
 package.loaded['weread.lib.cached_search_target']=nil
 host,owner,f,start,complete=fixture(true)
 owner.search_results=true
-package.loaded['weread.lib.book_search_target']={can_locate=function() return true end,resolve=function() return bound() end}
+package.loaded['weread.lib.book_search_target']={can_locate=function() return true end,resolve=function(...) return Target.resolve(...) end}
 expect(start(),'online search result did not start');complete()
 expect(f.jumped and host._read_resume_active and not f.resume_options,'online search received the local navigation options')
 host,owner,f,start,complete=fixture(true)
@@ -125,12 +136,27 @@ expect(f.closed and f.jumped and not f.opened and f.begin==1,'same-file jump reo
 expect(not owner.navigation,'same-file dispatch retained old lookup')
 expect(host._read_resume_active and f.finished==nil,'navigation was accepted before native callback')
 f.applied(position());expect(f.finished==true and not host._read_resume_active,'verified navigation did not save local result')
+for _,reader in ipairs({true,false}) do
+    local _,active,scenario,begin=fixture(reader)
+    expect(begin(),'cached lookup did not start')
+    local work=scenario.works[1];local result=work.task()
+    scenario.file_stamp='1:8:3:4:5'
+    work.done(result)
+    expect(not active.navigation and not scenario.closed and not scenario.departed and not scenario.opened and not scenario.begin,
+        'cache replacement displaced the previous page')
+    expect(scenario.notices[1]=='Reading position or cache changed. Please try again.','cache replacement was not explained')
+end
+host,owner,f,start,complete=fixture(true);f.online=false;f.replace_on_read=true
+expect(start(),'cached lookup did not start');complete()
+expect(not owner.navigation and not f.closed and not f.jumped and not host.busy_message,
+    'a replacement during archive verification was accepted')
 host,owner,f,start,complete=fixture(false);start();complete()
 expect(f.opened=='/cached.epub' and f.departed and not f.jumped,'file-manager lookup did not defer navigation until open')
 expect(not owner.navigation,'file handoff retained old lookup')
 local next_host={ui={document={file='/cached.epub'}},settings=host.settings,library_db=host.library_db,
     progress_sync=host.progress_sync,source_navigation={},detectWeReadBook=host.detectWeReadBook,
     openSourcePosition=host.openSourcePosition,showInfo=host.showInfo}
+f.file_stamp='1:2:3:4:6' -- Opening in KOReader can change ctime.
 expect(f.receive{weread=next_host,document=next_host.ui.document}==true and f.jumped,'new reader did not accept guarded target')
 expect(f.receive{weread=next_host,document=next_host.ui.document}==false,'handoff replayed')
 for _i,mode in ipairs({'account','scope','owner','snapshot','location','cancel','replacement'}) do
@@ -144,7 +170,7 @@ for _i,mode in ipairs({'account','scope','owner','snapshot','location','cancel',
     expect(not f.opened and not f.jumped,mode..' accepted an obsolete source result')
     if mode=='replacement' then expect(owner.navigation~=nil,'stale callback cancelled new lookup') end
 end
-for _i,mode in ipairs({'account','scope','session','book','file','generation'}) do
+for _i,mode in ipairs({'account','scope','session','book','file','generation','replaced_file'}) do
     host,owner,f,start,complete=fixture(false);start();complete()
     expect(not owner.navigation,'guarded transfer retained its former owner')
     local peer={ui={document={file='/cached.epub'}},settings=host.settings,library_db=host.library_db,
@@ -152,7 +178,8 @@ for _i,mode in ipairs({'account','scope','session','book','file','generation'}) 
         openSourcePosition=host.openSourcePosition,showInfo=host.showInfo}
     if mode=='account' then f.account='other' elseif mode=='scope' then f.valid=false
     elseif mode=='session' then host._reader_session_gen=1 elseif mode=='book' then peer.detectWeReadBook=function() return '99' end
-    elseif mode=='file' then peer.ui.document.file='/wrong.epub' else peer.progress_sync.navigation_generation=1 end
+    elseif mode=='file' then peer.ui.document.file='/wrong.epub' elseif mode=='generation' then peer.progress_sync.navigation_generation=1
+    else f.file_stamp='1:8:3:4:5' end
     expect(f.receive{weread=peer,document=peer.ui.document}==false and not f.jumped,mode..' escaped handoff ownership')
 end
 host,owner,f,start,complete=fixture(false);f.missing=true;f.online=false;start();complete()
@@ -225,9 +252,9 @@ for _,original in ipairs({'same','missing','changed'}) do
             return options.on_unavailable()
         end,
     }
-    Target.bind_file=function(path)
+    Target.bind_file=function(path,_,_,_,read)
         if path=='/cached.epub' and original=='missing' then return {request_id=1,error='source_changed'} end
-        local result=bound(path)
+        local result=bound(path,read)
         if path=='/repair.epub.pending' or original=='changed' then result.position.chapter_offset=16 end
         return result
     end
@@ -297,8 +324,8 @@ for _,version in ipairs({7,6}) do
             return options.on_unavailable()
         end,
     }
-    Target.bind_file=function(path)
-        local result=bound(path);result.identity.book_version=version
+    Target.bind_file=function(path,_,_,_,read)
+        local result=bound(path,read);result.identity.book_version=version
         return result
     end
     expect(start(),'native cross-chapter lookup did not start')

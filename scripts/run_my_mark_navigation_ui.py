@@ -17,7 +17,7 @@ COUNTS={'failed_line','requests','located','buttons','source_files','screenshots
 PERSONAL_FLAGS={'personal_display','personal_native_text','personal_position_notes_unchanged','personal_file_unchanged'}
 PERSONAL_COUNTS={'personal_spans'}
 CHECKPOINT_FLAGS={'checkpoint_verified','unmatched_note_preserved','checkpoint_entry'}
-PARTIAL_FLAGS={'partial_offline_reopen'}
+PARTIAL_FLAGS={'partial_offline_reopen','partial_replacement_preserved'}
 DOWNLOAD_FLAGS={'missing_cache','download_confirmed','cancel_zero_requests','downloaded_source_verified','no_data_posts'}
 DOWNLOAD_COUNTS={'confirmations','downloaded_chapters','http_gets','catalog_posts','content_posts','forbidden_requests','http_failures'}
 DOWNLOAD_FRAME=b'\nWEREAD_NOTE_DOWNLOAD_RESULT='
@@ -68,7 +68,8 @@ def validate(value,mode,count,chapters,*,shots=False,download=False,personal=Fal
     if checkpoint and (value['checkpoint_verified'] is not True
                        or any(value[key] is not (mode=='live') for key in ('unmatched_note_preserved','checkpoint_entry'))):
         raise ValueError('ui_checkpoint')
-    if partial and value['partial_offline_reopen'] is not (mode=='reopen'):raise ValueError('ui_partial')
+    if partial and (value['partial_offline_reopen'] is not (mode=='reopen')
+                    or value['partial_replacement_preserved'] is not (mode=='live')):raise ValueError('ui_partial')
     if download:
         if any(type(value[key]) is not bool for key in DOWNLOAD_FLAGS):raise ValueError('ui_flags')
         if not value['downloaded_source_verified'] or not value['no_data_posts']:raise ValueError('ui_flags')
