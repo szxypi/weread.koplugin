@@ -104,6 +104,7 @@ end
 local function matches(value,entry)
     if type(entry)~='table' or entry.book_id~=value.book_id
         or entry.book_version~=value.version or entry.catalog_sha256~=value.digest
+        or entry.source_catalog_sha256 and entry.source_catalog_sha256~=value.digest
         or entry.catalog_count~=#value.chapters or not Protocol.integer(entry.catalog_order,1,#value.chapters) then return false end
     local index=entry.catalog_order;local row=value.chapters[index]
     return row.uid==entry.chapter_uid
@@ -138,12 +139,21 @@ function M.matches_chapter(entry,chapter,catalog)
         and entry.catalog_count==chapter.catalog_count and entry.catalog_prev==chapter.catalog_prev
         and entry.catalog_next==chapter.catalog_next
 end
--- Retain original ordinals only for references that match the whole catalog.
+-- Use one index for all copies whose download record binds the exact catalog.
 function M.saved_orders(value,entries)
-    if not valid(value) or value.schema~=2 then return nil end
-    local orders={}
+    if not valid(value) then return nil end
+    local orders,by_uid={}
     for index,entry in ipairs(entries) do
-        if matches(value,entry) then orders[index]=entry.catalog_order end
+        if matches(value,entry) then
+            orders[index]=entry.catalog_order
+        elseif type(entry)=='table' and not entry.catalog_sha256 and entry.source_catalog_sha256==value.digest
+            and entry.book_id==value.book_id and entry.book_version==value.version then
+            if not by_uid then
+                by_uid={}
+                for order,row in ipairs(value.chapters) do by_uid[row.uid]=order end
+            end
+            orders[index]=by_uid[entry.chapter_uid]
+        end
     end
     return next(orders) and orders or nil
 end
@@ -236,7 +246,7 @@ end
 
 local function read(library,settings,codec,scope,entry,current,purpose)
     if type(scope)~='table' or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid) then return nil end
-    local recover=purpose=='order' or purpose=='weights' and not entry.catalog_sha256
+    local recover=purpose=='order' or (purpose=='weights' or purpose=='saved_list') and not entry.catalog_sha256
     local digest=entry.catalog_sha256
     if recover then digest=entry.source_catalog_sha256 end
     if not digest or entry.source_catalog_sha256 and entry.source_catalog_sha256~=digest
@@ -254,6 +264,10 @@ local function read(library,settings,codec,scope,entry,current,purpose)
 end
 
 M.read=read
+
+function M.read_saved_catalog(library,settings,codec,scope,entry,current)
+    return read(library,settings,codec,scope,entry,current,'saved_list')
+end
 
 -- The verified reference is useful even when the catalog has no word counts.
 function M.read_weights(library,settings,codec,scope,entry,current)

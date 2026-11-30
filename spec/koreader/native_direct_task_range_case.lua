@@ -65,8 +65,8 @@ return function(home,scope,settings,pump,finish)
     host.showInfo=function(_,text) message=text end
     host.openFile=function(_,path) opened=path end
     local Catalog=require('weread.lib.native_direct_catalog_store')
-    local read_catalog=Catalog.read
-    Catalog.read=function() return nil end
+    local read_catalog=Catalog.read_saved_catalog
+    Catalog.read_saved_catalog=function() return nil end
 
     local function task_action(title)
         Downloads.show(host)
@@ -181,7 +181,7 @@ return function(home,scope,settings,pump,finish)
     local doc=assert(require('document/documentregistry'):openDocument(opened))
     assert(doc:loadDocument());doc:setFontFace('Noto Sans');doc:render()
     assert(assert(doc:findAllText('Chapter 37, synthetic paragraph',false,0,8,false,0))[1]);doc:close()
-    Catalog.read=read_catalog
+    Catalog.read_saved_catalog=read_catalog
     for _,dir in ipairs(fixtures) do
         require('ffi/util').purgeDir(dir)
         assert(not LFS.symlinkattributes(dir,'mode'))

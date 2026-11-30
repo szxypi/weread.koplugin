@@ -32,7 +32,7 @@ assert(first.chapters[2].words==200 and math.abs(Store.estimate(first,entry,50)-
 local weights=assert(Store.read_weights(library,settings,codec,scope,entry,live))
 assert(weights.before==100 and weights.chapter==200 and weights.total==1000 and weights.chapters==nil)
 assert(Store.estimate_from_weights(weights,50)==Store.estimate(first,entry,50))
-assert(first.schema==1 and not Store.saved_orders(first,{entry}),'an older snapshot implied chapter levels')
+assert(first.schema==1 and Store.saved_orders(first,{entry})[1]==2,'an older snapshot lost its verified chapter order')
 local plan={book_id='42',version=7,digest=digest,count=3,first=2,last=3}
 local open_read,read_count=library.openRead,0
 library.openRead=function(self) read_count=read_count+1;return open_read(self) end
@@ -55,6 +55,8 @@ local function progress() return Store.read_weights(library,settings,codec,scope
 local recovered_weights,progress_reference=progress()
 assert(Store.estimate_from_weights(recovered_weights,50)==20 and progress_reference.catalog_order==2
     and progress_reference.catalog_count==3 and not unlinked.catalog_sha256,'progress failed to recover the exact saved catalog')
+local saved_list=assert(Store.read_saved_catalog(library,settings,codec,scope,unlinked,live))
+assert(saved_list.schema==1 and Store.saved_orders(saved_list,{unlinked})[1]==2,'the flat catalog did not recover its saved order')
 unlinked.book_version=0;assert(not reference(),'another version acquired a catalog');unlinked.book_version=7
 unlinked.chapter_uid='99';assert(not reference(),'an unlisted chapter acquired a catalog');unlinked.chapter_uid='12'
 unlinked.source_catalog_sha256=string.rep('e',64);assert(not reference() and not progress(),'a different digest acquired a catalog')
@@ -90,6 +92,15 @@ assert(not conflicted_weights and not conflicted_reference,'a conflicting digest
 entry.source_catalog_sha256=nil
 local orders=assert(Store.saved_orders(outline,{stale,entry}))
 assert(orders[1]==nil and orders[2]==2,'saved order accepted an inconsistent chapter reference')
+local function without_ref(uid,catalog_digest,version)
+    return {book_id='42',book_version=version or 7,chapter_uid=uid,source_catalog_sha256=catalog_digest}
+end
+local conflicting={};for key,value in pairs(entry) do conflicting[key]=value end
+conflicting.source_catalog_sha256=string.rep('e',64)
+orders=assert(Store.saved_orders(outline,{without_ref('13',digest),unlinked,without_ref('11',digest),
+    without_ref('11',string.rep('e',64)),without_ref('11',digest,8),without_ref('99',digest),conflicting}))
+assert(orders[1]==3 and orders[2]==2 and orders[3]==1 and not (orders[4] or orders[5] or orders[6] or orders[7]),
+    'saved catalog lost its original order or included an unverified chapter')
 outline.chapters[1].title='invalid\nline'
 assert(not Store.saved_orders(outline,{entry}),'invalid section title was accepted')
 catalog.chapters[2].wordCountKnown=true

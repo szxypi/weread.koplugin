@@ -101,7 +101,8 @@ def run_publication_cases(runtime, server, candidate, width, height, dpi, payloa
         server.chapters = []
         server.valid, server.leaked = True, False
         server.image_requests = server.tar_requests = 0
-        server.resume = server.expired = server.locked = server.images_unavailable = server.interrupt_download = False
+        server.resume = server.expired = server.images_unavailable = server.interrupt_download = False
+        server.locked = True
         server.catalog_faults = []
         server.resume_marker = root/'resume'
         launch('publication_sync', offline=True)
@@ -147,10 +148,12 @@ def run_publication_cases(runtime, server, candidate, width, height, dpi, payloa
         refs = list(saved_book.glob('*/catalog.txt'))
         assert len(refs) == 1, 'resuming rewrote the first chapter catalog record'
         refs[0].unlink()
+        launch('offline_locked', offline=True, without_catalog_records=True)
         launch('offline_task_finish', offline=True)
         assert not list(saved_book.glob('*/catalog.txt'))
         assert server.chapters == ['37', '38', '38'] and server.valid and not server.leaked
-        print(f'PASS: batch crash recovery, reuse without catalog records and offline completion at {width}x{height}', flush=True)
+        print(f'PASS: batch crash recovery, offline outline without catalog records and offline completion at {width}x{height}',
+              flush=True)
 
 
 def run(runtime, publication_only=False):

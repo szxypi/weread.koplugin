@@ -620,6 +620,38 @@ local replaced={};for key,value in pairs(other_copy) do replaced[key]=value end
 replaced.source_sha256=fingerprint
 host,s=fixture();UI.start(host,{book_id='456'},s.view,{cached=true,anchor=replaced});s.finish(1)
 expect(not s.page and not marked(s.items[2]),'a changed saved file inherited the current chapter badge')
+do
+    local catalog_store=require('weread.lib.native_direct_catalog_store')
+    local read_catalog,read_count=catalog_store.read_saved_catalog,0
+    local function saved_copy(uid,title,catalog_digest,key)
+        local entry={}
+        for name,value in pairs(saved_entry) do entry[name]=value end
+        entry.book_id,entry.chapter_uid,entry.title,entry.source_catalog_sha256,entry.key='456',uid,title,catalog_digest,key
+        return entry
+    end
+    local first=saved_copy('1','Z first',digest,string.rep('1',64))
+    local current=saved_copy('2','A second',digest,string.rep('2',64))
+    local another=saved_copy('1','Other edition',fingerprint,string.rep('3',64))
+    catalog_store.read_saved_catalog=function(_,_,_,_,entry)
+        read_count=read_count+1
+        assert(entry==current)
+        return {schema=3,book_id='456',version=7,digest=digest,chapters={{uid='1'},{uid='2'}}}
+    end
+    cache.list=function() return {another,current,first} end
+    host,s=fixture();UI.start(host,{book_id='456'},s.view,{cached=true});s.finish(1)
+    expect(read_count==0 and s.items[1].text:find('Other edition',1,true),'the chooser assumed an edition without a current copy')
+    host,s=fixture();UI.start(host,{book_id='456'},s.view,{cached=true,anchor=current})
+    local job=s.jobs[1]
+    local display=job.task()
+    expect(display.rows[1]==first and not display.catalog and display.saved_outline.rows[1].order==1
+        and display.saved_outline.rows[3]==false,'the worker sent a full catalog or left the saved rows unsorted')
+    job.callback(display)
+    expect(read_count==1 and #s.items==3 and s.items[1].text:find('Z first',1,true)
+        and s.page==2 and marked(s.items[2]) and s.items[3].text:find('Other edition',1,true),
+        'the bound flat catalog did not recover chapter order or mixed editions')
+    catalog_store.read_saved_catalog=read_catalog
+    cache.list=function() return {saved_entry,other_copy} end
+end
 host,s=fixture();host.isNetworkConnected=function() error('alternative chooser probed network state') end
 expect(UI.start(host,{book_id='456'},s.view,{cached=true,failed_copy=saved_entry}),'alternative chooser did not start')
 s.finish(1)

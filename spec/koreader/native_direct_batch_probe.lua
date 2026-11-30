@@ -362,12 +362,16 @@ if input.mode=='offline' or input.mode=='offline_locked' or input.mode=='offline
         local lease=assert(cache.acquire(settings,scope.vid,'42'),'cancelled worker kept the book lease')
         lease:release()
     end
-    local seen={};local cache_dir
+    local seen={};local cache_dir,anchor
     for _,row in ipairs(rows) do
         local saved,checked=cache.open(settings,scope.vid,'42',row,function() return true end,true)
         assert(saved and checked and checked.file_id==saved.file_id and checked.key==row.key and checked.copy==row.copy
             and checked.catalog_sha256==row.catalog_sha256 and checked.catalog_order==row.catalog_order and not row.file_id,
             'opened file did not return its verified identity and catalog')
+        if input.without_catalog_records then
+            assert(not checked.catalog_sha256 and checked.source_catalog_sha256,'offline outline fixture needs missing chapter records')
+            if checked.chapter_uid=='38' then anchor=checked end
+        end
         cache_dir=assert(saved.path:match('^(.*)/[^/]+/[^/]+$'))
         local doc=assert(require('document/documentregistry'):openDocument(saved.path))
         assert(doc:loadDocument());doc:setFontFace('Noto Sans');doc:setFontSize(Device.screen:scaleBySize(24));doc:render()
@@ -386,7 +390,15 @@ if input.mode=='offline' or input.mode=='offline_locked' or input.mode=='offline
             openFile=function(self,path) self.opened=path end}
         local reading=require('weread.ui.native_direct_reading')
         G_reader_settings:saveSetting('items_per_page',1)
-        assert(reading.start(host,{book_id='42',title='Synthetic'},host._book_detail_view,{cached=true}))
+        if input.without_catalog_records then
+            assert(reading.start(host,{book_id='42',title='Synthetic'},host._book_detail_view,{cached=true}))
+            pump(function() return host._native_direct_reading and host._native_direct_reading.menu end)
+            local saved=assert(host._native_direct_reading.menu)
+            assert(saved.page==1 and saved.item_table[1].bold and saved.item_table[2].indent,
+                'the saved list could not recover its outline without a current copy')
+            reading.cancel(host)
+        end
+        assert(reading.start(host,{book_id='42',title='Synthetic'},host._book_detail_view,{cached=true,anchor=anchor}))
         pump(function() return host._native_direct_reading and host._native_direct_reading.menu end)
         local menu=assert(host._native_direct_reading.menu)
         local child=menu.item_table[#rows]
@@ -394,6 +406,10 @@ if input.mode=='offline' or input.mode=='offline_locked' or input.mode=='offline
             and child.text:find('Chapter 38',1,true),'saved chapter lost its section')
         if not single then
             assert(menu.item_table[1].bold and menu.item_table[1].text:find('Chapter 37',1,true))
+            if input.without_catalog_records then
+                assert(anchor and menu.page==#rows and child.text:find(require('weread.lib.plugin_util').tr('Current chapter'),1,true)==1,
+                    'the recovered outline did not focus the current copy')
+            end
             menu:onGotoPage(2)
         end
         menu:onLeftButtonTap()

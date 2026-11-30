@@ -91,15 +91,47 @@ local function chapter_outline(rows,visible)
 end
 
 local function saved_catalog_entry(rows,anchor)
-    if anchor and anchor.catalog_sha256 then return anchor end
-    local entry
+    local function digest(row)
+        local saved=row.source_catalog_sha256
+        if saved and row.catalog_sha256 and saved~=row.catalog_sha256 then return nil end
+        return saved or row.catalog_sha256
+    end
+    if anchor and digest(anchor) then return anchor end
+    local entry,edition
     for _,row in ipairs(rows) do
-        if row.catalog_sha256 then
-            if entry and (entry.catalog_sha256~=row.catalog_sha256 or entry.book_version~=row.book_version) then return nil end
-            entry=row
+        local bound=digest(row)
+        if bound then
+            if entry and (edition~=bound or entry.book_version~=row.book_version) then return nil end
+            if not entry or not entry.catalog_sha256 and row.catalog_sha256 then entry,edition=row,bound end
         end
     end
     return entry
+end
+
+local function arrange_saved_catalog(rows,catalog)
+    local orders=Catalog.saved_orders(catalog,rows)
+    if not orders then return rows end
+    local positions={}
+    for index=1,#rows do positions[index]=index end
+    table.sort(positions,function(a,b)
+        local left,right=orders[a] or math.huge,orders[b] or math.huge
+        if left~=right then return left<right end
+        return a<b
+    end)
+    local sorted,visible={},{}
+    for index,old_index in ipairs(positions) do
+        local order=orders[old_index]
+        sorted[index]=rows[old_index]
+        if order and not visible[order] then visible[order]=index end
+    end
+    local sections,depths,headings
+    if catalog.schema==2 then sections,depths,headings=chapter_outline(catalog.chapters,visible) end
+    local layout={}
+    for index,old_index in ipairs(positions) do
+        local order=orders[old_index]
+        layout[index]=order and {order=order,depth=depths and depths[order],heading=headings and headings[order]} or false
+    end
+    return sorted,{rows=layout,sections=sections}
 end
 
 local function current_row(rows,entry,catalog)
@@ -563,7 +595,7 @@ function M.start(host,book,view,options)
             end})
         if not started then unavailable() end
     end
-    show_chapter_menu=function(rows,picker,saved_catalog,cloud_chapter,standard_copy,recovered_orders)
+    show_chapter_menu=function(rows,picker,saved_outline,cloud_chapter,standard_copy)
         if #rows==0 then
             if saved_plan then fail('No saved E-Ink chapters are available in this download range.');return end
             if catalog_uid then
@@ -585,33 +617,9 @@ function M.start(host,book,view,options)
                 nil,offer_standard);return
         end
         close_busy()
-        local orders,sections,depths,headings
-        if saved_catalog then
-            orders=Catalog.saved_orders(saved_catalog,rows)
-            if saved_plan and recovered_orders and saved_catalog.digest==saved_plan.digest
-                and saved_catalog.version==saved_plan.version then
-                orders=orders or {}
-                for index,row in ipairs(rows) do
-                    if not row.catalog_sha256 then orders[index]=recovered_orders[row.chapter_uid] end
-                end
-            end
-            if orders then
-                local positions={}
-                for index=1,#rows do positions[index]=index end
-                table.sort(positions,function(a,b)
-                    local left,right=orders[a] or math.huge,orders[b] or math.huge
-                    if left~=right then return left<right end
-                    return a<b
-                end)
-                local sorted,sorted_orders,visible={},{},{}
-                for index,old_index in ipairs(positions) do
-                    local order=orders[old_index]
-                    sorted[index],sorted_orders[index]=rows[old_index],order
-                    if order and not visible[order] then visible[order]=index end
-                end
-                rows,orders=sorted,sorted_orders
-                sections,depths,headings=chapter_outline(saved_catalog.chapters,visible)
-            end
+        local sections,depths,headings
+        if saved_outline then
+            sections=saved_outline.sections
         elseif not offline then sections,depths,headings=chapter_outline(rows) end
         local saved_labels=offline and require('weread.ui.native_direct_copies').labels(rows)
         local empty_title=_('Untitled chapter')
@@ -661,17 +669,20 @@ function M.start(host,book,view,options)
                 local index=matches and matches[number] or number
                 local row=rows[index]
                 local chapter_title=row.title~='' and row.title or empty_title
+                local chapter_layout=saved_outline and saved_outline.rows[index]
+                local order=not offline and index or chapter_layout and chapter_layout.order
+                local heading=chapter_layout and chapter_layout.heading or headings and headings[index]
+                local depth=chapter_layout and chapter_layout.depth or depths and depths[index]
                 local label=picker and T('%1. %2',index,chapter_title)
-                    or ChapterSearch.label(chapter_title,row.catalog_order,counts,saved_labels and saved_labels[index])
+                    or ChapterSearch.label(chapter_title,order or row.catalog_order,counts,saved_labels and saved_labels[index])
                 if not offline and not row.downloadable then label=label..'  ·  '.._('Unavailable') end
                 if row.pending_offline then label=label..'  ·  '.._('Offline position to review') end
                 if index==current_index then label=_('Current chapter')..' · '..label
                 elseif index==adjacent_index then label=_(adjacent_direction==1 and 'Next chapter' or 'Previous chapter')..' · '..label
                 elseif index==cloud_index then label=_('Cloud reading chapter')..' · '..label end
-                local order=not offline and index or orders and orders[index]
                 local item={text=label,select_enabled=not unavailable[index] and (picker~=nil or offline or row.downloadable),
                     chapter_index=index,mandatory=unavailable[index] and _('Unavailable offline') or nil,
-                    bold=order and headings and headings[order],indent=order and depths and depths[order] and depths[order]*indent,
+                    bold=heading,indent=depth and depth*indent,
                     shortcut_icon_width=shortcut_width}
                 result[number],by_index[index]=item,item
             end
@@ -1033,7 +1044,23 @@ function M.start(host,book,view,options)
                     end
                 end
                 local rows=Cache.list(host.settings,scope.vid,id,task_current,catalog_uid or nil,filter)
-                if rows and recovered and next(recovered) then
+                if not rows then return {error='storage'} end
+                if failed_copy then
+                    for index,row in ipairs(rows) do
+                        if row.key==failed_copy.key and row.copy==failed_copy.copy then table.remove(rows,index);break end
+                    end
+                end
+                local saved_outline
+                if host.library_db then
+                    pcall(require('weread.lib.native_direct_pending').mark,host.library_db,host.settings,scope,id,rows,task_current)
+                    local entry=not catalog_uid and saved_catalog_entry(rows,anchor)
+                    if entry then
+                        local ok,snapshot=pcall(Catalog.read_saved_catalog,
+                            host.library_db,host.settings,host.client,scope,entry,task_current)
+                        if ok and snapshot then rows,saved_outline=arrange_saved_catalog(rows,snapshot) end
+                    end
+                end
+                if not saved_outline and recovered and next(recovered) then
                     local indices={}
                     for index,entry in ipairs(rows) do indices[entry]=index end
                     table.sort(rows,function(a,b)
@@ -1041,18 +1068,7 @@ function M.start(host,book,view,options)
                         return indices[a]<indices[b]
                     end)
                 end
-                local catalog
-                if rows and host.library_db then
-                    pcall(require('weread.lib.native_direct_pending').mark,host.library_db,host.settings,scope,id,rows,task_current)
-                    local entry=not catalog_uid and saved_catalog_entry(rows,anchor)
-                    if entry then
-                        local ok,snapshot=pcall(Catalog.read,
-                            host.library_db,host.settings,host.client,scope,entry,task_current)
-                        if ok and snapshot and snapshot.schema==2 then catalog=snapshot end
-                    end
-                end
                 if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
-                if not rows then return {error='storage'} end
                 local record=cached_standard_record()
                 local standard_copy
                 if record then
@@ -1061,7 +1077,7 @@ function M.start(host,book,view,options)
                         standard_copy='paused'
                     end
                 end
-                return {rows=rows,catalog=catalog,standard_copy=standard_copy,recovered_orders=recovered}
+                return {rows=rows,saved_outline=saved_outline,standard_copy=standard_copy,recovered_orders=recovered}
             elseif phase=='offline_open' then
                 local lookup,order
                 if saved_plan then
@@ -1208,14 +1224,9 @@ function M.start(host,book,view,options)
                     filter=function(entry) return Plan.saved_chapter_order(saved_plan,entry,lookup) end
                 end
                 if not valid_saved_rows(rows,id,scope.vid,catalog_uid,filter) then fail(fallback_reason);return end
-                if failed_copy then
-                    for index,row in ipairs(rows) do
-                        if row.key==failed_copy.key and row.copy==failed_copy.copy then table.remove(rows,index);break end
-                    end
-                end
                 local standard_copy=result.standard_copy
-                show_chapter_menu(rows,nil,result.catalog,nil,
-                    (standard_copy=='epub' or standard_copy=='paused') and standard_copy or nil,recovered);return
+                show_chapter_menu(rows,nil,result.saved_outline,nil,
+                    (standard_copy=='epub' or standard_copy=='paused') and standard_copy or nil);return
             end
             if phase=='catalog' then
                 local checked=type(result)=='table' and project({book_id=result.book_id,version=result.version,
