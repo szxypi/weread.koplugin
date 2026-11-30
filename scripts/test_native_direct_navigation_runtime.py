@@ -90,7 +90,7 @@ def frame(child,marker):
     assert len(lines)==1
     return json.loads(lines[0][len(marker):])
 
-def verify_offline_process_loss(runtime, env, payload, profile, return_to_opening=False):
+def verify_offline_process_loss(runtime, env, payload, profile, return_to_opening=False, backup_mode=None):
     enable_subreaper()
     command=[str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_pending_reader_probe.lua'),str(REPO)]
     marker=profile/'offline-checkpoint-ready'
@@ -99,7 +99,8 @@ def verify_offline_process_loss(runtime, env, payload, profile, return_to_openin
         child=subprocess.Popen(command,cwd=runtime,env=env,text=True,stdin=subprocess.PIPE,
                                stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
         try:
-            child.stdin.write(json.dumps(dict(payload,stage='crash_checkpoint',return_to_opening=return_to_opening)))
+            child.stdin.write(json.dumps(dict(payload,stage='crash_checkpoint',return_to_opening=return_to_opening,
+                                              backup_mode=backup_mode)))
             child.stdin.close()
             deadline=time.monotonic()+105
             while not marker.is_file():
@@ -113,10 +114,18 @@ def verify_offline_process_loss(runtime, env, payload, profile, return_to_openin
             if child.poll() is None:
                 kill_reader_session(child)
         assert child.returncode==-9,'reader exited without the isolated crash'
-    reopened=subprocess.run(command,input=json.dumps(dict(payload,stage='crash_reopen',**positions)),
-                            text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
-    assert frame(reopened,'WEREAD_DIRECT_PENDING_READER=')==dict(ok=True,stage='crash_reopen',network_blocked=True)
-    label='return to the opening page with an older reminder' if return_to_opening else 'timed offline checkpoint'
+    if backup_mode:
+        home_command=[str(runtime/'luajit'),str(REPO/'spec/koreader/native_home_resume_probe.lua'),str(REPO)]
+        mode='checkpoint_no_sidecar'
+        reopened=subprocess.run(home_command,input=json.dumps(dict(path=payload['first'],mode=mode,**positions)),
+                                text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
+        assert frame(reopened,'WEREAD_NATIVE_HOME=')==dict(ok=True,mode=mode,network_blocked=True)
+        label=f'{backup_mode} checkpoint and missing KOReader position'
+    else:
+        reopened=subprocess.run(command,input=json.dumps(dict(payload,stage='crash_reopen',**positions)),
+                                text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
+        assert frame(reopened,'WEREAD_DIRECT_PENDING_READER=')==dict(ok=True,stage='crash_reopen',network_blocked=True)
+        label='return to the opening page with an older reminder' if return_to_opening else 'timed offline checkpoint'
     print(f'PASS: {label}, SIGKILL, and exact restoration at '
           f'{env["EMULATE_READER_W"]}x{env["EMULATE_READER_H"]}',flush=True)
 
@@ -157,7 +166,7 @@ def run_cases(runtime,server,candidate,selected):
                     server.hierarchical=disconnected or mode in ('online','legacy','gap_online')
                     server.plain_text=mode in ('bookmark_drafts_txt','highlight_drafts_txt')
                     drafts=mode in ('bookmark_drafts','bookmark_drafts_txt','highlight_drafts_epub','highlight_drafts_txt')
-                    installed = mode in ('full','adjacent_resume','checkpoint','checkpoint_return') or drafts
+                    installed = mode in ('full','adjacent_resume') or mode.startswith('checkpoint') or drafts
                     payload=dict(credentials=credentials,mock_endpoint=endpoint,mode='full' if installed else mode,plugin_profile=installed)
                     if installed or disconnected or mode in ('online','legacy','gap_online','copies'):
                         (Path(root)/'settings').mkdir();(Path(root)/'plugins').mkdir()
@@ -194,8 +203,10 @@ def run_cases(runtime,server,candidate,selected):
                         continue
                     payload.update(first=saved['37'],second=saved.get('38'),missing_copy=saved.get('missing_copy'),last=saved.get('39'))
                     if not disconnected and mode not in ('online','legacy','gap_online'):payload.pop('credentials')
-                    if mode in ('checkpoint','checkpoint_return'):
-                        verify_offline_process_loss(runtime,env,payload,Path(root),return_to_opening=mode=='checkpoint_return')
+                    if mode.startswith('checkpoint'):
+                        backup_modes={'checkpoint_backup':'timed','checkpoint_suspend':'suspend'}
+                        verify_offline_process_loss(runtime,env,payload,Path(root),return_to_opening=mode=='checkpoint_return',
+                                                    backup_mode=backup_modes.get(mode))
                         assert server.chapters==['37','38'] and server.valid and not server.leaked
                         continue
                     probe='native_direct_full_reader_probe.lua' if mode=='full' else 'native_direct_nav_probe.lua'
@@ -248,6 +259,7 @@ if __name__=='__main__':
     group=parser.add_mutually_exclusive_group()
     group.add_argument('--full-only',action='store_true')
     group.add_argument('--checkpoint-only',action='store_true')
+    group.add_argument('--checkpoint-backup-only',action='store_true')
     group.add_argument('--adjacent-resume-only',action='store_true')
     group.add_argument('--bookmark-drafts-only',action='store_true')
     group.add_argument('--highlight-drafts-only',action='store_true')
@@ -255,6 +267,7 @@ if __name__=='__main__':
     args=parser.parse_args()
     run(args.koreader.resolve(),('full',) if args.full_only else ('adjacent_resume',) if args.adjacent_resume_only
         else ('checkpoint','checkpoint_return') if args.checkpoint_only
+        else ('checkpoint_backup','checkpoint_suspend') if args.checkpoint_backup_only
         else ('bookmark_drafts','bookmark_drafts_txt') if args.bookmark_drafts_only
         else ('highlight_drafts_epub','highlight_drafts_txt') if args.highlight_drafts_only
         else ('disconnect_catalog','disconnect_chapter') if args.disconnect_only else None)

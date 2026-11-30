@@ -482,4 +482,24 @@ expect(not saved and #tasks==0 and save_calls==1,'unloaded reminder started an u
 save_fails=false;Reconnect.bind(host,entry,nil,nil,true)
 expect(saved and saved.xpointer=='xp2' and save_calls==2,'loading the reminder did not release a pending save')
 Reconnect.cancel(host)
+local backups,backup_fails={},true
+package.loaded['weread.ui.native_home_resume']={save_checkpoint=function(_,copy,point)
+    assert(copy==entry);backups[#backups+1]=point.xpointer
+    return not backup_fails
+end}
+saved=nil;host,s=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
+page=3;Reconnect.view_changed(host);pump()
+expect(s.flushed_pointer=='xp3' and saved.xpointer=='xp3' and #backups==1 and delays[tasks[1]]==15,
+    'backup error cancelled the sidecar or reminder instead of scheduling a retry')
+backup_fails=false;s.flush_failed=true;pump()
+expect(#backups==2 and backups[2]=='xp3' and save_calls==1 and #tasks==0,
+    'retry rewrote the native sidecar or the verified reminder')
+Reconnect.cancel(host)
+saved=nil;host=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
+backup_fails=true;backups={};page=2;Reconnect.view_changed(host);pump()
+page=4;Reconnect.view_changed(host);backup_fails=false;pump()
+expect(backups[1]=='xp2' and backups[2]=='xp4' and #backups==2 and saved.xpointer=='xp4',
+    'a retry saved the previous page after the reader moved')
+Reconnect.cancel(host)
+package.loaded['weread.ui.native_home_resume']=nil
 print('PASS: native offline reconnect choices and session guards ('..checks..' checks)')

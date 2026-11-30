@@ -32,7 +32,8 @@ package.preload['weread.lib.native_direct_cache']=function() return {
     end,
 } end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function(doc) return doc.identity end} end
-package.preload['weread.lib.source_context']=function() return {location=function(doc) return doc.location end} end
+package.preload['weread.lib.source_context']=function() return {location=function(doc) return doc.location end,
+    same_location=function(a,b) return a and b and a.xpointer==b.xpointer end} end
 package.preload['weread.lib.reader_position']=function() return {goto_xpointer=function(reader,value)
     reader.at=value;return true
 end,snapshot=function() return {} end,contains_anchor=function() return true end} end
@@ -56,8 +57,8 @@ local function fixture()
         settings={data_dir='/tmp/test',get_auth_scope=function() return state.scope end,
             auth_scope_matches=function(_,s) return s==state.scope end,
             get_book=function(_,id) return id=='42' and state.book end,
-            patch_reading_state=function(_,id,patch)
-                assert(id=='42');state.patches=(state.patches or 0)+1
+            patch_reading_state=function(_,id,patch,durable)
+                assert(id=='42');state.patches=(state.patches or 0)+1;state.durable=durable
                 for k,v in pairs(patch) do state.book[k]=v end;return true
             end},
         library_db={accountKey=function() return state.owner end},
@@ -228,4 +229,17 @@ for _,case in ipairs({'missing','invalid','native','percent','mismatched'}) do
     local at=(case=='missing' or case=='invalid') and '/chapter/backup' or nil
     expect(host.ui.at==at and not s.message,'sidecar recovery used the wrong page: '..case)
 end
+host,s=fixture();current_digest=digest
+assert(Resume.record(host));s.finish(1)
+local opened_at=s.book.home_recent_at
+local checkpoint={xpointer='/chapter/checkpoint'}
+host.ui.document.location=checkpoint
+expect(Resume.save_checkpoint(host,entry,checkpoint) and s.durable and s.book.native_home_resume.xpointer==checkpoint.xpointer
+    and s.book.native_home_resume.render_sha256==digest and s.book.home_recent_at==opened_at,
+    'checkpoint did not save a durable same-copy page with the home shortcut')
+host.ui.document.location={xpointer='/chapter/next'}
+expect(not Resume.save_checkpoint(host,entry,checkpoint) and not Resume.save_checkpoint(host,alternate,host.ui.document.location)
+    and s.patches==2,'checkpoint wrote a stale page or a different copy')
+s.owner='other'
+expect(not Resume.save_checkpoint(host,entry,host.ui.document.location) and s.patches==2,'checkpoint crossed account boundary')
 print('PASS: native home recording and verified offline resume ('..checks..' checks)')

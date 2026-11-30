@@ -20,7 +20,11 @@ else
 end
 local crash_reopen=input.stage=='crash_reopen'
 local crash_checkpoint=input.stage=='crash_checkpoint'
+local backup_mode=type(input.backup_mode)=='string' and input.backup_mode
 assert(not owner_test or not (crash_checkpoint or crash_reopen))
+if crash_checkpoint and backup_mode then
+    settings:set('books',{['42']={book_id='42',title='Synthetic book',author='Fixture'}})
+end
 local manual=input.stage=='manual_offline' or input.stage=='manual_restore' or input.stage=='manual_discard' or crash_reopen
     or input.stage=='manual_conflict' or input.stage=='conflict_cancel_close' or input.stage=='reopen_replace'
 local sync=settings:get('sync',{});sync.pull_on_open=not manual;sync.upload_on_close=false;sync.upload_interval_minutes=0
@@ -62,7 +66,7 @@ if crash_checkpoint then
         return require('docsettings'):open(reader.document.file):readSetting('last_xpointer')
     end
     local anchor,reminder
-    if input.return_to_opening then
+    if input.return_to_opening or backup_mode then
         local opening=reader:getCurrentPage()
         assert(opening==1,'a fresh chapter did not start on page one')
         anchor=point()
@@ -76,11 +80,21 @@ if crash_checkpoint then
             return schedule(instance,delay,task,...)
         end
         turn(4);assert(owner.autosave_task)
-        pump(function() return not owner.autosave_task end)
+        if backup_mode=='suspend' then
+            UI:broadcastEvent(require('ui/event'):new('Suspend'))
+            assert(host._weread_suspended and not owner.autosave_task)
+        else pump(function() return not owner.autosave_task end) end
         assert(disk_pointer()==point() and read().xpointer==reminder,'saving the new page replaced the prior reminder')
-        turn(opening);assert(owner.autosave_task,'returning to the opening page skipped the timed save')
-        reader.doc_settings:saveSetting('last_xpointer',anchor)
-        pump(function() return not owner.autosave_task end)
+        if backup_mode then
+            anchor=point()
+            local backup=assert(Settings:new():get_book('42').native_home_resume)
+            assert(backup.xpointer==anchor and backup.render_sha256 and anchor~=reminder,
+                'verified checkpoint did not preserve the newest local page independently')
+        else
+            turn(opening);assert(owner.autosave_task,'returning to the opening page skipped the timed save')
+            reader.doc_settings:saveSetting('last_xpointer',anchor)
+            pump(function() return not owner.autosave_task end)
+        end
         UI.scheduleIn=schedule
     else
         local started=socket.gettime()

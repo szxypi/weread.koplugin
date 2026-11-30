@@ -86,8 +86,9 @@ function M.checkpoint(host,replace_conflict,force,idle)
     local point=location(ctx)
     -- The reader's sidecar and the comparison reminder can advance separately.
     local save_page=idle and point and not Context.same_location(ctx.flushed_page,point)
+    local save_backup=idle and (save_page or Context.same_location(ctx.home_backup_retry,point))
     local save_reminder=required and (not idle or can_replace_reminder(ctx))
-    if not save_page and not save_reminder then return nil end
+    if not save_backup and not save_reminder then return nil end
     if not point or not ctx.entry or not current(host,ctx)
         or ctx.pending_dirty and not Context.same_location(ctx.unsaved,point) then return false end
     local identity=require('weread.lib.book_file_identity').read_document(ctx.document,ctx.entry.book_id)
@@ -100,6 +101,13 @@ function M.checkpoint(host,replace_conflict,force,idle)
         if not guard() or not flush_page(ctx,point) then lease:release();return false end
         ctx.flushed_page=point
         ctx.saved_page=point
+    end
+    if save_backup then
+        local home=package.loaded['weread.ui.native_home_resume']
+        if home then
+            local ok,saved=pcall(home.save_checkpoint,host,ctx.entry,point)
+            ctx.home_backup_retry=(not ok or saved==false) and point or nil
+        end
     end
     if not save_reminder then lease:release();return true end
     local estimate
@@ -125,11 +133,11 @@ function M.checkpoint(host,replace_conflict,force,idle)
     return true
 end
 local function can_autosave(ctx)
-    return ctx.entry and ctx.reminder_loaded and (local_only(ctx) or ctx.pending_dirty)
+    return ctx.entry and ctx.reminder_loaded and (local_only(ctx) or ctx.pending_dirty or ctx.home_backup_retry)
 end
 local function schedule_autosave(host,ctx,delay,point)
     if ctx.autosave_task or not can_autosave(ctx) then return end
-    if (not (ctx.dirty or ctx.pending_dirty) or not can_replace_reminder(ctx))
+    if not ctx.home_backup_retry and (not (ctx.dirty or ctx.pending_dirty) or not can_replace_reminder(ctx))
         and Context.same_location(ctx.flushed_page,point or location(ctx)) then return end
     -- Keep one deadline across repeated page turns and a bounded retry when
     -- the local store is temporarily busy.
@@ -139,11 +147,13 @@ local function schedule_autosave(host,ctx,delay,point)
         if ctx.autosave_task~=save then return end
         ctx.autosave_task=nil
         if not current(host,ctx) or host._weread_suspended or not can_autosave(ctx)
-            or not ctx.pending_dirty and (ctx.dialog or ctx.task or not ctx.service_unavailable and online(host)) then return end
+            or not ctx.pending_dirty and (ctx.dialog or ctx.task
+                or not ctx.home_backup_retry and not ctx.service_unavailable and online(host)) then return end
         local saved=M.checkpoint(host,false,false,true)
         if saved==true then
             ctx.dismissed=nil
-        elseif saved==false and remaining>0 then
+        end
+        if (saved==false or ctx.home_backup_retry) and remaining>0 then
             remaining=remaining-1
             ctx.autosave_task=save
             UI:scheduleIn(CHECKPOINT_RETRY_DELAY,save)
@@ -155,10 +165,9 @@ end
 local function checkpoint_reconnect(host,ctx,point)
     if not ctx.pending_dirty or not ctx.entry or ctx.autosave_task or ctx.attempted_pending==ctx.unsaved then return end
     ctx.attempted_pending=ctx.unsaved
-    if M.checkpoint(host,false,false,true)==false then
-        warn(host)
-        schedule_autosave(host,ctx,CHECKPOINT_RETRY_DELAY,point)
-    end
+    local saved=M.checkpoint(host,false,false,true)
+    if saved==false then warn(host) end
+    if saved==false or ctx.home_backup_retry then schedule_autosave(host,ctx,CHECKPOINT_RETRY_DELAY,point) end
 end
 local function offer_replace(host,ctx,entry,point)
     if not point or not ctx.record or ctx.pending_dirty and not Context.same_location(ctx.unsaved,point) then
@@ -309,6 +318,7 @@ function M.view_changed(host)
     if not same_reader(host,ctx) then M.cancel(host);return end
     local now=location(ctx)
     if not now then M.cancel(host);return end
+    if ctx.home_backup_retry and not Context.same_location(ctx.home_backup_retry,now) then ctx.home_backup_retry=nil end
     if ctx.pending and not Context.same_location(ctx.pending,now) then
         dismiss(ctx);ctx.pending=nil;if ctx.record then ctx.dismissed=true end
     end
@@ -374,12 +384,14 @@ function M.connected(host,manual)
     if not now then M.cancel(host);return end
     local settings=host.settings:get('sync',{})
     if not manual then
+        local was_offline=ctx.offline
         local changed=ctx.offline and ctx.dirty and not Context.same_location(ctx.baseline,now)
         if ctx.offline and not ctx.pending_dirty then cancel_autosave(ctx) end
         if ctx.offline and not ctx.autosave_task then ctx.attempted_pending=nil end
         ctx.offline=false;ctx.baseline=now;ctx.dirty=false
         if changed then ctx.pending=now;ctx.unsaved=now;ctx.pending_dirty=true end
         checkpoint_reconnect(host,ctx,now)
+        if was_offline and ctx.home_backup_retry then schedule_autosave(host,ctx,CHECKPOINT_RETRY_DELAY,now) end
         if type(settings)~='table' or settings.pull_on_open~=true then
             if not ctx.pending_dirty then ctx.pending=nil end
             return

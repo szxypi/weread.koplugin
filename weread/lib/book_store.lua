@@ -438,7 +438,7 @@ end
 
 -- Late reader jobs update one bounded state file, never an older in-memory
 -- copy of the global settings, metadata or another book's state.
-function BookStore.patch_reading(settings, book_id, index, patch)
+function BookStore.patch_reading(settings, book_id, index, patch, durable)
     if type(index) ~= 'table' or type(patch) ~= 'table' then return false, 'missing book index' end
     for key in pairs(patch) do if not reading_fields[key] then return false, 'not a reading-state field' end end
     local dir=resolved_dir(settings,book_id,index)
@@ -461,7 +461,7 @@ function BookStore.patch_reading(settings, book_id, index, patch)
     for key,value in pairs(patch) do state[key] = value ~= false and value or nil end
     -- A pending dispatch is a write-ahead record, not an ordinary reading
     -- checkpoint. Its creation and removal must be synchronized separately.
-    return write_json(path,state,(patch.source_dispatch~=nil or state.source_dispatch~=nil) and dir or nil)
+    return write_json(path,state,(durable or patch.source_dispatch~=nil or state.source_dispatch~=nil) and dir or nil)
 end
 
 function BookStore.save(settings, book_id, book, durable_metadata)

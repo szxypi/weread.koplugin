@@ -450,10 +450,10 @@ function Settings:record_download(book_id, book, change, durable)
     return true, record
 end
 
-function Settings:patch_reading_state(book_id, patch)
+function Settings:patch_reading_state(book_id, patch, durable)
     book_id = tostring(book_id)
     local indexes = self.store:readSetting('books',{})
-    return BookStore.patch_reading(self,book_id,type(indexes)=='table' and indexes[book_id],patch)
+    return BookStore.patch_reading(self,book_id,type(indexes)=='table' and indexes[book_id],patch,durable)
 end
 
 function Settings:set(key, value)

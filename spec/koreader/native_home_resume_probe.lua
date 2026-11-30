@@ -12,10 +12,11 @@ local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
 local id=input.book_id or '42';local vid=input.vid or '12345678'
 assert(type(id)=='string' and type(vid)=='string')
 local settings=require('weread.lib.settings'):new()
+local checkpoint_recovery=input.mode=='checkpoint_no_sidecar'
 local sidecar_case=input.mode:match('^sidecar_')
-if sidecar_case then
+if sidecar_case or checkpoint_recovery then
     local prefs=require('docsettings'):open(input.path)
-    assert(prefs:readSetting('annotations'),'sidecar fixture lost its original bookmark')
+    if sidecar_case then assert(prefs:readSetting('annotations'),'sidecar fixture lost its original bookmark') end
     prefs:delSetting('last_xpointer');prefs:delSetting('last_percent');prefs:delSetting('last_page')
     if input.mode=='sidecar_newer' then
         local first=assert(io.open(home..'/sidecar-first','rb'))
@@ -1208,9 +1209,21 @@ else
     pump(function() return Reader.instance and Reader.instance.document and Reader.instance.document.file==input.path end)
     local reader=Reader.instance
     local expected_page=input.mode=='sidecar_newer' and '/sidecar-first' or '/anchor'
-    local file=assert(io.open(home..expected_page,'rb'));local anchor=assert(file:read('*a'));file:close()
+    local anchor=input.anchor
+    if not checkpoint_recovery then
+        local file=assert(io.open(home..expected_page,'rb'));anchor=assert(file:read('*a'));file:close()
+    end
     assert(reader.document:isXPointerInCurrentPage(anchor),'native page was not restored')
     assert(not reader.weread:detectWeReadBook(),'native resume gained Web position authority')
+    if checkpoint_recovery then
+        local active=reader.weread
+        local ctx=assert(active._native_direct_reconnect)
+        pump(function() return ctx.reminder_loaded end)
+        local stored=assert(require('weread.lib.native_direct_pending').read(active.library_db,active.settings,ctx.scope,ctx.entry,
+            function() return reader==Reader.instance and active.settings:auth_scope_matches(ctx.scope) end))
+        assert(stored.xpointer==input.reminder and not reader.document:isXPointerInCurrentPage(stored.xpointer),
+            'home backup restored the older reminder as the reading page or changed that reminder')
+    end
     if sidecar_case then
         assert(#reader.annotation.annotations==1,'recovering the page lost the bookmark')
         if input.mode=='sidecar_missing' then

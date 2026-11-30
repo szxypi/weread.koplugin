@@ -57,7 +57,7 @@ local function matches_document(document,entry)
         and identity.book_version==entry.book_version
 end
 
-local function save_recent(host,book,entry,owner,at,xpointer,render_sha256)
+local function save_recent(host,book,entry,owner,at,xpointer,render_sha256,durable)
     if not owned(book,entry.book_id,owner) or type(book.home_recent_at)=='number' and book.home_recent_at>at then return false end
     local old=book.native_home_resume
     if not xpointer and book.home_recent_account==owner and type(old)=='table' and same_content(old.entry,entry)
@@ -66,9 +66,9 @@ local function save_recent(host,book,entry,owner,at,xpointer,render_sha256)
         xpointer,render_sha256=old.xpointer,old.render_sha256
     end
     local pointer={at=at,entry=entry,xpointer=xpointer,render_sha256=xpointer and render_sha256 or nil}
-    if book.home_recent_account==owner and book.home_recent_at==at and same(book.native_home_resume,pointer) then return true end
+    if not durable and book.home_recent_account==owner and book.home_recent_at==at and same(book.native_home_resume,pointer) then return true end
     return host.settings:patch_reading_state(entry.book_id,{home_recent_at=at,home_recent_account=owner,
-        native_home_resume=pointer})
+        native_home_resume=pointer},durable)
 end
 
 -- The quick menu already verified the cached chapter. Keep its shortcut even
@@ -166,6 +166,16 @@ function M.record_closed(host)
     return save_recent(host,host.settings:get_book(entry.book_id),entry,opened.owner,opened.at,xpointer,opened.render_sha256)
 end
 
+function M.save_checkpoint(host,entry,point)
+    local opened=host._native_home_verified_open
+    if not opened or not same_reader(host,opened) or not same_content(opened.entry,entry) or opened.entry.copy~=entry.copy
+        or not valid_digest(opened.render_sha256) or not valid_pointer(point and point.xpointer)
+        or not Context.same_location(point,Context.location(opened.document,opened.reader.view and opened.reader.view.view_mode)) then return nil end
+    local target=opened.transfer and opened.transfer.from or opened.entry
+    return save_recent(host,host.settings:get_book(target.book_id),target,opened.owner,opened.at,
+        point.xpointer,opened.render_sha256,true)
+end
+
 local function record(host,opened_at)
     local reader=host.ui;local document=reader and reader.document
     local path=document and document.file
@@ -213,13 +223,13 @@ local function record(host,opened_at)
         end
         if value.pending then transfer=nil end
         require('weread.ui.chapter_links').attach(host,entry)
-        local reconnect=package.loaded['weread.ui.native_direct_reconnect']
-        if reconnect and host._native_direct_reconnect then reconnect.bind(host,entry,value.pending,value.weights,true) end
         local recent=transfer and transfer.from or entry
         if save_recent(host,host.settings:get_book(entry.book_id),recent,owner,ctx.at,nil,value.render_sha256) then
             host._native_home_verified_open={reader=reader,document=document,path=path,scope=scope,owner=owner,
                 session=ctx.session,entry=entry,at=ctx.at,recorded=true,render_sha256=value.render_sha256,transfer=transfer}
         end
+        local reconnect=package.loaded['weread.ui.native_direct_reconnect']
+        if reconnect and host._native_direct_reconnect then reconnect.bind(host,entry,value.pending,value.weights,true) end
         M.cancel(host)
     end)
     if not ok or not started then M.cancel(host);return false end
