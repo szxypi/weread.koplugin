@@ -315,10 +315,22 @@ def main():
         from verify_source_coordinates import FilteredSource
         offset=FilteredSource(chapter_html(6)).locate('这是第6章的第16段。我们沿着小路慢慢前行')[0]
         server.progress['900001']=dict(chapterUid=6,chapterIdx=6,chapterOffset=offset,progress=83,summary='Synthetic cloud target')
+    release_catalog_request=threading.Event()
     try:
         prepare(root, runtime, server.server_port, args.width, args.height, args.dpi)
         (root / "xdg").mkdir(mode=0o700)
         server.log_path = root / "evidence/requests.jsonl"
+        if args.cached_restore_catalog:
+            original_route=server.route
+            held=root/'evidence/cached-catalog-http-held'
+
+            def hold_first_reader_request(method,target,data):
+                if method=='GET' and urlsplit(target).path.startswith('/web/reader/') and not held.exists():
+                    held.touch()
+                    release_catalog_request.wait(30)
+                return original_route(method,target,data)
+
+            server.route=hold_first_reader_request
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         environment = os.environ | dict(KO_HOME=str(root / "profile"), WEREAD_EVIDENCE=str(root / "evidence"),
@@ -447,6 +459,7 @@ def main():
                             env=environment | {'WEREAD_TEST_CACHED_STALE':'1'},stdout=out,stderr=subprocess.STDOUT,timeout=120)
                     assert stale.returncode==0, 'offline changed chapter fallback failed; inspect isolated runtime log'
         finally:
+            release_catalog_request.set()
             if thread.is_alive():server.shutdown();thread.join()
         if result.returncode == 0:
             raw=log.read_bytes()
@@ -532,6 +545,7 @@ def main():
                 assert raw.count(marker)==1 and b'[WeRead] forceRePaint failed:' not in raw
                 value=json.loads(raw.split(marker,1)[1].splitlines()[0])
                 assert value==dict(result='PASS',catalog_restored=True,rescan=True,cancel_safe=True,
+                                   disconnect_retains_results=True,offline_confirmation_closed=True,
                                    missing=LONG_CATALOG_SIZE-2 if args.search_long_catalog else 4,
                                    pending_preserved=True), 'cached catalog restoration mismatch'
                 assert server.request_totals[('/web/book/chapterInfos','')]==1, 'unexpected catalog request count'

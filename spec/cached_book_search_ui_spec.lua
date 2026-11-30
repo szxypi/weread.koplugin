@@ -114,6 +114,7 @@ function host:requireLogin() return true end
 function host:showBusy(_message,cancel) self.busy_message={cancel=cancel} end
 function host:closeBusy() self.busy_message=nil end
 function host:showInfo(value) self.info=value end
+function host:showTransientInfo(value) self.notice=value end
 function host:isNetworkOnline() error('local search attempted a network check') end
 function host:showList(_title,items)
     local menu={items=items,rebuilds=0}
@@ -309,6 +310,11 @@ Cached.cancel(host);Cached.MAX_RESULTS=1000;search_module.scan=original_scan
 owner=finish_partial();local action=assert(download_button(owner));action.callback()
 local confirm=assert(owner.download.confirm);confirm.cancel_callback()
 expect(downloads==0 and not owner.download,'cancelled download changed search')
+action=assert(download_button(owner));action.callback();confirm=assert(owner.download.confirm)
+local displayed_results=owner.menu.items
+Cached.network_disconnected(host);confirm.ok_callback();confirm.cancel_callback()
+expect(downloads==0 and not owner.download and not owner.menu._shelf_popup
+    and owner.menu.items==displayed_results and host.notice,'disconnect replaced search results or allowed an old confirmation')
 action=assert(download_button(owner));action.callback();confirm=assert(owner.download.confirm);confirm:onCloseWidget()
 expect(not owner.download,'dismissed confirmation blocked the search')
 action=assert(download_button(owner));action.callback();confirm=assert(owner.download.confirm)
@@ -340,6 +346,13 @@ Cached.cancel(host);book.cached_full_book=nil
 owner=finish_partial();action=assert(download_button(owner));action.callback();confirm=assert(owner.download.confirm)
 confirm.ok_callback();local late=options.on_complete;Cached.cancel(host);late(true,output_path)
 expect(cancelled==1 and not host._cached_book_search_owner and not scheduled,'closed search kept a download callback')
+
+owner=finish_partial();action=assert(download_button(owner));action.callback();owner.download.confirm.ok_callback()
+displayed_results=owner.menu.items
+options.on_complete(false,'network_unavailable')
+expect(not owner.download and owner.menu.items==displayed_results and #owner.value==2,
+    'network pause changed matches or blocked opening a saved result')
+Cached.cancel(host)
 
 owner=open(chapters);local old=worker;host.busy_message.cancel()
 expect(not owner.job and old.cancelled and not owner.finished,'stopping scan did not retain resumable state')
@@ -386,6 +399,17 @@ Cached.cancel(host)
 owner=no_catalog_complete();fetch=assert(fetch_button(owner));fetch.callback();old=worker
 host.busy_message.cancel();old:complete()
 expect(owner.catalog_missing and catalog_writes==1 and not owner.job,'cancelled catalog fetch saved or restarted')
+Cached.cancel(host)
+owner=no_catalog_complete();fetch=assert(fetch_button(owner));fetch.callback();old=worker
+local kept_results=owner.value;displayed_results=owner.menu.items
+Cached.network_disconnected(host);old:complete()
+expect(old.cancelled and not owner.job and not host.busy_message and owner.catalog_missing
+    and owner.value==kept_results and owner.menu.items==displayed_results and catalog_writes==1,
+    'disconnect accepted an old catalog or replaced the local search results')
+Cached.cancel(host)
+owner=open(chapters);local scan=owner.job;old=worker
+Cached.network_disconnected(host)
+expect(owner.job==scan and not old.cancelled and host.busy_message,'disconnect stopped a local scan')
 Cached.cancel(host)
 owner=no_catalog_complete();fetch=assert(fetch_button(owner));fetch.callback();account='other';worker:complete();account='account'
 expect(not host._cached_book_search_owner and catalog_writes==1,'catalog fetch survived an account change')

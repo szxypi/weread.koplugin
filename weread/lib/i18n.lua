@@ -1496,6 +1496,7 @@ local zh = {
     ["Search requests are temporarily limited. Wait and try again. Existing results are kept."] = "搜索请求暂时受限，请稍后重试。已有结果会保留。",
     ["The search login is unavailable. Check your login and try again. Existing results are kept."] = "搜索所需的登录状态不可用，请检查登录后重试。已有结果会保留。",
     ["Could not load this book's chapter list."] = "无法加载本书的章节目录。",
+    ["Connection interrupted. You can still use downloaded search results."] = "网络已断开，仍可使用已下载章节的搜索结果。",
     ["Preparing chapter %1/%2"] = "正在准备第 %1 / %2 章",
     ["Failed to clear underlines and thoughts: %1"] = "清除划线和想法失败：%1",
     ["Remove"] = "移除",

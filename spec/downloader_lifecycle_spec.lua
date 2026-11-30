@@ -686,6 +686,23 @@ for _,field in ipairs({'_pending_start','_scheduled_start'}) do
     fixture:networkDisconnected()
     expect(notified==1 and not fixture[field],'disconnect left or repeated a queued foreground request')
 end
+for _,field in ipairs({'_pending_start','_scheduled_start'}) do
+    for _,local_only in ipairs({false,true}) do
+        local notified,notices=0,0
+        local fixture=Downloader:new{settings={},show_info=function() notices=notices+1 end}
+        local pending={suffix='full',options={local_only=local_only,on_complete=function(ok,reason)
+            expect(not ok and reason=='network_unavailable' and not fixture[field],
+                'queued full book completed before being cleared')
+            notified=notified+1
+        end}}
+        fixture[field]=field=='_pending_start' and pending or {pending=pending}
+        expect((fixture:networkDisconnected()==true)~=local_only,'wrong download was revoked during disconnect')
+        expect(not fixture:networkDisconnected(),'disconnect revoked the same download twice')
+        local expected=local_only and 0 or 1
+        expect(notified==expected and notices==expected and (fixture[field]~=nil)==local_only,
+            'disconnect started an online download or stopped a local build')
+    end
+end
 for _,mode in ipairs({'scheduled','live','stale','background'}) do
     local worker_cancels,released,notified,shown=0,0,0,0
     local live=true

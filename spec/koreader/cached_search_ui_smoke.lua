@@ -429,7 +429,9 @@ local plugin=assert(reader.weread)
 if signed_out then
     assert(not plugin.settings:get_auth_scope() and not plugin.library_db:accountKey(), 'mock session was not signed out')
 end
-plugin.isNetworkOnline=function() return restore_catalog end;plugin.isNetworkConnected=plugin.isNetworkOnline
+local connected=restore_catalog
+plugin.isNetworkOnline=function() return connected end;plugin.isNetworkConnected=plugin.isNetworkOnline
+plugin.isNetworkLinkAvailable=plugin.isNetworkOnline
 if not no_catalog then
     wait(function() return plugin.progress_sync.current_book_id==book_id end)
     local startup_notice=UI:getTopmostVisibleWidget()
@@ -667,16 +669,37 @@ if restore_catalog then
     wait(function() return require('ffi/util').isSubProcessDone(cancelled) end)
     assert(not owner.job and owner.catalog_missing and requests[0]==0,'cancelled catalog request sent network traffic')
     Content.ensure_reader_state=original_reader
+    local matches,items=owner.value,owner.menu.item_table
+    owner.menu:onMenuSelect(action('Fetch chapter list for this search'))
+    wait(function() return require('libs/libkoreader-lfs').attributes(evidence..'/cached-catalog-http-held') end)
+    local catalog_pid=assert(owner.catalog_worker.job).pid
+    connected=false;plugin:onNetworkDisconnected()
+    assert(not owner.job and not plugin.busy_message and owner.catalog_missing and owner.finished and requests[0]==1
+        and owner.value==matches and owner.menu.item_table==items,'disconnect replaced the local search or left a busy catalog')
+    wait(function() return require('ffi/util').isSubProcessDone(catalog_pid) end)
+    assert(not plugin.library_db:getChapters(book_id),'interrupted catalog was saved')
+    local notice=UI:getTopmostVisibleWidget()
+    if notice and notice~=owner.menu then UI:close(notice) end
+    connected=true
     owner.menu:onMenuSelect(action('Fetch chapter list for this search'))
     local total=long_catalog or 6
     wait(function() return owner.finished and not owner.job and not owner.catalog_missing and owner.total==total end)
     assert(owner.missing==total-2 and #owner.value==2 and owner.value[2].chapter_uid==second_uid
-        and requests[0]==2 and action('Download full book and search again'))
+        and requests[0]==3 and action('Download full book and search again'))
+    owner.menu:onMenuSelect(action('Download full book and search again'))
+    local confirm=assert(owner.download.confirm)
+    matches,items=owner.value,owner.menu.item_table
+    connected=false;plugin:onNetworkDisconnected()
+    confirm.ok_callback()
+    assert(not owner.download and not owner.menu._shelf_popup and not plugin.downloader._active_job
+        and owner.value==matches and owner.menu.item_table==items and requests[0]==3,
+        'disconnect left a confirmation active or changed the saved matches')
     local saved=assert(plugin.settings:get_book(book_id))
     assert(saved.pending_upload_position.chapter_offset==19 and saved.pending_upload_reason=='synthetic_pending')
     assert(plugin.library_db:getChapters(book_id) and Content.load_catalog_cache(plugin.client,plugin.settings,saved))
     print('\nWEREAD_CACHED_CATALOG_RESTORE='..require('json').encode({result='PASS',catalog_restored=true,
-        rescan=true,cancel_safe=true,missing=total-2,pending_preserved=true}))
+        rescan=true,cancel_safe=true,disconnect_retains_results=true,offline_confirmation_closed=true,
+        missing=total-2,pending_preserved=true}))
     os.exit(0)
 end
 if alternate_full then

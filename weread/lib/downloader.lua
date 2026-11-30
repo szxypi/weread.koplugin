@@ -396,15 +396,22 @@ function Downloader:cancelJob(dl,reason)
     return true
 end
 
+local function full_download(suffix,options)
+    return suffix=='full' and not options.single_chapter and not options.separate_chapters
+end
+
 function Downloader:networkDisconnected()
     local dl=self._active_job
     local pending=self._pending_start or self._scheduled_start and self._scheduled_start.pending
     local options=pending and pending.options
     local stopped
-    if options and options.single_chapter and options.reading_cached_fallback then
+    local reading=options and options.single_chapter and options.reading_cached_fallback
+    local full=options and options.local_only~=true and full_download(pending.suffix,options)
+    if reading or full then
         if pending==self._pending_start then self._pending_start=nil
         else self._scheduled_start=nil end
-        self:_notifyCompletion({on_complete=options.on_complete},false,'reading_unavailable')
+        self:_notifyCompletion({on_complete=options.on_complete},false,reading and 'reading_unavailable' or 'network_unavailable')
+        if full then self.show_info(_("Could not connect to WeRead. Reconnect and try the download again.")) end
         stopped=true
     end
     if dl and dl.prefetch and self:cancelPrefetch('network_unavailable') then
@@ -795,7 +802,7 @@ function Downloader:start(book, chapters, suffix, options)
         return false
     end
     local local_only = options.local_only == true
-    local full = (suffix or "book") == "full" and not options.single_chapter and not options.separate_chapters
+    local full = full_download(suffix,options)
     local selection_checkpoint = options.separate_chapters and not options.single_chapter and options.selection_checkpoint
     local resumable = full or type(selection_checkpoint) == "string"
     local full_auth_scope = resumable and self.settings.get_auth_scope and self.settings:get_auth_scope() or nil

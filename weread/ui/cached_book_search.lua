@@ -9,6 +9,7 @@ local Navigation=require('weread.ui.my_mark_navigation')
 local stamp=require('weread.ui.cached_chapter_open').stamp
 local Popup=require('weread.ui.shelf_popup')
 local Reading=require('weread.ui.book_reading')
+local NetworkLink=require('weread.lib.network_link')
 local UI=require('ui/uimanager')
 local Time=require('ui/time')
 local _=require('weread.lib.plugin_util').tr
@@ -59,6 +60,19 @@ function M.on_view_changed(host)
     local Context=require('weread.lib.source_context')
     if not current(host,owner) or not Context.same_location(owner.native_location,
         Context.location(owner.document,host.ui.view and host.ui.view.view_mode)) then M.cancel(host) end
+end
+
+function M.network_disconnected(host)
+    local owner=host._cached_book_search_owner
+    local job=owner and owner.job
+    local download=owner and owner.download
+    local fetching=job and job.fetching_catalog
+    if not fetching and not (download and download.confirm) then return end
+    if not current(host,owner) then M.cancel(host);return end
+    -- The result menu is still underneath the busy dialog or confirmation.
+    -- Leave its items and focus in place when the online action is interrupted.
+    if fetching then stop(host,owner) else stop_download(host,owner) end
+    host:showTransientInfo(_('Connection interrupted. You can still use downloaded search results.'),2)
 end
 
 local function nonempty_path(value)
@@ -746,7 +760,7 @@ end
 fetch_catalog=function(host,owner)
     if not current(host,owner) or not (owner.catalog_missing or owner.catalog_from_download)
         or owner.job or owner.navigation or owner.download then return end
-    if not host:isNetworkOnline() then host:showOffline(_('Loading chapter list...'));return end
+    if not NetworkLink.available(host) then host:showOffline(_('Loading chapter list...'));return end
     if not host:requireLogin(true,false) or not current(host,owner) then return end
     local WorkerSettings=require('weread.lib.worker_settings')
     local fingerprint=WorkerSettings.fingerprint(host.settings)
@@ -755,7 +769,7 @@ fetch_catalog=function(host,owner)
     end)
     if not made or not worker then host:showInfo(_("Could not load this book's chapter list."));return end
     owner.catalog_worker=worker
-    local job={};owner.job=job
+    local job={fetching_catalog=true};owner.job=job
     host:showBusy(_('Loading chapter list...'),function()
         if owner.job==job then stop(host,owner);render(host,owner) end
     end)
@@ -829,7 +843,7 @@ end
 
 download_missing=function(host,owner)
     if not current(host,owner) or not owner.catalog or owner.catalog_from_download or owner.download then return end
-    if not host:isNetworkOnline() then host:showOffline(_('Download full book'));return end
+    if not NetworkLink.available(host) then host:showOffline(_('Download full book'));return end
     local download={};owner.download=download
     local confirm
     confirm=require('ui/widget/confirmbox'):new{
@@ -842,7 +856,7 @@ download_missing=function(host,owner)
         ok_callback=function()
             if owner.download~=download or not current(host,owner) or download.confirm~=confirm then return end
             download.confirm=nil;Popup.close(owner.menu)
-            if not host:isNetworkOnline() then owner.download=nil;host:showOffline(_('Download full book'));render(host,owner);return end
+            if not NetworkLink.available(host) then owner.download=nil;host:showOffline(_('Download full book'));return end
             local book=host.settings:get_book(owner.id)
             local ok,path=pcall(function() return require('weread.lib.content').book_epub_path(host.settings,book,'full') end)
             if type(book)~='table' or not ok or not safe_destination(path,owner.file) then
@@ -850,7 +864,11 @@ download_missing=function(host,owner)
             end
             download.complete=function(success,saved_path)
                 if owner.download~=download then return end
-                if not success or saved_path~=path or not current(host,owner) then owner.download=nil;render(host,owner);return end
+                if not success or saved_path~=path or not current(host,owner) then
+                    owner.download=nil
+                    if success or saved_path~='network_unavailable' then render(host,owner) end
+                    return
+                end
                 local task
                 task=function()
                     if owner.task~=task then return end
@@ -895,7 +913,7 @@ download_missing=function(host,owner)
             download.confirm=nil;owner.download=nil;render(host,owner)
         end
     end
-    download.confirm=confirm;Popup.show(owner.menu,confirm);render(host,owner)
+    download.confirm=confirm;Popup.show(owner.menu,confirm)
 end
 
 function M.open(host,id,chapters,initial_keyword,native_entry,online_owner)
