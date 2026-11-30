@@ -216,5 +216,29 @@ expect(M.start(host,book,large_hint,{'/chapter.epub'}),'large chapter verificati
 book.cached_chapters={ [9007199254740992]='/chapter.epub' }
 worker:complete()
 expect(not host.opened and not host._unindexed_resume_job,'rounded numeric key kept a stale chapter verification alive')
+
+local Task=require('weread.lib.chapter_link_worker')
+local original_read=Task.read
+local digest=string.rep('e',64)
+local link_hint=assert(Hint.make({book_id='41',chapter_uid='2',file_id=identity,render_sha256=digest,
+    upload_verified=false},'41',owner,epoch))
+book={book_id='41',cached_chapters={['2']='/chapter.epub'},unindexed_resume=link_hint}
+local returned_digest=digest
+Task.read=function(path,id,uid,file_id)
+    assert(path=='/chapter.epub' and id=='41' and uid=='2' and file_id==identity and read_in_worker)
+    return {sha256=returned_digest}
+end
+expect(M.start(host,book,link_hint,{'/chapter.epub'}),'rendered chapter verification did not start')
+read_in_worker=true;matched=worker.task();read_in_worker=false
+worker.callback(matched)
+expect(host.opened=='/chapter.epub' and matched.valid,'a verified older EPUB was not selected')
+host.opened=nil;returned_digest=string.rep('f',64)
+expect(M.start(host,book,link_hint,{'/chapter.epub'}),'changed rendered chapter verification did not start')
+read_in_worker=true;matched=worker.task();read_in_worker=false
+worker.callback(matched)
+expect(not host.opened and not matched.valid and host._unindexed_resume_job.confirm,
+    'changed rendered chapter opened through the last offline link')
+M.cancel(host)
+Task.read=original_read
 Source.document_metadata=original_metadata
 print(('unindexed_resume_ui_spec: %d checks'):format(checks))

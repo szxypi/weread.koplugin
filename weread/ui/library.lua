@@ -3535,7 +3535,8 @@ local function resolve_cached_read(host,book,options,stamp)
         return {reason='resume_not_cached',uid=uid,resume_catalog=resume_catalog,resume_idx=resume_idx}
     end
     local Hint=require('weread.lib.unindexed_resume')
-    if cloud_hint and (not host.settings or not Hint.valid(cloud_hint,tostring(book_id),account,host.settings:get('auth_epoch',0))) then
+    if cloud_hint and (type(cloud_hint)~='table' or cloud_hint.schema~=1
+        or not host.settings or not Hint.valid(cloud_hint,tostring(book_id),account,host.settings:get('auth_epoch',0))) then
         cloud_hint=nil;hint=book.unindexed_resume
     end
     local hint_valid=not (options and options.skip_unindexed_resume) and hint and host.settings

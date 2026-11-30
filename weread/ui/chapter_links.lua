@@ -241,7 +241,8 @@ local function open(host,job,result,book)
                 or next_host.cloud_source_request then return false end
             -- A checked link or history position is usable without a progress mapping.
             resume=next_sync:begin_file_resume({partial_combined=result.combined and result.combined.partial,
-                preserve_unmapped_source=true})
+                combined_target_uid=result.combined and result.target_uid,
+                allow_missing_catalog=true,allow_missing_weights=true})
             if not resume then return false end
         end
         -- Native external URI fragments have already been decoded. The literal
@@ -255,7 +256,16 @@ local function open(host,job,result,book)
         if applied then
             History.restore(reader.link,job.destination,job.direction,departing,reader.link:getCurrentLocation())
         end
-        if resume then next_sync:finish_file_resume(resume,applied) end
+        if resume then
+            local chapter=applied and resume.local_only and not resume.preserve_only and {
+                book_id=job.book_id,chapter_uid=result.target_uid,file_id=result.target_file_id,
+                render_sha256=result.target_sha256,combined=result.combined and true or nil,upload_verified=false,
+            } or nil
+            local ok,saved=pcall(next_sync.finish_file_resume,next_sync,resume,applied,chapter)
+            if applied and (not ok or not saved) then
+                next_host:showTransientInfo(_('Reading position opened, but it could not be saved. Check storage before continuing.'),4)
+            end
+        end
         if not applied then next_host:showTransientInfo(_('Could not locate the linked text in this chapter.'),4) end
         return applied
     end

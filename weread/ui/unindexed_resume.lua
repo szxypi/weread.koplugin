@@ -15,10 +15,36 @@ local function account(host) return host.library_db and host.library_db:accountK
 local function epoch(host) return host.settings:get('auth_epoch',0) end
 local function same(a,b)
     if type(a)~='table' or type(b)~='table' then return false end
-    for _i,key in ipairs({'schema','book_id','chapter_uid','file_id','raw_sha256','basis','owner','auth_epoch'}) do
-        if a[key]~=b[key] then return false end
+    for key,value in pairs(a) do
+        if value~=b[key] then return false end
     end
+    for key in pairs(b) do if a[key]==nil then return false end end
     return true
+end
+local function verify_path(book,path,hint)
+    if hint.schema==2 then
+        local Task=require('weread.lib.chapter_link_worker')
+        local verified
+        if hint.combined then verified=Task.read_combined(book,path,hint.chapter_uid,hint.file_id)
+        else verified=Task.read(path,hint.book_id,hint.chapter_uid,hint.file_id) end
+        if verified and verified.sha256==hint.render_sha256 then return true,verified.combined end
+    else
+        local snapshot=Cache.snapshot(path,hint.book_id,hint.chapter_uid)
+        if snapshot and snapshot.identity.file_id==hint.file_id and snapshot.record.raw_sha256==hint.raw_sha256
+            and Source.coordinate_basis(snapshot.record.format)==hint.basis then return true end
+    end
+end
+
+local function verify_document(document,hint,combined)
+    if hint.schema==2 then
+        local matches=combined and Claims.document_matches(combined,document,hint.book_id)
+            or not combined and Claims.document_single(document,hint.book_id,hint.chapter_uid)
+        local identity=matches and require('weread.lib.book_file_identity').read_document(document,hint.book_id)
+        return identity and identity.file_id==hint.file_id and identity
+    end
+    local snapshot=Source.document_metadata(document,hint.book_id,hint.chapter_uid)
+    if snapshot and snapshot.identity.file_id==hint.file_id and snapshot.record.raw_sha256==hint.raw_sha256
+        and Source.coordinate_basis(snapshot.record.format)==hint.basis then return snapshot.identity end
 end
 local function mapped_paths(book,uid)
     local preferred,alternate=Access.cached_chapter_candidates(book.cached_chapters,uid)
@@ -59,14 +85,16 @@ function M.start(host,book,hint,paths,options)
     local cloud=type(options)=='table' and options.cloud_view==true and id:sub(1,3)=='CB_'
     local field=cloud and 'cb_cloud_view_resume' or 'unindexed_resume'
     local owner=account(host);local auth_epoch=epoch(host)
-    if not Hint.valid(hint,id,owner,auth_epoch) or type(paths)~='table' or #paths<1 or #paths>3 then return false end
+    if not Hint.valid(hint,id,owner,auth_epoch) or cloud and hint.schema~=1
+        or type(paths)~='table' or #paths<1 or #paths>3 then return false end
     local candidates={}
     for _i,path in ipairs(paths) do
         if type(path)~='string' or path=='' or #path>4096 or path:find('[%z%c]') then return false end
         candidates[#candidates+1]=path
     end
     hint=Hint.make({book_id=hint.book_id,chapter_uid=hint.chapter_uid,file_id=hint.file_id,
-        raw_sha256=hint.raw_sha256,basis=hint.basis,upload_verified=false},id,owner,auth_epoch)
+        raw_sha256=hint.raw_sha256,basis=hint.basis,render_sha256=hint.render_sha256,combined=hint.combined,
+        upload_verified=false},id,owner,auth_epoch)
     local scope=Scope.capture(host,host.shelf_view)
     local auth=host.settings:get_auth_scope()
     local sync,document=host.progress_sync,host.ui and host.ui.document
@@ -132,11 +160,11 @@ function M.start(host,book,hint,paths,options)
         end
         for _i,path in ipairs(candidates) do
             local stamp=Open.stamp(path)
-            local snapshot=stamp and Cache.snapshot(path,id,hint.chapter_uid)
-            if snapshot and snapshot.identity.file_id==hint.file_id and snapshot.record.raw_sha256==hint.raw_sha256
-                and Source.coordinate_basis(snapshot.record.format)==hint.basis then
+            local verified,combined
+            if stamp then verified,combined=verify_path(book,path,hint) end
+            if verified then
                 if Open.stamp(path)~=stamp then return {changed=true,receipt=receipt} end
-                return {valid=true,path=path,stamp=stamp,receipt=receipt}
+                return {valid=true,path=path,stamp=stamp,receipt=receipt,combined=combined}
             end
         end
         return {valid=false,receipt=receipt}
@@ -201,16 +229,15 @@ function M.start(host,book,hint,paths,options)
                 or tostring(next_host:detectWeReadBook() or '')~=id or not next_host.progress_sync
                 or next_host.progress_sync.chapter_navigation_generation~=0 or next_host.progress_sync.pending_jump
                 or next_host.progress_sync.verified or next_host.cloud_source_request then return false end
-            local snapshot=Open.matches_opened_file(path,result.stamp)
-                and Source.document_metadata(opened_document,id,hint.chapter_uid)
-            if not snapshot or snapshot.identity.file_id~=hint.file_id or snapshot.record.raw_sha256~=hint.raw_sha256
-                or Source.coordinate_basis(snapshot.record.format)~=hint.basis then
+            local identity=Open.matches_opened_file(path,result.stamp)
+                and verify_document(opened_document,hint,result.combined)
+            if not identity then
                 next_host:showInfo(_('Could not verify the saved chapter. Search downloaded chapters again or choose another chapter.'))
                 return false
             end
             local began,frame=pcall(next_host.progress_sync.begin_file_resume,next_host.progress_sync,
                 {allow_missing_catalog=true,allow_missing_weights=not cloud,
-                    unweighted_combined=not cloud and (snapshot.identity.chapter_count or 0)>1})
+                    unweighted_combined=not cloud and (result.combined~=nil or (identity.chapter_count or 0)>1)})
             if not began or not frame then
                 next_host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return false
             end

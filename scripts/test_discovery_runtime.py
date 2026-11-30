@@ -71,6 +71,8 @@ def main():
     link_catalog.add_argument('--chapter-link-checkpoint-illustrations', action='store_true',
                               help='Repair a mapped link target with a missing illustration')
     parser.add_argument('--chapter-link-preflight', action='store_true', help='Exercise standalone archive link workers without navigation')
+    parser.add_argument('--chapter-link-unweighted-combined', action='store_true',
+                        help='Exercise link history and offline reopening with mixed chapter word counts')
     parser.add_argument('--cached-resume',action='store_true',help='Exercise multiple cached chapters and full-book reading')
     parser.add_argument('--combined-unweighted',choices=('all','mixed'),help='Exercise offline full-book selection with missing chapter word counts')
     parser.add_argument('--duplicate-chapter-titles',action='store_true',help='Exercise independently cached chapters with identical titles')
@@ -112,7 +114,7 @@ def main():
         parser.error('--chapter-link-scroll uses a separate fixture')
     if args.chapter_links and (args.chapter_link_preflight or args.footnotes or args.rich_footnotes or args.reading_flow or args.cached_resume):
         parser.error('--chapter-links uses a separate fixture')
-    if (args.chapter_link_checkpoint or args.chapter_link_checkpoint_catalog_only
+    if (args.chapter_link_checkpoint or args.chapter_link_checkpoint_catalog_only or args.chapter_link_unweighted_combined
             or args.chapter_link_legacy_catalog or args.chapter_link_checkpoint_illustrations) and not args.chapter_links:
         parser.error('chapter link checkpoint options require --chapter-links')
     if args.chapter_link_preflight and (args.footnotes or args.rich_footnotes or args.reading_flow or args.cached_resume):
@@ -254,6 +256,7 @@ def main():
     if args.chapter_link_checkpoint_catalog_only:environment['WEREAD_TEST_CHAPTER_LINK_CATALOG_ONLY']='1'
     if args.chapter_link_checkpoint_illustrations:environment['WEREAD_TEST_CHAPTER_LINK_ILLUSTRATIONS']='1'
     if args.chapter_link_legacy_catalog:environment['WEREAD_TEST_CHAPTER_LINK_LEGACY_CATALOG']=args.chapter_link_legacy_catalog
+    if args.chapter_link_unweighted_combined:environment['WEREAD_TEST_CHAPTER_LINK_UNWEIGHTED_COMBINED']='1'
     if args.download_pacing:environment['WEREAD_TEST_DOWNLOAD_PACING']='1'
     if args.download_rate_limit:environment['WEREAD_TEST_DOWNLOAD_RATE_LIMIT']='1'
     if args.download_interruption:environment['WEREAD_TEST_DOWNLOAD_INTERRUPTION']=args.download_interruption

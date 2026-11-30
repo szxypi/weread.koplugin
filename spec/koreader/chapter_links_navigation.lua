@@ -598,7 +598,9 @@ end,function()
     if missing_weights then
         local saved=assert(host.settings:get_book(book.bookId))
         local frame=host.progress_sync.file_resume
-        assert(frame and frame.anchor_only and not host.progress_sync:sync_now(), 'an unweighted link allowed progress sync')
+        assert(frame and frame.local_only and not host.progress_sync:sync_now(), 'an unweighted link allowed progress sync')
+        assert(saved.unindexed_resume and saved.unindexed_resume.schema==2 and saved.unindexed_resume.chapter_uid=='1',
+            'returning to the source did not select the exact offline EPUB')
         assert(saved.pending_upload_account==host.library_db:accountKey())
         for key,value in pairs(pending_without_weights) do
             assert(saved.pending_upload_position[key]==value, 'an unweighted link changed the pending position')
@@ -1102,12 +1104,107 @@ end,function()
         and saved.pending_upload_position.chapter_offset==expected,'quick close lost the exact offline position')
     receipts.offline_quick_close_keeps_pending_position=true
 end}
+if os.getenv('WEREAD_TEST_CHAPTER_LINK_UNWEIGHTED_COMBINED')=='1' then
+    UIManager:setRunForeverMode()
+    local FileManager=require('apps/filemanager/filemanager')
+    local pending={book_id=book.bookId,chapter_uid='4',chapter_idx=4,chapter_offset=13,percent=63}
+    local linked_anchor='#_doc_fragment_2_ 中'
+    local reopening_page
+    local function check_selection(uid,combined,anchor)
+        local plugin=reader.weread
+        local saved=assert(plugin.settings:get_book(book.bookId))
+        for key,value in pairs(pending) do
+            assert(saved.pending_upload_position[key]==value,'chapter link replaced the prior pending position')
+        end
+        assert(saved.pending_upload_account==plugin.library_db:accountKey())
+        local hint=assert(saved.unindexed_resume)
+        local identity=Identity.read_document(reader.document,book.bookId)
+        assert(hint.schema==2 and hint.chapter_uid==uid and hint.file_id==identity.file_id and not hint.raw_sha256,
+            'the verified link was not selected for offline reopening')
+        local frame=assert(plugin.progress_sync.file_resume)
+        assert(frame.local_only and (frame.unweighted_combined==true)==combined and not plugin.progress_sync.verified)
+        assert(reader.document:isXPointerInCurrentPage(anchor),'the linked text is missing from the current page')
+    end
+    local function reopen_from_home()
+        reopening_page=reader:getCurrentPage()
+        reader:onClose(false)
+        if not FileManager.instance then FileManager:showFiles(home) end
+        local plugin=assert(FileManager.instance.weread)
+        plugin:showHome()
+        local view=assert(plugin.shelf_view)
+        local row
+        for _,item in ipairs(view.books) do if item.bookId==book.bookId then row=item;break end end
+        UIManager:forceRePaint()
+        view.on_select(assert(row,'the last linked book is missing from Home'))
+    end
+    local unweighted_steps={function()
+        Library.getChapters=read_chapters
+        cold_open=false
+        local fresh=require('weread.lib.settings'):new()
+        local books=fresh:get('books',{})
+        local saved=assert(books[book.bookId])
+        chapters[1].wordCount,chapters[2].wordCount=0,0
+        saved.chapters=chapters
+        saved.cached_full_book=full_path
+        saved.cached_chapters['1'],saved.cached_chapters['2']=path,nil
+        fresh:set('books',books);assert(fresh:flush())
+        assert(Content.save_catalog_cache({json_encode=function(_,value) return json.encode(value) end},fresh,saved,chapters))
+        assert(Library:new(fresh):putChapters(book.bookId,chapters))
+        reader=ReaderUI:new{dimen=Screen:getSize(),document=Registry:openDocument(path)}
+        UIManager:show(reader)
+    end,function()
+        if not arrived(path) then return false end
+        local plugin=reader.weread
+        assert(plugin.settings:patch_reading_state(book.bookId,{pending_upload_position=pending,
+            pending_upload_account=plugin.library_db:accountKey()}))
+        reader.rolling:onGotoXPointer(origin)
+        tap(1)
+    end,function()
+        if not arrived(full_path) then return false end
+        check_selection('2',true,linked_anchor)
+        backward()
+    end,function()
+        if not arrived(path) then return false end
+        check_selection('1',false,origin)
+        assert(reader.link:onGoForwardLink())
+    end,function()
+        if not arrived(full_path) then return false end
+        check_selection('2',true,linked_anchor)
+        assert(not reader.weread.progress_sync:sync_now(),'mixed chapter counts let a link sync the wrong chapter')
+        while UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
+        backward()
+    end,function()
+        if not arrived(path) then return false end
+        check_selection('1',false,origin)
+        reopen_from_home()
+    end,function()
+        if not arrived(path) or not reader.weread.progress_sync.file_resume then return false end
+        check_selection('1',false,origin)
+        assert(reader:getCurrentPage()==reopening_page)
+        reader.rolling:onGotoXPointer(origin)
+        tap(1)
+    end,function()
+        if not arrived(full_path) then return false end
+        check_selection('2',true,linked_anchor)
+        reopen_from_home()
+    end,function()
+        if not arrived(full_path) or not reader.weread.progress_sync.file_resume then return false end
+        check_selection('2',true,linked_anchor)
+        assert(reader:getCurrentPage()==reopening_page)
+        receipts.unweighted_combined_link_history_and_reopen=true
+    end}
+    for _,step in ipairs(unweighted_steps) do steps[#steps+1]=step end
+end
 local failure,index,started=nil,1,os.time()
+local function stop()
+    UIManager:unsetRunForeverMode()
+    UIManager:quit()
+end
 local function advance()
-    if not steps[index] then UIManager:quit();return end
-    if os.time()-started>105 then failure='step timeout ' .. index;UIManager:quit();return end
+    if not steps[index] then stop();return end
+    if os.time()-started>105 then failure='step timeout ' .. index;stop();return end
     local ok,value=xpcall(steps[index],debug.traceback)
-    if not ok then failure='step ' .. index .. ': ' .. value;UIManager:quit();return end
+    if not ok then failure='step ' .. index .. ': ' .. value;stop();return end
     if value~=false then index=index+1;started=os.time() end
     UIManager:scheduleIn(index==2 and .76 or 0.3,advance)
 end
