@@ -131,6 +131,13 @@ function M:read(record)
     end)
 end
 
+function M:matches(record)
+    if not valid_identity(record) then return false end
+    return run(self,false,function(db)
+        return query(db,'SELECT 1 FROM recovery WHERE id=? AND revision=?',first,record.id,record.revision)~=nil
+    end)==true
+end
+
 function M:remove(record)
     if not valid_identity(record) or not self:exists() then return false end
     return run(self,true,function(db)

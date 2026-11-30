@@ -37,7 +37,8 @@ expect(restored.content==staged.content and restored.token==false and #assert(ba
     'a fresh backup store did not recover the exact text')
 restored.content='Updated checkpoint'
 local checkpoint2=assert(backup:put(restored))
-expect(not backup:put(restored) and not backup:remove(checkpoint) and not backup:read(checkpoint),
+expect(not backup:put(restored) and not backup:remove(checkpoint) and not backup:matches(checkpoint)
+    and backup:matches(checkpoint2) and not backup:read(checkpoint),
     'a stale checkpoint was modified or removed')
 local recovered=assert(store:save_draft(staged.book_id,staged.operation,staged.reference_id,
     staged.base_hash,'Edited after recovery',false,checkpoint2))

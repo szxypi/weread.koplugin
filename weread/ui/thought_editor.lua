@@ -8,6 +8,7 @@ local NetworkLink=require('weread.lib.network_link')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local DRAFT_RESULT_LIMIT=6*Contract.MAX_CONTENT+8192 -- JSON escaping and bounded draft metadata.
+local RECOVERY_SAVED='Recovery copy saved. Open Local thought drafts to recover the text.'
 -- Reserve a slot while input is open, so closing a widget can always keep its
 -- text after a failed write. Slots survive ReaderUI/FileManager replacement.
 local recovery_slots={}
@@ -50,7 +51,7 @@ local function save(ctx,text)
     if not draft then return false end
     ctx.draft,ctx.text,ctx.saved_input=draft,text,text
     if checkpoint then recovery_store(ctx):remove(checkpoint) end
-    if slot then slot.content=nil;slot.id=nil;slot.revision=nil end
+    if slot then slot.content=nil;slot.id=nil;slot.revision=nil;slot.checkpoint_text=nil end
     if ctx.draft_only or ctx.reference.selection then drafts_changed(ctx.host,book_id) end
     return true
 end
@@ -58,22 +59,30 @@ local function save_input_changes(ctx,text)
     if text==ctx.saved_input then return true end
     return save(ctx,text)
 end
+local function checkpoint_recovery(ctx,text,reason)
+    local slot=ctx.recovery_slot
+    if reason=='invalid_content' or not slot or not slot.account then return false end
+    slot.content=text
+    slot.book_id,slot.operation,slot.reference_id,slot.base_hash=draft_book(ctx),ctx.operation,ctx.reference_id,ctx.base_hash
+    slot.token=ctx.draft and ctx.draft.token or false
+    if not local_current(ctx) then return false end
+    local recovery=recovery_store(ctx)
+    if text~=slot.checkpoint_text or not recovery:matches(slot) then
+        local saved_copy=recovery:put(slot)
+        if not saved_copy then return false end
+        slot.id,slot.revision,slot.checkpoint_text=saved_copy.id,saved_copy.revision,text
+    end
+    slot.content=nil
+    return true
+end
 local function save_on_close(ctx,input)
     local text=input:getInputText()
     local saved,reason=save_input_changes(ctx,text)
     local slot=ctx.recovery_slot
-    if not saved and reason~='invalid_content' and slot and slot.account then
-        slot.content=text
-        slot.book_id,slot.operation,slot.reference_id,slot.base_hash=draft_book(ctx),ctx.operation,ctx.reference_id,ctx.base_hash
-        slot.token=ctx.draft and ctx.draft.token or false
-        local saved_copy=local_current(ctx) and recovery_store(ctx):put(slot)
-        if saved_copy then
-            slot.content=nil
-            ctx.host:showInfo(_('Recovery copy saved. Open Local thought drafts to recover the text.'))
-        else
-            ctx.host:showInfo(_('Draft could not be saved. Open Local thought drafts to recover the text before exiting KOReader.'))
-        end
-    end
+    if saved or reason=='invalid_content' or not slot or not slot.account then return end
+    local recovered=checkpoint_recovery(ctx,text,reason)
+    ctx.host:showInfo(_(recovered and RECOVERY_SAVED
+        or 'Draft could not be saved. Open Local thought drafts to recover the text before exiting KOReader.'))
 end
 local function cancel_drafts_read(ctx)
     local job=ctx.draft_job
@@ -136,11 +145,14 @@ function M.suspend(host,owner)
     if not ctx.input or ctx.dialog~=ctx.input or not alive(ctx) or not local_current(ctx) then
         M.cancel(host,owner);return false
     end
-    if save_input_changes(ctx,ctx.input:getInputText()) then
+    local text=ctx.input:getInputText()
+    local saved,reason=save_input_changes(ctx,text)
+    if saved then
         done(ctx);return false
     end
-    -- Keep the live input only when its local checkpoint failed. The input
-    -- phase has no remote operation, and its source stays pinned as usual.
+    checkpoint_recovery(ctx,text,reason)
+    -- The live input keeps its source pinned until the primary save succeeds
+    -- or the editor closes. The fallback copy is only for local recovery.
     ctx.suspended=true
     return true
 end
@@ -151,10 +163,14 @@ function M.wake(host,owner)
     if not alive(ctx) or not local_current(ctx) or not Popup.current(owner.menu,ctx.input) then
         done(ctx);return
     end
-    local saved,reason=save_input_changes(ctx,ctx.input:getInputText())
-    if not saved and not ctx.close_prompt then
-        host:showInfo(_(reason=='invalid_content' and 'Thought draft text is empty or invalid.'
-            or 'Could not save this draft. It may have changed elsewhere, or storage is full.'))
+    local text=ctx.input:getInputText()
+    local saved,reason=save_input_changes(ctx,text)
+    if not saved then
+        local recovered=checkpoint_recovery(ctx,text,reason)
+        if not ctx.close_prompt then
+            host:showInfo(_(recovered and RECOVERY_SAVED or reason=='invalid_content' and 'Thought draft text is empty or invalid.'
+                or 'Could not save this draft. It may have changed elsewhere, or storage is full.'))
+        end
     end
 end
 local function message(ctx,key)
@@ -183,8 +199,15 @@ local function reload(ctx)
 end
 local function submit(ctx)
     if not alive(ctx) then return end
-    if ctx.operation~='delete' and not save(ctx,ctx.input:getInputText()) then
-        ctx.host:showInfo(_('Enter thought text, then save a local draft before submitting. Draft storage may be full.'));return
+    if ctx.operation~='delete' then
+        local text=ctx.input:getInputText()
+        local saved,reason=save(ctx,text)
+        if not saved then
+            local recovered=checkpoint_recovery(ctx,text,reason)
+            ctx.host:showInfo(_(recovered and 'Recovery copy saved. Save the local draft before submitting.'
+                or 'Enter thought text, then save a local draft before submitting. Draft storage may be full.'))
+            return
+        end
     end
     if not NetworkLink.available(ctx.host) then
         if ctx.operation=='delete' then done(ctx);ctx.host:showOffline(_('Thought'))
@@ -239,8 +262,14 @@ local function show_input(ctx,title,input,recovery)
     local function valid() return not ctx.suspended and alive(ctx) and Popup.current(ctx.owner.menu,dialog) end
     local buttons={{id='save_thought_draft',text=_('Save local draft'),callback=function()
         if not valid() then return end
-        if save(ctx,dialog:getInputText()) then message(ctx,'Thought draft saved on this device.')
-        else ctx.host:showInfo(_('Could not save this draft. It may have changed elsewhere, or storage is full.')) end
+        local text=dialog:getInputText()
+        local saved,reason=save(ctx,text)
+        if saved then message(ctx,'Thought draft saved on this device.')
+        else
+            local recovered=checkpoint_recovery(ctx,text,reason)
+            ctx.host:showInfo(_(recovered and RECOVERY_SAVED
+                or 'Could not save this draft. It may have changed elsewhere, or storage is full.'))
+        end
     end}}
     if not ctx.draft_only then
         buttons[#buttons+1]={id='submit_thought',text=_('Continue'),callback=function()
@@ -250,11 +279,14 @@ local function show_input(ctx,title,input,recovery)
     buttons[#buttons+1]={id='close',text=_('Close'),callback=function()
         if not valid() or ctx.close_prompt then return end
         if not local_current(ctx) then done(ctx);return end
-        local saved,reason=save_input_changes(ctx,dialog:getInputText())
+        local text=dialog:getInputText()
+        local saved,reason=save_input_changes(ctx,text)
         if saved then done(ctx);return end
+        local has_copy=slot.id and recovery_store(ctx):matches(slot)
         local prompt
         prompt=require('ui/widget/confirmbox'):new{
-            text=_(reason=='invalid_content' and 'Thought draft text is empty or invalid.'
+            text=_(has_copy and 'Discard the recovery copy and the unsaved text?'
+                or reason=='invalid_content' and 'Thought draft text is empty or invalid.'
                 or 'Could not save this draft. It may have changed elsewhere, or storage is full.'),
             cancel_text=_('Keep editing'),
             ok_text=_('Discard unsaved changes'),
@@ -705,6 +737,7 @@ local function show_recoveries(ctx,previews,saved)
                         end
                     end
                     slot.account=owner.account;slot.data_dir=host.settings.data_dir
+                    slot.checkpoint_text=slot.content
                     recovery_slots[#recovery_slots+1]=slot
                     open_recovery(slot)
                 end)

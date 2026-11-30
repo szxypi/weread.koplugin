@@ -385,12 +385,32 @@ if input.mode:find('^selection_direct') then
                         local Recovery=require('weread.lib.thought_recovery_store')
                         local backup=Recovery:new(host.settings.data_dir,host.library_db:accountKey())
                         local locked=assert(host.library_db:open());locked:exec('BEGIN IMMEDIATE')
+                        local journal=require('weread.lib.thought_edit_store'):new(host.library_db,host.client)
                         local body=restart_draft_text()
-                        owner.editor.input:setInputText(body)
-                        reader:onClose(false)
-                        locked:exec('ROLLBACK');locked:close()
+                        local editor=owner.editor.input
+                        local manual='Standalone manual checkpoint 😀\nSecond line.'
+                        editor:setInputText(manual)
+                        tap('save_thought_draft')
+                        local initial=assert(backup:previews());assert(#initial==1)
+                        assert(backup:read(initial[1]).content==manual and owner.editor.input==editor
+                            and host.checked_message==tr('Recovery copy saved. Open Local thought drafts to recover the text.'))
+                        tap('submit_thought')
+                        local after_continue=assert(backup:previews());assert(#after_continue==1)
+                        assert(backup:matches(initial[1]) and owner.editor.input==editor
+                            and host.checked_message==tr('Recovery copy saved. Save the local draft before submitting.'))
+                        editor:setInputText('');tap('save_thought_draft')
+                        assert(backup:matches(initial[1]) and backup:read(initial[1]).content==manual)
+                        editor:setInputText(body)
+                        host:onSuspend()
                         local previews=assert(backup:previews());assert(#previews==1)
-                        assert(backup:read(previews[1]).content==body and not Reader.instance)
+                        assert(previews[1].id==initial[1].id and previews[1].revision==initial[1].revision+1
+                            and backup:read(previews[1]).content==body and owner.editor.input==editor)
+                        host:onResume()
+                        assert(backup:matches(previews[1]) and #assert(backup:previews())==1 and owner.editor.input==editor)
+                        assert(Reader.instance==reader and #assert(journal:drafts())==0)
+                        locked:exec('ROLLBACK');locked:close()
+                        -- The process exits with the editor open. A separate
+                        -- KOReader process uses the file manager to restore it.
                         print('WEREAD_POSITION_READER='..json.encode{ok=true,mode=input.mode})
                         return
                     end
@@ -431,6 +451,11 @@ if input.mode:find('^selection_direct') then
                         assert(recovery:getInputText()==body and not recovery.button_table:getButtonById('submit_thought'))
                         assert(recovery.button_table:getButtonById('save_thought_draft')):onTapSelectButton()
                         assert(notebook.editor.input==recovery and not journal:draft(key),'a failed retry lost the recovery text')
+                        assert(recovery.button_table:getButtonById('close')):onTapSelectButton()
+                        local keep=assert(notebook.editor.close_prompt)
+                        assert(keep.text==tr('Discard the recovery copy and the unsaved text?'))
+                        keep:onClose()
+                        assert(notebook.editor.input==recovery and recovery:getInputText()==body)
                         Store.save_draft=write_draft
                         local newer=assert(journal:save_draft(owner.id,'create',owner.reference.bookmarkId,
                             base_hash,'Newer draft in SQLite',false))

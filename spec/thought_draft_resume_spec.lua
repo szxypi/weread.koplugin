@@ -216,7 +216,8 @@ expect(owner.editor.input==current_input and state.saved_body=='Added before sus
 Editor.wake(host,owner)
 expect(not Editor.suspend(host,owner) and not owner.editor and state.saves==4,
     'another wake or suspend rewrote the unchanged input')
-host,owner,current=fixture();resume_loaded(host,owner,current);state.save_failed=true
+host,owner,current=fixture();host.settings.data_dir='/suspend-switch-profile'
+resume_loaded(host,owner,current);state.save_failed=true
 owner.editor.input.input='Private unsaved edit'
 expect(Editor.suspend(host,owner),'unsaved edit was not retained during suspend')
 state.save_failed=false
