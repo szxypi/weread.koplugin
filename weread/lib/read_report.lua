@@ -471,7 +471,7 @@ function ReadReport:_tick(generation, task)
             self:_schedule_next(generation, task)
             return
         end
-        if self.job then
+        if self.job or self.position_job then
             -- Previous report is still in flight; keep the cadence and let
             -- the poller reschedule once it completes.
             self:_schedule_next(generation, task)
@@ -613,7 +613,10 @@ function ReadReport:_auth_fingerprint()
 end
 
 function ReadReport:_context_fingerprint(book_id)
-    local book = book_record(self.settings:get("books", {}), book_id) or {}
+    local book
+    if self.settings.get_book then book=self.settings:get_book(book_id,true) end
+    if not book then book=book_record(self.settings:get("books", {}), book_id) end
+    book=book or {}
     local parts = {}
     for _i, field in ipairs(CONTEXT_FIELDS) do
         parts[#parts + 1] = field .. "=" .. tostring(book[field])
@@ -833,6 +836,7 @@ function ReadReport:_context_snapshot(book)
 end
 
 function ReadReport:_persist_context(book_id, snapshot)
+    if self._position_worker then return end
     if self.settings.patch_reading_state and self.settings:get_book(book_id) then
         local patch={}
         for _i,field in ipairs(CONTEXT_FIELDS) do
@@ -1176,13 +1180,10 @@ function ReadReport:_build_context(book_id, force, book)
     book.read_session_id = self.session_id
     if force or type(book.chapters) ~= "table" or #book.chapters == 0 then
         local chapters = Content.fetch_catalog(self.client, book)
-        local cache_ok, cache_err = Content.save_catalog_cache(
-            self.client, self.settings, book, chapters)
-        if not cache_ok then
-            log("warn", "save chapter catalog cache failed:", tostring(cache_err))
-        end
-        if self.library_db then
-            self.library_db:putChapters(book_id, chapters)
+        if not self._position_worker then
+            local cache_ok, cache_err = Content.save_catalog_cache(self.client, self.settings, book, chapters)
+            if not cache_ok then log("warn", "save chapter catalog cache failed:", tostring(cache_err)) end
+            if self.library_db then self.library_db:putChapters(book_id, chapters) end
         end
     end
     if type(book_id)~='string' or book_id:sub(1,3)~='CB_' then self:_merge_remote_progress(book_id, book) end
@@ -1217,8 +1218,10 @@ function ReadReport:ensure_context(book_id, force)
         error("cookie not configured")
     end
 
-    local books = self.settings:get("books", {})
-    local book = book_record(books, book_id) or {
+    local books,book
+    if self._position_worker then book=self.settings:get_book(book_id)
+    else books=self.settings:get('books',{});book=book_record(books,book_id) end
+    book = book or {
         book_id = book_id,
         title = self.current_book_title or book_id,
     }

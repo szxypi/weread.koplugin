@@ -98,6 +98,7 @@ function ProgressSync:new(options)
         is_retained_chapter = options.is_retained_chapter,
         run_online = options.run_online,
         upload_position = options.upload_position,
+        dispatch_cb_position = options.dispatch_cb_position,
         prepare_upload = options.prepare_upload,
         freeze_close = options.freeze_close,
         prepare_closed = options.prepare_closed,
@@ -167,6 +168,15 @@ function ProgressSync:_invalidate_pull()
         SourceWait.cancel(self,job)
         self:cancel_remote_fetch(job)
         if job.cancel_catalog then job.cancel_catalog() end
+    end
+end
+
+function ProgressSync:_abandon_upload()
+    local job=self.upload_job
+    self.upload_job,self.uploading=nil,false
+    if job and job.cancel then
+        job.cancel()
+        if job.plan and job.plan.release then job.plan.release() end
     end
 end
 
@@ -293,7 +303,7 @@ function ProgressSync:_begin_source_transition(reason)
     self:begin_local_navigation()
     self.cb_cloud_view_target=nil
     local id=tostring(self.detect_book() or '')
-    if self.upload_job and self.upload_job.book_id==id then self.upload_job,self.uploading=nil,false end
+    if self.upload_job and self.upload_job.book_id==id then self:_abandon_upload() end
     self:_clear_verified(reason)
     self.dirty,self.state=false,'unverified'
 end
@@ -401,7 +411,7 @@ function ProgressSync:on_account_changed()
     self.account_generation = self.account_generation + 1
     self.generation = self.generation + 1
     self:_invalidate_pull()
-    self.upload_job, self.uploading = nil, false
+    self:_abandon_upload()
     self.pending_jump, self.document_context = nil, nil
     self.remote_anchor, self.source_anchor = nil, nil
     self._suspend_pending_upload = nil
@@ -978,7 +988,7 @@ end
 
 function ProgressSync:_discard_pending_upload(book_id)
     if self.upload_job and self.upload_job.book_id == book_id then
-        self.upload_job, self.uploading = nil, false
+        self:_abandon_upload()
     end
     if self.source_dispatch then self.source_dispatch:resolve(book_id) end
     local saved = self.get_book(book_id) or {}
@@ -1009,7 +1019,7 @@ function ProgressSync:_apply_remote(remote, context, options)
     -- failed engine navigation or chapter download must not lose this checkpoint.
     self:checkpoint_local("cloud_navigation")
     if self.upload_job and self.upload_job.book_id == context.book_id then
-        self.upload_job, self.uploading = nil, false
+        self:_abandon_upload()
     end
     self:_clear_verified("cloud_navigation")
     self.dirty = false
@@ -1149,8 +1159,8 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
     local function current()
         if self.upload_job ~= job then return false end
         if self:_account_current(scope) and (not interval_cycle or self.interval:current(interval_cycle)) then return true end
-        if job.plan and job.plan.release then job.plan.release() end
-        self.upload_job, self.uploading = nil, false
+        if not job.cancel and job.plan and job.plan.release then job.plan.release() end
+        self:_abandon_upload()
         return false
     end
     local attempts = 0
@@ -1179,10 +1189,10 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
             return
         end
         self.upload_job, self.uploading = nil, false
-        local defer_first=cb_first and job.dispatch and not (type(outcome)=='table'
+        local defer_dispatch=(cb_first or job.background_cb) and job.dispatch and not (type(outcome)=='table'
             and outcome.enter_attempted==false and outcome.report_attempted==false)
-        local owned=not job.dispatch or defer_first and self.source_dispatch:owns(job.dispatch)
-            or not defer_first and self.source_dispatch:finish(job.dispatch,type(outcome)=='table' and outcome or nil)
+        local owned=not job.dispatch or defer_dispatch and self.source_dispatch:owns(job.dispatch)
+            or not defer_dispatch and self.source_dispatch:finish(job.dispatch,type(outcome)=='table' and outcome or nil)
         if job.plan and job.plan.release then job.plan.release() end
         if not owned then
             if self:_session_current(scope) then self.verified,self.dirty,self.state=false,true,'unverified' end
@@ -1252,7 +1262,7 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
             if initial_remote then
                 patch.verified_at,patch.verified_source=self.now(),'first_sync_confirmed'
             end
-            if job.plan and (job.plan.transport=='native_position' or cb_first) then
+            if job.plan and (job.plan.transport=='native_position' or cb_first or job.background_cb) then
                 local saved=pcall(self._persist,self,book_id,patch)
                 if not saved then
                     -- Keep the native verified receipt: the sender accepts it
@@ -1263,7 +1273,7 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
                     self.dirty,self.state=true,'error'
                     pcall(self.notify,cb_first and 'upload_initial_save_failed' or 'upload_local_save_failed',
                         {acknowledged=outcome.acknowledged==true})
-                    if cb_first then return end
+                    if cb_first or job.background_cb then return end
                     error('native_position/local_save_failed',0)
                 end
             else self:_persist(book_id, patch) end
@@ -1277,13 +1287,14 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
                 self.last_uploaded_position = copy(position)
                 if type(patch.last_remote_position)=='table' then self.remote_position=copy(patch.last_remote_position) end
                 if cb_authorized then
-                    if cb_first then
+                    if cb_first or job.background_cb then
                         local marked=pcall(self._mark_verified,self,book_id,'cb_upload_confirmed',position,self.remote_position,
                             (moved or not unchanged) and live or nil)
                         if not marked or not self.verified then
                             self.interval:halt();self.verified,self.verified_at,self.verified_reason=false,nil,'local_save_failed'
                             self.dirty,self.state=true,'error'
-                            if show_result then pcall(self.notify,'upload_initial_save_failed',{acknowledged=true}) end
+                            if show_result then pcall(self.notify,cb_first and 'upload_initial_save_failed' or 'upload_local_save_failed',
+                                {acknowledged=true}) end
                             return
                         end
                     else self:_mark_verified(book_id,'cb_upload_confirmed',position,self.remote_position,
@@ -1299,7 +1310,7 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
                     self.state = self.verified and "verified" or "unverified"
                 end
             end
-            if defer_first and not self.source_dispatch:finish(job.dispatch,outcome) then
+            if defer_dispatch and not self.source_dispatch:finish(job.dispatch,outcome) then
                 self.verified,self.dirty,self.state=false,true,'unverified'
                 self.interval:halt()
                 if show_result and active then self.notify('upload_failed',{error='upload_readback_unconfirmed'}) end
@@ -1312,7 +1323,8 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
             if show_result and active then
                 self.notify("upload_success", { position = position })
             end
-            if interval_cycle then self.interval:finish(interval_cycle) else self.interval:refresh() end
+            if interval_cycle and self.interval.cycle==interval_cycle then self.interval:finish(interval_cycle)
+            else self.interval:refresh() end
             return
         end
         local error_message = ok and type(outcome) == "table"
@@ -1420,9 +1432,30 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
             if not ok or not started then finish(true,false,{error=reason_ or 'source_position_changed',error_kind='position'}) end
             return
         end
+        if cb_authorized and self.dispatch_cb_position then
+            job.background_cb=true
+            local function live()
+                return current() and self.is_online() and (close_token or self:_session_current(scope)
+                    and scope.navigation_generation==self.navigation_generation)
+            end
+            local called,cancel=pcall(self.dispatch_cb_position,book_id,copy(job.plan.position),job.plan,live,
+                function() return self.source_dispatch:owns(job.dispatch) end,
+                function(ok,accepted,outcome)
+                    job.cancel=nil
+                    if not pcall(finish,ok,accepted,outcome) and self:_session_current(scope) then
+                        self:_clear_verified('local_save_failed',true)
+                        self.state='error'
+                        self.notify('local_checkpoint_failed')
+                    end
+                end)
+            if not called then finish(true,false,{error_kind='unconfirmed'})
+            elseif self.upload_job==job then job.cancel=cancel end
+            return
+        end
         finish(pcall(self.upload_position, book_id, copy(job.plan and job.plan.position or position), 0, job.plan))
     end
-    local started = self.run_online("progress_upload", attempt,interval_cycle and {silent_offline=true} or nil)
+    local started = self.run_online("progress_upload", attempt,
+        {silent_offline=interval_cycle~=nil,link_only=cb_authorized and self.dispatch_cb_position~=nil})
     if not started and self.upload_job == job then
         self.upload_job, self.uploading = nil, false
         self.state = "offline"
@@ -1734,7 +1767,7 @@ function ProgressSync:_pull(options)
         retry_token = self.pull_retry_token
         local book_id = tostring(self.detect_book() or "")
         if self.upload_job and self.upload_job.book_id == book_id then
-            self.upload_job, self.uploading = nil, false
+            self:_abandon_upload()
         end
         -- A new comparison replaces the previous decision, including when the
         -- server returns malformed/foreign data. Keep the local checkpoint.
@@ -1952,7 +1985,7 @@ function ProgressSync:on_reader_ready()
     if self.upload_job and self.upload_job.book_id == tostring(self.detect_book() or "") then
         -- A reopened copy/chapter of this book owns its next cloud comparison.
         -- Closing another book may still finish its independent final upload.
-        self.upload_job, self.uploading = nil, false
+        self:_abandon_upload()
     end
     local generation = self.generation
     local navigation_generation = self.navigation_generation
@@ -2121,7 +2154,7 @@ function ProgressSync:checkpoint_for_lifecycle(reason, source_position)
     self.lifecycle_checkpoint_pending = true
     self.navigation_generation = self.navigation_generation + 1
     self:_invalidate_pull()
-    self.upload_job, self.uploading = nil, false
+    self:_abandon_upload()
     self:_clear_verified("local_checkpoint_failed", true)
     self.state = "unverified"
     log("warn", "could not save local reading checkpoint:", reason)
@@ -2193,7 +2226,7 @@ function ProgressSync:on_suspend(source_position)
     end
     self:_invalidate_pull()
     self._suspend_pending_upload = self.uploading == true
-    self.upload_job, self.uploading = nil, false
+    self:_abandon_upload()
     self.suspended_at = self.now()
     if position and self.dirty then self._suspend_pending_upload = true end
 end
@@ -2206,7 +2239,7 @@ function ProgressSync:on_network_disconnected()
     -- Invalidate cloud work without dropping the reader's cached chapter action.
     self.navigation_generation = self.navigation_generation + 1
     self:_invalidate_pull()
-    self.upload_job, self.uploading = nil, false
+    self:_abandon_upload()
     self:_clear_verified("network_disconnected", self.lifecycle_checkpoint_pending)
     self.network_disconnected, self.state = true, "offline"
     return true

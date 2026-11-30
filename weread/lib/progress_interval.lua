@@ -24,8 +24,11 @@ function M:halt()
     self.scheduled=nil
     local job=self.sync.upload_job
     if cycle and job and job.interval_cycle==cycle then
-        self.sync.upload_job,self.sync.uploading=nil,false
-        if job.plan and job.plan.release then job.plan.release() end
+        if job.cancel then self.sync:_abandon_upload()
+        else
+            self.sync.upload_job,self.sync.uploading=nil,false
+            if job.plan and job.plan.release then job.plan.release() end
+        end
         if job.preparing and self.cancel_preparation then self.cancel_preparation() end
     end
 end

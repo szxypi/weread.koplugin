@@ -55,6 +55,10 @@ settings:set('sync',{pull_on_open=false,upload_on_close=false,ask_on_conflict=tr
 settings:set('read_report',{enabled=false})
 local cache=settings:get('cache');cache.auto_prefetch_next_chapter=false;settings:set('cache',cache);settings:flush()
 local socket=require('socket')
+local ffi=require('ffi')
+local parent=tonumber(ffi.C.getpid())
+local evidence=assert(os.getenv('WEREAD_EVIDENCE'))
+local lfs=require('libs/libkoreader-lfs')
 local function wait(predicate)
     local deadline=socket.gettime()+45
     while not predicate() do UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
@@ -123,7 +127,36 @@ wait(function() return notice~=nil end)
 assert(notice.code=='upload_failed' and notice.data.error=='source_remote_changed','changed cloud did not stop upload')
 assert(not sync.verified and not plugin.source_dispatch:pending(id),'failed source check enabled sending')
 control({progress_offset_delta=0,progress_confirmation=noack and 'noack' or 'plain'})
-select_local();wait(function() return notice~=nil end)
+local function slow_upload(label)
+    local started,finished=evidence..'/cb-'..label..'-started',evidence..'/cb-'..label..'-finished'
+    local report=plugin.client.report_read
+    function plugin.client:report_read(...)
+        self.report_read=report
+        local marker=assert(io.open(started,'w'));marker:write(tostring(tonumber(ffi.C.getpid())));marker:close()
+        socket.sleep(.9)
+        marker=assert(io.open(finished,'w'));marker:close()
+        return report(self,...)
+    end
+    select_local()
+    wait(function() return lfs.attributes(started) end)
+    local slow=assert(io.open(started));local publisher=tonumber(slow:read('*a'));slow:close()
+    assert(publisher~=parent and not lfs.attributes(finished) and sync.uploading and plugin.source_dispatch:pending(id),
+        'slow write blocked the reader or sent before reserving the journal')
+    plugin.client.report_read=report
+    return publisher,finished
+end
+if noack then
+    local publisher,finished=slow_upload('disconnect')
+    plugin:onNetworkDisconnected()
+    wait(function() return require('ffi/util').isSubProcessDone(publisher) end)
+    local interrupted=assert(plugin.settings:get_book(id))
+    assert(not sync.uploading and not sync.verified and plugin.source_dispatch:pending(id)
+        and interrupted.pending_upload_position and not lfs.attributes(finished),
+        'disconnect must stop the publisher and preserve both local records')
+    plugin:onNetworkConnected()
+end
+slow_upload('upload')
+wait(function() return notice~=nil end)
 assert(notice.code==(noack and 'upload_unconfirmed' or 'upload_success'),
     'explicit local sync returned unexpected status: '..tostring(notice.data and notice.data.error))
 local chunks={};local _,code=http.request{url=settings.mock_endpoint..'/__state',proxy=settings.mock_endpoint,sink=ltn12.sink.table(chunks)}
@@ -191,16 +224,22 @@ if close_outcome~='' then
     local config=plugin.settings:get('sync');config.upload_on_close=true;plugin.settings:set('sync',config)
     reader.rolling:onGotoPage(3)
     wait(function() local point=plugin.source_position:current();return point and point.chapter_offset~=original.chapter_offset and sync.dirty end)
-    local target=assert(plugin.source_position:current());local closed,posts=false,0
+    local target=assert(plugin.source_position:current());local closed=false
+    local writes=evidence..'/cb-close-writes'
     local request=plugin.client.request
     function plugin.client:request(options)
         if options.url=='https://weread.qq.com/web/book/read' then
-            assert(closed and plugin.source_dispatch:pending(id),'close posted before reader closed or journaled')
+            assert(closed and tonumber(ffi.C.getpid())~=parent and plugin.source_dispatch:pending(id),
+                'close posted in the reader or before closing and journaling')
             local body=client:json_decode(options.body)
             assert(body.rt==0 and body.co==target.chapter_offset,'close did not send the frozen zero-time position')
-            posts=posts+1
+            local marker=assert(io.open(writes,'a'));marker:write('1\n');marker:close()
         end
         return request(self,options)
+    end
+    local function post_count()
+        if not lfs.attributes(writes) then return 0 end
+        local count=0;for _line in io.lines(writes) do count=count+1 end;return count
     end
     if close_outcome=='changed' then control({progress_offset_delta=1}) end
     if close_outcome=='unknown' then control({progress_confirmation='noack'}) end
@@ -208,19 +247,19 @@ if close_outcome~='' then
     wait(function() return not sync.uploading end)
     saved=assert(plugin.settings:get_book(id))
     if close_outcome=='confirmed' then
-        assert(posts==1 and not plugin.source_dispatch:pending(id) and not saved.pending_upload_position,
+        assert(post_count()==1 and not plugin.source_dispatch:pending(id) and not saved.pending_upload_position,
             'confirmed close did not retire its journal')
         local received={};local _,status=http.request{url=settings.mock_endpoint..'/__state',proxy=settings.mock_endpoint,sink=ltn12.sink.table(received)}
         assert(status==200 and client:json_decode(table.concat(received)).progress[id].chapterOffset==target.chapter_offset,
             'cloud did not receive the frozen close position')
     elseif close_outcome=='changed' then
-        assert(posts==0 and saved.pending_upload_position and not plugin.source_dispatch:pending(id),
+        assert(post_count()==0 and saved.pending_upload_position and not plugin.source_dispatch:pending(id),
             'changed cloud accepted close or lost local progress')
     else
-        assert(posts==1 and plugin.source_dispatch:pending(id) and saved.pending_upload_position
+        assert(post_count()==1 and plugin.source_dispatch:pending(id) and saved.pending_upload_position
             and saved.pending_upload_reason=='upload_readback_unconfirmed','uncertain close lost journal')
         for _i=1,4 do UI:shiftScheduledTasksBy(-1e9);UI:setInputTimeout(0);UI:handleInput() end
-        assert(posts==1 and plugin.source_dispatch:pending(id),'uncertain close was replayed')
+        assert(post_count()==1 and plugin.source_dispatch:pending(id),'uncertain close was replayed')
     end
 else reader:onClose(false) end
 print('\nWEREAD_CB_MANUAL_SYNC='..client:json_encode({result='PASS',choice=true,changed_remote_stopped=true,
