@@ -142,6 +142,7 @@ def main():
     parser.add_argument('--cloud-download-renewal', action='store_true', help='Expire the confirmed cloud target chapter download')
     parser.add_argument('--cloud-checkpoint', choices=('standard','selected'),
                         help='Open an already-read cloud position from a paused download after disconnecting')
+    parser.add_argument('--cloud-disconnect', action='store_true', help='Interrupt cloud position and chapter catalog HTTP reads')
     parser.add_argument('--cloud-renewal-cancel', action='store_true', help='Cancel while cloud target download renewal is pending')
     parser.add_argument('--cloud-read-renewal', choices=('progress','reader','chapter','repeat','cancel','post-download'),
                         help='Expire a read in cloud source navigation')
@@ -194,7 +195,7 @@ def main():
             args.search_large_uid, args.search_select_chapter, args.search_offline_fallback, args.search_no_login_fallback,
             args.search_empty_local, args.search_cancel_only, args.search_cancel_resume, args.search_local_download))):
         parser.error('--search-saved-copies requires the ordinary online search fixture')
-    cloud_scenarios=(args.cloud_download_renewal,args.cloud_renewal_cancel,args.cloud_read_renewal,args.cloud_checkpoint)
+    cloud_scenarios=(args.cloud_download_renewal,args.cloud_renewal_cancel,args.cloud_read_renewal,args.cloud_checkpoint,args.cloud_disconnect)
     if any(cloud_scenarios) and args.probe!='cloud-source':
         parser.error('cloud download options require --probe cloud-source')
     if sum(bool(x) for x in cloud_scenarios)>1:
@@ -338,6 +339,7 @@ def main():
                                         WEREAD_TEST_SOURCE_FORMAT=args.source_format,
                                         WEREAD_TEST_CLOUD_DOWNLOAD_RENEWAL='1' if args.cloud_download_renewal else '0',
                                         WEREAD_TEST_CLOUD_CHECKPOINT=args.cloud_checkpoint or '',
+                                        WEREAD_TEST_CLOUD_DISCONNECT='1' if args.cloud_disconnect else '0',
                                         WEREAD_TEST_CLOUD_RENEWAL_CANCEL='1' if args.cloud_renewal_cancel else '0',
                                         WEREAD_TEST_CLOUD_READ_RENEWAL=args.cloud_read_renewal or '',
                                         WEREAD_TEST_SEARCH_SCOPE=args.search_scope,
@@ -467,6 +469,8 @@ def main():
                 receipt=json.loads((root/'evidence/cloud-source.json').read_text())
                 assert receipt==dict(result='PASS',checkpoint=args.cloud_checkpoint,mismatch_preserved=True,
                                      disconnected_handoff=True,checkpoint_preserved=True,repeat_downloads=0,reading_writes=0)
+            if args.cloud_disconnect:
+                assert b'PASS: cloud disconnect stopped unchecked progress and opened a newly available saved copy' in raw
             assert b'[WeRead] forceRePaint failed:' not in raw, 'native repaint failed; inspect the isolated runtime log'
             if args.probe == 'home-local-recent':
                 marker=b'\nWEREAD_HOME_LOCAL_RECENT='

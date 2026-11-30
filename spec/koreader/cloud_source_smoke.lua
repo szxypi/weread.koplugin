@@ -288,6 +288,68 @@ local function clear_candidates()
     plugin.settings:set('books',saved);plugin.settings:flush()
 end
 clear_candidates();reader:onClose();open(single)
+if os.getenv('WEREAD_TEST_CLOUD_DISCONNECT')=='1' then
+    local linked=true
+    local network=require('ui/network/manager')
+    network.isConnected=function() return linked end
+    network.isOnline=network.isConnected
+    plugin.isNetworkLinkAvailable=network.isConnected
+    local original_reader,origin=reader,document:getXPointer()
+    local last_info
+    plugin.showInfo=function(_,message) last_info=message end
+    local function active(route)
+        for url in pairs(request('/__state').active_requests) do if url:find(route,1,true) then return true end end
+        return false
+    end
+    local position_route,catalog_route='/web/book/getProgress','/web/book/chapterInfos'
+    local pending={book_id='900001',chapter_uid='1',chapter_offset=1234,percent=12}
+    assert(plugin.settings:patch_reading_state('900001',{pending_upload_account=plugin.library_db:accountKey(),
+        pending_upload_position=pending,pending_upload_reason='synthetic_cloud_disconnect'}))
+    local position_reads=count(position_route)
+    control{match=position_route,times=0,delay=5}
+    assert(plugin:showCloudSourcePosition(true));pump(function() return active(position_route) end)
+    local position_pid=assert(plugin.cloud_source_worker.job).pid
+    linked=false;plugin:onNetworkDisconnected()
+    assert(not plugin.cloud_source_request and not plugin.busy_message and active(position_route)
+        and document:getXPointer()==origin and not plugin.progress_sync.verified,
+        'disconnect waited for an unverified cloud position or moved the reader')
+    assert(last_info==require('weread.lib.i18n').tr('Connection interrupted while checking the cloud position. Your current location is kept.'))
+    local saved_pending=assert(plugin.settings:get_book('900001').pending_upload_position)
+    assert(saved_pending.chapter_uid==pending.chapter_uid and saved_pending.chapter_offset==pending.chapter_offset)
+    pump(function()
+        return require('ffi/util').isSubProcessDone(position_pid) and not active(position_route)
+            and count(position_route)>=position_reads+1
+    end)
+    assert(count(position_route)==position_reads+1)
+
+    linked=true
+    local read_catalog=Content.load_catalog_cache
+    Content.load_catalog_cache=function() return nil end
+    control{match=catalog_route,times=0,delay=10}
+    local catalog_reads=count(catalog_route)
+    position_reads=count(position_route)
+    local shard_reads=count('/web/book/chapter/e_0')
+    assert(plugin:showCloudSourcePosition(true));pump(function() return active(catalog_route) end)
+    local catalog_pid=assert(plugin.cloud_source_worker.job).pid
+    local saved=plugin.settings:get('books')
+    saved['900001'].cached_full_book=full
+    plugin.settings:set('books',saved);plugin.settings:flush()
+    linked=false;plugin:onNetworkDisconnected()
+    assert(plugin.cloud_source_request and not plugin.cloud_source_request.confirm and active(catalog_route),
+        'disconnect lost a checked cloud position or opened a download confirmation')
+    pump(function() return require('ffi/util').isSubProcessDone(catalog_pid) end)
+    adopt_target(original_reader)
+    assert(document.file==full and plugin.source_position:current().chapter_offset==remote.chapterOffset
+        and not plugin.progress_sync.verified and active(catalog_route),
+        'local recovery waited for the abandoned catalog or missed the exact position')
+    pump(function() return not active(catalog_route) and count(catalog_route)>=catalog_reads+1 end)
+    Content.load_catalog_cache=read_catalog
+    assert(count(position_route)==position_reads+2 and count(catalog_route)==catalog_reads+1
+        and count('/web/book/chapter/e_0')==shard_reads+1 and count('/web/book/read')==writes)
+    reader:onClose()
+    print('PASS: cloud disconnect stopped unchecked progress and opened a newly available saved copy')
+    return
+end
 local checkpoint_kind=os.getenv('WEREAD_TEST_CLOUD_CHECKPOINT')
 if checkpoint_kind and checkpoint_kind~='' then
     local id,uid='900001','6'

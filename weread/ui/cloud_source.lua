@@ -54,15 +54,16 @@ function M.network_disconnected(host,previous_navigation)
     local job=host.cloud_source_request
     if not job then return end
     local sync=host.progress_sync
+    local local_navigation=job.navigation and host.source_navigation and host.source_navigation.job==job.navigation
     if sync and previous_navigation~=nil and job.navigation_generation==previous_navigation
-        and sync.navigation_generation==previous_navigation+1 and not job.navigating and not job.downloading then
+        and sync.navigation_generation==previous_navigation+1 and (not job.navigating or local_navigation) and not job.downloading then
         -- The link event closes the report gate. It does not move the
         -- document or invalidate an already-read cloud target.
         job.navigation_generation=sync.navigation_generation
     end
-    if not current(host,job) or job.renewal then M.cancel(host);return end
-    job.sync_choice=false
-    if job.confirm then M.cancel(host);host:showInfo(_(offline_target)) end
+    if not current(host,job) then M.cancel(host);return end
+    job.sync_choice,job.disconnected=false,true
+    if job.on_disconnect then job.on_disconnect() end
 end
 function M.on_view_changed(host)
     local incoming=host.cloud_source_incoming
@@ -147,6 +148,7 @@ function M.start(host,resume,options)
                 or verified and _('Cloud reading position opened and sync comparison saved.')
                 or _('Cloud reading position opened. Progress reporting is waiting for verification.'),3)
         elseif reason=='offline_target' then host:showInfo(_(offline_target))
+        elseif reason=='offline_position' then host:showInfo(_('Connection interrupted while checking the cloud position. Your current location is kept.'))
         elseif reason=='cloud_changed' then host:showInfo(_('Cloud reading chapter changed during download. Please try again.'))
         elseif reason=='web_expired' then host:showInfo(_('WeRead login expired. Please sign in again and retry.'))
         elseif reason=='rate_limited' then host:showInfo(_('WeRead is limiting requests. Please try again later.'))
@@ -162,12 +164,18 @@ function M.start(host,resume,options)
     end
     local input={file=job.file,identity=identity,book_id=id,request_id=job.sequence,
         retained=host.isRetainedChapter and host:isRetainedChapter() or false}
-    local handle,run
+    local handle,run,resolve_local
+    local function online()
+        return not job.disconnected and NetworkLink.available(host)
+    end
+    local function offline_reason()
+        return job.remote and 'offline_target' or 'offline_position'
+    end
     local function scoped()
         return current(host,job,false,true) and job.auth_scope
             and host.settings:auth_scope_matches(job.auth_scope) and host.settings:get('api_key','')==job.api_key
     end
-    local function renew(task)
+    local function renew(task,phase,done)
         if not current(host,job) or not scoped() then M.cancel(host);return end
         if job.renewed then finish('web_expired');return end
         job.renewed=true
@@ -178,7 +186,7 @@ function M.start(host,resume,options)
         job.busy=host.busy_message
         local Renewal=require('weread.ui.web_renewal')
         local called,started,request=pcall(Renewal.run,host,{is_current=function()
-            return scoped() and NetworkLink.available(host)
+            return scoped() and online()
         end},function(ok,receipt)
             if host.cloud_source_request~=job then return end
             job.renewal=nil
@@ -196,22 +204,26 @@ function M.start(host,resume,options)
             local renewed=Cloud.capture(host.settings)
             if not renewed or not renewed.web then M.cancel(host);return end
             job.access=renewed
-            close_busy(host,job);busy();run(task)
+            close_busy(host,job);busy();run(task,phase,done)
         end)
         if host.cloud_source_request==job then
             if called and started then job.renewal=request else finish('web_expired') end
         elseif called and started and request then Renewal.cancel(host,request) end
     end
-    run=function(task)
+    run=function(task,phase,done)
+        if phase and not online() then finish(offline_reason());return false end
+        local work={phase=phase};job.work=work
         local ok,started=pcall(host.cloud_source_worker.start,host.cloud_source_worker,function()
             local valid,result=pcall(task)
             return valid and result or {error=result=='source_cloud/web_expired' and 'web_expired'
                 or result=='source_cloud/rate_limited' and 'rate_limited' or 'cloud_unavailable',request_id=job.sequence}
         end,function(result)
+            if job.work~=work then return end
             if not current(host,job) then if host.cloud_source_request==job then M.cancel(host) end return end
-            if type(result)=='table' and result.error=='web_expired' then renew(task);return end
+            job.work=nil
+            if phase and type(result)=='table' and result.error=='web_expired' then renew(task,phase,done);return end
             if type(result)=='table' and result.error=='rate_limited' then finish('rate_limited');return end
-            handle(result)
+            if done then done(result) else handle(result) end
         end)
         if not ok or not started then finish('worker_unavailable');return false end
         return true
@@ -233,7 +245,7 @@ function M.start(host,resume,options)
             ok_callback=function()
                 if not current(host,job) then if host.cloud_source_request==job then M.cancel(host) end return end
                 if job.confirm~=confirm then return end
-                if not NetworkLink.available(host) then finish('offline_target');return end
+                if not online() then finish('offline_target');return end
                 UIManager:close(confirm);job.confirm=nil
                 local downloader=host.downloader
                 if not downloader or downloader._active_job or downloader._scheduled_start or downloader._pending_start then
@@ -280,7 +292,7 @@ function M.start(host,resume,options)
                                 local bound=Cloud.bind_file(path,fresh,job.sequence)
                                 bound.remote=fresh;bound.request_id=job.sequence
                                 return bound
-                            end)
+                            end,'download_check')
                         end
                         UIManager:scheduleIn(0.1,job.task)
                     end,
@@ -293,9 +305,10 @@ function M.start(host,resume,options)
         UIManager:show(confirm)
     end
     local function lookup_chapter(result)
-        if not NetworkLink.available(host) then result.error='offline_target';return result end
-        result.chapter=Cloud.download_chapter(host.client,result.remote,job.access)
-        return result
+        return run(function()
+            result.chapter=Cloud.download_chapter(host.client,job.remote,job.access)
+            return result
+        end,'catalog')
     end
     local function open_checkpoint(result)
         job.checkpoint_attempted=true
@@ -307,9 +320,9 @@ function M.start(host,resume,options)
         local started=require('weread.ui.checkpoint_reading').open(host,{book_id=id},result.remote.chapter_uid,candidates,active,{
             owner=job,on_cancel=cancel,on_stale=cancel,
             on_unavailable=function()
-                if not NetworkLink.available(host) then return finish('offline_target') end
+                if not online() then return finish('offline_target') end
                 busy()
-                return run(function() return lookup_chapter(result) end)
+                return lookup_chapter(result)
             end,
             bind=function(path)
                 local bound=Cloud.bind_file(path,result.remote,job.sequence)
@@ -351,7 +364,7 @@ function M.start(host,resume,options)
         end
         if not position and not resume and not job.downloading and not job.download_attempted and Cloud.remote(result.remote) then
             if result.checkpoints and not job.checkpoint_attempted then return open_checkpoint(result) end
-            if not NetworkLink.available(host) then return finish('offline_target') end
+            if not online() then return finish('offline_target') end
             if result.chapter then job.download_attempted=true;download(result);return end
         end
         local snapshot=type(position)=='table' and Source.document_metadata(document,id,position.chapter_uid,position.render_path)
@@ -376,18 +389,42 @@ function M.start(host,resume,options)
             job.navigation_generation=host.progress_sync and host.progress_sync.navigation_generation
         end
     end
-    busy()
-    return run(function()
-        if resume then return Cloud.bind(input,remote) end
-        local latest=Cloud.fetch(host.client,id,job.access)
-        local result=Cloud.resolve(host.client,input,latest,job.access,nil,true)
-        if result.position or not result.remote then return result end
-        if job.auth_scope and host.library_db and host.library_db.getProfileState then
-            result.checkpoints=require('weread.ui.checkpoint_reading').find(host,id,result.remote.chapter_uid,job.auth_scope,
-                function() return Cloud.matches(host.settings,job.access) end)
+    resolve_local=function()
+        return run(function()
+            local result=Cloud.resolve(host.client,input,job.remote,job.access,nil,true)
+            if not result.position and result.remote and job.auth_scope and host.library_db and host.library_db.getProfileState then
+                result.checkpoints=require('weread.ui.checkpoint_reading').find(host,id,result.remote.chapter_uid,job.auth_scope,
+                    function() return Cloud.matches(host.settings,job.access) end)
+            end
+            return result
+        end,nil,function(result)
+            if type(result)=='table' and result.request_id==job.sequence
+                and not result.position and result.remote and not result.checkpoints then
+                return lookup_chapter(result)
+            end
+            handle(result)
+        end)
+    end
+    job.on_disconnect=function()
+        local work=job.work
+        if job.confirm or job.staged or job.downloading or job.renewal then finish(offline_reason());return end
+        if not work or not work.phase then return end
+        if work.phase=='catalog' then
+            job.work=nil;host.cloud_source_worker:cancel()
+            return resolve_local()
         end
-        if result.checkpoints then return result end
-        return lookup_chapter(result)
+        finish(offline_reason())
+    end
+    busy()
+    if resume then
+        job.remote=remote
+        return run(function() return Cloud.bind(input,remote) end)
+    end
+    return run(function() return {remote=Cloud.fetch(host.client,id,job.access)} end,'position',function(result)
+        local latest=type(result)=='table' and Cloud.remote(result.remote)
+        if not latest or latest.book_id~=id then finish('target_unavailable');return end
+        job.remote=latest
+        resolve_local()
     end)
 end
 return M

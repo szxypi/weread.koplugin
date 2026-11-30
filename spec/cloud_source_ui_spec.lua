@@ -45,6 +45,7 @@ package.preload['weread.lib.source_cloud']=function() return {
     bind_file=function(file,_remote,seq) return {file=file,identity={file_id=string.rep('a',64),book_id='900001'},
         position={chapter_uid='2'},request_id=seq} end,
     remote=function(value) return value and value.book_id and value or nil end,
+    download_chapter=function(_,remote) return {chapterUid=remote.chapter_uid,title='Target'} end,
     resolve=function(_client,input) return {position={book_id=input.book_id,chapter_uid='2',render_path='chapter.xhtml'},
         metadata='bound-metadata',request_id=input.request_id} end,
 } end
@@ -75,7 +76,7 @@ local function fixture()
         closeBusy=function(self) self.busy_message=nil end,
         progress_sync={generation=0,account_generation=1,navigation_generation=0,begin_cloud_source_navigation=function(self)
                 self.navigation_generation=self.navigation_generation+1;state.navs=state.navs+1 end,
-            accept_cloud_source_target=function() return state.save_ok~=false end},
+            accept_cloud_source_target=function(_self,_position,sync_choice) state.sync_choice=sync_choice;return state.save_ok~=false end},
         source_position={can_prepare=function() return state.available end,is_busy=function() return state.busy end,
             pause=function(_self,reason) assert(reason=='cloud_source');state.paused=true end,
             resume=function(_self,reason) assert(reason=='cloud_source');state.paused=false end},
@@ -97,12 +98,13 @@ local function fixture()
         host.source_navigation.job=nil
         state.navigation_callback(success and state.position or nil,'target_unavailable')
     end
-    return {host=host,state=state,jobs=jobs,doc=document,deliver=deliver,complete=complete}
+    local function checked(result) deliver();deliver(nil,result) end
+    return {host=host,state=state,jobs=jobs,doc=document,deliver=deliver,complete=complete,checked=checked}
 end
 local f=fixture();local before=captures
 expect(Request.start(f.host) and f.state.paused and f.host.busy_message and #f.jobs==1,'manual target did not start worker/busy state')
 expect(captures==before and f.state.moves==0,'HTTP or navigation escaped the worker boundary')
-f.deliver()
+f.checked()
 expect(f.state.moves==1 and f.host.cloud_source_request and f.state.paused,'worker result did not dispatch owned local navigation')
 f.host.source_navigation.committing=true;f.doc.page=5;Request.on_view_changed(f.host)
 expect(f.host.cloud_source_request~=nil,'native commit cancelled its own cloud request')
@@ -114,7 +116,7 @@ expect(f.state.notice=='Cloud reading position opened. Progress reporting is wai
 for _,choice in ipairs({false,true}) do
     for _,verified in ipairs({false,true}) do
         f=fixture();f.host.progress_sync.verified=verified
-        assert(Request.start(f.host,nil,{sync_choice=choice}));f.deliver();f.complete(true)
+        assert(Request.start(f.host,nil,{sync_choice=choice}));f.checked();f.complete(true)
         local expected_notice=choice and verified and 'Cloud reading position opened and sync comparison saved.'
             or 'Cloud reading position opened. Progress reporting is waiting for verification.'
         expect(f.state.notice==expected_notice,'cloud notice ignored current verified sync choice')
@@ -134,15 +136,15 @@ for _,change in ipairs({'page','credentials','document','session','file','new_na
 end
 f=fixture();assert(Request.start(f.host));f.state.dismiss();f.deliver()
 expect(f.state.moves==0 and not f.host.cloud_source_request and not f.state.paused,'dismissed read applied late target')
-f=fixture();assert(Request.start(f.host));f.deliver();f.host.source_navigation:cancel()
+f=fixture();assert(Request.start(f.host));f.checked();f.host.source_navigation:cancel()
 expect(not f.host.cloud_source_request and not f.host.busy_message and not f.state.paused,'cancelled local navigation retained cloud spinner')
-f=fixture();assert(Request.start(f.host));f.deliver();f.complete(false)
+f=fixture();assert(Request.start(f.host));f.checked();f.complete(false)
 expect(f.state.info:find('current page',1,true) and not f.state.info:find('location is kept',1,true),'failed native navigation claimed unchanged location')
-f=fixture();f.state.save_ok=false;assert(Request.start(f.host));f.deliver();f.complete(true)
+f=fixture();f.state.save_ok=false;assert(Request.start(f.host));f.checked();f.complete(true)
 expect(f.state.info:find('storage',1,true) and not f.state.notice and not f.host.busy_message,'unsaved sync intent reported unqualified success')
-f=fixture();assert(Request.start(f.host));f.deliver(nil,{error='source_changed',request_id=1})
+f=fixture();assert(Request.start(f.host));f.checked({error='source_changed',request_id=1})
 expect(f.state.info:find('Download',1,true) and f.state.moves==0,'mismatched source guessed a target')
-f=fixture();assert(Request.start(f.host));f.deliver(nil,{position={chapter_uid='2'},metadata='other',request_id=1})
+f=fixture();assert(Request.start(f.host));f.checked({position={chapter_uid='2'},metadata='other',request_id=1})
 expect(f.state.moves==0 and not f.host.cloud_source_request,'changed file metadata accepted')
 f=fixture();renewal_calls=0;assert(Request.start(f.host))
 f.deliver(nil,{error='web_expired',request_id=1})
@@ -150,7 +152,7 @@ expect(renewal_calls==1 and renewal_request and renewal_request.guard() and f.st
 local renewed=renewal_request;renewal_request=nil;f.host.settings.access={web={}}
 renewed.callback(true,{revision=string.rep('a',64)})
 expect(#f.jobs==2 and f.host.cloud_source_request.access==f.host.settings.access,'confirmed renewal did not restart the cloud read')
-f.deliver();f.complete(true)
+f.checked();f.complete(true)
 expect(f.state.moves==1 and f.state.notice and not f.host.cloud_source_request,'renewed cloud read did not finish navigation')
 f=fixture();renewal_calls=0;assert(Request.start(f.host));f.deliver(nil,{error='web_expired',request_id=1})
 renewed=renewal_request;renewal_request=nil;f.host.settings.access={web={}}
@@ -180,7 +182,7 @@ f=fixture();assert(Request.start(f.host));local old=f.jobs[1]
 assert(Request.start(f.host));local busy=f.host.busy_message
 old.callback(old.task())
 expect(f.host.busy_message==busy and f.host.cloud_source_request and f.state.moves==0,'old callback cancelled the new target')
-f.deliver();expect(f.state.moves==1,'latest cloud target lost')
+f.checked();expect(f.state.moves==1,'latest cloud target lost')
 Request.cancel(f.host)
 for _,kind in ipairs({'offline','resource','selection','login','reporter'}) do
     f=fixture()
@@ -196,20 +198,48 @@ f.host.qr_login={start=function() f.state.scanning=true end}
 expect(not Request.start(f.host) and #login_tasks==1 and not f.state.scanning,'missing Web scope did not show delayed login guidance')
 table.remove(login_tasks,1)()
 expect(f.state.scanning and #f.jobs==0,'invalid scope silently ignored login or launched cloud reads')
+local function no_local_copy(fixture_value)
+    return {error='source_changed',request_id=fixture_value.host.cloud_source_sequence,remote={book_id='900001',chapter_uid='2'}}
+end
 local function need_chapter(fixture_value)
     assert(Request.start(fixture_value.host))
-    fixture_value.deliver(nil,{error='source_changed',request_id=fixture_value.host.cloud_source_sequence,
-        remote={book_id='900001',chapter_uid='2'},chapter={chapterUid='2',title='Target'}})
+    fixture_value.checked(no_local_copy(fixture_value));fixture_value.deliver()
     return assert(dialogs[#dialogs])
 end
 f=fixture();assert(Request.start(f.host,nil,{sync_choice=true}))
 local previous_navigation=f.host.progress_sync.navigation_generation
 f.host.progress_sync.navigation_generation=previous_navigation+1
 f.state.online=false;Request.network_disconnected(f.host,previous_navigation)
-expect(f.host.cloud_source_request and not f.host.cloud_source_request.sync_choice,
-    'disconnect discarded the held position or retained permission to verify sync')
+f.deliver()
+expect(not f.host.cloud_source_request and not f.host.busy_message and not f.state.paused and f.state.cancelled==1
+    and #f.jobs==1 and f.state.moves==0 and f.state.info:find('Connection interrupted',1,true),
+    'disconnect waited for or accepted an unchecked cloud position')
+for _,stage in ipairs({'archive','page'}) do
+    f=fixture();assert(Request.start(f.host,nil,{sync_choice=true}));f.deliver()
+    if stage=='page' then f.deliver() end
+    previous_navigation=f.host.progress_sync.navigation_generation
+    f.host.progress_sync.navigation_generation=previous_navigation+1
+    f.state.online=false;Request.network_disconnected(f.host,previous_navigation)
+    expect(f.host.cloud_source_request and not f.host.cloud_source_request.sync_choice,
+        'disconnect discarded a checked local target or retained sync authority')
+    if stage=='archive' then f.deliver() end
+    f.complete(true)
+    expect(#f.jobs==2 and f.state.moves==1 and f.state.sync_choice==false and not f.host.cloud_source_request,
+        'locating a checked target after disconnect used the network or failed: '..stage)
+end
+f=fixture();assert(Request.start(f.host,nil,{sync_choice=true}))
+f.checked(no_local_copy(f));local abandoned=f.jobs[3];local before_dialogs=#dialogs
+-- A disconnect notification can arrive before the link query catches up.
+Request.network_disconnected(f.host,f.host.progress_sync.navigation_generation)
+expect(#f.jobs==4 and f.state.cancelled==1 and f.host.cloud_source_request,'catalog disconnect did not recheck local copies')
+abandoned.callback({request_id=1,remote={book_id='900001',chapter_uid='2'},chapter={chapterUid='2',title='Late'}})
 f.deliver();f.complete(true)
-expect(f.state.moves==1 and not f.host.cloud_source_request,'a checked cloud position could not finish locally after disconnect')
+expect(#dialogs==before_dialogs and f.state.moves==1 and f.state.sync_choice==false and not f.host.cloud_source_request,
+    'late catalog result interrupted the local fallback or enabled sync')
+f=fixture();assert(Request.start(f.host));f.checked(no_local_copy(f));Request.network_disconnected(f.host)
+f.deliver(nil,no_local_copy(f))
+expect(#f.jobs==4 and not f.host.cloud_source_request and f.state.moves==0 and f.state.info:find('unavailable offline',1,true),
+    'missing copy after catalog disconnect retried the catalog or opened a guessed position')
 f=fixture();assert(Request.start(f.host));local newer=f.host.progress_sync.navigation_generation+1
 f.host.progress_sync.navigation_generation=newer+1
 Request.network_disconnected(f.host,newer)
@@ -218,14 +248,14 @@ f=fixture();local old_confirmation=need_chapter(f)
 f.state.online=false;Request.network_disconnected(f.host,f.host.progress_sync.navigation_generation)
 old_confirmation.ok_callback()
 expect(not f.host.cloud_source_request and f.state.info:find('unavailable offline',1,true)
-    and #f.jobs==1,'disconnect left a stale download confirmation')
+    and #f.jobs==3,'disconnect left a stale download confirmation')
 f=fixture();local prompt=need_chapter(f)
 expect(f.host.cloud_source_request and not f.host.busy_message and f.state.paused,'missing cache did not yield native confirmation')
 prompt.cancel_callback()
 expect(not f.host.cloud_source_request and not f.state.paused,'download decline leaked request')
 f=fixture();prompt=need_chapter(f);assert(Request.start(f.host));local new_request=f.host.cloud_source_request
 prompt.ok_callback();prompt.cancel_callback()
-expect(f.host.cloud_source_request==new_request and #f.jobs==2,'old confirmation affected replacement request')
+expect(f.host.cloud_source_request==new_request and #f.jobs==4,'old confirmation affected replacement request')
 Request.cancel(f.host)
 f=fixture();prompt=need_chapter(f);f.doc.page=2;prompt.ok_callback()
 expect(not f.host.cloud_source_request and f.state.moves==0,'page change accepted old confirmation')
@@ -254,7 +284,7 @@ f.doc.page=2
 expect(not download_options.on_recovery_auth_updated() and not download_options.recovery_current(),
     'stale cloud intent adopted a refreshed session')
 Request.cancel(f.host);completion(true,'/download.epub')
-expect(cancelled==owned and #login_tasks==0 and #f.jobs==1,'cancelled download scheduled late reopen')
+expect(cancelled==owned and #login_tasks==0 and #f.jobs==3,'cancelled download scheduled late reopen')
 f=fixture();prompt=need_chapter(f);recovery_cancelled=nil
 f.host.downloader={start=function(self,_book,_rows,_suffix,options)
     completion=options.on_complete;self._active_job={};return true
@@ -272,15 +302,33 @@ end,cancelJob=function() end}
 prompt.ok_callback()
 local pending={path='/new.epub.pending',target='/new.epub',change={cached_chapters={['2']='/new.epub'}}}
 completion(true,pending);f.host.downloader._active_job=nil
-expect(#login_tasks==1 and #f.jobs==1,'download reverified before downloader cleanup')
+expect(#login_tasks==1 and #f.jobs==3,'download reverified before downloader cleanup')
 table.remove(login_tasks,1)()
-expect(#f.jobs==2 and f.host.busy_message,'download completion did not recheck cloud source in worker')
+expect(#f.jobs==4 and f.host.busy_message,'download completion did not recheck cloud source in worker')
 -- A moving cloud chapter stops the operation rather than prompting a second download.
 require('weread.lib.source_cloud').fetch=function() return {book_id='900001',chapter_uid='3'} end
 f.deliver()
 expect(not f.host.cloud_source_request and f.state.info:find('changed during download',1,true)
     and discarded==pending.path and not f.state.recorded,'changed cloud chapter was silently followed or published')
 require('weread.lib.source_cloud').fetch=function() return {book_id='900001',chapter_uid='2'} end
+for _,stage in ipairs({'scheduled','validation'}) do
+    f=fixture();prompt=need_chapter(f)
+    f.host.downloader={start=function(_self,_book,_rows,_suffix,options)
+        completion=options.on_complete;return true
+    end,cancelJob=function() end}
+    published,discarded=nil,nil
+    prompt.ok_callback()
+    pending={path='/new.epub.pending',target='/new.epub',change={cached_chapters={['2']='/new.epub'}}}
+    completion(true,pending)
+    local scheduled=assert(login_tasks[1])
+    if stage=='validation' then table.remove(login_tasks,1)() end
+    Request.network_disconnected(f.host)
+    if stage=='scheduled' then scheduled()
+    else f.deliver(nil,{request_id=1,position={chapter_uid='2'},file=pending.path}) end
+    expect(not f.host.cloud_source_request and not f.host.busy_message and #login_tasks==0
+        and discarded==pending.path and not published and not f.state.recorded,
+        'disconnect published or retried an unchecked staged download: '..stage)
+end
 for _,case in ipairs({'verified','competing','storage'}) do
     f=fixture();prompt=need_chapter(f)
     f.host.downloader={start=function(_self,_book,_rows,_suffix,options)
@@ -336,7 +384,7 @@ for _,change in ipairs({'none','cancel','page','account','navigation','identity'
         after_open=callback
         assert(callback({document=next_fixture.doc,weread=next_fixture.host}))
     end
-    assert(Request.start(f.host));local prior=captures
+    assert(Request.start(f.host));f.deliver();local prior=captures
     f.deliver(nil,{position={chapter_uid='2'},request_id=f.host.cloud_source_sequence,file='/cache.epub',
         identity={book_id='900001',file_id=file_id},remote={book_id='900001',chapter_uid='2'}})
     expect(after_open and next_fixture.host.cloud_source_incoming and #next_fixture.jobs==0,'switch did not defer native resume')
