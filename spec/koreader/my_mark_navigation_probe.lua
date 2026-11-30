@@ -30,6 +30,7 @@ local ok,reason=pcall(function()
     local synthetic=os.getenv('WEREAD_MARKNAV_SYNTHETIC')=='1'
     local no_catalog=input.no_catalog==true
     local partial_book=input.partial_book==true
+    if partial_book then report.partial_offline_reopen=false end
     local checkpoint=input.checkpoint
     assert(checkpoint==os.getenv('WEREAD_NOTE_CHECKPOINT'))
     if checkpoint then
@@ -271,6 +272,12 @@ local ok,reason=pcall(function()
             lease:release()
             if no_catalog then book.chapters=nil else assert(plugin.library_db:putChapters(id,book.chapters)) end
             assert(not plugin:bookRecordHasDownload(book))
+        elseif partial_book then
+            book.cached_full_book=assert(Content.save_book_epub(plugin.settings,book,{chapters[1]},bodies,
+                'navigation-primary',{},nil,nil,Identity.capture(book),sources))
+            book.cached_file=assert(Content.save_book_epub(plugin.settings,book,chapters,bodies,
+                'navigation-alternate',{},nil,nil,Identity.capture(book),sources))
+            report.source_files=2
         else
             book.cached_full_book=Content.save_book_epub(plugin.settings,book,chapters,bodies,'navigation-full',{},nil,nil,Identity.capture(book),sources)
             report.source_files=1
@@ -283,6 +290,10 @@ local ok,reason=pcall(function()
             seed_pending(book)
         else
             assert(Content.save_catalog_cache(plugin.client,plugin.settings,book,book.chapters))
+            if partial_book then
+                seed_pending(book)
+                book.home_recent_at,book.home_recent_account=os.time(),plugin.library_db:accountKey()
+            end
         end
         local books=plugin.settings:get('books',{});books[id]=book;plugin.settings:set('books',books);plugin.settings:flush()
         assert(require('weread.lib.my_cloud_marks_store'):new(plugin.library_db,plugin.client,thoughts and 'thoughts' or nil):write(input.model))
@@ -296,14 +307,22 @@ local ok,reason=pcall(function()
         report.source_files=#input.chapters
     else
         assert(book and book.cached_full_book)
-        report.source_files=#input.chapters+1
+        report.source_files=partial_book and 2 or #input.chapters+1
     end
-    if mode=='reopen' and no_catalog then
-        local path=assert(book.cached_chapters[assert(book.unindexed_resume).chapter_uid])
+    if mode=='reopen' and (no_catalog or partial_book) then
+        local hint=assert(book.unindexed_resume)
+        local path=assert(partial_book and book.cached_file or book.cached_chapters[hint.chapter_uid])
         local saved=assert(io.open(home..'/offline-note-xpointer','rb'))
         local xpointer=assert(saved:read(4096));assert(saved:close())
         local Reader=require('apps/reader/readerui')
-        assert(plugin:startBookReading(book))
+        if partial_book then
+            plugin:showHome()
+            local view=assert(plugin.shelf_view)
+            local row
+            for _,item in ipairs(view.books) do if item.bookId==id then row=item;break end end
+            UI:forceRePaint()
+            view.on_select(assert(row,'the offline note was missing from Home'))
+        else assert(plugin:startBookReading(book)) end
         wait(function()
             local active=Reader.instance
             return active and active.document and active.document.file==path and active.weread
@@ -313,12 +332,12 @@ local ok,reason=pcall(function()
         plugin=active.weread
         assert(plugin.progress_sync.file_resume.local_only and active.document:isXPointerInCurrentPage(xpointer))
         pending_preserved()
+        if partial_book then report.partial_offline_reopen=true end
         active:onClose(false);FM:showFiles(home);plugin=assert(FM.instance.weread)
         book=assert(plugin.settings:get_book(id))
     end
-    if mode=='reopen' and not checkpoint and not downloading then
+    if mode=='reopen' and not checkpoint and not downloading and not partial_book then
         book.cached_chapters={};book.cached_file=nil
-        if partial_book then seed_pending(book) end
         local books=plugin.settings:get('books',{});books[id]=book;plugin.settings:set('books',books);plugin.settings:flush()
     end
     if checkpoint and not no_catalog and mode=='live' then
@@ -372,7 +391,7 @@ local ok,reason=pcall(function()
         book=assert(plugin.settings:get_book(id))
         report.checkpoint_entry=true
     end
-    local preserve_pending=no_catalog or partial_book and mode=='reopen'
+    local preserve_pending=no_catalog or partial_book
     if no_catalog then
         assert(not book.chapters and not plugin.library_db:getChapters(id)
             and not Content.load_catalog_cache(plugin.client,plugin.settings,book))
@@ -557,7 +576,9 @@ local ok,reason=pcall(function()
                     and not Content.load_catalog_cache(plugin.client,plugin.settings,saved),
                     'the note jump recreated the shared catalog')
             else
-                assert(frame.preserve_only and not saved.unindexed_resume)
+                local hint=assert(saved.unindexed_resume,'partial note position was not saved for offline reopening')
+                assert(frame.preserve_only and hint.chapter_uid==uid and hint.file_id==snapshot.identity.file_id)
+                if uid=='2' then assert(reader.document.file==saved.cached_file,'the note did not use the alternate EPUB') end
             end
             assert(plugin.progress_sync:sync_now()==false)
         end
@@ -624,7 +645,7 @@ local ok,reason=pcall(function()
         assert(report.personal_spans==#entries)
         report.personal_display=true;report.personal_native_text=true;report.personal_position_notes_unchanged=true;report.personal_file_unchanged=true
     end
-    if no_catalog and mode=='live' then
+    if (no_catalog or partial_book) and mode=='live' then
         local output=assert(io.open(home..'/offline-note-xpointer','wb'))
         assert(output:write(assert(plugin.progress_sync.source_anchor).xpointer));assert(output:close())
     end

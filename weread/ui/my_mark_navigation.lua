@@ -5,6 +5,7 @@ local ThoughtTarget=require('weread.lib.my_thought_target')
 local BookmarkTarget=require('weread.lib.my_bookmark_target')
 local Context=require('weread.lib.source_context')
 local NetworkLink=require('weread.lib.network_link')
+local ReadAccess=require('weread.lib.read_access')
 local WorkerSettings=require('weread.lib.worker_settings')
 local UI=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
@@ -80,6 +81,13 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
         local local_destination=from_checkpoint or owner.local_search or not owner.search_results or job.offline_search
             or not NetworkLink.available(host)
         local resume=local_destination and {allow_missing_catalog=true,allow_missing_weights=true,allow_partial_combined=true}
+        if resume then
+            local cached=ReadAccess.load_cached_book(next_host.settings,owner.id)
+            if cached then
+                resume.remember_partial_page=cached.cached_full_book==result.file or cached.cached_file==result.file
+                    or ReadAccess.is_cached_chapter(cached.cached_chapters,result.position.chapter_uid,result.file)
+            end
+        end
         if (result.identity.chapter_count or 0)>1 then
             resume=resume or {}
             resume.combined_target_uid=result.position.chapter_uid
@@ -104,6 +112,8 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
                 next_host:showInfo(_('Reading position opened, but it could not be saved. Check storage before continuing.'))
             elseif not applied then
                 failed()
+            elseif frame.remember_partial_page then
+                next_host:showInfo(_('This page can reopen from the bookshelf. Whole-book progress sync is paused and the previous pending position is kept.'))
             elseif frame.preserve_only then
                 next_host:showInfo(_('This combined file cannot be verified against the complete book. Progress sync is paused for this reading session; the previous position is kept.'))
             elseif frame.missing_weights then

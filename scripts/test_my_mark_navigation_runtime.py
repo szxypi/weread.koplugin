@@ -92,7 +92,9 @@ def main():
     result=json.loads(child.stdout.split(frame)[1]);result=result['report'] if args.download_missing else result
     (root/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
     assert child.returncode==0 and result['result']=='PASS' and result['profile_removed'] and result['installed_bytes_match'],result
-    for row,mode in zip(result['stages'],('live','reopen')):validate(row,mode,6,2,shots=True,download=args.download_missing,personal=args.personal_display,checkpoint=bool(args.checkpoint))
+    for row,mode in zip(result['stages'],('live','reopen')):
+        validate(row,mode,6,2,shots=True,download=args.download_missing,personal=args.personal_display,
+                 checkpoint=bool(args.checkpoint),partial=args.partial_book)
     if server:assert not any(path in {'/web/book/read','/login','/web/login/renewal','/review/add','/review/useredit','/review/delete'} for path,_query in server.request_totals)
     print(json.dumps(result))
 

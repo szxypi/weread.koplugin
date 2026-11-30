@@ -17,6 +17,7 @@ COUNTS={'failed_line','requests','located','buttons','source_files','screenshots
 PERSONAL_FLAGS={'personal_display','personal_native_text','personal_position_notes_unchanged','personal_file_unchanged'}
 PERSONAL_COUNTS={'personal_spans'}
 CHECKPOINT_FLAGS={'checkpoint_verified','unmatched_note_preserved','checkpoint_entry'}
+PARTIAL_FLAGS={'partial_offline_reopen'}
 DOWNLOAD_FLAGS={'missing_cache','download_confirmed','cancel_zero_requests','downloaded_source_verified','no_data_posts'}
 DOWNLOAD_COUNTS={'confirmations','downloaded_chapters','http_gets','catalog_posts','content_posts','forbidden_requests','http_failures'}
 DOWNLOAD_FRAME=b'\nWEREAD_NOTE_DOWNLOAD_RESULT='
@@ -35,7 +36,7 @@ def public_report(value):
         for stage in value['stages'][:2]:
             if not isinstance(stage,dict):continue
             item={}
-            for key in FLAGS|DOWNLOAD_FLAGS|PERSONAL_FLAGS|CHECKPOINT_FLAGS:
+            for key in FLAGS|DOWNLOAD_FLAGS|PERSONAL_FLAGS|CHECKPOINT_FLAGS|PARTIAL_FLAGS:
                 if type(stage.get(key)) is bool:item[key]=stage[key]
             for key in COUNTS|DOWNLOAD_COUNTS|PERSONAL_COUNTS:
                 if type(stage.get(key)) is int and 0<=stage[key]<=100000:item[key]=stage[key]
@@ -55,25 +56,28 @@ def public_report(value):
     return result
 
 
-def validate(value,mode,count,chapters,*,shots=False,download=False,personal=False,checkpoint=False):
+def validate(value,mode,count,chapters,*,shots=False,download=False,personal=False,checkpoint=False,partial=False):
     if mode not in ('live','reopen') or type(count) is not int or not 1<=count<=5000 or type(chapters) is not int or not 1<=chapters<=8:raise ValueError('ui_scope')
     flags=FLAGS|DOWNLOAD_FLAGS if download else FLAGS;counts=COUNTS|DOWNLOAD_COUNTS if download else COUNTS
     if personal:flags=flags|PERSONAL_FLAGS;counts=counts|PERSONAL_COUNTS
     if checkpoint:flags=flags|CHECKPOINT_FLAGS
+    if partial:flags=flags|PARTIAL_FLAGS
     if not isinstance(value,dict) or set(value)!=flags|counts|{'result','mode','phase'}:raise ValueError('ui_schema')
     if any(type(value[key]) is not bool or not value[key] for key in FLAGS):raise ValueError('ui_flags')
     if personal and (any(value[key] is not True for key in PERSONAL_FLAGS) or type(value['personal_spans']) is not int or value['personal_spans']!=count):raise ValueError('ui_personal')
     if checkpoint and (value['checkpoint_verified'] is not True
                        or any(value[key] is not (mode=='live') for key in ('unmatched_note_preserved','checkpoint_entry'))):
         raise ValueError('ui_checkpoint')
+    if partial and value['partial_offline_reopen'] is not (mode=='reopen'):raise ValueError('ui_partial')
     if download:
         if any(type(value[key]) is not bool for key in DOWNLOAD_FLAGS):raise ValueError('ui_flags')
         if not value['downloaded_source_verified'] or not value['no_data_posts']:raise ValueError('ui_flags')
         if any(value[key]!=(mode=='live') for key in ['missing_cache','download_confirmed','cancel_zero_requests']):raise ValueError('ui_flags')
     if any(type(value[key]) is not int or value[key]<0 for key in counts):raise ValueError('ui_counts')
+    files=2 if partial else chapters+(0 if download or checkpoint else 1)
     if (value['result']!='PASS' or value['mode']!=mode or value['phase']!='complete' or value['failed_line']
             or value['screenshots']!=((3 if download and mode=='live' else 2) if shots else 0) or value['located']!=count
-            or value['buttons']!=count or value['source_files']!=chapters+(0 if download or checkpoint else 1)):raise ValueError('ui_incomplete')
+            or value['buttons']!=count or value['source_files']!=files):raise ValueError('ui_incomplete')
     if not download and value['requests']:raise ValueError('ui_incomplete')
     if download:
         if value['forbidden_requests'] or value['http_failures'] or value['requests']!=value['http_gets']+value['catalog_posts']+value['content_posts']:raise ValueError('ui_transport')
@@ -101,6 +105,7 @@ def main(argv=None):
         raw=sys.stdin.buffer.read(12*1024*1024+1)
         if len(raw)>12*1024*1024:raise ValueError('input_limit')
         payload=json.loads(raw);chapters=len(payload['chapters']);count=sum(len(row['rows']) for row in payload['chapters'])
+        partial=payload.get('partial_book') is True
         if payload.get('variant')!=args.variant or payload.get('checkpoint')!=args.checkpoint:raise ValueError('input_scope')
         if (payload.get('download_missing') is True)!=args.download_missing:raise ValueError('input_scope')
         if args.download_missing:
@@ -132,7 +137,7 @@ def main(argv=None):
                 report['stages'].extend(public_report(dict(stages=[value]))['stages'])
                 if code or repaint:raise ValueError('ui_child')
                 validate(value,mode,count,chapters,shots=bool(args.screenshots),download=args.download_missing,
-                         personal=args.personal_display,checkpoint=bool(args.checkpoint))
+                         personal=args.personal_display,checkpoint=bool(args.checkpoint),partial=partial)
             files=0
             with zipfile.ZipFile(args.candidate) as archive:
                 for item in archive.infolist():
