@@ -1798,6 +1798,7 @@ local zh = {
     ["This feature requires WeRead Skill authorization. Your current login still supports the bookshelf and reading. Enable WeRead Skill in the WeRead app settings, then sign in again to load its key."] = "此功能需要微信读书 Skill 授权。当前登录仍可使用书架和阅读；可在微信读书 App 设置中开通 Skill 后重新扫码。",
     ["%1 failed:\n%2"] = "%1 失败：\n%2",
     ["No network connection. Please connect Wi-Fi and try again."] = "当前没有网络连接，请连接 Wi-Fi 后重试。",
+    ["Connection interrupted. Saved reading time is kept. Review unfinished transfers before trying again."] = "连接已中断，已保存的阅读时长仍在本机。请先查看未完成的补传，再尝试补传。",
     ["No items."] = "没有条目。",
     ["Retry"] = "重试",
     ["Cancel"] = "取消",

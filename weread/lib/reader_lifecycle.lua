@@ -989,6 +989,7 @@ function M:onNetworkDisconnected()
     if self.progress_sync then self.progress_sync:on_network_disconnected() end
     local cloud=package.loaded['weread.ui.cloud_source'];if cloud then cloud.network_disconnected(self,before) end
     if self.offline_time then self.offline_time:update("network_disconnected", false) end
+    local time_review=package.loaded['weread.ui.offline_time_review'];if time_review then time_review.network_disconnected(self) end
 end
 
 local function remember_book_route(host, file, book_id, indexes, auth_epoch, expected_directory)

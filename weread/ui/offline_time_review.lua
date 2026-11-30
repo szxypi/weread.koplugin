@@ -73,6 +73,15 @@ local function time_label(row)
 end
 local function seconds(value) return T(_('%1 s'),tostring(value)) end
 local load,transfer
+local function clear_busy(host,context)
+    if context.busy and host.busy_message==context.busy then host:closeBusy() end
+    context.busy=nil
+end
+function M.network_disconnected(host)
+    local context=host._offline_time_review
+    local operation=context and context.operation
+    if operation and operation.on_disconnect then operation.on_disconnect() end
+end
 local function selection_diagnostics(value)
     local report=assert(value.report)
     assert(type(report)=='table' and type(report.scan_complete)=='boolean' and C.integer(report.scanned,0,50000))
@@ -260,7 +269,9 @@ transfer=function(host,context,mode,input)
     if online and not host:isNetworkConnected() then
         host:showInfo(_('No network connection. Please connect Wi-Fi and try again.'));load(host,context,'summary',{});return
     end
-    local current=function() return owns(host,context) and (not online or host:isNetworkConnected()) end
+    local operation={}
+    local function active() return owns(host,context) and context.operation==operation end
+    local function current() return active() and (not online or host:isNetworkConnected()) end
     if not host.offline_time_transfer_service then
         local journal=require('weread.lib.readtime_transfer_store'):new{ledger=host.offline_time.store,
             coverage=host.readtime_coverage or Coverage:new(host.settings.data_dir),codec=host.client}
@@ -290,13 +301,31 @@ transfer=function(host,context,mode,input)
             end
         end
     end
+    context.operation=operation
+    if online then
+        operation.on_disconnect=function()
+            if not active() then return end
+            context.operation=nil
+            if operation.source_page then host.offline_time_review_worker:cancel() end
+            if operation.service then operation.service:cancel() end
+            clear_busy(host,context)
+            dialog(host,context,_('Connection interrupted. Saved reading time is kept. Review unfinished transfers before trying again.'),
+                function() load(host,context,'summary',{}) end)
+        end
+    end
+    local function outdated()
+        if active() and online and not host:isNetworkConnected() then operation.on_disconnect()
+        elseif host._offline_time_review==context and context.operation==operation then M.close(host) end
+    end
     host:showBusy(_(online and 'Checking and transferring saved time...' or 'Updating saved time...'),function() M.close(host) end)
     context.busy=host.busy_message
     local function start(refs)
-        if not current() then M.close(host);return end
-        local started,reason=host.offline_time_transfer_service:start(mode,context.account,input,refs,current,function(result)
-            if not owns(host,context) or result.kind=='cancelled' then M.close(host);return end
-            if context.busy and host.busy_message==context.busy then host:closeBusy() end;context.busy=nil
+        if not current() then outdated();return end
+        local service=host.offline_time_transfer_service
+        local started,reason=service:start(mode,context.account,input,refs,current,function(result)
+            if not active() or result.kind=='cancelled' then outdated();return end
+            context.operation=nil
+            clear_busy(host,context)
             local auto=package.loaded['weread.lib.native_direct_time_auto']
             if auto and (result.kind=='confirmed' or result.kind=='completed') then auto.start(host,true) end
             local labels={confirmed='This batch is independently confirmed in cloud reading time.',
@@ -315,8 +344,12 @@ transfer=function(host,context,mode,input)
             end
             dialog(host,context,_(labels[result.kind] or labels.unconfirmed),function() load(host,context,'summary',{}) end,actions)
         end)
-        if not started then
-            if context.busy and host.busy_message==context.busy then host:closeBusy() end;context.busy=nil
+        if started and active() then
+            operation.service=service
+        elseif not started and active() then
+            if not current() then outdated();return end
+            context.operation=nil
+            clear_busy(host,context)
             local label=reason=='position_pending' and 'Review the unfinished position synchronization for this book first.'
                 or reason=='busy' and 'Another synchronization is running. Try again after it finishes.'
                 or reason=='login' and 'Log in again before checking saved time.' or 'Could not complete this operation. Saved records are kept.'
@@ -324,17 +357,13 @@ transfer=function(host,context,mode,input)
         end
     end
     if not online or references then start(references);return end
-    local operation={};context.operation=operation
     local previous=mode=='resolve' and input.metadata.source or nil
     local scope=direct and host.settings:get_auth_scope() or nil
     local worker=host.offline_time_review_worker
     local scan
     scan=function(cursor,prior)
-        if not current() or context.operation~=operation then
-            if host._offline_time_review==context and context.operation==operation then M.close(host) end
-            return
-        end
-        local page={};context.source_page=page
+        if not current() then outdated();return end
+        local page={};operation.source_page=page
         local ran,started=pcall(worker.start,worker,function()
             if direct then
                 return require('weread.lib.native_direct_readtime_source').scan_page(
@@ -342,12 +371,9 @@ transfer=function(host,context,mode,input)
             end
             return require('weread.lib.readtime_source').scan_page(book,chapters,selection,previous,cursor)
         end,function(result)
-            if context.source_page~=page then return end
-            context.source_page=nil
-            if not current() or context.operation~=operation then
-                if host._offline_time_review==context and context.operation==operation then M.close(host) end
-                return
-            end
+            if operation.source_page~=page then return end
+            operation.source_page=nil
+            if not current() then outdated();return end
             if type(result)=='table' and result.kind=='found' and type(result.reference)=='table' then
                 start({result.reference})
             elseif type(result)=='table' and result.kind=='more' and result.cursor==cursor+32
@@ -374,6 +400,7 @@ load=function(host,context,kind,args)
     close_field(host,'_offline_time_detail');close_field(host,'_offline_time_menu')
     if host.offline_time_review_worker then host.offline_time_review_worker:cancel() end
     local operation={};context.operation=operation
+    if kind=='summary' then context.state,context.error=host.offline_time.state,host.offline_time.error end
     host:showBusy(_('Reading saved time...'),function() if owns(host,context) then M.close(host) end end)
     context.busy=host.busy_message
     local function fail()

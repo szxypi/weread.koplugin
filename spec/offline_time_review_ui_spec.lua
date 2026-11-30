@@ -185,6 +185,19 @@ eq(host._offline_time_detail.title,'Cloud accounting is not confirmed. The reque
 Review.show(host);deliver();choose('Check saved time');deliver()
 host._offline_time_detail.buttons[2][1].callback();dispatched.callback({kind='unsupported_source'})
 eq(host._offline_time_detail.title,'This imported book format cannot transfer saved time yet. Its records are kept.')
+Review.show(host);deliver();choose('Check saved time');deliver()
+host._offline_time_detail.buttons[2][1].callback()
+local stopped=0;host.offline_time_transfer_service.cancel=function() stopped=stopped+1 end
+local late_transfer=dispatched
+host.isNetworkConnected=function() return false end
+Review.network_disconnected(host)
+local interrupted=host._offline_time_detail
+eq(stopped,1);eq(host.busy_message,nil);eq(late_transfer.guard(),false)
+eq(interrupted.title,'Connection interrupted. Saved reading time is kept. Review unfinished transfers before trying again.')
+late_transfer.callback({kind='unconfirmed'});eq(host._offline_time_detail,interrupted)
+interrupted.buttons[1][1].callback();Review.network_disconnected(host);deliver()
+eq(host._offline_time_menu.title,'Local reading time');eq(stopped,1)
+host.isNetworkConnected=function() return true end
 eq(C.digest(ledger:pending(account)),original)
 -- Large catalogs are checked in bounded workers before the transfer service.
 -- Cancelled or stale workers must not dispatch, nor close a newer view.
@@ -206,6 +219,12 @@ eq(scan_calls,5);eq(dispatched.mode,'send');eq(#dispatched.refs,1);eq(dispatched
 jobs[#jobs].callback({kind='found',reference={file='/synthetic/book.epub',chapter_uid='1',chapter_idx=0}})
 eq(dispatched.mode,'send')
 dispatched.callback({kind='unconfirmed'});eq(C.digest(ledger:pending(account)),original)
+dispatched=nil;Review.show(host);deliver();choose('Check saved time');deliver()
+host._offline_time_detail.buttons[2][1].callback();first_scan=#jobs
+Review.network_disconnected(host)
+eq(host._offline_time_detail.title,interrupted.title)
+jobs[first_scan].callback({kind='found',reference={file='/synthetic/book.epub'}})
+eq(dispatched,nil);eq(host.busy_message,nil)
 dispatched=nil;Review.show(host);deliver();choose('Check saved time');deliver()
 host._offline_time_detail.buttons[2][1].callback();local old_scan_job=#jobs
 host.busy_message.cancel();Review.show(host);deliver();eq(host._offline_time_menu.title,'Local reading time')

@@ -267,6 +267,23 @@ return function(reader,flush_tasks,fixture_dir)
         expect(f.posts_count()==1 and f.journal:pending(f.account).phase=='acknowledged' and f.ledger:summary(f.account).confirmed==0)
     end
     reports[#reports+1]='cancel_after_ack'
+    f=setup('no_delta');f.options.sleep=function(seconds) socket.sleep(seconds);f.clock=f.clock+seconds end
+    select_batch();button('Transfer this batch')
+    pump(function() return f.read_phase()=='acknowledged' end)
+    local interrupted_pid=assert(host.offline_time_transfer_service.worker.job).pid
+    host.isNetworkConnected=function() return false end
+    host:onNetworkDisconnected();detail()
+    expect(host._offline_time_review and not host.busy_message and not host._offline_time_transfer_lock)
+    expect(host._offline_time_detail.title:find(require('weread.lib.i18n').tr(
+        'Connection interrupted. Saved reading time is kept. Review unfinished transfers before trying again.'),1,true))
+    pump(function() return require('ffi/util').isSubProcessDone(interrupted_pid) end)
+    button('Back');menu();choose('Review unfinished transfer');detail()
+    expect(f.posts_count()==1 and f.journal:pending(f.account).phase=='acknowledged' and f.ledger:summary(f.account).confirmed==0)
+    f.posts=1;f.mode=nil;f.applied=true
+    host.isNetworkConnected=function() return true end
+    host:onNetworkConnected();button('Check cloud result without sending again');detail()
+    expect(f.posts_count()==1 and not f.journal:pending(f.account) and f.ledger:summary(f.account).confirmed==2)
+    reports[#reports+1]='disconnect_after_ack_keeps_review'
     -- Use an actual subprocess and MemoryWorker with a controlled clock to
     -- cross the old 75-second timeout without a real 76-second wait.
     f=setup();host._offline_time_review={}
