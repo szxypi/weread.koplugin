@@ -920,24 +920,30 @@ if os.getenv('WEREAD_TEST_NUMERIC_CACHE_KEYS')=='1' then
         pending_upload_position={book_id=id,chapter_uid=4,chapter_idx=4,percent=70},
         pending_upload_account=saved.pending_upload_account,last_local_position=last_local,
         recent_read_account=saved.pending_upload_account,cached_chapters={['2']=first,['4']=second}})
-    host,view=detail()
-    -- Persisted JSON normalizes object keys to strings. Inject the legacy
-    -- in-memory representation at the host boundary after loading the view.
-    local original_get_book=host.settings.get_book
-    host.settings.get_book=function(store,requested)
-        local value=original_get_book(store,requested)
-        if value and tostring(requested)==id then value.cached_chapters={[2]=first,[4]=second} end
-        return value
+    offline=true
+    for _,mappings in ipairs({{[2]=first,[4]=second},{['4']=first,[4]=second}}) do
+        host,view=detail()
+        -- Persisted JSON normalizes keys to strings. Inject a legacy book
+        -- record, including a case where one mapping contains chapter 2.
+        local original_get_book=host.settings.get_book
+        host.settings.get_book=function(store,requested)
+            local value=original_get_book(store,requested)
+            if value and tostring(requested)==id then value.cached_chapters=mappings end
+            return value
+        end
+        assert(book(host).cached_chapters[4]==second,'fixture did not retain numeric cache keys')
+        press(view,'Read cached copy')
+        -- Keep the legacy snapshot in place for the worker's final recheck.
+        pump(function() return Reader.instance and not host._cached_chapter_open end)
+        host.settings.get_book=original_get_book
+        assert(Reader.instance.document.file==second and Source.read_document(Reader.instance.document,id,4),
+            'offline resume opened a different chapter from a legacy mapping')
+        assert(book(Reader.instance.weread).pending_upload_position.chapter_uid==4,
+            'opening the exact cached chapter changed the pending position')
+        close_reader()
     end
-    assert(book(host).cached_chapters[4]==second,'fixture did not retain numeric cache keys')
-    press(view,'Read cached copy')
-    -- Keep the legacy snapshot in place for the worker's final recheck.
-    pump(function() return Reader.instance and Reader.instance.document and Reader.instance.document.file==second end)
-    host.settings.get_book=original_get_book
-    assert(book(Reader.instance.weread).pending_upload_position.chapter_uid==4,
-        'opening the exact cached chapter changed the pending position')
     print('\nWEREAD_NUMERIC_CACHE_RESUME='..json.encode({result='PASS',exact_chapter=true,pending_preserved=true}))
-    close_reader();host=assert(FM.instance.weread)
+    offline=false;host=assert(FM.instance.weread)
     patch(host,{cached_chapters={['2']=first,['4']=second}})
 end
 if not cb_resume then

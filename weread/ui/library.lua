@@ -3502,7 +3502,7 @@ local function resolve_cached_read(host,book,options,stamp)
     local claims=require('weread.lib.chapter_cache_claim')
     local Reading=require('weread.ui.book_reading')
     local resume_target,resume_catalog,resume_idx
-    local unusable_shared=false
+    local unverified_mapping=false
     local function body_readable(path,uid,proof)
         local chapters=checked_bodies[path]
         if not chapters then chapters={};checked_bodies[path]=chapters end
@@ -3521,12 +3521,14 @@ local function resolve_cached_read(host,book,options,stamp)
     local function usable(uid,path,skip_probe)
         if checked[path]==false or not file_exists(path) then return false end
         remember(path)
-        local valid=claims.usable(book,path,uid,claim_cache)
-        if not valid and claims.shared(book,path,claim_cache) then unusable_shared=true end
+        local _,alternate=ReadAccess.cached_chapter_candidates(cached_chapters,uid)
+        local conflicting=alternate~=nil
+        local valid=claims.usable(book,path,uid,claim_cache,conflicting)
+        if not valid and (conflicting or claims.shared(book,path,claim_cache)) then unverified_mapping=true end
         return valid and (skip_probe or readable(path,true) and body_readable(path,uid))
     end
     local function unavailable()
-        if unusable_shared then return {reason='ambiguous_cache'} end
+        if unverified_mapping then return {reason='ambiguous_cache'} end
         if damaged then return {reason='damaged_cache'} end
         return {}
     end
@@ -3652,7 +3654,7 @@ local function resolve_cached_read(host,book,options,stamp)
     end
 
     if wanted_uid and wanted_uid~=confirmed_missing_uid then
-        local ambiguous_target=unusable_shared
+        local ambiguous_target=unverified_mapping
         for _id,path in pairs(cached_chapters) do
             if usable(_id,path) then return missing(wanted_uid) end
         end

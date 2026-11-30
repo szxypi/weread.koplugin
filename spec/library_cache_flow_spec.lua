@@ -392,10 +392,33 @@ do
     expect(host:openBookForReading(many) and opened_path==many.cached_chapters['36']
         and not path_probes[many.cached_chapters['38']],
         'a missing target did not try the preceding cached chapter first')
-    many.cached_chapters[37]='/cache/older-37.epub'
-    existing_paths[many.cached_chapters[37]]=true
-    expect(host:openBookForReading(many) and opened_path==many.cached_chapters[37],
+    local older='/cache/older-37.epub'
+    many.cached_chapters[37]=older
+    existing_paths[older]=true
+    local claims=require('weread.lib.chapter_cache_claim')
+    local usable=claims.usable
+    local verified_copy=older
+    claims.usable=function(book,path,uid,cache,strict)
+        if path==target or path==older then
+            expect(tostring(uid)=='37' and strict,'conflicting chapter mappings did not require source verification')
+            return path==verified_copy
+        end
+        return usable(book,path,uid,cache,strict)
+    end
+    expect(host:openBookForReading(many) and opened_path==older,
         'a healthy same-chapter copy was skipped for a nearby chapter')
+    existing_paths[target]=true
+    expect(host:openBookForReading(many,true,{prefer_exact=true}) and opened_path==older,
+        'a readable but unrelated higher-priority EPUB was opened')
+    verified_copy=nil;opened_path=nil
+    local available,reason,uid=host:openBookForReading(many,true,{prefer_exact=true})
+    expect(not available and reason=='resume_not_cached' and uid=='37' and not opened_path,
+        'unverified exact mappings silently opened a nearby chapter')
+    many.cached_chapters={['37']=target,[37]=older}
+    available,reason=host:openBookForReading(many,true,{prefer_exact=true})
+    expect(not available and reason=='ambiguous_cache' and not opened_path,
+        'conflicting mappings without verified copies were treated as ordinary downloads')
+    claims.usable=usable
     books['74']=nil
 end
 
