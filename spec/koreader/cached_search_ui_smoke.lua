@@ -430,7 +430,7 @@ if signed_out then
     assert(not plugin.settings:get_auth_scope() and not plugin.library_db:accountKey(), 'mock session was not signed out')
 end
 plugin.isNetworkOnline=function() return restore_catalog end;plugin.isNetworkConnected=plugin.isNetworkOnline
-if (alternate_full or long_catalog) and not no_catalog then
+if not no_catalog then
     wait(function() return plugin.progress_sync.current_book_id==book_id end)
     local startup_notice=UI:getTopmostVisibleWidget()
     if startup_notice and startup_notice~=reader then UI:close(startup_notice) end
