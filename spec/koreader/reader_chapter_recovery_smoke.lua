@@ -1,5 +1,5 @@
 -- Keep the open page and offer local chapters when an actual reader switch fails.
-return function(reader,host,id,saved_path,format,scenario,pump,clean,set_offline)
+return function(reader,host,id,saved_path,format,scenario,pump,clean,set_offline,accept_download)
     local UI=require('ui/uimanager')
     local Reader=require('apps/reader/readerui')
     local HTTP,LTN,json=require('socket.http'),require('ltn12'),require('json')
@@ -18,6 +18,13 @@ return function(reader,host,id,saved_path,format,scenario,pump,clean,set_offline
             if record.path==path and record.api=='' then return record.count end
         end
         return 0
+    end
+    local function requests(state)
+        local total=0
+        for _,record in ipairs(state.totals) do
+            if record.path:sub(1,3)~='/__' then total=total+record.count end
+        end
+        return total
     end
     local shard=format=='web_txt' and '/web/book/chapter/t_0' or '/web/book/chapter/e_0'
     local catalog,renewal='/web/book/chapterInfos','/web/login/renewal'
@@ -40,7 +47,7 @@ return function(reader,host,id,saved_path,format,scenario,pump,clean,set_offline
     local show_busy=host.showBusy
     if scenario=='disconnect' then
         mock('/__control',{match=shard,times=1,status=503,delay=8})
-    else
+    elseif scenario~='confirmation' then
         mock('/__control',{match=shard,times=1,status=401,web_renewal_mode=scenario=='renewal' and 'reject' or 'rotate'})
         if scenario=='catalog-timeout' then
             host.showBusy=function(self,message,...)
@@ -52,14 +59,39 @@ return function(reader,host,id,saved_path,format,scenario,pump,clean,set_offline
             end
         end
     end
-    clean(reader)
-    assert(host:onShowWeReadQuickMenu())
-    pump(function() return not host._cached_chapter_open end)
-    UI:forceRePaint()
-    local previous=assert(UI:getTopmostVisibleWidget():getButtonById('previous_chapter'))
-    assert(previous.enabled~=false)
-    previous:onTapSelectButton()
+    local function start_switch()
+        clean(reader)
+        assert(host:onShowWeReadQuickMenu())
+        pump(function() return not host._cached_chapter_open end)
+        UI:forceRePaint()
+        local previous=assert(UI:getTopmostVisibleWidget():getButtonById('previous_chapter'))
+        assert(previous.enabled~=false)
+        previous:onTapSelectButton()
+    end
     local worker,deadline
+    if scenario=='confirmation' then
+        accept_download(false)
+        for _,method in ipairs({'event','confirmation'}) do
+            start_switch()
+            pump(function() return host._reading_download_confirmation end)
+            local dialog=host._reading_download_confirmation.dialog
+            assert(dialog==UI:getTopmostVisibleWidget() and dialog.ok_text==tr('Download'))
+            set_offline(true)
+            if method=='event' then host:onNetworkDisconnected()
+            else dialog.ok_callback() end
+            pump(function() return host._saved_chapter_menu end)
+            local menu=host._saved_chapter_menu
+            assert(not host._reading_download_confirmation and UI:getTopmostVisibleWidget()==menu
+                and reader:getCurrentPage()==page and reader.document:getXPointer()==point)
+            set_offline(false)
+            dialog.ok_callback()
+            assert(host._saved_chapter_menu==menu and not host._full_download_recovery and not host.downloader._active_job,
+                'the old confirmation started a network job after reconnect')
+        end
+        accept_download(true)
+    else
+        start_switch()
+    end
     if scenario=='disconnect' then
         pump(function() return active(shard) end)
         set_offline(true)
@@ -83,15 +115,19 @@ return function(reader,host,id,saved_path,format,scenario,pump,clean,set_offline
     assert(state.pending_upload_position and state.pending_upload_position.chapter_uid==pending.chapter_uid
         and state.pending_upload_position.percent==pending.percent and not state.cached_chapters['3'],
         'failed chapter switch altered the pending position or published an incomplete chapter')
-    if scenario~='renewal' then
+    if scenario=='disconnect' or scenario=='catalog-timeout' then
         local route=scenario=='disconnect' and shard or catalog
         assert(active(route),'the failed reader switch waited for the abandoned request')
         pump(function() return not active(route) end)
     end
     local after=mock('/__state')
-    assert(count(after,shard)==count(before,shard)+1 and
-        count(after,renewal)==count(before,renewal)+(scenario=='disconnect' and 0 or 1),
+    assert(count(after,shard)==count(before,shard)+(scenario=='confirmation' and 0 or 1) and
+        count(after,renewal)==count(before,renewal)+((scenario=='renewal' or scenario=='catalog-timeout') and 1 or 0),
         'failed chapter switch retried the chapter or renewed login more than once')
+    if scenario=='confirmation' then
+        assert(requests(after)==requests(before),
+            'an offline confirmation started preparing the download')
+    end
     mock('/__control',{match='',times=0,delay=0,web_renewal_mode='plain'})
     local saved
     for _,item in ipairs(picker.item_table) do if item.chapter_id=='2' then saved=item;break end end
@@ -99,6 +135,9 @@ return function(reader,host,id,saved_path,format,scenario,pump,clean,set_offline
     picker:onMenuSelect(assert(saved,'the choice omitted a saved previous chapter'))
     pump(function() return Reader.instance and Reader.instance.document.file==saved_path end)
     assert(Reader.instance.weread:detectWeReadBook()==id)
+    if scenario=='confirmation' then
+        assert(requests(mock('/__state'))==requests(before),'opening a saved chapter contacted WeRead')
+    end
     set_offline(false)
     print('PASS: reader chapter '..scenario..' kept its page and opened a downloaded chapter on selection')
 end

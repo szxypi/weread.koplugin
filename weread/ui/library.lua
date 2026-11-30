@@ -4321,7 +4321,7 @@ function M:confirmAndDownloadChapters(book, chapters, suffix, options)
     local text = options.confirmation_text
         or T(_("Download %1 selected chapter(s)?"), tostring(#chapters))
     local action=options.local_only and _("Build EPUB") or _("Download")
-    UIManager:show(ConfirmBox:new{
+    local confirmation=ConfirmBox:new{
         text = text,
         ok_text = action, cancel_text = _("Cancel"),
         ok_callback = self:safeCallback(action, function()
@@ -4329,7 +4329,12 @@ function M:confirmAndDownloadChapters(book, chapters, suffix, options)
                 require('weread.ui.download_recovery').start(self,book,chapters,suffix,guarded)
             end
         end),
-    })
+    }
+    if guarded.single_chapter and guarded.reading_cached_fallback then
+        require('weread.ui.download_recovery').showChapterConfirmation(self,confirmation,guarded)
+    else
+        UIManager:show(confirmation)
+    end
 end
 
 function M:pullProgressWithUI(book_id)

@@ -32,12 +32,13 @@ local Source,Dom=require('weread.lib.position_source'),require('weread.lib.sourc
 local tr=require('weread.lib.plugin_util').tr
 local id=cb_resume and 'CB_SyntheticResume' or (os.getenv('WEREAD_TEST_LARGE_BOOK_ID')=='1' and '9007199254740993' or '900001')
 local format=os.getenv('WEREAD_TEST_CONTENT_FORMAT')=='txt' and 'web_txt' or 'web_xhtml'
-local accept_read_prompt=true
+local accept_download_prompt,accept_read_prompt=true,true
 local function tick()
     UI:setInputTimeout(0);UI:handleInput()
     local dialog=UI:getTopmostVisibleWidget()
-    if dialog and dialog.ok_callback and (dialog.ok_text==tr('Download') or accept_read_prompt and dialog.ok_text==tr('Read now')) then
-        UI:close(dialog);dialog.ok_callback()
+    if dialog and dialog.ok_callback and (accept_download_prompt and dialog.ok_text==tr('Download')
+        or accept_read_prompt and dialog.ok_text==tr('Read now')) then
+        dialog.ok_callback();UI:close(dialog)
     end
 end
 local function pump(predicate)
@@ -794,7 +795,8 @@ if chapter_recovery then
     local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
     local check=dofile(fixtures..'reader_chapter_recovery_smoke.lua')
     local previous=reader.document.file
-    check(reader,current,id,first,format,chapter_recovery,pump,clean,function(value) offline=value end)
+    check(reader,current,id,first,format,chapter_recovery,pump,clean,function(value) offline=value end,
+        function(value) accept_download_prompt=value end)
     reader=assert(Reader.instance);current=assert(reader.weread)
     current:openFile(previous)
     pump(function() return Reader.instance and Reader.instance.document.file==previous end)

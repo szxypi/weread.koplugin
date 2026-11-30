@@ -1,6 +1,8 @@
 package.path='./?.lua;'..package.path
 local tasks={}
 package.preload['ui/uimanager']=function() return {
+    show=function(_,dialog) dialog.visible=true end,
+    close=function(_,dialog) dialog.visible=false;if dialog.onCloseWidget then dialog:onCloseWidget() end end,
     scheduleIn=function(_,_,fn) tasks[#tasks+1]=fn end,
     unschedule=function(_,fn) for i,value in ipairs(tasks) do if value==fn then table.remove(tasks,i);return end end end,
 } end
@@ -408,5 +410,42 @@ assert(not Recovery.discard(host,entry,current) and not directory and stored==sa
 failed_record=false
 assert(Recovery.discard(host,entry,current) and cleanups==2 and removals==2 and not stored and releases==5,
     'a retry after removing the workspace did not finish the task')
+
+for _,mode in ipairs({'event','link','already-offline','cancel','stale','accept','owner'}) do
+    local connected,available=mode~='already-offline',true
+    local starts,fallbacks=0,0
+    local reader={isNetworkLinkAvailable=function() return connected end}
+    local dialog={ok_callback=function() starts=starts+1 end}
+    local chapter_owner={}
+    Recovery.showChapterConfirmation(reader,dialog,{
+        recovery_current=function() return available end,recovery_owner=chapter_owner,
+        on_complete=function(ok,status)
+            if ok or status~='reading_unavailable' or reader._reading_download_confirmation or dialog.visible then
+                fallbacks=-100
+            else fallbacks=fallbacks+1 end
+        end,
+    })
+    if mode=='event' or mode=='stale' then
+        available=mode~='stale'
+        Recovery.network_disconnected(reader)
+        Recovery.network_disconnected(reader)
+    elseif mode=='link' then
+        connected=false;dialog.ok_callback()
+    elseif mode=='cancel' then
+        require('ui/uimanager'):close(dialog)
+    elseif mode=='owner' then
+        Recovery.cancel(reader,false,{})
+        assert(dialog.visible,'closing a different view closed the chapter confirmation')
+        Recovery.cancel(reader,false,chapter_owner)
+    end
+    connected=true
+    if mode~='already-offline' then
+        dialog.ok_callback();dialog.ok_callback()
+        require('ui/uimanager'):close(dialog)
+    end
+    assert(not reader._reading_download_confirmation and not dialog.visible and starts==(mode=='accept' and 1 or 0)
+        and fallbacks==((mode=='event' or mode=='link' or mode=='already-offline') and 1 or 0),
+        'chapter confirmation was consumed by the wrong action: '..mode)
+end
 
 print('download_recovery_spec: scoped manual-download renewal and offline build passed')

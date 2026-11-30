@@ -254,7 +254,44 @@ local function same_selection(selected,catalog)
     return true
 end
 
-function M.cancel(host,leave_download,owner)
+local function close_confirmation(host,owner)
+    local pending=host._reading_download_confirmation
+    if not pending or owner and pending.owner~=owner and pending.parent_owner~=owner then return end
+    host._reading_download_confirmation=nil
+    UIManager:close(pending.dialog)
+end
+
+function M.showChapterConfirmation(host,dialog,options)
+    close_confirmation(host)
+    local function read_saved()
+        if not host._weread_suspended and options.recovery_current() and type(options.on_complete)=='function' then
+            pcall(options.on_complete,false,'reading_unavailable')
+        end
+    end
+    if not Link.available(host) then read_saved();return end
+
+    local pending={dialog=dialog,owner=options.recovery_owner,parent_owner=options.recovery_parent_owner}
+    local confirm,closed=dialog.ok_callback,dialog.onCloseWidget
+    pending.on_disconnect=function()
+        if host._reading_download_confirmation~=pending then return end
+        close_confirmation(host)
+        read_saved()
+    end
+    dialog.ok_callback=function()
+        if host._reading_download_confirmation~=pending then return end
+        if not Link.available(host) then pending.on_disconnect();return end
+        host._reading_download_confirmation=nil
+        confirm()
+    end
+    dialog.onCloseWidget=function(widget,...)
+        if host._reading_download_confirmation==pending then host._reading_download_confirmation=nil end
+        if closed then return closed(widget,...) end
+    end
+    host._reading_download_confirmation=pending
+    UIManager:show(dialog)
+end
+
+local function cancel_download(host,leave_download,owner)
     local ctx=host._full_download_recovery
     if not ctx or owner and ctx.owner~=owner and ctx.parent_owner~=owner then return end
     host._full_download_recovery=nil
@@ -265,9 +302,17 @@ function M.cancel(host,leave_download,owner)
     if ctx.busy and host.busy_message==ctx.busy then host:closeBusy() end
 end
 
+function M.cancel(host,leave_download,owner)
+    close_confirmation(host,owner)
+    cancel_download(host,leave_download,owner)
+end
+
 function M.network_disconnected(host)
+    local pending=host._reading_download_confirmation
     local ctx=host._full_download_recovery
+    if pending then pending.on_disconnect() end
     if ctx and ctx.on_network_disconnected then return ctx.on_network_disconnected() end
+    return pending~=nil
 end
 
 function M.start(host,book,chapters,suffix,options)
@@ -326,7 +371,7 @@ function M.start(host,book,chapters,suffix,options)
     local function finish(ok,value,message)
         if host._full_download_recovery~=ctx then return end
         local valid=current()
-        M.cancel(host,not ctx.paused_selection)
+        cancel_download(host,not ctx.paused_selection)
         if valid and type(options.on_complete)=='function' then pcall(options.on_complete,ok,value) end
         if valid and message then host:showInfo(_(message)) end
     end
@@ -341,7 +386,7 @@ function M.start(host,book,chapters,suffix,options)
             if not (ctx.schedule or ctx.busy) then return end
             if current() and WorkerSettings.fingerprint(host.settings)==ctx.fingerprint then
                 unavailable()
-            else M.cancel(host) end
+            else cancel_download(host) end
             return true
         end
     end
@@ -349,7 +394,7 @@ function M.start(host,book,chapters,suffix,options)
         if not options.on_recovery_auth_updated then return true end
         local ok,accepted=pcall(options.on_recovery_auth_updated)
         if ok and accepted==true and current() then return true end
-        M.cancel(host)
+        cancel_download(host)
         return false
     end
     local launch,recover
@@ -365,7 +410,7 @@ function M.start(host,book,chapters,suffix,options)
         or full and 'WeRead is limiting requests. Download paused; completed chapters are kept. Try Download full book again later.'
         or 'WeRead is limiting requests. Download stopped. Please try again later.'
     local function recheck()
-        if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then M.cancel(host);return end
+        if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then cancel_download(host);return end
         local ok,started=pcall(host._full_download_recovery_worker.start,host._full_download_recovery_worker,function()
             local good,value=pcall(function()
                 local auth_result=WorkerSettings.capture(host.settings)
@@ -382,7 +427,7 @@ function M.start(host,book,chapters,suffix,options)
                 or value=='book_reading/unavailable' and 'reading_unavailable' or 'unavailable'}
         end,function(result,reason)
             if host._full_download_recovery~=ctx then return end
-            if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then M.cancel(host);return end
+            if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then cancel_download(host);return end
             if reading_fallback and (reason=='worker_timeout' or type(result)=='table' and result.error=='reading_unavailable') then
                 unavailable();return
             end
@@ -434,13 +479,13 @@ function M.start(host,book,chapters,suffix,options)
     end
     recover=function()
         ctx.schedule=nil
-        if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then M.cancel(host);return end
+        if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then cancel_download(host);return end
         if reading_fallback and not Link.available(host) then unavailable();return end
         if ctx.attempted then
             unavailable('web_expired',expired_message);return
         end
         ctx.attempted=true
-        host:showBusy(_('Renewing WeRead login…\nTap or press a key to cancel.'),function() M.cancel(host) end)
+        host:showBusy(_('Renewing WeRead login…\nTap or press a key to cancel.'),function() cancel_download(host) end)
         ctx.busy=host.busy_message
         local Renewal=require('weread.ui.web_renewal')
         local disconnected
@@ -454,11 +499,11 @@ function M.start(host,book,chapters,suffix,options)
         end},function(ok,receipt)
             if host._full_download_recovery~=ctx then return end
             ctx.request=nil
-            if not current() then M.cancel(host);return end
+            if not current() then cancel_download(host);return end
             if not ok then
                 if reading_fallback and WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint
                     or receipt=='session_changed' and not disconnected then
-                    M.cancel(host)
+                    cancel_download(host)
                 else unavailable(receipt,Renewal.error_text(receipt)) end
                 return
             end
@@ -467,7 +512,7 @@ function M.start(host,book,chapters,suffix,options)
                 or #receipt.revision~=64 or not receipt.revision:match('^[0-9a-f]+$')
                 or type(fresh)~='table' or fresh.revision~=receipt.revision or type(fresh.scope)~='table'
                 or fresh.scope.vid~=ctx.scope.vid or fresh.scope.epoch~=ctx.scope.epoch
-                or not Source.web_access(host.settings) then M.cancel(host);return end
+                or not Source.web_access(host.settings) then cancel_download(host);return end
             ctx.fingerprint=WorkerSettings.fingerprint(host.settings)
             if not adopt_auth() then return end
             if not host._full_download_recovery_worker then
@@ -490,7 +535,7 @@ function M.start(host,book,chapters,suffix,options)
     end
     ctx.complete=function(ok,value)
         if host._full_download_recovery~=ctx then return end
-        if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then M.cancel(host);return end
+        if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then cancel_download(host);return end
         if not ok and value=='web_expired' and not local_only then
             queue_recovery()
         elseif not ok and reading_fallback and value=='offline' then
