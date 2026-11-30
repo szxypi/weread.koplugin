@@ -2,7 +2,6 @@
 local Cache=require('weread.lib.cached_book_search')
 local Open=require('weread.ui.cached_chapter_open')
 local Access=require('weread.lib.read_access')
-local Catalog=require('weread.lib.cached_catalog_snapshot')
 local Claims=require('weread.lib.chapter_cache_claim')
 local Context=require('weread.lib.source_context')
 local Hint=require('weread.lib.unindexed_resume')
@@ -121,15 +120,16 @@ function M.start(host,book,hint,paths,options)
             and (not document or document.file==file)
             and (not point or Context.same_location(point,location()))
     end
-    local function current(receipt)
-        if host._unindexed_resume_job~=job or not job.origin_current() then return false end
-        local latest=host.settings:get_book(id)
+    local function saved_current(candidate,receipt)
+        local latest=candidate.settings:get_book(id)
         if not latest or not Hint.valid(latest[field],id,owner,auth_epoch) or not same(latest[field],hint) then return false end
         local mapped,alternate=mapped_paths(latest,hint.chapter_uid)
         if mapped~=receipt.mapped or alternate~=receipt.alternate
-            or receipt.full and not same_claim(latest,receipt.full)
-            or not cloud and not Catalog.current(host,latest,receipt.catalog,Open.stamp) then return false end
+            or receipt.full and not same_claim(latest,receipt.full) then return false end
         return latest
+    end
+    local function current(receipt)
+        return host._unindexed_resume_job==job and job.origin_current() and saved_current(host,receipt)
     end
     local ok,worker=pcall(function()
         return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=65536}
@@ -141,11 +141,6 @@ function M.start(host,book,hint,paths,options)
     local started,accepted=pcall(worker.start,worker,function()
         local mapped,alternate=mapped_paths(book,hint.chapter_uid)
         local receipt={mapped=mapped,alternate=alternate}
-        if not cloud then
-            local rows,catalog=Catalog.read(host,book,Open.stamp,true)
-            if not catalog or require('weread.lib.position_mapper').has_weighted_chapter(rows,hint.chapter_uid) then return end
-            receipt.catalog=catalog
-        end
         local full
         for _,path in ipairs(candidates) do
             if path~=mapped and path~=alternate then
@@ -228,7 +223,8 @@ function M.start(host,book,hint,paths,options)
                 or (host._reader_session_gen or 0)~=job.session+(job.document and 1 or 0)
                 or tostring(next_host:detectWeReadBook() or '')~=id or not next_host.progress_sync
                 or next_host.progress_sync.chapter_navigation_generation~=0 or next_host.progress_sync.pending_jump
-                or next_host.progress_sync.verified or next_host.cloud_source_request then return false end
+                or next_host.progress_sync.verified or next_host.cloud_source_request
+                or not saved_current(next_host,receipt) then return false end
             local identity=Open.matches_opened_file(path,result.stamp)
                 and verify_document(opened_document,hint,result.combined)
             if not identity then
@@ -237,12 +233,13 @@ function M.start(host,book,hint,paths,options)
             end
             local began,frame=pcall(next_host.progress_sync.begin_file_resume,next_host.progress_sync,
                 {allow_missing_catalog=true,allow_missing_weights=not cloud,
+                    reuse_local_page=not cloud,
                     unweighted_combined=not cloud and (result.combined~=nil or (identity.chapter_count or 0)>1)})
             if not began or not frame then
                 next_host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return false
             end
-            -- A catalog that appeared during open leaves the old intent protected
-            -- by the normal failed-resume guard until explicit reader movement.
+            -- Opening the file already restored KOReader's page. Keep the older
+            -- pending position until the user explicitly compares progress.
             local finished,accepted_frame=pcall(next_host.progress_sync.finish_file_resume,next_host.progress_sync,frame,false)
             if not finished or not accepted_frame then return false end
             return true

@@ -3542,24 +3542,18 @@ local function resolve_cached_read(host,book,options,stamp)
     local hint_valid=not (options and options.skip_unindexed_resume) and hint and host.settings
         and Hint.valid(hint,tostring(book_id),account,host.settings:get('auth_epoch',0))
     if hint_valid then
-        local chapters
-        -- The verified imported-book hint already identifies its chapter.
-        if not cloud_hint then
-            chapters=require('weread.lib.cached_catalog_snapshot').read(host,book)
+        -- Catalog changes affect sync. KOReader's saved page belongs to the verified file.
+        local mapped,alternate=ReadAccess.cached_chapter_candidates(cached_chapters,hint.chapter_uid)
+        local additional_full=full_path~=mapped and full_path~=alternate and full_path
+        local paths={}
+        for _,path in ipairs({mapped or false,alternate or false,additional_full or false}) do
+            if readable(path) and body_readable(path,hint.chapter_uid) then paths[#paths+1]=selected(path) end
         end
-        if not require('weread.lib.position_mapper').has_weighted_chapter(chapters,hint.chapter_uid) then
-            local mapped,alternate=ReadAccess.cached_chapter_candidates(cached_chapters,hint.chapter_uid)
-            local additional_full=full_path~=mapped and full_path~=alternate and full_path
-            local paths={}
-            for _,path in ipairs({mapped or false,alternate or false,additional_full or false}) do
-                if readable(path) and body_readable(path,hint.chapter_uid) then paths[#paths+1]=selected(path) end
-            end
-            if #paths>0 then
-                return {hint_field=cloud_hint and 'cb_cloud_view_resume' or 'unindexed_resume',copies=paths}
-            end
-            if options and options.prefer_exact and hint.chapter_uid~=confirmed_missing_uid then
-                return {reason='resume_not_cached',uid=hint.chapter_uid}
-            end
+        if #paths>0 then
+            return {hint_field=cloud_hint and 'cb_cloud_view_resume' or 'unindexed_resume',copies=paths}
+        end
+        if options and options.prefer_exact and hint.chapter_uid~=confirmed_missing_uid then
+            return {reason='resume_not_cached',uid=hint.chapter_uid}
         end
     end
     local full_readable=readable(full_path)

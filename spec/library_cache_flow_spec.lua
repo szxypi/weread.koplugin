@@ -571,8 +571,11 @@ pending_hint=nil;current_owner=string.rep('d',20);opened_path=nil
 host:openBookForReading(partial)
 expect(not pending_hint and opened_path==partial.full_path,'foreign account used a local-only chapter hint')
 current_owner=hint_owner;partial.chapters={{chapterUid=4,wordCount=300}};opened_path=nil
+partial.pending_upload_position={book_id='42',chapter_uid='2'};partial.pending_upload_account=hint_owner
 host:openBookForReading(partial)
-expect(not pending_hint and opened_path==partial.full_path,'restored catalog continued using the incomplete local hint')
+expect(pending_hint and pending_hint.path=='/cache/4.epub' and not opened_path,
+    'restored counts let older pending sync displace the verified page')
+partial.pending_upload_position=nil
 partial.chapters=nil;existing_paths['/cache/4.epub']=nil;existing_paths[partial.full_path]=nil
 local available,reason,uid=host:openBookForReading(partial,true,{prefer_exact=true})
 expect(not available and reason=='resume_not_cached' and uid=='4','missing selected chapter was silently replaced')

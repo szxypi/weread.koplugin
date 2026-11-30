@@ -3,23 +3,17 @@ local UI={}
 function UI:show(value) self.top=value end
 function UI:close(value) if value.onCloseWidget then value:onCloseWidget() end end
 package.preload['ui/uimanager']=function() return UI end
-local inode,catalog_inode=1,1
-package.preload['libs/libkoreader-lfs']=function() return {attributes=function(path)
-    return {mode='file',dev=1,ino=path=='/catalog.json' and catalog_inode or inode,size=4096,modification=1,change=1}
+local inode=1
+package.preload['libs/libkoreader-lfs']=function() return {attributes=function()
+    return {mode='file',dev=1,ino=inode,size=4096,modification=1,change=1}
 end} end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_self,value) return value end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
 local scope_valid=true
 package.preload['weread.ui.page_scope']=function() return {capture=function() return function() return scope_valid end end} end
-local catalog_available=false
-local catalog_weight=1000
 local read_in_worker
 package.preload['weread.lib.content']=function() return {
-    catalog_cache_path=function() return '/catalog.json' end,
-    load_catalog_cache=function()
-        if read_in_worker~=nil then assert(read_in_worker,'catalog decoded on the interface') end
-        return catalog_available and {{chapterUid='1',wordCount=300},{chapterUid='2',wordCount=catalog_weight}} or nil
-    end,
+    load_catalog_cache=function() error('file choice depended on the catalog') end,
 } end
 local identity=string.rep('a',64);local raw_hash=string.rep('b',64)
 local cached_valid=true
@@ -56,12 +50,7 @@ function host.settings:get_book() return book end
 function host.settings:get_auth_scope() return auth end
 function host.settings:auth_scope_matches(value) return value==auth end
 function host.library_db:accountKey() return account end
-local revision='legacy'
-function host.library_db:getChapters(_,with_revision)
-    if read_in_worker~=nil then assert(read_in_worker,'SQLite catalog decoded on the interface') end
-    return nil,with_revision and revision
-end
-function host.library_db:getChapterCatalogRevision() return revision end
+function host.library_db:getChapters() error('file choice read the SQLite catalog') end
 function host:showBusy(_message,cancel) self.busy_message={cancel=cancel} end
 function host:closeBusy() self.busy_message=nil end
 function host:showInfo(message) self.info=message end
@@ -77,7 +66,7 @@ local frame={local_only=true};local next_host={ui={document={file='/chapter.epub
     library_db=host.library_db,progress_sync={navigation_generation=1,chapter_navigation_generation=0},detectWeReadBook=function() return '41' end,
     showInfo=host.showInfo}
 next_host.progress_sync.begin_file_resume=function(_self,options)
-    assert(options.allow_missing_catalog and options.allow_missing_weights);return frame
+    assert(options.reuse_local_page);return frame
 end
 next_host.progress_sync.finish_file_resume=function(_self,value,applied) return value==frame and not applied end
 expect(host.receive{weread=next_host,document=next_host.ui.document}==true,'new reader did not retain the local-only sync gate')
@@ -124,13 +113,15 @@ expect(M.start(host,book,hint,{'/chapter.epub'}),'cancelled verification did not
 old=worker;host.busy_message.cancel();old:complete()
 expect(old.cancelled and not host.opened and not host._unindexed_resume_job,'cancelled work opened a file')
 expect(M.start(host,book,hint,{'/chapter.epub'}),'changed-catalog verification did not start')
-catalog_available=true;worker:complete();catalog_available=false
-expect(not host.opened and not host._unindexed_resume_job,'a restored catalog accepted a stale selection')
-catalog_available=true;catalog_weight=0
-expect(M.start(host,book,hint,{'/chapter.epub'}),'unweighted chapter verification did not start')
-worker:complete()
-expect(host.opened=='/chapter.epub','weights for other chapters hid a verified local location')
-host.opened=nil;catalog_available=false;catalog_weight=1000
+local catalog_changed=worker.task()
+book.chapters={{chapterUid='2',wordCount=1000}}
+worker.callback(catalog_changed)
+expect(host.opened=='/chapter.epub' and host.receive{weread=next_host,document=next_host.ui.document},
+    'a count refresh interrupted a verified file choice')
+expect(M.start(host,book,hint,{'/chapter.epub'}),'late hint check did not start');worker:complete()
+book.unindexed_resume=nil
+expect(not host.receive{weread=next_host,document=next_host.ui.document},'opening installed a superseded local selection')
+book.unindexed_resume=hint;book.chapters=nil;host.opened=nil
 expect(M.start(host,book,hint,{'/chapter.epub'}),'changed-source verification did not start')
 cached_valid=false;worker:complete();cached_valid=true
 expect(UI.top and UI.top.ok_callback and not host.opened,'changed source did not ask before using the old position')
@@ -155,16 +146,14 @@ read_in_worker=true;local matched=worker.task();read_in_worker=false
 worker.callback(matched)
 expect(host.opened=='/full.epub','matching full-book identity was hidden by a different chapter cache')
 host.opened=nil
-for _,change in ipairs({'catalog-file','catalog-revision','full-book','legacy-mapping'}) do
+for _,change in ipairs({'full-book','legacy-mapping'}) do
     expect(M.start(host,book,hint,{'/chapter.epub','/full.epub'}),'cache receipt check did not start')
     read_in_worker=true;matched=worker.task();read_in_worker=false
-    if change=='catalog-file' then catalog_inode=2
-    elseif change=='catalog-revision' then revision='new'
-    elseif change=='full-book' then book.cached_full_book='/new.epub'
+    if change=='full-book' then book.cached_full_book='/new.epub'
     else book.cached_chapters['3']=nil end
     worker.callback(matched)
     expect(not host.opened and not host._unindexed_resume_job,change..' let the stale receipt open a book')
-    catalog_inode,revision,book.cached_full_book,book.cached_chapters['3']=1,'legacy',nil,'/full.epub'
+    book.cached_full_book,book.cached_chapters['3']=nil,'/full.epub'
 end
 local all_copies={'/chapter.epub','/older.epub','/full.epub'}
 book.cached_chapters[2]='/older.epub';valid_path='/older.epub'
@@ -184,7 +173,7 @@ local imported_point={book_id=imported,chapter_uid='2',file_id=identity,raw_sha2
     basis='filtered_xhtml_utf16',upload_verified=false}
 local cloud_hint=assert(Hint.make(imported_point,imported,owner,epoch))
 book={book_id=imported,cached_chapters={['2']='/chapter.epub'},cb_cloud_view_resume=cloud_hint}
-host.opened=nil;catalog_available=true
+host.opened=nil;book.chapters={{chapterUid='2',wordCount=1000}}
 expect(M.start(host,book,cloud_hint,{'/chapter.epub'},{cloud_view=true}),'cloud view verification did not start')
 worker:complete()
 expect(host.opened=='/chapter.epub','catalog blocked the verified cloud view')
@@ -199,7 +188,7 @@ expect(not host.opened and not host._unindexed_resume_job,'foreign account opene
 expect(M.start(host,book,cloud_hint,{'/chapter.epub'},{cloud_view=true}),'changed cloud file verification did not start')
 cached_valid=false;worker:complete();cached_valid=true
 expect(UI.top and UI.top.ok_callback and not host.opened,'changed cloud file skipped fallback confirmation')
-M.cancel(host);catalog_available=false
+M.cancel(host)
 book={book_id='41',cached_chapters={[2]='/chapter.epub'},unindexed_resume=hint}
 host.opened=nil
 expect(M.start(host,book,hint,{'/chapter.epub'}),'legacy numeric cache verification did not start')

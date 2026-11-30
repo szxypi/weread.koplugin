@@ -1125,11 +1125,21 @@ if os.getenv('WEREAD_TEST_CHAPTER_LINK_UNWEIGHTED_COMBINED')=='1' then
         assert(frame.local_only and (frame.unweighted_combined==true)==combined and not plugin.progress_sync.verified)
         assert(reader.document:isXPointerInCurrentPage(anchor),'the linked text is missing from the current page')
     end
-    local function reopen_from_home()
+    local function save_counts(plugin,count)
+        local books=plugin.settings:get('books',{})
+        local saved=assert(books[book.bookId])
+        chapters[1].wordCount,chapters[2].wordCount=count,count
+        saved.chapters=chapters
+        plugin.settings:set('books',books);assert(plugin.settings:flush())
+        assert(Content.save_catalog_cache(plugin.client,plugin.settings,saved,chapters))
+        assert(plugin.library_db:putChapters(book.bookId,chapters))
+    end
+    local function reopen_from_home(count)
         reopening_page=reader:getCurrentPage()
         reader:onClose(false)
         if not FileManager.instance then FileManager:showFiles(home) end
         local plugin=assert(FileManager.instance.weread)
+        if count then save_counts(plugin,count) end
         plugin:showHome()
         local view=assert(plugin.shelf_view)
         local row
@@ -1176,22 +1186,30 @@ if os.getenv('WEREAD_TEST_CHAPTER_LINK_UNWEIGHTED_COMBINED')=='1' then
     end,function()
         if not arrived(path) then return false end
         check_selection('1',false,origin)
-        reopen_from_home()
+        reopen_from_home(2000)
     end,function()
         if not arrived(path) or not reader.weread.progress_sync.file_resume then return false end
         check_selection('1',false,origin)
         assert(reader:getCurrentPage()==reopening_page)
+        assert(reader.weread.progress_sync.file_resume.reuse_local_page)
+        assert(not reader.weread.progress_sync:sync_now(),'manual sync started with Wi-Fi off')
+        check_selection('1',false,origin)
+        save_counts(reader.weread,0)
+        while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do
+            UIManager:close(UIManager:getTopmostVisibleWidget())
+        end
         reader.rolling:onGotoXPointer(origin)
         tap(1)
     end,function()
         if not arrived(full_path) then return false end
         check_selection('2',true,linked_anchor)
-        reopen_from_home()
+        reopen_from_home(2000)
     end,function()
         if not arrived(full_path) or not reader.weread.progress_sync.file_resume then return false end
         check_selection('2',true,linked_anchor)
         assert(reader:getCurrentPage()==reopening_page)
         receipts.unweighted_combined_link_history_and_reopen=true
+        receipts.refreshed_catalog_kept_both_link_pages=true
     end}
     for _,step in ipairs(unweighted_steps) do steps[#steps+1]=step end
 end

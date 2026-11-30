@@ -2904,6 +2904,48 @@ test('unweighted chapter keeps pending progress until an explicit comparison is 
     eq(#f.uploads,0,'opening an unweighted chapter wrote to cloud')
 end)
 
+test('a reopened local page keeps both positions until a usable explicit comparison',function()
+    local online=false
+    local f=fixture({}, {book_id='41',get_file_context=function() return 2,chapters[2],false end})
+    f.sync.is_online=function() return online end
+    local saved=f.values.books['41']
+    local old={book_id='41',chapter_uid=33,chapter_offset=100,percent=50}
+    saved.last_local_position=old;saved.pending_upload_position=old;saved.pending_upload_account=f.sync:_account_key()
+    local hint=assert(require('weread.lib.unindexed_resume').make({book_id='41',chapter_uid='22',
+        file_id=string.rep('a',64),render_sha256=string.rep('b',64),upload_verified=false},'41',f.sync:_account_key(),0))
+    saved.unindexed_resume=hint
+    local frame=assert(f.sync:begin_file_resume({reuse_local_page=true}))
+    eq(f.sync:finish_file_resume(frame,false),true,'reopened page could not retain the local-only frame')
+    eq(f.sync:sync_now(),false,'manual comparison started offline')
+    eq(f.sync.file_resume,frame,'an offline comparison released the page choice')
+    online=true
+    local complete
+    f.sync.fetch_remote_checked=function(_self,_book,_chapters,_job,_current,callback) complete=callback end
+    eq(f.sync:sync_now(),true,'manual comparison did not start with restored counts')
+    eq(f.sync.file_resume,frame,'queued comparison released the page choice before readback')
+    assert(complete)(nil,'service_unavailable')
+    eq(f.sync.file_resume,frame,'failed readback released the page choice')
+    f.document.page=40;f.sync:on_page_update()
+    eq(f.sync:checkpoint_local('suspend'),nil,'page movement discarded the saved choice after a network failure')
+    eq(saved.last_local_position,old,'failed comparison rewrote the last synced position')
+    eq(saved.pending_upload_position,old,'failed comparison rewrote pending sync')
+    eq(saved.unindexed_resume,hint,'failed comparison replaced the verified file choice')
+    f.values.auth_epoch=1
+    eq(f.sync:sync_now(),false,'a new login could compare an older session’s local page')
+    f.values.auth_epoch=nil
+    local resolved=false
+    f.sync._resolve=function(_self,position,_remote,_context,options)
+        eq(position.chapter_uid,22,'comparison used the earlier pending chapter')
+        eq(options.manual,true,'page reuse granted automatic comparison')
+        resolved=true
+    end
+    assert(f.sync:sync_now());assert(complete)({book_id='41',chapter_uid=33,percent=50})
+    eq(resolved,true,'usable readback did not reach the explicit comparison')
+    eq(f.sync.file_resume,nil,'usable readback did not release the local-only guard')
+    eq(saved.unindexed_resume,nil,'reconciled reading state kept an obsolete file choice')
+    eq(#f.uploads,0,'opening or comparing wrote old pending sync')
+end)
+
 test('combined selection rejects an estimated neighboring chapter until explicit sync agrees with the page',function()
     local counts_restored=false
     local mixed={{chapterUid=11,wordCount=100},{chapterUid=22,wordCount=0},{chapterUid=33,wordCount=600}}

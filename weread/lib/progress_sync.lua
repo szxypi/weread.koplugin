@@ -201,19 +201,21 @@ function ProgressSync:begin_file_resume(options)
     local combined_counts_unavailable=options.unweighted_combined==true
         or options.combined_target_uid and not PositionMapper.has_weighted_chapter(
             self.document_context and self.document_context.chapters,options.combined_target_uid)
-    local unweighted_combined=combined_counts_unavailable
-        and (baseline~=nil or missing_catalog or missing_weights or reason=='partial_combined_book')
+    local local_page_usable=baseline~=nil or missing_catalog or missing_weights or reason=='partial_combined_book'
+    local unweighted_combined=combined_counts_unavailable and local_page_usable
+    local reuse_local_page=options.reuse_local_page==true and local_page_usable
     local anchor_only=missing_catalog and options.preserve_missing_catalog==true
         or (missing_catalog or missing_weights) and options.preserve_unmapped_source==true
     local local_only=preserve_only or anchor_only or missing_catalog and options.allow_missing_catalog==true
-        or missing_weights and options.allow_missing_weights==true or unweighted_combined
+        or missing_weights and options.allow_missing_weights==true or unweighted_combined or reuse_local_page
     if not baseline and not local_only then return nil end
     local saved=self.get_book(id) or {}
     local owner=saved.pending_upload_account or saved.recent_read_account
     local frame={scope=self:_scope(),baseline=copy(baseline),marker=self:_navigation_marker(),
         had_pending=type(saved.pending_upload_position)=='table' and owner==self:_account_key(),local_only=local_only or nil,
         auth_epoch=self.settings:get('auth_epoch',0),preserve_only=preserve_only or nil,anchor_only=anchor_only or nil,
-        missing_weights=(missing_weights or unweighted_combined) or nil,unweighted_combined=unweighted_combined or nil}
+        missing_weights=(missing_weights or unweighted_combined) or nil,unweighted_combined=unweighted_combined or nil,
+        reuse_local_page=reuse_local_page or nil}
     self.current_book_id,self.checkpoint_account=id,self:_account_key()
     self.local_position,self.dirty=copy(baseline),false
     self.file_resume=frame
@@ -1607,13 +1609,33 @@ function ProgressSync:_schedule_pull_retry(options, retry_token)
     return true
 end
 
+function ProgressSync:_capture_file_resume_position(frame)
+    self.document_context=nil
+    local position,_,context=self:capture_local()
+    if frame.unweighted_combined then
+        local source=position and position.source_position
+        if not source or source.book_id~=frame.scope.book_id
+            or tostring(position.chapter_uid)~=source.chapter_uid
+            or not PositionMapper.has_weighted_chapter(context and context.chapters,source.chapter_uid) then
+            return nil,'combined_chapter_unweighted'
+        end
+    elseif not position then return nil,'catalog_unavailable' end
+    return position,nil,context
+end
+
 function ProgressSync:_pull(options)
     options = options or {}
+    local resume=options.local_resume
+    local function resume_current()
+        return not resume or resume==self.file_resume and resume.reuse_local_page
+            and resume.auth_epoch==self.settings:get('auth_epoch',0) and self:_session_current(resume.scope)
+    end
+    if resume and (not options.manual or not resume_current()) then return false end
     if self.is_retained_chapter and self.is_retained_chapter() then
         if options.manual then self.notify('local_unavailable',{error='retained_chapter'}) end
         return false
     end
-    if self.file_resume and self.file_resume.local_only then
+    if self.file_resume and self.file_resume.local_only and not resume then
         if options.manual then self.notify('local_unavailable',{error=self.file_resume.preserve_only and 'partial_combined_book' or 'catalog_unavailable'}) end
         return false
     end
@@ -1642,9 +1664,11 @@ function ProgressSync:_pull(options)
         return false
     end
     local online=self.is_online()
-    local local_position, reason, context = self:capture_local(not online)
+    local local_position,reason,context
+    if resume then local_position,reason,context=self:_capture_file_resume_position(resume)
+    else local_position,reason,context=self:capture_local(not online) end
     if not local_position then
-        if not (options.manual == true
+        if resume or not (options.manual == true
             and reason == "catalog_unavailable"
             and type(self.refresh_catalog) == "function") then
             if options.manual then
@@ -1679,7 +1703,8 @@ function ProgressSync:_pull(options)
     self.pull_job = job
     local function current()
         if self.pull_job ~= job then return false end
-        if self:_session_current(scope) and scope.navigation_generation == self.navigation_generation then return true end
+        if resume_current() and self:_session_current(scope)
+            and scope.navigation_generation == self.navigation_generation then return true end
         SourceWait.cancel(self,job)
         self:cancel_remote_fetch(job);self.pull_job, self.pulling = nil, false
         return false
@@ -1729,7 +1754,8 @@ function ProgressSync:_pull(options)
                 end
                 -- The user may have turned pages while the online task was queued.
                 -- Compare the cloud result with the live page, not the opening page.
-                local_position, reason, context = self:capture_local()
+                if resume then local_position,reason,context=self:_capture_file_resume_position(resume)
+                else local_position,reason,context=self:capture_local() end
                 if not local_position then
                     self.state = "unsafe"
                     if options.manual then self.notify("local_unavailable", { error = reason }) end
@@ -1741,6 +1767,7 @@ function ProgressSync:_pull(options)
                     last_pull_at = self.now(),
                     last_sync_error = false,
                 })
+                if resume then self.file_resume=nil end
                 if CloudState.none(remote.no_chapter) or require('weread.lib.cb_initial_state').none(remote.no_chapter) then
                     self:_resolve_initial(local_position,remote,context,options)
                 else self:_resolve(local_position, remote, context, options) end
@@ -2174,23 +2201,17 @@ function ProgressSync:sync_now()
         return false
     end
     if self.file_resume and self.file_resume.local_only then
-        -- The user may have refreshed the catalog since the local jump.
-        self.document_context=nil
-        local position=self:capture_local()
-        if self.file_resume.unweighted_combined then
-            local source=position and position.source_position
-            if not source or source.book_id~=self.file_resume.scope.book_id
-                or tostring(position.chapter_uid)~=source.chapter_uid
-                or not PositionMapper.has_weighted_chapter(self.document_context and self.document_context.chapters,source.chapter_uid) then
-                self.notify('local_unavailable',{error='combined_chapter_unweighted'})
-                return false
-            end
-        elseif not position then
-            self.notify('local_unavailable',{error='catalog_unavailable'})
+        local position,reason=self:_capture_file_resume_position(self.file_resume)
+        if not position then
+            self.notify('local_unavailable',{error=reason})
             return false
         end
     end
     if self.file_resume and self.on_before_navigate then pcall(self.on_before_navigate) end
+    if self.file_resume and self.file_resume.reuse_local_page then
+        -- Keep the page choice until an explicit comparison has a usable response.
+        return self:_pull({manual=true,local_resume=self.file_resume})
+    end
     self.file_resume=nil
     return self:_pull({ manual = true })
 end
