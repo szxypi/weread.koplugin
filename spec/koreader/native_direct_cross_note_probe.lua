@@ -58,9 +58,37 @@ Display.attach=function(host)
     configure(host)
     return attach(host)
 end
+if input.close_for_resume or input.reopen_resume then
+    assert(input.offline)
+    local network=require('ui/network/manager')
+    network.isConnected=function() return false end
+    network.isOnline=network.isConnected
+end
+local Files=require('apps/filemanager/filemanager')
+if input.reopen_resume then
+    Files:showFiles(home)
+    local home_host=assert(Files.instance.weread)
+    configure(home_host)
+    home_host:showHome()
+    local recent
+    wait(function()
+        local view=home_host.shelf_view
+        for _,book in ipairs(view and view.books or {}) do
+            if book.bookId=='42' then recent=book;return true end
+        end
+        return home_host.test_message~=nil
+    end)
+    assert(recent,home_host.test_message)
+    home_host.shelf_view.on_select(recent)
+    wait(function() return Reader.instance or home_host.test_message end)
+    local doc=assert(Reader.instance,home_host.test_message).document
+    assert(doc.file==input.destination and doc:isXPointerInCurrentPage(input.anchor),
+        'home did not reopen the page reached by the note')
+    print('WEREAD_CROSS_NOTE='..json.encode{ok=true,reopened=true})
+    return
+end
 local first,host,before
 if input.from_notebook then
-    local Files=require('apps/filemanager/filemanager')
     Files:showFiles(home)
     host=assert(Files.instance.weread)
     configure(host)
@@ -71,6 +99,29 @@ else
     first=Reader.instance;host=first.weread
     first.rolling:onGotoPage(3);UI:forceRePaint()
     before=first.document:getCurrentPage()
+end
+if input.close_for_resume then
+    local cache=require('weread.lib.native_direct_cache')
+    local old=assert(cache.identify(host.settings,scope.vid,input.path,function() return true end))
+    assert(old.chapter_uid=='37')
+    local books=host.settings:get('books',{})
+    books['42']=books['42'] or {book_id='42',title='Synthetic'}
+    host.settings:set('books',books);assert(host.settings:flush())
+    local at=os.time()-60
+    assert(host.settings:patch_reading_state('42',{home_recent_at=at,home_recent_account=host.library_db:accountKey(),
+        native_home_resume={at=at,entry=old}}))
+    local resume=require('weread.ui.native_home_resume')
+    local record=resume.record
+    resume.record=function(entering)
+        local identify=cache.identify
+        cache.identify=function(...)
+            socket.sleep(90)
+            return identify(...)
+        end
+        local started=record(entering)
+        cache.identify=identify
+        return started
+    end
 end
 local choices={mark={'My cloud highlights','cross-mark','open_highlight'},
     thought={'My cloud thoughts','cross-thought','open_thought_quote'},
@@ -166,4 +217,21 @@ wait(function()
 end)
 local second=Reader.instance;assert(not second.weread.test_message,'cross chapter position failed')
 assert(second~=first and second.document.file~=input.path and second.document:getCurrentPage()>2)
+if input.close_for_resume then
+    local active=second.weread
+    local path=second.document.file
+    local anchor=assert(require('weread.lib.source_context').location(second.document,'page')).xpointer
+    assert(active._native_home_resume_worker and active.settings:get_book('42').native_home_resume.entry.chapter_uid=='37',
+        'passive recent-book recording finished before the immediate close')
+    second:onClose(false)
+    assert(not Reader.instance and not active._native_home_resume_worker.job)
+    local fresh=require('weread.lib.settings'):new()
+    local recent=assert(fresh:get_book('42').native_home_resume)
+    assert(recent.entry.chapter_uid=='38','immediate close kept the prior chapter in Continue reading')
+    local pending=assert(require('weread.lib.native_direct_pending').read(active.library_db,fresh,scope,recent.entry,
+        function() return fresh:auth_scope_matches(scope) end),'immediate close lost the offline reading reminder')
+    assert(pending.xpointer==anchor,'offline reminder did not record the page reached by the note')
+    print('WEREAD_CROSS_NOTE='..json.encode{ok=true,destination=path,anchor=anchor})
+    return
+end
 print('WEREAD_CROSS_NOTE='..json.encode{ok=true,kind=input.kind,offline=input.offline==true})

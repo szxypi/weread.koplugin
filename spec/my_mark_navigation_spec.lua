@@ -199,9 +199,10 @@ host,owner,f,start,complete=fixture(false,true)
 owner.scope.vid='42'
 f.missing=true
 f.native_target={path='/native-target.epub',file={path='/native-target.epub'},entry={book_id='41',chapter_uid='2'}}
-package.loaded['weread.lib.native_direct_cache']={open_current=function(_,vid,entry,file)
-    return vid=='42' and entry==f.native_target.entry and file==f.native_target.file
-end}
+package.loaded['weread.lib.native_direct_cache']={
+    valid_entry=function(entry,id,vid) return entry==f.native_target.entry and id=='41' and vid=='42' end,
+    open_current=function(_,vid,entry,file) return vid=='42' and entry==f.native_target.entry and file==f.native_target.file end,
+}
 expect(start() and not f.native_lookups,'native lookup ran on the UI thread')
 complete()
 expect(f.opened==f.native_target.path and f.native_lookups==1 and f.native_mark.bookmarkId=='\1'..f.row.reviewId

@@ -24,7 +24,7 @@ def frame(child, marker):
     return json.loads(lines[0][len(marker):])
 
 
-def run(runtime, only_cancel=False, plain_text=False, archive=None):
+def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=False):
     server = ThreadingHTTPServer(('127.0.0.1', 0), PersonalHandler)
     server.plain_text = plain_text
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
@@ -59,10 +59,11 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None):
                     server.review=dict(bookId='42',userVid=12345678,reviewId='cross-thought',chapterUid=38,type=1,
                         range=f'{first}-{last}',abstract=quote,content='Synthetic private thought',isPrivate=1,createTime=1700000000)
                     server.mode='selection_direct_overlay'
-                    for offline in ((False,) if only_cancel else (False, True)):
-                        for kind in (('mark',) if only_cancel else ('mark','thought','bookmark')):
+                    probe = [str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cross_note_probe.lua')]
+                    for offline in ((False,) if only_cancel or only_resume else (False, True)):
+                        for kind in (('mark',) if only_cancel or only_resume else ('mark','thought','bookmark')):
                             payload.update(offline=offline,kind=kind);server.calls=[]
-                            child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cross_note_probe.lua')],
+                            child=subprocess.run(probe,
                                 input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
                             try: result=frame(child,'WEREAD_CROSS_NOTE=')
                             except AssertionError as error: raise AssertionError((error,server.calls)) from error
@@ -71,6 +72,17 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None):
                             if not offline and kind=='mark':
                                 assert any(path=='/book/chapterdownload' for _,_,path in server.calls)
                             if offline: assert not server.calls
+                    if not only_cancel:
+                        server.calls=[]
+                        close=dict(payload,offline=True,kind='mark',from_notebook=True,close_for_resume=True)
+                        child=subprocess.run(probe,input=json.dumps(close),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
+                        result=frame(child,'WEREAD_CROSS_NOTE=')
+                        assert result['ok'] and not server.calls
+                        reopen=dict(payload,offline=True,reopen_resume=True,destination=result['destination'],anchor=result['anchor'])
+                        child=subprocess.run(probe,input=json.dumps(reopen),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
+                        assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,reopened=True)
+                        assert not server.calls
+                        if only_resume: continue
                     if not only_cancel:
                         for kind in ('mark', 'thought', 'bookmark'):
                             payload.update(offline=True, kind=kind, from_notebook=True); server.calls=[]
@@ -135,14 +147,19 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None):
                         input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
                     assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,offline=False,kind='mark')
                     assert any(path=='/book/chapterdownload' for _,_,path in server.calls) and conflict.is_file()
-        print('PASS: cross-chapter cancellation at two sizes' if only_cancel else
-              'PASS: cross-chapter and offline notebook marks, thoughts and bookmarks at two sizes')
+        if not only_cancel:
+            print('PASS: offline notebook position survives immediate close and home resume at two sizes')
+        if not only_resume:
+            print('PASS: cross-chapter cancellation at two sizes' if only_cancel else
+                  'PASS: cross-chapter and offline notebook marks, thoughts and bookmarks at two sizes')
     finally:
         server.shutdown();server.server_close();thread.join()
 
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--koreader',type=Path,required=True)
-    parser.add_argument('--only-cancel',action='store_true');parser.add_argument('--txt',action='store_true')
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--only-cancel',action='store_true');modes.add_argument('--only-resume',action='store_true')
+    parser.add_argument('--txt',action='store_true')
     parser.add_argument('--candidate',type=Path,help='use an existing release archive')
-    args=parser.parse_args();run(args.koreader.resolve(),args.only_cancel,args.txt,args.candidate)
+    args=parser.parse_args();run(args.koreader.resolve(),args.only_cancel,args.txt,args.candidate,args.only_resume)

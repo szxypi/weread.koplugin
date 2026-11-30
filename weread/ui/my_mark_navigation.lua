@@ -179,7 +179,8 @@ local function open_direct_target(host,owner,job,result,current,local_source_sha
         return true
     end
     owner.navigation=nil;close_busy(host,job)
-    host:openFile(destination,receive)
+    local handoff=require('weread.ui.native_home_resume').for_verified_open(destination,target,owner.scope,receive)
+    host:openFile(destination,handoff)
     return true
 end
 
