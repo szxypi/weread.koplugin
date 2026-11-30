@@ -62,17 +62,17 @@ function UI:show(widget,...)
     return show(self,widget,...)
 end
 local original_choice=sync.on_choice
-sync.on_choice=function(value) choice=value;original_choice(value) end
+sync.on_choice=function(value) choice=value;return original_choice(value) end
 sync.notify=function(code,data) notice={code=code,data=data} end
 local function first_choice()
     choice,box,notice=nil,nil,nil
     assert(sync:sync_now());wait(function() return choice and box end)
     assert(choice.initialize_cloud and not choice.use_remote and not sync.verified)
-    return choice,box
+    return box
 end
-local selected,dialog=first_choice();UI:close(dialog);selected.keep_local()
+local dialog=first_choice();dialog:onClose()
 assert(not sync.verified and not sync.uploading and not plugin.source_dispatch:pending(id),'cancel granted first sync')
-selected,dialog=first_choice()
+dialog=first_choice()
 if mode=='changed' then
     local http,ltn12=require('socket.http'),require('ltn12');local raw=client:json_encode({progress_offset_delta=1});local out={}
     local _,code=http.request{url=settings.mock_endpoint..'/__control',proxy=settings.mock_endpoint,method='POST',
@@ -88,7 +88,7 @@ if mode=='save_failed' or mode=='verify_save_failed' then
         return persist(self,book_id,patch)
     end
 end
-UI:close(dialog);selected.initialize()
+dialog.ok_callback();UI:close(dialog)
 wait(function() return not sync.uploading end);sync._persist=persist
 local expected_notice=succeeds and 'upload_success'
     or (mode=='noack' or mode=='noack_unapplied' or mode=='native_time_after') and 'upload_unconfirmed'

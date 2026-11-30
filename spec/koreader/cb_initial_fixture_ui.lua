@@ -108,8 +108,7 @@ local ok,reason=pcall(function()
     assert(source_format=='web_xhtml' or source_format=='web_txt')
     local source=assert(Source.capture(book,target,input.source,source_format))
     local rendered=source_format=='web_txt' and Content.txt_to_xhtml(input.source) or input.source
-    local file=assert(Content.save_book_epub(settings,book,{target},{[input.chapter]=rendered},'fixture-first',{},nil,nil,
-        Identity.capture(book),{[input.chapter]=source}))
+    local file=assert(Content.save_chapter_epub(settings,book,target,rendered,{},nil,Identity.capture(book),source))
     book.cached_file=file;book.cached_chapters[input.chapter]=file;book.chapters=input.chapters
     assert(Content.save_catalog_cache(client,settings,book,input.chapters))
     settings:set('books',{[input.book]=book});settings:flush()
@@ -128,11 +127,11 @@ local ok,reason=pcall(function()
         if choice and widget.cancel_callback==choice.keep_local then box=widget end
         return show(self,widget,...)
     end
-    local old_choice=sync.on_choice;sync.on_choice=function(value) choice=value;old_choice(value) end
+    local old_choice=sync.on_choice;sync.on_choice=function(value) choice=value;return old_choice(value) end
     sync.notify=function(code,data) notice={code=code,data=data} end
     assert(sync:sync_now());wait(function() return choice and box end)
     assert(choice.initialize_cloud and not choice.use_remote and choice.local_position.source_position.chapter_offset==input.offset)
-    UI:close(box);choice.initialize();result.phase='upload'
+    box.ok_callback();UI:close(box);result.phase='upload'
     wait(function() return notice~=nil end)
     local saved=assert(plugin.settings:get_book(input.book))
     if not input.armed then

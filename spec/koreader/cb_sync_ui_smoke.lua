@@ -80,7 +80,7 @@ function UI:show(widget,...)
     return show(self,widget,...)
 end
 local old_choice=sync.on_choice
-sync.on_choice=function(value) choice=value;old_choice(value) end
+sync.on_choice=function(value) choice=value;return old_choice(value) end
 sync.notify=function(code,data) notice={code=code,data=data} end
 local http,ltn12=require('socket.http'),require('ltn12')
 local function control(value)
@@ -92,7 +92,7 @@ end
 local function select_local()
     choice,box,notice=nil,nil,nil
     assert(sync:sync_now());wait(function() return choice and box end)
-    UI:close(box);choice.keep_local()
+    box.cancel_callback();UI:close(box)
 end
 choice,box,notice=nil,nil,nil
 if cloud then
@@ -102,7 +102,7 @@ if cloud then
 end
 assert(sync:sync_now());wait(function() return choice and box end)
 if cloud then
-    UI:close(box);choice.use_remote()
+    box.ok_callback();UI:close(box)
     if single then
         wait(function() return plugin.cloud_source_request and plugin.cloud_source_request.confirm end)
         plugin.cloud_source_request.confirm.ok_callback()
@@ -122,7 +122,7 @@ if cloud then
         pending_preserved=true,automatic_disabled=true,single=single}))
     os.exit(0)
 end
-control({progress_offset_delta=1});UI:close(box);choice.keep_local()
+control({progress_offset_delta=1});box.cancel_callback();UI:close(box)
 wait(function() return notice~=nil end)
 assert(notice.code=='upload_failed' and notice.data.error=='source_remote_changed','changed cloud did not stop upload')
 assert(not sync.verified and not plugin.source_dispatch:pending(id),'failed source check enabled sending')
