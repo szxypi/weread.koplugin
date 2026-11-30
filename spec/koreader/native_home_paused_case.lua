@@ -15,6 +15,7 @@ return function(input,id,host,pump)
     local changed=input.mode=='paused_home_index_changed'
     local selected=input.mode=='paused_home_selected' or incomplete or input.mode=='paused_home_index_selected' or mixed
     local damaged=input.mode=='paused_home_damaged'
+    local illustrated=input.mode=='paused_home_images'
     local scope=assert(host.settings:get_auth_scope())
     local record=assert(host.settings:get_book(id))
     local pointer=assert(record.native_home_resume)
@@ -63,6 +64,8 @@ return function(input,id,host,pump)
     local function bytes(path)
         local file=assert(io.open(path,'rb'));local value=assert(file:read('*a'));assert(file:close());return value
     end
+    local image_name='chapter.png'
+    local image,old_copy,old_bytes
     local function seed(kind,corrupt)
         local store=Plan:new(host.library_db,scope,kind)
         local catalog=assert(Plan.standard_catalog(id,version,kind=='selected' and {chapter} or chapters))
@@ -74,13 +77,36 @@ return function(input,id,host,pump)
         assert(Content.save_download_catalog(workspace,incomplete and {chapter} or chapters,not incomplete))
         assert(Content.save_full_download_css(workspace,''))
         local marker='Original saved text from a '..kind..' download'
-        local rendered,source_receipt='<p>'..marker..'</p>'
+        local rendered,source_receipt,web_images='<p>'..marker..'</p>'
         if competing then
             marker,rendered=exact_text,exact_body
             local source=assert(Source.capture(record,chapter,exact_body,'web_xhtml'))
             source_receipt=assert(Content.store_position_source(workspace,record,chapter,source))
         end
-        local body=assert(Content.save_full_download_chapter(workspace,chapter,1,rendered,version,source_receipt))
+        local image_path
+        if illustrated then
+            local decode=require('mime').unb64
+            image=decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGNwcGBwcAAAAwYBAesR74MAAAAASUVORK5CYII=')
+            image_path=workspace.asset_dir..'/'..image_name
+            local file=assert(io.open(image_path,'wb'));assert(file:write(image));assert(file:close())
+            rendered=rendered..'<img src="../images/'..image_name..'" alt="Illustration"/>'
+            web_images=assert(require('weread.lib.web_image_receipt').stage(workspace,
+                {{href='images/'..image_name,path=image_path,media_type='image/png'}}))
+        end
+        local body=assert(Content.save_full_download_chapter(workspace,chapter,1,rendered,version,source_receipt,nil,nil,web_images))
+        if illustrated then
+            local stale=require('mime').unb64('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGP4/5/h/38AC/oD/eAlihAAAAAASUVORK5CYII=')
+            local Cache=require('weread.lib.chapter_cache_path')
+            local stage=Cache.plan({book_id=id},chapter,dir,true,true)
+            local target,ready=Content.save_chapter_epub(host.settings,record,chapter,bytes(body),
+                {{href='images/'..image_name,data=stale,media_type='image/png'}},'',{book_id=id,book_version=version},
+                nil,nil,live,stage)
+            assert(Cache.publish_copy(ready))
+            local download={cache_dir=dir,cached_chapters={[uid]=target}}
+            Content.register_annotation_document(download,target,{chapter})
+            assert(host.settings:record_download(id,record,download))
+            old_copy,old_bytes=target,bytes(target)
+        end
         local receipt=assert(Content.full_download_checkpoint_path(workspace,chapter,1))
         if corrupt then
             local file=assert(io.open(body,'ab'));assert(file:write('damaged'));assert(file:close())
@@ -88,6 +114,10 @@ return function(input,id,host,pump)
         local before,proof=bytes(body),bytes(receipt)
         return marker,function()
             assert(bytes(body)==before and bytes(receipt)==proof)
+            if image_path then
+                assert(bytes(image_path)==image and bytes(old_copy)==old_bytes)
+                assert(host.settings:get_book(id).annotation_documents[old_copy], 'old annotation document was unregistered')
+            end
             local latest=assert(store:read(id,live,plan.slot))
             assert(latest.revision==plan.revision and latest.digest==plan.digest)
             assert(store:remove(id,plan,live))
@@ -126,7 +156,20 @@ return function(input,id,host,pump)
     local function book_row(view)
         for _,book in ipairs(view.books) do if book.bookId==id then return book end end
     end
-    if indexed then
+    if illustrated then
+        local Checkpoint=require('weread.ui.checkpoint_reading')
+        local candidates=assert(Checkpoint.find(host,id,uid,scope,live))
+        local repaired
+        Checkpoint.open(host,record,uid,candidates,live,{on_ready=function(path) repaired=path end})
+        pump(function() return repaired or message end)
+        assert(repaired and repaired~=old_copy,message or 'paused chapter reused an EPUB with stale illustrations')
+        local image_entry='OEBPS/images/'..image_name
+        local members=assert(require('weread.lib.source_archive').read(repaired,{[image_entry]=#image}))
+        assert(members[image_entry]==image,'repaired chapter did not include the verified illustration')
+        Checkpoint.open(host,record,uid,candidates,live)
+        pump(function() return Reader.instance or message end)
+        assert(Reader.instance and Reader.instance.document.file==repaired,message or 'verified EPUB was not reused')
+    elseif indexed then
         host:showHome()
         local view=assert(host.shelf_view)
         view.on_select(assert(book_row(view)))

@@ -91,10 +91,11 @@ local function file_stamp(path)
     end
 end
 
-local function existing_copy(book,path,uid,version,xhtml,css,source)
+local function existing_copy(book,path,uid,version,xhtml,assets,css,source)
     if not Cache.is_saved_copy(path,book.cache_dir,book.book_id,uid) then return end
     local stamp=file_stamp(path)
     if not stamp then return end
+    local Archive=require('weread.lib.source_archive')
     local chapter_path,style_path='OEBPS/text/chapter.xhtml','OEBPS/style.css'
     local identity,source_file_id
     local wanted={
@@ -106,6 +107,9 @@ local function existing_copy(book,path,uid,version,xhtml,css,source)
         [chapter_path]={maximum=#xhtml,bytes=xhtml},
         [style_path]={maximum=math.max(1,#css),bytes=css},
     }
+    for _,asset in ipairs(assets) do
+        wanted['OEBPS/'..asset.href]={maximum=Archive.MAX_MEMBER_BYTES,file=asset.image_file}
+    end
     if source then
         local Position=require('weread.lib.position_source')
         local rendered_digest=require('weread.lib.crypto').sha256_hex(xhtml)
@@ -122,7 +126,7 @@ local function existing_copy(book,path,uid,version,xhtml,css,source)
         end
         wanted[Position.raw_path(source.raw_sha256)]={maximum=source.raw_bytes,bytes=source.data}
     end
-    if require('weread.lib.source_archive').verify_members(path,wanted,true)
+    if Archive.verify_members(path,wanted,true)
         and (not source or source_file_id==identity.file_id) and file_stamp(path)==stamp then return path,stamp end
 end
 
@@ -417,13 +421,13 @@ function M.open(host,metadata,uid,candidates,current,options)
                     for path in pairs(type(book.annotation_documents)=='table' and book.annotation_documents or {}) do
                         if retained_copy(book,path,uid,claims) then
                             if not live() then return end
-                            existing,stamp=existing_copy(target.book,path,uid,version,rendered,css,resolved)
+                            existing,stamp=existing_copy(target.book,path,uid,version,rendered,assets,css,resolved)
                             if existing then break end
                         end
                     end
                 else
-                    existing,stamp=existing_copy(target.book,previous,uid,version,rendered,css,resolved)
-                    if not existing then existing,stamp=existing_copy(target.book,alternate,uid,version,rendered,css,resolved) end
+                    existing,stamp=existing_copy(target.book,previous,uid,version,rendered,assets,css,resolved)
+                    if not existing then existing,stamp=existing_copy(target.book,alternate,uid,version,rendered,assets,css,resolved) end
                 end
                 if existing then
                     local bound=options.bind and options.bind(existing)

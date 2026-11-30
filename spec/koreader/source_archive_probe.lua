@@ -81,6 +81,20 @@ for _,case in ipairs(request.byte_cases or {}) do
         'streaming byte verification changed')
     assert(Archive.verify_members(case.path,{['body.bin']={maximum=8*1024*1024,bytes=value}},true)==case.success,
         'seekable ZIP byte verification changed')
+    local path=case.path..'.expected'
+    local expected=assert(io.open(path,'wb'))
+    assert(expected:write(value));assert(expected:close())
+    local file_member={['body.bin']={maximum=8*1024*1024,file=path}}
+    assert(Archive.verify_members(case.path,file_member,true)==case.success,'local-file verification differed')
+    if case.success and case.size==65537 then
+        local larger=assert(io.open(path,'ab'))
+        assert(larger:write('x'));assert(larger:close())
+        assert(not Archive.verify_members(case.path,file_member,true),'extra local bytes were accepted')
+    end
+    assert(os.remove(path))
+    if case.success and case.size==65537 then
+        assert(not Archive.verify_members(case.path,file_member,true),'missing local file was accepted')
+    end
     if case.success then
         assert(Archive.verify_members(case.path,{['body.bin']={maximum=8*1024*1024,sha256=case.valid_hash}}),
             'digest verification changed')

@@ -209,7 +209,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
     paused_cases = ('paused_home_standard', 'paused_home_selected', 'paused_home_damaged', 'paused_downloads_mixed',
                     'paused_home_index', 'paused_home_index_selected', 'paused_home_index_incomplete',
                     'paused_home_index_ambiguous', 'paused_home_index_competing', 'paused_home_index_changed',
-                    'paused_home_index_no_weights')
+                    'paused_home_index_no_weights', 'paused_home_images')
     paused_modes = tuple(mode for case in paused_cases for mode in ('record', case))
     fallback_modes = ('fallback_eink_web_unavailable', 'fallback_eink_home', 'fallback_eink_missing_home', 'fallback_eink_downloads',
                       'fallback_eink_downloads_cancel', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
@@ -358,6 +358,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
             return
         if paused_resume_only:
             print('PASS: home and Downloads recovered paused chapters and indexed positions, and rejected invalid catalogs at both sizes')
+            print('PASS: paused chapters repaired and reused verified offline illustrations at both sizes')
             return
         if not read_entries_only:
             print('PASS: E-Ink recovery offers a checked standard download, cancels a slow check and reopens its saved page at both sizes')

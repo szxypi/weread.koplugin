@@ -160,7 +160,7 @@ end
 -- Verify many known members in a single pass, retaining at most one member's
 -- bytes. This is for worker-side whole-book checks, not archive extraction.
 -- Every requested member must occur exactly once, even after an early match.
--- Each member uses expected bytes, an expected digest, or a bounded validator.
+-- Each member uses expected bytes, a local file, an expected digest, or a bounded validator.
 function M.verify_members(path, wanted, epub)
     if type(path)~='string' or path=='' or #path>4096 or path:find('[%z%c]') or type(wanted)~='table' then return false end
     local count=0
@@ -170,13 +170,15 @@ function M.verify_members(path, wanted, epub)
             or type(item.maximum)~='number' or item.maximum%1~=0 or item.maximum<1 or item.maximum>M.MAX_MEMBER_BYTES
             or item.size~=nil and (type(item.size)~='number' or item.size%1~=0 or item.size<0 or item.size>item.maximum)
             or item.bytes~=nil and (type(item.bytes)~='string' or #item.bytes>item.maximum)
+            or item.file~=nil and (type(item.file)~='string' or item.file=='' or #item.file>4096 or item.file:find('[%z%c]'))
             or item.sha256~=nil and (type(item.sha256)~='string' or #item.sha256~=64 or not item.sha256:match('^[a-f0-9]+$'))
             or item.validate~=nil and type(item.validate)~='function' then return false end
-        local methods=(item.bytes~=nil and 1 or 0)+(item.sha256~=nil and 1 or 0)+(item.validate~=nil and 1 or 0)
+        local methods=(item.bytes~=nil and 1 or 0)+(item.file~=nil and 1 or 0)
+            +(item.sha256~=nil and 1 or 0)+(item.validate~=nil and 1 or 0)
         if methods~=1 then return false end
     end
     if count<1 or count>40001 then return false end
-    local archive,entry,lib,ffi
+    local archive,entry,lib,ffi,expected_file
     local ok,result=pcall(function()
         ffi=require('ffi');require('ffi/libarchive_h');lib=ffi.loadlib('archive','13')
         archive,entry=lib.archive_read_new(),lib.archive_entry_new()
@@ -209,7 +211,12 @@ function M.verify_members(path, wanted, epub)
                 local size=tonumber(lib.archive_entry_size(entry))
                 if not size or size<0 or size%1~=0 or size>item.maximum or item.size~=nil and size~=item.size
                     or item.bytes~=nil and #item.bytes~=size then return false end
-                local chunks,total=item.bytes==nil and {} or nil,0
+                if item.file then
+                    if require('libs/libkoreader-lfs').symlinkattributes(item.file,'mode')~='file' then return false end
+                    expected_file=io.open(item.file,'rb')
+                    if not expected_file then return false end
+                end
+                local chunks,total=(item.sha256 or item.validate) and {} or nil,0
                 local expected=compare and item.bytes~=nil and ffi.cast('const unsigned char *',item.bytes) or nil
                 while true do
                     local n=tonumber(lib.archive_read_data(archive,buffer,65536))
@@ -220,9 +227,17 @@ function M.verify_members(path, wanted, epub)
                         if expected then
                             if compare(buffer,expected+total-n,n)~=0 then return false end
                         elseif ffi.string(buffer,n)~=item.bytes:sub(total-n+1,total) then return false end
+                    elseif expected_file then
+                        local data,err=expected_file:read(n)
+                        if err or data~=ffi.string(buffer,n) then return false end
                     else chunks[#chunks+1]=ffi.string(buffer,n) end
                 end
                 if total~=size then return false end
+                if expected_file then
+                    local extra,err=expected_file:read(1)
+                    local closed=expected_file:close();expected_file=nil
+                    if extra or err or not closed then return false end
+                end
                 if item.sha256~=nil and require('weread.lib.crypto').sha256_hex(table.concat(chunks))~=item.sha256 then return false end
                 if item.validate~=nil and item.validate(table.concat(chunks))~=true then return false end
                 seen[name]=true;found=found+1
@@ -230,6 +245,7 @@ function M.verify_members(path, wanted, epub)
         end
         return false
     end)
+    if expected_file then pcall(expected_file.close,expected_file) end
     if archive~=nil and lib then pcall(lib.archive_read_close,archive);pcall(lib.archive_free,archive) end
     if entry~=nil and lib then pcall(lib.archive_entry_free,entry) end
     return ok and result==true
