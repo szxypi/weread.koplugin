@@ -97,4 +97,47 @@ local chinese=scan('中文 English')
 expect(#chinese.hits==1 and chinese.hits[1].context:find('中文 English',1,true),'mixed-language query failed')
 local mixed=resolve(chinese.hits[1],'中文 eNglIsh',true)
 expect(mixed.hit and mixed.hit.byte==chinese.hits[1].byte,'case-insensitive selection lost its original byte')
+expect(chinese.complete and chinese.render_sha256==Crypto.sha256_hex(raw),'a complete result has no rendered proof')
+local selected_hit=chinese.hits[1];selected_hit.render_sha256=chinese.render_sha256
+entry.source_catalog_sha256=string.rep('a',64)
+local function copy(index)
+    local sibling={}
+    for key,value in pairs(entry) do sibling[key]=value end
+    sibling.copy=index;return sibling
+end
+local other_edition,other_render,identical=copy(1),copy(2),copy(3)
+other_edition.catalog_sha256=string.rep('b',64);other_edition.source_catalog_sha256=other_edition.catalog_sha256
+identical.key=string.rep('6',64)
+local legacy=copy(4);legacy.source_catalog_sha256=nil
+expect(Search.same_hit_copy(entry,legacy) and not Search.same_hit_copy(identical,legacy),
+    'a legacy candidate without a catalog did not require an identical cache key')
+local original_readable=true;local scans,lists={},0
+deps.cache.open_search=function(_,_,candidate)
+    scans[#scans+1]=candidate.copy
+    if candidate==entry and not original_readable then return end
+    return {path='/copy-'..candidate.copy,file_id=saved.file_id},
+        candidate==other_render and raw:gsub('English','EnglisH') or raw,recheck
+end
+deps.cache.list=function(_,owner,book,is_current,uid,accept)
+    assert(owner==account and book==entry.book_id and uid==entry.chapter_uid and is_current())
+    lists=lists+1
+    local rows={}
+    for _,candidate in ipairs({entry,other_edition,other_render,identical}) do
+        if accept(candidate) then rows[#rows+1]=candidate end
+    end
+    return rows
+end
+local function open_selected(same_copy)
+    return Search.resolve_hit({},account,entry,'中文 English',selected_hit,false,current,same_copy,deps)
+end
+expect(open_selected().entry==entry and lists==0 and #scans==1,'ordinary navigation listed alternatives')
+original_readable=false;scans={}
+local recovered=assert(open_selected())
+expect(recovered.entry==identical and recovered.path=='/copy-3' and recovered.hit.render_sha256==selected_hit.render_sha256
+    and table.concat(scans,',')=='0,2,3','navigation accepted a changed edition or different rendered text')
+expect(not open_selected(true) and lists==1,'the incoming reader looked for another copy')
+selected_hit.anchor.co=selected_hit.anchor.co+1
+expect(not open_selected(),'an identical file was opened for a changed anchor')
+selected_hit.render_sha256=nil;lists=0
+expect(not open_selected() and lists==0,'a result without a rendered proof tried other copies')
 print(('native_direct_search_spec: %d checks'):format(checks))

@@ -54,7 +54,7 @@ package.preload['weread.lib.native_direct_search']=function() return {MAX_HITS=3
                 context='match '..entry.key,anchor={co=byte}}
         end
         return {complete=last==total,next_byte=last<total and last+1 or nil,unresolved=0,hits=hits,
-            render_sha256=(last<total or from>1) and digest or nil}
+            render_sha256=(#hits>0 or last<total or from>1) and digest or nil}
     end} end
 local navigated,open_cancels
 package.preload['weread.ui.native_direct_search_open']=function() return {
@@ -106,6 +106,7 @@ local result
 for _,item in ipairs(owner.menu.item_table) do if item.text=='Second · match c' then result=item end end
 expect(result~=nil,'second chapter result missing');result.callback()
 expect(navigated and navigated.entry==two and navigated.keyword=='needle' and navigated.ignore==false
+    and navigated.hit.render_sha256==render_sha256
     and host._native_direct_search==owner and navigated.callbacks.is_current(),'locating closed the result list')
 local attempt=navigated
 result.callback()

@@ -9,30 +9,42 @@ local page=1
 package.preload['weread.lib.source_context']=function() return {location=function() return {page=page} end,
     same_location=function(a,b) return a and b and a.page==b.page end} end
 local file_id=string.rep('f',64)
-local entry={book_id='42',chapter_uid='37',book_version=1}
+local entry={book_id='42',chapter_uid='37',book_version=1,copy=0}
+local alternate={book_id='42',chapter_uid='37',book_version=1,copy=1}
 local hit={chapter_uid='37',file_id=file_id,byte=4,anchor={co=2,text='long enough anchor',point_offset=1,
     point_unit='unicode_scalars',basis='filtered_xhtml_utf16'}}
 local path='/tmp/native-reader-v1/target.epub'
 local verified_copy={path=path,file_id=file_id}
+local verified_alternate={path='/tmp/native-reader-v1/alternate.epub',file_id=file_id}
+local available_alternate
+local function selected_file(chapter)
+    return chapter==entry and verified_copy or chapter==alternate and verified_alternate
+end
 local same_file=true
 local match_reads,digest_reads=0,0
 local digest_current=true
 package.preload['weread.lib.native_direct_cache']=function() return {
-    valid_entry=function(e,id,account) return e==entry and id=='42' and account=='123' end,
+    valid_entry=function(e,id,account) return (e==entry or e==alternate) and id=='42' and account=='123' end,
     open_current=function(_,account,chapter,proof)
-        return account=='123' and chapter==entry and proof==verified_copy and same_file
+        return account=='123' and proof==selected_file(chapter) and same_file
     end,
     recheck_search=function(_,account,chapter,proof,current)
-        assert(account=='123' and chapter==entry and proof==verified_copy and current())
+        assert(account=='123' and proof==selected_file(chapter) and current())
         digest_reads=digest_reads+1
         return digest_current
     end,
 } end
-package.preload['weread.lib.native_direct_search']=function() return {find_hit=function(_,_,e,keyword,selected,ignore,current)
-    assert(e==entry and keyword=='needle' and selected==hit and not ignore and current())
-    match_reads=match_reads+1
-    return changed_file and {error='changed'} or {path=path,hit=hit,file=verified_copy}
-end} end
+package.preload['weread.lib.native_direct_search']=function() return {
+    same_hit_copy=function(_,candidate) return candidate==entry or candidate==alternate end,
+    resolve_hit=function(_,_,e,keyword,selected,ignore,current,same_copy)
+        assert(selected_file(e) and keyword=='needle' and selected==hit and not ignore and current())
+        if e==alternate then assert(same_copy,'the new reader can change copies again') end
+        match_reads=match_reads+1
+        if changed_file then return end
+        local target=available_alternate and not same_copy and alternate or e
+        return {hit=hit,file=selected_file(target),entry=target}
+    end,
+} end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function() return {
     book_id='42',book_version=1,file_id=file_id} end} end
 package.preload['weread.lib.source_dom']=function() return {open_direct_prepared=function(_,_,_,_,options)
@@ -52,7 +64,8 @@ end} end
 local Search=require('weread.ui.native_direct_search_open')
 local scope={vid='123'};local account='owner'
 package.preload['weread.ui.native_home_resume']=function() return {for_verified_open=function(target,verified,auth,callback)
-    assert(target==path and verified~=entry and verified.book_id==entry.book_id and verified.chapter_uid==entry.chapter_uid
+    assert(target==selected_file(verified.copy==0 and entry or alternate).path and verified~=entry and verified~=alternate
+        and verified.book_id==entry.book_id and verified.chapter_uid==entry.chapter_uid
         and verified.file_id==file_id and entry.file_id==nil and auth==scope)
     return callback
 end} end
@@ -107,4 +120,13 @@ host=fixture('/tmp/native-reader-v1/other.epub');Search.start(host,entry,hit,'ne
 next_host=fixture(path);next_reader=next_host.ui;next_reader.weread=next_host;assert(host.callback(next_reader));tick()
 assert(next_host._native_direct_search_open);worker:complete();tick();worker:complete()
 expect(moved==2 and not next_host._native_direct_search_open,'cross-chapter result did not complete')
+available_alternate=true
+host=fixture(path);Search.start(host,entry,hit,'needle',false,callbacks);receipt=worker.task()
+same_file=false;worker.callback(receipt);same_file=true
+expect(not host.opened and host.message and committed==0,'a stale alternate receipt discarded the original results')
+host=fixture(path);Search.start(host,entry,hit,'needle',false,callbacks);worker:complete()
+expect(host.opened==verified_alternate.path and committed==1 and entry.copy==0,'the verified substitute was not handed off')
+next_host=fixture(verified_alternate.path);next_reader=next_host.ui;next_reader.weread=next_host
+assert(host.callback(next_reader));tick();worker:complete();tick();worker:complete()
+expect(moved==3 and not next_host._native_direct_search_open,'the substitute was not verified in the new reader')
 print(('native_direct_search_open_spec: %d checks'):format(checks))

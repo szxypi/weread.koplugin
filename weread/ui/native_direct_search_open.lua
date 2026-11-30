@@ -7,11 +7,6 @@ local Identity=require('weread.lib.book_file_identity')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local function location(reader,doc) return Context.location(doc,reader.view and reader.view.view_mode) end
-local function same_anchor(a,b)
-    if type(a)~='table' or type(b)~='table' then return false end
-    for _,key in ipairs({'co','text','point_offset','point_unit','basis'}) do if a[key]~=b[key] then return false end end
-    return true
-end
 function M.cancel(host)
     local incoming=host._native_direct_search_incoming;host._native_direct_search_incoming=nil
     if incoming and incoming.task then UI:unschedule(incoming.task) end
@@ -30,7 +25,7 @@ function M.on_view_changed(host)
     local ctx=host._native_direct_search_open
     if ctx and not ctx.committing and ctx.current and not ctx.current() then M.cancel(host) end
 end
-function M.start(host,entry,hit,keyword,ignore_case,callbacks)
+function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy)
     local reader=host.ui;local doc=reader and reader.document;local scope=host.settings:get_auth_scope()
     local at=doc and location(reader,doc);local account=host.library_db and host.library_db:accountKey()
     if not at or not scope or not account or not host.settings:auth_scope_matches(scope)
@@ -62,21 +57,23 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks)
     if not ok then fail();return false end
     ctx.worker=worker
     local file_id=hit.file_id
-    local function active() return host.settings:auth_scope_matches(scope) end
+    local function active() return host.settings:auth_scope_matches(scope) and host.library_db:accountKey()==account end
     local function run(task,done)
         local called,started=pcall(worker.start,worker,task,function(result)
             if host._native_direct_search_open~=ctx then return end
             if not current() then M.cancel(host);return end
             local file=type(result)=='table' and result.file
-            if type(file)~='table' or file.file_id~=file_id or not Cache.open_current(host.settings,scope.vid,entry,file) then
+            local target=type(result)=='table' and result.entry
+            if type(file)~='table' or file.file_id~=file_id or not Cache.valid_entry(target,entry.book_id,scope.vid)
+                or not Search.same_hit_copy(entry,target) or not Cache.open_current(host.settings,scope.vid,target,file) then
                 fail();return
             end
-            done(result)
+            done(result,target)
         end)
         if not called or not started then fail();return false end
         return true
     end
-    local function locate(result)
+    local function locate(result,target)
         local path,anchor=result.file.path,result.hit.anchor
         if path~=doc.file then
             local used=false;local started=os.time()
@@ -89,22 +86,22 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks)
                     or not next_doc or next_doc~=next_reader.document or next_doc.file~=path
                     or not next_host.settings:auth_scope_matches(scope) or not next_host.library_db
                     or next_host.library_db:accountKey()~=account then return false end
-                local identity=Identity.read_document(next_doc,entry.book_id)
-                if identity.book_id~=entry.book_id or identity.book_version~=entry.book_version or identity.file_id~=file_id then return false end
-                return M.receive(next_host,entry,result.hit,keyword,ignore_case,scope,account)
+                local identity=Identity.read_document(next_doc,target.book_id)
+                if identity.book_id~=target.book_id or identity.book_version~=target.book_version or identity.file_id~=file_id then return false end
+                return M.receive(next_host,target,result.hit,keyword,ignore_case,scope,account)
             end
             if callbacks then callbacks.on_commit() end
             local pinned={}
-            for key,value in pairs(entry) do pinned[key]=value end
+            for key,value in pairs(target) do pinned[key]=value end
             pinned.file_id=file_id
             local after_open=require('weread.ui.native_home_resume').for_verified_open(path,pinned,scope,handoff)
             M.cancel(host);host:openFile(path,after_open);return
         end
-        local identity=Identity.read_document(doc,entry.book_id)
-        if identity.book_id~=entry.book_id or identity.book_version~=entry.book_version or identity.file_id~=file_id then fail();return end
+        local identity=Identity.read_document(doc,target.book_id)
+        if identity.book_id~=target.book_id or identity.book_version~=target.book_version or identity.file_id~=file_id then fail();return end
         ctx.thread=coroutine.create(function()
             local first,last=true,os.clock()
-            local index=require('weread.lib.source_dom').open_direct_prepared(doc,entry.book_id,entry.chapter_uid,identity,{
+            local index=require('weread.lib.source_dom').open_direct_prepared(doc,target.book_id,target.chapter_uid,identity,{
                 is_current=current,yield=function()
                     if first or os.clock()-last>=.02 then first=false;coroutine.yield();last=os.clock() end
                 end})
@@ -118,12 +115,12 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks)
             if not resumed then fail();return end
             if coroutine.status(ctx.thread)~='dead' then ctx.task=step;UI:scheduleIn(.1,step);return end
             ctx.thread=nil
-            if type(point)~='table' or point.co~=anchor.co or point.book_id~=entry.book_id
-                or point.chapter_uid~=entry.chapter_uid or point.file_id~=file_id
+            if type(point)~='table' or point.co~=anchor.co or point.book_id~=target.book_id
+                or point.chapter_uid~=target.chapter_uid or point.file_id~=file_id
                 or point.render_path~='OEBPS/text/chapter.xhtml' or type(point.xpointer)~='string'
                 or #point.xpointer>4096 then fail();return end
             run(function()
-                if Cache.recheck_search(host.settings,scope.vid,entry,result.file,active) then return {file=result.file} end
+                if Cache.recheck_search(host.settings,scope.vid,target,result.file,active) then return {file=result.file,entry=target} end
             end,function()
                 ctx.committing=true
                 if callbacks then callbacks.on_commit() end
@@ -140,11 +137,7 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks)
         ctx.task=step;UI:scheduleIn(.1,step)
     end
     return run(function()
-        local result=Search.find_hit(host.settings,scope.vid,entry,keyword,hit,ignore_case,active)
-        local found=type(result)=='table' and result.hit
-        if found and found.byte==hit.byte and found.file_id==file_id and same_anchor(found.anchor,hit.anchor) then
-            return result
-        end
+        return Search.resolve_hit(host.settings,scope.vid,entry,keyword,hit,ignore_case,active,same_copy)
     end,locate)
 end
 function M.receive(host,entry,hit,keyword,ignore_case,scope,account)
@@ -160,7 +153,7 @@ function M.receive(host,entry,hit,keyword,ignore_case,scope,account)
         if age<0 or age>120 or host.ui~=reader or reader.document~=doc or (host._reader_session_gen or 0)~=incoming.session
             or not Context.same_location(at,location(reader,doc)) or not host.settings:auth_scope_matches(scope)
             or not host.library_db or host.library_db:accountKey()~=account then return end
-        M.start(host,entry,hit,keyword,ignore_case)
+        M.start(host,entry,hit,keyword,ignore_case,nil,true)
     end
     host._native_direct_search_incoming=incoming;UI:scheduleIn(.1,incoming.task);return true
 end

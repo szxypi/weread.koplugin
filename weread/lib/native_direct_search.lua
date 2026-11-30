@@ -67,10 +67,7 @@ local function scan(settings,account,entry,keyword,from,ignore_case,current,opti
         while #hits<max_hits and examined<M.MAX_EXAMINED do
             if not live(current) then return {error='cancelled'} end
             local first=haystack:find(needle,at,true)
-            if not first then
-                if expected_file_id then return {error='changed'} end
-                return finish({hits=hits,complete=true,unresolved=unresolved,render_sha256=render_sha256})
-            end
+            if not first then at=nil;break end
             examined=examined+1
             local source_first,exact=first,true
             if unicode then
@@ -95,9 +92,9 @@ local function scan(settings,account,entry,keyword,from,ignore_case,current,opti
         end
         if not live(current) then return {error='cancelled'} end
         if expected_file_id then return {error='changed'} end
-        local next_byte=haystack:find(needle,at,true) and resume or nil
+        local next_byte=at and haystack:find(needle,at,true) and resume or nil
         return finish({hits=hits,next_byte=next_byte,complete=next_byte==nil,unresolved=unresolved,
-            render_sha256=render_sha256 or next_byte and Crypto.sha256_hex(raw) or nil})
+            render_sha256=render_sha256 or (next_byte or #hits>0) and Crypto.sha256_hex(raw) or nil})
     end)
     return ok and result or {error='unavailable'}
 end
@@ -108,7 +105,53 @@ end
 -- Recompute one selected match from its saved file and original byte offset.
 function M.find_hit(settings,account,entry,keyword,selected,ignore_case,current,dependencies)
     if type(selected)~='table' or type(selected.file_id)~='string' or #selected.file_id~=64
-        or not selected.file_id:match('^[a-f0-9]+$') then return {error='invalid'} end
-    return scan(settings,account,entry,keyword,selected.byte,ignore_case,current,dependencies,selected.file_id)
+        or not selected.file_id:match('^[a-f0-9]+$')
+        or selected.render_sha256~=nil and not M.valid_render_digest(selected.render_sha256) then return {error='invalid'} end
+    local options={cache=dependencies and dependencies.cache,max_hits=dependencies and dependencies.max_hits,
+        render_sha256=selected.render_sha256 or dependencies and dependencies.render_sha256}
+    return scan(settings,account,entry,keyword,selected.byte,ignore_case,current,options,selected.file_id)
+end
+
+function M.same_hit_copy(original,candidate)
+    if candidate.book_id~=original.book_id or candidate.chapter_uid~=original.chapter_uid
+        or candidate.book_version~=original.book_version or candidate.source_sha256~=original.source_sha256
+        or candidate.text_digest~=original.text_digest then return false end
+    local catalog=original.source_catalog_sha256 or original.catalog_sha256
+    local other=candidate.source_catalog_sha256 or candidate.catalog_sha256
+    if original.catalog_sha256 and original.catalog_sha256~=catalog
+        or candidate.catalog_sha256 and candidate.catalog_sha256~=other then return false end
+    if catalog and other then return catalog==other end
+    return original.key==candidate.key
+end
+
+local function same_anchor(a,b)
+    if type(a)~='table' or type(b)~='table' then return false end
+    for _,key in ipairs({'co','text','point_offset','point_unit','basis'}) do if a[key]~=b[key] then return false end end
+    return true
+end
+
+-- Resolve the exact hit, including its original rendered bytes, before
+-- handing the chosen copy across the reader boundary.
+function M.resolve_hit(settings,account,entry,keyword,hit,ignore_case,current,same_copy,dependencies)
+    if type(entry)~='table' or type(hit)~='table' then return nil end
+    local function find(candidate)
+        local result=M.find_hit(settings,account,candidate,keyword,hit,ignore_case,current,dependencies)
+        local found=result.hit
+        if not found or found.byte~=hit.byte or found.file_id~=hit.file_id or not same_anchor(found.anchor,hit.anchor) then return nil end
+        found.render_sha256=hit.render_sha256
+        result.entry=candidate
+        return result
+    end
+    local original=find(entry)
+    if original or same_copy or not M.valid_render_digest(hit.render_sha256) or not live(current) then return original end
+    local cache=dependencies and dependencies.cache or Cache
+    local rows=cache.list(settings,account,entry.book_id,current,entry.chapter_uid,function(candidate)
+        return (candidate.key~=entry.key or candidate.copy~=entry.copy) and M.same_hit_copy(entry,candidate)
+    end)
+    for _,candidate in ipairs(rows or {}) do
+        if not live(current) then return nil end
+        local result=find(candidate)
+        if result then return result end
+    end
 end
 return M

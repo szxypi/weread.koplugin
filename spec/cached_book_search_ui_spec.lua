@@ -669,12 +669,12 @@ do
         assert(value==entry and keyword=='needle' and from==1 and ignore and live())
         native_reads=native_reads+1
         return {hits={{chapter_uid='2',byte=8,context='native result',file_id=string.rep('b',64),anchor={co=8}}},
-            complete=true,unresolved=0}
+            complete=true,unresolved=0,render_sha256=catalog}
     end
     local navigation
     package.loaded['weread.ui.native_direct_search_open']={
         start=function(_,value,hit,keyword,ignore,callbacks)
-            assert(value==entry and hit.byte==8 and keyword=='needle' and ignore and callbacks.is_current())
+            assert(value==entry and hit.byte==8 and hit.render_sha256==catalog and keyword=='needle' and ignore and callbacks.is_current())
             navigation=callbacks;return true
         end,
         cancel=function()

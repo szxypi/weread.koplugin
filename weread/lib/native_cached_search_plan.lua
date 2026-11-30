@@ -53,7 +53,8 @@ local function valid_result(result,request,room)
         or not NativeProtocol.integer(result.unresolved,0,Search.MAX_EXAMINED)
         or type(result.complete)~='boolean'
         or not result.complete and not NativeProtocol.integer(result.next_byte,from+1,Coordinates.MAX_BYTES*4+1)
-        or (not result.complete or request.render_sha256~=nil) and not Search.valid_render_digest(result.render_sha256)
+        or (not result.complete or request.render_sha256~=nil or #result.hits>0)
+            and not Search.valid_render_digest(result.render_sha256)
         or request.render_sha256 and result.render_sha256~=request.render_sha256
         or result.complete and result.next_byte~=nil then return false end
     local last=from-1
@@ -90,6 +91,7 @@ function M.accept(state,request,result,room)
         state.checked=state.checked+1
         state.index,state.copy,state.from,state.render_sha256=state.index+1,1,1,nil
     else state.from,state.render_sha256=result.next_byte,result.render_sha256 end
+    for _,hit in ipairs(result.hits) do hit.render_sha256=result.render_sha256 end
     return chapter
 end
 

@@ -73,6 +73,7 @@ if input.search_recovery then
     assert(not cache.open_search(settings,'12345678',candidate,live),'a conflicting catalog installed after enumeration was searched')
     assert(os.remove(duplicate_catalog))
     local Search=require('weread.ui.native_direct_search')
+    local tr=require('weread.lib.plugin_util').tr
     local function search(keyword)
         quick(host,'search_cached')
         pump(function() return host._native_direct_search and host._native_direct_search.input end,'input')
@@ -80,6 +81,21 @@ if input.search_recovery then
         owner.input:setInputText(keyword);owner.input.buttons[1][2].callback()
         return owner
     end
+    local function find_item(menu,text)
+        for _,row in ipairs(menu.item_table) do if row.text==text then return row end end
+    end
+    local original_bytes=read(input.second)
+    write(input.second,original_bytes..'corrupt')
+    local owner=search('paragraph 50')
+    pump(function() return owner.finished and not owner.job end,'offline search')
+    assert(owner.checked==2 and owner.unavailable==0 and #owner.value==2
+        and first.document:isXPointerInCurrentPage(anchor),'search missed a matching chapter, mixed editions or moved the page')
+    assert(source.copy>0 and owner.value[1].entry.chapter_uid==source.chapter_uid and owner.value[1].entry.copy==source.copy,
+        'same-chapter search chose a different copy from the one in the reader')
+    assert(owner.value[2].entry.chapter_uid=='38' and owner.value[2].entry.copy==candidate.copy,
+        'search did not use the intact duplicate')
+    Search.cancel(host)
+    write(input.second,original_bytes)
     local search_limit=Search.MAX_RESULTS;Search.MAX_RESULTS=2
     local keyword='Chapter 38 native marker'
     local library=require('weread.lib.native_direct_search')
@@ -89,12 +105,10 @@ if input.search_recovery then
     pump(function() return paged.limit and not paged.job end,'first result batch')
     local first_batch=paged.value
     assert(#first_batch==2 and first_batch[1].entry.copy==0 and first_batch[2].hit.byte==expected.hits[2].byte
-        and paged.render_sha256==expected.render_sha256,'first batch did not pin the rendered search position')
-    write(input.second,read(input.second)..'corrupt')
-    local continuation
-    for _,row in ipairs(paged.menu.item_table) do
-        if row.text==require('weread.lib.plugin_util').tr('Search next batch (keeps only the previous batch)') then continuation=row end
-    end
+        and first_batch[2].hit.render_sha256==expected.render_sha256 and paged.render_sha256==expected.render_sha256,
+        'first batch did not pin the rendered search position')
+    write(input.second,original_bytes..'corrupt')
+    local continuation=find_item(paged.menu,tr('Search next batch (keeps only the previous batch)'))
     paged.menu:onMenuSelect(assert(continuation))
     pump(function() return paged.batch==2 and paged.limit and not paged.job end,'resumed result batch')
     assert(paged.previous==first_batch and paged.unavailable==0 and #paged.value==2 and paged.value[1].entry.copy==candidate.copy
@@ -104,18 +118,23 @@ if input.search_recovery then
     local resolved=library.find_hit(settings,'12345678',resumed.entry,keyword,resumed.hit,false,live)
     assert(resolved.path==input.duplicate and resolved.hit.anchor.co==expected.hits[3].anchor.co,
         'the continued result could not be located in the working copy')
-    Search.cancel(host);Search.MAX_RESULTS=search_limit
-    local owner=search('paragraph 50')
-    pump(function() return owner.finished and not owner.job end,'offline search')
-    assert(owner.checked==2 and owner.unavailable==0 and #owner.value==2
-        and first.document:isXPointerInCurrentPage(anchor),'search missed a matching chapter, mixed editions or moved the page')
-    assert(source.copy>0 and owner.value[1].entry.chapter_uid==source.chapter_uid and owner.value[1].entry.copy==source.copy,
-        'same-chapter search chose a different copy from the one in the reader')
-    local hit=owner.value[2]
-    assert(hit.entry.chapter_uid=='38' and hit.entry.copy==candidate.copy,'search did not use the intact duplicate')
-    local item
-    for _,row in ipairs(owner.menu.item_table) do if row.text==hit.title..' · '..hit.hit.context then item=row end end
-    owner.menu:onMenuSelect(assert(item))
+    Search.MAX_RESULTS=search_limit
+    paged.menu:onMenuSelect(assert(find_item(paged.menu,tr('Show previous result batch'))))
+    pump(function() return paged.show_previous end,'previous result batch')
+    local hit=first_batch[2]
+    local item=assert(find_item(paged.menu,hit.title..' · '..hit.hit.context))
+    local duplicate_bytes=read(input.duplicate)
+    write(input.duplicate,duplicate_bytes..'corrupt')
+    paged.menu:onMenuSelect(item)
+    pump(function() return not host._native_direct_search_open end,'unavailable result')
+    local notice=assert(UI:getTopmostVisibleWidget())
+    assert(notice.text==tr('Could not locate this downloaded search result. The cached chapter may have changed.')
+        and host._native_direct_search==paged and paged.previous==first_batch and paged.show_previous and not paged.navigation
+        and Reader.instance==first and first.document:isXPointerInCurrentPage(anchor),
+        'losing both copies moved the reader or discarded the previous batch')
+    UI:close(notice)
+    write(input.duplicate,duplicate_bytes)
+    paged.menu:onMenuSelect(item)
     pump(function() return Reader.instance and Reader.instance~=first and Reader.instance.document.file==input.duplicate end,'open result')
     local active=assert(Reader.instance);local active_host=assert(active.weread)
     pump(function() return not active_host._native_direct_search_incoming and not active_host._native_direct_search_open end,'locate result')
@@ -126,7 +145,7 @@ if input.search_recovery then
     assert(active.document:isXPointerInCurrentPage(target.xpointer) and not active_host:detectWeReadBook(),
         'search did not open the matched page or granted Web position authority')
     print('WEREAD_DIRECT_SEARCH_RECOVERY='..json.encode{ok=true,network_blocked=true,catalog_scoped=true,
-        duplicate_opened=true,paged_resume=true})
+        duplicate_opened=true,paged_resume=true,previous_hit_recovered=true,list_preserved=true})
     os.exit(0)
 end
 if input.catalog_recovery then
