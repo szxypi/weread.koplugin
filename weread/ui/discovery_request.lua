@@ -30,6 +30,11 @@ function M.cancel(host)
     if context.busy and host.busy_message==context.busy then host:closeBusy() end
 end
 
+function M.network_disconnected(host)
+    local operation=host.discovery_request_context
+    if operation and operation.on_disconnect then return operation.on_disconnect() end
+end
+
 local function auth_current(settings,scope,epoch)
     if not settings.get_auth_scope then return true end
     local now=settings:get_auth_scope()
@@ -143,7 +148,9 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
     end
     local function offline()
         if refreshing_visible then
-            host:showInfo(_("Connect to Wi-Fi to refresh. The current list is still available."));return false
+            local message=_("Connect to Wi-Fi to refresh. The current list is still available.")
+            if host.showTransientInfo then host:showTransientInfo(message,3) else host:showInfo(message) end
+            return false
         end
         return use_saved(function(opened)
             if not opened then host:showInfo(_("No saved books for this batch. Connect to Wi-Fi and refresh the list.")) end
@@ -182,6 +189,12 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
     local operation={account=account,epoch=epoch}
     host.discovery_request_context=operation
     host.discovery_loading=true
+    operation.on_disconnect=function()
+        if host.discovery_request_context~=operation then return end
+        local live=cached_current()
+        M.cancel(host)
+        if live then return offline() end
+    end
     local function current_view()
         if host.discovery_request_context~=operation or account~=host.library_db:accountKey()
             or epoch~=(host.discovery_epoch or 0) then return false end
@@ -206,6 +219,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
             if host.discovery_request_context==operation then M.cancel(host) end
             return
         end
+        if not NetworkLink.available(host) then return operation.on_disconnect() end
         if type(value)=="table" and value.native_expired then
             local recovering=Recovery.start(host,operation,selected,{capture=Source.capture,is_current=current_view,
                 stale=function() if host.discovery_request_context==operation then M.cancel(host) end end,complete=function(success,renewed)
@@ -273,6 +287,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
         host.discovery_worker=worker
         operation.worker=worker
         launch=function(skip_native)
+            if not NetworkLink.available(host) then return operation.on_disconnect() end
             local ok,running=pcall(worker.start,worker,function()
                 if not current() then return {ok=false} end
                 local valid,page=pcall(Source.fetch,host.client,request,selected,{
@@ -286,8 +301,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
         launch(false)
     end,nil,{link_only=true,silent_offline=true})
     if started==false and host.discovery_request_context==operation then
-        M.cancel(host)
-        return offline()
+        return operation.on_disconnect()
     end
 end
 

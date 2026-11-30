@@ -119,4 +119,15 @@ owner._shelf_closed=true;owner._discovery_redrawing=true
 host.shelf_view={_discovery_tab='store'}
 deliver()
 expect(state.shown and not host.discovery_loading,'category load was discarded by a redraw of its own page')
+host,state,deliver=fixture();state.saved=Catalog.project(source)
+expect(UI.open(host,true))
+UI.network_disconnected(host)
+expect(host.discovery_loading and #state.jobs==1,'disconnect cancelled the local directory read')
+deliver();state.scheduled()
+local delayed=state.jobs[#state.jobs]
+state.online=false;UI.network_disconnected(host)
+expect(state.shown==state.saved and not host.discovery_loading and not host.busy_message
+    and #state.notices==1 and state.notices[1]:find('Showing saved',1,true),'disconnect did not restore the saved directory')
+delayed.callback(delayed.task())
+expect(state.writes==0 and #state.notices==1,'late HTTP result replaced saved categories')
 print('PASS: public category UI ('..checks..' checks)')

@@ -567,14 +567,21 @@ assert(plugin.discovery_state.cursor == 20 and #plugin.discovery_state.books == 
 press(plugin.shelf_view, "Previous batch")
 flush_tasks()
 assert(plugin.discovery_state.cursor == 0 and #plugin.discovery_state.history == 0)
-local function fail_rank_request()
-    local body=plugin.client:json_encode{match='/web/bookListInCategory/rising',times=1,status=503,delay=0.3}
+local function mock_request(path,data)
+    local body=data and plugin.client:json_encode(data)
     local endpoint=plugin.settings.mock_endpoint
     local ltn12=require('ltn12')
-    local _,code=require('socket.http').request{url=endpoint..'/__control',proxy=endpoint,method='POST',
-        source=ltn12.source.string(body),sink=ltn12.sink.null(),headers={['content-type']='application/json',['content-length']=#body}}
+    local response_body={}
+    local _,code=require('socket.http').request{url=endpoint..path,proxy=endpoint,method=body and 'POST' or 'GET',
+        source=body and ltn12.source.string(body),sink=ltn12.sink.table(response_body),
+        headers=body and {['content-type']='application/json',['content-length']=#body} or {}}
     assert(code==200)
+    return plugin.client:json_decode(table.concat(response_body))
 end
+local function delay_request(path,delay,status)
+    mock_request('/__control',{match=path,times=status and 1 or 0,status=status or 503,delay=delay})
+end
+local function fail_rank_request() delay_request('/web/bookListInCategory/rising',0.3,503) end
 do
     local Cache=require('weread.ui.discovery_cache')
     local visible=assert(plugin.discovery_state)
@@ -618,6 +625,70 @@ do
         and #plugin.discovery_state.books==20 and not plugin.discovery_state.session_id,
         'failed category request did not open its own saved batch')
     paint('store-rankings-cached-after-failure')
+end
+do
+    local socket=require('socket')
+    local function wait_for(condition,message)
+        local deadline=socket.gettime()+3
+        while not condition() do
+            UIManager:shiftScheduledTasksBy(-1e9);UIManager:setInputTimeout(0);UIManager:handleInput()
+            assert(socket.gettime()<deadline,message)
+            socket.sleep(.01)
+        end
+    end
+    local connected=plugin.isNetworkConnected
+    local function interrupt(worker,path,fallback_path)
+        local function active()
+            for url in pairs(mock_request('/__state').active_requests) do
+                if url:find(path,1,true) or (fallback_path and url:find(fallback_path,1,true)) then return true end
+            end
+            return false
+        end
+        wait_for(function() return worker() and active() end,'stalled request did not reach synthetic HTTP')
+        plugin.isNetworkConnected=function() return false end
+        plugin:onNetworkDisconnected()
+        assert(not worker() and not plugin.busy_message,'disconnect left HTTP or its busy dialog active')
+        flush_tasks()
+        wait_for(function() return not active() end,'stalled test response did not complete')
+        plugin.isNetworkConnected=connected
+        delay_request('',0)
+    end
+    local state=plugin.discovery_state
+    plugin:loadDiscoveryBatch('category',nil,0,false,true,state);flush_tasks()
+    press(plugin.shelf_view,'Next batch');flush_tasks()
+    press(plugin.shelf_view,'Previous batch');flush_tasks()
+    state=plugin.discovery_state
+    local view=assert(plugin.shelf_view)
+    view.on_page_changed(2);flush_tasks()
+    view=assert(plugin.shelf_view)
+    local focus=view:getFocusedBookId()
+    local worker=function() return plugin.discovery_worker and plugin.discovery_worker.job end
+    local rank_path='/web/bookListInCategory/rising'
+    delay_request(rank_path,.8)
+    view.on_refresh();interrupt(worker,rank_path)
+    assert(plugin.shelf_view==view and plugin.discovery_state==state and view.page==2
+        and view:getFocusedBookId()==focus,'disconnect lost book list page or focus')
+    delay_request(rank_path,.8)
+    press(view,'Next batch');interrupt(worker,rank_path)
+    assert(plugin.discovery_state.cached and plugin.discovery_state.cursor==20
+        and plugin.discovery_state._cache_view.generation==state._cache_generation
+        and not plugin.discovery_loading,'disconnect did not restore the saved next batch')
+
+    plugin.requireLogin=require_login
+    local shelf_worker=function() return plugin.shelf_refresh_worker and plugin.shelf_refresh_worker.job end
+    for _,open in ipairs({
+        function() plugin:showBookshelf(false) end,
+        function() plugin:showHome() end,
+    }) do
+        open();flush_tasks()
+        view=assert(plugin.shelf_view)
+        local page,book=view.page,view:getFocusedBookId()
+        delay_request('/shelf/sync',.8)
+        view.on_refresh();interrupt(shelf_worker,'/shelf/sync','/api/agent/gateway')
+        assert(plugin.shelf_view==view and view.page==page and view:getFocusedBookId()==book
+            and not plugin.shelf_refreshing,'disconnect lost the shelf or home page under refresh')
+    end
+    print('PASS: disconnect cancels bookstore, bookshelf and home HTTP; saved batch and page/focus verified')
 end
 dofile(debug.getinfo(1,"S").source:match("^@(.*/)").."category_catalog_smoke.lua")(plugin,evidence)
 -- Search through native widgets and the public read-only endpoint.

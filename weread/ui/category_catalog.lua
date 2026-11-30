@@ -20,6 +20,10 @@ function M.cancel(host)
     if job.worker then job.worker:cancel() end
     clear_notice(host,job)
 end
+function M.network_disconnected(host)
+    local job=host.category_catalog_request
+    if job and job.on_disconnect then return job.on_disconnect() end
+end
 local function store(host)
     if host.category_catalog_store then return host.category_catalog_store end
     local ok,value=pcall(Catalog.new,Catalog,host.settings,host.client)
@@ -79,6 +83,7 @@ function M.open(host,refresh)
         return false
     end
     local function fresh(result)
+        if not NetworkLink.available(host) then return offline() end
         if not finish() then return end
         local ok,value=pcall(function()
             if type(result)~='table' or result.ok~=true then return nil end
@@ -100,9 +105,11 @@ function M.open(host,refresh)
     end
     local function fetch()
         if not NetworkLink.available(host) then return offline() end
+        job.on_disconnect=offline
         show_busy()
         local ok,started=pcall(host.runOnlineTask,host,_('Rankings and categories'),function()
             if not current() then finish();return end
+            if not NetworkLink.available(host) then return offline() end
             run(function()
                 return {ok=true,catalog=Catalog.project(host.client:get_store_categories())}
             end,fresh)

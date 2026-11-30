@@ -16,7 +16,7 @@ return function(plugin,evidence)
         assert(code==200);return client:json_decode(table.concat(chunks))
     end
     local function count()
-        local n=0;for _,row in ipairs(request('/__state').requests) do if row.path=='/web/categories' then n=n+1 end end;return n
+        local n=0;for _,row in ipairs(request('/__state').totals) do if row.path=='/web/categories' then n=n+row.count end end;return n
     end
     local function control(value) request('/__control',value) end
     local function pump(predicate)
@@ -188,15 +188,26 @@ return function(plugin,evidence)
     -- Native busy dismiss, view close, sleep and account changes terminate the
     -- active process; late callbacks do not write caches or reopen menus.
     control{match='/web/categories',times=0,delay=0.6}
-    for _,change in ipairs({'dismiss','view','suspend','account'}) do
+    for _,change in ipairs({'dismiss','view','suspend','account','disconnect'}) do
         plugin:closeWeReadUI();assert(plugin:showDiscoveryCategories(true))
         pump(function() return plugin.category_catalog_worker.job~=nil end)
         if change=='dismiss' then plugin.busy_message:onTapClose()
         elseif change=='view' then plugin:closeWeReadUI()
         elseif change=='suspend' then plugin:onSuspend();plugin:onResume()
+        elseif change=='disconnect' then
+            pump(function()
+                return request('/__state').active_requests['https://weread.qq.com/web/categories?rank=1&synckey=0']
+            end)
+            plugin.isNetworkConnected=function() return false end
+            plugin:onNetworkDisconnected()
+            plugin.isNetworkConnected=connected
         else settings:set('account',{user_vid='90009999'});settings:flush();plugin:onWeReadAccountChanged() end
         assert(not plugin.category_catalog_request and not plugin.category_catalog_worker.job and not plugin.busy_message,'lifecycle retained category worker')
-        assert(not plugin._discovery_menu,'lifecycle reopened category picker')
+        if change=='disconnect' then
+            assert(plugin._discovery_menu and plugin.discovery_categories.loaded_at==saved.loaded_at,
+                'disconnect did not restore the saved category picker')
+            close_notice();plugin:closeWeReadUI()
+        else assert(not plugin._discovery_menu,'lifecycle reopened category picker') end
         assert(plugin.category_catalog_store:read().loaded_at==saved.loaded_at,'cancel replaced saved hierarchy')
         if change=='account' then settings:set('account',account);settings:flush();plugin:onWeReadAccountChanged() end
     end

@@ -207,4 +207,36 @@ Request.load(host,'search',later.keyword,0,true,false,later)
 finish_cache()
 expect(host.discovery_state==later and started==before_network and message:find('access changed',1,true),
     'access change spliced in a replacement cache or hid the failed pagination')
+
+access_revision='new';host.discovery_state=later;later._cache_view.generation='saved-generation'
+local stopped=0
+host.discovery_worker.cancel=function() stopped=stopped+1 end
+Request.load(host,'search',later.keyword,0,true,false,later)
+local from_network=callback
+offline=true
+Request.network_disconnected(host)
+expect(stopped==1 and host.discovery_loading and not host.busy_message and cache_task,
+    'disconnect did not stop HTTP and start the saved previous batch')
+Request.network_disconnected(host)
+from_network({ok=true,page={books={},source_kind='native'}})
+expect(host.discovery_state==later and host.discovery_loading and stopped==1,
+    'a repeated disconnect or late HTTP completion replaced the cache handoff')
+finish_cache()
+expect(host.discovery_state.cached and host.discovery_state.cursor==0 and not host.discovery_loading,
+    'disconnect did not reopen the selected batch')
+
+offline=false;host.discovery_state=later
+local scheduled
+host.runOnlineTask=function(_self,_label,fn) scheduled=fn;return true end
+Request.load(host,'search',later.keyword,20,false,true,later)
+local prior_task=task
+offline=true;Request.network_disconnected(host);scheduled()
+expect(task==prior_task and host.discovery_state==later and not host.discovery_loading
+    and message:find('Connect to Wi-Fi to refresh',1,true),'disconnect let a queued refresh start or reset its page')
+
+offline=false
+Request.load(host,'search','account changed',0)
+account='other';Request.network_disconnected(host);account='a';scheduled()
+expect(host.discovery_state==later and not host.discovery_loading and not cache_task,
+    'disconnect opened another account cache')
 print('discovery_offline_spec: '..checks..' checks')

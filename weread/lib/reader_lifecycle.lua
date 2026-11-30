@@ -943,6 +943,10 @@ end
 
 function M:onNetworkDisconnected()
     M.cancelOfflineShelfChecks(self)
+    local shelf_refresh=self.shelf_refresh_context
+    if shelf_refresh and shelf_refresh.on_disconnect then shelf_refresh.on_disconnect() end
+    local discovery=package.loaded['weread.ui.discovery_request'];if discovery then discovery.network_disconnected(self) end
+    local categories=package.loaded['weread.ui.category_catalog'];if categories then categories.network_disconnected(self) end
     if self.downloader and self.downloader.networkDisconnected then self.downloader:networkDisconnected() end
     local reading=package.loaded['weread.ui.book_reading']
     if reading then reading.network_disconnected(self) end

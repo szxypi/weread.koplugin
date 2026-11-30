@@ -14,8 +14,8 @@ return function(plugin, flush_tasks, evidence, paint, wait_progress)
         local _,code=http.request{url=endpoint.."/__state",proxy=endpoint,sink=ltn12.sink.table(chunks)}
         assert(code==200)
         local total=0
-        for _,request in ipairs(client:json_decode(table.concat(chunks)).requests) do
-            if request.path==path and (not api or request.api==api) then total=total+1 end
+        for _,request in ipairs(client:json_decode(table.concat(chunks)).totals) do
+            if request.path==path and (not api or request.api==api) then total=total+request.count end
         end
         return total
     end

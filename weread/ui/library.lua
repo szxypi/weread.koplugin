@@ -552,11 +552,17 @@ function M:cancelShelfRefresh()
     if self.busy_message == context.busy then self:closeBusy() end
 end
 
+local function shelf_refresh_offline(host,view)
+    if view and host.shelf_view==view and host.showTransientInfo then
+        host:showTransientInfo(_("Connect to Wi-Fi to refresh. The current list is still available."),3)
+    else host:showOffline(_("Bookshelf")) end
+end
+
 function M:refreshBookshelf(old_view, view_options)
     cancel_shelf_open(self)
     if self.shelf_refreshing then return end
     if self.client.shelf_authentication and not require('weread.lib.network_link').available(self) then
-        self:showOffline(_("Bookshelf"))
+        shelf_refresh_offline(self,old_view)
         return
     end
     if not self:requireShelfLogin() then return end
@@ -576,6 +582,14 @@ function M:refreshBookshelf(old_view, view_options)
             and (not scope or self.settings:auth_scope_matches(scope))
             and require("weread.lib.shelf_source").mode(self.settings) == source
     end
+    local owner=self.shelf_view
+    context.on_disconnect=function()
+        if self.shelf_refresh_context~=context then return end
+        local live=still_current() and not self._weread_suspended
+            and self.shelf_view==owner and (not owner or not owner._shelf_closed)
+        self:cancelShelfRefresh()
+        if live then shelf_refresh_offline(self,old_view) end
+    end
     -- A finishing thumbnail batch must not replace the view being refreshed.
     self:cancelShelfCovers()
     if old_view then old_view:setRefreshing(true) end
@@ -590,6 +604,9 @@ function M:refreshBookshelf(old_view, view_options)
     local launch
     local function complete(ok, result)
         if not still_current() then done() return end
+        if self.client.shelf_authentication and not require('weread.lib.network_link').available(self) then
+            return context.on_disconnect()
+        end
         if not ok and result == "shelf_source/native_expired" and self.native_renewal and not context.recovery_attempted then
             context.recovery_attempted = true
             local function renewed(success)
@@ -708,6 +725,7 @@ function M:refreshBookshelf(old_view, view_options)
             }
         end
         launch = function(recover_auth, skip_native)
+            if not require('weread.lib.network_link').available(self) then return context.on_disconnect() end
             local ok = self.shelf_refresh_worker:start(function()
                 if not still_current() then return { ok = false, error = "shelf_source/session_changed" } end
                 local fetched, value = pcall(self.client.get_shelf, self.client,

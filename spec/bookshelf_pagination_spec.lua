@@ -589,6 +589,22 @@ local late_renewal = renewal_callback
 host:closeWeReadUI()
 late_renewal(true)
 expect(renewal_cancels > 0 and not home_reopened and #jobs == 0, "cancelled renewal reopened closed shelf")
+local interrupted_notice
+host.showTransientInfo=function(_self,message) interrupted_notice=message end
+host:showShelfView('books',nil,nil,{page=2})
+local interrupted_view=host.shelf_view
+host:refreshBookshelf(interrupted_view,{on_loaded=function() home_reopened=true end})
+job=table.remove(jobs,1);job.callback(job.task())
+local disconnected_renewal=renewal_callback
+local old_renewal_cancels=renewal_cancels
+host.isNetworkConnected=function() return false end
+host.shelf_refresh_context.on_disconnect()
+disconnected_renewal(true)
+expect(not home_reopened and not host.shelf_refreshing and #jobs==0 and host.shelf_view==interrupted_view
+    and renewal_cancels==old_renewal_cancels+1 and interrupted_notice
+    and interrupted_notice:find('current list is still available',1,true),
+    'disconnect during renewal did not keep the visible shelf or stop the follow-up')
+host.isNetworkConnected=function() return true end
 -- A dismissed shelf must not be revived by its still-queued group callback.
 host:applyShelfSnapshot(grouped_books,archives)
 host:showShelfView('books')
