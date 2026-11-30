@@ -266,7 +266,7 @@ if renewal_test or checkpoint_kind or many_results or saved_copies then
     local show_info=plugin.showInfo
     function plugin:showInfo(message,...) last_info=message;return show_info(self,message,...) end
 end
-if local_download then
+if local_download or checkpoint_kind then
     wait(function() return plugin.progress_sync.current_book_id==book_id end)
     local startup_notice=UI:getTopmostVisibleWidget()
     if startup_notice and startup_notice~=reader then UI:close(startup_notice) end

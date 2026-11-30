@@ -583,7 +583,7 @@ if limit_test then
         if item.text==_('Download full book and search again') then action,index=item,i end
     end
     assert(action and index<=4,'download action was hidden behind search results')
-    plugin.isNetworkOnline=function() return true end;plugin.isNetworkConnected=plugin.isNetworkOnline
+    connected=true
     owner.menu:onMenuSelect(action);assert(owner.download and owner.download.confirm)
     owner.download.confirm.cancel_callback()
     assert(owner.limit and #owner.value==2 and not owner.download and requests[0]==0)
@@ -606,7 +606,7 @@ if limit_test then
     select_action('Show previous result batch');assert(owner.show_previous and #owner.previous==2)
     assert(requests[0]==0,'continued local search attempted a network request')
     UI:forceRePaint();Device.screen:shot(evidence..'/cached-search-batches.png')
-    plugin.isNetworkOnline=function() return false end;plugin.isNetworkConnected=plugin.isNetworkOnline
+    connected=false
     local function search_to_limit(term)
         owner.menu:onClose()
         assert(plugin:showEndOfBookDialog(book_id))
