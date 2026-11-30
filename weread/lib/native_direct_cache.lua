@@ -892,14 +892,21 @@ function M.read_sibling_source(settings,account,entry,current)
     end
 end
 
+local function search_entry(settings,account,entry,current)
+    local book_id=type(entry)=='table' and entry.book_id
+    local lfs,book_dir,dir,actual,ref,snapshot=open_entry(settings,account,book_id,entry,current,
+        book_id and entry.source_catalog_sha256~=nil)
+    if ref and actual.source_catalog_sha256 and ref.catalog_sha256~=actual.source_catalog_sha256 then return nil end
+    return lfs,book_dir,dir,actual,ref,snapshot
+end
+
 -- Recheck the original EPUB bytes and sidecars after text or DOM matching.
 -- The search has already decoded and matched those bytes.
 function M.recheck_search(settings,account,entry,opened,current)
     if type(opened)~='table' or not hash(opened.archive_digest) then return false end
-    local book_id=type(entry)=='table' and entry.book_id
-    local lfs,_,dir,actual,_,snapshot=open_entry(settings,account,book_id,entry,current)
+    local lfs,_,dir,actual,_,snapshot=search_entry(settings,account,entry,current)
     if not lfs or not same_open(opened.open_snapshot,snapshot) then return false end
-    local path=dir..'/'..filename(book_id,actual.chapter_uid)
+    local path=dir..'/'..filename(actual.book_id,actual.chapter_uid)
     return path==opened.path and receipt_digest(lfs,dir,path,actual)==opened.archive_digest
         and same_open(snapshot,open_snapshot(lfs,dir,path)) and current()==true
 end
@@ -907,8 +914,7 @@ end
 -- Verify the saved text before reading it and bind the result to the file
 -- and sidecars that will be checked again after scanning and before opening.
 function M.open_search(settings,account,entry,current)
-    local book_id=type(entry)=='table' and entry.book_id
-    local lfs,book_dir,dir,actual,ref,snapshot=open_entry(settings,account,book_id,entry,current)
+    local lfs,book_dir,dir,actual,ref,snapshot=search_entry(settings,account,entry,current)
     if not lfs then return nil end
     local limit=require('weread.lib.source_coordinates').MAX_BYTES
     local opened,text,digest=verify_open(settings,account,lfs,book_dir,dir,actual,current,limit)

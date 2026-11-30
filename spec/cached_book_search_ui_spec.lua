@@ -651,14 +651,19 @@ do
     book={book_id='42',cached_chapters={['1']='/one.epub'}}
     local cache=require('weread.lib.native_direct_cache')
     local native=require('weread.lib.native_direct_search')
+    local catalog=string.rep('c',64)
     local entry={book_id='42',chapter_uid='2',chapter_idx=2,book_version=1,title='E-Ink chapter',
-        source_sha256=string.rep('a',64)}
+        source_sha256=string.rep('a',64),source_catalog_sha256=catalog}
+    local anchor={book_id='42',chapter_uid='1',book_version=1,source_catalog_sha256=catalog}
+    local different={book_id='42',chapter_uid='3',book_version=1,title='Another catalog',source_sha256=string.rep('d',64),
+        source_catalog_sha256=string.rep('e',64)}
+    local scope_by_catalog=false
     cache.book_directory=function() return '/native-search' end
     cache.list=function(_,vid,id,live)
         assert(vid==scope.vid and id=='42' and live())
-        return {entry}
+        return scope_by_catalog and {entry,different} or {entry}
     end
-    cache.valid_entry=function(value,id,vid) return value==entry and id=='42' and vid==scope.vid end
+    cache.valid_entry=function(value,id,vid) return (value==entry or value==different or value==anchor) and id=='42' and vid==scope.vid end
     local native_reads=0
     native.scan=function(_,_,value,keyword,from,ignore,live)
         assert(value==entry and keyword=='needle' and from==1 and ignore and live())
@@ -692,5 +697,13 @@ do
     expect(navigation and navigation.is_current(),'native result did not receive its scoped locator')
     Cached.cancel(host)
     expect(not both.navigation and not host._cached_book_search_owner,'closing mixed results left a locator running')
+    scope_by_catalog=true;native_reads=0
+    assert(Cached.open(host,'42',{chapters[1]},nil,anchor))
+    displayed.input='needle';displayed.buttons[2][1].callback()
+    local scoped=assert(host._cached_book_search_owner)
+    worker:complete();next_task();worker:complete();next_task()
+    expect(scoped.limit and native_reads==1 and #scoped.value==1 and #scoped.native.queue==1
+        and scoped.native.queue[1].copies[1]==entry,'mixed search ignored the native edition after losing its catalog record')
+    Cached.cancel(host)
 end
 print(('cached_book_search_ui_spec: %d checks'):format(checks))

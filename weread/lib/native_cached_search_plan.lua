@@ -6,7 +6,8 @@ local Search=require('weread.lib.native_direct_search')
 local M={}
 
 -- Copies with identical source text only need one search. An optional
--- originating chapter limits native-reader searches to its saved edition.
+-- originating chapter limits the search to its edition even if its catalog
+-- reference is missing. Prefer that exact copy for same-chapter hits.
 function M.group(rows,book_id,account,anchor)
     if type(rows)~='table' or #rows>Cache.MAX_ENTRIES then return nil end
     local groups,by_key={},{}
@@ -16,16 +17,22 @@ function M.group(rows,book_id,account,anchor)
         count=count+1
     end
     if count~=#rows then return nil end
+    local catalog=anchor and (anchor.source_catalog_sha256 or anchor.catalog_sha256)
     for _,row in ipairs(rows) do
         if not Cache.valid_entry(row,book_id,account) then return nil end
         if not anchor or row.book_version==anchor.book_version
-            and (not anchor.catalog_sha256 or row.catalog_sha256==anchor.catalog_sha256) then
+            and (not catalog or (row.source_catalog_sha256 or row.catalog_sha256)==catalog
+                and (not row.catalog_sha256 or row.catalog_sha256==catalog)) then
             local key=row.chapter_uid..'\0'..row.source_sha256
             local chapter=by_key[key]
             if not chapter then
                 chapter={title=row.title,uid=row.chapter_uid,copies={}};by_key[key]=chapter;groups[#groups+1]=chapter
             end
-            chapter.copies[#chapter.copies+1]=row
+            if anchor and row.chapter_uid==anchor.chapter_uid and row.key==anchor.key and row.copy==anchor.copy then
+                table.insert(chapter.copies,1,row)
+            else
+                chapter.copies[#chapter.copies+1]=row
+            end
         end
     end
     return groups

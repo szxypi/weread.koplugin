@@ -195,6 +195,24 @@ expect(owner.finished and #owner.value==9 and table.concat(scans,',')=='1,2,3,4,
     'single scan recovery lost or repeated a chapter')
 rows=normal_rows;match_counts={b=1,c=1}
 Search.cancel(host)
+local digest=string.rep('1',64)
+local foreign=string.rep('2',64)
+one.source_catalog_sha256=digest;copy.source_catalog_sha256=digest;two.source_catalog_sha256=digest
+local conflicting={book_id='42',chapter_uid='4',book_version=1,title='Conflict',source_sha256='c',key='d',
+    source_catalog_sha256=digest,catalog_sha256=foreign}
+local different={book_id='42',chapter_uid='5',book_version=1,title='Different catalog',source_sha256='d',key='e',
+    source_catalog_sha256=foreign}
+local unknown={book_id='42',chapter_uid='6',book_version=1,title='Unconfirmed catalog',source_sha256='e',key='f'}
+rows={copy,one,two,conflicting,different,unknown}
+for _,with_reference in ipairs({true,false}) do
+    one.catalog_sha256=with_reference and digest or nil
+    scans={};owner=start();finish(workers[#workers])
+    expect(owner.finished and owner.checked==2 and owner.unavailable==0 and #owner.value==2
+        and owner.value[2].entry==two and table.concat(scans,',')=='a,b,c',
+        'catalog recovery excluded a matching copy, scanned another edition, or skipped the open copy')
+    Search.cancel(host)
+end
+one.source_catalog_sha256=nil;copy.source_catalog_sha256=nil;two.source_catalog_sha256=nil;rows=normal_rows
 owner=start();worker=workers[#workers];local callback,task=worker.callback,worker.task;account='other';callback(task())
 expect(not host._native_direct_search and not owner.menu,'old account produced results');account='owner'
 owner=start();local menu=owner.menu;workers[#workers]:complete();page=2;Search.on_view_changed(host)

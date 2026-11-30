@@ -13,7 +13,7 @@ assert(settings.data_dir==home..'/weread')
 settings:set('account',{user_vid='12345678',name='Synthetic',login_method='qr'})
 settings:set('cookies',{wr_vid='12345678',wr_skey='synthetic'});settings:flush()
 assert(settings:auth_scope_matches(settings:get_auth_scope()))
-if input.catalog_recovery then
+if input.catalog_recovery or input.search_recovery then
     local Common=require('weread.ui.common')
     Common.isNetworkConnected=function() return false end
     Common.isNetworkOnline=Common.isNetworkConnected
@@ -48,6 +48,57 @@ assert(not host:detectWeReadBook() and not host._current_weread_book_id)
 local report_id,_,reason=host.read_report:resolve_target();assert(not report_id and reason=='native_direct_local_only')
 assert(first.document:getPageCount()>2 and first.rolling)
 first.rolling:onGotoPage(2);UI:forceRePaint();local anchor=assert(first.document:getXPointer())
+if input.search_recovery then
+    local function catalog_path(path) return assert(path:match('^(.+)/[^/]+$'))..'/catalog.txt' end
+    local function read(path)
+        local file=assert(io.open(path,'rb'));local data=assert(file:read('*a'));assert(file:close());return data
+    end
+    local function write(path,data)
+        local file=assert(io.open(path,'wb'));assert(file:write(data));assert(file:close())
+    end
+    local cache=require('weread.lib.native_direct_cache')
+    local function live() return true end
+    local function identify(path) return assert(cache.identify(settings,'12345678',path,live)) end
+    local source,other=identify(input.first),identify(input.other_catalog)
+    assert(source.book_version==other.book_version and source.source_catalog_sha256~=other.source_catalog_sha256)
+    local duplicate_catalog=catalog_path(input.duplicate)
+    local raw_catalog=read(duplicate_catalog)
+    assert(os.remove(catalog_path(input.first)) and os.remove(duplicate_catalog))
+    local candidate=identify(input.duplicate)
+    assert(not candidate.catalog_sha256 and candidate.source_catalog_sha256==source.source_catalog_sha256)
+    local bad_catalog=assert(raw_catalog:match('^(.-)catalog_digest='))
+    bad_catalog=bad_catalog:gsub('\ncatalog=[a-f0-9]+\n','\ncatalog='..other.source_catalog_sha256..'\n')
+    write(duplicate_catalog,bad_catalog..'catalog_digest='..require('weread.lib.crypto').sha256_hex(bad_catalog)..'\n')
+    assert(identify(input.duplicate).catalog_sha256==other.source_catalog_sha256)
+    assert(not cache.open_search(settings,'12345678',candidate,live),'a conflicting catalog installed after enumeration was searched')
+    assert(os.remove(duplicate_catalog))
+    write(input.second,read(input.second)..'corrupt')
+    quick(host,'search_cached')
+    pump(function() return host._native_direct_search and host._native_direct_search.input end,'input')
+    local owner=assert(host._native_direct_search)
+    owner.input:setInputText('paragraph 50');owner.input.buttons[1][2].callback()
+    pump(function() return owner.finished and not owner.job end,'offline search')
+    assert(owner.checked==2 and owner.unavailable==0 and #owner.value==2
+        and first.document:isXPointerInCurrentPage(anchor),'search missed a matching chapter, mixed editions or moved the page')
+    assert(source.copy>0 and owner.value[1].entry.chapter_uid==source.chapter_uid and owner.value[1].entry.copy==source.copy,
+        'same-chapter search chose a different copy from the one in the reader')
+    local hit=owner.value[2]
+    assert(hit.entry.chapter_uid=='38' and hit.entry.copy==candidate.copy,'search did not use the intact duplicate')
+    local item
+    for _,row in ipairs(owner.menu.item_table) do if row.text==hit.title..' · '..hit.hit.context then item=row end end
+    owner.menu:onMenuSelect(assert(item))
+    pump(function() return Reader.instance and Reader.instance~=first and Reader.instance.document.file==input.duplicate end,'open result')
+    local active=assert(Reader.instance);local active_host=assert(active.weread)
+    pump(function() return not active_host._native_direct_search_incoming and not active_host._native_direct_search_open end,'locate result')
+    local identity=require('weread.lib.book_file_identity').read_document(active.document,candidate.book_id)
+    local index=assert(require('weread.lib.source_dom').open_direct_prepared(active.document,candidate.book_id,candidate.chapter_uid,
+        identity,{is_current=live}))
+    local target=assert(index:locate_anchor(hit.hit.anchor))
+    assert(active.document:isXPointerInCurrentPage(target.xpointer) and not active_host:detectWeReadBook(),
+        'search did not open the matched page or granted Web position authority')
+    print('WEREAD_DIRECT_SEARCH_RECOVERY='..json.encode{ok=true,network_blocked=true,catalog_scoped=true,duplicate_opened=true})
+    os.exit(0)
+end
 if input.catalog_recovery then
     local function catalog_path(path) return assert(path:match('^(.+)/[^/]+$'))..'/catalog.txt' end
     local source_ref,target_ref=catalog_path(input.first),catalog_path(input.second)
