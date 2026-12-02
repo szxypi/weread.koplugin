@@ -266,11 +266,13 @@ local function list_drafts(self,project,book,selections)
         local stmt=db:prepare(DRAFT_SELECT..self.draft_table..filter..' ORDER BY serial DESC LIMIT ?')
         local values={};local ok=pcall(function()
             if book then stmt:bind(book,M.MAX_DRAFTS+1) else stmt:bind(M.MAX_DRAFTS+1) end
-            local row=stmt:step()
+            local row,count=stmt:step(),0
             while row do
-                if #values>=M.MAX_DRAFTS then error('thought_store/draft',0) end
+                if count>=M.MAX_DRAFTS then error('thought_store/draft',0) end
+                count=count+1
                 local draft=decode_draft(self,row)
-                values[#values+1]=project and project(draft) or draft
+                if project then draft=project(draft) end
+                if draft then values[#values+1]=draft end
                 row=stmt:step()
             end
         end);stmt:close();if not ok then error('thought_store/draft',0) end
@@ -281,9 +283,10 @@ function M:drafts(book)
     if book and not require('weread.lib.my_cloud_marks').display_id(book) then return {} end
     return list_drafts(self,nil,book)
 end
-function M:draft_previews()
+function M:draft_previews(include)
     local Protocol=require('weread.lib.protocol')
     return list_drafts(self,function(draft)
+        if include and not include(draft) then return end
         return {draft_key=draft.draft_key,book_id=draft.book_id,token=draft.token,operation=draft.operation,
             preview=Protocol.utf8_substr(draft.content,60):gsub('[%z%c]',' ')}
     end)

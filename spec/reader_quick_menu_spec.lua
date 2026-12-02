@@ -263,8 +263,9 @@ context_host.ensureChaptersLoaded = function()
 end
 expect(context_host:showEndOfBookDialog("mp-book"),
     "quick menu opens for a public account article")
-expect(dialog_options.enable_book_details == true
-        and dialog_options.enable_chapter_list == false
+expect(dialog_options.enable_book_details == true and dialog_options.is_mp_article
+        and dialog_options.enable_chapter_list == true
+        and dialog_options.show_previous_chapter == false and dialog_options.show_next_chapter == false
         and dialog_options.enable_next_chapter == false
         and dialog_options.enable_sync_progress == false and dialog_options.enable_search_book == false,
     "public account articles only enable supported contextual actions")

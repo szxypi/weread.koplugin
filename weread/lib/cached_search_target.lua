@@ -43,8 +43,7 @@ end
 
 function M.retained_current(book,row)
     local copy=row.retained
-    return type(book)=='table' and copy.version<Identity.version(book.bookVersion)
-        and require('weread.lib.chapter_cache_claim').retained_copy(book,copy.path,tostring(row.chapterUid))
+    return require('weread.lib.chapter_cache_claim').earlier_single(book,copy.path,copy.version)==tostring(row.chapterUid)
         and require('libs/libkoreader-lfs').symlinkattributes(copy.path,'mode')=='file'
 end
 

@@ -8,6 +8,7 @@ package.preload['ui/uimanager']=function() return UI end
 package.preload['ui/widget/menu']=function() return {new=function(_self,v) return v end} end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_self,v) return v end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(v) return v end} end
+package.preload['ffi/util']=function() return {template=function(text,value) return (text:gsub('%%1',function() return value end)) end} end
 package.preload['weread.lib.thought_edit_contract']=function() return {
     MAX_CONTENT=131072,
     reference_hash=function(_op,row) return row.hash end,valid_content=function(v) return type(v)=='string' and v~='' end,
@@ -27,11 +28,13 @@ package.preload['weread.lib.thought_edit_store']=function() return {MAX_DRAFTS=1
         if state.error then return nil,'storage' end
         if state.draft and state.draft.draft_key==key then return copy(state.draft) end
     end,
-    draft_previews=function()
+    draft_previews=function(_self,matches)
         local values={}
         for _,draft in ipairs(state.drafts or state.draft and {state.draft} or {}) do
-            values[#values+1]={draft_key=draft.draft_key,book_id=draft.book_id,token=draft.token,
-                preview=require('weread.lib.protocol').utf8_substr(draft.content,60):gsub('[%z%c]',' ')}
+            if not matches or matches(draft) then
+                values[#values+1]={draft_key=draft.draft_key,book_id=draft.book_id,token=draft.token,operation=draft.operation,
+                    preview=require('weread.lib.protocol').utf8_substr(draft.content,60):gsub('[%z%c]',' ')}
+            end
         end
         return values
     end,
@@ -43,7 +46,9 @@ package.preload['weread.lib.thought_edit_store']=function() return {MAX_DRAFTS=1
         state.saved_body=content;return {token='new'} end,
     delete_draft=function() return false end,
 } end,draft_key=function() return 'draft' end} end
-package.preload['weread.lib.my_cloud_marks_store']=function() return {new=function() return {} end} end
+package.preload['weread.lib.my_cloud_marks_store']=function() return {new=function(_self,_library,_codec,variant) return {
+    read=function(_store,id) return not variant and id=='42' and state.search_marks or nil end,
+} end} end
 package.preload['weread.lib.thought_recovery_store']=function() return {new=function() return {
     exists=function() return false end,put=function() return nil end,
 } end} end
@@ -447,6 +452,48 @@ host,owner,current=fixture();expect(Editor.drafts(host,owner,current))
 local replacement_popup={};owner.menu._shelf_popup=replacement_popup
 state.complete(state.task())
 expect(not owner.editor and owner.menu._shelf_popup==replacement_popup and not UI.notice,'draft list replaced a newer popup')
+do
+    host,owner,current=fixture();owner.id=nil
+    state.draft.content=string.rep('正文',64)..'FINALE'
+    state.drafts={state.draft,{draft_key='other',token='other',book_id='43',operation='edit',content='Other book',base_hash='old'}}
+    function host.library_db:getBook(id) return {title=id=='42' and string.rep('书',23)..'Book-Tail' or 'Another Book'} end
+    state.search_marks={updated={{bookmarkId='mark',markText='摘录词',hash='original'}}}
+    expect(open_list(host,owner,current))
+    local list=owner.editor.dialog
+    function list:getFocusItem() return {idx=2} end
+    function list:getFirstVisibleItemIndex() return 2 end
+    function list:switchItemTable(_title,entries,focus) self.item_table=entries;self.restored=focus end
+    local stale=list.item_table[1]
+    local function search(value,clear)
+        list:onLeftButtonTap()
+        local input=assert(list._shelf_popup)
+        input.input=value
+        input.buttons[1][clear and 2 or 3].callback()
+        expect(owner.editor.draft_job and owner.editor.dialog==list,'draft filter ran on the interface thread')
+    end
+    search('  BOOK-TAIL　 finale 摘录词  ')
+    local found=state.task()
+    expect(#found.drafts==1 and found.drafts[1].draft_key=='draft'
+        and not found.drafts[1].preview:find('FINALE',1,true),'full title/body/quote search missed the draft or returned its full text')
+    state.complete(found)
+    expect(list.item_table[1].draft_key=='draft')
+    stale.callback()
+    expect(not owner.editor.draft_job and not state.draft_reads,'obsolete item started another draft read')
+    state.search_marks.updated[1].hash='replaced'
+    search('摘录词')
+    state.complete(state.task())
+    expect(list.item_table[1].text=='No matching thought drafts.' and list.item_table[1].select_enabled==false,
+        'changed source still matched or no-match state allowed selection')
+    search('',true)
+    state.complete(state.task())
+    expect(#list.item_table==2 and list.item_table[1].draft_key=='draft' and list.item_table[2].draft_key=='other'
+        and list.restored==2,'clearing search did not restore the order and focus')
+    search('finale')
+    local late,result=state.complete,state.task()
+    host.settings.auth_scope_matches=function() return false end
+    late(result)
+    expect(not owner.editor and not owner.menu._shelf_popup,'search published under an earlier login')
+end
 host,owner,current=fixture();state.draft=nil;state.require_lease=true
 host.settings.data_dir='/synthetic';owner.source_file='/synthetic/native-reader-v1/chapter.epub';owner.scope.vid='123'
 local source={book_id='42',chapter_uid='7',raw_sha256=string.rep('a',64)}

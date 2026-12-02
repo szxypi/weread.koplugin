@@ -96,6 +96,38 @@ do
         'the worker lost the origin of a verified neighbor')
     assert(target_result.chapter.title==catalog[3].title and target_result.chapter.chapterIdx==3
         and target_result.chapter.tar==catalog[3].tar and not target_result.chapters,'worker lost chapter download metadata')
+    local navigation=Snapshot.navigation
+    local older_order
+    Snapshot.navigation=function(_,_,_,earlier)
+        if earlier then return older_order,older_order and {kind='retained_order',version=earlier} end
+        return catalog,source
+    end
+    local Protocol=require('weread.lib.protocol')
+    local single_opf='<dc:source>'..Protocol.reader_url('1','2')..'</dc:source><spine><itemref idref="chapter"/></spine>'
+    local single_identity=Identity.encode(book,{catalog[2]},Identity.capture(book),Crypto.sha256_hex('single'))
+    local single={file=request.file,getDocumentFileContent=function(_,path) return path==Identity.PATH and single_identity or single_opf end}
+    book.bookVersion,book.cached_file=2,request.file
+    request.document_version=Resolve.document_version(single,'1')
+    local earlier=assert(offline())
+    assert(earlier.earlier_version==1 and earlier.status=='order_unavailable' and earlier.file_uid=='2',
+        'a still-mapped earlier chapter offered a step in the current edition catalog')
+    older_order={{chapterUid='2'},{chapterUid='4'}}
+    earlier=assert(offline())
+    assert(earlier.earlier_version==1 and earlier.status=='target' and earlier.chapter.chapterUid=='4',
+        'a still-mapped earlier chapter did not use its saved chapter order')
+    local one_chapter_combined={file=request.file,getDocumentFileContent=function(_,path)
+        if path==Identity.PATH then return single_identity end
+        return '<dc:source>'..Protocol.reader_url('1')..'</dc:source><spine><itemref idref="chapter_2"/></spine>'
+    end}
+    assert(not Resolve.document_version(one_chapter_combined,'1'),
+        'a combined EPUB with one chapter was routed as an earlier single chapter')
+    book.cached_chapters['3'],book.cached_file=request.file,nil
+    book.annotation_documents={[request.file]={clean=true,chapters={{chapterUid='2'}}}}
+    assert(not Resolve.earlier_version(book,request.document_version,request.file),
+        'a registration overrode an ambiguous chapter mapping')
+    Snapshot.navigation=navigation
+    book.bookVersion,book.annotation_documents,book.cached_chapters['3'],request.document_version=1,nil,nil,nil
+
     catalog={{chapterUid='1'},{chapterUid='3'}}
     local missing=assert(offline())
     assert(missing.status=='order_unavailable' and missing.file_uid=='2' and not offline(expected),

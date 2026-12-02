@@ -7,12 +7,13 @@ local function public(value)
 end
 function M:new(settings,codec)
     local directory=settings.data_dir
+    local path=type(directory)=='string' and directory~='' and directory..'/bookstore-public.db' or nil
     local function open(mode)
-        if type(directory)~='string' or directory=='' then return nil end
-        local opened,db=pcall(function() return require('lua-ljsqlite3/init').open(directory..'/bookstore-public.db',mode) end)
+        if not path then return nil end
+        local opened,db=pcall(function() return require('lua-ljsqlite3/init').open(path,mode) end)
         if opened then return db end
     end
-    local library={openRead=function() return open('ro') end,open=function()
+    local library={databasePath=function() return path end,openRead=function() return open('ro') end,open=function()
         local db=open()
         if not db then return nil end
         local ok=pcall(function()
@@ -33,6 +34,9 @@ end
 function M:read_reference(key,generation,cursor)
     local value=self.cache:read_reference(key,generation,cursor)
     if public(value) then return value end
+end
+function M:visit_saved_books(visit)
+    return self.cache:visit_saved_books(visit,true)
 end
 function M:write(state,previous,continuation)
     if not public(state) or previous and not public(previous) then return nil end

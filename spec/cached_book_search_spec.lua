@@ -99,6 +99,17 @@ do
     expect(not Target.resolve(book,nil,row,5,archive).position,'an unregistered copy could still be opened')
     request.paths={'/current.epub'}
     expect(Search.scan(request,archive).missing,'a different edition was scanned for a retained chapter')
+    files['/mapped-earlier.epub']=fixture(input.book,'3',raw,nil,7)
+    files['/another-earlier.epub']=fixture(input.book,'4',raw,nil,6)
+    book.cached_chapters['3'],book.cached_chapters['4']='/mapped-earlier.epub','/another-earlier.epub'
+    local scoped=Search.earlier_chapters(book,input.book,nil,7)
+    expect(#scoped==1 and scoped[1].uid=='3' and scoped[1].paths[1]=='/mapped-earlier.epub',
+        'edition search omitted the still-mapped file or included separate editions')
+    local mapped=Search.scan({book=input.book,chapter='3',paths=scoped[1].paths,previous_version=7,from=1,keyword='needle'},archive)
+    local mapped_row=assert(Target.row(input.book,'needle',mapped.hits[1]))
+    expect(Target.resolve(book,nil,mapped_row,6,archive).position,'the mapped copy could not be opened')
+    book.cached_chapters['4']='/mapped-earlier.epub'
+    expect(not Target.resolve(book,nil,mapped_row,7,archive).position,'the mapped copy could be opened after identity became ambiguous')
     package.loaded[fs_module],Archive.read=original_fs,original_read
 end
 continued.from,continued.capture_id=1,nil

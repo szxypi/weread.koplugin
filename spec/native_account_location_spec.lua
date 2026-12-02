@@ -18,7 +18,8 @@ package.preload['ui/uimanager']=function() return {
 } end
 local attributes={mode='file',size=1024,modification=123}
 package.preload['libs/libkoreader-lfs']=function() return {attributes=function() return attributes end} end
-package.preload['weread.lib.book_file_identity']=function() return {read_document=function() calls=calls+1;return identity end} end
+local Identity=require('weread.lib.book_file_identity')
+Identity.read_document=function() calls=calls+1;return identity end
 package.preload['weread.lib.read_access']=function() return {display_book_id=function(v) return v=='900001' and v or nil end} end
 package.preload['weread.lib.source_view']=function() return {matches=function() return proof_ok end} end
 local Location=require('weread.lib.native_account_location')
@@ -172,10 +173,10 @@ expect(not navigated and not host._native_account_location.allowed,'unrelated ch
 
 local key='weread_account_locations'
 local saved_pointer,flush_ok,flushes,checkpoints,link_checks,progress_fault
-local function checkpoint_reader(settings)
+local function checkpoint_reader(settings,record)
     tasks={};saved_pointer='/first';flush_ok=true;flushes=0;checkpoints=0;link_checks=0;progress_fault=false
     account=a;auth_valid=true;host._weread_suspended=nil;host._read_resume_active=nil
-    book={cached_file=document.file}
+    book=record or {cached_file=document.file}
     attributes={mode='file',size=1024,modification=123}
     host.isNetworkConnected=function() link_checks=link_checks+1;return true end
     host.progress_sync={checkpoint_local=function(_,reason)
@@ -235,6 +236,33 @@ stored=checkpoint_reader();host._native_account_location.retained=true
 Location.schedule_checkpoint(host);fire()
 expect(stored.data[key].entries[a].xpointer=='/first' and flushes==1 and checkpoints==0 and #tasks==0,
     'a retained edition attempted to checkpoint its sync position')
+
+identity.book_version=7
+local mapped_older={bookVersion=8,cached_file=document.file,cached_chapters={[chapter]=document.file},
+    annotation_documents={[document.file]={clean=true,chapters={{chapterUid=chapter}}}}}
+stored=checkpoint_reader(nil,mapped_older)
+Location.schedule_checkpoint(host);fire()
+expect(stored.data[key].entries[a].xpointer=='/first' and flushes==1 and checkpoints==0,
+    'opening a mapped older EPUB attempted to replace the current edition position')
+expect(host._weread_retained_chapter==document,'opening a mapped older EPUB did not isolate recent reading and sync')
+stored=checkpoint_reader({[key]={schema=99}},mapped_older)
+expect(host._weread_retained_chapter==document and stored.data[key].schema==99,
+    'a malformed sidecar allowed a known older EPUB to enter current reading history')
+for _,version in ipairs({0,8}) do
+    identity.book_version=version
+    checkpoint_reader(nil,mapped_older)
+    Location.schedule_checkpoint(host);fire()
+    expect(not host._weread_retained_chapter and checkpoints==1,
+        'a current or unknown-version chapter lost ordinary checkpointing')
+end
+identity.book_version=7
+local single_opf=document.getDocumentFileContent
+document.getDocumentFileContent=function() return '<dc:source>'..Protocol.reader_url('900001')
+    ..'</dc:source><spine><itemref idref="chapter_99"/></spine>' end
+checkpoint_reader(nil,mapped_older)
+expect(not host._weread_retained_chapter,'a combined EPUB with one chapter was treated as a retained single chapter')
+document.getDocumentFileContent=single_opf
+identity.book_version=nil
 
 for _,stale in ipairs({'account','epoch','file','view','sleep','close'}) do
     stored=checkpoint_reader();saved_pointer='/stale';Location.schedule_checkpoint(host)

@@ -425,6 +425,34 @@ function M:refreshHome()
     end })
 end
 
+local function show_saved_book_results(host,owner,scope,account,result)
+    local books=type(result)=='table' and result.account==account and type(result.limited)=='boolean'
+        and require('weread.lib.discovery_cache').search_cards(result.books)
+    if not books then host:showInfo(_('Could not search saved bookstore books.'));return end
+    if #books==0 then host:showInfo(_('No matching books in saved bookstore lists.'));return end
+    local menu
+    local rows={}
+    for _,book in ipairs(books) do
+        rows[#rows+1]={text=book.title~='' and book.title or book.bookId,mandatory=book.author,callback=function()
+            if host._weread_suspended or not scope() or host._discovery_menu~=menu or not Popup.current(owner,menu) then return end
+            Popup.close(owner)
+            host:showBookRecord(book,{cached_only=true})
+        end}
+    end
+    menu=host:showList(_('Saved bookstore books'),rows,nil,{
+        subtitle=result.limited and PluginUtil.T(_('Showing the first %1 matches. Refine the search to narrow the results.'),#books)
+            or _('Results cover saved bookstore lists only.'),
+    })
+    if not menu then return end
+    host._discovery_menu=menu
+    local on_close=menu.onCloseWidget
+    menu.onCloseWidget=function(widget,...)
+        if host._discovery_menu==widget then host._discovery_menu=nil end
+        if on_close then return on_close(widget,...) end
+    end
+    Popup.show(owner,menu,function() end)
+end
+
 function M:showDiscoverySearch(initial_keyword)
     local InputDialog = require("ui/widget/inputdialog")
     local owner = self.shelf_view
@@ -475,11 +503,22 @@ function M:showDiscoverySearch(initial_keyword)
             { text = _("Recent searches"), callback = function()
                 if valid() then require("weread.ui.recent_searches").open(self, dialog) end
             end },
+            { text = _("Search saved books"), callback = function()
+                if not valid() then return end
+                local keyword=require('weread.lib.search_query').trim(dialog:getInputText())
+                if keyword=='' then return end
+                if #keyword>4096 then self:showInfo(_('Search text is too long.'));return end
+                require('weread.ui.discovery_request').search_saved_books(self,dialog,keyword,function()
+                    return not self._weread_suspended and valid()
+                end,function(result) show_saved_book_results(self,owner,current,account,result) end)
+            end },
         }},
     }
     local on_close=dialog.onCloseWidget
     dialog.onCloseWidget=function(widget,...)
         require("weread.ui.search_suggestions").cancel(self)
+        local request=package.loaded['weread.ui.discovery_request']
+        if request then request.cancel_search_source(self,widget) end
         local saved=package.loaded['weread.ui.saved_searches']
         if saved then saved.cancel_source(self,widget) end
         if on_close then return on_close(widget,...) end

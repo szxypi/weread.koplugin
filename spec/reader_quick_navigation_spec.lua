@@ -6,7 +6,9 @@ package.preload['weread.ui.end_of_book_dialog']=function() return {show=function
 package.preload['weread.ui.book_search']=function() return {open=function() searches=searches+1 end} end
 package.preload['ui/event']=function() return {new=function(_,name) return {name=name} end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
-package.preload['weread.lib.protocol']=function() return {is_mp_book=function() return false end} end
+package.preload['weread.lib.protocol']=function()
+    return {is_mp_book=function(id) return type(id)=='string' and id:sub(1,7)=='MP_WXS_' end}
+end
 local catalog={{chapterUid='1'},{chapterUid='2'},{chapterUid='3'}}
 package.preload['weread.lib.content']=function() return {load_catalog_cache=function() return catalog end} end
 local Navigation=require('weread.ui.reader_navigation')
@@ -270,4 +272,24 @@ local earlier_lookups=lookups
 host.ui.document=doc;assert(host:showEndOfBookDialog(nil));assert(not options.close_to_home);callbacks.on_close_book()
 assert(lookups==earlier_lookups,'ordinary local document looked up a WeRead book')
 assert(browser_opens==1 and reader_closes==3,'ordinary book did not keep KOReader close behavior')
+do
+    local id='MP_WXS_990081'
+    local picker_opens=0
+    package.loaded['weread.ui.mp_reader_saved']={open=function(owner,book_id)
+        assert(owner==host and book_id==id)
+        picker_opens=picker_opens+1
+    end}
+    function host.settings:get_book(book_id) assert(book_id==id);return {book_id=id} end
+    host.ui.document=doc;doc.file='/synthetic/article.html'
+    host.discovery_epoch=1
+    assert(host:showEndOfBookDialog(id) and options.is_mp_article and options.enable_chapter_list
+        and not options.show_next_chapter and not options.show_previous_chapter,'MP quick menu lost its offline chooser')
+    local choose=callbacks.on_chapter_list
+    host._weread_suspended=true;choose();host._weread_suspended=false
+    account='two';choose();account='one'
+    assert(picker_opens==0,'inactive reader or different account opened the saved articles')
+    choose()
+    host.discovery_epoch=2;choose()
+    assert(picker_opens==1,'the saved articles action ignored its quick-menu lifetime')
+end
 print('reader_quick_navigation_spec: fresh chapters and deferred session guards passed')

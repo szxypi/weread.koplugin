@@ -1878,6 +1878,15 @@ function M:showBookMenu(book, options)
     local direct_cached=options and options.read_saved_native
         or self.nativeChapterCachePresent and self:nativeChapterCachePresent(book_id)
     local retained_epub=options and options.retained_epub
+    local pending_retained
+    if self.client and not retained_epub and type(saved.annotation_documents)=='table' then
+        -- A sole primary copy is never eligible for the retained picker.
+        local path=next(saved.annotation_documents)
+        local primary=path==saved.cached_full_book or path==saved.cached_file
+        if path~=nil and (not primary or next(saved.annotation_documents,path)~=nil) then
+            pending_retained=require('weread.ui.retained_chapters').may_have_copies(self,saved)
+        end
+    end
     local native_book=require('weread.lib.native_position_protocol').id(book_id)~=nil
     local native_resume=native_book and saved.native_home_resume and require('weread.ui.native_home_resume')
     local can_resume_eink=native_resume and native_resume.can_resume(self,saved,book_id)
@@ -2124,7 +2133,7 @@ function M:showBookMenu(book, options)
         end
     end)}
     local retained_action
-    if retained_epub then
+    if retained_epub or pending_retained then
         local label=_('Earlier EPUB copies')
         retained_action={text=label,callback=self:safeCallback(label,function()
             if footer_current() then require('weread.ui.retained_chapters').show(self,book_id,view,footer_current) end
@@ -2150,7 +2159,8 @@ function M:showBookMenu(book, options)
         if has_chapters or full or summary and summary.has_checkpoints then
             list[#list+1]=downloaded_action
         end
-        if retained_action then list[#list+1]=retained_action end
+        local retained_index=#list+1
+        if retained_epub then list[retained_index]=retained_action end
         for index=before_native+1,#actions do list[#list+1]=actions[index] end
         if summary and summary.has_cache then
             local function clear_cache(full_path)
@@ -2168,7 +2178,7 @@ function M:showBookMenu(book, options)
             local label=_('Clear book cache')
             list[#list+1]={text=label,callback=self:safeCallback(label,function() clear_cache() end)}
         end
-        return list
+        return list,retained_index
     end
     local updated = book.detail_updated_at
         and os.date("%Y-%m-%d %H:%M", book.detail_updated_at) or _("Never updated")
@@ -2190,7 +2200,7 @@ function M:showBookMenu(book, options)
             end),
         },
     }
-    local initial_actions=cache_actions(cache)
+    local initial_actions,retained_index=cache_actions(cache)
     view = BookDetailView.show({
         title = book.title or _("Book details"),
         author_line = table.concat(author_parts, "  ·  "),
@@ -2247,24 +2257,33 @@ function M:showBookMenu(book, options)
     view._excerpt_book={book_id=book_id,title=book.title,author=book.author or book.authors}
     self._book_detail_view = view
     cache_scope=require('weread.ui.page_scope').capture(self,self.shelf_view)
-    if pending_cache then
+    if pending_cache or pending_retained then
         local function inspect_catalog(current)
             local summary,paths=cache,cache_paths
             if not summary then summary,paths=scan_cache(current) end
             if not summary or not current() then return end
-            if not summary.full_path then CacheStatus.update_count(summary,paths,read_catalog()) end
+            if pending_cache and not summary.full_path then CacheStatus.update_count(summary,paths,read_catalog()) end
+            if pending_retained and current() then
+                summary.retained_epub=require('weread.ui.retained_chapters').present(saved,book_id,detail_account,current)
+            end
             return summary
         end
         local function complete(result)
-            pending_cache=false
+            local update=pending_cache
+            pending_cache,pending_retained=false,false
             if type(result)~='table' or type(result.count)~='number' then
                 result=cache
             end
+            if not retained_epub and result and result.retained_epub==true then
+                retained_epub,update=true,true
+                if cache then table.insert(initial_actions,retained_index,retained_action) end
+            end
+            if not update then return end
             if result then book.cached_full_book=result.full_path end
             view:updateCacheStatus(status_line(result),cache and initial_actions or cache_actions(result))
         end
         view._refresh_book_cache_status=function()
-            if not pending_cache or self._weread_suspended or not footer_current() then return end
+            if not (pending_cache or pending_retained) or self._weread_suspended or not footer_current() then return end
             local job=self._book_detail_cache_status
             if job and job.view==view then return end
             if not CacheStatus.start(self,view,footer_current,inspect_catalog,complete) then complete() end
@@ -2459,12 +2478,8 @@ function M:cancelPersonalUpload()
 end
 
 function M:getCachedMPArticles(book_id)
-    local books = self.settings:get("books", {})
-    local record = books[book_id]
-    if record and record.mp_articles then
-        return record.mp_articles
-    end
-    return nil
+    local record=ReadAccess.load_cached_book(self.settings,book_id)
+    return record and record.mp_articles,record
 end
 
 function M:cacheMPArticles(book_id, articles, options)
@@ -2477,7 +2492,7 @@ function M:cacheMPArticles(book_id, articles, options)
     self.settings:flush()
 end
 
-function M:showMPArticleList(book, articles)
+function M:showMPArticleList(book, articles, reader)
     if self.cancelWebRenewal then self:cancelWebRenewal() end
     if self.cancelMPArticleCatalog then self:cancelMPArticleCatalog() end
     local previous=self._mp_article_list_view;self._mp_article_list_view=nil
@@ -2488,17 +2503,17 @@ function M:showMPArticleList(book, articles)
     local owner_session=self._reader_session_gen
     local Popup=require('weread.ui.shelf_popup')
     local title_filter=require('weread.ui.chapter_search').title_filter(articles)
-    local saved=ReadAccess.load_cached_book(self.settings,book.book_id or book.bookId)
+    local saved=not reader and ReadAccess.load_cached_book(self.settings,book.book_id or book.bookId)
     local latest_only=saved and saved.mp_latest_only
     local menu
-    local downloaded_only,query,matches=false,'',nil
+    local downloaded_only,query,matches=reader~=nil,'',nil
     local positions={[false]={},[true]={}}
     local function current()
         return menu and self._mp_article_list_view==menu and owner_account==(self.library_db and self.library_db:accountKey())
             and owner_epoch==(self.discovery_epoch or 0) and owner_document==(self.ui and self.ui.document)
-            and owner_session==self._reader_session_gen
+            and owner_session==self._reader_session_gen and (not reader or reader.current())
     end
-    local actions = {{
+    local actions = reader and {} or {{
         text = _("Article cache and versions"),
         callback = self:safeCallback(_("Article cache and versions"), function()
             if current() then self:showMPArticleActions(book,articles) end
@@ -2525,10 +2540,17 @@ function M:showMPArticleList(book, articles)
         local items = {}
         for index=1,#(matches or articles) do
             local article=articles[matches and matches[index] or index]
-            local cached_path,cache_reason = Content.mp_article_cached_path(self.settings, book, article)
+            local cached_path,cache_reason
+            local proof=reader and reader.saved[article]
+            if reader then
+                cached_path,cache_reason=proof.path,proof.reason
+            else
+                cached_path,cache_reason=Content.mp_article_cached_path(self.settings,book,article)
+            end
             if cached_path or not downloaded_only then
                 local title=type(article.title)=="string" and article.title~="" and article.title or _("Article")
-                local date_str = article.createTime and article.createTime > 0 and os.date("%Y-%m-%d", article.createTime) or ""
+                local date=tonumber(article.createTime)
+                local date_str=date and date>0 and date<=4102444800 and os.date("%Y-%m-%d",date) or ""
                 items[#items+1] = {
                     text = title,
                     post_text = date_str,
@@ -2536,7 +2558,9 @@ function M:showMPArticleList(book, articles)
                         or cache_reason=='ambiguous_legacy' and _("Legacy cache needs refresh") or "",
                     callback = self:safeCallback(title, function()
                         if not current() or menu.item_table~=items then return end
-                        if cached_path then
+                        if reader then
+                            reader.open(proof,menu)
+                        elseif cached_path then
                             local path=Content.mp_article_cached_path(self.settings,book,article)
                             if path then require('weread.ui.mp_record_recovery').open(self,book,article,path)
                             else self:showInfo(_('The saved article changed or is unavailable. Reopen its article list and try again.')) end
@@ -2551,14 +2575,16 @@ function M:showMPArticleList(book, articles)
             items[1]={text=_(query~='' and 'No matching articles.'
                 or downloaded_only and 'No downloaded articles.' or 'No articles.'),select_enabled=false}
         end
-        if #articles==100 then items[#items+1]={text=_("First 100 articles loaded."),select_enabled=false} end
+        if not reader and #articles==100 then items[#items+1]={text=_("First 100 articles loaded."),select_enabled=false} end
         if latest_only then
             items[#items+1]={text=_("Latest article and saved articles; earlier articles may be unavailable."),select_enabled=false}
         end
         for _,action in ipairs(actions) do items[#items+1]=action end
         return items
     end
-    menu=self:showList(book.title or _('Public Account'),build_items(),_('No articles.'),{left_icon='appbar.settings'})
+    menu=self:showList(book.title or _('Public Account'),build_items(),_('No articles.'),{
+        left_icon='appbar.settings',subtitle=reader and _('Only downloaded articles') or nil,
+    })
     self._mp_article_list_view=menu
     if menu then
         local function apply_filters(downloads,text)
@@ -2613,18 +2639,17 @@ function M:showMPArticleList(book, articles)
                     if action then action() end
                 end
             end
-            dialog=require('ui/widget/buttondialog'):new{
-                title=_('Filter'),
-                buttons={
-                    {{text=_('All articles'),enabled=downloaded_only,callback=choose(function() apply_filters(false,query) end)}},
-                    {{text=_('Only downloaded articles'),enabled=not downloaded_only,
-                        callback=choose(function() apply_filters(true,query) end)}},
-                    {{text=_('Find article titles'),enabled=#articles>0,callback=choose(find_titles)}},
-                    {{text=_('Clear title search'),enabled=query~='',
-                        callback=choose(function() apply_filters(downloaded_only,'') end)}},
-                    {{text=_('Cancel'),callback=choose()}},
-                },
-            }
+            local buttons={}
+            if not reader then
+                buttons[1]={{text=_('All articles'),enabled=downloaded_only,callback=choose(function() apply_filters(false,query) end)}}
+                buttons[2]={{text=_('Only downloaded articles'),enabled=not downloaded_only,
+                    callback=choose(function() apply_filters(true,query) end)}}
+            end
+            buttons[#buttons+1]={{text=_('Find article titles'),enabled=#articles>0,callback=choose(find_titles)}}
+            buttons[#buttons+1]={{text=_('Clear title search'),enabled=query~='',
+                callback=choose(function() apply_filters(downloaded_only,'') end)}}
+            buttons[#buttons+1]={{text=_('Cancel'),callback=choose()}}
+            dialog=require('ui/widget/buttondialog'):new{title=_('Filter'),buttons=buttons}
             Popup.show(menu,dialog)
             return true
         end

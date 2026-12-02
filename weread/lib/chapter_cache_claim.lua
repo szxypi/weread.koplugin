@@ -94,6 +94,21 @@ function M.retained_single(book,path)
     if type(replacement)=='string' and replacement~='' and replacement~=path then return uid end
 end
 
+function M.earlier_single(book,path,document_version)
+    if not document_version then return end
+    local version=Identity.version(document_version)
+    if version==0 or type(book)~='table' or version>=Identity.version(book.bookVersion)
+        or type(path)~='string' or book.cached_full_book==path then return end
+    -- Observing a new edition does not replace the cached chapter paths.
+    local uid,shared=M.mapped_chapter(book,path)
+    if shared then return end
+    if uid then
+        local ok,chapter=pcall(Context.identifier,uid,true)
+        return ok and chapter or nil
+    end
+    return M.retained_single(book,path)
+end
+
 function M.retained_uid(book,path,cache)
     local registered=M.retained_single(book,path)
     if not registered or path==book.cached_file then return end
@@ -136,13 +151,33 @@ local function rendered_paths(opf)
     return paths
 end
 
-function M.document_single(document,id,uid)
-    local identity=Identity.read_document(document,id)
-    if identity.book_id~=tostring(id) or identity.chapter_count~=1 or identity.file_id=='' then return false end
+local function single_document_source(document,id,identity)
+    if identity.book_id~=tostring(id) or identity.chapter_count~=1 or identity.file_id=='' then return end
     local ok,opf=pcall(document.getDocumentFileContent,document,'OEBPS/content.opf')
-    if not ok then return false end
+    if not ok then return end
     local source,items=spine_claim(opf,identity)
-    return source==Protocol.reader_url(id,uid) and items.chapter==true
+    if source and items.chapter then return source end
+end
+
+function M.document_single(document,id,uid,identity)
+    identity=identity or Identity.read_document(document,id)
+    return single_document_source(document,id,identity)==Protocol.reader_url(id,uid)
+end
+
+-- A combined EPUB with one chapter still has a different source and spine.
+function M.document_single_version(document,id)
+    local identity=Identity.read_document(document,id)
+    if not identity.book_version or identity.book_version==0 then return end
+    local source=single_document_source(document,id,identity)
+    local prefix=Protocol.reader_url(id)..'k'
+    if source and #source>#prefix and source:sub(1,#prefix)==prefix then return identity.book_version end
+end
+
+function M.document_earlier_single(book,document,id,identity)
+    if type(document)~='table' then return end
+    identity=identity or Identity.read_document(document,id)
+    local uid=M.earlier_single(book,document.file,identity.book_version)
+    if uid and M.document_single(document,id,uid,identity) then return identity.book_version,uid end
 end
 
 local function inspect(book,path,viewport_path,cache)

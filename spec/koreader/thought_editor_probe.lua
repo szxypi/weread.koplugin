@@ -544,10 +544,41 @@ local ok,reason=pcall(function()
         expect(journal:read().phase=='pending' and #journal:drafts()==2 and journal:drafts()[1].operation=='delete'
             and journal:drafts()[2].content==edited_pending_text and state().posts==5)
         online=false;local reads=state().requests
+        report.phase='offline-draft-search'
+        expect(plugin.library_db:putBook{bookId='900002',title=string.rep('长',22)..'书名尾段'})
+        local long_content=string.rep('草稿正文',20)..'OfflineNeedle'
+        local search_draft=assert(journal:save_draft('900002','edit','offline-search',string.rep('a',64),long_content,false))
         expect(require('weread.ui.notebook_catalog').show(plugin))
         local delete_notebook=assert(plugin._notebook_owner)
         wait(function() return not delete_notebook.context end)
         local deletions=draft_list(delete_notebook)
+        expect(#deletions.item_table==3 and deletions.item_table[1].draft_key==search_draft.draft_key)
+        local function search(query,clear)
+            expect(deletions:onLeftButtonTap())
+            local input=assert(deletions._shelf_popup)
+            if query then input:setInputText(query) end
+            tap({menu=deletions},clear and 'clear_draft_search' or 'submit_draft_search')
+            expect(delete_notebook.editor and delete_notebook.editor.draft_job,'draft search ran inline')
+            wait(function() return not (delete_notebook.editor and delete_notebook.editor.draft_job) end)
+        end
+        search('书名尾段 ＯＦＦＬＩＮＥＮＥＥＤＬＥ')
+        expect(#deletions.item_table==1 and deletions.item_table[1].draft_key==search_draft.draft_key
+            and not deletions.item_table[1].text:find('OfflineNeedle',1,true))
+        search('找不到的草稿')
+        expect(#deletions.item_table==1 and deletions.item_table[1].text==tr('No matching thought drafts.')
+            and deletions.item_table[1].select_enabled==false)
+        search(nil,true)
+        expect(#deletions.item_table==3 and deletions.item_table[1].draft_key==search_draft.draft_key)
+        search('OfflineNeedle')
+        select_draft(delete_notebook,deletions);tap(delete_notebook,'edit_local_thought_text')
+        expect(delete_notebook.editor.input:getInputText()==long_content)
+        tap(delete_notebook,'close')
+        expect(not delete_notebook.editor and journal:draft(search_draft.draft_key).token==search_draft.token
+            and state().requests==reads)
+        expect(journal:delete_draft(search_draft))
+        report.offline_draft_search=true
+        report.phase='reconcile-restart'
+        deletions=draft_list(delete_notebook)
         expect(deletions.item_table[1].text:find(tr('Thought deletion request'),1,true))
         select_draft(delete_notebook,deletions);shot('deletion-reopen')
         tap(delete_notebook,'discard_thought_deletion');notice(delete_notebook)

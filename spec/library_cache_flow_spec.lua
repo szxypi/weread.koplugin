@@ -848,6 +848,68 @@ expect(detail_data.status_line=='Full book cached','full download with separate 
 expect(path_probes[detail_book.full_path]==1 and not path_probes['/cache/1.epub'],
     'detail probed individual cached chapters despite a recorded full download')
 do
+    local Retained=require('weread.ui.retained_chapters')
+    local present,show=Retained.present,Retained.show
+    local checked,shown=0,0
+    local verified=true
+    Retained.present=function(record,id,account,current)
+        expect(record==detail_book and id=='42' and account=='account-a' and current(),
+            'retained copy verification lost the detail identity')
+        checked=checked+1
+        return verified
+    end
+    Retained.show=function(current_host,id,owner,current)
+        expect(current_host==host and id=='42' and owner==host._book_detail_view and current(),
+            'retained picker lost the detail identity')
+        shown=shown+1
+    end
+    local function action_for(label)
+        for index,action in ipairs(detail_data.actions) do
+            if action.text==label then return action,index end
+        end
+    end
+    local label='Earlier EPUB copies'
+    detail_book.bookVersion=8
+    defer_detail_scan=true
+    detail_book.annotation_documents={[detail_book.full_path]={}}
+    Library.showBookMenu(host,detail_book)
+    expect(not finish_detail_scan,'a sole full download started unnecessary retained copy verification')
+
+    detail_book.annotation_documents={['/cache/earlier.epub']={}}
+    Library.showBookMenu(host,detail_book)
+    local initial=detail_data.actions
+    local cached_action,cached_index=action_for('Downloaded chapters')
+    local native_action,native_index=action_for('Read E-Ink chapter')
+    expect(checked==0 and not action_for(label) and detail_data.status_line=='Full book cached',
+        'retained detection blocked or replaced the known current cache status')
+    expect(finish_detail_scan,'ordinary details did not start retained copy verification')
+    finish_detail_scan()
+    local earlier,index=action_for(label)
+    expect(checked==1 and earlier and detail_data.status_line=='Full book cached  ·  Earlier EPUB copies',
+        'verified earlier download did not reach normal book details')
+    expect(cached_action and native_action and index==cached_index+1 and index==native_index
+        and action_for('Downloaded chapters')==cached_action and action_for('Read E-Ink chapter')==native_action
+        and detail_data.actions==initial,
+        'adding earlier copies replaced the current cache action or lost its order')
+    earlier.callback()
+    current_owner='account-b';earlier.callback();current_owner='account-a'
+    expect(shown==1,'retained copy action survived an account change')
+
+    Library.showBookMenu(host,detail_book)
+    host._book_detail_view={}
+    finish_detail_scan()
+    expect(checked==1 and not action_for(label),'stale verification updated closed details')
+
+    verified=false
+    Library.showBookMenu(host,detail_book)
+    finish_detail_scan()
+    expect(checked==2 and not action_for(label) and detail_data.status_line=='Full book cached',
+        'unverified earlier files changed the detail status')
+    detail_book.bookVersion,detail_book.annotation_documents=nil,nil
+    defer_detail_scan,finish_detail_scan=nil,nil
+    Retained.present,Retained.show=present,show
+end
+do
     local module='weread.ui.native_home_resume'
     local previous=package.loaded[module]
     local old_scope,old_matches=host.settings.get_auth_scope,host.settings.auth_scope_matches

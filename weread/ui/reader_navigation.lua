@@ -144,7 +144,9 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     local search_epoch = self.settings:get('auth_epoch', 0)
 
     local book = prepared and prepared.book or book_id and ReadAccess.load_cached_book(self.settings, book_id) or nil
-    local is_regular_weread_book = book ~= nil and not WeRead.is_mp_book(book_id)
+    local is_mp_article = WeRead.is_mp_book(book_id)
+    local is_regular_weread_book = book ~= nil and not is_mp_article
+    local menu_epoch = self.discovery_epoch
     local has_saved_chapters = is_regular_weread_book and (
         type(book.cached_chapters) == 'table' and next(book.cached_chapters) ~= nil
         or type(book.cached_full_book) == 'string' or type(book.cached_file) == 'string')
@@ -152,7 +154,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     local Chapters=require('weread.lib.reader_progress_chapter')
     local identity=Chapters.book_identity(book)
     local earlier_version=is_regular_weread_book
-        and Chapters.earlier_version(book,Chapters.document_version(document,book_id),file_path) or nil
+        and require('weread.lib.chapter_cache_claim').document_earlier_single(book,document,book_id) or nil
     local function reader_current()
         local scope=self.settings.get_auth_scope and self.settings:get_auth_scope()
         local same=search_scope and self.settings:auth_scope_matches(search_scope) or not search_scope and not scope
@@ -374,9 +376,10 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     EndOfBookDialog.show({
         show_chapter_nav = true,
         show_previous_chapter = is_regular_weread_book,
-        show_next_chapter = true,
+        show_next_chapter = not is_mp_article,
+        is_mp_article = is_mp_article,
         chapter_list_downloaded = downloaded_only,
-        enable_chapter_list = downloaded_only or has_catalog or has_local_toc,
+        enable_chapter_list = is_mp_article or downloaded_only or has_catalog or has_local_toc,
         enable_previous_chapter = previous_chapter ~= nil or native_previous ~= nil,
         enable_next_chapter = has_next or still_at_end ~= nil or native_next ~= nil,
         enable_book_details = book ~= nil,
@@ -436,12 +439,16 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             if self.ui == reader_ui and reader_ui.document == document and document.file == file_path
                 and (self._reader_session_gen or 0)==reader_session and same_scope
                 and self.settings:get('auth_epoch',0)==search_epoch then
-                require('weread.ui.cached_book_search').open(self,tostring(book_id),search_catalog)
+                require('weread.ui.cached_book_search').open(self,tostring(book_id),search_catalog,nil,nil,nil,earlier_version)
             end
         end,
         on_chapter_list = function()
             if not valid_reader() then return end
-            if downloaded_only then
+            if is_mp_article then
+                if self.discovery_epoch == menu_epoch and chapter_action_current() then
+                    require('weread.ui.mp_reader_saved').open(self,book_id)
+                end
+            elseif downloaded_only then
                 show_menu_saved_chapters()
             elseif has_catalog then
                 local fresh = load_current_book()

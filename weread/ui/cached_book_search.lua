@@ -383,7 +383,9 @@ render=function(host,owner)
         if owner.unresolved>0 then
             items[#items+1]={text=_('Some matches could not be located safely and were omitted.'),select_enabled=false}
         end
-        if owner.catalog_missing then
+        if owner.earlier_version then
+            items[#items+1]={text=_('Search covers saved chapters of this edition.'),select_enabled=false}
+        elseif owner.catalog_missing then
             items[#items+1]={text=_(owner.discovered and 'Chapter list unavailable; only indexed downloads were searched.'
                 or 'Chapter list unavailable; only mapped downloads were searched.'),select_enabled=false}
         elseif owner.catalog_from_download then
@@ -594,6 +596,29 @@ local function accept_scan(owner,result,request)
     return true
 end
 
+local function earlier_plan(host,owner,book)
+    local version=owner.earlier_version
+    if version>=require('weread.lib.book_file_identity').version(book.bookVersion) then return end
+    local previous
+    if owner.scope then
+        local _,_,saved=require('weread.ui.checkpoint_reading').available(host,owner.id,book,
+            function() return current(host,owner) end,nil,{probe_receipts=true,previous_version=version})
+        previous=saved
+    end
+    local rows=Search.earlier_chapters(book,owner.id,previous,version)
+    local catalog=require('weread.lib.cached_catalog_snapshot').navigation(host,book,stamp,version)
+    if catalog then
+        local positions={}
+        for index,chapter in ipairs(catalog) do positions[chapter.chapterUid]=index end
+        table.sort(rows,function(a,b)
+            local left,right=positions[a.uid] or math.huge,positions[b.uid] or math.huge
+            if left~=right then return left<right end
+            return a.uid<b.uid
+        end)
+    end
+    return {queue=rows,total=#rows,missing=0,discovery_incomplete=rows.incomplete}
+end
+
 local function prepare_plan(host,owner,job)
     local ok,worker=pcall(function()
         return owner.catalog_worker or require('weread.lib.memory_worker'):new{
@@ -619,7 +644,7 @@ local function prepare_plan(host,owner,job)
         owner.queue,owner.titles,owner.catalog=result.queue,result.titles,result.chapters
         owner.full,owner.alternate_full=result.full,result.alternate_full
         owner.missing,owner.missing_catalog,owner.total=result.missing,result.missing_catalog,result.total
-        owner.catalog_missing=not owner.catalog
+        owner.catalog_missing=not owner.catalog and not owner.earlier_version
         owner.catalog_from_download=result.catalog_from_download
         owner.discovery_pending=owner.full~=nil
         owner.discovery_incomplete=result.discovery_incomplete
@@ -629,6 +654,11 @@ local function prepare_plan(host,owner,job)
     local called,started=pcall(worker.start_stream,worker,function(send)
         local book=Access.load_cached_book(host.settings,owner.id)
         if not book or owner.native_entry and book._library_account_key and book._library_account_key~=owner.account then return end
+        if owner.earlier_version then
+            local plan=earlier_plan(host,owner,book)
+            if plan then Transfer.write(host.client,plan,send) end
+            return
+        end
         local chapters=owner.initial_catalog
         if type(chapters)=='function' then chapters=chapters(book) end
         chapters=Reading.catalog(chapters)
@@ -994,7 +1024,7 @@ download_missing=function(host,owner)
     download.confirm=confirm;Popup.show(owner.menu,confirm)
 end
 
-function M.open(host,id,chapters,initial_keyword,native_entry,online_owner)
+function M.open(host,id,chapters,initial_keyword,native_entry,online_owner,earlier_version)
     if type(id)~='string' or not Access.display_book_id(id) then return false end
     if initial_keyword~=nil and (type(initial_keyword)~='string' or #initial_keyword>160
         or initial_keyword:find('[%z%c]')) then return false end
@@ -1014,12 +1044,12 @@ function M.open(host,id,chapters,initial_keyword,native_entry,online_owner)
     elseif host.cancelBookSearch then host:cancelBookSearch() else M.cancel(host) end
     local owner={id=id,scope=scope,auth_epoch=host.settings:get('auth_epoch',0),account=account,native_entry=native_entry,
         document=document,file=document.file,session=host._reader_session_gen or 0,local_search=true,search_results=true,online_owner=online_owner,
-        initial_catalog=chapters,
+        initial_catalog=chapters,earlier_version=earlier_version,
         checked=0,index=1,from=1,unresolved=0,value={},titles={},page=1}
     if native_entry then
         owner.native_location=require('weread.lib.source_context').location(document,host.ui.view and host.ui.view.view_mode)
     end
-    if scope and account and Access.book_id(id)
+    if not earlier_version and scope and account and Access.book_id(id)
         and require('weread.lib.native_direct_cache').book_directory(host.settings,scope.vid,id) then
         owner.native=true;reset_native(owner)
     end

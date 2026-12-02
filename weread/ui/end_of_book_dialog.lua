@@ -19,6 +19,7 @@ local M = {}
 -- Show the quick menu dialog. The title already carries the WeRead brand,
 -- so the buttons use plain labels (书架 / 搜索 / 目录 / 下一章).
 --   opts.show_chapter_nav : boolean — show the chapter list and adjacent chapter row
+--   opts.is_mp_article : boolean — use the downloaded article chooser in this row
 --   opts.show_previous_chapter : boolean — show the "previous chapter" button
 --   opts.show_next_chapter : boolean — show the "next chapter" button
 --   opts.enable_* : boolean — whether each context-dependent action is enabled
@@ -51,8 +52,9 @@ function M.show(opts, callbacks)
     if opts.show_chapter_nav then
         local nav_row = {
             {
-                id = 'chapter_list',
-                text = opts.chapter_list_downloaded and _("Downloaded chapters") or _("Chapter list"),
+                id = opts.is_mp_article and 'downloaded_articles' or 'chapter_list',
+                text = opts.is_mp_article and _("Downloaded articles")
+                    or opts.chapter_list_downloaded and _("Downloaded chapters") or _("Chapter list"),
                 enabled = opts.enable_chapter_list ~= false,
                 callback = function() dismiss_then(callbacks.on_chapter_list) end,
             },

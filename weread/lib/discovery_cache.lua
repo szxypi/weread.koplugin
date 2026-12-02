@@ -160,6 +160,10 @@ local function run_read(self,task)
     if ok then return result end
 end
 function M:new(library,codec) return setmetatable({library=library,codec=codec},self) end
+local function matches_key(value,key)
+    return M.key(value.query,value.source_kind=='public')==key
+        or value.source_kind=='public' and M.key(value.query)==key
+end
 local function read(self,db,key,selection)
     local sql='SELECT CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload ELSE NULL END, cache_key, serial FROM discovery_cache'
     local row
@@ -168,7 +172,7 @@ local function read(self,db,key,selection)
     if not row or type(row[1])~='string' then return nil end
     local value=validate_snapshot(self.codec:json_decode(row[1]),selection)
     -- Accept the original key for public searches saved by older versions.
-    if M.key(value.query,value.source_kind=='public')~=row[2] and M.key(value.query)~=row[2] then fail() end
+    if not matches_key(value,row[2]) then fail() end
     return value,{key=row[2],serial=tonumber(row[3]),generation=value.generation}
 end
 local function search(self,db,query,selection)
@@ -280,39 +284,76 @@ local function decode_search(self,payload)
     local query=type(value)=='table' and value.query
     if type(query)=='table' and query.kind=='search' then return validate_snapshot(value,query_metadata) end
 end
--- List only validated search queries already stored in this account's cache.
--- Results remain display-only and are reopened with the ordinary cache path.
-function M:search_entries()
-    local entries=run_read(self,function(db)
-        if not statement(db,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='discovery_cache'") then return {} end
+
+local function visit_payloads(self,visit)
+    local visited=run_read(self,function(db)
+        if not statement(db,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='discovery_cache'") then return true end
         local stmt=db:prepare([[SELECT CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload ELSE NULL END,
-            cache_key FROM discovery_cache ORDER BY serial DESC LIMIT ?]])
-        local out,seen={},{}
+            cache_key FROM discovery_cache ORDER BY serial DESC, cache_key LIMIT ?]])
         local ok,reason=pcall(function()
             local row=stmt:bind(M.MAX_PAYLOAD,M.MAX_QUERIES):step()
+            local bytes=0
             while row do
-                if type(row[1])=='string' then
-                    local valid,value=pcall(decode_search,self,row[1])
-                    if valid and value then
-                        local key=M.key(value.query,value.source_kind=='public')
-                        if not seen[key] and (key==row[2] or M.key(value.query)==row[2]) then
-                            out[#out+1]={keyword=value.query.keyword,generation=value.generation,source_kind=value.source_kind}
-                            seen[key]=true
-                        end
-                    end
+                if type(row[1])=='string' and #row[1]<=M.MAX_TOTAL-bytes then
+                    bytes=bytes+#row[1]
+                    if visit(row[1],row[2])==false then break end
                 end
                 row=stmt:step()
             end
         end)
         stmt:close();if not ok then error(reason,0) end
-        return out
+        return true
     end)
-    if entries then return entries end
+    if visited then return true end
     local path=self.library:databasePath()
     if path then
         local _,_,code=require('libs/libkoreader-lfs').attributes(path)
-        if code==2 then return {} end -- ENOENT: no cache has been written yet.
+        if code==2 then return true end -- ENOENT: no cache has been written yet.
     end
+end
+
+-- List only validated search queries already stored in this account's cache.
+-- Results remain display-only and are reopened with the ordinary cache path.
+function M:search_entries()
+    local out,seen={},{}
+    if visit_payloads(self,function(payload,stored_key)
+        local valid,value=pcall(decode_search,self,payload)
+        if not valid or not value or not matches_key(value,stored_key) then return end
+        local key=M.key(value.query,value.source_kind=='public')
+        if not seen[key] then
+            out[#out+1]={keyword=value.query.keyword,generation=value.generation,source_kind=value.source_kind}
+            seen[key]=true
+        end
+    end) then return out end
+end
+
+local function decode_books(self,payload,key,public_only)
+    local raw=self.codec:json_decode(payload)
+    local query=type(raw)=='table' and raw.query
+    if public_only and (type(query)~='table' or query.kind~='category' or raw.source_kind~='public') then return end
+    local value=M.validate(raw)
+    if matches_key(value,key) then return value end
+end
+
+function M:visit_saved_books(visit,public_only)
+    return visit_payloads(self,function(payload,key)
+        local valid,value=pcall(decode_books,self,payload,key,public_only)
+        if not valid or not value then return end
+        local pages={}
+        for _,batch in ipairs(value.pages) do pages[batch.cursor]=batch end
+        local batch=pages[0]
+        while batch do
+            for _,book in ipairs(batch.books) do
+                if visit(book)==false then return false end
+            end
+            batch=batch.has_more and pages[batch.next_cursor] or nil
+        end
+    end)
+end
+
+function M.search_cards(value)
+    local ok,projected=pcall(books,value,true)
+    if ok then return projected end
 end
 function M:searches()
     local entries=self:search_entries()

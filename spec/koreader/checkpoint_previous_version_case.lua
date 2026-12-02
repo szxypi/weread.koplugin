@@ -446,6 +446,25 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
             assert(target.document.file==fixture.old_path and target.weread:isRetainedChapter()
                 and Identity.read_document(target.document,id).book_version==7)
             assert(target.annotation.annotations[1] and target.annotation.annotations[1].note=='Historical EPUB local note')
+            local function search_earlier(keyword)
+                quick_button(target,'search_cached').callback()
+                local earlier_plugin=target.weread
+                pump(function() return earlier_plugin._cached_book_search_owner and earlier_plugin._cached_book_search_owner.input end)
+                local scoped_search=earlier_plugin._cached_book_search_owner
+                scoped_search.input:setInputText(keyword)
+                scoped_search.input.buttons[1][2].callback()
+                pump(function() return scoped_search.finished and not scoped_search.job end)
+                return scoped_search
+            end
+            local newer=search_earlier('current synthetic edition')
+            assert(#newer.value==0,'downloaded search from an earlier EPUB found text in the newer edition')
+            local saved=search_earlier('这是第'..uid..'章的第12段')
+            assert(#saved.value==1 and saved.value[1].retained.version==7
+                and saved.value[1].retained.path==fixture.old_path,'the earlier edition search missed the original EPUB')
+            for _,item in ipairs(saved.menu.item_table) do
+                assert(item.text~=tr('Fetch chapter list for this search')
+                    and item.text~=tr('Download full book and search again'),'earlier edition offered to change editions')
+            end
             if browse_retained then target.rolling:onGotoPage(3);tick() end
             close_reader(true)
             host=assert(require('apps/filemanager/filemanager').instance.weread)
@@ -458,9 +477,65 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
                 and require('weread.lib.progress_readback').same_wire_position(
                     before_search.last_local_position,latest.last_local_position)
                 and current_reader.doc_settings:readSetting('last_xpointer')==current_pointer)
+            -- A catalog update can leave the older EPUB in both cache mappings.
+            local before=book(host)
+            local function map_copy(path,cached_file)
+                local records=host.settings:get('books',{})
+                local selected=assert(records[id])
+                selected.cached_chapters[uid],selected.cached_file=path,cached_file
+                host.settings:set('books',records);host.settings:flush()
+            end
+            map_copy(fixture.old_path,fixture.old_path)
+            local mapped_reader
+            host:openFile(fixture.old_path,function(opened) mapped_reader=opened end)
+            pump(function() return mapped_reader and Reader.instance==mapped_reader end)
+            local mapped=mapped_reader.weread
+            assert(mapped:isRetainedChapter() and Identity.read_document(mapped_reader.document,id).book_version==7,
+                'opening an older mapped EPUB initialized ordinary reading state')
+            assert(mapped_reader.document:getPageCount()>2)
+            local page=mapped_reader.document:getCurrentPage()
+            mapped_reader.rolling:onGotoPage(page==3 and 2 or 3);tick()
+            local Location=require('weread.lib.native_account_location')
+            Location.schedule_checkpoint(mapped)
+            local checkpoint=assert(mapped._native_account_location.checkpoint_task)
+            UI:unschedule(checkpoint);checkpoint()
+            local location=assert(mapped_reader.doc_settings:readSetting('weread_account_locations'))
+            local pointer=assert(location.entries[mapped.library_db:accountKey()]).xpointer
+            assert(mapped_reader.document:isXPointerInCurrentPage(pointer),'the still-mapped older EPUB lost its copy-local page')
+
+            quick_button(mapped_reader,'search_cached').callback()
+            pump(function() return mapped._cached_book_search_owner and mapped._cached_book_search_owner.input end)
+            local mapped_search=mapped._cached_book_search_owner
+            mapped_search.input:setInputText('这是第'..uid..'章的第12段')
+            mapped_search.input.buttons[1][2].callback()
+            pump(function() return mapped_search.finished and not mapped_search.job end)
+            local mapped_hit=assert(mapped_search.value[1],'earlier-edition search missed the still-mapped older EPUB')
+            assert(#mapped_search.value==1 and mapped_hit.retained.path==fixture.old_path and mapped_hit.retained.version==7)
+            local mapped_item
+            for _,item in ipairs(mapped_search.menu.item_table) do
+                if item.text:find(mapped_hit.context,1,true) then mapped_item=item;break end
+            end
+            mapped_search.menu:onMenuSelect(assert(mapped_item))
+            pump(function()
+                local active=Reader.instance
+                local progress=active and active.weread.progress_sync
+                local position=progress and progress:current_source_target()
+                return active and active.document.file==fixture.old_path and position
+                    and position.chapter_uid==uid and position.chapter_offset==mapped_hit.offset
+            end)
+            Reader.instance.rolling:onGotoPage(page);tick()
+            close_reader(true)
+            host=assert(require('apps/filemanager/filemanager').instance.weread)
+            local after_mapped=book(host)
+            assert(same(after_mapped.last_local_position,before.last_local_position)
+                and same(after_mapped.pending_upload_position,before.pending_upload_position)
+                and after_mapped.home_recent_at==before.home_recent_at,
+                'reading a still-mapped older EPUB changed the current edition position or recency')
+            map_copy(fixture.current_path,before.cached_file)
             write(evidence..'/retained-download-search-result.json',Json.encode({result='PASS',
                 discarded_task=true,earlier_source_search=true,exact_epub_and_note=true,current_edition_preserved=true,
-                replaced_target_kept_current_page=true}))
+                replaced_target_kept_current_page=true,search_limited_to_open_edition=true,
+                mapped_earlier_page_and_search_isolated=true}))
         end
         if browse_retained then retained_inventory() end
         write(evidence..'/checkpoint-previous-version-result.json',Json.encode({

@@ -133,6 +133,10 @@ function M.load(host,config,document)
     local known,retained=cached(book,document.file)
     if not known then return end
     if retained then host._weread_retained_chapter=document end
+    -- ReaderReady needs the EPUB identity even if the sidecar cannot be used.
+    local session={id=id,owner=account,document=document,config=config,book=book,path=document.file,
+        retained=retained,auth=host.settings.get_auth_scope and host.settings:get_auth_scope()}
+    host._native_account_location=session
     local current_stat=stat(document.file)
     if not current_stat then return end
     local raw=config:readSetting(KEY)
@@ -140,12 +144,11 @@ function M.load(host,config,document)
     if raw and not same_stat(current_stat,{size=raw.file_size,mtime=raw.file_mtime}) then return end
     local original=config:readSetting('last_xpointer')
     if original~=nil and not pointer(original) then return end
-    local old_percent=config:readSetting('last_percent')
-    local old_page=config:readSetting('last_page')
-    local session={id=id,owner=account,document=document,config=config,original=original,map=raw and copy(raw),
-        original_percent=old_percent,original_page=old_page,book=book,stat=current_stat,path=document.file,
-        retained=retained,auth=host.settings.get_auth_scope and host.settings:get_auth_scope()}
-    host._native_account_location=session
+    session.original=original
+    session.original_percent=config:readSetting('last_percent')
+    session.original_page=config:readSetting('last_page')
+    session.map=raw and copy(raw)
+    session.stat=current_stat
     if raw then
         -- Identity is only safe to inspect after ReaderReady. Start at the
         -- beginning, then apply a verified account pointer before sync starts.
@@ -172,7 +175,16 @@ function M.ready(host,id)
         session.auth=host.settings.get_auth_scope and host.settings:get_auth_scope()
     end
     local identity=Identity.read_document(session.document,id)
-    if session.retained and not Claims.document_single(session.document,id,session.retained) then return end
+    if session.retained then
+        if not Claims.document_single(session.document,id,session.retained,identity) then return end
+    else
+        local _,uid=Claims.document_earlier_single(session.book,session.document,id,identity)
+        if uid then
+            session.retained=uid
+            host._weread_retained_chapter=session.document
+        end
+    end
+    if not session.stat then return end
     local function restore_legacy(force)
         if (session.map or force) and session.original and host.ui.rolling then
             local ok,valid=pcall(session.document.isXPointerInDocument,session.document,session.original)

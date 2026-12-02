@@ -41,6 +41,8 @@ def main():
     parser.add_argument('--guest-login-read',action='store_true',help='Exercise guest public search through synthetic QR login into the native reader')
     parser.add_argument('--guest-hold-login-read',action='store_true',help='Exercise guest book hold through synthetic QR login into the native reader')
     parser.add_argument('--guest-rank-login-read',action='store_true',help='Exercise first-entry public ranking through synthetic QR login and offline reading')
+    parser.add_argument('--offline-article-chooser', action='store_true',
+                        help='Search and switch saved public-account articles from the offline native reader')
     parser.add_argument("--offline-progress", action="store_true", help="Also exercise offline movement and fresh-process reconnection")
     parser.add_argument('--reconnect-service-failure',action='store_true',help='Inject a temporary progress-service failure on reconnection')
     parser.add_argument('--reconnect-page-change',action='store_true',help='Interrupt a cloud read and move pages during the next read')
@@ -133,6 +135,9 @@ def main():
     if guest_read and (args.reading_flow or args.cached_resume or args.footnotes or args.rich_footnotes
             or args.chapter_links or args.chapter_link_scroll or args.chapter_link_preflight or args.process_loss):
         parser.error('--guest-login-read uses a separate fixture')
+    if args.offline_article_chooser and (guest_read or args.reading_flow or args.cached_resume or args.footnotes
+            or args.rich_footnotes or args.chapter_links or args.chapter_link_scroll or args.chapter_link_preflight):
+        parser.error('--offline-article-chooser uses a separate fixture')
     if args.chapter_link_scroll and (args.chapter_links or args.chapter_link_preflight or args.footnotes or args.rich_footnotes or args.reading_flow or args.cached_resume):
         parser.error('--chapter-link-scroll uses a separate fixture')
     if args.chapter_links and (args.chapter_link_preflight or args.footnotes or args.rich_footnotes or args.reading_flow or args.cached_resume):
@@ -378,6 +383,8 @@ def main():
         with (root / "evidence/runtime.log").open("w") as log:
             fixture = "book_reading_smoke.lua" if args.reading_flow else "discovery_smoke.lua"
             if guest_read:fixture='guest_login_read_smoke.lua'
+            if args.offline_article_chooser:
+                fixture = 'mp_reader_saved_smoke.lua'
             if args.cached_resume:
                 fixture='cached_resume_smoke.lua'
             fixture_args = []
@@ -412,6 +419,8 @@ def main():
                 result = subprocess.run(["./luajit", str(REPO / "spec/koreader" / fixture), *fixture_args],
                                         cwd=runtime, env=environment, stdout=log, stderr=subprocess.STDOUT,
                                         timeout=240 if extended else 120)
+            if args.offline_article_chooser and result.returncode == 0:
+                assert not server.request_totals, 'the offline article chooser contacted the mock service'
             if args.chapter_link_earlier and result.returncode==0:
                 before=server.request_totals.copy()
                 result=subprocess.run(['./luajit',str(REPO/'spec/koreader'/fixture),*fixture_args],cwd=runtime,
@@ -465,7 +474,9 @@ def main():
                 assert server.request_totals == before, "offline reopen contacted the mock service"
                 if args.retained_download_search and result.returncode==0:
                     retained=json.loads((root/'evidence/retained-download-search-result.json').read_text())
-                    assert retained.get('result')=='PASS' and retained.get('replaced_target_kept_current_page')
+                    assert retained.get('result')=='PASS' and all(retained.get(name) for name in (
+                        'replaced_target_kept_current_page', 'search_limited_to_open_edition',
+                        'mapped_earlier_page_and_search_isolated'))
                     retained['offline_http_requests']=0
                     (root/'evidence/retained-download-search-result.json').write_text(
                         json.dumps(retained,indent=2)+'\n')
@@ -480,7 +491,7 @@ def main():
                         assert retained.get('result')=='PASS' and all(retained.get(name) for name in (
                             'fresh_offline_process','offline_reader_chapter_switch','other_version_filtered',
                             'replaced_reader_target_kept_page','retained_home_shelf_and_details',
-                            'retained_download_shelf_filter','retained_download_offline_refresh'))
+                            'retained_download_shelf_filter','retained_download_offline_refresh','ordinary_details_retained'))
                         retained['offline_http_requests']=0
                         report.write_text(json.dumps(retained,indent=2)+'\n')
                         catalog='/web/book/chapterInfos'

@@ -436,4 +436,7 @@ else
         and host.discovery_state.keyword==account_fallback.keyword and not host.discovery_state._shared_public_category,
         'obsolete public position opened a different generation')
 end
+if personal and (stage=='write' or stage=='reopen') then
+    dofile(arg[1]..'/spec/koreader/saved_bookstore_search_case.lua')(host,stage,switch_account,wait_until,flush_actions)
+end
 print('WEREAD_BOOKSTORE_POSITION='..scope..'/'..stage)

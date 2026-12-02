@@ -2,7 +2,6 @@
 local Source=require("weread.lib.discovery_source")
 local Recovery=require("weread.lib.native_read_recovery")
 local Cache=require("weread.ui.discovery_cache")
-local CacheStore=require("weread.lib.discovery_cache")
 local Navigation=require("weread.ui.bookstore_navigation")
 local Scope=require("weread.ui.page_scope")
 local NetworkLink=require("weread.lib.network_link")
@@ -44,15 +43,16 @@ local function auth_current(settings,scope,epoch)
     return not now and (not settings.get or settings:get('auth_epoch',0)==epoch)
 end
 
-local function load_saved(host,current,read,done,restore)
+local function load_saved(host,current,read,done,restore,source)
     if not current() then return false end
     local ready,worker=pcall(function()
+        -- A saved-book search can return cards from several saved batches.
         return host.discovery_cached_worker or require("weread.lib.memory_worker"):new{
-            scheduler=UIManager,codec=host.client,max_bytes=CacheStore.MAX_PAYLOAD+65536,fast_start=true}
+            scheduler=UIManager,codec=host.client,max_bytes=6*1024*1024,fast_start=true}
     end)
     if not ready or not worker then done(nil);return false end
     host.discovery_cached_worker=worker
-    local operation={worker=worker,restore=restore}
+    local operation={worker=worker,restore=restore,source=source}
     host.discovery_request_context=operation;host.discovery_loading=true
     if not restore and host.showBusy then
         operation.notice=function()
@@ -93,6 +93,17 @@ end
 function M.cancel_restore(host)
     local operation=host.discovery_request_context
     if operation and operation.restore then M.cancel(host) end
+end
+
+function M.search_saved_books(host,source,keyword,current,done)
+    if not current() then return false end
+    M.cancel(host)
+    return load_saved(host,current,function() return Cache.search_books(host,keyword) end,done,false,source)
+end
+
+function M.cancel_search_source(host,source)
+    local operation=host.discovery_request_context
+    if operation and operation.source==source then M.cancel(host) end
 end
 
 local function show_access(host,reason,current)

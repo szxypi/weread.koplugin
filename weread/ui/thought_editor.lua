@@ -92,6 +92,7 @@ local function cancel_drafts_read(ctx)
     ctx.draft_job=nil
     UI:unschedule(job.notice)
     job.worker:cancel()
+    if job.busy and ctx.host.busy_message==job.busy then ctx.host:closeBusy() end
 end
 local function detach(ctx)
     if ctx.owner.editor~=ctx then return end
@@ -397,33 +398,43 @@ show_input=function(ctx,title,input,recovery)
     show(ctx,dialog,true)
     if not ctx.input then detach(ctx) end
 end
-local function read_drafts(ctx,read,complete)
+local function read_drafts(ctx,read,complete,keep_list)
     cancel_drafts_read(ctx)
     local host,owner=ctx.host,ctx.owner
-    local unavailable='Could not load local thought drafts.'
+    local function unavailable()
+        if keep_list then host:showInfo(_('Could not load local thought drafts.'))
+        else message(ctx,'Could not load local thought drafts.') end
+    end
     local ok,worker=pcall(function()
         return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,fast_start=true,
             max_bytes=DRAFT_RESULT_LIMIT}
     end)
-    if not ok or not worker then message(ctx,unavailable);return false end
+    if not ok or not worker then unavailable();return false end
     local job={worker=worker};ctx.draft_job=job
     local function valid()
         return alive(ctx) and local_current(ctx) and Popup.current(owner.menu,ctx.dialog)
     end
     job.notice=function()
         if ctx.draft_job~=job then return end
-        if valid() then viewer(ctx,'Loading local thought drafts…','Closing this window stops the check.')
-        else done(ctx) end
+        if not valid() then done(ctx);return end
+        if not keep_list then
+            viewer(ctx,'Loading local thought drafts…','Closing this window stops the check.')
+        elseif not host.busy_message and not ctx.dialog._shelf_popup then
+            host:showBusy(_('Searching thought drafts…'),function()
+                if ctx.draft_job==job then cancel_drafts_read(ctx) end
+            end)
+            job.busy=host.busy_message
+        end
     end
     UI:scheduleIn(.35,job.notice)
     local started,active=pcall(worker.start,worker,read,function(result)
         if ctx.draft_job~=job then return end
         cancel_drafts_read(ctx)
         if not valid() then done(ctx);return end
-        if type(result)~='table' then message(ctx,unavailable);return end
+        if type(result)~='table' then unavailable();return end
         complete(result)
     end)
-    if not started or not active then message(ctx,unavailable);return false end
+    if not started or not active then cancel_drafts_read(ctx);unavailable();return false end
     return true
 end
 
@@ -722,8 +733,7 @@ local function draft_book_label(host,id)
     if type(title)~='string' or title=='' or #title>4096 or title:find('[%z%c]') then
         return _('Book ID')..' '..id
     end
-    local short=require('weread.lib.protocol').utf8_substr(title,20)
-    return #short<#title and short..'…' or short
+    return title
 end
 local function present_draft(ctx,preview,draft)
     if type(draft)~='table' or draft.draft_key~=preview.draft_key
@@ -767,16 +777,59 @@ local function present_draft(ctx,preview,draft)
         text=text,buttons_table=buttons,add_default_buttons=true}
     show(ctx,dialog)
 end
-local function read_saved_previews(ctx)
+local function draft_filter(ctx,query,book_label)
+    if query=='' then return end
+    local Search=require('weread.lib.shelf_search')
+    local terms=Search.terms(Search.prepare(query))
+    local fold=Search.cached_fold()
+    local marks=require('weread.lib.my_cloud_marks_store'):new(ctx.host.library_db,ctx.host.client)
+    local last_book,last_store,rows
+    local function quote(draft)
+        local highlight=draft.operation=='create'
+        local source=highlight and marks or ctx.cache
+        if draft.book_id~=last_book or source~=last_store then
+            local saved=source:read(draft.book_id)
+            rows=saved and (highlight and saved.updated or saved.reviews) or {}
+            last_book,last_store=draft.book_id,source
+        end
+        for _,row in ipairs(rows) do
+            if (highlight and row.bookmarkId or row.reviewId)==draft.reference_id then
+                if Contract.reference_hash(draft.operation,row)==draft.base_hash then
+                    return highlight and row.markText or row.abstract
+                end
+                return
+            end
+        end
+    end
+    return function(draft)
+        local title=fold(book_label(draft.book_id))
+        local body=fold(draft.content)
+        local excerpt
+        for _,term in ipairs(terms) do
+            if not (title:find(term,1,true) or draft.book_id:find(term,1,true) or body:find(term,1,true)) then
+                excerpt=excerpt or fold(quote(draft) or '')
+                if not excerpt:find(term,1,true) then return false end
+            end
+        end
+        return #terms>0
+    end
+end
+
+local function read_saved_previews(ctx,query)
     local host,owner=ctx.host,ctx.owner
-    local values=ctx.journal:draft_previews()
-    if not values then return {} end
     local labels={}
+    local function book_label(id)
+        local label=labels[id]
+        if not label then label=draft_book_label(host,id);labels[id]=label end
+        return label
+    end
+    local values=ctx.journal:draft_previews(draft_filter(ctx,query or '',book_label))
+    if not values then return {} end
     for _,draft in ipairs(values) do
         if draft.book_id~=owner.id then
-            local label=labels[draft.book_id] or draft_book_label(host,draft.book_id)
-            labels[draft.book_id]=label
-            draft.label=label
+            local label=book_label(draft.book_id)
+            local short=require('weread.lib.protocol').utf8_substr(label,20)
+            draft.label=#short<#label and short..'…' or short
         end
     end
     return {drafts=values}
@@ -785,20 +838,77 @@ local function show_saved_previews(ctx,result)
     local values=result.drafts
     if type(values)~='table' then message(ctx,'Could not load local thought drafts.');return end
     if #values==0 then message(ctx,'No local thought drafts.');return end
-    local owner=ctx.owner
-    local items,menu={}
-    for _i,preview in ipairs(values) do
-        local text=preview.operation=='delete' and _(DELETION_TITLE)..' · '..preview.preview or preview.preview
-        items[#items+1]={text=text,mandatory=preview.label,callback=function()
-            if not alive(ctx) or not local_current(ctx) or not Popup.current(owner.menu,menu) then return end
-            read_drafts(ctx,function()
-                return read_draft(ctx.journal,preview.draft_key)
-            end,function(value)
-                present_draft(ctx,preview,value.draft)
-            end)
-        end}
+    local host,owner=ctx.host,ctx.owner
+    local menu,unfiltered_position
+    local query=''
+    local function valid()
+        return alive(ctx) and local_current(ctx) and Popup.current(owner.menu,menu)
     end
-    menu=require('weread.ui.thought_text').menu{title=_('Local thought drafts'),item_table=items,is_popout=true,is_borderless=false}
+    local function items(drafts,position)
+        local rows,selected={}
+        for index,preview in ipairs(drafts) do
+            local text=preview.operation=='delete' and _(DELETION_TITLE)..' · '..preview.preview or preview.preview
+            local row={text=text,mandatory=preview.label,draft_key=preview.draft_key}
+            row.callback=function()
+                if not valid() or menu._shelf_popup or menu.item_table[index]~=row then return end
+                read_drafts(ctx,function()
+                    return read_draft(ctx.journal,preview.draft_key)
+                end,function(value)
+                    present_draft(ctx,preview,value.draft)
+                end)
+            end
+            rows[index]=row
+            if position and row.draft_key==position.key then selected=index end
+        end
+        if #rows==0 then rows[1]={text=_('No matching thought drafts.'),select_enabled=false} end
+        return rows,selected
+    end
+    menu=require('weread.ui.thought_text').menu{title=_('Local thought drafts'),item_table=items(values),
+        title_bar_left_icon='appbar.search',title_bar_fm_style=true,is_popout=true,is_borderless=false}
+    menu.onLeftButtonTap=function()
+        if not valid() or menu._shelf_popup or host.busy_message then return true end
+        cancel_drafts_read(ctx)
+        local dialog
+        local function apply_query(value)
+            if not valid() or not Popup.current(menu,dialog) then return end
+            local next_query=require('weread.lib.search_query').trim(value)
+            if #next_query>1024 or next_query:find('[%z%c]') then host:showInfo(_('Search text is too long or invalid.'));return end
+            Popup.close(menu)
+            if next_query==query then return end
+            local position
+            if query=='' then
+                local focus=menu:getFocusItem()
+                local row=focus and menu.item_table[focus.idx]
+                position={key=row and row.draft_key,first=menu:getFirstVisibleItemIndex()}
+            end
+            read_drafts(ctx,function() return read_saved_previews(ctx,next_query) end,function(found)
+                if type(found.drafts)~='table' then host:showInfo(_('Could not load local thought drafts.'));return end
+                if position then unfiltered_position=position end
+                query=next_query
+                local restore=query=='' and unfiltered_position or nil
+                local rows,selected=items(found.drafts,restore)
+                local short=require('weread.lib.protocol').utf8_substr(query,24)
+                if #short<#query then short=short..'…' end
+                menu.subtitle=query~='' and require('ffi/util').template(_('Search: %1'),short) or ''
+                menu.itemnumber=selected
+                menu:switchItemTable(nil,rows,selected or restore and restore.first,nil,menu.subtitle)
+                menu.itemnumber=nil
+            end,true)
+        end
+        dialog=require('weread.ui.thought_text').input{title=_('Search thought drafts'),input=query,input_type='text',buttons={{
+            {text=_('Cancel'),id='close',callback=function() if Popup.current(menu,dialog) then Popup.close(menu) end end},
+            {text=_('Clear'),id='clear_draft_search',callback=function() apply_query('') end},
+            {text=_('Search'),id='submit_draft_search',is_enter_default=true,callback=function() apply_query(dialog:getInputText()) end},
+        }}}
+        Popup.show(menu,dialog,function(widget) host:showInputDialog(widget) end)
+        return true
+    end
+    local closed=menu.onCloseWidget
+    menu.onCloseWidget=function(widget,...)
+        widget._shelf_closed=true
+        Popup.close(widget)
+        if closed then return closed(widget,...) end
+    end
     show(ctx,menu)
 end
 local function show_saved_drafts(ctx)

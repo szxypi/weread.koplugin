@@ -5,13 +5,11 @@ local Identity=require('weread.lib.book_file_identity')
 local M={}
 
 function M.document_version(document,book_id)
-    local identity=Identity.read_document(document,book_id)
-    return identity.chapter_count==1 and identity.book_version or nil
+    return require('weread.lib.chapter_cache_claim').document_single_version(document,book_id)
 end
 
 function M.earlier_version(book,document_version,file)
-    if document_version and document_version>0 and document_version<Identity.version(book and book.bookVersion)
-        and require('weread.lib.chapter_cache_claim').retained_single(book,file) then
+    if require('weread.lib.chapter_cache_claim').earlier_single(book,file,document_version) then
         return document_version
     end
 end

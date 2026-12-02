@@ -3,6 +3,11 @@ local checks=0
 local function expect(value,message) checks=checks+1;assert(value,message) end
 local public_reads,personal_reads,public_writes,personal_writes=0,0,0,0
 local account,change,personal_source=nil,false,'native'
+local personal_books,public_books={},{}
+local function visit_books(books,visit)
+    for _,book in ipairs(books) do if visit(book)==false then break end end
+    return true
+end
 local personal_generation='personal-generation'
 local personal_missing,public_generation,public_remembered,personal_remembered=false,'public-generation',0,0
 package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
@@ -12,6 +17,7 @@ package.preload['weread.lib.discovery_cache']=function() return {new=function() 
         if not personal_missing then return {kind=query and query.kind or 'search',source_kind=personal_source,cursor=cursor,
             _cache_view={key=query and (query.category_id or query.keyword),generation=personal_generation}} end
     end,
+    visit_saved_books=function(_self,visit) return visit_books(personal_books,visit) end,
     write=function() personal_writes=personal_writes+1;return 'personal-generation' end,
     remember=function(_self,state,_position,shared_public)
         assert(state._shared_public_category==shared_public)
@@ -25,6 +31,10 @@ package.preload['weread.lib.public_discovery_cache']=function() return {new=func
         if query and query.kind~='category' then return nil end
         return {kind='category',source_kind='public',cached=true,cursor=cursor,
             _cache_view={key=query and query.category_id,generation=public_generation}}
+    end,
+    visit_saved_books=function(_self,visit)
+        if change then account='signed-in' end
+        return visit_books(public_books,visit)
     end,
     remember=function() public_remembered=public_remembered+1;return true end,
     write=function(_self,state)
@@ -86,4 +96,24 @@ change=true;account='another-account'
 expect(not UI.read(host,query,0),'guest backstop read crossed a login boundary')
 account=nil;change=true
 expect(UI.read(host,query)==nil,'guest read crossed login boundary')
+
+local function result_book(id,title)
+    return {bookId=id,title=title,author='Author'}
+end
+change=false;account='signed-in'
+for index=1,UI.SAVED_BOOK_LIMIT do
+    personal_books[index]=result_book(tostring(index),'Saved match')
+end
+public_books={result_book('1','Saved public duplicate')}
+local results=UI.search_books(host,'saved author')
+expect(results and #results.books==UI.SAVED_BOOK_LIMIT and not results.limited
+    and results.books[1].title=='Saved match','a duplicate caused truncation or displaced the account result')
+public_books[2]=result_book('public','Saved public result')
+results=UI.search_books(host,'saved')
+expect(results and #results.books==UI.SAVED_BOOK_LIMIT and results.limited,'cap hid additional matches without an indication')
+account=nil
+results=UI.search_books(host,'saved')
+expect(results and #results.books==2 and not results.account and not results.limited,'guest searched the account cache')
+change=true
+expect(UI.search_books(host,'saved')==nil,'cache lookup accepted a result across a login change')
 print('discovery_guest_cache_spec: '..checks..' checks')

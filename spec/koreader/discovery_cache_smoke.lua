@@ -253,4 +253,26 @@ expect(#entries==3 and entries[1].keyword==old_public.keyword and entries[1].sou
     'search history lost valid entries, changed their order, or showed a damaged batch')
 expect(store:read(category,0) and store:read(similar,0) and store:read(state('recommend'),0),
     'skipping non-search batches altered their cached results')
+
+local public_rank=state('category')
+public_rank.category_id,public_rank.category_title,public_rank.rank='old-rank','Old ranking',true
+public_rank.source_kind,public_rank.books[1].bookId='public','rank-first'
+assert(store:write(public_rank))
+rawdb=library:open()
+local rank_key=Cache.key(public_rank)
+local select_payload=rawdb:prepare('SELECT payload FROM discovery_cache WHERE cache_key=?')
+local rank=codec:json_decode(select_payload:bind(rank_key):step()[1]);select_payload:close()
+rank.pages[2]={cursor=40,next_cursor=60,has_more=false,loaded_at=100,books={
+    {bookId='rank-orphan',title='Detached page',author='',category='',cover=''},
+}}
+damage=rawdb:prepare('UPDATE discovery_cache SET payload=? WHERE cache_key=?')
+damage:bind(codec:json_encode(rank),rank_key):step();damage:close()
+rawdb:close()
+local visited={}
+assert(store:visit_saved_books(function(card) visited[card.bookId]=true end,true))
+expect(visited['rank-first'] and not visited['rank-orphan'] and not visited['public-0']
+    and not visited['900001'],'public scan accepted an orphaned batch or an account-only cache row')
+local selected=0
+assert(store:visit_saved_books(function() selected=selected+1;return false end))
+expect(selected==1,'stopping a cache scan continued through other rows')
 print('PASS: discovery SQLite cache; '..checks..' checks')

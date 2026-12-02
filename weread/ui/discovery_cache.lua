@@ -2,7 +2,7 @@
 -- carry source revisions or native recommendation session IDs into requests.
 local Cache=require('weread.lib.discovery_cache')
 local _=require('weread.lib.plugin_util').tr
-local M={}
+local M={SAVED_BOOK_LIMIT=100}
 local function store(host,account)
     if account then return Cache:new(host.library_db,host.client) end
     return require('weread.lib.public_discovery_cache'):new(host.settings,host.client)
@@ -43,6 +43,27 @@ function M.open(host,query,cursor,origin,continuation,batch_direction)
     if not value then return false end
     require('weread.ui.bookstore_navigation').show(host,value,origin,continuation,batch_direction)
     return true
+end
+
+function M.search_books(host,keyword)
+    local Search=require('weread.lib.shelf_search')
+    local needle=Search.prepare(keyword)
+    if not needle then return end
+    local terms,fold=Search.terms(needle),Search.cached_fold()
+    local account=host.library_db:accountKey()
+    local result={account=account,books={},limited=false}
+    local seen={}
+    local Protocol=require('weread.lib.protocol')
+    local function collect(book)
+        local id=book.bookId
+        if seen[id] or Protocol.is_mp_book(id) or not Search.matches(book,needle,terms,fold) then return end
+        if #result.books==M.SAVED_BOOK_LIMIT then result.limited=true;return false end
+        seen[id]=true
+        result.books[#result.books+1]=book
+    end
+    if account and not store(host,account):visit_saved_books(collect) then return end
+    if not result.limited and not store(host):visit_saved_books(collect) then return end
+    if account==host.library_db:accountKey() then return result end
 end
 function M.save(host,state,previous,continuation)
     -- Guest search terms are not written to the shared public category cache.

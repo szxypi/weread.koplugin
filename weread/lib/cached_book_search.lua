@@ -75,7 +75,7 @@ end
 
 -- Keep published single chapters discoverable after their temporary download
 -- has been discarded. An edition can have both published and staged text.
-function M.earlier_chapters(book,id,checkpoints)
+function M.earlier_chapters(book,id,checkpoints,previous_version)
     local earlier,by_uid=checkpoints or {},{}
     for _,entry in ipairs(earlier) do
         entry.previous_version,entry.paths=entry.checkpoint.previous_version,{}
@@ -84,16 +84,29 @@ function M.earlier_chapters(book,id,checkpoints)
         by_uid[uid][entry.previous_version]=entry
     end
     local version=Identity.version(book.bookVersion)
-    local documents=book.annotation_documents
-    if version==0 or type(documents)~='table' then return earlier end
+    if version==0 then return earlier end
+    local documents=type(book.annotation_documents)=='table' and book.annotation_documents or {}
     local Claims=require('weread.lib.chapter_cache_claim')
     local fs=require('libs/libkoreader-lfs')
-    local paths,claims={},{}
+    local paths,claims,seen={},{},{}
+    local function add(path,uid)
+        if not uid or seen[path] or fs.symlinkattributes(path,'mode')~='file' then return true end
+        if #paths==Catalog.MAX_CHAPTERS then earlier.incomplete=true;return false end
+        seen[path]=true
+        paths[#paths+1]={uid=uid,path=path}
+        return true
+    end
     for path in pairs(documents) do
         local uid=M.valid_path(path) and Claims.retained_uid(book,path,claims)
-        if uid and fs.symlinkattributes(path,'mode')=='file' then
-            if #paths==Catalog.MAX_CHAPTERS then earlier.incomplete=true;break end
-            paths[#paths+1]={uid=uid,path=path}
+        if not add(path,uid) then break end
+    end
+    if previous_version and not earlier.incomplete and type(book.cached_chapters)=='table' then
+        -- The current directory may already know a newer edition while the
+        -- single-chapter files are still mapped to their saved edition.
+        for key,path in pairs(book.cached_chapters) do
+            local uid=Access.book_id(key)
+            if uid and M.valid_path(path) and path~=book.cached_full_book and not Claims.shared(book,path,claims)
+                and not add(path,uid) then break end
         end
     end
     table.sort(paths,function(a,b) return a.path<b.path end)
@@ -104,16 +117,19 @@ function M.earlier_chapters(book,id,checkpoints)
         local identity=head and Identity.decode(head[Identity.PATH])
         local record=identity and Source.decode_metadata(head[meta])
         local old=identity and identity.book_version
-        if old and old>0 and old<version and identity.book_id==id and identity.chapter_count==1
+        if old and old>0 and old<version and (not previous_version or old==previous_version)
+            and identity.book_id==id and identity.chapter_count==1
             and record and record.book_id==id and record.chapter_uid==uid and record.book_version==old
             and record.file_id==identity.file_id and record.render_path=='OEBPS/text/chapter.xhtml' then
             by_uid[uid]=by_uid[uid] or {}
             local entry=by_uid[uid][old]
             if not entry then
                 if #earlier==Catalog.MAX_CHAPTERS then earlier.incomplete=true;break end
-                local title=documents[path].chapters[1].title
+                local descriptor=documents[path]
+                local chapter=type(descriptor)=='table' and type(descriptor.chapters)=='table' and descriptor.chapters[1]
+                local title=type(chapter)=='table' and chapter.title
                 if type(title)~='string' or title=='' or #title>2048 or title:find('[%z%c]') then
-                    title=require('weread.lib.plugin_util').tr('Chapter')..' '..uid
+                    title=require('weread.lib.i18n').tr('Chapter')..' '..uid
                 end
                 entry={uid=uid,title=title,previous_version=old,paths={}}
                 by_uid[uid][old]=entry

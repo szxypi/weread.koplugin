@@ -106,6 +106,10 @@ function M:handleEndOfBook(status_self)
     end
 
     if action == "next_file" then
+        if WeRead.is_mp_book(book_id) then
+            require('weread.ui.mp_reader_saved').open(self,book_id)
+            return true
+        end
         if self.startReaderAdjacent and self:startReaderAdjacent(book_id,nil,1,nil,function(status,current,current_uid)
             if status=='order_unavailable' then
                 self:showSavedChapterOrder(book_id,current,current_uid)
@@ -627,12 +631,17 @@ function M:maybePrefetchNextChapter(book_id, recovered)
         if selected then self:showInfo(book_identity_message()) else self:showPrefetchNotice(book_identity_message()) end
         return false
     end
-    local file = self.ui and self.ui.document and self.ui.document.file
+    local document = self.ui and self.ui.document
+    local file = document and document.file
     if not book or not file then
         self.downloader:cancelPrefetch("prefetch_context_missing")
         return false
     end
     local Claims=require('weread.lib.chapter_cache_claim')
+    if Claims.document_earlier_single(book, document, book_id) then
+        self.downloader:cancelPrefetch("prefetch_not_applicable")
+        return false
+    end
     local current_uid, shared = Claims.mapped_chapter(book, file)
     if shared then
         local info = Claims.inspect(book, file, nil, true)

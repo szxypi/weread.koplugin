@@ -21,9 +21,8 @@ package.preload["weread.lib.logger"] = function()
         end,
     }
 end
-package.preload["weread.lib.protocol"] = function()
-    return { is_mp_book = function(book_id) return book_id == "mp-book" end }
-end
+local Protocol = require("weread.lib.protocol")
+Protocol.is_mp_book = function(book_id) return book_id == "mp-book" end
 package.preload["ui/uimanager"] = function()
     return { scheduleIn = function(_self,_delay,callback) scheduled[#scheduled+1]=callback end }
 end
@@ -132,6 +131,21 @@ expect(#starts == 0, "a legacy numeric key avoids downloading the cached chapter
 
 book.cached_chapters[2] = nil
 existing["/cache/two.epub"] = nil
+do
+    local Identity = require("weread.lib.book_file_identity")
+    local document = host.ui.document
+    book.bookVersion, book.cached_file = 7, document.file
+    local identity = Identity.encode(book, { chapters[1] }, Identity.capture(book), string.rep("a", 64))
+    host.ui.document = { file = document.file, getDocumentFileContent = function(_, path)
+        if path == Identity.PATH then return identity end
+        return '<dc:source>' .. Protocol.reader_url("book", "1") .. '</dc:source><spine><itemref idref="chapter"/></spine>'
+    end }
+    book.bookVersion = 8
+    expect(not host:maybePrefetchNextChapter("book") and #starts == 0,
+        "an older mapped chapter started a prefetch in the current edition catalog")
+    starts = {}
+    host.ui.document, book.bookVersion, book.cached_file = document, nil, nil
+end
 do
     local Content = require("weread.lib.content")
     local claims = require("weread.lib.chapter_cache_claim")

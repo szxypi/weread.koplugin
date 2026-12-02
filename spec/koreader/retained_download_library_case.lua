@@ -66,6 +66,14 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         end
         error('Book details did not offer Read')
     end
+    local function earlier_action(detail)
+        pump(function() return not host._book_detail_cache_status end)
+        assert(detail.data.status_line:find(old_label,1,true),'ordinary details omitted the earlier EPUB status')
+        for _,action in ipairs(detail.data.actions) do
+            if action.text==old_label then return action end
+        end
+        error('ordinary details did not offer the earlier EPUB picker')
+    end
     local scope=assert(host.settings:get_auth_scope())
     assert(not Plan:new(host.library_db,scope,fixture.kind):read(id,function() return true end,fixture.slot))
     assert(not FS.symlinkattributes(fixture.catalog_backup))
@@ -105,6 +113,33 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         picker(detail)
         UI:close(detail)
         assert(not detail._shelf_popup,'closing book details left its earlier EPUB picker open')
+
+        host:closeWeReadUI()
+        host:showBookshelf()
+        pump(function() return host.shelf_view end)
+        local shelf=host.shelf_view
+        local preference=host.settings:get('shelf')
+        local previous_tap=preference.tap_to_read
+        preference.tap_to_read=false
+        host.settings:set('shelf',preference)
+        shelf.on_select(assert(row_for(shelf)),'books')
+        preference.tap_to_read=previous_tap
+        host.settings:set('shelf',preference)
+        pump(function() return host._book_detail_view and not host.book_metadata_context end)
+        local ordinary=host._book_detail_view
+        local action=earlier_action(ordinary)
+        local downloaded
+        for _,item in ipairs(ordinary.data.actions) do
+            if item.text==tr('Downloaded chapters') then downloaded=item;break end
+        end
+        assert(downloaded,'ordinary details lost the current edition download')
+        action.callback()
+        picker(ordinary)
+        UI:close(ordinary)
+        action.callback()
+        tick()
+        assert(not ordinary._shelf_popup and not host._cached_chapter_open,
+            'a closed ordinary detail could still open its earlier EPUB picker')
     end
     local hidden={}
     local function hide(path)
@@ -233,6 +268,7 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
     pump(function() return host._book_detail_view and not host.book_metadata_context end)
     local detail=host._book_detail_view
     assert(book(host).bookVersion==8,'the stale shelf row downgraded the saved edition')
+    earlier_action(detail)
     local menu,choice=detail_picker(detail)
     local show_info,open_file=host.showInfo,host.openFile
     local notice,dispatch
@@ -364,7 +400,7 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         current_edition_preserved=true,offline_reader_chapter_switch=true,other_version_filtered=true,
         replaced_reader_target_kept_page=true,original_chapter_order=true,offline_advance_at_end=true,
         missing_chapter_does_not_skip=fixture.kind=='selected' or nil,retained_home_shelf_and_details=true,
-        retained_download_shelf_filter=true,retained_download_offline_refresh=true}
+        retained_download_shelf_filter=true,retained_download_offline_refresh=true,ordinary_details_retained=true}
     if reopen then result.fresh_offline_process=true end
     write(report_path,Json.encode(result))
 end
