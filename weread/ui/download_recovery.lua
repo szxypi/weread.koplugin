@@ -79,15 +79,15 @@ function M.cachedTargets(host,entry,page_current,allow_previous_version,catalog_
             local raw,complete=Content.load_download_catalog(workspace)
             local catalog=Reading.catalog(raw)
             chapters=match(catalog)
-            if chapters and not previous_version and (complete or entry.kind=='standard') then
-                position_catalog=catalog
-            end
+            local ordered=chapters and (complete or entry.kind=='standard') and catalog
             if catalog_stamp then
-                if position_catalog and stamp and catalog_stamp(path)==stamp and current() then
-                    return {position_catalog=position_catalog,raw_catalog=raw,plan=record,path=path,stamp=stamp}
+                if ordered and stamp and catalog_stamp(path)==stamp and current() then
+                    return {position_catalog=ordered,raw_catalog=raw,plan=record,path=path,stamp=stamp,
+                        previous_version=previous_version or nil}
                 end
                 return
             end
+            if not previous_version then position_catalog=ordered or nil end
         end
     end
     if catalog_stamp then return end

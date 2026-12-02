@@ -95,7 +95,8 @@ end
 
 function M:handleEndOfBook(status_self)
     local action = G_reader_settings and G_reader_settings:readSetting("end_document_action") or "pop-up"
-    local file=self.ui and self.ui.document and self.ui.document.file
+    local document=self.ui and self.ui.document
+    local file=document and document.file
     if require('weread.lib.native_direct_path').contains(self.settings,file) then
         return require('weread.ui.native_direct_navigation').start(self,action=='next_file' and 1 or nil)
     end
@@ -115,9 +116,12 @@ function M:handleEndOfBook(status_self)
             end
         end) then return true end
         local book = ReadAccess.load_cached_book(self.settings, book_id)
+        local Chapters=require('weread.lib.reader_progress_chapter')
+        if Chapters.earlier_version(book,Chapters.document_version(document,book_id),file) then
+            return self:showSavedChapterOrder(book_id)
+        end
         local chapters = self:ensureChaptersLoaded(book,true)
         if chapters then
-            local Chapters=require('weread.lib.reader_progress_chapter')
             book.chapters=chapters
             local current_idx, current_ch, is_full_book, partial, proof = self:getChapterInfoFromFile(book, file)
             if is_full_book and partial then

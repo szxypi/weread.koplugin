@@ -35,7 +35,10 @@ function M.download(host,book,stamp,source,raw_digest)
     if saved then snapshot.regular=source;return saved,snapshot end
 end
 
-function M.navigation(host,book,stamp)
+function M.navigation(host,book,stamp,previous_version)
+    if previous_version then
+        return require('weread.ui.checkpoint_reading').order_catalog(host,book,stamp,nil,previous_version)
+    end
     local catalog,source=M.read(host,book,stamp)
     if catalog then return catalog,source end
     local saved,snapshot=M.download(host,book,stamp,source)
@@ -51,7 +54,7 @@ end
 function M.current(host,book,source,stamp,restored)
     if not source then return false end
     if source.kind=='download' then
-        return M.current(host,book,source.regular,stamp,restored)
+        return (source.previous_version or M.current(host,book,source.regular,stamp,restored))
             and require('weread.ui.checkpoint_reading').order_current(host,book,source,stamp)
     end
     if source.kind=='inline' then

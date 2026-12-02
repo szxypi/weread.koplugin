@@ -25,6 +25,7 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
     end
     if not current() then return true end
     local request={book_id=tostring(book_id),file=viewport.file,direction=direction,
+        document_version=Chapters.document_version(viewport.document,book_id),
         viewport_path=Chapters.combined_viewport_path(viewport),
         trailing_path=expected and expected.from_trailing_view and Chapters.combined_trailing_path(viewport)}
     Open.start(host,viewport.ui,current,function()
@@ -33,6 +34,11 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
         if type(result)~='table' or not result.status then return on_unavailable('changed') end
         local book=ReadAccess.load_cached_book(host.settings,request.book_id)
         if not Chapters.same_book_identity(book,result.identity) then return on_unavailable('changed') end
+        local earlier=Chapters.earlier_version(book,request.document_version,request.file)
+        if result.earlier_version~=earlier then return on_unavailable('changed') end
+        if earlier and (not result.file_uid or not Claims.document_single(viewport.document,request.book_id,result.file_uid)) then
+            return on_unavailable('changed')
+        end
         local function combined_current()
             return Claims.document_matches(result.proof,viewport.document,request.book_id)
                 and Chapters.combined_main_flow(viewport.document)
@@ -71,6 +77,18 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
         end
         local chapter=result.chapter
         if type(chapter)~='table' or type(chapter.chapterUid)~='string' then return on_unavailable('changed') end
+        if earlier then
+            if not from_download or not result.catalog.previous_version or result.catalog.version~=earlier then
+                return on_unavailable('changed')
+            end
+            return require('weread.ui.checkpoint_reading').open_earlier(host,book,chapter.chapterUid,earlier,current,{
+                owner=viewport.ui,check_catalog=catalog_current,expected_idx=chapter.chapterIdx,
+                on_unavailable=function()
+                    return host:showEndOfBookDialog(request.book_id,nil,{subtitle=_('Chapter unavailable offline'),
+                        current_chapter=result.file_uid,unavailable_chapter=chapter.chapterUid,is_current=current})
+                end,
+            })
+        end
         return host:openReaderChapter(book,chapter,{cached_only=cached_only or from_download or expected and expected.from_download,
             preserve_catalog=from_download,catalog_current=catalog_current,
             get_current_chapter=verified_origin,is_current=current})

@@ -151,6 +151,8 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
 
     local Chapters=require('weread.lib.reader_progress_chapter')
     local identity=Chapters.book_identity(book)
+    local earlier_version=is_regular_weread_book
+        and Chapters.earlier_version(book,Chapters.document_version(document,book_id),file_path) or nil
     local function reader_current()
         local scope=self.settings.get_auth_scope and self.settings:get_auth_scope()
         local same=search_scope and self.settings:auth_scope_matches(search_scope) or not search_scope and not scope
@@ -197,9 +199,10 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             subtitle = downloads and downloads.subtitle,
             unavailable_chapter = downloads and downloads.unavailable_chapter,
             current_chapter = current_chapter or downloads and downloads.current_chapter,
+            earlier_version = earlier_version,
         })
     end
-    if downloads and (has_saved_chapters or downloads.subtitle and is_regular_weread_book) then
+    if downloads and (earlier_version or has_saved_chapters or downloads.subtitle and is_regular_weread_book) then
         show_downloaded_chapters()
         return true
     end
@@ -213,7 +216,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
                         or progress_sync.generation==sync_generation and progress_sync.chapter_navigation_generation==chapter_navigation)
             end,function(result)
                 return self:showEndOfBookDialog(book_id,at_end,downloads,{book=book,result=result})
-            end)
+            end,earlier_version)
         end
     end
     local projection=prepared and prepared.result
@@ -239,7 +242,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             previous_chapter,next_chapter=chapter(nearby.previous),chapter(nearby.next)
         end
         viewport=(current_idx or is_full_book or has_saved_chapters) and ProgressContext.capture(self)
-    else
+    elseif not earlier_version then
         chapters=is_regular_weread_book and self:ensureChaptersLoaded(book,true) or nil
         if chapters then
             book.chapters=chapters
@@ -254,7 +257,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         previous_chapter=current_idx and chapters[current_idx-1]
     end
     local has_catalog=chapters~=nil or projection and projection.has_catalog
-    local downloaded_only=not has_catalog and has_saved_chapters
+    local downloaded_only=earlier_version~=nil or not has_catalog and has_saved_chapters
     local function search_catalog(book_record)
         local fresh=book_record or ReadAccess.load_cached_book(self.settings,book_id)
         if matching_book(fresh) then return self:ensureChaptersLoaded(fresh,true) end
@@ -263,7 +266,8 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     local current_id,previous_id,next_id=chapter_id(current_chapter),chapter_id(previous_chapter),chapter_id(next_chapter)
     if not projection then saved_current_id=current_id end
     local expected_chapter={book=identity,book_id=tostring(book_id),file=file_path,index=current_idx,
-        current=current_id,previous=previous_id,next=next_id,from_download=projection and projection.from_download}
+        current=current_id,previous=previous_id,next=next_id,from_download=projection and projection.from_download,
+        earlier_version=earlier_version}
     if is_full_book and current_idx then
         expected_chapter.combined_file,expected_chapter.combined_opf=proof.file_id,proof.opf_hash
         expected_chapter.from_viewport=true
@@ -371,7 +375,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         show_previous_chapter = is_regular_weread_book,
         show_next_chapter = true,
         chapter_list_downloaded = downloaded_only,
-        enable_chapter_list = has_catalog or has_saved_chapters or has_local_toc,
+        enable_chapter_list = downloaded_only or has_catalog or has_local_toc,
         enable_previous_chapter = previous_chapter ~= nil or native_previous ~= nil,
         enable_next_chapter = has_next or still_at_end ~= nil or native_next ~= nil,
         enable_book_details = book ~= nil,
@@ -436,11 +440,11 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         end,
         on_chapter_list = function()
             if not valid_reader() then return end
-            if has_catalog then
+            if downloaded_only then
+                show_menu_saved_chapters()
+            elseif has_catalog then
                 local fresh = load_current_book()
                 if fresh then self:showChapterList(fresh) end
-            elseif downloaded_only then
-                show_menu_saved_chapters()
             elseif has_local_toc then
                 if chapter_action_current() and reader_ui.toc == toc and toc.onShowToc == show_local_toc then
                     show_local_toc(toc)
@@ -497,12 +501,12 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
                 end
                 return require('weread.ui.reader_progress').show(self,{
                     previous_action=previous_chapter and progress_chapter(-1),next_action=has_next and progress_chapter(1),
-                    saved_chapters_action=has_saved_chapters and not current_idx and show_menu_saved_chapters or nil,
-                    single_chapter=current_idx~=nil and not is_full_book,
+                    saved_chapters_action=(earlier_version or has_saved_chapters and not current_idx) and show_menu_saved_chapters or nil,
+                    single_chapter=earlier_version~=nil or current_idx~=nil and not is_full_book,
                     book=book,chapters=chapters,chapter_index=current_idx,chapter_uid=current_id,estimate=estimate,
                     native_chapters=native_chapters,is_current=still_current})
             end
-            if projection and current_idx and not is_full_book then
+            if projection and current_idx and not is_full_book and not earlier_version then
                 local Estimate=require('weread.lib.reader_whole_estimate')
                 local Open=require('weread.ui.cached_chapter_open')
                 return Open.start(self,reader_ui,still_current,function()

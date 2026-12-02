@@ -139,7 +139,7 @@ end
 
 -- Look up plan revisions alongside the ordinary cached-file check. The
 -- selected plan can only supply chapters explicitly included in that download.
-function M.find(host,id,uid,scope,current)
+function M.find(host,id,uid,scope,current,version)
     if not host.library_db or not scope or not Access.display_book_id(id) or uid and not Access.book_id(uid) then return end
     local result={}
     for _,kind in ipairs({'standard','selected'}) do
@@ -151,7 +151,8 @@ function M.find(host,id,uid,scope,current)
             return (a.slot or '')<(b.slot or '')
         end)
         for _,record in ipairs(records) do
-            if not uid or kind=='standard' or (','..record.selection..','):find(','..uid..',',1,true) then
+            if (not version or record.version==version)
+                and (not uid or kind=='standard' or (','..record.selection..','):find(','..uid..',',1,true)) then
                 result[#result+1]={kind=kind,revision=record.revision,slot=record.slot,version=record.version}
             end
         end
@@ -167,10 +168,11 @@ function M.has_plan(host,book)
     return M.find(host,id,nil,scope,function() return host.settings:auth_scope_matches(scope) end)~=nil
 end
 
-local function same_chapter_order(left,right)
+local function same_chapter_order(left,right,check_ordinals)
     if #left~=#right then return false end
     for index,chapter in ipairs(left) do
-        if chapter.chapterUid~=right[index].chapterUid then return false end
+        local other=right[index]
+        if chapter.chapterUid~=other.chapterUid or check_ordinals and chapter.chapterIdx~=other.chapterIdx then return false end
     end
     return true
 end
@@ -183,7 +185,7 @@ function M.available(host,book_id,book,current,already_cached,options)
     local function live()
         return current() and host.settings:auth_scope_matches(scope)
     end
-    local plans=M.find(host,id,nil,scope,live)
+    local plans=M.find(host,id,nil,scope,live,options.previous_version)
     local chapters={}
     local previous,previous_uids={},{}
     local book_version=Identity.version(book.bookVersion)
@@ -194,7 +196,7 @@ function M.available(host,book_id,book,current,already_cached,options)
     for _,plan in ipairs(plans or {}) do
         local entry={kind=plan.kind,book={bookId=id,title=book.title,author=book.author,
             intro=book.intro,cover=book.cover},record={revision=plan.revision,slot=plan.slot}}
-        local earlier=options.include_previous_versions==true and plan.version<book_version
+        local earlier=(options.include_previous_versions==true or options.previous_version~=nil) and plan.version<book_version
         local skipped=skip
         if earlier then
             previous_uids[plan.version]=previous_uids[plan.version] or {}
@@ -245,7 +247,7 @@ end
 
 -- Navigation needs the checked order and its freshness proof, not a scan of
 -- every chapter's content. The chapter opener verifies the selected body.
-function M.order_catalog(host,book,stamp,raw_digest)
+function M.order_catalog(host,book,stamp,raw_digest,previous_version)
     local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
     local id=Access.display_book_id(book.book_id or book.bookId)
     if not scope or not id or not M.has_workspace(host,book) then return end
@@ -253,33 +255,38 @@ function M.order_catalog(host,book,stamp,raw_digest)
         return not host._weread_suspended and host.settings:auth_scope_matches(scope)
     end
     local latest,reference,conflict,digest
-    for _,plan in ipairs(M.find(host,id,nil,scope,live) or {}) do
+    for _,plan in ipairs(M.find(host,id,nil,scope,live,previous_version) or {}) do
         if plan.slot then
-            local target=Recovery.cachedTargets(host,entry_for(book,id,plan),live,false,stamp)
+            local target=Recovery.cachedTargets(host,entry_for(book,id,plan),live,previous_version~=nil,stamp)
+            if previous_version and target and (not target.previous_version or target.plan.version~=previous_version) then
+                target=nil
+            end
             local observed=target and raw_digest and raw_digest(target.raw_catalog)
             if target and (not raw_digest or observed) then
                 if not latest or target.plan.version>latest.plan.version then
                     latest,reference,conflict,digest=target,plan,false,observed
                 elseif target.plan.version==latest.plan.version and not conflict then
-                    conflict=observed~=digest or not same_chapter_order(latest.position_catalog,target.position_catalog)
+                    conflict=observed~=digest
+                        or not same_chapter_order(latest.position_catalog,target.position_catalog,previous_version~=nil)
                 end
             end
         end
     end
     if latest and not conflict then
         return raw_digest and latest.raw_catalog or latest.position_catalog,{kind='download',scope=scope,record=reference,path=latest.path,
-            stamp=latest.stamp,version=latest.plan.version}
+            stamp=latest.stamp,version=latest.plan.version,previous_version=latest.previous_version}
     end
 end
 
 function M.order_current(host,book,snapshot,stamp)
-    if not host.library_db or stamp(snapshot.path)~=snapshot.stamp then return false end
+    if not host.library_db or stamp(snapshot.path)~=snapshot.stamp
+        or snapshot.previous_version and Identity.version(book.bookVersion)<=snapshot.version then return false end
     local ref=snapshot.record
     local function current()
         return host.settings:auth_scope_matches(snapshot.scope)
     end
     local plan=Plan:new(host.library_db,snapshot.scope,ref.kind):read(book.book_id or book.bookId,current,ref.slot)
-    return plan and plan.revision==ref.revision
+    return plan and not plan.completed and plan.revision==ref.revision and plan.version==snapshot.version
 end
 
 function M.resume_uid(host,book,account,stamp)
@@ -421,6 +428,7 @@ function M.open(host,metadata,uid,candidates,current,options)
         host:showInfo(_('This saved chapter could not be opened. Check storage or reconnect to continue the download.'))
         return false
     end
+    if #candidates==0 then return unavailable() end
     local scope=host.settings:get_auth_scope()
     if not scope then return unavailable() end
     if not current() then return false end
@@ -552,6 +560,15 @@ function M.open(host,metadata,uid,candidates,current,options)
     end,{max_bytes=65536,message=_('Opening saved chapter…'),cleanup=cleanup,
         on_cancel=options.on_cancel,on_stale=options.on_stale})
 end
+
+function M.open_earlier(host,book,uid,version,current,options)
+    local scope=host.settings:get_auth_scope()
+    local candidates=M.find(host,Access.display_book_id(book.book_id or book.bookId),uid,scope,current,version)
+    options.previous_version=true
+    options.expected_version=version
+    return M.open(host,book,uid,candidates or {},current,options)
+end
+
 -- Recover the exact chapter before offering another cached chapter or an
 -- online download. Seeking is enabled only for a matching local text point.
 function M.resume(host,book,uid,view,origin,on_unavailable,known_catalog,known_index,checked_candidate)

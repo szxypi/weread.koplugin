@@ -30,6 +30,17 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         return assert(Plan:new(host.library_db,scope,fixture.kind):read(id,current,fixture.slot))
     end
     local plan=task()
+    local function quick_button(reader,name)
+        local top=UI:getTopmostVisibleWidget()
+        while top and top~=reader do UI:close(top);top=UI:getTopmostVisibleWidget() end
+        assert(reader.weread:detectWeReadBook()==id and reader.weread:onShowWeReadQuickMenu())
+        pump(function() return not reader.weread._cached_chapter_open end)
+        local quick=assert(UI:getTopmostVisibleWidget())
+        assert(type(quick.getButtonById)=='function','reader quick menu did not open')
+        local button=assert(quick:getButtonById(name))
+        assert(button.enabled~=false)
+        return button
+    end
     local function inventory()
         require('weread.ui.download_library').show(host)
         pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
@@ -61,9 +72,11 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         assert(plan.version==7 and fixture.slot)
         latest.bookVersion=8
         local catalog=assert(Content.load_catalog_cache(host.client,host.settings,latest))
+        catalog[1],catalog[3]=catalog[3],catalog[1]
         local chapter
-        for _,row in ipairs(catalog) do
+        for index,row in ipairs(catalog) do
             row.title='New edition: '..row.title
+            row.chapterIdx=index
             if tostring(row.chapterUid)==uid then chapter=row end
         end
         assert(chapter)
@@ -109,18 +122,7 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         end)
         local plugin=current_reader.weread
         local current_snapshot=assert(require('weread.lib.cached_book_search').snapshot(fixture.current_path,id,uid))
-        local startup_notice=UI:getTopmostVisibleWidget()
-        while startup_notice and startup_notice~=current_reader do
-            UI:close(startup_notice)
-            startup_notice=UI:getTopmostVisibleWidget()
-        end
-        assert(plugin:detectWeReadBook()==id and plugin:onShowWeReadQuickMenu())
-        pump(function() return not plugin._cached_chapter_open end)
-        local quick=assert(UI:getTopmostVisibleWidget())
-        assert(type(quick.getButtonById)=='function','reader quick menu did not open')
-        local search_button=assert(quick:getButtonById('search_cached'))
-        assert(search_button.enabled~=false)
-        search_button.callback()
+        quick_button(current_reader,'search_cached').callback()
         pump(function() return plugin._cached_book_search_owner and plugin._cached_book_search_owner.input end)
         local owner=assert(plugin._cached_book_search_owner)
         owner.input:setInputText('这是第'..uid..'章的第12段')
@@ -265,6 +267,71 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         reader.annotation:addItem{page=fixture.pointer,pos0=fixture.pointer,pos1=last,drawer='underscore',
             text='Historical EPUB local selection',note='Historical EPUB local note',datetime='2026-11-29 12:00:00'}
         reader.annotation:onSaveSettings()
+        local Claims=require('weread.lib.chapter_cache_claim')
+        local function wait_earlier(before,target)
+            pump(function()
+                local next_reader=Reader.instance
+                return next_reader and next_reader~=before and next_reader.weread:isRetainedChapter()
+                    and Identity.read_document(next_reader.document,id).book_version==7
+                    and Claims.document_single(next_reader.document,id,target)
+            end)
+            return Reader.instance
+        end
+        local function saved_choices(from,ids)
+            pump(function() return from.weread._saved_chapter_menu end)
+            local choices=from.weread._saved_chapter_menu
+            assert(Reader.instance==from and choices.title==tr('Read saved chapters · Earlier version'))
+            assert(#choices.item_table==#ids)
+            for i,target in ipairs(ids) do assert(choices.item_table[i].chapter_id==target) end
+            return choices
+        end
+        -- The current catalog's predecessor is chapter 3. The earlier EPUB
+        -- still leads to its real predecessor, chapter 1.
+        local open_regular=plugin.openReaderChapter
+        plugin.openReaderChapter=function() error('earlier chapter navigation used the current edition') end
+        quick_button(reader,'previous_chapter').callback()
+        local first=wait_earlier(reader,'1')
+        plugin.openReaderChapter=open_regular
+        local end_action=G_reader_settings:readSetting('end_document_action')
+        G_reader_settings:saveSetting('end_document_action','next_file')
+        assert(first.weread:handleEndOfBook())
+        local again=wait_earlier(first,uid)
+        G_reader_settings:saveSetting('end_document_action',end_action)
+        assert(again.document.file==fixture.old_path and again.document:isXPointerInCurrentPage(fixture.pointer))
+        assert(again.annotation.annotations[1] and again.annotation.annotations[1].note=='Historical EPUB local note')
+        quick_button(again,'next_chapter').callback()
+        local choices,from
+        if fixture.kind=='selected' then
+            -- The old selection saved chapter 5, but its next chapter is 3.
+            -- Missing chapters must not be skipped implicitly.
+            from=again
+            choices=saved_choices(from,{'1','2','5'})
+        else
+            from=wait_earlier(again,'3')
+            quick_button(from,'next_chapter').callback()
+            choices=saved_choices(from,{'1','2','3'})
+        end
+        choices:onMenuSelect(choices.item_table[2])
+        reader=wait_earlier(from,uid)
+        plugin,document=reader.weread,reader.document
+        assert(document.file==fixture.old_path and document:isXPointerInCurrentPage(fixture.pointer))
+        assert(reader.annotation.annotations[1] and reader.annotation.annotations[1].note=='Historical EPUB local note')
+        local expected=fixture.kind=='selected' and {'1','2','5'} or {'1','2','3'}
+        quick_button(reader,'chapter_list').callback()
+        UI:close(saved_choices(reader,expected))
+
+        local stale=quick_button(reader,'next_chapter')
+        local snapshot=read(fixture.catalog_backup)
+        local show_info=plugin.showInfo
+        local message
+        plugin.showInfo=function(_,text) message=text end
+        write(fixture.catalog_backup,'damaged catalog')
+        stale.callback()
+        pump(function() return message~=nil end)
+        assert(message==tr('No verified chapters are available to read offline.') and Reader.instance==reader
+            and document:isXPointerInCurrentPage(fixture.pointer),'an invalid earlier catalog moved the reader')
+        plugin.showInfo=show_info
+        write(fixture.catalog_backup,snapshot)
         setup.check_offline()
         setup.reconnect()
         plugin:onNetworkConnected()
@@ -287,6 +354,7 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         write(evidence..'/checkpoint-previous-version-result.json',Json.encode({
             result='PASS',earlier_epub=true,current_edition_preserved=true,native_page_and_note_restored=true,
             offline_download_search=true,download_hold_action=true,offline_earlier_source_search=true,
+            offline_earlier_navigation=true,
         }))
     end
 end

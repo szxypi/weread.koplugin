@@ -1,7 +1,21 @@
 -- Reload chapter metadata immediately before a cross-file navigation.
 local ReadAccess=require('weread.lib.read_access')
 local Catalog=require('weread.lib.cached_catalog_snapshot')
+local Identity=require('weread.lib.book_file_identity')
 local M={}
+
+function M.document_version(document,book_id)
+    local identity=Identity.read_document(document,book_id)
+    return identity.chapter_count==1 and identity.book_version or nil
+end
+
+function M.earlier_version(book,document_version,file)
+    if document_version and document_version>0 and document_version<Identity.version(book and book.bookVersion)
+        and require('weread.lib.chapter_cache_claim').retained_single(book,file) then
+        return document_version
+    end
+end
+
 function M.native_target(snapshot,direction)
     local ui=snapshot.ui
     local toc=ui.toc
@@ -56,7 +70,7 @@ function M.combined_catalog_positions(book,proof,origin)
     local catalog=book and book.chapters
     if not proof or type(proof.order)~='table' or type(proof.items)~='table'
         or type(catalog)~='table' or #catalog==0 or #catalog>20000 then return nil end
-    local version=require('weread.lib.book_file_identity').version(book.bookVersion or book.book_version)
+    local version=Identity.version(book.bookVersion or book.book_version)
     if version>0 and (proof.book_version or 0)>0 and version~=proof.book_version then return nil end
     local seen,matched,selected,ending,count={},0,nil,nil,0
     for index,row in ipairs(catalog) do
@@ -186,11 +200,13 @@ end
 function M.prepare_adjacent(host,request,expected,stamp)
     local book=ReadAccess.load_cached_book(host.settings,request.book_id)
     if not book or expected and not M.same_book_identity(book,expected.book) then return nil end
-    local catalog,source=Catalog.navigation(host,book,stamp)
+    local earlier=M.earlier_version(book,request.document_version,request.file)
+    if expected and expected.earlier_version~=earlier then return nil end
+    local catalog,source=Catalog.navigation(host,book,stamp,earlier)
     if source==false then return nil end
     local evidence=host:getChapterFileEvidence(book,request.file,request.viewport_path)
     local proof=evidence.combined and evidence.proof
-    local result={identity=M.book_identity(book),catalog=source,file_uid=M.file_chapter_uid(evidence)}
+    local result={identity=M.book_identity(book),catalog=source,file_uid=M.file_chapter_uid(evidence),earlier_version=earlier}
     if proof then result.proof={kind=proof.kind,file_id=proof.file_id,opf_hash=proof.opf_hash} end
     if type(catalog)~='table' or #catalog==0 then
         result.status='order_unavailable';return result
@@ -236,6 +252,7 @@ end
 
 function M.resolve(host,expected,direction)
     if not host or type(expected)~='table' or type(expected.book)~='table'
+        or expected.earlier_version
         or type(expected.book_id)~='string' or type(expected.index)~='number'
         or expected.index%1~=0 or expected.index<1 or (direction~=-1 and direction~=1)
         or not host.settings or type(host.settings.get_book)~='function'

@@ -21,14 +21,14 @@ local function preview(chapters,index)
         next=chapter_id(chapters[index+1])}
 end
 
-function M.start(host, book, viewport, at_end, current, done)
+function M.start(host, book, viewport, at_end, current, done, earlier_version)
     local file=viewport.file
     local stamp=Open.stamp(file)
     if not stamp then return done(nil) end
     local viewport_path=Chapters.combined_viewport_path(viewport)
     local trailing_path=Chapters.combined_trailing_path(viewport)
     return Open.start(host,viewport.ui,current,function()
-        local chapters,source=Catalog.navigation(host,book,Open.stamp)
+        local chapters,source=Catalog.navigation(host,book,Open.stamp,earlier_version)
         local result={has_catalog=chapters~=nil,download_version=source and source.kind=='download' and source.version or nil}
         local evidence=host:getChapterFileEvidence(book,file,viewport_path)
         result.combined=evidence.combined
