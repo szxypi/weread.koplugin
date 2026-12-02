@@ -215,6 +215,12 @@ if offline then
             assert(not sync.pull_job and not interrupted.remote_worker and wire_posts()==before
                 and reader.document:isXPointerInCurrentPage(expected.xpointer),
                 'a second disconnect left the old cloud read active or moved the page')
+            assert(expected.page>2,'the fixture needs another offline page before the reconnected read')
+            reader.rolling:onGotoPage(expected.page-1)
+            local before_reconnect=assert(sync:capture_local(true))
+            assert(not Mapper.same_position(before_reconnect,expected.position)
+                and Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position,expected.position),
+                'offline movement did not leave the original on-disk checkpoint in place')
             offline=false
             local received
             local fetch=sync.fetch_remote_checked
@@ -224,19 +230,27 @@ if offline then
                     return done(remote,...)
                 end)
             end
-            current:onNetworkConnected();pump(reading_cloud)
+            current:onNetworkConnected()
+            assert(Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position,before_reconnect),
+                'reconnection did not checkpoint the page reached offline')
+            pump(reading_cloud)
             local service=current.source_position
             local schedule=service._schedule
             local queued
             service._schedule=function(_,job,delay,task) queued={job,delay,task} end
             reader.rolling:onGotoPage(1)
-            selected_position=assert(sync:checkpoint_local('local_checkpoint'))
+            -- The accelerated scheduler would otherwise run the normal minute
+            -- checkpoint before this cloud read finishes.
+            require('weread.lib.native_account_location').cancel_checkpoint(current)
+            selected_position=assert(sync:capture_local(true))
             selected_xpointer=reader.document:getXPointer()
             pump(function() return received end)
-            assert(sync.pull_job and sync.pull_job.source_wait and sync.state=='pulling'
-                and wire_posts()==before and reader.document:isXPointerInCurrentPage(selected_xpointer)
-                and Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position,selected_position),
-                'the cloud reply compared before the new page had an original text position')
+            assert(sync.pull_job and sync.pull_job.source_wait and sync.state=='pulling',
+                'the cloud reply compared before the new page had an original text position: '..sync.state)
+            assert(wire_posts()==before and reader.document:isXPointerInCurrentPage(selected_xpointer),
+                'waiting for the source wrote to the cloud or moved the page')
+            assert(Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position,before_reconnect),
+                'an unverified source replaced the pending checkpoint before the comparison')
             service._schedule=schedule
             assert(queued and queued[1]==service.job)
             schedule(service,unpack(queued))
@@ -289,6 +303,12 @@ if offline then
         assert(choice.cancel_text == require("weread.lib.plugin_util").tr("Keep KOReader progress"), "reconnect lost conflict choice")
         assert(Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position, selected_position),
             "cloud comparison erased offline movement before a choice")
+        if interrupt_read then
+            local latest=assert(current.settings:get_book(expected.book_id).pending_upload_position.source_position)
+            local source=assert(current.source_position:current())
+            assert(latest.chapter_offset==source.chapter_offset and latest.chapter_uid==source.chapter_uid
+                and latest.raw_sha256==source.raw_sha256,'the comparison did not save the new page’s exact position')
+        end
         assert(wire_posts() == before, "reconnect wrote before the local/cloud decision")
         local function still_pending()
             return Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position, selected_position)

@@ -217,6 +217,7 @@ end
 -- A different EPUB can have the same original chapter with a new spine/path.
 -- Preserve the previous local intent until that source-bound jump succeeds.
 function ProgressSync:begin_file_resume(options)
+    local was_offline=self.offline_open and self.offline_open.was_offline or self.network_disconnected==true or not self.is_online()
     cancel_offline_open(self)
     self:_begin_source_transition('file_resume')
     local id=tostring(self.detect_book() or '')
@@ -244,7 +245,7 @@ function ProgressSync:begin_file_resume(options)
     if not baseline and not local_only then return nil end
     local saved=self.get_book(id) or {}
     local owner=saved.pending_upload_account or saved.recent_read_account
-    local frame={scope=self:_scope(),baseline=copy(baseline),marker=self:_navigation_marker(),
+    local frame={scope=self:_scope(),baseline=copy(baseline),marker=self:_navigation_marker(),was_offline=was_offline,
         had_pending=type(saved.pending_upload_position)=='table' and owner==self:_account_key(),local_only=local_only or nil,
         auth_epoch=self.settings:get('auth_epoch',0),preserve_only=preserve_only or nil,anchor_only=anchor_only or nil,
         missing_weights=(missing_weights or unweighted_combined) or nil,unweighted_combined=unweighted_combined or nil,
@@ -301,7 +302,7 @@ function ProgressSync:finish_file_resume(frame, applied, source_position)
         local scope,nav=self:_scope(),self.navigation_generation
         self.scheduler:scheduleIn(0.1,function()
             if not self.file_resume and self:_session_current(scope) and self.navigation_generation==nav then
-                self:_pull({manual=false})
+                self:_pull({manual=false,reconnect=frame.was_offline==true})
             end
         end)
     end
@@ -1953,13 +1954,21 @@ function ProgressSync:_pull(options)
             if options.manual then self.notify("local_unavailable", { error = reason }) end
             return
         end
-        self:_persist(context.book_id, {
+        local patch={
             last_remote_position = remote,
-            -- A comparison can end without selecting either position.
-            last_local_position = not resume and local_position or nil,
             last_pull_at = self.now(),
             last_sync_error = false,
-        })
+        }
+        if options.reconnect and not resume and scope.account and self.checkpoint_account==scope.account
+            and self.current_book_id==context.book_id then
+            -- Save the page the comparison will show, including any movement
+            -- during the remote read. Dismissing the choice keeps this intent.
+            local ok,saved=pcall(self._checkpoint_position,self,local_position,'network_connected',nil,nil,patch)
+            if not ok or not saved then self:_sync_save_failed(scope,'local_checkpoint_failed');return end
+        else
+            patch.last_local_position=not resume and local_position or nil
+            self:_persist(context.book_id,patch)
+        end
         if CloudState.none(remote.no_chapter) or require('weread.lib.cb_initial_state').none(remote.no_chapter) then
             self:_resolve_initial(local_position,remote,context,options)
         else self:_resolve(local_position, remote, context, options) end
@@ -2146,7 +2155,7 @@ function ProgressSync:on_reader_ready()
             self.state = "unverified"
             return
         end
-        self:_pull({ manual = false })
+        self:_pull({ manual = false, reconnect = opening and opening.was_offline == true })
     end
     if self.checkpoint_account and not self.pending_jump then
         local scope,document=self:_scope(),self.get_document()
@@ -2154,7 +2163,7 @@ function ProgressSync:on_reader_ready()
             and not (self.is_retained_chapter and self.is_retained_chapter()) then
             -- Keep the native starting point even when the catalog is already
             -- available. The first page turn can precede the delayed capture.
-            local opening={scope=scope,document=document,frame=self:_viewport(document)}
+            local opening={scope=scope,document=document,frame=self:_viewport(document),was_offline=not self.is_online()}
             if self.prepare_offline_position then
                 opening.cancel=self.prepare_offline_position(scope.book_id,document,function()
                     if generation~=self.generation or self.offline_open~=opening then return end
@@ -2237,7 +2246,7 @@ function ProgressSync:_moved_during_open(opening,position)
     return chapter and math.floor(opening.fraction*chapter.words)~=position.chapter_offset or false
 end
 
-function ProgressSync:_checkpoint_position(position,reason,source_position,opening)
+function ProgressSync:_checkpoint_position(position,reason,source_position,opening,patch)
     if not position then return end
     local account = self:_account_key()
     if not account or self.checkpoint_account and self.checkpoint_account ~= account then return end
@@ -2260,14 +2269,19 @@ function ProgressSync:_checkpoint_position(position,reason,source_position,openi
         end
         if same then self.dirty=false else self.cb_cloud_view_target=nil end
     end
-    local patch = { last_local_position = position }
+    patch=patch or {}
+    patch.last_local_position=position
     if self.dirty then
         local saved = self.get_book(position.book_id) or {}
-        patch.pending_upload_position = position
-        patch.pending_upload_reason = saved.pending_upload_account == account
-            and saved.pending_upload_reason == "upload_readback_unconfirmed" and "upload_readback_unconfirmed"
-            or reason or "local_checkpoint"
-        patch.pending_upload_account = account
+        local own_pending=saved.pending_upload_account==account and type(saved.pending_upload_position)=='table'
+        -- Reconnecting on the same page must not recreate a missing pending
+        -- position or claim one belonging to another account.
+        if reason~='network_connected' or own_pending or not ProgressReadback.same_intent(saved.last_local_position,position) then
+            patch.pending_upload_position = position
+            patch.pending_upload_reason = saved.pending_upload_account==account and saved.pending_upload_reason=="upload_readback_unconfirmed"
+                and "upload_readback_unconfirmed" or reason or "local_checkpoint"
+            patch.pending_upload_account = account
+        end
     end
     self:_persist(position.book_id, patch)
     cancel_resume_checkpoint(self)
@@ -2362,10 +2376,13 @@ function ProgressSync:on_suspend(source_position)
 end
 
 function ProgressSync:on_network_disconnected()
-    if not self.current_book_id or self.offline_open and not self.local_position then return false end
+    local opening=not self.local_position and self.offline_open
+    if opening then opening.was_offline=true end
+    if self.file_resume then self.file_resume.was_offline=true end
+    if (not self.current_book_id or opening) and not (self.pull_job or self.upload_job or self.active_choice) then return false end
     -- Suspend already saved the live source point before pausing its collector.
     -- A later network event must not replace it with a source-less checkpoint.
-    if self.suspended_at == nil then self:checkpoint_for_lifecycle("network_disconnected") end
+    if self.suspended_at == nil and not opening then self:checkpoint_for_lifecycle("network_disconnected") end
     -- Invalidate cloud work without dropping the reader's cached chapter action.
     self.navigation_generation = self.navigation_generation + 1
     self:_invalidate_pull()
@@ -2380,13 +2397,15 @@ function ProgressSync:on_network_connected(force_choice)
         self._reconnect_while_suspended = true
         return false
     end
-    if self.file_resume or self.reconnect_source_scope or not self.current_book_id
+    if (self.offline_open and not self.local_position) or self.file_resume or self.reconnect_source_scope or not self.current_book_id
         or self.checkpoint_account ~= self:_account_key() then return false end
     if self.pull_retry_task and self.state=='unverified' then return false end
-    if self.lifecycle_checkpoint_pending and not self:checkpoint_for_lifecycle("network_connected") then return false end
+    local checkpoint_retry=self.lifecycle_checkpoint_pending
+    if checkpoint_retry and not self:checkpoint_for_lifecycle("network_connected") then return false end
     if self:_config().pull_on_open ~= true or self.pulling or self.state == "awaiting_choice"
         or self.pending_jump or self:current_source_target() then return false end
     if self.verified and not self.network_disconnected then return false end
+    if self.dirty and not checkpoint_retry and not self:checkpoint_for_lifecycle("network_connected") then return false end
     self.network_disconnected = nil
     self:_clear_verified("network_recheck")
     return self:_pull({ manual = false, reconnect = true, force_choice = force_choice==true })

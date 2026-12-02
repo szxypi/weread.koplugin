@@ -487,6 +487,90 @@ test('imported reconnect asks before using an offline local position',function()
     eq(#f.uploads,0,'reconnect choice bypassed source preparation')
 end)
 
+test('reconnection during reader startup waits and compares the current offline page',function()
+    for _,case in ipairs({'warm','cold','disconnect','manual_only','already_online'}) do
+        local f=cb_manual_fixture();local id=f.source.book_id
+        local online=case=='disconnect' or case=='already_online'
+        f.sync.is_online=function() return online end
+        if case=='manual_only' then f.values.sync.pull_on_open=false end
+        local ready
+        if case=='cold' then
+            f.sync.prepare_offline_position=function(_,_,done)
+                ready=done
+                return function() error('the reconnect cancelled local catalog preparation') end
+            end
+        end
+        f.sync:on_reader_ready()
+        if case=='disconnect' then online=false;f.sync:on_network_disconnected() end
+        if case~='already_online' then
+            f.document.page=46;f.source.chapter_offset=700;f.sync:on_page_update()
+        end
+        online=true
+        eq(f.sync:on_network_connected(),false,'a connection event compared before local startup: '..case)
+        eq(f.sync:on_network_connected(),false,'a repeat connection event compared before local startup: '..case)
+        eq(f.remote_reads,0,'reader startup fetched cloud progress too early: '..case)
+        if ready then
+            assert(f.step())
+            eq(f.remote_reads,0,'waiting for the cached catalog still allowed a remote read')
+            ready()
+        end
+        f.drain()
+        local comparison_expected=case~='manual_only'
+        local choice_expected=comparison_expected and case~='already_online'
+        eq(f.remote_reads,comparison_expected and 1 or 0,'wrong number of startup comparisons: '..case)
+        eq(#f.choices,choice_expected and 1 or 0,'startup lost the reconnect distinction: '..case)
+        if choice_expected then
+            local choice=f.choices[1]
+            eq(choice and choice.local_position.source_position.chapter_offset,700,'startup compared an older point: '..case)
+        end
+        if case~='already_online' then
+            eq(f.values.books[id].pending_upload_position.source_position.chapter_offset,700,
+                'startup did not retain the newest offline point: '..case)
+        end
+        eq(f.prepares+#f.uploads,0,'startup granted cloud write authority: '..case)
+    end
+end)
+
+test('a reconnect during original-text recovery waits for the restored page',function()
+    for _,starts_online in ipairs({false,true}) do
+        local f=cb_manual_fixture()
+        local online=starts_online
+        f.sync.is_online=function() return online end
+        f.sync:on_reader_ready()
+        local frame=assert(f.sync:begin_file_resume())
+        if starts_online then online=false;f.sync:on_network_disconnected() end
+        f.source.chapter_offset=750;f.document.page=45
+        online=true
+        eq(f.sync:on_network_connected(),false,'connection interrupted original-text recovery')
+        eq(f.remote_reads,0,'recovery started an early cloud comparison')
+        eq(f.sync:finish_file_resume(frame,true,f.source),true,'recovery did not finish')
+        f.drain()
+        eq(f.remote_reads,1,'recovery did not resume one comparison')
+        eq(#f.choices,1,'recovery lost the reconnect position choice')
+        local choice=f.choices[1]
+        eq(choice and choice.local_position.source_position.chapter_offset,750,'recovery compared an earlier point')
+        eq(f.prepares+#f.uploads,0,'recovery proceeded without the reader’s choice')
+    end
+end)
+
+test('an early disconnect cancels a manual comparison before local startup',function()
+    local online=true
+    local f=fixture({}, {is_online=function() return online end})
+    local receive
+    f.sync.fetch_remote_checked=function(_,_,_,_,_,callback) receive=callback end
+    f.sync:on_reader_ready()
+    eq(f.sync:sync_now(),true,'the manual read did not start')
+    assert(receive)
+    online=false
+    eq(f.sync:on_network_disconnected(),true,'the early network loss did not cancel the read')
+    eq(f.sync.pull_job,nil,'the abandoned lookup was still current')
+    online=true
+    eq(f.sync:on_network_connected(),false,'the link triggered a second read during startup')
+    receive({book_id='book',chapter_uid='22',chapter_idx=2,chapter_offset=100,percent=20})
+    eq(#f.choices+#f.uploads+#f.jumps,0,'the abandoned lookup changed the reader after reconnect')
+    f.drain()
+end)
+
 test('imported offline progress is compared when network returns during sleep',function()
     local f=cb_manual_fixture();local id=f.source.book_id;local online=false
     f.sync.is_online=function() return online end;f.sync.checkpoint_account=f.sync:_account_key()
@@ -1603,8 +1687,9 @@ test("retries queued for a closed book never pull again", function()
     f.step()
     eq(#f.queue, 1, "retry queued for the open book")
     f.sync:on_close_document()
+    local checks_at_close=online_checks
     f.step()
-    eq(online_checks, 1, "stale retry never reaches the offline check")
+    eq(online_checks, checks_at_close, "stale retry never reaches the offline check")
     eq(#f.queue, 0, "stale retry does not queue another attempt")
 end)
 
@@ -2603,6 +2688,68 @@ test("reconnect restarts an exhausted offline read chain before any upload", fun
     f.choices[1].keep_local()
     eq(#f.uploads, 1, "explicit current local choice uploads once")
     eq(f.values.books.book.pending_upload_position, nil, "acknowledgement clears chosen checkpoint")
+end)
+
+test('reconnect keeps movement before and during the cloud read without a decision',function()
+    local online=true
+    local f=fixture({}, {is_online=function() return online end})
+    f.values.sync.pull_on_open=false
+    f.sync:on_reader_ready();f.drain()
+    f.document.page=40;f.sync:on_page_update()
+    online=false;f.sync:on_network_disconnected()
+    f.document.page=54;f.sync:on_page_update()
+    local saved=f.values.books.book
+    eq(saved.pending_upload_position.percent,40,'offline movement was written before a checkpoint')
+    local receive
+    f.sync.fetch_remote_checked=function(_,_,_,_,_,callback)
+        receive=callback
+        eq(saved.pending_upload_position.percent,54,'remote read began before saving the newer offline page')
+    end
+    f.values.sync.pull_on_open=true
+    online=true
+    eq(f.sync:on_network_connected(),true,'reconnect did not start the comparison')
+    f.document.page=67;f.sync:on_page_update()
+    receive({book_id='book',chapter_uid='22',chapter_idx=2,chapter_offset=100,percent=20})
+    local choice=assert(f.choices[1])
+    eq(choice.local_position.percent,67,'choice did not use the latest page')
+    eq(saved.pending_upload_position.percent,67,'comparison did not save the page it used')
+    choice.dismiss();choice.keep_local();choice.use_remote()
+    eq(saved.pending_upload_position.percent,67,'reopened reader would resume an earlier pending point')
+    eq(#f.uploads+#f.jumps,0,'dismissing read-only progress acted on the cloud or reader')
+end)
+
+test('reconnect storage failure preserves the earlier checkpoint until the newest page can be saved',function()
+    for _,phase in ipairs({'before_read','after_read'}) do
+        local f=fixture({})
+        f.values.sync.pull_on_open=false
+        f.sync:on_reader_ready();f.drain()
+        f.document.page=44;f.sync:on_page_update();f.sync:on_network_disconnected()
+        f.values.sync.pull_on_open=true
+        local saved=f.values.books.book
+        local reads,receive=0
+        f.sync.fetch_remote_checked=function(_,_,_,_,_,callback) reads=reads+1;receive=callback end
+        local remote={book_id='book',chapter_uid='22',chapter_idx=2,chapter_offset=100,percent=20}
+        local persist=f.sync._persist
+        local initial_read=phase=='after_read'
+        if initial_read then eq(f.sync:on_network_connected(),true,'first read was not queued') end
+        f.sync._persist=function(self,id,patch)
+            if patch.last_local_position then error('synthetic storage failure',0) end
+            return persist(self,id,patch)
+        end
+        f.document.page=53;f.sync:on_page_update()
+        if initial_read then receive(remote)
+        else eq(f.sync:on_network_connected(),false,'comparison started with an unsaved page') end
+        eq(reads,initial_read and 1 or 0,'storage failure started another lookup')
+        eq(#f.choices+#f.uploads,0,'storage failure allowed a decision or an upload')
+        eq(saved.pending_upload_position.percent,44,'failed save lost the earlier checkpoint')
+        eq(f.sync.lifecycle_checkpoint_pending,true,'failure did not retain the need to save')
+        f.sync._persist=persist
+        f.document.page=59;f.sync:on_page_update()
+        eq(f.sync:on_network_connected(),true,'recovered storage did not allow a comparison')
+        eq(saved.pending_upload_position.percent,59,'recovered storage used a stale page')
+        receive(remote)
+        eq(#f.choices,1,'recovered storage did not offer the current decision')
+    end
 end)
 
 test("network loss revokes queued writes and old conflict decisions", function()
