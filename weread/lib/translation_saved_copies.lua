@@ -49,8 +49,8 @@ local function row(raw)
     if value.row and value.row>0 and value.row<=9007199254740991 and valid(value) then return value end
 end
 
--- The visitor can stop once the requested page has enough valid copies.
--- Missing files and corrupt records do not count toward the page size.
+-- The visitor controls the page boundary and verifies files separately.
+-- Structurally invalid registrations are skipped before calling it.
 function M.visit(library,account,before,path,visit)
     if not account or library:accountKey()~=account then return false end
     local db=library:openRead()

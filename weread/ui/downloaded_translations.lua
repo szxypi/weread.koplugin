@@ -48,19 +48,22 @@ local function matches(value,terms,fold)
 end
 
 local function scan(host,account,before,query)
-    local items={}
+    local items,examined,unavailable_count={},0,0
+    local last_row,next_page
     local needle=Search.prepare(query)
     local terms=needle and Search.terms(needle)
     local fold=terms and Search.cached_fold()
     if Store.visit(host.library_db,account,before,nil,function(value)
         if terms and not matches(value,terms,fold) then return end
+        -- Page by registrations so unavailable files count once and a batch
+        -- cannot open more than PAGE_SIZE archives looking for readable copies.
+        if examined==PAGE_SIZE then next_page=last_row;return false end
+        examined=examined+1
+        last_row=value.row
         local ok,copy=pcall(verify,value)
-        if ok and copy then items[#items+1]=copy end
-        return #items<=PAGE_SIZE
+        if ok and copy then items[#items+1]=copy else unavailable_count=unavailable_count+1 end
     end) then
-        local next_page
-        if #items>PAGE_SIZE then next_page=items[PAGE_SIZE].row;items[PAGE_SIZE+1]=nil end
-        return {copies=items,after=next_page}
+        return {copies=items,after=next_page,unavailable=unavailable_count}
     end
 end
 
@@ -136,9 +139,20 @@ function M.open(host,view,current)
     local function idle()
         return ready() and not host.busy_message and not host._cached_chapter_open
     end
+    local function page_scope()
+        if not menu then return ready end
+        local page,items=menu.page,menu.item_table
+        return function()
+            return ready() and menu.page==page and menu.item_table==items
+        end
+    end
     local function render(result,state,batch)
         local items={}
         if batch>1 then items[1]={text=_('Previous results'),key='previous',batch=batch-1} end
+        if result.unavailable>0 then
+            items[#items+1]={text=T(_('Unavailable translated copies in this batch: %1'),result.unavailable),
+                key='unavailable',unavailable=true}
+        end
         for _index,copy in ipairs(result.copies) do
             local name=copy.path:match('[^/]+$')
             local text=copy.title~='' and copy.title or name
@@ -172,18 +186,28 @@ function M.open(host,view,current)
         end
         menu=host:showList(_('Downloaded translations'),items,nil,{left_icon='appbar.search',subtitle=state.query,
             on_choice=function(item)
-                if not idle() or not item.idx or menu.item_table[item.idx]~=item then return end
+                if not idle() or not item.idx or menu.item_table[item.idx]~=item or menu:getPageNumber(item.idx)~=menu.page then return end
                 if item.batch then load(shown,item.batch);return end
+                if item.unavailable then
+                    host:showInfo(_('Restore the translated EPUB at its saved location, or download its translation again from the original book.'))
+                    return
+                end
                 local copy=item.copy
                 if not copy then return end
-                work(menu,ready,function() return selection(host,account,copy) end,function(found)
+                local selected=page_scope()
+                work(menu,selected,function() return selection(host,account,copy) end,function(found)
                     if type(found)~='table' or type(found.path)~='string' or type(found.stamp)~='string'
                         or Open.stamp(found.path)~=found.stamp then unavailable(host);return end
-                    open_verified(host,account,scope,found,ready)
+                    open_verified(host,account,scope,found,selected)
                 end)
             end,
         })
         if not menu then return end
+        local goto_page=menu.onGotoPage
+        menu.onGotoPage=function(widget,page,...)
+            if widget.page~=page then Open.cancel(host,widget) end
+            return goto_page(widget,page,...)
+        end
         local closed=menu.onCloseWidget
         menu.onCloseWidget=function(widget,...)
             widget._shelf_closed=true
@@ -223,8 +247,10 @@ function M.open(host,view,current)
             shown.positions[shown.batch]={page=menu.page,key=focus and focus.entry and focus.entry.key}
         end
         local before,query=state.cursors[batch],state.query
-        return work(menu or view,ready,function() return scan(host,account,before,query) end,function(result)
-            if type(result)~='table' or type(result.copies)~='table' then unavailable(host);return end
+        return work(menu or view,page_scope(),function() return scan(host,account,before,query) end,function(result)
+            if type(result)~='table' or type(result.copies)~='table' or type(result.unavailable)~='number' then
+                unavailable(host);return
+            end
             render(result,state,batch)
         end)
     end
