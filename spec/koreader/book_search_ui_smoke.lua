@@ -185,6 +185,9 @@ if renewal_test or offline_fallback or many_results then
 end
 if offline_fallback then
     local _=require('weread.lib.i18n').tr
+    wait(function() return plugin.progress_sync.current_book_id==book_id end)
+    local startup_notice=UI:getTopmostVisibleWidget()
+    if startup_notice and startup_notice~=reader then UI:close(startup_notice) end
     local network_before=tonumber(network[0])
     plugin.isNetworkOnline=function() return false end;plugin.isNetworkConnected=plugin.isNetworkOnline
     assert(plugin:showEndOfBookDialog(book_id))
@@ -203,7 +206,26 @@ if offline_fallback then
     plugin:cancelBookSearch()
 
     plugin.isNetworkOnline=function() return true end;plugin.isNetworkConnected=plugin.isNetworkOnline
-    assert(require('weread.ui.book_search').open(plugin,book_id,chapters))
+    local Search=require('weread.ui.book_search')
+    local original_searches=count('/web/book/search_v2')
+    control{match='/web/book/search_v2',times=2,status=401,web_renewal_mode='rotate'}
+    assert(Search.open(plugin,book_id,chapters))
+    local expired=assert(plugin._book_search_owner)
+    expired.input:setInputText('amberneedle');expired.input.buttons[1][2].callback()
+    wait(function() return plugin._cached_book_search_owner and plugin._cached_book_search_owner.input end)
+    cached=assert(plugin._cached_book_search_owner)
+    assert(cached.online_owner==expired and cached.input:getInputText()=='amberneedle'
+        and count('/web/book/search_v2')==original_searches+2 and count('/web/login/renewal')==1,
+        'failed initial search did not offer its query locally after one renewal')
+    local before_local=tonumber(network[0])
+    cached.input.buttons[1][2].callback();wait(function() return cached.finished and not cached.job end)
+    assert(#cached.value==2 and tonumber(network[0])==before_local,'login fallback missed results or used network')
+    cached.menu:onClose()
+    assert(plugin._book_search_owner==expired and expired.state.pages==0 and UI:getTopmostVisibleWidget()==expired.menu,
+        'closing downloaded results did not return to the original online query')
+    plugin:cancelBookSearch()
+
+    assert(Search.open(plugin,book_id,chapters))
     local owner=assert(plugin._book_search_owner);owner.input:setInputText('amberneedle');owner.input.buttons[1][2].callback()
     wait(function() return owner.state and owner.state.pages==1 and not owner.job end)
     assert(#owner.value==1 and not owner.state.finished)
@@ -231,7 +253,7 @@ if offline_fallback then
     local anchor=assert(reader.document:getXPointer())
     owner.menu:onMenuSelect(items[1])
     wait(function() return owner.recovery and network[1]==1 end)
-    assert(count('/web/login/renewal')==1 and plugin.web_renewal.store:read().phase=='pending')
+    assert(count('/web/login/renewal')==2 and plugin.web_renewal.store:read().phase=='pending')
     local pid=assert(plugin.web_renewal.worker.job).pid
     before_disconnect=tonumber(network[0]);warned=false
     plugin.isNetworkOnline=function() return false end;plugin.isNetworkConnected=plugin.isNetworkOnline
@@ -242,7 +264,7 @@ if offline_fallback then
         'disconnect during renewal discarded the result or changed the reading page')
     wait(function() return require('ffi/util').isSubProcessDone(pid) end)
     auth.run=original_run
-    assert(plugin.web_renewal.store:read().phase=='pending' and count('/web/login/renewal')==1,
+    assert(plugin.web_renewal.store:read().phase=='pending' and count('/web/login/renewal')==2,
         'disconnect replayed or erased the unconfirmed renewal')
     warning=UI:getTopmostVisibleWidget();if warning and warning~=owner.menu then UI:close(warning) end
     local fallback
@@ -258,7 +280,8 @@ if offline_fallback then
         and UI:getTopmostVisibleWidget()==owner.menu,'closing downloaded results did not restore the original disconnected list')
     plugin:cancelBookSearch()
     print('\nWEREAD_BOOK_SEARCH_UI='..require('json').encode({result='PASS',offline_entry=true,disconnect_fallback=true,
-        cloud_results_preserved=true,offline_results=2,offline_network_requests=0,renewal_pending_preserved=true}))
+        cloud_results_preserved=true,offline_results=2,offline_network_requests=0,renewal_pending_preserved=true,
+        expired_login_fallback=true}))
     os.exit(0)
 end
 local last_info

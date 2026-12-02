@@ -17,10 +17,17 @@ local function close_view(host,key)
     local widget=host[key];host[key]=nil
     if widget then UIManager:close(widget) end
 end
-function M.cancel(host)
+local function retain_draft(host,job)
+    if job.account and not job.saved_book then
+        host._reader_link_draft={account=job.account,input=job.input,page=job.page}
+    end
+end
+function M.cancel(host,completed)
     local job=host.reader_link_context;host.reader_link_context=nil
     if not job then return end
+    if not completed then retain_draft(host,job) end
     if host.reader_link_worker then host.reader_link_worker:cancel() end
+    if job.renewal_request then require('weread.ui.web_renewal').cancel(host,job.renewal_request) end
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
 end
 local function cancel_list(host)
@@ -74,6 +81,8 @@ local function show_input(host,value,page)
     local dialog
     local function dismiss()
         if host._reader_link_input~=dialog then return false end
+        local draft=host._reader_link_draft
+        if draft and draft.account==owner.account and same_scope(host,owner) then host._reader_link_draft=nil end
         close_view(host,'_reader_link_input');return true
     end
     dialog=require('ui/widget/inputdialog'):new{
@@ -91,7 +100,9 @@ local function show_input(host,value,page)
 end
 function M.input(host,page)
     host:closeWeReadUI()
-    show_input(host,nil,page)
+    local draft=host._reader_link_draft
+    if draft and draft.account==account(host) then show_input(host,draft.input,page or draft.page)
+    else show_input(host,nil,page) end
 end
 local function restore(host,job,message)
     if host._weread_suspended or not same_scope(host,job) then return end
@@ -100,14 +111,15 @@ local function restore(host,job,message)
     else
         show_input(host,job.input,job.page)
     end
-    host:showTransientInfo(_(message),2)
+    if message then host:showTransientInfo(message,2) end
 end
 function M.network_disconnected(host)
     local job=host.reader_link_context
     if not job then return end
+    local current=job.current_access()
     M.cancel(host)
-    if Link.matches(host.settings,job.access) then
-        restore(host,job,'Reader link verification was interrupted. Try again when connected.')
+    if current then
+        restore(host,job,_('Reader link verification was interrupted. Try again when connected.'))
     end
 end
 function M.start(host,input,refresh,page)
@@ -115,12 +127,15 @@ function M.start(host,input,refresh,page)
     local url=Link.canonical(input)
     if not url then host:showInfo(_('Use a standard HTTPS WeRead book reading link.'));return false end
     local job=scope(host)
+    local draft=host._reader_link_draft
+    if not refresh and draft and draft.account==job.account then host._reader_link_draft=nil end
     local cached=job.account and storage(host):find(url)
     if cached and not refresh then return open_record(host,cached,job,page) end
     job.saved_book=cached and cached.metadata.bookId
     job.input,job.page=input,page or 0
     if not NetworkLink.available(host) then
-        restore(host,job,'Connect to verify this reader link.')
+        retain_draft(host,job)
+        restore(host,job,_('Connect to verify this reader link.'))
         return false
     end
     if not job.account then host:requireLogin(true,false);return false end
@@ -132,40 +147,108 @@ function M.start(host,input,refresh,page)
         end) end
         return false
     end
-    job.access=access;job.started=os.time()
+    local settings=host.settings
+    local ticket,protection=settings:get('wr_ticket',''),settings:get('wr_wrpa','')
+    job.started=os.time()
     host.reader_link_context=job
-    local function current()
+    local function current_view()
         local age=os.time()-job.started
-        return host.reader_link_context==job and owns(host,job) and Link.matches(host.settings,access) and age>=0 and age<=120
+        return host.reader_link_context==job and host.settings==settings and owns(host,job) and age>=0 and age<=120
     end
-    host:showBusy(_('Importing reader link...'),function() if host.reader_link_context==job then M.cancel(host) end end)
-    job.busy=host.busy_message
+    function job.current_access()
+        return current_view() and Link.matches(settings,access)
+            and settings:get('wr_ticket','')==ticket and settings:get('wr_wrpa','')==protection
+    end
+    local function show_busy(message)
+        host:showBusy(message,function()
+            if host.reader_link_context~=job then return end
+            local current=job.current_access()
+            M.cancel(host)
+            if current then restore(host,job) end
+        end)
+        job.busy=host.busy_message
+    end
     local function failed(message)
         if host.reader_link_context~=job then return end
         M.cancel(host)
-        restore(host,job,message or 'Could not verify this reader link. Saved links are kept.')
+        restore(host,job,message or _('Could not verify this reader link. Saved links are kept.'))
     end
+    show_busy(_('Importing reader link...'))
     if not host.reader_link_worker then
         local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{scheduler=UIManager,codec=host.client,max_bytes=256*1024} end)
         if not ok then failed();return false end
         host.reader_link_worker=worker
     end
-    local ok,started=pcall(host.reader_link_worker.start,host.reader_link_worker,function()
-        local valid,record=pcall(Link.fetch,host.client,url,access)
-        return valid and record or {error='unavailable'}
-    end,function(record)
-        if not current() then if host.reader_link_context==job then M.cancel(host) end return end
-        local valid,bounded=pcall(Link.record,record)
-        if not valid or bounded.reader_url~=url then failed();return end
-        if not storage(host):put(bounded) then
-            failed('Could not save this reader link. Check storage and try again.');return
+    local launch
+    local function recover_web()
+        if job.renewal_attempted then failed();return end
+        local Auth=require('weread.lib.web_authorization')
+        local captured,original=pcall(Auth.capture,settings)
+        if not captured then failed();return end
+        local api_key=settings:get('api_key','')
+        job.renewal_attempted=true
+        local Renewal=require('weread.ui.web_renewal')
+        local function same_authorization_owner()
+            return current_view() and settings:auth_scope_matches(original.scope) and settings:get('api_key','')==api_key
         end
-        bounded.imported_at=os.time()
-        M.cancel(host)
-        if open_record(host,bounded,job,job.page) then host:showTransientInfo(_('Reader link saved on this device.'),2) end
-    end)
-    if not ok or not started then failed();return false end
-    return true
+        show_busy(_('Renewing WeRead login…\nTap or press a key to cancel.'))
+        local waiting=true
+        local called,started,request=pcall(Renewal.run,host,{
+            is_current=function() return same_authorization_owner() and NetworkLink.available(host) end,
+            expected_revision=original.revision,
+        },function(success,receipt)
+            if not waiting or host.reader_link_context~=job then return end
+            waiting=false
+            job.renewal_request=nil
+            if not same_authorization_owner() then M.cancel(host);return end
+            if not success then
+                if not NetworkLink.available(host) then M.network_disconnected(host)
+                elseif receipt=='session_changed' then M.cancel(host)
+                else failed(Renewal.error_text(receipt)) end
+                return
+            end
+            local verified,fresh=pcall(Auth.capture,settings)
+            if not verified or type(receipt)~='table' or fresh.revision~=receipt.revision
+                or fresh.scope.vid~=original.scope.vid or fresh.scope.epoch~=original.scope.epoch then
+                M.cancel(host);return
+            end
+            access=Link.capture(settings)
+            if not access or not access.web then M.cancel(host);return end
+            ticket,protection=fresh.wr_ticket,fresh.wr_wrpa
+            if not NetworkLink.available(host) then M.network_disconnected(host);return end
+            show_busy(_('Importing reader link...'))
+            launch()
+        end)
+        if not waiting then return end
+        if called and started and request and host.reader_link_context==job then job.renewal_request=request
+        elseif called and started and request then Renewal.cancel(host,request)
+        else failed(Renewal.error_text(called and request or 'renewal_unconfirmed')) end
+    end
+    launch=function()
+        local pending=true
+        local selected=access
+        local ok,started=pcall(host.reader_link_worker.start,host.reader_link_worker,function()
+            local valid,record=pcall(Link.fetch,host.client,url,selected)
+            return valid and record or {web_expired=record=='reader_link/web_http_401'}
+        end,function(record)
+            if not pending or host.reader_link_context~=job then return end
+            pending=false
+            if not job.current_access() then M.cancel(host);return end
+            if not NetworkLink.available(host) then M.network_disconnected(host);return end
+            if type(record)=='table' and record.web_expired==true then recover_web();return end
+            local valid,bounded=pcall(Link.record,record)
+            if not valid or bounded.reader_url~=url or job.saved_book and bounded.metadata.bookId~=job.saved_book then failed();return end
+            if not storage(host):put(bounded) then
+                failed(_('Could not save this reader link. Check storage and try again.'));return
+            end
+            bounded.imported_at=os.time()
+            M.cancel(host,true)
+            if open_record(host,bounded,job,job.page) then host:showTransientInfo(_('Reader link saved on this device.'),2) end
+        end)
+        if not ok or not started then failed();return false end
+        return true
+    end
+    return launch()
 end
 local function menu(host,key,title,rows)
     local widget=host:showList(title,rows)

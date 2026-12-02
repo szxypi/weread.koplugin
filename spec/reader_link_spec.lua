@@ -31,7 +31,7 @@ local function fixture()
         values.requests[#values.requests+1]=options
         options.sink(values.oversize and string.rep('x',4*1024*1024+1) or html)
         if values.switch then values.valid=false end
-        return '',values.code,{}
+        return '',values.code,values.headers or {}
     end
     return client,values
 end
@@ -41,14 +41,18 @@ local request=values.requests[1]
 expect(imported.metadata.bookId==id and #values.requests==1 and request.url==url,'canonical Reader GET changed')
 expect(request.sensitive and request.skip_cookie and request.persist_response_cookies==false
     and request.headers.Cookie:find('synthetic-link-cookie',1,true) and not request.headers.Authorization,'read access escaped captured cookie boundary')
-for _,code in ipairs({301,302,401,429,503}) do
-    client,values=fixture();values.code=code
-    expect(not pcall(Link.fetch,client,url) and #values.requests==1,'HTTP failure followed or retried')
+for _,code in ipairs({301,302,303,307,308,401,403,429,503}) do
+    client,values=fixture();values.code=code;values.headers={location='https://evil.test/login'}
+    local ok,reason=pcall(Link.fetch,client,url)
+    expect(not ok and reason==(code==401 and 'reader_link/web_http_401' or 'reader_link/unavailable')
+        and #values.requests==1,'HTTP failure followed, retried or misclassified')
 end
-client,values=fixture();values.switch=true
-expect(not pcall(Link.fetch,client,url),'changed credentials accepted response')
-client,values=fixture();values.oversize=true
-expect(not pcall(Link.fetch,client,url),'oversized reader accepted')
+client,values=fixture();values.switch=true;values.code=401
+local ok,reason=pcall(Link.fetch,client,url)
+expect(not ok and reason=='reader_link/session_changed','outdated request triggered recovery')
+client,values=fixture();values.oversize=true;values.code=401
+ok,reason=pcall(Link.fetch,client,url)
+expect(not ok and reason=='reader_link/unavailable','oversized reader was accepted as authorization expiry')
 client,values=fixture()
 expect(not pcall(Link.fetch,client,'https://evil.test') and #values.requests==0,'invalid URL performed HTTP')
 print(('reader_link_spec: %d checks'):format(checks))

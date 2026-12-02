@@ -92,6 +92,60 @@ assert(Store.rebind_copy(library,settings,scope,duplicate,entry,rebound,live))
 local new=assert(Store.read(library,settings,scope,entry,live));assert(Store.remove(library,settings,scope,entry,new,live))
 assert(not Store.read(library,settings,scope,entry,live),'confirmed reminder not removed')
 assert(next(estimates({'42'}))==nil,'removing the reminder kept its estimate')
+do
+    local other_copy={};for key,value in pairs(duplicate) do other_copy[key]=value end
+    other_copy.file_id=string.rep('f',64)
+    assert(Store.save(library,settings,scope,entry,'/former',live,nil,26))
+    local function projected(raw)
+        for _,row in ipairs(positions(owner)) do
+            row.kind='reminder'
+            local record=Store.resume_position(library,settings,scope,row,live)
+            if record and record.file_id==raw.file_id then return row end
+        end
+    end
+    local stale=assert(projected(entry))
+    local current=assert(Store.read(library,settings,scope,entry,live))
+    assert(Store.save(library,settings,scope,entry,'/updated',live,current,27))
+    assert(Store.save(library,settings,scope,other_copy,'/different-copy',live,nil,48))
+    local row=assert(projected(entry))
+    assert(not Store.remove_saved_position(library,settings,scope,stale,live),'old list row deleted a newer reminder')
+    assert(not Store.remove_saved_position(library,settings,scope,foreign,live),'foreign list row removed a reminder')
+    for _,kind in ipairs({'pending','review','unsent'}) do
+        row.kind=kind
+        assert(not Store.remove_saved_position(library,settings,scope,row,live),'non-reminder allowed removal')
+    end
+    row.kind='reminder'
+    active={vid=scope.vid,epoch=scope.epoch+1}
+    assert(not Store.remove_saved_position(library,settings,scope,row,live),'old sign-in could remove a reminder')
+    active=scope
+    local acquire=cache.acquire
+    cache.acquire=function(_,account,book_id)
+        assert(account==scope.vid and book_id==entry.book_id,'lease attempted against the wrong account or book')
+        return nil,'busy'
+    end
+    assert(not Store.remove_saved_position(library,settings,scope,row,live),'a busy book did not retain its reminder')
+    local owned,released=true,false
+    cache.acquire=function()
+        return {owns=function() return owned end,release=function() released=true end}
+    end
+    calls=0
+    assert(not Store.remove_saved_position(library,settings,scope,row,function()
+        calls=calls+1
+        if calls==4 then owned=false end
+        return true
+    end) and released,'lost lease did not roll the removal back and release its descriptor')
+    cache.acquire=acquire
+    assert(assert(Store.read(library,settings,scope,entry,live)).xpointer=='/updated')
+    local competing=helper.connect(path);competing:exec('BEGIN IMMEDIATE')
+    assert(not Store.remove_saved_position(library,settings,scope,row,live),'concurrent database writer was ignored')
+    competing:exec('ROLLBACK');competing:close()
+    assert(Store.remove_saved_position(library,settings,scope,row,live),'missing cache prevented an exact removal')
+    assert(not Store.read(library,settings,scope,entry,live) and Store.read(library,settings,scope,other_copy,live))
+    assert(estimates({'42'})['42']==48,'removing a reminder deleted the other copy estimate')
+    assert(not Store.remove_saved_position(library,settings,scope,row,live),'duplicate callback removed another record')
+    assert(Store.remove_saved_position(library,settings,scope,assert(projected(other_copy)),live))
+    assert(#positions(owner)==0 and next(estimates({'42'}))==nil,'removed reminder remained in the inventory')
+end
 assert(not Store.save(library,settings,scope,entry,'bad\nanchor',live),'invalid pointer saved')
 assert(Store.save(library,settings,scope,entry,'/valid',live))
 db=helper.connect(path)

@@ -74,7 +74,8 @@ return function(plugin,count,flush_tasks,home,pump,active)
         'offline submission lost the pasted address or launched another request')
     close_info();connected=true
 
-    control{match='/web/reader/',times=0,delay=0.3}
+    local renewals=count('/web/login/renewal')
+    control{match=route,times=1,status=401,delay=0.3,web_renewal_mode='rotate'}
     local before=count(route)
     input.buttons[1][2].callback()
     assert(not plugin._reader_link_input and plugin.reader_link_context and plugin.reader_link_worker.job,'native input did not hand off to worker')
@@ -88,7 +89,10 @@ return function(plugin,count,flush_tasks,home,pump,active)
     local saved=assert(store:get(id))
     assert(saved.reader_url==url and saved.metadata.token==nil and saved.metadata.psvts==nil
         and saved.metadata.progress==nil and saved.metadata.bookVersion==nil,'import stored reader session or positions')
-    assert(plugin._book_detail_view and count('/web/reader/'..Protocol.e(id))==before+1,'import did not open native detail or duplicated metadata HTTP')
+    assert(plugin._book_detail_view and count(route)==before+2 and count('/web/login/renewal')==renewals+1,
+        'import did not open native detail after one Web renewal and one retry of the original link')
+    assert(require('weread.lib.web_authorization').capture(settings).cookies.wr_skey=='XXXrenewed-native',
+        'reader-link recovery did not save verified authorization before retrying')
     local live=settings:get_book(id)
     -- The imported list owns its canonical URL; metadata never replaces the
     -- reading session URL in the latest per-book checkpoint.
@@ -96,7 +100,7 @@ return function(plugin,count,flush_tasks,home,pump,active)
         and live.pending_upload_position.percent==84 and live.cached_chapters['1']==kept_path,
         'import replaced current local reading or download state')
     close_info();UIManager:forceRePaint();Screen:shot(home..'/../evidence/reader-link-imported-detail.png')
-    control{match='',times=0,delay=0}
+    control{match='',times=0,delay=0,web_renewal_mode='plain'}
 
     -- Reopen with a new Settings/SQLite instance; cached import works offline.
     local reopened=Store:new(Library:new(Settings:new()),client)
@@ -104,7 +108,7 @@ return function(plugin,count,flush_tasks,home,pump,active)
     connected=false
     plugin:showImportedBooks();choose(await_list(),saved.metadata.title)
     choose(plugin._reader_link_actions,'Open book')
-    assert(plugin._book_detail_view and count('/web/reader/'..Protocol.e(id))==before+1,'offline reopen fetched the reader')
+    assert(plugin._book_detail_view and count(route)==before+2,'offline reopen fetched the reader')
     plugin:closeWeReadUI();connected=true
 
     -- Disconnecting during refresh restores the original actions and the saved entry.
@@ -124,12 +128,17 @@ return function(plugin,count,flush_tasks,home,pump,active)
     assert(plugin._book_detail_view and count(route)==offline_before,'opening an imported book after disconnect requested HTTP')
     plugin:closeWeReadUI();connected=true
 
-    -- A failed refresh and dismissal preserve the saved entry.
-    control{match='/web/reader/',times=1,status=429,delay=0}
-    assert(require('weread.ui.reader_link').start(plugin,url,true))
-    pump(function() return not plugin.reader_link_context end)
-    assert(store:get(id).imported_at==imported_at and plugin._reader_link_actions and not plugin._book_detail_view,
-        '429 replaced the stored import or lost its actions')
+    -- HTTP 401 retries once. Other failures and dismissal preserve the saved entry.
+    for _,status in ipairs({401,403,429}) do
+        local reads=count(route);renewals=count('/web/login/renewal')
+        control{match=route,times=status==401 and -1 or 1,status=status,delay=0}
+        assert(require('weread.ui.reader_link').start(plugin,url,true))
+        pump(function() return not plugin.reader_link_context end)
+        assert(count(route)==reads+(status==401 and 2 or 1) and count('/web/login/renewal')==renewals+(status==401 and 1 or 0)
+            and store:get(id).imported_at==imported_at and plugin._reader_link_actions and not plugin._book_detail_view,
+            'failed refresh misclassified HTTP status or lost the saved entry or actions')
+        close_info()
+    end
     close_info();control{match='/web/reader/',times=0,delay=0.5}
     assert(require('weread.ui.reader_link').start(plugin,url,true))
     plugin.busy_message:onTapClose()
@@ -290,10 +299,12 @@ return function(plugin,count,flush_tasks,home,pump,active)
     plugin:closeWeReadUI();plugin.isNetworkOnline=online;plugin.isNetworkLinkAvailable=link
     local current=settings:get('books',{});current[id]=old_book;settings:set('books',current);settings:flush()
     local report={result='PASS',synthetic_only=true,native_input=true,background_http=true,same_link_identity=true,
+        web_expiry_one_renewal=true,retry_same_canonical_get=true,repeat_401_no_replay=true,other_http_no_renewal=true,
         filtered_metadata=true,offline_reopen=true,disconnect_input_restored=true,disconnect_refresh_restored=true,
         sqlite_reopen=true,account_isolated=true,pagination=true,offline_search=true,search_offline_requests=0,
         existing_local_state_preserved=true,rate_no_retry=true,dismiss_cancelled=true,cookie_change_rejected=true,
         suspend_cancelled=true,account_cancelled=true,corrupt_row_skipped=true,cache_row_identity_checked=true,stale_remove_confirmation_rejected=true,local_remove_only=true,reading_writes=0}
     local file=assert(io.open(home..'/../evidence/reader-link.json','w'));file:write(client:json_encode(report));file:close()
     print('PASS: Reader-link native input -> background HTTP -> identity/metadata -> per-account SQLite -> offline details/list/pagination/local remove; cancel/auth/suspend/stale prompt guards')
+    print('PASS: Reader-link Web 401 -> verified renewal -> same canonical GET once; repeat 401, 403 and 429 preserve the saved entry')
 end

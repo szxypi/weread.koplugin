@@ -343,9 +343,10 @@ fetch_page=function(host,owner,recovered)
             M.cancel(host);host:showInfo(_('WeRead login changed. Search again.'));return
         end
         if owner.state~=previous then return end
-        if type(value)=='table' and value.reason=='web_http_401' and value.page==nil
+        local failed_page=type(value)=='table' and value.page==nil
             and type(value.state)=='table' and value.state.book==owner.id and value.state.keyword==owner.keyword
-            and value.state.pages==previous.pages and not recovered and owner.recovery_state~=previous then
+            and value.state.pages==previous.pages
+        if failed_page and value.reason=='web_http_401' and not recovered and owner.recovery_state~=previous then
             if not NetworkLink.available(host) then offline_search(host,owner);return end
             local renewal=require('weread.ui.web_renewal')
             owner.recovery_state=previous
@@ -362,7 +363,10 @@ fetch_page=function(host,owner,recovered)
                 if not current(host,owner) or owner.state~=previous then M.cancel(host);return end
                 if not NetworkLink.available(host) then offline_search(host,owner);return end
                 if reason=='session_changed' then M.cancel(host);return end
-                if not ok then offer_downloaded(host,owner);host:showInfo(renewal.error_text(reason));return end
+                if not ok then
+                    if try_downloaded(host,owner) then return end
+                    offer_downloaded(host,owner);host:showInfo(renewal.error_text(reason));return
+                end
                 local fresh=Access.capture(host.settings)
                 if not fresh or not fresh.web then M.cancel(host);host:showInfo(_('WeRead login changed. Search again.'));return end
                 fetch_page(host,owner,true)
@@ -370,7 +374,9 @@ fetch_page=function(host,owner,recovered)
             if owner.recovery==recovery then
                 if called and started then recovery.request=request
                 else
-                    stop_recovery(host,owner);offer_downloaded(host,owner)
+                    stop_recovery(host,owner)
+                    if try_downloaded(host,owner) then return end
+                    offer_downloaded(host,owner)
                     host:showInfo(renewal.error_text(called and request or 'unavailable'))
                 end
             elseif called and started then renewal.cancel(host,request) end
@@ -380,9 +386,10 @@ fetch_page=function(host,owner,recovered)
             or type(value.state)~='table' or value.state.book~=owner.id or value.state.keyword~=owner.keyword
             or value.state.pages~=previous.pages+1 or #value.page.hits>1000 then
             local reason=type(value)=='table' and value.reason
-            if reason=='network_unavailable' and try_downloaded(host,owner) then return end
+            local login_unavailable=reason=='web_http_401' or reason=='web_expired'
+            if (failed_page and login_unavailable or reason=='network_unavailable') and try_downloaded(host,owner) then return end
             local message=reason=='rate_limited' and 'Search requests are temporarily limited. Wait and try again. Existing results are kept.'
-                or (reason=='web_http_401' or reason=='web_expired')
+                or login_unavailable
                     and 'The search login is unavailable. Check your login and try again. Existing results are kept.'
                 or 'Could not search this book. Check the network and try again.'
             offer_downloaded(host,owner);host:showInfo(_(message));return

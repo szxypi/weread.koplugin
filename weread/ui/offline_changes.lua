@@ -155,8 +155,9 @@ local function searchable(host,menu,label,ready,build)
             local terms=Search.terms(needle)
             matches=function(book) return Search.matches(book,needle,terms,normalize) end
         end
-        menu.itemnumber=position and position.focus
-        menu:switchItemTable(nil,build(matches),position and (position.focus or position.first),nil,query)
+        local items=build(matches)
+        menu.itemnumber=position and position.focus and math.min(position.focus,#items)
+        menu:switchItemTable(nil,items,position and (menu.itemnumber or position.first),nil,query)
         menu.itemnumber=nil
     end
     local function prompt()
@@ -188,9 +189,14 @@ local function searchable(host,menu,label,ready,build)
         menu.key_events.OfflineBookSearch={{'Menu'}}
     end
     menu.onOfflineBookSearch=prompt
-    return function()
-        unfiltered=nil
-        render()
+    return function(position,removed_index)
+        if not position then
+            unfiltered=nil
+        elseif unfiltered and removed_index then
+            if unfiltered.first>removed_index then unfiltered.first=unfiltered.first-1 end
+            if unfiltered.focus and unfiltered.focus>removed_index then unfiltered.focus=unfiltered.focus-1 end
+        end
+        render(position)
     end,prompt
 end
 
@@ -302,22 +308,64 @@ function M.show(host)
                 if result.partial then
                     items[#items+1]={text=_('Could not read some saved reading positions.'),select_enabled=false}
                 end
+                if #items==0 then return status_row('No saved reading positions need attention.') end
                 return items
             end
-            local child
-            local function child_current() return child and scoped() and Popup.current(menu,child) and not child._shelf_closed end
+            local child,refresh
+            local function child_open()
+                return child and active() and Popup.current(menu,child) and not child._shelf_closed
+            end
+            local function child_current() return child_open() and host.settings:auth_scope_matches(owner.scope) end
+            local function owns_selection(item)
+                return child_open() and item.position and child.item_table[item.position_index]==item
+            end
+            local function confirm_remove(ConfirmBox,item)
+                local row=item.position
+                local confirm
+                local function confirming() return owns_selection(item) and Popup.current(child,confirm) end
+                confirm=ConfirmBox:new{keep_dialog_open=true,
+                    text=item.text..'\n'..format_position(row)..'\n\n'
+                        .._('Remove this offline position reminder? The local reading page and cloud position will not change.'),
+                    ok_text=_('Remove reminder'),cancel_text=_('Keep reminder'),ok_callback=function()
+                        if not confirming() then return end
+                        local removed=require('weread.lib.native_direct_pending').remove_saved_position(
+                            host.library_db,host.settings,owner.scope,row,confirming)
+                        Popup.close(child)
+                        if not owns_selection(item) or not host.settings:auth_scope_matches(owner.scope) then return end
+                        if removed then
+                            for index,saved in ipairs(rows) do
+                                if saved==row then
+                                    table.remove(rows,index)
+                                    refresh({focus=item.position_index},index)
+                                    break
+                                end
+                            end
+                        end
+                        host:showInfo(_(removed and 'Offline reminder removed.'
+                            or 'Could not remove the offline reminder. It was kept.'))
+                    end}
+                Popup.show(child,confirm)
+            end
             child=host:showList(_('Pending reading positions'),build(),_('No saved reading positions need attention.'),{
                 left_icon='appbar.search',subtitle='',
                 on_choice=function(item)
                     local row=item.position
                     local function selected()
-                        return child_current() and row and child.item_table[item.position_index]==item
+                        return owns_selection(item) and host.settings:auth_scope_matches(owner.scope)
                     end
                     if not selected() or child._shelf_popup then return end
                     local details=item.text..'\n'..format_position(row)..'\n\n'.._(descriptions[row.kind])
                     if not row.resume_stamp then host:showInfo(details);return end
-                    local prompt
-                    prompt=require('ui/widget/confirmbox'):new{keep_dialog_open=true,text=details,
+                    local ConfirmBox=require('ui/widget/confirmbox')
+                    local prompt,other_buttons
+                    if row.kind=='reminder' then
+                        other_buttons={{{text=_('Remove offline reminder'),callback=function()
+                            if not selected() or not Popup.current(child,prompt) then return end
+                            Popup.close(child)
+                            return confirm_remove(ConfirmBox,item)
+                        end}}}
+                    end
+                    prompt=ConfirmBox:new{keep_dialog_open=true,text=details,other_buttons=other_buttons,
                         ok_text=_('Continue on this device'),cancel_text=_('Back'),ok_callback=function()
                             if not selected() or not Popup.current(child,prompt) then return end
                             Popup.close(child)
@@ -328,7 +376,8 @@ function M.show(host)
                 end,
             })
             if child then
-                local _,find=searchable(host,child,'Search pending reading positions',child_current,build)
+                local find
+                refresh,find=searchable(host,child,'Search pending reading positions',child_current,build)
                 child.onLeftButtonTap=find
                 local close=child.onCloseWidget
                 child.onCloseWidget=function(widget,...)

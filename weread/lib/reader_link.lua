@@ -48,7 +48,9 @@ function M.fetch(client,url,access)
             chunks[#chunks+1]=chunk;return 1
         end})
     current()
-    if not ok or exceeded or code~=200 then fail('unavailable') end
+    if not ok or exceeded then fail('unavailable') end
+    if code==401 then fail('web_http_401') end
+    if code~=200 then fail('unavailable') end
     return M.project(url,table.concat(chunks),function(text) return client:json_decode(text) end)
 end
 return M

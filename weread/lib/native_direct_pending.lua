@@ -117,25 +117,30 @@ function M.saved_positions(db,account)
     return result,invalid
 end
 
+local function saved_row(row)
+    return type(row)=='table' and row.kind=='reminder' and type(row.book_id)=='string' and P.id(row.book_id)==row.book_id
+        and type(row.chapter_uid)=='string' and P.id(row.chapter_uid)==row.chapter_uid and hash(row.resume_stamp)
+end
+
+local function find_saved(db,account,row)
+    local rows=query(db,'SELECT '..resume_fields..pending_rows..' WHERE p.book_id=? AND p.chapter_uid=?'..display_limit,
+        row.book_id,row.chapter_uid)
+    if #rows>M.MAX_RECORDS then return end
+    local max_copy=require('weread.lib.native_direct_cache').MAX_COPIES-1
+    for _,raw in ipairs(rows) do
+        local record=resume_record(raw,max_copy)
+        if record and resume_stamp(account,record)==row.resume_stamp then return record end
+    end
+end
+
 function M.resume_position(library,settings,scope,row,guard)
-    if type(row)~='table' or row.kind~='reminder' or type(row.book_id)~='string' or P.id(row.book_id)~=row.book_id
-        or type(row.chapter_uid)~='string' or P.id(row.chapter_uid)~=row.chapter_uid or not hash(row.resume_stamp)
-        or not current(library,settings,scope,guard) then return end
+    if not saved_row(row) or not current(library,settings,scope,guard) then return end
     local opened,db=pcall(library.openRead,library);if not opened or not db then return end
     local ok,result=pcall(function()
         db:exec('PRAGMA busy_timeout=200')
         if schema(db)~='present' then return end
-        local rows=query(db,'SELECT '..resume_fields..pending_rows..' WHERE p.book_id=? AND p.chapter_uid=?'..display_limit,
-            row.book_id,row.chapter_uid)
-        if #rows>M.MAX_RECORDS then return end
-        local account=Contract.account_key(scope.vid)
-        local max_copy=require('weread.lib.native_direct_cache').MAX_COPIES-1
-        for _,raw in ipairs(rows) do
-            local record=resume_record(raw,max_copy)
-            if record and resume_stamp(account,record)==row.resume_stamp and current(library,settings,scope,guard) then
-                return record
-            end
-        end
+        local record=find_saved(db,Contract.account_key(scope.vid),row)
+        if record and current(library,settings,scope,guard) then return record end
     end)
     pcall(db.close,db)
     if ok then return result end
@@ -280,28 +285,52 @@ function M.save(library,settings,scope,entry,xpointer,guard,expected,estimate,bu
     if transaction then pcall(db.exec,db,'ROLLBACK') end
     pcall(db.close,db);return ok
 end
-function M.remove(library,settings,scope,entry,record,guard)
-    if not valid_entry(entry,scope) or type(record)~='table' or not pointer(record.xpointer)
-        or record.file_id~=entry.file_id or record.book_id~=entry.book_id or record.chapter_uid~=entry.chapter_uid
-        or record.version~=entry.book_version or record.source_sha256~=entry.source_sha256
-        or record.key~=entry.key or record.copy~=entry.copy
-        or not current(library,settings,scope,guard) or type(library.open)~='function' then return false end
+local function remove_record(library,settings,scope,guard,resolve,immediate)
+    if not current(library,settings,scope,guard) or type(library.open)~='function' then return false end
     local opened,db=pcall(library.open,library);if not opened or not db then return false end
     local transaction=false
     local ok=pcall(function()
-        db:exec('PRAGMA busy_timeout=200');db:exec('PRAGMA synchronous=FULL')
+        db:exec(immediate and 'PRAGMA busy_timeout=0' or 'PRAGMA busy_timeout=200');db:exec('PRAGMA synchronous=FULL')
         assert(schema(db)=='present');db:exec('BEGIN IMMEDIATE');transaction=true
         assert(current(library,settings,scope,guard))
-        local actual=read_row(db,entry)
-        assert(actual and actual.xpointer==record.xpointer and actual.file_id==record.file_id)
-        query(db,'DELETE FROM native_direct_offline_pending WHERE file_id=? AND xpointer=?',entry.file_id,record.xpointer)
+        local record=assert(resolve(db))
+        query(db,'DELETE FROM native_direct_offline_pending WHERE file_id=? AND xpointer=?',record.file_id,record.xpointer)
         if schema(db,display_table)=='present' then
-            pcall(query,db,'DELETE FROM native_direct_offline_display WHERE book_id=? AND file_id=?',entry.book_id,entry.file_id)
+            pcall(query,db,'DELETE FROM native_direct_offline_display WHERE book_id=? AND file_id=?',record.book_id,record.file_id)
         end
-        assert(not read_row(db,entry) and current(library,settings,scope,guard))
+        assert(#query(db,'SELECT file_id FROM native_direct_offline_pending WHERE file_id=?',record.file_id)==0
+            and current(library,settings,scope,guard))
         db:exec('COMMIT');transaction=false
     end)
     if transaction then pcall(db.exec,db,'ROLLBACK') end
     pcall(db.close,db);return ok
+end
+
+function M.remove(library,settings,scope,entry,record,guard)
+    if not valid_entry(entry,scope) then return false end
+    return remove_record(library,settings,scope,guard,function(db)
+        local actual=read_row(db,entry)
+        if same_record(actual,record) then return actual end
+    end)
+end
+
+-- The list can dismiss a reminder without reopening its EPUB. Existing cache
+-- directories must still be locked against concurrent changes to this book.
+function M.remove_saved_position(library,settings,scope,row,guard)
+    if not saved_row(row) or not current(library,settings,scope,guard) then return false end
+    local cache=require('weread.lib.native_direct_cache')
+    local acquired,lease,reason=pcall(cache.acquire,settings,scope.vid,row.book_id)
+    if not acquired or not lease and reason~='absent' then return false end
+    local function owns()
+        if not guard() then return false end
+        if lease then return lease:owns() end
+        -- Do not recreate missing book directories for a database-only action.
+        return cache.book_directory(settings,scope.vid,row.book_id)==nil
+    end
+    local removed=remove_record(library,settings,scope,owns,function(db)
+        return find_saved(db,Contract.account_key(scope.vid),row)
+    end,true)
+    if lease then lease:release() end
+    return removed
 end
 return M

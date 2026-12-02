@@ -668,7 +668,7 @@ def main():
                 if args.search_offline_fallback:
                     expected=dict(result='PASS',offline_entry=True,disconnect_fallback=True,
                                   cloud_results_preserved=True,offline_results=2,offline_network_requests=0,
-                                  renewal_pending_preserved=True)
+                                  renewal_pending_preserved=True,expired_login_fallback=True)
                 if args.search_no_login_fallback:
                     expected=dict(result='PASS',signed_out_entry=True,offline_results=2,network_requests=0)
                 if args.search_empty_local:
@@ -690,12 +690,12 @@ def main():
                               if event['path']=='/web/book/search_v2' and event['status']!=200]
                     assert failures==[503,429], 'pagination faults did not reach the search request'
                 if args.search_fallback_early:search_requests=3
-                if args.search_offline_fallback:search_requests=2
+                if args.search_offline_fallback:search_requests=4
                 if args.search_no_login_fallback:search_requests=0
                 if args.search_empty_local:search_requests=1
                 if args.search_cancel_only:search_requests=0
                 assert server.request_totals[('/web/book/search_v2','')]==search_requests, 'unexpected search request count'
-                assert server.request_totals[('/web/login/renewal','')]==(2 if args.search_renewal else int(args.search_offline_fallback)), 'unexpected renewal count'
+                assert server.request_totals[('/web/login/renewal','')]==2*int(args.search_renewal or args.search_offline_fallback), 'unexpected renewal count'
                 assert server.request_totals[('/web/book/read','')]==0, 'search navigation wrote reading progress'
                 if args.search_local_interrupt:
                     from fetch_weread_epub import weread_e

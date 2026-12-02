@@ -2,7 +2,35 @@
 
 书架已有[本机多选分组](shelf-groups-and-popups.md#同时查看多个分组)。云端新建、移动和删除分组尚未接入插件：它们会修改微信读书账号，不能仅凭其他项目的接口说明推断本插件的授权方式和实际效果。
 
-参考项目 [weread-shelf-organizer 的接口记录](https://github.com/tanyaqiongcode/weread-shelf-organizer/blob/main/references/api.md)描述了客户端分组请求及其 `vid`／`skey` 认证。本仓库没有运行该项目的脚本，也没有从客户端日志读取凭据。
+## 公开源码与已验证读取范围
+
+- 腾讯公开的 Agent Gateway 书架技能记录了书单名称和书籍成员的读取字段，也单独定义了书架有声书列表。仓库以 Apache-2.0 发布这些文档。它没有给出分组改名请求或组内有声书写入契约。[书架技能](https://github.com/Tencent/WeChatReading/blob/61c337269bdaf078615bdd8919ed2592043c142e/skills/shelf.md#L18-L55) · [许可](https://github.com/Tencent/WeChatReading/blob/61c337269bdaf078615bdd8919ed2592043c142e/LICENSE#L1-L10)
+- `weread-shelf-organizer`（MIT）的 Mac 客户端脚本实际提交 `/shelf/archive`，将 `bookIds`、空 `albumIds`、`archiveId` 和 `name` 作为请求数据。删除使用 `/shelf/deleteArchive` 和 `removeBooks: 0`。本仓库没有运行该项目的脚本或读取客户端日志。[归组源码](https://github.com/tanyaqiongcode/weread-shelf-organizer/blob/c0aff8633ed68cd52b2ad3d39cddba42ba0035c5/scripts/weread_shelf.py#L420-L446) · [删除源码](https://github.com/tanyaqiongcode/weread-shelf-organizer/blob/c0aff8633ed68cd52b2ad3d39cddba42ba0035c5/scripts/weread_shelf.py#L788-L810) · [许可](https://github.com/tanyaqiongcode/weread-shelf-organizer/blob/c0aff8633ed68cd52b2ad3d39cddba42ba0035c5/LICENSE)
+- `weread-omni`（MIT）在墨水屏 2.1.2 接口目录中记录了 `lectureBookIds`，并将上述两条分组修改接口标为尚未接入。书架 SDK 实际实现了分组读取，另有操作单本书的写接口。[接口目录](https://github.com/teng-lin/weread-omni/blob/fe8609071af33b013c7d2e34a70976fec906dc0c/docs/endpoints.md#L191-L200) · [SDK 源码](https://github.com/teng-lin/weread-omni/blob/fe8609071af33b013c7d2e34a70976fec906dc0c/src/api/resources/shelf.ts#L11-L20) · [许可](https://github.com/teng-lin/weread-omni/blob/fe8609071af33b013c7d2e34a70976fec906dc0c/LICENSE)
+
+本仓库此前通过网页和墨水屏完整书架读取并核对 `archive[].archiveId`、`name`、`bookIds`。完整墨水屏读取还观察到 `archive[].albumIds`。Mac 与墨水屏目录的请求字段差异只能用于研究，三次新建试验仍未通过独立回读。新增的核对模型仅复用本仓库的身份和文本检查。[既有读模型](../scripts/cloud_group_contract.py) · [双端比对](../scripts/cloud_group_trial.py)
+
+## 改名候选的原生只读核对
+
+`weread.lib.cloud_group_rename_preview.verify(first, second, scope, target)` 接收两轮独立采集的原始网页与墨水屏完整书架。每轮包含 `native` 和 `web`，各有已确认的 `scope`（账号和登录代次）、该渠道的 `revision` 指纹以及 `shelf`。调用方负责确认账号、采集新响应和验证其 JSON 数组类型。模型检查两轮的登录代次与指纹一致，并拒绝复用同一个快照对象。
+
+两端和两轮都须能核对书架书籍、各组编号与原名称，以及每组的精确图书成员。忽略数组顺序，保留个人导入书、公众号与暂缺书籍的成员引用。墨水屏需明确返回每组 `albumIds`。若网页也显示某组的有声书成员，两端必须一致。网页省略该字段时仍核对墨水屏成员在两轮中保持一致，并标记网页未显示。分组或书架缺失、重复编号、重复成员、数量超限及上述观察出现变化时会阻止通过。
+
+使用同一真实账号进行两轮网页和墨水屏完整书架读取。五个已有分组逐个通过改名候选核对，期间没有发送账号数据写入，验证结果只记录通过数量。真实改名仍待验证。
+
+候选选择携带 `archive_id`、`old_name` 和 `new_name`。模型按编号定位同名组，拒绝系统归档、已变化的原名称和与其他组重名的目标。返回已观察的图书数、暂缺图书数、有声书数及网页有声书可见性。阅读状态、有声书详情、名称在服务端的额外限制或授权可用性仍需分别验证。
+
+维护工具可在仓库根目录用 KOReader 的 LuaJIT 和 DKJSON 运行。合成演示之外，从标准输入接收包含 `first`、`second`、`scope`、`target` 的 JSON。该入口检查原始 JSON 的数组类型，输出单行计数或常量拒绝原因，退出码 `0` 表示核对通过，`1` 表示核对拒绝，`2` 表示输入无效。工具只处理内存中的输入，无网络、凭据读取、文件写入或用户菜单。
+
+```sh
+LUA_PATH="$KOREADER_ROOT/common/?.lua;;" "$KOREADER_ROOT/luajit" scripts/verify_cloud_group_rename.lua --demo
+```
+
+合成回归用例也可用系统 LuaJIT 运行。
+
+```sh
+luajit spec/cloud_group_rename_preview_spec.lua
+```
 
 ## 空分组验证
 

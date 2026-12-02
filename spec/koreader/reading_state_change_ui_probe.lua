@@ -678,7 +678,7 @@ local ok,reason=pcall(function()
             list:onMenuSelect(item)
             local dialog=assert(list._shelf_popup)
             expect(dialog.ok_text==tr('Continue on this device'))
-            return dialog,item.position
+            return dialog,item.position,list
         end
         local dialog,projected=prompt(plugin)
         local record=assert(Store.resume_position(plugin.library_db,settings,scope,projected,live))
@@ -770,6 +770,59 @@ local ok,reason=pcall(function()
         local after=assert(intent_store:read())
         expect(after.revision==intent.revision and after.phase==intent.phase and state().requests==requests)
         report.resumed_native_offline_reminder=true
+
+        report.phase='removing_native_reminder'
+        connected=false
+        plugin:openFile(original_path)
+        wait(function() return Reader.instance and Reader.instance.document.file==original_path end)
+        local independent=assert(Reader.instance)
+        independent.weread.showInfo=plugin.showInfo
+        independent.rolling:onGotoPage(2);tick()
+        local page=independent:getCurrentPage()
+        local function removal_prompt()
+            local details,_,list=prompt(independent.weread)
+            local action=assert(details.other_buttons[1][1])
+            expect(action.text==tr('Remove offline reminder'))
+            action.callback()
+            local confirm=assert(list._shelf_popup)
+            expect(confirm.ok_text==tr('Remove reminder') and confirm.cancel_text==tr('Keep reminder'))
+            return confirm,list
+        end
+        local cancel,cancel_list=removal_prompt()
+        Popup.close(cancel_list)
+        cancel.ok_callback()
+        expect(Store.read(plugin.library_db,settings,scope,entry,live))
+        local stale=removal_prompt()
+        local old=assert(Store.read(plugin.library_db,settings,scope,entry,live))
+        expect(Store.save(plugin.library_db,settings,scope,entry,'/body/replaced',live,old,28))
+        stale.ok_callback()
+        expect(notices[#notices]==tr('Could not remove the offline reminder. It was kept.')
+            and assert(Store.read(plugin.library_db,settings,scope,entry,live)).xpointer=='/body/replaced')
+        close_notice()
+        local confirm,list=removal_prompt()
+        local missing=path..'.missing'
+        expect(os.rename(path,missing))
+        confirm.ok_callback()
+        confirm.ok_callback()
+        expect(notices[#notices]==tr('Offline reminder removed.') and not Store.read(plugin.library_db,settings,scope,entry,live))
+        expect(Reader.instance==independent and independent:getCurrentPage()==page)
+        close_notice()
+        expect(#list.item_table==1 and list.item_table[1].text==tr('No matching books.'))
+        submit_search(search_key(list),'')
+        expect(#list.item_table==5 and list.page==1)
+        local preserved={}
+        for _,item in ipairs(list.item_table) do
+            local preserved_position=assert(item.position)
+            expect(preserved_position.kind~='reminder')
+            preserved[preserved_position.kind]=(preserved[preserved_position.kind] or 0)+1
+        end
+        expect(preserved.pending==2 and preserved.review==2 and preserved.unsent==1)
+        local latest=assert(intent_store:read())
+        expect(latest.revision==intent.revision and latest.phase==intent.phase and state().requests==requests)
+        expect(os.rename(missing,path))
+        Changes.cancel(independent.weread)
+        independent:onClose();wait(function() return not Reader.instance end)
+        report.removed_native_offline_reminder=true
     end
     if stage=='3' then
         report.phase='saving_offline'

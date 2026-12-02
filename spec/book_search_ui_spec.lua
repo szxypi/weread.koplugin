@@ -386,13 +386,24 @@ Search.cancel(host)
 
 fetch_mode='expired';local before_renewals=renewals;owner=open_and_submit();active_worker:complete()
 renewal=pending_renewal;renewal.callback(true);active_worker:complete()
+expect(renewals==before_renewals+1 and not owner.recovery and owner.state.pages==0 and cached_calls==1
+    and cached_request.id=='100' and cached_request.keyword=='term' and cached_request.rows==chapters,
+    'repeated 401 did not open downloaded search with the original query')
+cached_calls=0;Search.cancel(host);cached_available=false
+before_renewals=renewals;owner=open_and_submit();active_worker:complete()
+renewal=pending_renewal;renewal.callback(true);active_worker:complete()
 expect(renewals==before_renewals+1 and not owner.recovery and owner.state.pages==0
     and host.info=='The search login is unavailable. Check your login and try again. Existing results are kept.',
     'repeated 401 caused another automatic renewal or hid the login problem')
 owner.menu.items[1].callback();active_worker:complete()
 expect(renewals==before_renewals+1 and not owner.recovery and owner.state.pages==0,
     'manual retry renewed the same failed page again')
-Search.cancel(host)
+Search.cancel(host);cached_available=true;cached_calls=0
+
+owner=open_and_submit();active_worker:complete();pending_renewal.callback(false,'renewal_unconfirmed')
+expect(not owner.recovery and not owner.job and cached_calls==1 and cached_request.keyword=='term',
+    'failed first-page renewal did not open downloaded search with the original query')
+cached_calls=0;Search.cancel(host)
 
 owner=open_and_submit();active_worker:complete();renewal=pending_renewal;local cancelled_before=cancellations
 host.busy_message.cancel()
@@ -428,9 +439,10 @@ before=fetches;renewal.callback(true)
 expect(fetches==before and not host._book_search_owner,'closed search resumed after a late renewal')
 
 fetch_mode='business_expired';before_renewals=renewals;owner=open_and_submit();active_worker:complete()
-expect(renewals==before_renewals and not owner.recovery and owner.state.pages==0,
-    'unverified business error triggered automatic renewal')
-Search.cancel(host)
+expect(renewals==before_renewals and not owner.recovery and owner.state.pages==0
+    and cached_calls==1 and cached_request.keyword=='term',
+    'business expiry triggered a renewal or failed to search downloaded chapters')
+cached_calls=0;Search.cancel(host)
 fetch_mode='limited';owner=open_and_submit();active_worker:complete()
 expect(renewals==before_renewals and not owner.recovery
     and host.info=='Search requests are temporarily limited. Wait and try again. Existing results are kept.',
@@ -442,13 +454,13 @@ expect(owner.menu.items[1].text=='Retry search','rate-limited first query did no
 Search.cancel(host)
 owner=open_and_submit();before_renewals=renewals
 active_worker.callback({reason='web_http_401',page={},state={book='100',keyword='term',pages=0}})
-expect(renewals==before_renewals and not owner.recovery and owner.state.pages==0,
-    'malformed error packet triggered automatic renewal')
+expect(renewals==before_renewals and not owner.recovery and owner.state.pages==0 and cached_calls==0,
+    'malformed error packet triggered automatic renewal or changed search sources')
 Search.cancel(host)
 fetch_mode='ok';owner=open_and_submit();active_worker:complete();fetch_mode='expired';owner.menu.items[1].callback();active_worker:complete()
 local renewal_items,renewal_state=owner.menu.items,owner.state
 renewal=pending_renewal;renewal.callback(false,'renewal_unconfirmed')
-expect(not owner.recovery and owner.state.pages==1 and #owner.value==1
+expect(not owner.recovery and owner.state.pages==1 and #owner.value==1 and cached_calls==0
     and host.info=='renewal error: renewal_unconfirmed','failed renewal discarded previous results')
 expect(owner.menu.items==renewal_items and owner.state==renewal_state,'failed renewal rebuilt the result screen')
 local renewal_fallback

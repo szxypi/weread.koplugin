@@ -24,6 +24,19 @@ package.preload['ui/widget/inputdialog']=function() return {new=function(_self,o
     return options
 end} end
 local Protocol=require('weread.lib.protocol')
+local Auth=require('weread.lib.web_authorization')
+Auth.capture=Auth.memory -- The packaged test verifies the real durable authorization store.
+package.preload['weread.ui.web_renewal']=function() return {
+    run=function(host,options,callback)
+        local state=host._test
+        if state.renewal_start then return state.renewal_start(callback) end
+        local request={options=options,callback=callback}
+        state.renewals[#state.renewals+1]=request
+        return true,request
+    end,
+    cancel=function(host,request) request.cancelled=true;host._test.renewal_cancels=host._test.renewal_cancels+1 end,
+    error_text=function(reason) return 'renewal:'..reason end,
+} end
 local url=Protocol.reader_url('900001')
 local record={reader_url=url,metadata={bookId='900001',title='Synthetic',wordCount=12000}}
 local store
@@ -47,12 +60,17 @@ local function show_list(_host,_title,rows,_empty,options)
     return widget
 end
 local function fixture()
-    local state={account='a',epoch=0,online=true,notices={},opened=0,stored=0,cancelled=0,valid=true}
+    local state={account='a',epoch=0,online=true,notices={},opened=0,stored=0,cancelled=0,valid=true,
+        cookie='XXXsynthetic-import-cookie',renewals={},renewal_cancels=0}
     local auth={vid='900000',epoch=1}
-    local settings={get_auth_scope=function() return auth end,auth_scope_matches=function() return state.valid end,
-        get=function(_self,key,default) if key=='cookies' then return {wr_vid='900000',wr_skey='synthetic-import-cookie'} end;return default end}
+    local settings={get_auth_scope=function() return {vid=auth.vid,epoch=auth.epoch} end,
+        auth_scope_matches=function(_self,scope) return state.valid and scope.vid==auth.vid and scope.epoch==auth.epoch end,
+        get=function(_self,key,default)
+            if key=='cookies' then return {wr_vid = auth.vid, wr_skey = state.cookie} end
+            return state[key] or default
+        end}
     local jobs={}
-    local host={settings=settings,client={},ui={},discovery_epoch=0,
+    local host={settings=settings,client={settings=settings},ui={},discovery_epoch=0,_test=state,
         library_db={accountKey=function() return state.account end},
         isNetworkOnline=function() return state.online end,
         requireLogin=function() state.login=true end,
@@ -64,6 +82,9 @@ local function fixture()
         showInputDialog=function() end,showList=show_list,
         reader_link_worker={start=function(_self,task,callback) jobs[#jobs+1]={task=task,callback=callback};return true end,
             cancel=function() state.cancelled=state.cancelled+1 end}}
+    function host.client:request(opts)
+        state.request=opts;return '',401,{}
+    end
     store={find=function() return state.cached end,get=function() return state.cached end,
         list=function(_self,offset) state.offset=offset;return state.list or {books={}} end,
         search=function(_self,query,after) state.search=query;state.cursor=after;return state.results or {books={}} end,
@@ -112,6 +133,82 @@ choose(host._reader_link_actions,'Imported books')
 complete_list(host)
 expect(state.offset==20,'offline refresh lost the import list page')
 local pasted=Protocol.reader_url('900001','2')..'?wvid=kept-in-input#chapter'
+local function expire(job) job.callback(job.task()) end
+local function renew(fixture_host,request)
+    fixture_host._test.cookie='XXXsynthetic-renewed-cookie'
+    request.callback(true,Auth.capture(fixture_host.settings))
+end
+host,state,jobs,deliver=fixture();assert(Request.start(host,pasted,false,2))
+local original_authorization=Auth.capture(host.settings)
+expire(jobs[1]);local renewal=assert(state.renewals[1])
+expect(renewal.options.is_current() and renewal.options.expected_revision==original_authorization.revision
+    and #jobs==1 and state.stored==0 and state.request.url==url,'401 did not bind renewal to captured authorization and canonical link')
+renew(host,renewal);jobs[1].callback(record);renewal.callback(true,Auth.capture(host.settings))
+expect(#jobs==2 and state.stored==0 and state.opened==0,'duplicate worker or renewal callback committed or relaunched the import')
+expect(jobs[2].task().web_expired and state.request.url==url and state.request.method=='GET'
+    and state.request.headers.Cookie:find(state.cookie,1,true),'retry changed the selected link or still used old cookies')
+deliver(2)
+expect(state.stored==1 and state.opened==1 and not host.reader_link_context and not host._reader_link_draft,'verified retry did not save exactly once')
+
+host,state,jobs=fixture();state.cached=record
+assert(Request.start(host,url,true,1));expire(jobs[1]);renew(host,state.renewals[1]);expire(jobs[2])
+expect(#state.renewals==1 and #jobs==2 and state.stored==0 and host._reader_link_actions,'repeat 401 renewed again or discarded saved actions')
+choose(host._reader_link_actions,'Imported books');complete_list(host)
+expect(state.offset==20,'repeat 401 lost the original list page')
+
+for _,code in ipairs({0,302,403,429,503}) do
+    host,state,jobs=fixture();assert(Request.start(host,pasted))
+    host.client.request=function() return '',code,{location='https://evil.test/'} end
+    expire(jobs[1])
+    expect(#state.renewals==0 and #jobs==1 and state.stored==0 and host._reader_link_input.input==pasted,
+        'non-401 response triggered authorization recovery or discarded the pasted URL')
+end
+
+host,state,jobs=fixture()
+state.renewal_start=function(callback) callback(false,'renewal_unconfirmed');return true,{} end
+assert(Request.start(host,pasted));expire(jobs[1])
+expect(#jobs==1 and state.renewal_cancels==0 and not host.reader_link_context and host._reader_link_input.input==pasted
+    and state.notices[1]=='renewal:renewal_unconfirmed','immediate uncertain renewal resubmitted verification or dropped its input')
+
+for _,change in ipairs({'account','scope','credential','settings','document','suspend','close','dismiss','disconnect','deadline','foreign_receipt'}) do
+    host,state,jobs,_,auth=fixture();assert(Request.start(host,pasted,false,2));expire(jobs[1])
+    local waiting=assert(state.renewals[1])
+    if change=='account' then state.account='b'
+    elseif change=='scope' then auth.epoch=2
+    elseif change=='credential' then state.api_key='external-change'
+    elseif change=='settings' then host.settings={}
+    elseif change=='document' then host.ui.document={}
+    elseif change=='suspend' then host._weread_suspended=true;Request.close(host)
+    elseif change=='close' then Request.close(host)
+    elseif change=='dismiss' then state.dismiss()
+    elseif change=='disconnect' then state.online=false;Request.network_disconnected(host)
+    elseif change=='deadline' then host.reader_link_context.started=os.time()-121 end
+    waiting.callback(true,change=='foreign_receipt' and {revision=string.rep('a',64)} or original_authorization)
+    local restored=change=='dismiss' or change=='disconnect'
+    expect(#jobs==1 and state.stored==0 and state.opened==0 and not host.reader_link_context and not host.busy_message
+        and (host._reader_link_input and host._reader_link_input.input==pasted or false)==restored,
+        'stale renewal applied or lost its canceled input: '..change)
+    if change=='close' or change=='suspend' or change=='account' then
+        expect(waiting.cancelled or change=='account','owned renewal was not canceled: '..change)
+        host._weread_suspended=nil
+        if change=='account' then
+            Request.input(host);expect(host._reader_link_input.input~=pasted,'another account received the original input')
+            state.account='a'
+        end
+        Request.input(host)
+        expect(host._reader_link_input.input==pasted,'explicit reopening lost the original draft: '..change)
+    end
+end
+
+host,state,jobs,deliver=fixture();assert(Request.start(host,pasted));expire(jobs[1]);renew(host,state.renewals[1])
+state.wr_ticket='changed-after-renewal';deliver(2)
+expect(#jobs==2 and state.stored==0 and not host.reader_link_context and not host._reader_link_input,
+    'read-only retry accepted a response after credentials changed')
+host,state,jobs=fixture();state.cached=record;assert(Request.start(host,url,true,1));expire(jobs[1])
+state.online=false;renew(host,state.renewals[1])
+expect(#jobs==1 and state.stored==0 and host._reader_link_actions and not host.reader_link_context,
+    'going offline just after verified authorization was saved lost the original action or dispatched a retry')
+
 host,state,jobs=fixture();state.account=nil
 host.isNetworkLinkAvailable=function() return false end
 host.isNetworkOnline=function() error('offline import blocked on an Internet probe') end
