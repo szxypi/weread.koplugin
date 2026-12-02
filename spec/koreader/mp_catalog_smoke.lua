@@ -129,7 +129,9 @@ return function(plugin,count,flush,home,pump,control,active)
         'unavailable Web login replaced the title filter, page, focus or native list')
     close_info();plugin:closeWeReadUI()
     plugin.isNetworkConnected=function() return false end
-    plugin:showMPAccount({bookId='MP_WXS_900087',title='未缓存合成公众号'})
+    local uncached_id='MP_WXS_900197'
+    assert(not plugin:getCachedMPArticles(uncached_id),'uncached scenario already has a saved catalog')
+    plugin:showMPAccount({bookId=uncached_id,title='未缓存合成公众号'})
     assert(calls==0 and not plugin.mp_catalog_job and not plugin._mp_article_list_view and count(latest_route)==refreshes,
         'uncached offline entry requested login or started network work')
     settings:set('cookies',saved_cookie);settings:flush()
