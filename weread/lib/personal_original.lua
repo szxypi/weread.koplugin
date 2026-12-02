@@ -6,6 +6,19 @@ local Content=require('weread.lib.content')
 local M={}
 local reader_setting='weread_local_original'
 local pending
+function M.register_reader_formats()
+    local ok,registry=pcall(require,'document/documentregistry')
+    if not ok or registry:getProviders('book.azw3') then return end
+    -- Some KOReader builds expose CRE for AZW but omit the AZW3 extension.
+    -- Register the alias for this process so FileManager and history can reopen it.
+    for _,entry in ipairs(registry:getProviders('book.azw') or {}) do
+        if entry.provider.provider=='crengine' then
+            registry:addProvider('azw3',entry.mimetype,entry.provider,entry.weight)
+            return
+        end
+    end
+end
+
 function M.arm(path,id,account)
     if type(path)~='string' or path=='' then return false end
     pending={path=path,started=os.time(),id=id,account=account};return true
@@ -124,7 +137,7 @@ function M.open(host,path,id)
     local opened,err=pcall(require('weread.lib.local_export').open,host,path)
     if not opened then M.disarm(path);error(err,0) end
 end
-function M.list(host,account,after)
+function M.list(host,account,after,query)
     if not account or account~=owner(host) or after and not key(after) then return end
     local prefix='personal_original_pdf:'
     local last='personal_original_pdf;'
@@ -133,32 +146,66 @@ function M.list(host,account,after)
     -- Reuse the path rules without reloading per-book metadata for each row.
     local routing={cache_dir=settings.cache_dir,get=function() return books end}
     local items,limit={},20
-    local ok=library:visitProfileStateRange(account,after and key(after) or prefix,last,function(name,record)
-        local id=name:sub(#prefix+1)
-        if key(id)~=name or type(record.identity)~='table' or not M.local_only_path(routing,record.path) then return end
+    local Text=require('weread.lib.utf8_text')
+    local Search=require('weread.lib.shelf_search')
+    local needle=Search.prepare(query)
+    local terms=needle and Search.terms(needle)
+    local fold=terms and Search.cached_fold()
+    local candidates={}
+    local function fill_titles(entries)
+        local ids={}
+        for index,entry in ipairs(entries) do ids[index]=entry.book_id end
+        local titles=library:getBookTitles(ids)
+        for _,entry in ipairs(entries) do
+            local title=titles[entry.book_id]
+            if not Text.valid(title,1024) then
+                local saved=Read.cached_key(books,entry.book_id)
+                title=type(saved)=='table' and (not saved._library_account_key or saved._library_account_key==account)
+                    and saved.title
+            end
+            if Text.valid(title,1024) then entry.title=title end
+        end
+    end
+    local function verify(entry)
+        local record=entry.record
+        if not M.local_only_path(routing,record.path) then return end
         local captured,file=pcall(Model.capture,record.path)
         if not captured or not file or not same_original(record,file) then return end
         local identity=record.identity
-        items[#items+1]={book_id=id,name=file.name,record={path=record.path,identity={
+        items[#items+1]={book_id=entry.book_id,name=file.name,title=entry.title,record={path=record.path,identity={
             mode=identity.mode,dev=identity.dev,ino=identity.ino,size=identity.size,modification=identity.modification,
         }}}
         return #items<=limit
+    end
+    local function matches_query(entry)
+        for _,term in ipairs(terms) do
+            if not (Search.find(entry.title,term,fold) or Search.find(entry.name,term,fold)
+                or Search.find(entry.book_id,term,fold)) then return false end
+        end
+        return true
+    end
+    local function search_batch()
+        fill_titles(candidates)
+        for _,entry in ipairs(candidates) do
+            if matches_query(entry) and verify(entry)==false then return false end
+        end
+        candidates={}
+    end
+    local ok=library:visitProfileStateRange(account,after and key(after) or prefix,last,function(name,record)
+        local id=name:sub(#prefix+1)
+        local filename=type(record.path)=='string' and record.path:match('[^/]+$')
+        if key(id)~=name or type(record.identity)~='table' or not Model.accepts_name(filename) then return end
+        local entry={book_id=id,name=filename,record=record}
+        if not terms then return verify(entry) end
+        -- Look up titles in bounded groups and touch only matching files.
+        candidates[#candidates+1]=entry
+        if #candidates==limit then return search_batch() end
     end)
     if not ok or account~=owner(host) then return end
+    if terms and #items<=limit and #candidates>0 then search_batch() end
     local next_page
     if #items>limit then next_page=items[limit].book_id;items[limit+1]=nil end
-    local ids={}
-    for i,item in ipairs(items) do ids[i]=item.book_id end
-    local titles=library:getBookTitles(ids)
-    local Text=require('weread.lib.utf8_text')
-    for _,item in ipairs(items) do
-        local title=titles[item.book_id]
-        if not Text.valid(title,1024) then
-            local saved=Read.cached_key(books,item.book_id)
-            title=saved and saved.title
-        end
-        if Text.valid(title,1024) then item.title=title end
-    end
+    if not terms then fill_titles(items) end
     if account~=owner(host) then return end
     return {items=items,after=next_page}
 end

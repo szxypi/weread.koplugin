@@ -1182,6 +1182,61 @@ do
                 and kept.last_local_position.chapter_uid==last_local.chapter_uid)
         end
     end
+    for _,failure in ipairs({'empty','malformed','storage','foreign','forbidden','service_error'}) do
+        omit_target()
+        host,view=detail()
+        local before=mock('/__state').totals
+        local send_request,put,show=host.client.request,host.library_db.putChapters,host.showInfo
+        local notice
+        host.showInfo=function(_,message) notice=message end
+        if failure=='storage' then
+            host.library_db.putChapters=function() return false end
+        elseif failure=='forbidden' then
+            mock('/__control',{match=catalog_path,times=1,status=403})
+        else
+            local payloads={
+                empty=json.encode({data={{bookId=id,updated={}}}}),
+                malformed='{',
+                foreign=json.encode({data={{bookId='900099',updated={}}}}),
+                service_error=json.encode({errCode=-2012}),
+            }
+            host.client.request=function(self,options)
+                local data,code,headers,status=send_request(self,options)
+                if code==200 and options.url=='https://weread.qq.com'..catalog_path then data=payloads[failure] end
+                return data,code,headers,status
+            end
+        end
+        press(view,'▤ Read')
+        pump(function() return not host._cached_chapter_open and not host.book_reading_context end)
+        host.client.request,host.library_db.putChapters,host.showInfo=send_request,put,show
+        assert(not Reader.instance and not host.downloader._active_job,'failed catalog started a chapter download')
+        if failure=='foreign' or failure=='forbidden' or failure=='service_error' then
+            assert(not host._missing_resume_confirmation and notice
+                and notice==tr('Could not prepare this book for reading. Check your connection and login, then try again.'),
+                'an explicit identity or authorization error did not keep the original notice: '..failure)
+        else
+            assert(host._missing_resume_confirmation and not notice,'failed catalog did not offer the saved copy: '..failure)
+            fallback_warning(failure=='empty')
+            if failure=='empty' then
+                pump(function() return Reader.instance and Reader.instance.document.file==first end)
+                close_reader()
+            end
+        end
+        if failure~='empty' then
+            local kept=book(host)
+            assert(not Reader.instance and kept.pending_upload_position.chapter_uid==4
+                and kept.pending_upload_position.percent==70 and kept.last_local_position.chapter_uid==last_local.chapter_uid,
+                'failed catalog changed the local reading position: '..failure)
+        end
+        local after=mock('/__state').totals
+        assert(count(after,catalog_path)==count(before,catalog_path)+1
+            and count(after,body_path)==count(before,body_path)
+            and count(after,renewal_path)==count(before,renewal_path),
+            'failed catalog retried the request, downloaded a chapter, or renewed the session: '..failure)
+        if failure=='forbidden' then mock('/__control',{match='',times=0}) end
+    end
+    report.unusable_catalog_kept_cached_reading=true
+    print('PASS: unusable catalog offered the verified cache and kept explicit service or book errors visible')
     omit_target()
     host,view=detail()
     local launch_download=host.downloader.run_online_task

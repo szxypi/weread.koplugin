@@ -186,7 +186,7 @@ function M.start(host, book, view, origin, cached_fallback)
     -- CB_ catalog/content queries were verified independently before opening
     -- this read path. Chapter IDs and synchronization retain their own gates.
     local id = Access.display_book_id(book.book_id or book.bookId)
-    if not id then return false end
+    if not id or book.book_id~=nil and book.bookId~=nil and Access.display_book_id(book.bookId)~=id then return false end
     if not Link.available(host) then
         local function unavailable() host:showOffline(_("Read")) end
         if cached_fallback and cached_fallback(unavailable) then return true end
@@ -326,15 +326,18 @@ function M.start(host, book, view, origin, cached_fallback)
                     {reading_cached_fallback=cached_fallback~=nil})
                 local state=Content.ensure_reader_state(client,copy)
                 local progress,chapter=state.progress or {},state.current_chapter or {}
-                local chapters,version=Content.fetch_catalog(client,copy)
-                return {book_id=id,chapters=M.catalog(chapters),source_version=version or 0,auth=auth_result(),
+                local chapters,version=Content.fetch_catalog(client,copy,{reading_fallback=true})
+                chapters=M.catalog(chapters)
+                if not chapters then return {error='reading_unavailable'} end
+                return {book_id=id,chapters=chapters,source_version=version or 0,auth=auth_result(),
                     reader=prepared_reader(copy.reader_url,state),
                     remote={chapter_uid=progress.chapterUid or chapter.chapterUid,chapter_idx=progress.chapterIdx or chapter.chapterIdx}}
             end)
             if good then return value end
             return {error=value=='book_reading/web_expired' and 'web_expired'
                 or value=='download_read/rate_limited' and 'rate_limited'
-                or value=='book_reading/unavailable' and 'reading_unavailable' or 'failed'}
+                or (value=='book_reading/unavailable' or value=='book_reading/catalog_unavailable')
+                    and 'reading_unavailable' or 'failed'}
         end,function(result,reason)
             if host.book_reading_context~=context or generation~=context.generation then return end
             if not current() or WorkerSettings.fingerprint(host.settings)~=context.fingerprint then M.cancel(host);return end
@@ -351,7 +354,6 @@ function M.start(host, book, view, origin, cached_fallback)
             context.fingerprint=WorkerSettings.fingerprint(host.settings)
             local latest=host.settings:get_book(id) or book
             local target=M.choose(chapters,latest,result.remote,context.account)
-            latest.chapters=chapters
             local saved=pcall(function()
                 local encoded=Content.encode_catalog_cache(host.client,chapters)
                 if not encoded or host.library_db and not host.library_db:putChapters(id,chapters,encoded) then
@@ -359,7 +361,8 @@ function M.start(host, book, view, origin, cached_fallback)
                 end
                 if not Content.save_catalog_cache(host.client,host.settings,latest,chapters,encoded) then error('catalog_save_failed',0) end
             end)
-            if not saved then fail();return end
+            if not saved then fail(nil,true);return end
+            latest.chapters=chapters
             close_busy(host,context)
             local download_book
             context.complete=function(success,path)

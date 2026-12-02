@@ -15,6 +15,7 @@ local Migrations = require("weread.lib.migrations")
 local NativeAuthorization = require("weread.ui.native_authorization")
 local NativeRenewal = require("weread.lib.native_renewal")
 local OfflineTime = require("weread.lib.offline_time")
+local PersonalOriginal = require("weread.lib.personal_original")
 local PluginUtil = require("weread.lib.plugin_util")
 local ProgressSync = require("weread.lib.progress_sync")
 local ProgressSyncDialog = require("weread.ui.progress_sync_dialog")
@@ -54,6 +55,7 @@ end
 function WeReadPlugin:init()
     math.randomseed(os.time())
     self.settings = Settings:new()
+    PersonalOriginal.register_reader_formats()
     local initial_document=self.ui.document
     if require('device'):isKindle() then
         require('weread.lib.excerpt_firewall').cleanup(self.settings.data_dir)
@@ -61,7 +63,7 @@ function WeReadPlugin:init()
     self.external_annotations_db = ExternalAnnotationsDB:new(self.settings)
     self.library_db = LibraryDB:new(self.settings)
     if initial_document then
-        self._personal_original_local_only=require('weread.lib.personal_original').reader_path(self,initial_document)
+        self._personal_original_local_only=PersonalOriginal.reader_path(self,initial_document)
     end
     self.readtime_coverage = ReadtimeCoverage:new(self.settings.data_dir)
     self.readtime_coverage:initialize()

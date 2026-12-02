@@ -16,11 +16,13 @@ local socket=require('socket');local function pump(test)
     repeat UI:shiftScheduledTasksBy(-1e9);UI:setInputTimeout(0);UI:handleInput();if test() then return end
         assert(socket.gettime()<deadline,'native upload or original reading deadline');socket.sleep(.01) until false
 end
-local function open_epub_original(host,reopen)
+local function open_local_original(host,format,reopen)
     local original=require('weread.lib.personal_original')
     local tr=require('weread.lib.i18n').tr
-    local path=home..'/LocalOriginal.epub'
-    local book={book_id='CB_originalfixture',title='本机 EPUB 测试',chapters={}}
+    local path=home..'/LocalOriginal.'..format
+    local label=format:upper()
+    local id=format=='epub' and 'CB_originalfixture' or 'CB_originalfixture'..format
+    local book={book_id=id,title='本机 '..label..' 测试',chapters={}}
     local function menu_action(name)
         for _,row in ipairs(assert(host._book_detail_view).data.actions) do
             if row.text==tr(name) then return row.callback end
@@ -50,16 +52,37 @@ local function open_epub_original(host,reopen)
         local info=UI:getTopmostVisibleWidget()
         if info and info.text then UI:close(info) end
     end
-    assert(original.resolve(host,book.book_id)==path,'linked local EPUB was not saved')
+    assert(original.resolve(host,id)==path,'linked local original was not saved')
+    if format~='epub' then
+        local foreign_settings=setmetatable({}, {__index=host.settings})
+        function foreign_settings:get(name,default)
+            if name=='account' then return {user_vid='901111'} end
+            return host.settings:get(name,default)
+        end
+        local foreign_library=require('weread.lib.library_db'):new(foreign_settings)
+        assert(foreign_library:accountKey()~=host.library_db:accountKey())
+        assert(not original.resolve({settings=foreign_settings,library_db=foreign_library},id),
+            'owning account association resolved in a different account')
+    end
     local before=host.settings:get('read_report')
     local armed={};for k,v in pairs(before) do armed[k]=v end
     armed.enabled,armed.mode,armed.book_id,armed.report_on_open=true,'manual','CB_uploadtest',false
     host.settings:set('read_report',armed);host.settings:flush()
     local Updater=require('weread.ui.updater')
     local update=Updater.schedule_auto_check
-    Updater.schedule_auto_check=function() error('linked local EPUB scheduled an update check') end
-    if reopen then host:openFile(path)
-    else menu_action('Read original file (local only, no cloud sync)')() end
+    Updater.schedule_auto_check=function() error('linked local original scheduled an update check') end
+    if reopen and format~='epub' then
+        local chooser=assert(FM.instance).file_chooser
+        local row
+        for _,item in ipairs(chooser.item_table) do
+            if item.path==path then row=item;break end
+        end
+        chooser:onMenuSelect(assert(row,'linked original was missing from the native file manager'))
+    elseif reopen then
+        host:openFile(path)
+    else
+        menu_action('Read original file (local only, no cloud sync)')()
+    end
     local Reader=require('apps/reader/readerui')
     local function opened(previous)
         pump(function()
@@ -67,15 +90,26 @@ local function open_epub_original(host,reopen)
         end)
         local reader=Reader.instance;local active=assert(reader.weread)
         assert(active._personal_original_local_only==path and not active:detectWeReadBook()
-            and not active.read_report.task and not active._startup_shelf_sync,'local EPUB gained cloud background work')
+            and not active.read_report.task and not active._startup_shelf_sync,'local original gained cloud background work')
         return reader
     end
     local reader=opened()
-    assert(reader.document:getPageCount()>3,'local EPUB did not paginate')
+    if format~='epub' then
+        local marker=assert(reader.document:findAllText('Passage 48',false,0,4,false,0))
+        assert(marker[1] and marker[1].start,'linked original did not render the synthetic text')
+    end
+    assert(reader.document:getPageCount()>3,'linked local original did not paginate')
     if reopen then
         assert(reader.document:getCurrentPage()==3,'fresh process did not restore the local page')
     else
-        reader.rolling:onGotoPage(3)
+        if format=='epub' then
+            reader.rolling:onGotoPage(3)
+        else
+            assert(reader.document:getCurrentPage()==1,'linked original did not start at the first page')
+            reader.rolling:onGotoViewRel(1)
+            assert(reader.document:getCurrentPage()==2,'linked original did not advance to the second page')
+            reader.rolling:onGotoViewRel(1)
+        end
         assert(reader.document:getCurrentPage()==3,'original did not enter the native third page')
         reader:reloadDocument()
         reader=opened(reader)
@@ -86,10 +120,20 @@ local function open_epub_original(host,reopen)
     active.settings:set('read_report',before);active.settings:flush()
     reader:onClose()
     assert(count==requests(),'opening the local original made a network request')
-    print(reopen and 'PASS: linked local EPUB reopened from the file manager in a fresh offline ReaderUI at its saved page'
-        or 'PASS: linked local EPUB opened from book details; native paging and reload with no network requests')
+    local result=reopen and ' reopened from the file manager in a fresh offline ReaderUI at its saved page'
+        or ' opened from book details; native paging and reload with no network requests'
+    print('PASS: linked local '..label..result)
 end
-if os.getenv('WEREAD_REOPEN_PERSONAL_ORIGINAL')=='1' then open_epub_original(plugin,true);return end
+local reopen=os.getenv('WEREAD_REOPEN_PERSONAL_ORIGINAL')=='1'
+local selected_format=os.getenv('WEREAD_LINKED_ORIGINAL_FORMAT')
+if selected_format then
+    assert(selected_format=='txt' or selected_format=='mobi' or selected_format=='azw3')
+    open_local_original(plugin,selected_format,reopen)
+    return
+elseif reopen then
+    open_local_original(plugin,'epub',true)
+    return
+end
 local login=require('weread.lib.qr_login'):new({},plugin.client,plugin.settings);login.login_cookies={wr_fp='1234567890'}
 login:_complete_protocol({succeed=true,webLoginVid='900000',accessToken='mock-web-access'},login.generation)
 local scope=assert(plugin.settings:get_auth_scope())
@@ -209,4 +253,4 @@ assert(os.rename(path,path..'.moved'));local replacement=assert(io.open(path,'wb
 assert(not original.resolve(reopened,'CB_uploadpdf'),'replaced local file retained an old association')
 os.remove(path);assert(os.rename(path..'.moved',path))
 print('PASS: native chooser, upload, explicit review and plugin original PDF reader without cloud binding')
-open_epub_original(active,false)
+open_local_original(active,'epub',false)

@@ -1,6 +1,8 @@
 -- Explicitly associate a local original with a chosen book.
 local Model=require('weread.lib.personal_upload')
 local Original=require('weread.lib.personal_original')
+local CachedOpen=require('weread.ui.cached_chapter_open')
+local Popup=require('weread.ui.shelf_popup')
 local UI=require('ui/uimanager')
 local Confirm=require('ui/widget/confirmbox')
 local _=require('weread.lib.plugin_util').tr
@@ -84,5 +86,42 @@ function M.start(host,book,view)
         if close then return close(instance,...) end
     end
     ctx.chooser=chooser;UI:show(chooser);return true
+end
+
+function M.offer_read(host,id,owner,origin_current,record,on_empty)
+    if not owner or owner._shelf_popup or not record then return false end
+    local detail=host._book_detail_view==owner
+    local scope=require('weread.ui.page_scope').capture(host,owner,detail and '_book_detail_view')
+    local function can_open()
+        return not host._weread_suspended and (not detail or not owner._detail_closed)
+            and scope() and (not origin_current or origin_current())
+    end
+    if not can_open() then return false end
+    CachedOpen.start(host,owner,can_open,function()
+        local path=Original.resolve(host,id,record)
+        if path then return {path=path,stamp=CachedOpen.stamp(path)} end
+    end,function(proof)
+        if owner._shelf_popup then return end
+        if type(proof)~='table' or not proof.stamp or CachedOpen.stamp(proof.path)~=proof.stamp then
+            if on_empty then return on_empty() end
+            return
+        end
+        local dialog
+        dialog=Confirm:new{keep_dialog_open=true,flush_events_on_show=true,
+            text=T(_('Read the linked original file on this device?\n\n%1\n\nIts reading position is saved locally.'),
+                proof.path:match('[^/]+$')),
+            ok_text=_('Read original file'),cancel_text=_('Cancel'),
+            ok_callback=function()
+                if not can_open() or not Popup.current(owner,dialog) then return end
+                Popup.close(owner)
+                if Original.resolve(host,id,record)~=proof.path or CachedOpen.stamp(proof.path)~=proof.stamp then
+                    host:showInfo(_('The local original file is unavailable or has changed.'));return
+                end
+                return Original.open(host,proof.path,id)
+            end}
+        Popup.show(owner,dialog)
+    end,{max_bytes=65536,shelf_owner=not detail and owner or nil,
+        message=_('Checking linked local original…')})
+    return true
 end
 return M

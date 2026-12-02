@@ -5,6 +5,7 @@ local ThoughtTarget=require('weread.lib.my_thought_target')
 local BookmarkTarget=require('weread.lib.my_bookmark_target')
 local Open=require('weread.ui.cached_chapter_open')
 local Context=require('weread.lib.source_context')
+local LocalExport=require('weread.lib.local_export')
 local NetworkLink=require('weread.lib.network_link')
 local ReadAccess=require('weread.lib.read_access')
 local WorkerSettings=require('weread.lib.worker_settings')
@@ -203,7 +204,11 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
             departure_navigation,departure_generation,departure_account=old_sync.navigation_generation,old_sync.generation,old_sync.account_generation
         end
         cancel_reading_report(host,owner.id)
-        host:openFile(result.file,receive)
+        if not owner.search_results and not owner.local_search and result.file~=job.downloaded_file then
+            LocalExport.open(host,result.file,receive)
+        else
+            host:openFile(result.file,receive)
+        end
     end
 end
 local function open_direct_target(host,owner,job,result,current,local_source_sha,local_only)
@@ -258,7 +263,11 @@ local function open_direct_target(host,owner,job,result,current,local_source_sha
     owner.navigation=nil;close_busy(host,job)
     local handoff=require('weread.ui.native_home_resume').for_verified_open(destination,target,owner.scope,receive)
     cancel_reading_report(host,owner.id)
-    host:openFile(destination,handoff)
+    if result.saved_source then
+        LocalExport.open(host,destination,handoff)
+    else
+        host:openFile(destination,handoff)
+    end
     return true
 end
 
@@ -416,6 +425,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                 job.task=function()
                     job.task=nil
                     if not current() then if owner.navigation==job then M.cancel(host,owner) end;return end
+                    job.downloaded_file=not local_only and path or nil
                     job.started,job.downloading=os.time(),false;busy();launch(path)
                 end
                 UI:scheduleIn(0.1,job.task)

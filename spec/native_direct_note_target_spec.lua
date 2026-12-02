@@ -64,7 +64,7 @@ end
 local checks=0
 local function expect(value) checks=checks+1;assert(value,'check '..checks) end
 fixture(false);local result=resolve();expect(result and result.path=='/native/target' and state.prepared==1
-    and result.file.file_id==target.file_id and state.built==0 and state.target_identifications==0)
+    and result.file.file_id==target.file_id and result.saved_source and state.built==0 and state.target_identifications==0)
 fixture(function() error('checked the link before all saved copies') end)
 state.without_source={};for key,value in pairs(target) do state.without_source[key]=value end
 state.without_source.copy=1
@@ -72,7 +72,7 @@ state.rows={state.without_source,target}
 result=resolve();expect(result and result.entry==target and state.prepared==2 and state.built==0)
 local probed=0
 fixture(function() probed=probed+1;return true end);state.need_online=true
-result=resolve();expect(result and state.prepared==2 and probed==1 and state.built==0)
+result=resolve();expect(result and not result.saved_source and state.prepared==2 and probed==1 and state.built==0)
 fixture(false);state.rows={};local _,why=resolve();expect(why=='not_saved' and state.built==0)
 fixture(false);state.bad_quote=true;result,why=resolve();expect(not result and why=='not_saved')
 fixture(false);state.damaged=true;result,why=resolve();expect(not result and why=='not_saved' and state.prepared==0)
@@ -107,7 +107,7 @@ fixture(true);state.rows={target,{book_id='41',chapter_uid='3',book_version=3,ca
 result,why=resolve();expect(result and not why and state.built==1 and state.prepared==1 and state.cancelled)
 fixture(true);state.rows={target,{book_id='41',chapter_uid='3',book_version=3,catalog_sha256='catalog',catalog_count=2,source_sha256='different'}}
 state.bad_quote=true;result,why=resolve();expect(not result and why=='target_unavailable' and state.built==1 and state.cancelled)
-fixture(true);state.rows={};result=resolve();expect(result and state.built==1 and state.cancelled
+fixture(true);state.rows={};result=resolve();expect(result and not result.saved_source and state.built==1 and state.cancelled
     and state.prepared==1 and state.target_identifications==0)
 fixture(true);state.rows={};state.published={book_id='41',chapter_uid='8'};result,why=resolve()
 expect(not result and why=='target_unavailable' and state.prepared==0 and state.target_identifications==0)

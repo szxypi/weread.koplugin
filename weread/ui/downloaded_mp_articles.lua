@@ -134,7 +134,7 @@ local function changed(host)
     host:showInfo(_('The saved article changed or is unavailable. Reopen its article list and try again.'))
 end
 
-local function add_search(host,chooser,picker_current,run_search,open_verified)
+local function add_search(host,chooser,picker_current,run_search,open_verified,export_verified)
     local prompt, find
     local last_query=''
     local function current(source)
@@ -143,7 +143,7 @@ local function add_search(host,chooser,picker_current,run_search,open_verified)
     local function show_results(keyword,cursors,batch,result)
         local menu
         cursors[batch+1]=result.after
-        local function ready() return current(menu) and not menu._shelf_popup end
+        local function ready() return current(menu) end
         local items={}
         if batch>1 then
             items[1]={text=_('Previous results'),callback=function() find(menu,keyword,cursors,batch-1) end}
@@ -152,13 +152,17 @@ local function add_search(host,chooser,picker_current,run_search,open_verified)
         for _,match in ipairs(result.matches) do
             items[#items+1]={text=match.title or _('Article'),mandatory=match.label,callback=function()
                 open_verified(match.id,match.proof,menu,ready)
-            end}
+            end,export=function() export_verified(match.id,match.proof,menu,ready) end}
         end
         if result.after then
             items[#items+1]={text=_('More results'),callback=function() find(menu,keyword,cursors,batch+1) end}
         end
         menu=host:showList(_('Search results'),items,nil,{left_icon='appbar.search',subtitle=keyword})
         if not menu then return end
+        menu.onMenuHold=function(_,row)
+            if row and row.export then row.export() end
+            return true
+        end
         menu.onLeftButtonTap=function() return prompt(menu,keyword) end
         local closed=menu.onCloseWidget
         menu.onCloseWidget=function(widget,...)
@@ -225,12 +229,26 @@ function M.open(host,view,current)
     end
     local chooser
     local function picker_current() return active() and Popup.current(view,chooser) and chooser~=nil end
-    local function open_verified(id,proof,source,select_current)
-        if not select_current() or host.busy_message then return end
-        return scan(source,select_current,function() return check(id,true,proof) end,function(fresh)
+    local function use_verified(id,proof,source,select_current,action)
+        local function ready() return select_current() and not source._shelf_popup end
+        if not ready() or host.busy_message then return end
+        return scan(source,ready,function() return check(id,true,proof) end,function(fresh)
             if not fresh or Open.stamp(proof.path)~=proof.stamp then return changed(host) end
-            return require('weread.ui.mp_record_recovery').open(host,fresh.book,fresh.articles[1].article,proof.path,{
+            return action(fresh.book,fresh.articles[1].article)
+        end)
+    end
+    local function open_verified(id,proof,source,select_current)
+        return use_verified(id,proof,source,select_current,function(book,article)
+            return require('weread.ui.mp_record_recovery').open(host,book,article,proof.path,{
                 context_valid=account_current,
+            })
+        end)
+    end
+    local function export_verified(id,proof,source,select_current)
+        return use_verified(id,proof,source,select_current,function(book,article)
+            return require('weread.ui.mp_export').show(host,book,article,nil,{
+                menu=source,path=proof.path,current=select_current,
+                verify=function() return check(id,true,proof)~=nil end,
             })
         end)
     end
@@ -248,9 +266,12 @@ function M.open(host,view,current)
             menu=host:showMPArticleList(result.book,articles,{
                 current=article_current,saved=proofs,open=function(proof,source)
                     local function select_current()
-                        return article_current() and host._mp_article_list_view==source and not source._shelf_popup
+                        return article_current() and host._mp_article_list_view==source
                     end
                     return open_verified(id,proof,source,select_current)
+                end,
+                export=function(proof,source,select_current)
+                    return export_verified(id,proof,source,select_current)
                 end,
             })
             if menu then Popup.show(chooser,menu,function() end) end
@@ -283,7 +304,7 @@ function M.open(host,view,current)
         end
         add_search(host,chooser,picker_current,function(source,ready,keyword,cursor,done)
             return scan(source,ready,function() return search(host,account,keyword,cursor) end,done)
-        end,open_verified)
+        end,open_verified,export_verified)
         Popup.show(view,chooser,function() end)
     end)
 end

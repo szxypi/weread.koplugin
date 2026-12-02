@@ -374,6 +374,45 @@ for _, change in ipairs({ "offline", "login", "worker", "catalog", "storage", "d
     if state.job then state.job.complete(change == "catalog" and {} or state.job.task()) end
     expect(not host.book_reading_context and not host.busy_message and state.opened == 0, "failure retained task: " .. change)
 end
+do
+    local Content = require('weread.lib.content')
+    local fetch, save = Content.fetch_catalog, Content.save_catalog_cache
+    for _, failure in ipairs({'empty', 'invalid', 'decode', 'sqlite', 'file', 'foreign', 'authorization',
+        'changed_account', 'changed_cookie', 'no_copy'}) do
+        local cookies
+        host,state,cookies=fixture()
+        local latest=host.settings:get_book('900001')
+        local saved_chapters={{chapterUid='2',title='Saved chapter'}}
+        latest.chapters=saved_chapters
+        local offered=0
+        expect(Reading.start(host,book,nil,nil,function()
+            offered=offered+1
+            expect(latest.chapters==saved_chapters,'fallback lost the existing book catalog')
+            return failure~='no_copy'
+        end),'catalog failure test did not start')
+        Content.fetch_catalog=function(...)
+            if failure=='invalid' then return {{chapterUid=1,title=false}} end
+            if failure=='decode' then error('book_reading/catalog_unavailable',0) end
+            if failure=='authorization' then error('book_reading/session_changed',0) end
+            if failure~='sqlite' and failure~='file' and failure~='foreign' then return {} end
+            return fetch(...)
+        end
+        if failure=='sqlite' then host.library_db.putChapters=function() return false end end
+        if failure=='file' then Content.save_catalog_cache=function() return false end end
+        local reply=state.job.task()
+        if failure=='foreign' then reply.book_id='900002' end
+        if failure=='changed_account' then state.owner='b' end
+        if failure=='changed_cookie' then cookies.wr_skey='new-synthetic-access' end
+        state.job.complete(reply)
+        Content.fetch_catalog,Content.save_catalog_cache=fetch,save
+        local stale=failure=='changed_account' or failure=='changed_cookie'
+        local rejected=failure=='foreign' or failure=='authorization'
+        expect(offered==((stale or rejected) and 0 or 1),'catalog fallback was misclassified: '..failure)
+        expect(state.errors==((rejected or failure=='no_copy') and 1 or 0)
+            and state.downloads==0 and not host.book_reading_context and not host.busy_message,
+            'catalog failure changed the reading flow: '..failure)
+    end
+end
 host,state=fixture()
 local cb_book={book_id='CB_SyntheticReading',title='CB title'}
 expect(Reading.start(host,cb_book),'verified CB reading did not start')

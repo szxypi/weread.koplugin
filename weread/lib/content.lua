@@ -2669,7 +2669,62 @@ function Content.refresh_reader_state(client, book, chapter)
     return Content.ensure_reader_state(client, book)
 end
 
-function Content.fetch_catalog(client, book)
+local function reject_reading_catalog_conflicts(row, book_id)
+    if type(row) ~= "table" then return end
+    if row.errCode ~= nil and tonumber(row.errCode) ~= 0
+        or row.errcode ~= nil and tonumber(row.errcode) ~= 0
+        or row.errorCode ~= nil and tonumber(row.errorCode) ~= 0
+        or row.code ~= nil and tonumber(row.code) ~= 0 and tonumber(row.code) ~= 200
+        or row.succ ~= nil and row.succ ~= true and tonumber(row.succ) ~= 1 then
+        error("book_reading/catalog_rejected", 0)
+    end
+    local nested = type(row.book) == "table" and row.book
+    if row.bookId ~= nil and tostring(row.bookId) ~= book_id
+        or row.book_id ~= nil and tostring(row.book_id) ~= book_id
+        or nested and (nested.bookId ~= nil and tostring(nested.bookId) ~= book_id
+            or nested.book_id ~= nil and tostring(nested.book_id) ~= book_id) then
+        error("book_reading/catalog_rejected", 0)
+    end
+    return row.bookId or row.book_id or (nested and (nested.bookId or nested.book_id))
+end
+
+-- A successful single-book response can still be unusable. Keep explicit
+-- service errors and foreign book IDs distinct from a missing chapter list.
+local function reading_catalog(payload, book_id)
+    reject_reading_catalog_conflicts(payload, book_id)
+    local rows = type(payload) == "table" and (payload.data or payload)
+    if type(rows) == "table" then
+        reject_reading_catalog_conflicts(rows, book_id)
+        local single = rows.bookId ~= nil or rows.updated ~= nil
+        local records = single and { rows } or rows
+        local matching, malformed = 0, false
+        for key, row in pairs(records) do
+            if type(key) == "number" then
+                local row_id = reject_reading_catalog_conflicts(row, book_id)
+                if row_id then matching = matching + 1 end
+                if type(row) ~= "table" then malformed = true end
+            end
+        end
+        if matching > 1 then error("book_reading/catalog_rejected", 0) end
+        if malformed then error("book_reading/catalog_unavailable", 0) end
+    end
+    local ok, chapters = pcall(Content.normalize_chapters, payload, book_id)
+    if not ok or type(chapters) ~= "table" then error("book_reading/catalog_unavailable", 0) end
+    local length, seen, malformed = #chapters, 0, false
+    for key, chapter in pairs(chapters) do
+        reject_reading_catalog_conflicts(chapter, book_id)
+        seen = seen + 1
+        if type(key) ~= "number" or key < 1 or key > length or key % 1 ~= 0 or type(chapter) ~= "table" then
+            malformed = true
+        end
+    end
+    if malformed or seen ~= length then error("book_reading/catalog_unavailable", 0) end
+    ok, chapters = pcall(Content.readable_chapters, chapters)
+    if not ok or #chapters == 0 then error("book_reading/catalog_unavailable", 0) end
+    return chapters
+end
+
+function Content.fetch_catalog(client, book, options)
     local book_id = book.book_id or book.bookId
     local reader_url = verified_reader_url(book)
     local loaded, catalog = pcall(client.post_json, client, "https://weread.qq.com/web/book/chapterInfos", {
@@ -2679,9 +2734,14 @@ function Content.fetch_catalog(client, book)
         if catalog == "download_read/rate_limited"
             or client.book_reading_auth_classification
                 and (catalog == "book_reading/web_expired" or catalog == "book_reading/unavailable") then error(catalog, 0) end
+        if options and options.reading_fallback and catalog == "sensitive_json_invalid" then
+            error("book_reading/catalog_unavailable", 0)
+        end
         error(require("weread.lib.i18n").tr("Could not load this book’s chapter list. Check your connection and login, then try again."), 0)
     end
-    local chapters = Content.readable_chapters(Content.normalize_chapters(catalog, book_id))
+    local chapters
+    if options and options.reading_fallback then chapters = reading_catalog(catalog, tostring(book_id))
+    else chapters = Content.readable_chapters(Content.normalize_chapters(catalog, book_id)) end
     book.chapters = chapters
     return chapters,require('weread.lib.catalog_source_version').read(catalog,tostring(book_id))
 end

@@ -3,6 +3,7 @@
 import argparse,hashlib,os,shutil,subprocess,threading
 from pathlib import Path
 from mock_weread import MockServer,prepare
+from synthetic_format_trial import build as build_format
 from synthetic_upload_epub import build_reading
 from synthetic_upload_rich_pdf import build as build_pdf
 
@@ -21,6 +22,14 @@ def main():
             shutil.copyfile(a.original_epub,original)
         else:
             original.write_bytes(build_reading())
+        text=''.join(
+            f'Passage {page:02d} verifies a local original in the native reader. '
+            'This self-authored fixture exercises local pagination and offline reopening.\n\n'
+            for page in range(1,49)
+        )
+        formats={'txt':text.encode('utf-8'),'mobi':build_format('mobi'),'azw3':build_format('azw3')}
+        for extension,body in formats.items():
+            (root/f'profile/LocalOriginal.{extension}').write_bytes(body)
         with original.open('rb') as stream:
             original_hash=hashlib.file_digest(stream,'sha256').digest()
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
@@ -30,18 +39,30 @@ def main():
             EMULATE_READER_DPI=str(a.dpi),EMULATE_BW_SCREEN='1',EMULATE_BB_TYPE='BB8')
         log=root/'evidence/runtime.log'
         try:
-            with log.open('w') as out:
-                result=subprocess.run(['./luajit',str(REPO/'spec/koreader/personal_upload_smoke.lua')],cwd=runtime,env=env,
-                    stdout=out,stderr=subprocess.STDOUT,timeout=120)
-            if result.returncode:print(log.read_text());raise SystemExit(result.returncode)
-            with log.open('a') as out:
-                result=subprocess.run(['./luajit',str(REPO/'spec/koreader/personal_upload_smoke.lua')],cwd=runtime,
-                    env=env|{'WEREAD_REOPEN_PERSONAL_ORIGINAL':'1'},stdout=out,stderr=subprocess.STDOUT,timeout=60)
-            if result.returncode:print(log.read_text());raise SystemExit(result.returncode)
-            with log.open('a') as out:
-                result=subprocess.run(['./luajit',str(REPO/'spec/koreader/downloaded_originals_probe.lua')],cwd=runtime,
-                    env=env,stdout=out,stderr=subprocess.STDOUT,timeout=90)
-            if result.returncode:print(log.read_text());raise SystemExit(result.returncode)
+            def probe(script,timeout,**extra_env):
+                with log.open('a') as out:
+                    result=subprocess.run(['./luajit',str(REPO/'spec/koreader'/script)],cwd=runtime,
+                        env=env|extra_env,stdout=out,stderr=subprocess.STDOUT,timeout=timeout)
+                if result.returncode:
+                    print(log.read_text())
+                    raise SystemExit(result.returncode)
+
+            smoke='personal_upload_smoke.lua'
+            probe(smoke,120)
+            probe(smoke,60,WEREAD_REOPEN_PERSONAL_ORIGINAL='1')
+            probe('downloaded_originals_probe.lua',90)
+
+            def requests():
+                return {key:total for key,total in server.request_totals.items() if key[0]!='/__state'}
+
+            baseline=requests()
+            for extension,body in formats.items():
+                probe(smoke,60,WEREAD_LINKED_ORIGINAL_FORMAT=extension)
+                probe(smoke,60,WEREAD_LINKED_ORIGINAL_FORMAT=extension,WEREAD_REOPEN_PERSONAL_ORIGINAL='1')
+                stored=(root/f'profile/LocalOriginal.{extension}').read_bytes()
+                assert hashlib.sha256(stored).digest()==hashlib.sha256(body).digest(),extension
+            probe('linked_originals_search_smoke.lua',60)
+            assert requests()==baseline,'linked local originals made network requests'
             with original.open('rb') as stream:
                 assert hashlib.file_digest(stream,'sha256').digest()==original_hash
             if a.original_epub:
@@ -52,7 +73,7 @@ def main():
             assert server.request_totals[('/cos/notify','')]==4
             assert server.request_totals[('/web/book/read','')]==0
             assert server.request_totals[('/login','native_renewal')]==0
-            print(f'PASS: native personal upload, pending recovery and offline local EPUB reopen; {a.width}x{a.height}')
+            print(f'PASS: native personal upload, pending recovery and offline EPUB/TXT/MOBI/AZW3 reopen; {a.width}x{a.height}')
         finally:server.shutdown();thread.join()
     finally:server.server_close()
 if __name__=='__main__':main()

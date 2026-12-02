@@ -18,6 +18,26 @@ package.preload['weread.lib.content']=function() return {book_resolved_dir=funct
 local M=require('weread.lib.personal_original')
 local checks=0
 local function expect(value,message) checks=checks+1;assert(value,message) end
+local native={provider='crengine'}
+local native_azw={provider=native,mimetype='application/vnd.amazon.mobi8-ebook',weight=90}
+local providers={azw={{provider={provider='custom'}},native_azw}}
+local registrations=0
+package.preload['document/documentregistry']=function() return {
+    getProviders=function(_,path) return providers[path:match('%.(%w+)$')] end,
+    addProvider=function(_,ext,mime,provider,weight)
+        expect(ext=='azw3' and mime==native_azw.mimetype and provider==native and weight==native_azw.weight,
+            'AZW3 alias did not reuse the native AZW provider')
+        registrations=registrations+1
+        providers[ext]={{provider=provider}}
+    end,
+} end
+M.register_reader_formats()
+M.register_reader_formats()
+expect(registrations==1,'AZW3 alias was registered more than once')
+local existing_azw3={{provider={provider='azw3'}}};providers.azw3=existing_azw3
+M.register_reader_formats()
+expect(registrations==1 and providers.azw3==existing_azw3,'existing AZW3 provider was replaced')
+
 local function fixture()
     account='one';profiles={one={},two={}};files={};fail_save=false;drop_save=false;changed=false;access_touched=false
     local host={settings={cache_dir='/cache',get=function(_self,key,default) if key=='books' then return {['7']={cache_dir='/custom/book',cached_file='/other/cached.pdf'}} end;return default end},

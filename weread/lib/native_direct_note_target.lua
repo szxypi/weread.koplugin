@@ -28,7 +28,7 @@ function M.prepare(client,settings,library,pinned,opened,row,online,local_source
     if type(item)~='table' or item.bookmarkId~=row.bookmarkId
         or item.reference_hash~=Contract.row_hash(row) or item.bookmark~=(row.type==0 and true or nil)
         or not active() or not Cache.open_current(settings,scope.vid,pinned,opened) then return nil end
-    return {path=path,entry=pinned,file=opened}
+    return {path=path,entry=pinned,file=opened,saved_source=online==false}
 end
 
 -- A draft already records its exact raw source. Try each verified copy until

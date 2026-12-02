@@ -9,16 +9,16 @@ local UIManager=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
 local M={}
-local function scope(host)
+local function scope(host,options)
     return {account=host.library_db and host.library_db:accountKey(),epoch=host.discovery_epoch or 0,settings=host.settings,
         document=host.ui and host.ui.document,file=host.ui and host.ui.document and host.ui.document.file,
-        session=host._reader_session_gen}
+        session=host._reader_session_gen,current=options and options.current}
 end
 local function current(host,owner)
     return not host._weread_suspended and owner.settings==host.settings
         and owner.account==(host.library_db and host.library_db:accountKey()) and owner.epoch==(host.discovery_epoch or 0)
         and owner.document==(host.ui and host.ui.document) and owner.file==(host.ui and host.ui.document and host.ui.document.file)
-        and owner.session==host._reader_session_gen
+        and owner.session==host._reader_session_gen and (not owner.current or owner.current())
 end
 local function close(host,key)
     local widget=host[key];host[key]=nil;if widget then UIManager:close(widget) end
@@ -86,9 +86,9 @@ local function success(host,owner,output,result,accepted)
         end}
     own_widget(host,'_mp_export_result',dialog);UIManager:show(dialog)
 end
-function M.start(host,book,article,prepared)
+function M.start(host,book,article,prepared,options)
     M.cancel(host)
-    local owner=scope(host)
+    local owner=scope(host,options)
     local valid,source=pcall(function() return prepared or input(host,book,article) end)
     local directory=Model.directory(host.settings)
     if not valid or not source or not directory then failed(host);return false end
@@ -104,6 +104,7 @@ function M.start(host,book,article,prepared)
     end
     local labels={missing=_('Image unavailable')}
     local ok,started=pcall(host.mp_export_worker.start,host.mp_export_worker,function()
+        if options and not options.verify() then return {ok=false} end
         local good,result=pcall(Model.write,source,output,labels)
         return good and result or {ok=false}
     end,function(result)
@@ -121,10 +122,14 @@ function M.start(host,book,article,prepared)
     if not ok or not started then stop();return false end
     return true
 end
-function M.show(host,book,article,prepared)
-    host:closeWeReadUI()
-    local owner=scope(host)
-    local ok,source=pcall(function() return prepared or input(host,book,article) end)
+function M.show(host,book,article,prepared,options)
+    if options then
+        if not options.current() or options.menu._shelf_popup or host._mp_export_picker or host.mp_export_job then return false end
+    else
+        host:closeWeReadUI()
+    end
+    local owner=scope(host,options)
+    local ok,source=pcall(function() return prepared or input(host,book,article,options and options.path) end)
     local directory=Model.directory(host.settings)
     if not ok or not source or not directory then failed(host);return false end
     local picker
@@ -135,9 +140,11 @@ function M.show(host,book,article,prepared)
         ok_callback=function()
             if host._mp_export_picker~=picker then return end
             close(host,'_mp_export_picker')
-            if current(host,owner) then M.start(host,nil,nil,source) end
+            if current(host,owner) then M.start(host,nil,nil,source,options) end
         end}
-    own_widget(host,'_mp_export_picker',picker);UIManager:show(picker);return true
+    own_widget(host,'_mp_export_picker',picker)
+    if options then return require('weread.ui.shelf_popup').show(options.menu,picker) end
+    UIManager:show(picker);return true
 end
 function M.list(host,book,articles)
     host:closeWeReadUI()

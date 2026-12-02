@@ -2552,7 +2552,7 @@ function M:showMPArticleList(book, articles, reader)
                 local title=type(article.title)=="string" and article.title~="" and article.title or _("Article")
                 local date=tonumber(article.createTime)
                 local date_str=date and date>0 and date<=4102444800 and os.date("%Y-%m-%d",date) or ""
-                items[#items+1] = {
+                local row = {
                     text = title,
                     post_text = date_str,
                     mandatory = cached_path and (cache_reason=='legacy' and _("Legacy cache") or _("Cached"))
@@ -2570,6 +2570,13 @@ function M:showMPArticleList(book, articles, reader)
                         end
                     end),
                 }
+                if reader and reader.export then
+                    row.export=function()
+                        local function selected() return current() and menu.item_table==items end
+                        if selected() then reader.export(proof,menu,selected) end
+                    end
+                end
+                items[#items+1]=row
             end
         end
         if #items==0 then
@@ -2588,6 +2595,12 @@ function M:showMPArticleList(book, articles, reader)
     })
     self._mp_article_list_view=menu
     if menu then
+        if reader and reader.export then
+            menu.onMenuHold=function(_,row)
+                if row and row.export then row.export() end
+                return true
+            end
+        end
         local function refresh_items(position)
             menu.itemnumber=position and position.focus
             menu:switchItemTable(nil,build_items(),position and (position.focus or position.first),nil,menu.subtitle)
@@ -4218,6 +4231,13 @@ function M:startBookReading(book, view, origin, options)
         end
         local Reading=require('weread.ui.book_reading')
         local Retained=require('weread.ui.retained_chapters')
+        local original=owner and selected_id and selected_id==ShelfSnapshot.persisted_id(latest)
+            and selected_id:match('^CB_[A-Za-z0-9]+$')
+            and require('weread.lib.personal_original').snapshot(self,selected_id)
+        local function try_original(on_empty)
+            return original and require('weread.ui.personal_original').offer_read(
+                self,selected_id,owner,origin and origin.current,original,on_empty)
+        end
         if not exact then
             local function no_copy()
                 if reason=='ambiguous_cache' then
@@ -4229,15 +4249,19 @@ function M:startBookReading(book, view, origin, options)
                 end
                 return Reading.start(self,latest,view,origin)
             end
-            return Retained.offer(self,latest,owner,origin and origin.current,no_copy) or no_copy()
+            local function after_retained() return try_original(no_copy) or no_copy() end
+            return Retained.offer(self,latest,owner,origin and origin.current,after_retained) or after_retained()
         end
         local cached_fallback
-        if paused or reason=='resume_not_cached' or saved_eink or owner and Retained.may_have_copies(self,latest) then
+        if paused or reason=='resume_not_cached' or saved_eink or original or owner and Retained.may_have_copies(self,latest) then
             cached_fallback=function(on_empty)
                 if paused and choose_paused_chapter(self,latest,view,origin) then return true end
                 if reason=='resume_not_cached' and require('weread.ui.missing_resume').show(self,id,view,uid,origin) then return true end
                 if saved_eink and choose_saved_eink(self,latest,view,origin) then return true end
-                return Retained.offer(self,latest,owner,origin and origin.current,on_empty)
+                local function after_retained()
+                    if not try_original(on_empty) and on_empty then on_empty() end
+                end
+                return Retained.offer(self,latest,owner,origin and origin.current,after_retained) or try_original(on_empty)
             end
         end
         return Reading.start(self,latest,view,origin,cached_fallback)

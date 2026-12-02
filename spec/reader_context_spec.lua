@@ -131,6 +131,41 @@ expect(not ok and err=='book_reading/web_expired','explicit catalog 401 was hidd
 client.post_json=function() error('download_read/rate_limited',0) end
 ok,err=pcall(Content.fetch_catalog,client,book)
 expect(not ok and err=='download_read/rate_limited','catalog rate limit was hidden')
+do
+    local reading={reading_fallback=true}
+    local valid_rows={{chapterUid=1,title='Synthetic chapter',wordCount=10}}
+    client.post_json=function() return {data={{bookId='900001',updated=valid_rows,bookVersion=8}}} end
+    local fresh, version = Content.fetch_catalog(client,book,reading)
+    expect(fresh[1]==valid_rows[1] and version==8,'reading catalog lost valid chapters or source version')
+    for _, payload in ipairs({ {}, {data={}}, {data={{bookId='900001',updated={}}}},
+        {data={{bookId='900001',updated='broken'}}}, {data={false}},
+        {data={{bookId='900001',updated=valid_rows},false}},
+        {data={{bookId='900001',updated={valid_rows[1],[3]=valid_rows[1]}}}},
+        {data={{bookId='900001',updated={{wordCount='invalid'}}}}} }) do
+        client.post_json=function() return payload end
+        ok,err=pcall(Content.fetch_catalog,client,book,reading)
+        expect(not ok and err=='book_reading/catalog_unavailable' and book.chapters==fresh,
+            'unusable reading catalog replaced the last accepted catalog')
+    end
+    for _, payload in ipairs({{errCode=-1}, {errcode=-2}, {succ=0}, {data={errCode=-1}},
+        {errCode=0,errcode=-1}, {code=403},
+        {data={{bookId='900002',updated={}}}}, {data={{bookId='900001',book_id='900002',updated={}}}},
+        {data={{bookId='900001',book={bookId='900002'},updated={}}}},
+        {book={bookId='900002'},data={}},
+        {data={{bookId='900001',updated=valid_rows},{bookId='900001',updated={}}}},
+        {data={{bookId='900001',updated={{bookId='900002'}}}}} }) do
+        client.post_json=function() return payload end
+        ok,err=pcall(Content.fetch_catalog,client,book,reading)
+        expect(not ok and err=='book_reading/catalog_rejected' and book.chapters==fresh,
+            'explicit book or service errors were classified as ordinary catalog unavailability')
+    end
+    client.post_json=function() error('sensitive_json_invalid',0) end
+    ok,err=pcall(Content.fetch_catalog,client,book,reading)
+    expect(not ok and err=='book_reading/catalog_unavailable','malformed reading JSON could not offer a saved copy')
+    ok,err=pcall(Content.fetch_catalog,client,book)
+    expect(not ok and err=='Could not load this book’s chapter list. Check your connection and login, then try again.',
+        'reading-specific catalog classification escaped ordinary catalog retrieval')
+end
 local expired_css={book_reading_auth_classification=true,
     request=function() error('book_reading/web_expired',0) end,json_encode=function() return '{}' end}
 ok,err=pcall(Content.fetch_chapter_css,expired_css,{}, {book_id='900001',psvts='synthetic'}, {chapterUid=2})

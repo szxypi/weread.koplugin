@@ -88,6 +88,7 @@ if input.reopen_resume then
     return
 end
 local first,host,before
+local close_upload
 if input.from_notebook then
     Files:showFiles(home)
     host=assert(Files.instance.weread)
@@ -97,6 +98,30 @@ else
     Reader:showReader(input.path)
     wait(function() return Reader.instance and Reader.instance.document and Reader.instance.weread end)
     first=Reader.instance;host=first.weread
+    if input.saved_close then
+        local config=host.settings:get('sync',{})
+        config.upload_on_close=true
+        host.settings:set('sync',config)
+        local doc=first.document
+        local Context=require('weread.lib.source_context')
+        local entry=assert(require('weread.lib.native_direct_cache').identify(host.settings,scope.vid,input.path,function() return true end))
+        first.rolling:onGotoPage(2);UI:forceRePaint()
+        local location=assert(Context.location(doc,'page'))
+        local point={book_id=entry.book_id,chapter_uid=entry.chapter_uid,chapter_idx=entry.chapter_idx,
+            chapter_offset=10,raw_percent=20,summary='Synthetic verified position'}
+        local metadata={book_id=entry.book_id,before=point,desired=point,
+            counts={readingTime=10,recordReadingTime=0,ttsTime=0},version=entry.book_version,
+            shelf_sha256=string.rep('a',64),source_sha256=entry.source_sha256,file_id=entry.file_id,
+            basis=input.plain_text and 'raw_txt_utf16' or 'filtered_xhtml_utf16'}
+        local ctx={reader=first,document=doc,file=input.path,scope=scope,location=location,
+            session=host._reader_session_gen or 0,account=host.library_db:accountKey(),
+            native=assert(require('weread.lib.native_read_access').capture(host.settings)),
+            web=assert(require('weread.lib.source_currentness').capture(host.settings))}
+        local Interval=require('weread.lib.native_direct_interval')
+        assert(Interval.arm_session(host,entry,ctx,metadata,'before'))
+        close_upload={entry=entry,context=Context,timer=assert(host._native_direct_interval),
+            attempts=0,pending=require('weread.lib.native_direct_pending')}
+    end
     first.rolling:onGotoPage(3);UI:forceRePaint()
     before=first.document:getCurrentPage()
 end
@@ -154,6 +179,27 @@ local owner=host._my_marks_owner;local row
 for _,item in ipairs(owner.menu.item_table) do if item.my_note_id==selected[2] then row=item end end
 assert(row,'cross chapter note missing');row.callback();UI:forceRePaint()
 local popup=assert(owner.menu._shelf_popup)
+if close_upload then
+    -- The note and its source are cached. Simulate Wi-Fi returning before the
+    -- selection is opened so closing the old reader is eligible for sync.
+    host.isNetworkConnected=function() return true end
+    host.isNetworkLinkAvailable=function() return true end
+    local state=close_upload
+    assert(state.timer.dirty and state.timer:access_current())
+    local function valid() return host.settings:auth_scope_matches(scope) end
+    state.anchor=assert(state.context.location(first.document,'page')).xpointer
+    local prior=state.pending.read(host.library_db,host.settings,scope,state.entry,valid)
+    assert(state.pending.save(host.library_db,host.settings,scope,state.entry,state.anchor,valid,prior))
+    local Close=require('weread.lib.native_direct_close')
+    assert(Close.freeze(host),'control: ordinary close would not capture the verified position')
+    Close.cancel(host)
+    local start=Close.start
+    Close.start=function(closing,token)
+        if closing~=host then return start(closing,token) end
+        state.attempts=state.attempts+1
+        Close.cancel(host)
+    end
+end
 if input.offline and not input.from_notebook and (not input.expect_failure or input.replace_target) then
     local old_link,old_online=host.isNetworkConnected,host.isNetworkOnline
     host.isNetworkConnected=function(self)
@@ -217,6 +263,14 @@ wait(function()
 end)
 local second=Reader.instance;assert(not second.weread.test_message,'cross chapter position failed')
 assert(second~=first and second.document.file~=input.path and second.document:getCurrentPage()>2)
+if close_upload then
+    local state=close_upload
+    local reminder=assert(state.pending.read(host.library_db,host.settings,scope,state.entry,function()
+        return host.settings:auth_scope_matches(scope)
+    end),'saved note navigation discarded the previous offline reminder')
+    assert(reminder.xpointer==state.anchor,'saved note navigation changed the previous offline reminder')
+    assert(state.attempts==0,'saved note navigation scheduled a verified close upload')
+end
 if input.close_for_resume then
     local active=second.weread
     local path=second.document.file

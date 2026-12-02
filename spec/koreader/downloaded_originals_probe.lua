@@ -24,14 +24,14 @@ local Original=require('weread.lib.personal_original')
 local Upload=require('weread.lib.personal_upload')
 local tr=require('weread.lib.i18n').tr
 local socket=require('socket')
-local function pump(test)
-    local deadline=socket.gettime()+40
+local function pump(test,problem)
+    local deadline=socket.gettime()+15
     repeat
         UI:shiftScheduledTasksBy(-1e9)
         UI:setInputTimeout(0)
         UI:handleInput()
         if test() then return end
-        assert(socket.gettime()<deadline,'downloaded originals probe deadline')
+        assert(socket.gettime()<deadline,problem or 'downloaded originals probe deadline')
         socket.sleep(.01)
     until false
 end
@@ -137,3 +137,74 @@ assert(reader.weread._personal_original_local_only==path and not reader.weread:d
 assert(count==requests(),'local downloads entry made a network request')
 reader:onClose()
 print('PASS: linked originals listed and paged from downloads; no cloud archive, no requests; exact offline reader resume')
+
+FM:showFiles(home)
+host=assert(FM.instance.weread)
+host.isNetworkConnected=function() return false end
+host.isNetworkOnline=host.isNetworkConnected
+local book={book_id=id,title='合成原文件本机书名',chapters={}}
+local function try_read()
+    host:showBookMenu(book)
+    local detail=assert(host._book_detail_view)
+    local read
+    for _,action in ipairs(detail.data.bottom_actions) do
+        if action.text==tr('▤ Read') then read=action.callback;break end
+    end
+    assert(read,'regular book details did not offer Read')
+    assert(Original.resolve(host,id)==path,'linked original was not available in the file manager')
+    assert(not detail._shelf_popup,'detail opened with an unexpected popup')
+    read()
+    pump(function() return detail._shelf_popup and not host._cached_chapter_open end,'ordinary Read did not offer a local confirmation')
+    local prompt=detail._shelf_popup
+    assert(prompt.ok_text==tr('Read original file') and prompt.text:find('LocalOriginal.epub',1,true),
+        'regular Read did not offer the linked original')
+    return prompt,detail
+end
+local prompt,detail=try_read()
+UI:close(prompt)
+prompt.ok_callback()
+assert(not host.ui.document and host._book_detail_view==detail,'a retired confirmation displaced the current view')
+prompt=try_read()
+assert(os.rename(path,path..'.waiting'))
+text_file(path,'synthetic replacement')
+notice=nil;previous_info=host.showInfo
+host.showInfo=function(_,value) notice=value end
+prompt.ok_callback()
+host.showInfo=previous_info
+assert(not host.ui.document and notice==tr('The local original file is unavailable or has changed.'),
+    'Read accepted a replaced local original after confirmation opened')
+assert(os.remove(path) and os.rename(path..'.waiting',path))
+prompt=try_read()
+prompt.ok_callback()
+pump(function() return Reader.instance and Reader.instance.weread and Reader.instance.document.file==path end)
+reader=Reader.instance
+assert(reader.document:getCurrentPage()==3 and reader.weread._personal_original_local_only==path
+    and not reader.weread:detectWeReadBook(),'regular Read did not restore the independent local page')
+assert(count==requests(),'offline Read fallback made a network request')
+reader:onClose()
+print('PASS: regular Read uses a confirmed local original offline; stale and replaced files rejected; no requests')
+
+FM:showFiles(home)
+host=assert(FM.instance.weread)
+host.isNetworkConnected=function() return false end
+host.isNetworkOnline=host.isNetworkConnected
+assert(host.library_db:cacheShelf({book},{}))
+local shelf_settings=host.settings:get('shelf')
+shelf_settings.tap_to_read=true
+host.settings:set('shelf',shelf_settings)
+host:showBookshelf(false)
+local shelf=assert(host.shelf_view)
+local selected=assert(shelf.books[1])
+assert((selected.book_id or selected.bookId)==id)
+shelf.on_select(selected,'books')
+pump(function() return shelf._shelf_popup and not host._cached_chapter_open end,'shelf Read did not offer a local confirmation')
+prompt=shelf._shelf_popup
+assert(prompt.ok_text==tr('Read original file'))
+prompt.ok_callback()
+pump(function() return Reader.instance and Reader.instance.weread and Reader.instance.document.file==path end)
+reader=Reader.instance
+assert(reader.document:getCurrentPage()==3 and reader.weread._personal_original_local_only==path,
+    'tap-to-read in the shelf did not recover the local original page')
+assert(count==requests(),'offline shelf Read fallback made a network request')
+reader:onClose()
+print('PASS: tap-to-read from the offline shelf resumes the linked local original; no requests')

@@ -36,7 +36,10 @@ local function fixture(reader,thoughts)
     host.closeBusy=function() host.busy_message=nil end
     host.detectWeReadBook=function() return '41' end
     host.closeWeReadUI=function() f.closed=true;Nav.cancel(host,owner) end
-    host.openFile=function(_self,path,callback) f.opened=path;f.receive=callback;host:closeWeReadUI() end
+    host.openFile=function(_self,path,callback)
+        f.opened=path;f.receive=callback;f.local_departure=host._local_export_departing_document
+        host:closeWeReadUI()
+    end
     host.progress_sync.navigation_generation=0
     host.progress_sync.begin_file_resume=function(_self,options)
         f.begin=(f.begin or 0)+1;f.resume_options=options;return f.frame
@@ -179,6 +182,10 @@ local next_host={ui={document={file='/cached.epub'}},settings=host.settings,libr
 f.file_stamp='1:2:3:4:6' -- Opening in KOReader can change ctime.
 expect(f.receive{weread=next_host,document=next_host.ui.document}==true and f.jumped,'new reader did not accept guarded target')
 expect(f.receive{weread=next_host,document=next_host.ui.document}==false,'handoff replayed')
+host,owner,f,start,complete=fixture(true);host.ui.document.file='/previous.epub';start();complete()
+expect(f.opened=='/cached.epub' and f.departed and f.local_departure==host.ui.document
+    and not owner.navigation and not host._local_export_departing_document,
+    'saved cross-file original did not protect the closing reader')
 for _i,mode in ipairs({'account','scope','owner','snapshot','location','cancel','replacement'}) do
     host,owner,f,start,complete=fixture(true);start();local old=f.works[1]
     if mode=='account' then f.account='other' elseif mode=='scope' then f.valid=false
@@ -206,7 +213,7 @@ host,owner,f,start,complete=fixture(false);f.missing=true;f.online=false;start()
 expect(#f.notices==1 and not f.opened and not owner.navigation,'offline failure moved or started a download')
 expect(host.busy_message==nil,'offline failure kept busy message')
 for _,stage in ipairs({'prompt','catalog','download'}) do
-    host,owner,f,start,complete=fixture(false);f.missing=true;start();complete()
+    host,owner,f,start,complete=fixture(true);host.ui.document.file='/previous.epub';f.missing=true;start();complete()
     local confirm=UI.top
     if stage~='prompt' then confirm.ok_callback() end
     local old_work=f.works[2]
@@ -226,14 +233,15 @@ for _,stage in ipairs({'prompt','catalog','download'}) do
         'superseded '..stage..' callback changed the local operation')
     expect(stage~='catalog' or not f.catalog_saved and not f.downloads,'a late catalog initiated a download')
     complete()
-    expect(f.opened=='/cached.epub' and not owner.navigation and not host.busy_message,
+    expect(f.opened=='/cached.epub' and f.local_departure==host.ui.document and not owner.navigation and not host.busy_message,
         'disconnect during '..stage..' did not open the verified cache')
 end
-host,owner,f,start,complete=fixture(false);f.missing=true;start();complete();UI.top.ok_callback();complete()
+host,owner,f,start,complete=fixture(true);f.missing=true;start();complete();UI.top.ok_callback();complete()
 f.online=false;Nav.network_disconnected(host)
 expect(not f.download_cancelled and owner.navigation,'disconnect interrupted local EPUB publication')
 f.options.on_complete(true,'/published.epub');owner.navigation.task();complete()
-expect(f.opened=='/published.epub' and not owner.navigation,'a locally published chapter did not bind after disconnect')
+expect(f.opened=='/published.epub' and f.local_departure==host.ui.document and not owner.navigation,
+    'a locally published chapter did not bind after disconnect')
 host,owner,f,start,complete=fixture(false);f.missing=true;start();complete();UI.top.ok_callback()
 local unrelated={};host.downloader._active_job=unrelated
 host.downloader.start=function(_,_,_,_,options) f.options=options;return true end
@@ -242,7 +250,7 @@ host.downloader.cancelRequest=function(_,callback) cancelled_request=callback en
 complete();Nav.cancel(host,owner)
 expect(cancelled_request==f.options.on_complete and host.downloader._active_job==unrelated,
     'closing a queued lookup did not use its own downloader callback')
-host,owner,f,start,complete=fixture(false);f.missing=true;start();complete()
+host,owner,f,start,complete=fixture(true);f.missing=true;start();complete()
 local other_busy={};host.busy_message=other_busy;f.online=false
 Nav.network_disconnected(host);complete()
 expect(host.busy_message==other_busy and not owner.navigation and not f.opened,
@@ -278,7 +286,7 @@ expect(f.options.include_annotations==false and f.options.offer_read==false and 
 f.options.on_complete(true,'/downloaded.epub')
 local pending=owner.navigation.task;expect(UI.tasks[pending],'download opened before downloader released its job')
 UI.tasks[pending]=nil;pending();complete()
-expect(f.opened=='/downloaded.epub' and not owner.navigation,'verified downloaded chapter did not hand off')
+expect(f.opened=='/downloaded.epub' and not owner.navigation and not f.local_departure,'verified downloaded chapter did not hand off')
 host,owner,f,start,complete=fixture(false);f.missing=true;start();complete();UI.top.ok_callback();complete()
 local job=host.downloader._active_job;Nav.cancel(host,owner)
 f.options.on_complete(true,'/downloaded.epub')

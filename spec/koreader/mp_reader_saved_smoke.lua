@@ -423,10 +423,80 @@ start_search(groups,'原生结果')
 assert(shelf._cached_chapter_open)
 require('weread.ui.cached_chapter_open').cancel(shelf,groups)
 assert(not shelf._cached_chapter_open and not groups._shelf_popup,'cancelled search replaced the public-account list')
-select_group(imported_index,groups,1)
-assert(shelf._mp_article_list_view.item_table[1].text==imported_article.title)
+local imported_menu=select_group(imported_index,groups,1)
+assert(imported_menu.item_table[1].text==imported_article.title)
+assert(not shelf.settings:get_book(imported.book_id),'export fixture accidentally has a stored article catalog')
+local function export_picker(source,item)
+    assert(source:onMenuHold(item))
+    pump(function() return not shelf._cached_chapter_open end)
+    local picker=assert(shelf._mp_export_picker,'downloaded article hold did not offer export')
+    assert(source._shelf_popup==picker and picker.ok_text==tr('Export EPUB')
+        and picker.text:find(imported_article.title,1,true))
+    return picker
+end
+local function confirm_export(picker)
+    picker.ok_callback()
+    local path=assert(shelf.mp_export_job).output.path
+    pump(function() return not shelf.mp_export_job end)
+    return path,shelf._mp_export_result
+end
+local function bytes(path)
+    local file=assert(io.open(path,'rb'))
+    local body=file:read('*a');file:close();return body
+end
+local imported_bytes=bytes(imported_path)
+local picker=export_picker(imported_menu,imported_menu.item_table[1])
+UI:close(picker)
+picker.ok_callback()
+assert(not shelf.mp_export_job and not imported_menu._shelf_popup,'closed picker started export')
+picker=export_picker(imported_menu,imported_menu.item_table[1])
+local previous_account=shelf.library_db.accountKey
+shelf.library_db.accountKey=function() return 'another-export-account' end
+picker.ok_callback()
+shelf.library_db.accountKey=previous_account
+assert(not shelf.mp_export_job and not imported_menu._shelf_popup,'other account confirmed export')
+picker=export_picker(imported_menu,imported_menu.item_table[1])
+assert(os.rename(imported_path,imported_path..'.original'))
+write(imported_path,imported_bytes)
+local failed_path,failed_export=confirm_export(picker)
+local lfs=require('libs/libkoreader-lfs')
+assert(not failed_export and not lfs.symlinkattributes(failed_path),'replacement source was exported')
+UI:close(UI:getTopmostVisibleWidget())
+assert(os.rename(imported_path..'.original',imported_path))
+UI:close(imported_menu)
+local stale_import=imported_menu.item_table[1]
+imported_menu:onMenuHold(stale_import)
+assert(not shelf._cached_chapter_open and not shelf._mp_export_picker,'closed article list began export')
+imported_menu=select_group(imported_index,groups,1)
+local html_export,result=confirm_export(export_picker(imported_menu,imported_menu.item_table[1]))
+assert(result and bytes(imported_path)==imported_bytes and shelf._mp_article_list_view==imported_menu)
+local generated=require('weread.lib.source_archive').read(html_export,{['EPUB/article.xhtml']=1024*1024})
+assert(generated and generated['EPUB/article.xhtml']:find('SYNTHETIC IMPORTED ARTICLE',1,true))
+UI:close(result)
+UI:close(imported_menu)
+
+-- An EPUB version with the exact same registered identity is copied byte-for-byte.
+local imported_key=assert(Identity.key(imported,imported_article))
+local head=assert(versions.capture(imported.cache_dir,imported_key))
+local epub_nonce='0000000000000003'
+local epub_name='article-'..epub_nonce..'.epub'
+local epub_path=head.parent..'/'..epub_name
+local epub_info=lfs.symlinkattributes(html_export)
+local Epub=require('weread.lib.mp_epub_records')
+local proof=Epub.inspect(html_export,epub_info,imported_key)
+local staging=assert(require('weread.lib.notes_export_file').create(head.parent,'fixture','epub'))
+local written=Epub.write({path=html_export,info=epub_info,key=imported_key},staging,epub_nonce,proof.source_sha256)
+assert(written.ok and staging:accept(written.bytes) and os.rename(staging.path,epub_path) and versions.publish(head,epub_name))
+matches,results=article_search(groups,'已导入')
+assert(#matches==1 and matches[1].text==imported_article.title)
+local copied,copy_result=confirm_export(export_picker(results,matches[1]))
+assert(copy_result and bytes(copied)==bytes(epub_path),'EPUB export did not copy the exact saved version')
+UI:close(copy_result)
+UI:close(results)
+assert(os.remove(head.selector.path) and os.remove(epub_path) and os.remove(copied) and os.remove(html_export))
+assert(requests==0 and bytes(imported_path)==imported_bytes)
+print('PASS: downloaded articles hold exports exact catalog-free HTML or EPUB; stale picker, account and replacement refused; no requests')
 local stale_group=groups.item_table[own_index]
-UI:close(shelf._mp_article_list_view)
 matches,results=article_search(groups,'已导入')
 local stale_result=matches[1]
 start_search(results,'同名')
