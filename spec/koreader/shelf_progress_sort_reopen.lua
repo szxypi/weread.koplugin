@@ -39,16 +39,18 @@ local local_settings={data_dir=evidence,get=function(_,key,default)
 end}
 plugin.library_db=require('weread.lib.library_db'):new(local_settings)
 plugin.settings.get_book_indexes=function()
-    return {['901001']={cache_dir=evidence..'/progress-sort-book'}}
+    return {['901001']={cache_dir=evidence..'/progress-sort-book'},
+        ['901010']={cache_dir=evidence..'/progress-sort-fractional-book'}}
 end
 local books={}
 for i=1,26 do books[i]={bookId=tostring(901000+i),title='合成进度书 '..i,isTop=i==7 and 1 or 0} end
 plugin.shelf_filters={};plugin:applyShelfSnapshot(books,{})
 plugin.shelf_group_key=nil;plugin.shelf_multi_groups={};plugin:showShelfView('books')
 local view=assert(plugin.shelf_view)
-for index,id in ipairs({'901007','901005','901001','901002','901003','901004','901008','901006'}) do
+for index,id in ipairs({'901007','901005','901001','901002','901012','901003','901004','901010','901009','901008','901006','901011'}) do
     assert(view.books[index].bookId==id,'reopened progress sort did not use saved account data')
 end
-assert(view.books[3]._shelf_progress==90 and view.books[3]._shelf_progress_local and requests==0)
+assert(view.books[3]._shelf_progress==90 and view.books[3]._shelf_progress_local
+    and view.books[8]._shelf_progress_exact==0.8 and view.books[8]._shelf_progress_local and requests==0)
 UI:forceRePaint();print('\nWEREAD_PROGRESS_SORT_REOPEN=PASS')
 os.exit(0)

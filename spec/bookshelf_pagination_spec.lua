@@ -723,20 +723,25 @@ expect(#legacy_items==8 and legacy_items[3].text=='E'
     and legacy_items[3].mandatory==os.date('%Y-%m-%d',12),
     'legacy shelf failed to render a numeric-string timestamp')
 for index=5,8 do expect(legacy_items[index].mandatory=='','legacy shelf displayed an invalid date') end
-local progress_values={a=50,b=0,c=50,e=100}
+local progress_values={a=50,b=0,c=50.4,e=100,f=0.5}
 local redraw_progress
 host.prepareShelfProgress=function(_self,values)
-    for _,book in ipairs(values) do book._shelf_progress=progress_values[book.bookId] end
+    for _,book in ipairs(values) do
+        local progress=progress_values[book.bookId]
+        book._shelf_progress_exact=progress
+        book._shelf_progress=progress and math.floor(progress) or book.bookId=='g' and 0 or nil
+    end
     return {}
 end
 host.refreshVisibleShelfProgress=function(_,_,_,_,options) redraw_progress=options.on_redraw end
 host.shelf_regular={{bookId='p',title='Pinned',isTop=1},{bookId='a',title='A'},{bookId='b',title='B'},
-    {bookId='c',title='C'},{bookId='d',title='D'},{bookId='e',title='E'}}
-for _,case in ipairs({{'progress_desc',{'p','e','a','c','b','d'}},
-                      {'progress_asc',{'p','b','a','c','e','d'}}}) do
+    {bookId='c',title='C'},{bookId='d',title='D'},{bookId='e',title='E'},
+    {bookId='f',title='F'},{bookId='g',title='Legacy rounded zero'}}
+for _,case in ipairs({{'progress_desc',{'p','e','c','a','f','b','d','g'}},
+                      {'progress_asc',{'p','b','f','a','c','e','d','g'}}}) do
     shelf_settings.sort_order=case[1];host:showShelfView('books')
     for index,id in ipairs(case[2]) do
-        expect(shown[#shown].data.books[index].bookId==id,'progress sort lost pin, unknown, zero or stable ties')
+        expect(shown[#shown].data.books[index].bookId==id,'progress sort lost pin, exact progress, zero or unknown placement')
     end
 end
 shelf_settings.sort_order='progress_desc';host:showShelfView('books')
@@ -745,19 +750,19 @@ progress_values.e=0;assert(redraw_progress)()
 expect(shown[#shown].data.books==ordered and ordered[2].bookId=='e' and ordered[2]._shelf_progress==0,
     'background progress changed the order while browsing')
 host:showShelfView('books')
-expect(shown[#shown].data.books[2].bookId=='a','fresh view did not sort the latest cached progress')
+expect(shown[#shown].data.books[2].bookId=='c','fresh view did not sort the latest cached progress')
 host:showShelfView('public_account')
 shown[#shown].callbacks.on_switch('books')
-expect(shown[#shown].data.books[2].bookId=='a',
+expect(shown[#shown].data.books[2].bookId=='c',
     'switching from public accounts reused books without progress ordering')
 host.shelf_books=host.shelf_regular;host:showShelfPage()
-expect(legacy_items[2].text=='A' and legacy_items[2].mandatory=='50%',
+expect(legacy_items[2].text=='C' and legacy_items[2].mandatory=='50%',
     'legacy progress ordering did not show the sorted percentage')
 do
     local Popup=require('weread.ui.shelf_popup')
     local former_filters,former_match=host.shelf_filters,host.bookMatchesFilters
     host.shelf_filters={reading='progress_zero'}
-    host.bookMatchesFilters=function(_self,book) return book._shelf_progress==0 end
+    host.bookMatchesFilters=function(_self,book) return book._shelf_progress_exact==0 end
     host:showShelfView('books')
     local view=host.shelf_view
     expect(#shown[#shown].data.books==2,'progress filter fixture did not start with two unread books')

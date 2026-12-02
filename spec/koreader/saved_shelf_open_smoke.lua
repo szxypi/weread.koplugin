@@ -204,7 +204,8 @@ return function(host)
         host.client.shelf_authentication=function() error('offline refresh tried to authenticate') end
         host.showOffline=function(_,label) message=label end
         message=nil;shelf.on_refresh()
-        assert(not host.shelf_refreshing and host.shelf_view==shelf and message==tr('Bookshelf'))
+        assert(not host.shelf_refreshing and host.shelf_view==shelf
+            and message==tr('Connect to Wi-Fi to refresh. The current list is still available.'))
         local log=assert(io.open(attempts,'r'));assert(log:read('*a')=='/shelf/sync\n/shelf/sync\nweb_shelf\n');assert(log:close())
         host.isNetworkConnected,host.showOffline=connected,offline
         host.client.request,host.client.shelf_authentication=request,authenticate

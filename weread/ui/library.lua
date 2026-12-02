@@ -1564,7 +1564,7 @@ sortBooks = function(books, sort_order, saved_books, account, local_pins)
         if by_time then
             value = DiscoveryData.recent_time(book,saved_books,account) or 0
         elseif by_progress then
-            local progress=book._shelf_progress
+            local progress=book._shelf_progress_exact
             if type(progress)=='number' and progress==progress and progress>=0 and progress<=100 then value=progress end
         elseif by_author then
             local author = trim(book.author)

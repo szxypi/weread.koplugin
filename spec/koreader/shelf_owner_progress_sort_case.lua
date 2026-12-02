@@ -41,16 +41,20 @@ return function(plugin,pump)
             local id=Identity.persisted_id(book)
             local snapshot=id and snapshots[id]
             local percent=snapshot and snapshot.percent or nil
-            assert(book._shelf_progress==percent and not book._shelf_progress_local)
+            local precise=snapshot and snapshot.exact_percent or nil
+            if type(precise)~='number' or precise~=precise or precise<0 or precise>100 or math.floor(precise)~=percent then
+                precise=percent and percent>0 and percent or nil
+            end
+            assert(book._shelf_progress==percent and book._shelf_progress_exact==precise and not book._shelf_progress_local)
             if pinned~=last_pinned then last_percent,last_index=nil,nil end
             if last_index then
-                if last_percent==nil then assert(percent==nil)
-                elseif percent~=nil then
-                    if percent==last_percent then assert(index>last_index)
-                    elseif choice==8 then assert(last_percent>percent) else assert(last_percent<percent) end
+                if last_percent==nil then assert(precise==nil)
+                elseif precise~=nil then
+                    if precise==last_percent then assert(index>last_index)
+                    elseif choice==8 then assert(last_percent>precise) else assert(last_percent<precise) end
                 end
             end
-            last_pinned,last_percent,last_index=pinned,percent,index
+            last_pinned,last_percent,last_index=pinned,precise,index
         end
         require('ui/uimanager'):forceRePaint()
     end
