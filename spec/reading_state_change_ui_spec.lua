@@ -97,6 +97,13 @@ assert(not Change.open(host,'41') and not state.prepared
 host,state=fixture();state.online=false
 assert(Change.open(host,'41') and host.saved_target[1]=='41' and host.saved_target[2]=='reading' and not state.prepared)
 assert(not Change.open(host,'41',true) and state.offline and not state.prepared)
+host,state=fixture();assert(Change.open(host,'41'))
+state.plan={metadata={book_id='41',desired=true},resolving=false};state.prepared(state.plan)
+host._reading_state_change_ui.dialog.ok_callback()
+state.online=false;Change.network_disconnected(host)
+assert(state.commits==1 and not host.saved_target and not host._reading_state_change_ui
+    and state.notices[1]=='Connection interrupted. Saved changes are kept.')
+state.committed({kind='confirmed'},true);assert(not state.applied and #state.notices==1)
 host,state=fixture();state.pending={phase='pending'}
 assert(Change.block(host) and #state.notices==1)
 host,state=fixture();state.error='storage';assert(Change.block(host)

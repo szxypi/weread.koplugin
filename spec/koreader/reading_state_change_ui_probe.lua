@@ -29,6 +29,9 @@ local ok,reason=pcall(function()
         db:exec('BEGIN IMMEDIATE');local value=load(db);task(value);save(db,value);db:exec('COMMIT')
     end) end
     local function state() return remote(load) end
+    local function read_failure(kind,status)
+        change(function(value) value.read_failure=kind and {kind=kind,status=status} or nil end)
+    end
     local function shelf()
         return {books={{bookId='41',title='合成普通书',finishReading=0,secret=0},
             {bookId='42',title='合成其他书',finishReading=0,secret=0},
@@ -80,6 +83,8 @@ local ok,reason=pcall(function()
         end)
         assert(not result.reject);require('socket').sleep(.15)
         if writing and result.fault=='lost' then error('synthetic lost receipt',0) end
+        local failure=result.read_failure
+        if failure and failure.kind==kind then return '{}',failure.status end
         if kind=='shelf' then return json.encode(shelf()),200 end
         if kind=='progress' then
             local flag=result.books[id]
@@ -109,9 +114,12 @@ local ok,reason=pcall(function()
         for _,item in ipairs(menu.item_table) do if item.text==tr(label) then return item end end
         error('missing reading status action')
     end
-    local function open(id,resolving)
+    local function begin(id,resolving)
         notices={};assert(plugin:showShelfState(id));local menu=assert(plugin._shelf_state_menu)
         menu:onMenuSelect(row(menu,resolving and 'Check pending started-reading change' or 'Change started-reading status'))
+    end
+    local function open(id,resolving)
+        begin(id,resolving)
         wait(function() return plugin._reading_state_change_ui and plugin._reading_state_change_ui.dialog end)
         return plugin._reading_state_change_ui.dialog
     end
@@ -146,6 +154,37 @@ local ok,reason=pcall(function()
         submit('41','normal',1);submit('41','normal',0)
         submit('CB_abc','normal',1);submit('CB_abc','normal',0)
         submit('41','lost',1);submit('41','lost',0)
+        report.phase='outage_preview'
+        local old_posts=state().posts
+        local function fail_preview(id,status)
+            read_failure('shelf',status)
+            begin(id);expect(plugin._reading_state_change_ui)
+            wait(function() return not plugin._reading_state_change_ui end)
+            expect(state().posts==old_posts and not reading_queue:get(id))
+        end
+        fail_preview('41',503)
+        local outage=plugin._shelf_flag_offline_dialog
+        expect(outage and outage.ok_text==tr('Save offline change'))
+        UI:close(outage);outage.ok_callback()
+        expect(not reading_queue:get('41'))
+        fail_preview('42',503)
+        expect(not plugin._shelf_flag_offline_dialog
+            and notices[#notices]==tr('Check the started-reading status online before saving a request.'))
+        close_notice()
+        for _,status in ipairs({401,403,429}) do
+            fail_preview('41',status)
+            expect(not plugin._shelf_flag_offline_dialog)
+            close_notice()
+        end
+        read_failure()
+        begin('CB_abc');expect(plugin._reading_state_change_ui)
+        connected=false;plugin:onNetworkDisconnected()
+        outage=plugin._shelf_flag_offline_dialog
+        expect(outage and outage.ok_text==tr('Save offline change') and not plugin._reading_state_change_ui)
+        UI:close(outage);outage.ok_callback()
+        expect(not reading_queue:get('CB_abc') and state().posts==old_posts)
+        connected=true
+        report.outage_and_disconnect_offered_local_confirmation=true
         report.phase='pending'
         change(function(value) value.fault='no_change' end)
         local before=state().posts
@@ -186,18 +225,25 @@ local ok,reason=pcall(function()
         report.phase='saving_offline'
         expect(flag:finish(assert(flag:read()),'pending'))
         for _,id in ipairs({'41','CB_abc'}) do
-            expect(plugin:showShelfState(id))
-            local menu=assert(plugin._shelf_state_menu)
-            menu:onMenuSelect(row(menu,'Change started-reading status'))
+            connected=id=='41'
+            if connected then read_failure('progress',408) end
+            local reads=state().requests
+            begin(id)
+            if connected then
+                expect(plugin._reading_state_change_ui)
+                wait(function() return not plugin._reading_state_change_ui end)
+                read_failure()
+            end
             local dialog=assert(plugin._shelf_flag_offline_dialog)
             expect(dialog.ok_text==tr('Save offline change'))
             dialog.ok_callback()
             local entry=reading_queue:get(id)
             expect(entry and entry.phase=='queued' and entry.before==false and entry.desired==true)
+            expect(state().requests==reads+(connected and 2 or 0) and state().posts==before.posts)
             close_notice()
         end
-        expect(state().requests==before.requests and state().posts==before.posts)
-        report.posts=before.posts;report.requests=before.requests;report.result='PASS';report.phase='requests_saved'
+        report.connected_timeout_saved=true
+        report.posts=before.posts;report.requests=state().requests;report.result='PASS';report.phase='requests_saved'
         return
     end
     if stage=='4' then
@@ -219,7 +265,14 @@ local ok,reason=pcall(function()
         expect(not plugin._reading_state_change_ui and state().requests==before.requests)
         close_notice()
         connected=true;plugin:onNetworkConnected();tick()
-        expect(state().posts==before.posts and reading_queue:get('41').phase=='queued')
+        local entry=assert(reading_queue:get('41'))
+        expect(state().posts==before.posts and entry.phase=='queued')
+        read_failure('shelf',503);review_saved()
+        wait(function() return not plugin._reading_state_change_ui end)
+        local retained=reading_queue:get('41')
+        expect(retained and retained.id==entry.id and retained.phase=='queued'
+            and not plugin._shelf_flag_offline_dialog and state().posts==before.posts)
+        read_failure();close_notice()
         review_saved()
         local obsolete=prepared()
         connected=false;plugin:onNetworkDisconnected()
@@ -244,6 +297,7 @@ local ok,reason=pcall(function()
         expect(not reading_queue:get('CB_abc') and journal:read().phase=='idle')
         local saved=state()
         expect(saved.posts==before.posts+1 and saved.forbidden==0)
+        report.outage_request_retained_and_confirmed=true
         report.posts=saved.posts;report.requests=saved.requests;report.result='PASS';report.phase='requests_reviewed'
         return
     end

@@ -57,10 +57,10 @@ function M.network_disconnected(host)
     if not ctx then return end
     local owned=current(host,ctx)
     M.cancel(host)
-    if owned then
-        require('weread.ui.shelf_state').show(host,ctx.cache_id)
-        host:showInfo(_('Connection interrupted. Saved changes are kept.'))
-    end
+    if not owned then return end
+    if ctx.offer_offline then return Offline.open(host,ctx.cache_id,'reading',true) end
+    require('weread.ui.shelf_state').show(host,ctx.cache_id)
+    host:showInfo(_('Connection interrupted. Saved changes are kept.'))
 end
 function M.open(host,id,resolving,expected,saved_request)
     if not host:isNetworkConnected() then
@@ -106,7 +106,7 @@ function M.open(host,id,resolving,expected,saved_request)
                 or 'Could not check previous shelf changes. Check storage and try again.'));return false
         end
     end
-    local task=service(host);local ctx={owner=scope(host)}
+    local task=service(host);local ctx={owner=scope(host),offer_offline=not resolving and not saved_request}
     ctx.cache=require('weread.lib.reading_state_cache'):new(host.library_db,ctx.owner.account)
     local pending_record=resolving and task:pending()
     ctx.cache_id=pending_record and pending_record.metadata and pending_record.metadata.book_id or id
@@ -132,7 +132,13 @@ function M.open(host,id,resolving,expected,saved_request)
     if saved_request then desired=saved_request.desired end
     local started,reason=task:prepare(id,connected,function(plan,why)
         if not current(host,ctx) then return end
+        if not plan and why=='temporary' and ctx.offer_offline then
+            M.cancel(host)
+            Offline.open(host,id,'reading',true)
+            return
+        end
         if not plan then finish(message(why));return end
+        ctx.offer_offline=false
         if host.busy_message==ctx.busy then host:closeBusy() end;ctx.busy=nil
         local book_id=plan.metadata.book_id;local book=host.library_db:getBook(book_id)
         local title=type(book)=='table' and book.title or _('Selected book')

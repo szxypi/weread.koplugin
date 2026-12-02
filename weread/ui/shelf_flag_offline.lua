@@ -38,7 +38,7 @@ local function known(host,id,kind)
     return Flags.flag(snapshot.book,Flags.FIELDS[kind]).value
 end
 
-function M.open(host,id,kind)
+function M.open(host,id,kind,service_unavailable)
     if not M.supports(id,kind) then return false end
     M.cancel(host)
     local account,epoch,session=host.library_db:accountKey(),host.discovery_epoch,host._reader_session_gen
@@ -110,6 +110,7 @@ function M.open(host,id,kind)
             or 'The saved bookshelf does not provide this status. Refresh it online first.'));return false
     end
     local text=T(_('Save this request for later? %1. It takes effect in WeRead after you review and confirm it online.'),M.action(kind,not before))
+    if service_unavailable then text=_('WeRead is temporarily unavailable.')..'\n\n'..text end
     return with_dialog(text,_('Save offline change'),function()
         if known(host,id,kind)==before and current() and queue:put(id,before,not before) then
             refresh('Shelf-status request saved. Review it online from Offline changes.')
