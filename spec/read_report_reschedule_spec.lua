@@ -63,6 +63,25 @@ expect(busy:reschedule("interval_changed") == false,
 expect(#busy.unscheduled == 0, "an in-flight job was unscheduled (would abandon it)")
 expect(#busy.scheduled == 0, "an in-flight job was re-armed too early")
 
+local poll = function() end
+local receipt = { id = 'pending' }
+local navigating = make_report({ task = task, job = { pid = 43, book_id = 'book', poll = poll, source_dispatch = receipt }, interval = 60 })
+local job, terminated_for_navigation = navigating.job, 0
+navigating.subprocess = {
+    terminate = function(pid) assert(pid == 43); terminated_for_navigation = terminated_for_navigation + 1 end,
+    is_done = function() return true end,
+}
+navigating.source_dispatch = { finish = function() error('navigation settled an unconfirmed dispatch') end }
+expect(not navigating:cancel_active_report('another') and navigating.job == job and #navigating.scheduled == 0,
+    'navigation interrupted an unrelated report')
+expect(navigating:cancel_active_report('book') and not navigating.job and terminated_for_navigation == 1,
+    'navigation left the old report running')
+expect(navigating.unscheduled[1] == poll and #navigating.unscheduled == 1
+    and navigating.scheduled[1].fn == task and navigating.scheduled[1].delay == 60 and #navigating.scheduled == 1,
+    'navigation did not restore exactly one periodic tick')
+expect(not navigating:cancel_active_report('book') and navigating.generation == 1 and navigating.task == task,
+    'a repeated handoff changed the periodic report')
+
 -- Only waiting: re-arm the pending tick with the new interval.
 local waiting = make_report({ task = task, interval = 60 })
 expect(waiting:reschedule("interval_changed") == true,

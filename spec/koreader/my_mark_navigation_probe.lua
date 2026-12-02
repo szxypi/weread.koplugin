@@ -426,6 +426,11 @@ local ok,reason=pcall(function()
             and not Content.load_catalog_cache(plugin.client,plugin.settings,book))
     end
     if preserve_pending then pending_preserved() end
+    local check_report_handoff=synthetic and no_catalog and not checkpoint
+    local time_report_receipt
+    if check_report_handoff and mode=='reopen' then
+        assert(plugin.source_dispatch:pending(id),'the unfinished reading report did not survive reopening')
+    end
     local Target=require(thoughts and 'weread.lib.my_thought_target' or bookmarks and 'weread.lib.my_bookmark_target' or 'weread.lib.my_mark_target')
     local function note_id(row) return thoughts and row.reviewId or row.bookmarkId end
     local expected={}
@@ -509,6 +514,21 @@ local ok,reason=pcall(function()
         UI:forceRePaint()
         local popup=assert(menu._shelf_popup);local button=assert(popup.button_table:getButtonById(thoughts and 'open_thought_quote' or bookmarks and 'open_bookmark' or 'open_highlight'))
         if _i==1 then shot('highlight') end
+        local delayed_report,report_job,report_task
+        if check_report_handoff and mode=='live' and reader and not time_report_receipt then
+            local origin=assert(plugin.progress_sync:current_source_target())
+            if origin.chapter_uid==uid then
+                time_report_receipt=assert(plugin.source_dispatch:begin(id,{book_id=id,chapter_uid=uid,
+                    chapter_idx=row.chapterIdx,chapter_offset=origin.chapter_offset,percent=12},origin,'time'))
+                delayed_report=plugin.read_report
+                report_task=function() end
+                delayed_report.task=report_task
+                delayed_report._child_report=function() socket.sleep(25);return {accepted=false} end
+                assert(delayed_report:_start_job(id,false,delayed_report.generation,report_task,nil,nil,time_report_receipt))
+                delayed_report._child_report=nil
+                report_job=assert(delayed_report.job)
+            end
+        end
         if partial_book and mode=='live' and uid=='2' and not report.partial_replacement_preserved then
             local first_reader=assert(reader)
             local first_document=first_reader.document
@@ -625,6 +645,9 @@ local ok,reason=pcall(function()
                 'disconnect replaced the in-flight local archive reader')
             Target.resolve=resolve
         else button:onTapSelectButton() end
+        if delayed_report then
+            assert(owner.navigation and delayed_report.job==report_job,'local lookup interrupted the report before verification')
+        end
         assert(button.text==tr(thoughts and 'Open thought quoted text' or bookmarks and 'Open bookmark position' or 'Open highlighted text'));report.buttons=report.buttons+1
         local beat=false;UI:scheduleIn(.1,function() beat=true end)
         wait(function()
@@ -663,6 +686,12 @@ local ok,reason=pcall(function()
         local snapshot=assert(Source.document_metadata(reader.document,id,point.chapter_uid,point.render_path))
         assert(snapshot.record.raw_sha256==expected[note_id(row)].raw_sha256)
         assert(not plugin.progress_sync.verified and not plugin.read_report.job)
+        if delayed_report then
+            assert(delayed_report==plugin.read_report and delayed_report.task==report_task
+                and plugin.source_dispatch:owns(time_report_receipt),'the verified jump lost the report cadence or receipt')
+            wait(function() return report_job.read_fd==nil and require('ffi/util').isSubProcessDone(report_job.pid) end,5)
+            delayed_report:stop('synthetic_report_checked')
+        end
         if preserve_pending then
             local saved=pending_preserved()
             local frame=assert(plugin.progress_sync.file_resume)
@@ -757,6 +786,7 @@ local ok,reason=pcall(function()
     plugin:closeWeReadUI();if reader then reader:onClose() end
     plugin.settings:flush();G_reader_settings:flush()
     if preserve_pending then pending_preserved() end
+    if check_report_handoff and mode=='live' then assert(time_report_receipt and plugin.source_dispatch:owns(time_report_receipt)) end
     for _i,worker in ipairs(workers) do wait(function() return worker.runner.done(worker.pid) end) end
     report.workers_reaped=true
     local lfs=require('libs/libkoreader-lfs')

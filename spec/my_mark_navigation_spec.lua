@@ -95,6 +95,23 @@ expect(f.resume_options.allow_missing_catalog and f.resume_options.allow_partial
 f.applied(position())
 expect(not owner.navigation and not host._read_resume_active,'bookmark retained finished navigation')
 host,owner,f,start,complete=fixture(true)
+f.row={type=0,chapterUid=2,range='15',bookmarkId='synthetic-point'}
+local report={job={book_id=owner.id}}
+function report:cancel_active_report(id)
+    assert(id==self.job.book_id and not f.jumped)
+    self.job=nil
+end
+host.read_report=report
+expect(start() and report.job,'a pending reading time report blocked the local bookmark lookup')
+complete()
+expect(f.jumped and not report.job,'the old report was still running at the verified bookmark handoff')
+host,owner,f,start,complete=fixture(true)
+f.replace_on_read=true;f.online=false
+report.job={book_id=owner.id};host.read_report=report
+expect(start(),'a pending report blocked the offline lookup for a replaced file')
+complete()
+expect(not f.jumped and not f.opened and report.job,'a failed lookup stopped the reading time report')
+host,owner,f,start,complete=fixture(true)
 f.frame={local_only=true,preserve_only=true,remember_partial_page=true}
 expect(start(),'saved position in a registered partial EPUB did not start');complete()
 expect(f.resume_options.remember_partial_page,'registered partial EPUB lost its offline reopening option')

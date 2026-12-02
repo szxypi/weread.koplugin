@@ -494,6 +494,16 @@ function ReadReport:_schedule_next(generation, task)
     end
 end
 
+function ReadReport:cancel_active_report(book_id)
+    local job = self.job
+    if not job or job.book_id ~= book_id then return false end
+    -- A request may already have reached the server. Leave its dispatch
+    -- receipt available for readback and keep the next periodic tick.
+    self:_abandon_job(job)
+    if self.task then self:_schedule_next(self.generation, self.task) end
+    return true
+end
+
 function ReadReport:_tick(generation, task)
     local ok, err = pcall(function()
         local proceed, book_id, position = self:_precheck()

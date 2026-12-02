@@ -90,6 +90,11 @@ local function reader_location(host)
     local doc=host.ui and host.ui.document
     return doc and Context.location(doc,host.ui.view and host.ui.view.view_mode or 'page')
 end
+local function cancel_reading_report(host,book_id)
+    if host.read_report and host.read_report.job then
+        host.read_report:cancel_active_report(tostring(host:detectWeReadBook() or book_id))
+    end
+end
 local function open_bound(host,owner,job,result,current,from_checkpoint)
     if not current() then return end
     if not same_file(result) then
@@ -144,6 +149,7 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
         if not ok or not frame then
             next_host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return false
         end
+        cancel_reading_report(next_host,owner.id)
         local function failed()
             if frame.local_only and not frame.preserve_only then
                 next_host:showInfo(_('Could not locate this result. The previous bookshelf position and pending sync are preserved; update the chapter list and reopen the book before syncing.'))
@@ -192,6 +198,7 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
             if not prepared then host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return end
             departure_navigation,departure_generation,departure_account=old_sync.navigation_generation,old_sync.generation,old_sync.account_generation
         end
+        cancel_reading_report(host,owner.id)
         host:openFile(result.file,receive)
     end
 end
@@ -246,6 +253,7 @@ local function open_direct_target(host,owner,job,result,current,local_source_sha
     end
     owner.navigation=nil;close_busy(host,job)
     local handoff=require('weread.ui.native_home_resume').for_verified_open(destination,target,owner.scope,receive)
+    cancel_reading_report(host,owner.id)
     host:openFile(destination,handoff)
     return true
 end
@@ -260,9 +268,6 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         or #local_source_sha~=64 or not local_source_sha:match('^[a-f0-9]+$'))
         or local_direct and (not local_source_sha or type(row.source)~='table' or row.source.raw_sha256~=local_source_sha
             or row.source.book_id~=owner.id or row.source.chapter_uid~=tostring(row.chapterUid)) then return false end
-    if host.read_report and host.read_report.job then
-        host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return false
-    end
     local original=owner.value
     local frozen={}
     for _i,key in ipairs({'type','chapterUid','markText','range','reviewId','bookmarkId','abstract','bookId'}) do frozen[key]=row[key] end
@@ -577,6 +582,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                 and Context.same_location(location,reader_location(host))
             local identity=Identity.read_document(document,owner.id)
             if not same or identity.file_id~=entry.file_id or identity.book_version~=entry.book_version then return end
+            cancel_reading_report(host,owner.id)
             local moved_ok,moved=pcall(host.ui.rolling.onGotoXPointer,host.ui.rolling,xpointer)
             if not moved_ok or moved==false then host:showInfo(_(job.failed_label)) end
         end
