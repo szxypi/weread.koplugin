@@ -54,42 +54,59 @@ function M.local_positions(local_book, account)
     return {pending,recent}
 end
 
+-- In a full EPUB, the catalog position estimates a chapter from page fraction
+-- and chapter word counts. A saved source point identifies the actual text.
+function M.local_chapter_hint(position, book_id, account)
+    local source = position.source_position
+    if position.is_full_book == true and type(source) == 'table'
+        and source.book_id == Access.display_book_id(book_id)
+        and type(source.chapter_uid) == 'string' and Access.book_id(source.chapter_uid) == source.chapter_uid
+        and tostring(position.chapter_uid) ~= source.chapter_uid
+        and require('weread.lib.source_view').matches_point(position.source_view, account, source) then
+        return source.chapter_uid
+    end
+    return position.chapter_uid, position.chapter_idx
+end
+
 function M.same_chapter_hints(left,right,account)
     if left.chapter_uid~=right.chapter_uid or left.chapter_idx~=right.chapter_idx then return false end
     local positions=M.local_positions(left,account)
     for index,other in ipairs(M.local_positions(right,account)) do
-        local hint=positions[index]
-        if hint.chapter_uid~=other.chapter_uid or hint.chapter_idx~=other.chapter_idx then return false end
+        local uid,chapter_idx=M.local_chapter_hint(positions[index],left.book_id or left.bookId,account)
+        local other_uid,other_idx=M.local_chapter_hint(other,right.book_id or right.bookId,account)
+        if uid~=other_uid or chapter_idx~=other_idx then return false end
     end
     return true
+end
+
+local function catalog_index(chapters,uid,chapter_idx)
+    if uid~=nil then
+        local wanted=tostring(uid)
+        for index,chapter in ipairs(chapters) do
+            if wanted==tostring(chapter.chapterUid or chapter.chapterId) then return index end
+        end
+    end
+    local wanted=integer(chapter_idx,1000000)
+    if wanted==nil then return nil end
+    local match
+    for index,chapter in ipairs(chapters) do
+        if wanted==integer(chapter.chapterIdx or chapter.chapterIndex,1000000) then
+            -- Older catalogs may contain duplicate or zero indices.
+            if match then return nil end
+            match=index
+        end
+    end
+    return match
 end
 
 function M.resume_index(chapters, local_book, remote, account)
     local_book=type(local_book)=='table' and local_book or {}
     local positions=M.local_positions(local_book,account)
-    local pending,recent=positions[1],positions[2]
-    for _i, hint in ipairs({pending,recent,local_book,type(remote)=='table' and remote or {}}) do
-        if hint.chapter_uid ~= nil then
-            local wanted = tostring(hint.chapter_uid)
-            for index, chapter in ipairs(chapters) do
-                if wanted == tostring(chapter.chapterUid or chapter.chapterId) then return index end
-            end
-        end
-        if hint.chapter_idx ~= nil then
-            local wanted=integer(hint.chapter_idx,1000000)
-            local match
-            for index, chapter in ipairs(chapters) do
-                local actual=integer(chapter.chapterIdx or chapter.chapterIndex,1000000)
-                if wanted~=nil and actual~=nil and wanted==actual then
-                    -- Chapter indices are not necessarily unique (especially
-                    -- zero or incomplete catalog values). Do not silently
-                    -- choose the first of several possible resume chapters.
-                    if match then match=false;break end
-                    match=index
-                end
-            end
-            if match then return match end
-        end
+    for i,hint in ipairs({positions[1],positions[2],local_book,type(remote)=='table' and remote or {}}) do
+        local uid,chapter_idx=hint.chapter_uid,hint.chapter_idx
+        if i<=2 then uid,chapter_idx=M.local_chapter_hint(hint,local_book.book_id or local_book.bookId,account) end
+        local index=catalog_index(chapters,uid,chapter_idx)
+        if index then return index end
     end
 end
 
@@ -98,18 +115,20 @@ end
 function M.resume_uid(chapters, local_book, account, load_catalog)
     local_book=type(local_book)=='table' and local_book or {}
     local positions=M.local_positions(local_book,account)
-    for _i,hint in ipairs({positions[1],positions[2],local_book}) do
-        local uid=Access.book_id(hint.chapter_uid)
+    for i,hint in ipairs({positions[1],positions[2],local_book}) do
+        local chapter_uid,chapter_idx=hint.chapter_uid,hint.chapter_idx
+        if i<=2 then chapter_uid,chapter_idx=M.local_chapter_hint(hint,local_book.book_id or local_book.bookId,account) end
+        local uid=Access.book_id(chapter_uid)
         if uid then return uid end
-        if hint.chapter_idx~=nil then
+        if chapter_idx~=nil then
             if load_catalog and (type(chapters)~='table' or #chapters==0) then
                 chapters=load_catalog()
                 load_catalog=nil
             end
             if type(chapters)=='table' then
-                local index=M.resume_index(chapters,{pending_upload_position=hint},nil,account)
+                local index=catalog_index(chapters,chapter_uid,chapter_idx)
                 local chapter=index and chapters[index]
-                if chapter then return Access.book_id(chapter.chapterUid or chapter.chapterId),integer(hint.chapter_idx,1000000) end
+                if chapter then return Access.book_id(chapter.chapterUid or chapter.chapterId),integer(chapter_idx,1000000) end
             end
         end
     end

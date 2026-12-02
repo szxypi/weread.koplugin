@@ -536,8 +536,11 @@ function M.resume(host,book,uid,view,origin,on_unavailable,known_catalog,known_i
     local Reading=require('weread.ui.book_reading')
     local account=db:accountKey()
     local positions=Reading.local_positions(book,account)
-    if not uid and not (positions[1].chapter_uid or positions[1].chapter_idx or positions[2].chapter_uid
-        or positions[2].chapter_idx or book.chapter_uid or book.chapter_idx) then return false end
+    if not uid and not (book.chapter_uid or book.chapter_idx) then
+        local pending,pending_idx=Reading.local_chapter_hint(positions[1],id,account)
+        local recent,recent_idx=Reading.local_chapter_hint(positions[2],id,account)
+        if not (pending or pending_idx or recent or recent_idx) then return false end
+    end
     local owner=view or origin and origin.owner or host.shelf_view
     local page_current=require('weread.ui.page_scope').capture(host,owner,view and '_book_detail_view' or 'shelf_view')
     local function current()

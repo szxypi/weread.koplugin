@@ -95,6 +95,21 @@ invalid=copy(book);invalid.pending_upload_position.chapter_uid='4'
 expect(not Resume.from_book(invalid,'owner'),'contradictory local/source chapter accepted')
 invalid=copy(book);invalid.pending_upload_position.book_id='900002';invalid.last_local_position.source_position.chapter_offset=21
 expect(Resume.from_book(invalid,'owner').chapter_offset==21,'foreign book pending point accepted')
+do
+    local owner=string.rep('a',20)
+    local frame={page=7,pos=4200,view_mode='page',xpointer='/body/p/text().0',rendering_hash=12,
+        pages=16,height=12800,viewport_height=800}
+    local view=assert(require('weread.lib.source_view').capture(frame,owner,original))
+    local combined={book_id=id,pending_upload_account=owner,pending_upload_position={book_id=id,
+        is_full_book=true,chapter_uid='4',chapter_idx=4,source_position=original,source_view=view}}
+    local restored,saved_view=Resume.from_book(combined,owner)
+    expect(Resume.same_position(restored,original) and saved_view==view,
+        'full-book estimate masked the verified original chapter and offset')
+    local copied=copy(combined);copied.pending_upload_position.is_full_book=false
+    expect(not Resume.from_book(copied,owner),'conflicting chapter copy reused the original point')
+    copied=copy(combined);copied.pending_upload_position.source_position.chapter_offset=21
+    expect(not Resume.from_book(copied,owner),'a changed original point bypassed the estimated chapter check')
+end
 
 local function hosts(live,selected_book)
     file_stamp=1

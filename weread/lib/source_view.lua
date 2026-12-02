@@ -36,10 +36,14 @@ function M.capture(frame,owner,point)
     local view={};for _i,key in ipairs(keys) do view[key]=frame[key] end
     return {schema=1,owner=owner,point_sha256=fingerprint,view=view}
 end
-function M.matches(proof,frame,owner,point)
+function M.matches_point(proof,owner,point)
     if type(proof)~='table' or proof.schema~=1 or not hash(owner,20) or proof.owner~=owner
-        or not hash(proof.point_sha256,64) or proof.point_sha256~=point_hash(point) or not valid(proof.view) or not valid(frame) then return false end
+        or not hash(proof.point_sha256,64) or not valid(proof.view) or proof.point_sha256~=point_hash(point) then return false end
     for key in pairs(proof) do if key~='schema' and key~='owner' and key~='point_sha256' and key~='view' then return false end end
+    return true
+end
+function M.matches(proof,frame,owner,point)
+    if not valid(frame) or not M.matches_point(proof,owner,point) then return false end
     for _i,key in ipairs(keys) do if proof.view[key]~=frame[key] then return false end end
     return true
 end

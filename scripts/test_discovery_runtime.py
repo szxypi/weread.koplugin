@@ -104,11 +104,15 @@ def main():
     parser.add_argument('--resume-handoff',action='store_true',help='Check exact reading transfer from a chapter to the full EPUB')
     parser.add_argument('--resume-without-page-data',action='store_true',
                         help='Reopen a cached book offline after removing its KOReader reading position')
+    parser.add_argument('--resume-original-chapter',action='store_true',
+                        help='Recover the original chapter from a full copy whose word counts give the wrong estimate')
     parser.add_argument('--process-loss', choices=('before-state-commit','before-dispatch','after-apply','before-readback'),
                         help='SIGKILL the entire isolated reader at an upload boundary, then reopen twice')
     parser.add_argument('--process-loss-kind', choices=('periodic','manual','close'), default='periodic',
                         help='Select periodic reading time, manual progress, or close-time progress')
     args = parser.parse_args()
+    if args.resume_original_chapter:
+        args.resume_without_page_data = True
     if args.offline_checkpoint_crash and (not (args.reading_flow or args.cached_resume) or args.process_loss
                                           or args.offline_progress):
         parser.error('--offline-checkpoint-crash requires reading-flow or cached-resume with its own reopen')
@@ -298,6 +302,9 @@ def main():
         environment['WEREAD_TEST_RESUME_HANDOFF']='1'
     if args.resume_without_page_data:
         environment['WEREAD_TEST_RESUME_WITHOUT_PAGE_DATA']='1'
+    if args.resume_original_chapter:
+        mock_weread.CHAPTERS = [dict(row, wordCount=12000) if row['chapterUid']==5 else row for row in mock_weread.CHAPTERS]
+        environment['WEREAD_TEST_RESUME_ORIGINAL_CHAPTER']='1'
     server.progress[target_book_id] = dict(chapterUid=starting_chapter, chapterIdx=starting_chapter,
                                            chapterOffset=120, progress=37, summary="合成进度")
     if args.cb_resume:server.progress[CB_READING_ID]=server.progress[target_book_id].copy()
@@ -439,6 +446,13 @@ def main():
                     if result.returncode==0:
                         recovery=json.loads((root/'evidence/cached-resume-no-page-data.json').read_text())
                         assert recovery['page']>1 and recovery['exact_offset'] and recovery['native_page_saved']
+                if args.resume_original_chapter and result.returncode==0:
+                    result = subprocess.run(['./luajit', str(REPO / 'spec/koreader' / fixture)], cwd=runtime,
+                        env=dict(environment, WEREAD_READING_REOPEN='1', WEREAD_TEST_ONLY_CHAPTER_COPY='1'),
+                        stdout=log, stderr=subprocess.STDOUT, timeout=120)
+                    assert server.request_totals==before, 'reopening the original chapter copy contacted the mock service'
+                    if result.returncode==0:
+                        assert (root/'evidence/cached-resume-original-chapter.json').is_file()
                 if args.offline_progress and result.returncode == 0:
                     writes_before = server.request_totals[("/web/book/read", "")]
                     result = subprocess.run(["./luajit", str(REPO / "spec/koreader" / fixture)],

@@ -33,7 +33,10 @@ function M.from_book(book,owner)
     for _i,position in ipairs(Reading.local_positions(book,owner)) do
         if next(position) then
             local source=M.position(position.source_position,id)
-            if source and (position.chapter_uid==nil or tostring(position.chapter_uid)==source.chapter_uid) then return source,position.source_view end
+            if source then
+                local uid=Reading.local_chapter_hint(position,id,owner)
+                if uid==nil or tostring(uid)==source.chapter_uid then return source,position.source_view end
+            end
             return nil -- A newer local point without source data must not revive an older point.
         end
     end

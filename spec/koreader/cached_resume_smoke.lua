@@ -13,6 +13,7 @@ assert(require('weread.lib.mock_environment').save{enabled=true,host='127.0.0.1'
 local settings=require('weread.lib.settings'):new();assert(settings.mock_endpoint)
 local cb_resume=os.getenv('WEREAD_TEST_CB_RESUME')=='1'
 local cb_edit=os.getenv('WEREAD_TEST_CB_HIGHLIGHT_EDIT')=='1'
+local original_chapter=os.getenv('WEREAD_TEST_RESUME_ORIGINAL_CHAPTER')=='1'
 local sync=settings:get('sync');sync.pull_on_open=false;sync.upload_on_close=false;sync.upload_interval_minutes=0;settings:set('sync',sync)
 local cache=settings:get('cache');cache.auto_prefetch_next_chapter=false;cache.download_book_images=false;cache.download_underlines_and_thoughts=false;settings:set('cache',cache)
 local config=settings:get('read_report');config.enabled=false;settings:set('read_report',config);settings:flush()
@@ -568,6 +569,27 @@ if offline and (restart=='restart' or restart=='restart-selection' or restart=='
 end
 if offline then
     local file=assert(io.open(evidence..'/cached-resume-checkpoint.json','rb'));local expected=json.decode(file:read('*a'));file:close()
+    if os.getenv('WEREAD_TEST_ONLY_CHAPTER_COPY')=='1' then
+        local path=assert(book(host).cached_chapters[expected.chapter_uid])
+        assert(path~=expected.file and expected.file:sub(1,#home+1)==home..'/')
+        local hidden=expected.file..'.unavailable'
+        assert(os.rename(expected.file,hidden))
+        local reader=read_from_shelf(path)
+        local recovered=ready(reader)
+        local point=expected.source
+        assert(recovered.file_id~=point.file_id and recovered.chapter_uid==point.chapter_uid
+            and recovered.chapter_offset==point.chapter_offset and recovered.raw_sha256==point.raw_sha256
+            and recovered.basis==point.basis and recovered.upload_verified==false and not reader.weread.progress_sync.verified,
+            'the standalone copy lost the exact original chapter or offset')
+        local anchor=assert(reader.weread.progress_sync.source_anchor)
+        assert(reader.document:isXPointerInCurrentPage(anchor.xpointer))
+        close_reader()
+        assert(os.rename(hidden,expected.file))
+        file=assert(io.open(evidence..'/cached-resume-original-chapter.json','wb'))
+        assert(file:write(json.encode({chapter_uid=recovered.chapter_uid,exact_offset=true,standalone=true})));assert(file:close())
+        print('PASS: missing full EPUB resumes the original chapter and text offset in the standalone copy; zero HTTP')
+        os.exit(0)
+    end
     local without_page_data=os.getenv('WEREAD_TEST_DROP_PAGE_DATA')=='1'
     if without_page_data then
         local saved=assert(require('weread.ui.read_resume').from_book(book(host),host.library_db:accountKey()))
@@ -1590,8 +1612,8 @@ local checkpoint={file=full,page=reader:getCurrentPage(),xpointer=bound.xpointer
 if os.getenv('WEREAD_TEST_RESUME_WITHOUT_PAGE_DATA')=='1' then
     pump(function() return current.progress_sync.local_position and not current.progress_sync.file_resume end)
     offline=true
-    reader.rolling:onGotoViewRel(-1)
-    assert(reader:getCurrentPage()<checkpoint.page,'the offline page turn did not move')
+    reader.rolling:onGotoViewRel(original_chapter and 1 or -1)
+    assert(reader:getCurrentPage()~=checkpoint.page,'the offline page turn did not move')
     checkpoint.page,checkpoint.xpointer=reader:getCurrentPage(),reader.document:getXPointer()
     checkpoint.source=ready(reader)
     checkpoint.chapter_uid=checkpoint.source.chapter_uid
@@ -1601,7 +1623,14 @@ close_reader()
 if checkpoint.source then
     local fresh=assert(FM.instance.weread)
     local Resume=require('weread.ui.read_resume')
-    assert(Resume.same_position(Resume.from_book(book(fresh),fresh.library_db:accountKey()),checkpoint.source),
+    local saved_book=book(fresh)
+    if original_chapter then
+        local pending=assert(saved_book.pending_upload_position)
+        assert(pending.is_full_book and tostring(pending.chapter_uid)~=checkpoint.chapter_uid
+            and pending.source_view and Resume.same_position(pending.source_position,checkpoint.source),
+            'fixture did not persist a catalog estimate different from its original chapter')
+    end
+    assert(Resume.same_position(Resume.from_book(saved_book,fresh.library_db:accountKey()),checkpoint.source),
         'closing after an offline page turn did not save its original text position')
 end
 file=assert(io.open(evidence..'/cached-resume-result.json','wb'));assert(file:write(json.encode(report)));file:close()

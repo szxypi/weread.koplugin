@@ -105,6 +105,41 @@ expect(Reading.resume_uid({}, {chapter_uid=2,chapter_idx=1},'owner',load_catalog
 expect(Reading.resume_uid({}, {pending_upload_position={chapter_idx=1},chapter_uid=2},'owner',load_catalog)=='1'
     and catalog_loads==1,'lazy catalog loading did not preserve the order of saved positions')
 
+do
+    local SourceView = require('weread.lib.source_view')
+    local owner = string.rep('a', 20)
+    local frame = { page=7, pos=4200, view_mode='page', xpointer='/body/p[7]/text().0',
+        rendering_hash=12, pages=16, height=12800, viewport_height=800 }
+    local function saved(uid)
+        local point = { book_id='900001', chapter_uid=uid, chapter_offset=26, file_id=string.rep('b', 64),
+            book_version=7, raw_sha256=string.rep('c', 64), render_path='OEBPS/text/chapter-002.xhtml',
+            basis='filtered_xhtml_utf16', upload_verified=false }
+        local position = { is_full_book=true, chapter_uid=1, chapter_idx=1, source_position=point,
+            source_view=assert(SourceView.capture(frame, owner, point)) }
+        return { book_id=point.book_id, pending_upload_account=owner, pending_upload_position=position }
+    end
+    local combined = saved('2')
+    expect(Reading.resume_uid(nil, combined, owner, load_catalog)=='2' and catalog_loads==1,
+        'the verified original chapter was masked by the estimate')
+    expect(Reading.choose(projected, combined, nil, owner)==projected[2],
+        'reading prepared the estimated chapter instead of the original')
+    expect(not Reading.resume_index({projected[1]}, combined, nil, owner),
+        'a catalog missing the original chapter reused the disproved chapter index')
+    expect(not Reading.same_chapter_hints(combined, saved('3'), owner),
+        'a changed original chapter left an older cached selection current')
+    expect(Reading.same_chapter_hints(combined, saved('2'), owner), 'equivalent resume chapters did not match')
+    for _i,case in ipairs({'no_proof','wrong_owner','chapter_copy','changed_point','wrong_book'}) do
+        local unverified = saved('2')
+        local position = unverified.pending_upload_position
+        if case=='no_proof' then position.source_view=nil
+        elseif case=='wrong_owner' then position.source_view.owner=string.rep('d',20)
+        elseif case=='chapter_copy' then position.is_full_book=false
+        elseif case=='changed_point' then position.source_position.chapter_offset=27
+        else unverified.book_id='900002' end
+        expect(Reading.resume_uid(nil, unverified, owner)=='1', 'an unverified original chapter was used: '..case)
+    end
+end
+
 local function fixture()
     tasks, saved_catalogs = {}, 0
     local state = { owner = "a", online = true, auth = true, login = true, epoch = 1, downloads = 0, errors = 0,
