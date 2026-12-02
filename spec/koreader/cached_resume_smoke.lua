@@ -184,7 +184,7 @@ local function check_saved_chapter_picker(reader, with_standalone)
         clean(reader)
         local detail_view=assert(current:showBookMenu(book(current)))
         press(detail_view,from_catalog and '☷ Chapter list' or 'Downloaded chapters')
-        pump(function() return not current._saved_chapter_load end)
+        pump(function() return current._saved_chapter_menu and not current._saved_chapter_load end)
         local menu=assert(current._saved_chapter_menu)
         assert(menu.title==tr('Downloaded chapters'))
         if from_catalog then
