@@ -185,8 +185,7 @@ local ok,reason=pcall(function()
     assert(source_format=='web_xhtml' or source_format=='web_txt')
     local source=assert(Source.capture(book,target,input.source,source_format))
     local rendered=source_format=='web_txt' and Content.txt_to_xhtml(input.source) or input.source
-    local file=assert(Content.save_book_epub(settings,book,{target},{[input.chapter]=rendered},'fixture-manual',{},nil,nil,
-        Identity.capture(book),{[input.chapter]=source}))
+    local file=assert(Content.save_chapter_epub(settings,book,target,rendered,{},nil,Identity.capture(book),source))
     book.cached_file=file;book.cached_chapters[input.chapter]=file;book.chapters=input.chapters
     assert(Content.save_catalog_cache(client,settings,book,input.chapters))
     settings:set('books',{[input.book]=book});settings:flush()
@@ -285,9 +284,8 @@ local ok,reason=pcall(function()
         assert(plugin.settings:patch_reading_state(input.book,{pending_upload_position={book_id=input.book,chapter_uid=input.chapter,
             chapter_offset=input.next_offset,percent=12},pending_upload_reason='synthetic_pending',pending_upload_account=account}))
     end
-    UI:close(box)
     if cloud then
-        result.phase='cloud';choice.use_remote()
+        result.phase='cloud';box.ok_callback();UI:close(box)
         wait(function() local current=plugin.source_position:current()
             local state=plugin.settings:get_book(input.book)
             return current and current.chapter_offset==input.first_offset and sync.source_anchor
@@ -299,7 +297,7 @@ local ok,reason=pcall(function()
         plugin:onFlushSettings();reader:onClose(false)
         result={result='PASS',cloud_choice=true,pending_preserved=true,upload_disabled=true,writes=0,denied=0};return
     end
-    choice.keep_local();result.phase='upload'
+    result.phase='upload';box.cancel_callback();UI:close(box)
     wait(function() return notice~=nil end)
     if input.armed==false then
         local state=assert(plugin.settings:get_book(input.book))
