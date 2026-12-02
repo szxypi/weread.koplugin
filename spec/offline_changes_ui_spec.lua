@@ -291,7 +291,18 @@ local position_reads=0
 package.loaded['weread.lib.pending_reading_positions']={read=function(_,account)
     assert(in_worker and account=='first','position inventory ran inline or for a changed account')
     position_reads=position_reads+1
-    return {rows={{book_id='41',chapter_uid='7',title='Saved position',kind='pending'}},partial=true}
+    return {rows=state.positions or {{book_id='41',chapter_uid='7',title='Saved position',kind='pending'}},partial=true}
+end,cancel_prepared=function(_,scope,row,current)
+    assert(in_worker and scope=='first' and row.kind=='unsent' and current(),'unguarded or inline cancellation')
+    state.position_cancels=(state.position_cancels or 0)+1
+    return state.position_status or 'cancelled'
+end}
+package.loaded['weread.lib.native_position_guard']={new=function()
+    local gate={closed=false}
+    function gate:valid() return not self.closed end
+    function gate:close() self.closed=true end
+    state.position_gate=gate
+    return gate
 end}
 host=fixture()
 expect(show(host),'could not open offline changes for the position inventory')
@@ -312,6 +323,56 @@ expect(state.info:find('Chapter ID 7',1,true) and not state.selected,'opening a 
 require('weread.ui.shelf_popup').close(menu)
 menu:onLeftButtonHold();state.account='switched';drain()
 expect(not menu._shelf_popup and position_reads==1,'changed account received a delayed position scan')
+Changes.cancel(host)
+
+host=fixture()
+state.positions={{book_id='41',chapter_uid='3',title='Saved position',kind='unsent',cancel_stamp=string.rep('a',64)},
+    {book_id='41',chapter_uid='7',title='Saved position',kind='pending'},
+    {book_id='42',chapter_uid='8',title='Separate book',kind='review'}}
+expect(show(host))
+menu=host._offline_changes_menu
+menu:onLeftButtonHold();drain()
+positions=assert(menu._shelf_popup)
+positions:onLeftButtonTap()
+local filter=assert(positions._shelf_popup)
+function filter:getInputText() return '41' end
+filter.buttons[1][2].callback()
+local function unsent_prompt()
+    positions:onMenuChoice(positions.item_table[1])
+    local prompt=positions._shelf_popup
+    expect(prompt and prompt.ok_text=='Cancel unsent change','unsent native position has no cancellation')
+    return prompt
+end
+local Popup=require('weread.ui.shelf_popup')
+local previous=unsent_prompt();Popup.close(positions);previous.ok_callback()
+expect(#pending==0 and not state.position_cancels,'dismissed confirmation cancelled a position')
+host._native_direct_position={}
+unsent_prompt().ok_callback()
+expect(#pending==0 and state.info=='Another synchronization is running. Try again after it finishes.',
+    'native position cancellation interrupted an ongoing sync')
+host._native_direct_position=nil
+state.position_status='changed'
+unsent_prompt().ok_callback();drain()
+expect(state.position_cancels==1 and state.position_gate.closed and positions.item_table[1].position.kind=='unsent'
+    and state.info=='The saved offline position changed. Please open it again.','replacement removed the wrong row')
+state.position_status=nil
+local confirm=unsent_prompt();confirm.ok_callback();confirm.ok_callback()
+positions:onLeftButtonTap()
+expect(#pending==1 and not positions._shelf_popup and state.position_cancels==1,
+    'duplicate confirmation or search invalidated the worker')
+drain()
+expect(state.position_cancels==2 and state.position_gate.closed and positions.subtitle=='41'
+    and positions.restored_focus==1 and positions.item_table[1].position.kind=='pending',
+    'cancelling the unsent journal removed another point or lost the filter')
+Changes.cancel(host)
+
+host=fixture()
+state.positions={{book_id='41',chapter_uid='3',kind='unsent',cancel_stamp=string.rep('a',64)}}
+expect(show(host));menu=host._offline_changes_menu;menu:onLeftButtonHold();drain()
+positions=assert(menu._shelf_popup)
+unsent_prompt().ok_callback();Popup.close(menu);drain()
+expect(state.position_gate.closed and not state.position_cancels and not menu._offline_worker,
+    'closing the position inventory allowed a delayed local mutation')
 Changes.cancel(host)
 
 local function search(list,keyword)

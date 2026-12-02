@@ -66,6 +66,58 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         end
         error('Book details did not offer Read')
     end
+    local function search_picker(menu,choice)
+        assert(menu.title_bar_left_icon=='appbar.search','earlier EPUB copies did not offer a title search')
+        menu.items_per_page=2
+        menu:updateItems()
+        local focus=math.min(#menu.item_table,4)
+        assert(focus>menu.perpage)
+        menu.itemnumber=focus;menu:onGotoPage(2);menu.itemnumber=nil
+        local original_focus=assert(menu:getFocusItem())
+        local original_entry,subtitle=original_focus.entry,menu.subtitle
+        assert(original_focus.idx==focus)
+        local function prompt()
+            menu:onLeftButtonTap()
+            local input=assert(menu._shelf_popup)
+            assert(input.title==tr('Find chapter'))
+            return input
+        end
+        local function find(query,expected)
+            local input=prompt()
+            input:setInputText(query)
+            input.buttons[1][2].callback()
+            pump(function() return not host._chapter_title_search end)
+            assert(not menu._shelf_popup and #menu.item_table==expected
+                and menu.subtitle==T(tr('Chapter filter: %1'),query))
+        end
+        find('SEPARATE retained',1)
+        assert(menu.item_table[1].uid=='99' and menu.item_table[1].mandatory==T(tr('Version %1'),6))
+        menu:onMenuSelect(choice);tick()
+        assert(not host._cached_chapter_open and not Reader.instance,'a filtered-out EPUB row was still actionable')
+        find('9',1)
+        assert(menu.item_table[1].select_enabled==false and menu.item_table[1].text==tr('No matching chapters.'))
+        find('99',1)
+        assert(menu.item_table[1].uid=='99' and menu.item_table[1].version==6)
+        local items=menu.item_table
+        local input=prompt()
+        input:setInputText('Abandoned search')
+        input.buttons[1][3].callback()
+        assert(not menu._shelf_popup and menu.item_table==items)
+        prompt().buttons[1][1].callback()
+        assert(menu.page==2 and menu.subtitle==subtitle and menu:getFocusItem().idx==focus
+            and menu:getFocusItem().entry==original_entry,'clearing the retained copy search lost the original page or focus')
+        local input_for_copy=prompt()
+        input_for_copy:setInputText(choice.title)
+        input_for_copy.buttons[1][2].callback()
+        pump(function() return not host._chapter_title_search end)
+        for index,copy in ipairs(menu.item_table) do
+            if copy.path==choice.path then
+                menu:onGotoPage(menu:getPageNumber(index))
+                return copy
+            end
+        end
+        error('search discarded the exact retained EPUB')
+    end
     local function earlier_action(detail)
         pump(function() return not host._book_detail_cache_status end)
         assert(detail.data.status_line:find(old_label,1,true),'ordinary details omitted the earlier EPUB status')
@@ -270,6 +322,7 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
     assert(book(host).bookVersion==8,'the stale shelf row downgraded the saved edition')
     earlier_action(detail)
     local menu,choice=detail_picker(detail)
+    choice=search_picker(menu,choice)
     local show_info,open_file=host.showInfo,host.openFile
     local notice,dispatch
     host.showInfo=function(_,message) notice=message end
@@ -402,5 +455,6 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         missing_chapter_does_not_skip=fixture.kind=='selected' or nil,retained_home_shelf_and_details=true,
         retained_download_shelf_filter=true,retained_download_offline_refresh=true,ordinary_details_retained=true}
     if reopen then result.fresh_offline_process=true end
+    result.retained_chapter_search=true
     write(report_path,Json.encode(result))
 end

@@ -237,19 +237,25 @@ function M.show(host)
     end
     local function stop_worker(widget)
         local worker=widget._offline_worker;widget._offline_worker=nil
+        local gate=widget._offline_worker_gate;widget._offline_worker_gate=nil
+        if gate then gate:close() end
         if worker then worker:cancel() end
         if widget._offline_notice then UI:unschedule(widget._offline_notice);widget._offline_notice=nil end
         if widget._offline_busy and host.busy_message==widget._offline_busy then host:closeBusy() end
         widget._offline_busy=nil
     end
-    local function start_worker(limit,task,done,show_notice)
+    local function start_worker(limit,task,done,show_notice,gate)
         local ok,worker=pcall(function()
             return require('weread.lib.memory_worker'):new{
                 scheduler=UI,codec=host.client,max_bytes=limit,fast_start=true,
             }
         end)
-        if not ok or not worker then if active() then done() end;return end
-        menu._offline_worker=worker
+        if not ok or not worker then
+            if gate then gate:close() end
+            if active() then done() end
+            return
+        end
+        menu._offline_worker,menu._offline_worker_gate=worker,gate
         if show_notice then
             menu._offline_notice=function()
                 if not active() or menu._offline_worker~=worker or host.busy_message then return end
@@ -270,8 +276,9 @@ function M.show(host)
     end
     local function show_positions()
         if not scoped() or menu._offline_worker or menu._shelf_popup then return true end
+        local Pending=require('weread.lib.pending_reading_positions')
         start_worker(8*1024*1024,function()
-            if scoped() then return require('weread.lib.pending_reading_positions').read(host,owner.account) end
+            if scoped() then return Pending.read(host,owner.account) end
         end,function(result)
             if not scoped() or menu._shelf_popup then return end
             local rows=type(result)=='table' and result.rows
@@ -315,9 +322,49 @@ function M.show(host)
             local function child_open()
                 return child and active() and Popup.current(menu,child) and not child._shelf_closed
             end
-            local function child_current() return child_open() and host.settings:auth_scope_matches(owner.scope) end
+            local function child_current()
+                return child_open() and not menu._offline_worker and host.settings:auth_scope_matches(owner.scope)
+            end
             local function owns_selection(item)
-                return child_open() and item.position and child.item_table[item.position_index]==item
+                return child_current() and item.position and child.item_table[item.position_index]==item
+            end
+            local function remove_row(item)
+                for index,saved in ipairs(rows) do
+                    if saved==item.position then
+                        table.remove(rows,index)
+                        refresh({focus=item.position_index},index)
+                        return
+                    end
+                end
+            end
+            local function cancel_unsent(ConfirmBox,item,details)
+                local confirm
+                local function failed() host:showInfo(_('Could not remove the saved offline change.')) end
+                confirm=ConfirmBox:new{keep_dialog_open=true,text=details..'\n\n'.._('Cancel this unsent position sync?'),
+                    ok_text=_('Cancel unsent change'),cancel_text=_('Back'),ok_callback=function()
+                        if not owns_selection(item) or not Popup.current(child,confirm) then return end
+                        Popup.close(child)
+                        local sync=host.progress_sync
+                        if host.busy_message or host._native_direct_position or host._native_position_review_ui
+                            or host._offline_time_transfer_lock or host.source_upload and host.source_upload.job
+                            or sync and (sync.uploading or sync.pulling) then
+                            host:showInfo(_('Another synchronization is running. Try again after it finishes.'));return
+                        end
+                        local ok,gate=pcall(function() return require('weread.lib.native_position_guard'):new() end)
+                        if not ok or not gate then failed();return end
+                        start_worker(65536,function()
+                            return {status=Pending.cancel_prepared(host,owner.scope,item.position,function() return gate:valid() end)}
+                        end,function(outcome)
+                            if not owns_selection(item) then return end
+                            local status=type(outcome)=='table' and outcome.status
+                            if status=='cancelled' then
+                                remove_row(item)
+                                host:showInfo(_('The saved offline change was removed.'))
+                            elseif status=='changed' then host:showInfo(_('The saved offline position changed. Please open it again.'))
+                            else failed() end
+                        end,'Reading saved positions…\nTap or press a key to cancel.',gate)
+                    end}
+                Popup.show(child,confirm)
             end
             local function confirm_remove(ConfirmBox,item)
                 local row=item.position
@@ -331,16 +378,8 @@ function M.show(host)
                         local removed=require('weread.lib.native_direct_pending').remove_saved_position(
                             host.library_db,host.settings,owner.scope,row,confirming)
                         Popup.close(child)
-                        if not owns_selection(item) or not host.settings:auth_scope_matches(owner.scope) then return end
-                        if removed then
-                            for index,saved in ipairs(rows) do
-                                if saved==row then
-                                    table.remove(rows,index)
-                                    refresh({focus=item.position_index},index)
-                                    break
-                                end
-                            end
-                        end
+                        if not owns_selection(item) then return end
+                        if removed then remove_row(item) end
                         host:showInfo(_(removed and 'Offline reminder removed.'
                             or 'Could not remove the offline reminder. It was kept.'))
                     end}
@@ -350,11 +389,12 @@ function M.show(host)
                 left_icon='appbar.search',subtitle='',
                 on_choice=function(item)
                     local row=item.position
-                    local function selected()
-                        return owns_selection(item) and host.settings:auth_scope_matches(owner.scope)
-                    end
+                    local function selected() return owns_selection(item) end
                     if not selected() or child._shelf_popup then return end
                     local details=item.text..'\n'..format_position(row)..'\n\n'.._(descriptions[row.kind])
+                    if row.kind=='unsent' and row.cancel_stamp then
+                        return cancel_unsent(require('ui/widget/confirmbox'),item,details)
+                    end
                     if not row.resume_stamp then host:showInfo(details);return end
                     local ConfirmBox=require('ui/widget/confirmbox')
                     local prompt,other_buttons
@@ -382,6 +422,7 @@ function M.show(host)
                 local close=child.onCloseWidget
                 child.onCloseWidget=function(widget,...)
                     widget._shelf_closed=true
+                    if menu._offline_worker_gate then stop_worker(menu) end
                     require('weread.ui.cached_chapter_open').cancel(host,widget)
                     Popup.close(widget)
                     if close then return close(widget,...) end

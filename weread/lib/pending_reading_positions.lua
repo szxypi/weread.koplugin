@@ -6,6 +6,7 @@ local Readback=require('weread.lib.progress_readback')
 local Text=require('weread.lib.utf8_text')
 local Identity=require('weread.lib.book_file_identity')
 local Crypto=require('weread.lib.crypto')
+local NativeContract=require('weread.lib.native_position_contract')
 local M={}
 
 local function title(value)
@@ -18,6 +19,40 @@ local function point(id,value,percent)
     if not uid then return end
     local fraction=tonumber(value[percent])
     return {book_id=id,chapter_uid=uid,percent=fraction and fraction>=0 and fraction<=100 and fraction or nil}
+end
+
+local function prepared_stamp(record)
+    return Crypto.sha256_hex(table.concat({record.account,record.id,record.revision,record.epoch,
+        NativeContract.hash(record.metadata)},'\0'))
+end
+
+function M.cancel_prepared(host,scope,row,current)
+    local account=NativeContract.account_key(type(scope)=='table' and scope.vid)
+    local settings,library=host.settings,host.library_db
+    local function valid()
+        return account and current() and settings==host.settings and library==host.library_db
+            and library:accountKey()==account and settings:auth_scope_matches(scope)
+    end
+    if type(row)~='table' or row.kind~='unsent' or type(row.cancel_stamp)~='string' or not valid() then return 'changed' end
+    local journal=require('weread.lib.native_position_store'):new(library,host.client)
+    local function peek()
+        local db=library:openRead()
+        if not db then return false end
+        local ok,record=pcall(journal.peek,journal,db,account)
+        pcall(db.close,db)
+        return ok,record
+    end
+    local function matches(record)
+        return record and record.account==account and record.phase=='prepared' and record.metadata.book_id==row.book_id
+            and record.metadata.desired.chapter_uid==row.chapter_uid and prepared_stamp(record)==row.cancel_stamp
+    end
+    local ok,record=peek()
+    if not ok then return 'storage' end
+    if not matches(record) or not valid() then return 'changed' end
+    if journal:finish(record,'prepared',valid) then return 'cancelled' end
+    if not valid() then return 'changed' end
+    ok,record=peek()
+    return ok and not matches(record) and 'changed' or 'storage'
 end
 
 local function saved_target(book,id,account)
@@ -119,6 +154,7 @@ local function native(host,account,rows)
         local target=point(intent.metadata.book_id,intent.metadata.desired,'raw_percent')
         if target then
             target.kind=intent.phase=='prepared' and 'unsent' or 'review'
+            if intent.phase=='prepared' then target.cancel_stamp=prepared_stamp(intent) end
             rows[#rows+1]=target
         else intent_ok=false end
     end

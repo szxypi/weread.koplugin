@@ -374,5 +374,49 @@ dispatched.callback({kind='confirmed'});eq(rearmed,1)
 package.loaded['weread.lib.native_direct_time_auto']=old_auto
 rawset(os,'time',old_time)
 direct.scan_page=saved_direct_scan
+
+-- The time ledger is still usable when its separate transfer database is corrupt.
+local corrupt=Coverage:new(today_dir)
+corrupt.path=today_dir..'/broken-coverage.db'
+local corrupt_bytes='Unreadable synthetic transfer database'
+local file=assert(io.open(corrupt.path,'wb'));assert(file:write(corrupt_bytes));assert(file:close())
+local stored_time=C.digest(assert(today_ledger:review_page(account,'all',0,nil,20)))
+host.readtime_coverage=corrupt
+host.isNetworkConnected=function() return false end
+host.settings.get=function(_self,key,default) if key=='offline_time' then return time_options end return default end
+host._native_auto_time_blocked=true
+Review.show(host);deliver()
+eq(assert(host._offline_time_menu,'unreadable transfer status hid intact ledger').title,'Local reading time')
+local warning='Could not read transfer status. Saved time is still available.'
+local rows={}
+for _,row in ipairs(host._offline_time_menu.item_table) do rows[row.text]=row end
+eq(assert(rows[warning]).callback,nil)
+for _,label in ipairs({'Check saved time','Check today’s E-Ink chapter time','Review unfinished transfer',
+    'Retry automatic E-Ink time sync'}) do eq(rows[label],nil) end
+choose('Pending local records');deliver()
+search_fields('42','').enter_callback();deliver()
+eq(host._offline_time_menu.subtitle,'42')
+host._offline_time_menu.item_table[1].callback();deliver()
+eq(host._offline_time_detail.title:find('Duration: 2 s',1,true)~=nil,true)
+eq(host._offline_time_detail.title:find(warning,1,true)~=nil,true)
+eq(host._offline_time_detail.title:find('Known covered time',1,true),nil)
+host._offline_time_detail.buttons[1][1].callback();deliver();eq(host._offline_time_menu.subtitle,'42')
+eq(C.digest(assert(today_ledger:review_page(account,'all',0,nil,20))),stored_time)
+file=assert(io.open(corrupt.path,'rb'));eq(file:read('*a'),corrupt_bytes);assert(file:close())
+host.readtime_coverage=today_coverage
+choose('Local reading time');deliver()
+eq(host._offline_time_menu.item_table[2].text,'Retry automatic E-Ink time sync')
+-- A journal can become unreadable after the menu first offers a command.
+host.readtime_coverage=corrupt
+choose('Check saved time');deliver();deliver()
+eq(host._offline_time_detail,nil)
+choose('Pending local records');deliver();eq(host._offline_time_menu.title,'Pending local records')
+host.readtime_coverage=coverage
+choose('Local reading time');deliver()
+host.readtime_coverage=corrupt
+choose('Review unfinished transfer');deliver();deliver()
+eq(host._offline_time_detail,nil)
+choose('Pending local records');deliver();eq(host._offline_time_menu.title,'Pending local records')
+
 Review.close(host);os.execute('rm -rf '..string.format('%q',root))
 print('offline_time_review_ui_spec: '..checks..' checks')

@@ -54,8 +54,7 @@ local function scan(book,id,current,first,version,chapter_uid)
         local chapter=type(registered)=='table' and type(registered.chapters)=='table' and registered.chapters[1]
         if type(chapter)~='table' or Access.book_id(chapter.chapterUid or chapter.chapterId)~=uid then chapter=nil end
         local title=chapter and chapter.title
-        row.title=type(title)=='string' and title~='' and #title<=2048 and not title:find('[%z%c]') and title
-            or T(_('Chapter ID %1'),uid)
+        row.title=type(title)=='string' and #title<=2048 and not title:find('[%z%c]') and title or ''
         local order=chapter and tonumber(chapter.chapterIdx)
         row.order=order and order>=0 and order<=1000000 and order%1==0 and order or nil
         rows[#rows+1]=row
@@ -86,12 +85,18 @@ local function scan(book,id,current,first,version,chapter_uid)
     return rows
 end
 
+local function chapter_title(row)
+    return row.title~='' and row.title or T(_('Chapter ID %1'),row.uid)
+end
+
 function M.present(book,id,account,current)
     return account_matches(book,account) and scan(book,id,current,true)==true
 end
 
 function M.list(book,id,account,current,version)
-    return account_matches(book,account) and scan(book,id,current,false,version) or {}
+    local rows=account_matches(book,account) and scan(book,id,current,false,version) or {}
+    for _,row in ipairs(rows) do row.title=chapter_title(row) end
+    return rows
 end
 
 function M.may_have_copies(host,book)
@@ -144,8 +149,11 @@ function M.show(host,id,owner,current,options)
         local book=Access.load_cached_book(host.settings,id)
         if account_matches(book,account) then return book end
     end
+    local function live()
+        return not host._weread_suspended and current() and host.library_db:accountKey()==account
+    end
     local function waiting()
-        return not host._weread_suspended and current() and Popup.current(owner,nil)
+        return live() and Popup.current(owner,nil)
     end
     return Open.start(host,owner,waiting,function()
         return scan(load_book(),id,waiting)
@@ -155,15 +163,23 @@ function M.show(host,id,owner,current,options)
             return true
         end
         if type(rows)~='table' then host:showInfo(_('Could not load downloaded chapters.'));return end
-        local menu
+        local Search=require('weread.ui.chapter_search')
+        local filter=Search.title_filter(rows,nil,true)
+        local menu,unfiltered_position
+        local query=''
+        local subtitle=options.subtitle or _('Reading position is saved for this copy.')
+        local function active()
+            return menu and not menu._shelf_closed and live() and Popup.current(owner,menu)
+        end
         local labels,ordinals={},{}
         for _,row in ipairs(rows) do
-            local key=row.version..'\0'..row.title
+            local key=row.version..'\0'..chapter_title(row)
             labels[key]=(labels[key] or 0)+1
         end
         for index,row in ipairs(rows) do
-            local key=row.version..'\0'..row.title
-            row.row,row.text,row.mandatory=index,row.title,T(_('Version %1'),row.version)
+            local title=chapter_title(row)
+            local key=row.version..'\0'..title
+            row.row,row.chapter_uid,row.text,row.mandatory=index,row.uid,title,T(_('Version %1'),row.version)
             if labels[key]>1 then
                 row.text=row.text..' · '..T(_('Chapter ID %1'),row.uid)
                 local copy=key..'\0'..row.uid
@@ -172,21 +188,51 @@ function M.show(host,id,owner,current,options)
             end
         end
         menu=host:showList(_('Earlier EPUB copies'),rows,_('No verified chapters are available to read offline.'),{
-            subtitle=options.subtitle or _('Reading position is saved for this copy.'),
+            left_icon='appbar.search',subtitle=subtitle,
             on_choice=function(row)
-                if not menu or type(row)~='table' or rows[row.row]~=row then return end
-                local page=menu.page
+                if not active() or menu._shelf_popup or type(row)~='table'
+                    or rows[row.row]~=row or menu.item_table[row.idx]~=row then return end
+                Search.cancel(host,menu)
+                local page,items=menu.page,menu.item_table
                 local function selected()
-                    return not host._weread_suspended and current() and Popup.current(owner,menu)
-                        and menu.page==page and rows[row.row]==row
+                    return active() and not menu._shelf_popup and menu.item_table==items
+                        and menu.page==page and menu:getPageNumber(row.idx)==page
                 end
                 return M.open(host,id,row,selected,{owner=menu,load_book=load_book})
             end,
         })
         if not menu then return end
+        menu.onLeftButtonTap=function()
+            if not active() or menu._shelf_popup then return true end
+            Open.cancel(host,menu)
+            Search.prompt(host,menu,query,active,filter,function(value,indices)
+                if query=='' then
+                    local focus=menu:getFocusItem()
+                    unfiltered_position={first=menu:getFirstVisibleItemIndex(),focus=focus and focus.entry and focus.idx}
+                end
+                query=value
+                local items,position=rows,nil
+                if query=='' then
+                    position=unfiltered_position
+                    unfiltered_position=nil
+                else
+                    items={}
+                    for _,index in ipairs(indices or {}) do items[#items+1]=rows[index] end
+                    if #items==0 then items[1]={text=_('No matching chapters.'),select_enabled=false} end
+                end
+                menu.subtitle=query~='' and T(_('Chapter filter: %1'),query) or subtitle
+                menu.itemnumber=position and position.focus
+                menu:switchItemTable(nil,items,position and (position.focus or position.first),nil,menu.subtitle)
+                menu.itemnumber=nil
+            end)
+            return true
+        end
         local closing=menu.onCloseWidget
         menu.onCloseWidget=function(widget,...)
+            widget._shelf_closed=true
+            Search.cancel(host,widget)
             Open.cancel(host,widget)
+            Popup.close(widget)
             if closing then return closing(widget,...) end
         end
         Popup.show(owner,menu,function() end)

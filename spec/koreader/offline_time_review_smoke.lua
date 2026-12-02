@@ -209,6 +209,33 @@ return function(reader,request_count,flush_tasks)
     show();plugin:onSuspend()
     assert(not plugin._offline_time_review and not plugin._offline_time_menu and not plugin._offline_time_detail,'suspend retained ledger views')
     plugin:onResume()
+
+    -- Coverage and transfer intents share a separate database. A writer
+    -- holding it must not hide the account's still-readable time ledger.
+    local before_locked=request_count()
+    local journal_lock=assert(require('lua-ljsqlite3/init').open(coverage.path))
+    journal_lock:exec('BEGIN IMMEDIATE')
+    show()
+    local unreadable=tr('Could not read transfer status. Saved time is still available.')
+    local summary_rows={}
+    for _,row in ipairs(plugin._offline_time_menu.item_table) do summary_rows[row.text]=row end
+    assert(summary_rows[unreadable] and summary_rows[tr('Refresh local records')])
+    for _,label in ipairs({'Check saved time','Check today’s E-Ink chapter time','Review unfinished transfer',
+        'Retry automatic E-Ink time sync'}) do assert(not summary_rows[tr(label)]) end
+    choose('Pending local records');wait_menu()
+    local saved=changed(query('904203',current_day))
+    assert(saved.item_table[1].text:find('游标末尾的记录',1,true))
+    saved:onMenuSelect(saved.item_table[1]);wait_detail()
+    local detail=plugin._offline_time_detail
+    assert(detail.title:find(unreadable,1,true) and detail.title:find(tr('Duration: %1'):gsub('%%1','1 秒'),1,true))
+    detail.buttons[1][1].callback();wait_menu()
+    assert(plugin._offline_time_menu.subtitle==saved.subtitle)
+    choose('Local reading time');wait_menu()
+    journal_lock:exec('ROLLBACK');journal_lock:close()
+    choose('Refresh local records');wait_menu()
+    choose('Check saved time');wait_detail()
+    assert(plugin._offline_time_detail.title:find('600',1,true) and request_count()==before_locked)
+
     assert(snapshot()==original,'native review changed source rows, states or totals')
     assert(request_count('/web/book/read')==writes,'native ledger review uploaded reading time')
     plugin:closeOfflineTimeUI();plugin.offline_time.store,plugin.readtime_coverage=original_store,original_coverage
@@ -222,7 +249,8 @@ return function(reader,request_count,flush_tasks)
         native_title_reads_in_child=true,local_only_title_restored=true,production_collected_ledger_preserved=true,reading_writes=0,
         search_all_batches=true,search_in_each_category=true,search_clear_restores_focus=true,search_cancel_keeps_list=true,
         search_network_requests=0,review_read_committed_during_capture=true,date_search_saved_offset=true,
-        date_search_validated=true,combined_date_title_search=true,date_search_keyboard=true}
+        date_search_validated=true,combined_date_title_search=true,date_search_keyboard=true,
+        locked_transfer_browse_search_detail=true,locked_transfer_refresh_recovers_actions=true}
     local file=assert(io.open(home..'/../evidence/offline-time-review.json','w'));file:write(plugin.client:json_encode(report));file:close()
     print('PASS: native offline ledger summary/pagination/detail/overlap/source/selection -> real workers/SQLite; cancel/suspend/stale guards, no writes, collected source unchanged')
 end

@@ -664,14 +664,18 @@ local ok,reason=pcall(function()
         local requests=state().requests
         local intent_store=require('weread.lib.native_position_store'):new(plugin.library_db,plugin.client)
         local intent=assert(intent_store:read())
-        local function prompt(host)
+        local function inventory(host,id)
             expect(Changes.show(host))
             local changes=assert(host._offline_changes_menu)
             wait(function() return not changes._offline_worker end)
             changes:onLeftButtonHold()
             wait(function() return not changes._offline_worker end)
             local list=assert(changes._shelf_popup)
-            submit_search(search_key(list),'４２')
+            submit_search(search_key(list),id)
+            return list,changes
+        end
+        local function prompt(host)
+            local list=inventory(host,'４２')
             local item=assert(list.item_table[1])
             expect(#list.item_table==1 and item.position.book_id=='42' and item.position.kind=='reminder'
                 and not item.position.xpointer and not item.position.file_id)
@@ -771,7 +775,7 @@ local ok,reason=pcall(function()
         expect(after.revision==intent.revision and after.phase==intent.phase and state().requests==requests)
         report.resumed_native_offline_reminder=true
 
-        report.phase='removing_native_reminder'
+        report.phase='cancelling_unsent_native_position'
         connected=false
         plugin:openFile(original_path)
         wait(function() return Reader.instance and Reader.instance.document.file==original_path end)
@@ -779,6 +783,53 @@ local ok,reason=pcall(function()
         independent.weread.showInfo=plugin.showInfo
         independent.rolling:onGotoPage(2);tick()
         local page=independent:getCurrentPage()
+        local function unsent_prompt()
+            local list,changes=inventory(independent.weread,'４１')
+            expect(#list.item_table==2)
+            for _,item in ipairs(list.item_table) do
+                local entry_position=item.position
+                if entry_position and entry_position.kind=='unsent' then
+                    expect(type(entry_position.cancel_stamp)=='string' and #entry_position.cancel_stamp==64
+                        and not entry_position.id and not entry_position.metadata)
+                    list:onMenuSelect(item)
+                    local undo=assert(list._shelf_popup)
+                    expect(undo.ok_text==tr('Cancel unsent change'))
+                    return undo,list,changes
+                end
+            end
+            error('missing prepared journal cancellation')
+        end
+        local keep=assert(Store.read(plugin.library_db,settings,scope,entry,live))
+        local saved_pending=assert(settings:get_book('41').pending_upload_position)
+        local undo,position_list,changes=unsent_prompt()
+        Popup.close(position_list);undo.ok_callback()
+        expect(not changes._offline_worker and intent_store:owns(intent,'prepared'))
+        undo,position_list,changes=unsent_prompt()
+        expect(intent_store:finish(intent,'prepared'))
+        local replacement=assert(intent_store:begin(intent.metadata,scope,intent_store:read().revision))
+        undo.ok_callback()
+        wait(function() return not changes._offline_worker end)
+        expect(intent_store:owns(replacement,'prepared') and #position_list.item_table==2
+            and notices[#notices]==tr('The saved offline position changed. Please open it again.'))
+        close_notice()
+        undo,position_list,changes=unsent_prompt()
+        undo.ok_callback();undo.ok_callback()
+        expect(changes._offline_worker)
+        wait(function() return not changes._offline_worker end)
+        local cancelled=assert(intent_store:read())
+        expect(cancelled.phase=='idle' and cancelled.revision==replacement.revision+1
+            and not intent_store:advance(replacement,'prepared','pending'))
+        expect(Reader.instance==independent and independent:getCurrentPage()==page and state().requests==requests)
+        expect(#position_list.item_table==1 and position_list.item_table[1].position.kind=='pending')
+        expect(require('weread.lib.progress_readback').same_intent(settings:get_book('41').pending_upload_position,saved_pending))
+        expect(assert(Store.read(plugin.library_db,settings,scope,entry,live)).xpointer==keep.xpointer
+            and notices[#notices]==tr('The saved offline change was removed.'))
+        close_notice()
+        expect(search_key(position_list):getInputText()=='４１')
+        Popup.close(position_list)
+        report.cancelled_native_unsent_position=true
+
+        report.phase='removing_native_reminder'
         local function removal_prompt()
             local details,_,list=prompt(independent.weread)
             local action=assert(details.other_buttons[1][1])
@@ -809,16 +860,16 @@ local ok,reason=pcall(function()
         close_notice()
         expect(#list.item_table==1 and list.item_table[1].text==tr('No matching books.'))
         submit_search(search_key(list),'')
-        expect(#list.item_table==5 and list.page==1)
+        expect(#list.item_table==4 and list.page==1)
         local preserved={}
         for _,item in ipairs(list.item_table) do
             local preserved_position=assert(item.position)
             expect(preserved_position.kind~='reminder')
             preserved[preserved_position.kind]=(preserved[preserved_position.kind] or 0)+1
         end
-        expect(preserved.pending==2 and preserved.review==2 and preserved.unsent==1)
+        expect(preserved.pending==2 and preserved.review==2 and not preserved.unsent)
         local latest=assert(intent_store:read())
-        expect(latest.revision==intent.revision and latest.phase==intent.phase and state().requests==requests)
+        expect(latest.revision==cancelled.revision and latest.phase==cancelled.phase and state().requests==requests)
         expect(os.rename(missing,path))
         Changes.cancel(independent.weread)
         independent:onClose();wait(function() return not Reader.instance end)

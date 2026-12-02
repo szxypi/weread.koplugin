@@ -23,6 +23,7 @@ local STATUS={recording='Recording offline reading',recording_native='Recording 
     storage_error='Could not save offline reading time',storage_unavailable='Could not save offline reading time',
     ledger_full='Offline reading time storage is full',network_unavailable='Waiting for a known network state'}
 local STATES={pending='Pending local records',in_flight='Checking saved time',unknown='Uncertain time records',covered='Covered time records'}
+local TRANSFER_UNAVAILABLE='Could not read transfer status. Saved time is still available.'
 local function close_field(host,key)
     local widget=host[key];host[key]=nil
     if widget then
@@ -259,20 +260,32 @@ end
 local function render(host,context,kind,value,args)
     if kind=='summary' then
         local summary=value.summary;local state=STATUS[context.error or context.state] or 'Could not save offline reading time'
+        context.transfer_unavailable=value.transfer_unavailable
         local items={
             {text=_(state)},
             {text=_('Pending local records'),mandatory=seconds(summary.pending),callback=function() load(host,context,'page',{category='pending',cursors={0},index=1}) end},
             {text=_('Uncertain time records'),mandatory=seconds(summary.unknown+summary.in_flight),callback=function() load(host,context,'page',{category='review',cursors={0},index=1}) end},
             {text=_('Covered time records'),mandatory=seconds(summary.covered),callback=function() load(host,context,'page',{category='covered',cursors={0},index=1}) end},
             {text=_('Confirmed transferred time'),mandatory=seconds(summary.confirmed)},
-            {text=_('Check saved time'),callback=function() load(host,context,'selection',{}) end},
-            {text=_('Check today’s E-Ink chapter time'),callback=function() load(host,context,'selection',{current_day=true}) end},
-            {text=_('Refresh local records'),callback=function() M.show(host) end},
-            {text=_('Historical and today’s E-Ink batches are checked separately.')},
         }
+        if context.transfer_unavailable then
+            items[#items+1]={text=_(TRANSFER_UNAVAILABLE)}
+        else
+            if value.record then items[#items+1]={text=_('Review unfinished transfer'),callback=function()
+                load(host,context,'transfer_record',{})
+            end} end
+            items[#items+1]={text=_('Check saved time'),callback=function() load(host,context,'selection',{}) end}
+            items[#items+1]={text=_('Check today’s E-Ink chapter time'),callback=function()
+                load(host,context,'selection',{current_day=true})
+            end}
+        end
+        items[#items+1]={text=_('Refresh local records'),callback=function() M.show(host) end}
+        if not context.transfer_unavailable then
+            items[#items+1]={text=_('Historical and today’s E-Ink batches are checked separately.')}
+        end
         local options=host.settings.get and host.settings:get('offline_time',{})
         local auto_enabled=type(options)=='table' and options.auto_native==true
-        if auto_enabled then
+        if auto_enabled and not context.transfer_unavailable then
             local auto_item
             if options.enabled~=true then
                 auto_item={text=_('Automatic E-Ink time sync is paused while local recording is off.')}
@@ -290,9 +303,6 @@ local function render(host,context,kind,value,args)
             end
             table.insert(items,2,auto_item)
         end
-        if value.record then table.insert(items,auto_enabled and 7 or 6,{text=_('Review unfinished transfer'),callback=function()
-            load(host,context,'transfer_record',{})
-        end}) end
         menu(host,context,_('Local reading time'),items)
     elseif kind=='page' then
         local page=value.page;local items={}
@@ -327,8 +337,12 @@ local function render(host,context,kind,value,args)
         local text=entry.title..'\n'..time_label(row)..'\n'..T(_('Duration: %1'),seconds(row.duration))
             ..'\n'.._(STATES[entry.state])..'\n'.._(source_label)
         if entry.state=='pending' then
-            text=text..'\n'..T(_('Known covered time: %1'),seconds(value.coverage.covered))
-                ..'\n'..T(_('Time before coverage tracking: %1'),seconds(value.coverage.unverified))
+            if value.coverage then
+                text=text..'\n'..T(_('Known covered time: %1'),seconds(value.coverage.covered))
+                    ..'\n'..T(_('Time before coverage tracking: %1'),seconds(value.coverage.unverified))
+            else
+                text=text..'\n'.._(TRANSFER_UNAVAILABLE)
+            end
         end
         if entry.conflict then text=text..'\n'.._('Overlapping local time is kept for review.') end
         if entry.state=='unknown' or entry.state=='in_flight' then text=text..'\n'.._('Uncertain records are kept and will not be sent again automatically.') end
@@ -540,11 +554,14 @@ load=function(host,context,kind,args,source_menu)
     end
     local ledger=host.offline_time.store;local coverage=host.readtime_coverage or Coverage:new(host.settings.data_dir)
     local ran,started=pcall(host.offline_time_review_worker.start,host.offline_time_review_worker,function()
-        if kind=='summary' or kind=='transfer_record' then
+        if kind=='summary' or kind=='transfer_record' or kind=='selection' then
             local journal=require('weread.lib.readtime_transfer_store'):new{ledger=ledger,coverage=coverage,codec=host.client}
-            local saved=assert(journal:read(context.account))
-            if kind=='summary' then return {summary=assert(ledger:summary(context.account)),record=saved.record} end
-            return {record=saved.record,title=saved.record and title(host,saved.record.metadata.book_id)}
+            local summary=kind=='summary' and assert(ledger:summary(context.account)) or nil
+            local saved=journal:read(context.account)
+            local record=saved and saved.record
+            if summary then return {summary=summary,record=record,transfer_unavailable=not saved} end
+            if not saved then return {transfer_unavailable=true} end
+            if kind=='transfer_record' then return {record=record,title=record and title(host,record.metadata.book_id)} end
         end
         if kind=='page' then
             if args.original then
@@ -562,7 +579,9 @@ load=function(host,context,kind,args,source_menu)
             local original=args.entry.source
             local page=assert(ledger:review_page(context.account,'all',original.id-1,original.id,1));local entry=assert(page.rows[1])
             assert(C.digest(entry.source)==C.digest(original),'changed');entry.title=title(host,entry.source.book_id)
-            return {entry=entry,coverage=assert(coverage:preview_individual(context.account,{entry.source}))}
+            local counts=entry.state=='pending' and not context.transfer_unavailable
+                and coverage:preview_individual(context.account,{entry.source})
+            return {entry=entry,coverage=counts or nil}
         end
         local result=assert(Queue:new{ledger=ledger,coverage=coverage}:select(context.account,nil,
             {historical=not args.current_day,current_day=args.current_day==true,allow_cb=true,allow_native=true,exclude_book_ids=context.excluded}))
@@ -575,6 +594,7 @@ load=function(host,context,kind,args,source_menu)
         context.operation=nil
         clear_busy(host,context)
         if type(value)~='table' or value.error then fail();return end
+        if kind~='summary' and value.transfer_unavailable then load(host,context,'summary',{});return end
         local ok=pcall(render,host,context,kind,value,args)
         if not ok then fail() end
     end)

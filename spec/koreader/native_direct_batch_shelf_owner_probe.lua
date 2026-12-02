@@ -76,7 +76,8 @@ local function pump(predicate)
 end
 local FM=require('apps/filemanager/filemanager');local Reader=require('apps/reader/readerui')
 FM:showFiles(home);host=assert(FM.instance.weread);host.settings.mock_endpoint=input.mock_endpoint
-host.fetchVisibleShelfCovers=function() end;host.prepareShelfProgress=function() return nil end
+host.fetchVisibleShelfCovers=function() end
+host.prepareShelfProgress=false -- The scoped probe permits requests for the chosen book only.
 if input.mode=='online' then assert(host.library_db:cacheShelf(input.shelf_books,{})) end
 host:showBookshelf()
 local shelf=assert(host.shelf_view);assert(#shelf.books==#input.shelf_books)

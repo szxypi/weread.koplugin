@@ -495,7 +495,8 @@ def main():
                         assert retained.get('result')=='PASS' and all(retained.get(name) for name in (
                             'fresh_offline_process','offline_reader_chapter_switch','other_version_filtered',
                             'replaced_reader_target_kept_page','retained_home_shelf_and_details',
-                            'retained_download_shelf_filter','retained_download_offline_refresh','ordinary_details_retained'))
+                            'retained_download_shelf_filter','retained_download_offline_refresh',
+                            'ordinary_details_retained','retained_chapter_search'))
                         retained['offline_http_requests']=0
                         report.write_text(json.dumps(retained,indent=2)+'\n')
                         catalog='/web/book/chapterInfos'

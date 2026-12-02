@@ -93,12 +93,15 @@ function M:advance(record,before,after)
         previous.phase=after;return save(self,db,previous,previous)
     end,true)
 end
-function M:finish(record,phase)
+function M:finish(record,phase,current)
     if phase~='prepared' and phase~='verified' then return false end
     return run(self,function(db,account)
         local previous=read(self,db,account)
         assert(matches(previous,record) and previous.phase==phase and previous.revision==record.revision,'native_position_store/replaced')
-        return save(self,db,previous,{phase='idle'})
+        assert(not current or current(),'native_position_store/cancelled')
+        local saved=save(self,db,previous,{phase='idle'})
+        assert(not current or current(),'native_position_store/cancelled')
+        return saved
     end,true)~=nil
 end
 -- Archiving is an explicit local choice after a fresh read-only review. The

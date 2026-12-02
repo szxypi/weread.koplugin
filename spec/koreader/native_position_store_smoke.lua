@@ -13,7 +13,15 @@ local metadata={book_id='41',before=before,desired=desired,counts={readingTime=1
     shelf_sha256=string.rep('a',64),source_sha256=string.rep('b',64),file_id='synthetic-file',basis='raw_txt_utf16'}
 local checks=0;local function expect(value,label) checks=checks+1;assert(value,label) end
 expect(store:read().phase=='idle');local prepared=assert(store:begin(metadata,scope,0))
-expect(store:owns(prepared,'prepared'));expect(not store:begin(metadata,scope,0));expect(store:finish(prepared,'prepared'))
+expect(store:owns(prepared,'prepared'));expect(not store:begin(metadata,scope,0))
+local guard_checks=0
+expect(not store:finish(prepared,'prepared',function()
+    guard_checks=guard_checks+1
+    return guard_checks==1
+end),'closing after the write did not roll back cancellation')
+expect(guard_checks==2 and store:read().revision==prepared.revision and store:owns(prepared,'prepared'),
+    'cancelled mutation advanced the journal')
+expect(store:finish(prepared,'prepared',function() return true end))
 expect(not store:advance(prepared,'prepared','pending'),'cancelled intent dispatched')
 prepared=assert(store:begin(metadata,scope,store:read().revision))
 local memory=ffi.C.mmap(nil,4096,3,0x21,-1,0);assert(memory~=ffi.cast('void *',-1));local counter=ffi.cast('int *',memory)
