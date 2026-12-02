@@ -110,6 +110,12 @@ requests={};search_status=429;fetched=fresh();result,err=Search.fetch(client,fet
 expect(not result and err=='rate_limited' and #requests==2 and fetched.pages==0,'rate-limited search advanced state')
 requests={};search_status=503;fetched=fresh();result,err=Search.fetch(client,fetched);search_status=nil
 expect(not result and err=='network_unavailable' and #requests==2 and fetched.pages==0,'service failure advanced cursor or hid availability')
+requests={};search_status=408;fetched=fresh();result,err=Search.fetch(client,fetched);search_status=nil
+expect(not result and err=='network_unavailable' and #requests==2 and fetched.pages==0,
+    'explicit search timeout advanced cursor or hid availability')
+requests={};status=408;fetched=fresh();result,err=Search.fetch(client,fetched)
+expect(not result and err=='network_unavailable' and #requests==1 and fetched.pages==0,
+    'timed-out owner verification reached the search endpoint')
 requests={};status=nil;fetched=fresh();result,err=Search.fetch(client,fetched)
 expect(not result and err=='network_unavailable' and #requests==1 and fetched.pages==0,'transport failure reached unverified search endpoint')
 settings.cookies.wr_skey='synthetic-session';status=401;requests={};fetched=fresh();result,err=Search.fetch(client,fetched)

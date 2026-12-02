@@ -9,6 +9,8 @@ local UI=require('ui/uimanager');local socket=require('socket');local json=requi
 local public=os.getenv('WEREAD_PUBLIC_REVIEW_IMAGE')=='1'
 local skill_failure=mode=='skill_failure'
 local disconnect=mode=='disconnect'
+local cancelling=mode=='cancel_pagination'
+local live=mode=='online' or cancelling
 local continuing=mode=='continuation' or disconnect
 local link_up=mode~='offline'
 local input=public and assert(json.decode(io.read('*a'))) or nil
@@ -23,7 +25,7 @@ end,is_api_configured=function() return skill_failure end}
 local client={json_encode=function(_self,v) return json.encode(v) end,json_decode=function(_self,v) return json.decode(v) end}
 local image_url=public and input.url or 'https://weread-picture-1258476243.file.myqcloud.com/synthetic-review.png'
 client.request=function(_self,options)
-    assert(mode=='online' and options.url==image_url and options.skip_cookie and options.sensitive
+    assert(live and options.url==image_url and options.skip_cookie and options.sensitive
         and not options.persist_response_cookies and not options.headers.Cookie and not options.headers.Authorization)
     calls[2]=calls[2]+1
     if public then return require('weread.lib.client'):new(settings):request(options) end
@@ -37,6 +39,7 @@ Source.matches=function(_settings,value) return value==selected end
 Source.fetch=function(c,id,limit,previous)
     calls[0]=calls[0]+1;assert(mode~='offline' and id=='42')
     if disconnect and previous then socket.sleep(5);error('synthetic_timeout') end
+    if cancelling and previous and calls[0]==2 then socket.sleep(20);error('synthetic_timeout') end
     if mode=='failure' or continuing and previous then error('synthetic_unavailable') end
     local raw={reviews=c:json_decode('[]')}
     for i=1,limit+1 do
@@ -51,6 +54,7 @@ end
 Source.fetch_replies=function(c,id,review,limit,previous,_selected,_recover,kind)
     calls[1]=calls[1]+1;assert(mode~='offline' and id=='42' and review=='synthetic-1' and kind==4)
     if disconnect and previous then socket.sleep(5);error('synthetic_timeout') end
+    if cancelling and previous and calls[1]==2 then socket.sleep(20);error('synthetic_timeout') end
     if mode=='failure' then error('synthetic_unavailable') end
     local comments=c:json_decode('[]')
     for i=1,limit+1 do
@@ -76,11 +80,15 @@ local parent=tonumber(ffi.C.getpid())
 function host:isNetworkConnected() return link_up end
 function host:isNetworkOnline()
     assert(tonumber(ffi.C.getpid())~=parent,'book reviews used a synchronous Internet check')
-    return mode=='online'
+    return live
 end
 function host:requireLogin() return skill_failure end
 function host:showBusy(_text,cancel) self.busy_message={};self.cancel_busy=cancel end
 function host:closeBusy() self.busy_message=nil end
+if cancelling then
+    local common=require('weread.ui.common')
+    host.showBusy,host.closeBusy,host.refreshUI=common.showBusy,common.closeBusy,common.refreshUI
+end
 function host:showInfo() error('unexpected_info') end
 function host:runOnlineTask(_label,fn,_delay,options)
     assert(link_up and options.link_only and options.silent_offline)
@@ -100,11 +108,22 @@ local function cut_connection(owner,index)
     assert(owner.worker.job~=old,'disconnect left the stopped request running')
     return started
 end
+local function cancel_page(owner,index,read_cache)
+    wait(function() return calls[index]==2 and owner.worker.job~=nil end)
+    local page,focus=owner.view,owner.view.selected.y
+    local offset=page._review_scroll:getScrolledOffset().y
+    local dialog=assert(host.busy_message)
+    dialog:onTapClose()
+    assert(owner.view==page and not owner.worker.job and not owner.context and not host.busy_message
+        and page.selected.y==focus and page._review_scroll:getScrolledOffset().y==offset
+        and #page.result.items==20 and #read_cache().items==20,'cancel changed the first page or its saved copy')
+    page._review_buttons[#page._review_buttons].callback()
+end
 UI:setRunForeverMode();UI:setInputTimeout(0)
 assert(require('weread.ui.library').showBookReviews(host,{book_id='42',title='合成书籍'}))
 wait(function() return host._native_reviews_owner and host._native_reviews_owner.view end)
 local view=host._native_reviews_owner.view
-if mode=='online' or continuing then
+if live or continuing then
     assert(#view.result.items==20 and view.result.has_more)
 else
     assert(view.tab_text=='Saved latest reviews' and view.incomplete_text:find('书评可能不完整',1,true))
@@ -135,17 +154,23 @@ assert(not host._native_reviews_owner.review_image_owner and host._native_review
 detail.buttons_table[1][1].callback()
 wait(function() return host._native_review_replies_owner and host._native_review_replies_owner.view end)
 local replies=host._native_review_replies_owner.view
-if mode=='online' or continuing then
+if live or continuing then
     assert(#replies.result.items==20 and replies.result.has_more)
     if continuing then
         replies._review_scroll:setScrolledOffset({x=0,y=300})
         if not disconnect then link_up=false end
     end
+    if cancelling then replies._review_scroll:setScrolledOffset({x=0,y=300}) end
     replies._review_buttons[#replies._review_buttons].callback()
     local cut=disconnect and cut_connection(host._native_review_replies_owner,1)
+    if cancelling then
+        local cache=require('weread.lib.native_review_replies_cache'):new(library,client,library:accountKey())
+        cancel_page(host._native_review_replies_owner,1,function() return cache:read('42','synthetic-1',4) end)
+        assert(host._native_reviews_owner.detail==detail)
+    end
     wait(function() return host._native_review_replies_owner.view~=replies end)
     replies=host._native_review_replies_owner.view
-    assert(#replies.result.items==40 and calls[1]==(mode=='continuation' and 1 or 2))
+    assert(#replies.result.items==40 and calls[1]==(mode=='continuation' and 1 or cancelling and 3 or 2))
     if cut then assert(socket.gettime()-cut<4) end
     if continuing then
         assert(replies.tab_text=='Saved replies' and not replies.result.has_more and replies.focus_row==22
@@ -162,13 +187,17 @@ assert(reply_viewer.text:find('合成回复 1',1,true));reply_viewer:onClose()
 replies:onClose();detail:onClose()
 view._review_buttons[2].callback();detail=assert(host._native_reviews_owner.detail)
 assert(detail.text:find('部分书评附件暂无法显示',1,true));detail:onClose()
-if mode=='online' or continuing then
-    if continuing then view._review_scroll:setScrolledOffset({x=0,y=300}) end
+if live or continuing then
+    if continuing or cancelling then view._review_scroll:setScrolledOffset({x=0,y=300}) end
     view._review_buttons[#view._review_buttons].callback()
     local cut=disconnect and cut_connection(host._native_reviews_owner,0)
+    if cancelling then
+        local cache=require('weread.lib.native_book_reviews_cache'):new(library,client,library:accountKey())
+        cancel_page(host._native_reviews_owner,0,function() return cache:read('42') end)
+    end
     wait(function() return host._native_reviews_owner.view~=view end)
     view=host._native_reviews_owner.view
-    assert(#view.result.items==40 and calls[0]==2)
+    assert(#view.result.items==40 and calls[0]==(cancelling and 3 or 2))
     if cut then assert(socket.gettime()-cut<4);link_up=true end
     if continuing then
         assert(view.tab_text=='Saved latest reviews' and not view.result.has_more and view.focus_row==22
@@ -214,7 +243,7 @@ settings.is_api_configured=function() return true end
 Source.fetch=function(c,id,limit,previous)
     assert(mode~='offline' and id==imported and limit==20 and not previous)
     calls[4]=calls[4]+1
-    if mode~='online' then error('synthetic_unavailable',0) end
+    if not live then error('synthetic_unavailable',0) end
     return require('weread.lib.native_book_reviews').project(c,{reviews=c:json_decode('[]')},id,limit)
 end
 assert(require('weread.ui.library').showBookReviews(host,{bookId=imported,title='合成导入书'}))
@@ -222,7 +251,7 @@ wait(function() return host._native_reviews_owner and host._native_reviews_owner
 local imported_view=host._native_reviews_owner.view
 assert(#imported_view.result.items==0 and not imported_view.result.has_more and #imported_view._review_buttons==0
     and not host._gateway_reviews_owner and calls[4]==(mode=='offline' and 0 or 1),'imported empty review view or route is wrong')
-assert((imported_view.tab_text=='Saved latest reviews')==(mode~='online'))
+assert((imported_view.tab_text=='Saved latest reviews')==not live)
 local imported_cached=assert(original:read(imported))
 assert(#imported_cached.items==0 and imported_cached.book_id==imported)
 UI:forceRePaint();imported_view:onClose()

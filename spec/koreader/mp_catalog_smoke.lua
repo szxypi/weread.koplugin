@@ -62,6 +62,11 @@ return function(plugin,count,flush,home,pump,control,active)
     local connected=plugin.isNetworkConnected;plugin.isNetworkConnected=function() return false end
     local old_menu=plugin._mp_article_list_view;gets=count('/web/mp/articles')
     assert(not plugin:fetchMPArticles(book) and not plugin.mp_catalog_job and plugin._mp_article_list_view==old_menu and count('/web/mp/articles')==gets,'offline refresh discarded existing menu')
+    close_info();plugin:closeWeReadUI()
+    assert(not plugin:fetchMPArticles({bookId=book.book_id,title=book.title}) and not plugin.mp_catalog_job
+        and plugin._mp_article_list_view.item_table[1].text=='合成目录文章甲'
+        and plugin._mp_article_list_view.item_table[1].mandatory==require('weread.lib.i18n').tr('Cached') and count('/web/mp/articles')==gets,
+        'direct offline refresh did not open the saved directory')
     plugin.isNetworkConnected=connected;close_info()
     -- A complete empty array differs from malformed/missing/oversized data.
     for _,id in ipairs({'900094','900093','900092','900091','900090'}) do
@@ -103,6 +108,32 @@ return function(plugin,count,flush,home,pump,control,active)
         and saved_large.mp_latest_only==before.mp_latest_only)
     plugin.isNetworkConnected=connected;close_info()
     pump(function() return not active(latest_route) end);control{match='',times=0,delay=0}
+    -- A linked device can keep its account identity while Web cookies are absent.
+    -- Preserve the filtered, paginated widget instead of scheduling QR login.
+    assert(menu:onLeftButtonTap())
+    menu._shelf_popup.buttons[3][1].callback()
+    local search=assert(menu._shelf_popup)
+    search:setInputText('合成目录');search.buttons[1][3].callback()
+    menu.itemnumber=menu.perpage+3;menu:onGotoPage(2);menu.itemnumber=nil
+    local filtered,subtitle,focus=menu.item_table,menu.subtitle,menu:getFocusItem().idx
+    local login,calls=plugin.requireLogin,0
+    plugin.requireLogin=function(self,...)
+        calls=calls+1
+        return login(self,...)
+    end
+    local saved_cookie=settings:get('cookies');settings:set('cookies',{});settings:flush()
+    local refreshes=count(latest_route)
+    menu:onMenuSelect(filtered[#filtered])
+    assert(calls==0 and not plugin.mp_catalog_job and count(latest_route)==refreshes and plugin._mp_article_list_view==menu
+        and menu.item_table==filtered and menu.page==2 and menu.subtitle==subtitle and menu:getFocusItem().idx==focus,
+        'unavailable Web login replaced the title filter, page, focus or native list')
+    close_info();plugin:closeWeReadUI()
+    plugin.isNetworkConnected=function() return false end
+    plugin:showMPAccount({bookId='MP_WXS_900087',title='未缓存合成公众号'})
+    assert(calls==0 and not plugin.mp_catalog_job and not plugin._mp_article_list_view and count(latest_route)==refreshes,
+        'uncached offline entry requested login or started network work')
+    settings:set('cookies',saved_cookie);settings:flush()
+    plugin.isNetworkConnected=connected;plugin.requireLogin=login;close_info()
     -- Every ownership change cancels or discards the old result without a save.
     for _,change in ipairs({'dismiss','close','suspend','session','epoch','cookie','header','cache','move'}) do
         local sample=setup('900096');assert(plugin:fetchMPArticles(sample))
@@ -144,7 +175,8 @@ return function(plugin,count,flush,home,pump,control,active)
     assert(count('/web/login/renewal')==renewal+1 and count('/web/book/read')==writes and require('weread.lib.cookie').to_header(settings:get('cookies'))==cookies,'catalog changed credentials/cloud reading data')
     local report={result='PASS',synthetic_only=true,first_page_only=true,ui_heartbeat=true,http_in_child=true,
         cached_body_opened_after_title_change=true,fresh_progress_intent_preserved=true,new_settings_instance_catalog_readback=true,
-        offline_keeps_menu=true,disconnect_keeps_page_and_catalog=true,malformed_missing_object_dates_and_oversize_preserve_cache=true,failed_refresh_restores_list=true,
+        offline_keeps_menu=true,offline_direct_refresh_restores_saved_list=true,offline_uncached_no_login=true,missing_web_login_keeps_query_and_focus=true,
+        disconnect_keeps_page_and_catalog=true,malformed_missing_object_dates_and_oversize_preserve_cache=true,failed_refresh_restores_list=true,
         valid_empty_page_label_and_persistence=true,valid_empty_catalog_reopens_offline=true,empty_page_does_not_delete_files=true,large_pipe_100_rows_and_native_pagination=true,
         first_batch_label_visible=true,cancel_close_suspend_session_epoch_cookie_header_cache_move_guards=true,
         http_429_no_retry=true,storage_error_fallback=true,native_key_dismiss_closes_window=true,returns_to_visible_reader=true,credential_renewals=1,login_recovery_bounded_once=true,account_data_writes=0}

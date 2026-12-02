@@ -225,8 +225,28 @@ if offline_fallback then
         'closing downloaded results did not return to the original online query')
     plugin:cancelBookSearch()
 
-    assert(Search.open(plugin,book_id,chapters))
-    local owner=assert(plugin._book_search_owner);owner.input:setInputText('amberneedle');owner.input.buttons[1][2].callback()
+    local owner
+    for _i,status in ipairs({408,503}) do
+        local before_search=count('/web/book/search_v2')
+        control{match='/web/book/search_v2',times=1,status=status}
+        assert(Search.open(plugin,book_id,chapters))
+        owner=assert(plugin._book_search_owner)
+        owner.input:setInputText('amberneedle');owner.input.buttons[1][2].callback()
+        wait(function() return plugin._cached_book_search_owner and plugin._cached_book_search_owner.input end)
+        cached=assert(plugin._cached_book_search_owner)
+        assert(cached.online_owner==owner and cached.input:getInputText()=='amberneedle' and owner.state.pages==0
+            and count('/web/book/search_v2')==before_search+1 and count('/web/login/renewal')==1,
+            'first-page service failure lost its query or tried another online operation')
+        local before_service_fallback=tonumber(network[0])
+        cached.input.buttons[1][2].callback();wait(function() return cached.finished and not cached.job end)
+        assert(#cached.value==2 and tonumber(network[0])==before_service_fallback,
+            'service failure fallback missed downloaded results or used the network')
+        cached.menu:onClose()
+        assert(plugin._book_search_owner==owner and owner.state.pages==0 and UI:getTopmostVisibleWidget()==owner.menu
+            and owner.menu.item_table[1].text==_('Retry search'),
+            'returning from the service failure fallback lost the first-page retry')
+    end
+    owner.menu:onMenuSelect(owner.menu.item_table[1])
     wait(function() return owner.state and owner.state.pages==1 and not owner.job end)
     assert(#owner.value==1 and not owner.state.finished)
     local before_disconnect=tonumber(network[0]);local warned=false
@@ -281,7 +301,7 @@ if offline_fallback then
     plugin:cancelBookSearch()
     print('\nWEREAD_BOOK_SEARCH_UI='..require('json').encode({result='PASS',offline_entry=true,disconnect_fallback=true,
         cloud_results_preserved=true,offline_results=2,offline_network_requests=0,renewal_pending_preserved=true,
-        expired_login_fallback=true}))
+        expired_login_fallback=true,service_failure_fallback=true}))
     os.exit(0)
 end
 local last_info

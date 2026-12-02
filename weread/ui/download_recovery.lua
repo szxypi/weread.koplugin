@@ -384,7 +384,7 @@ function M.start(host,book,chapters,suffix,options)
         if host._full_download_recovery~=ctx then return end
         local valid=current()
         cancel_download(host,not ctx.paused_selection)
-        if valid and type(options.on_complete)=='function' then pcall(options.on_complete,ok,value) end
+        if valid and type(options.on_complete)=='function' then pcall(options.on_complete,ok,value,ctx.plan) end
         if valid and message then host:showInfo(_(message)) end
     end
     local reading_fallback=options.single_chapter and options.reading_cached_fallback
@@ -505,7 +505,9 @@ function M.start(host,book,chapters,suffix,options)
             unavailable('web_expired',expired_message);return
         end
         ctx.attempted=true
-        host:showBusy(_('Renewing WeRead login…\nTap or press a key to cancel.'),function() cancel_download(host) end)
+        host:showBusy(_('Renewing WeRead login…\nTap or press a key to cancel.'),function()
+            if resume and ctx.plan then finish(false,'cancelled') else cancel_download(host) end
+        end)
         ctx.busy=host.busy_message
         local Renewal=require('weread.ui.web_renewal')
         local disconnected

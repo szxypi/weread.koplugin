@@ -53,6 +53,23 @@ function M.open(host, parent, book, review, detail, parent_current, options)
         if owner.busy and host.busy_message == owner.busy then host:closeBusy() end
         owner.busy = nil
     end
+    local function stop_request(context)
+        finish()
+        if owner.worker then owner.worker:cancel() end
+        Recovery.cancel(host, context)
+    end
+    local function cancel_loading(context)
+        if host._native_review_replies_owner~=owner or owner.context~=context then return end
+        if not owner.view or not current_view() then M.cancel(host);return end
+        local previous=context.renewing and parent.selected
+        stop_request(context)
+        if previous and not owner.context and current_view() and parent.selected==previous then
+            -- Cancellation can leave a durable pending renewal. Keep the
+            -- same login's current grant so retries cannot replay that POST.
+            local fresh=Source.capture(host.settings,previous.native.store)
+            if fresh and fresh.base_revision==previous.base_revision then parent.selected=fresh end
+        end
+    end
     local fetch,show_cached
     local function render(page,from_cache)
         local saved_time
@@ -107,12 +124,7 @@ function M.open(host, parent, book, review, detail, parent_current, options)
         end
         if not owner.account then failed();return end
         local context={};owner.context=context
-        host:showBusy(_('Loading saved replies...'),function()
-            if owner.context~=context then return end
-            if not owner.view then M.cancel(host);return end
-            if owner.worker then owner.worker:cancel() end
-            finish()
-        end)
+        host:showBusy(_('Loading saved replies...'),function() cancel_loading(context) end)
         owner.busy=host.busy_message
         local ok,worker=pcall(function()
             return owner.worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=4*1024*1024}
@@ -150,15 +162,18 @@ function M.open(host, parent, book, review, detail, parent_current, options)
                 if host._native_review_replies_owner==owner then M.cancel(host) end
                 return
             end
-            finish()
-            if owner.worker then owner.worker:cancel() end
-            Recovery.cancel(host,context)
+            stop_request(context)
             show_cached(previous and unavailable or nil,previous)
         end
         local function network_current()
             if owner.context~=context then return false end
             if not NetworkLink.available(host) then context.on_disconnect();return false end
             if current() then return true end
+            if previous and current_view() then
+                stop_request(context)
+                show_cached(unavailable,previous)
+                return false
+            end
             if host._native_review_replies_owner==owner then M.cancel(host) end
             return false
         end
@@ -168,7 +183,7 @@ function M.open(host, parent, book, review, detail, parent_current, options)
             if changed then host:showInfo(_('Replies changed. Close and open them again.'))
             else show_cached(unavailable,previous) end
         end
-        host:showBusy(_('Loading replies...'), function() M.cancel(host) end)
+        host:showBusy(_('Loading replies...'), function() cancel_loading(context) end)
         owner.busy = host.busy_message
         local launch
         local function complete(value)
@@ -180,6 +195,7 @@ function M.open(host, parent, book, review, detail, parent_current, options)
                         if owner.context==context and host._native_review_replies_owner==owner then M.cancel(host) end
                     end,
                     complete = function(success, renewed)
+                        if not network_view() then return end
                         parent.selected = renewed
                         if success then launch() else failed() end
                     end,

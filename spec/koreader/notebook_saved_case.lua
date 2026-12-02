@@ -207,10 +207,15 @@ return function(host,mode,catalog,counters,wait,tick)
         db:exec("DELETE FROM profile_state WHERE name='notebook_catalog'")
         db:close()
     end
+    local link_available=host.isNetworkLinkAvailable
+    if mode=='reopen' then host.isNetworkLinkAvailable=function() return true end end
     assert(Catalog.show(host))
     local owner=assert(host._notebook_owner)
     wait(function() return not owner.context end)
+    host.isNetworkLinkAvailable=link_available
     assert((owner.value~=nil)==(mode=='live'))
+    assert(not host.busy_message and counters[0]==before and counters[1]==0,
+        'starting with locally saved notes tried to load the cloud catalog')
     local function find(menu,key,value)
         for index,item in ipairs(menu.item_table) do
             if item[key]==value then menu:onGotoPage(menu:getPageNumber(index));return item end

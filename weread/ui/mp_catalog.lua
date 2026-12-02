@@ -6,12 +6,14 @@ local UIManager=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local function scope(host,source)
-    return {account=host.library_db and host.library_db:accountKey(),epoch=host.discovery_epoch or 0,
+    return {settings=host.settings,library=host.library_db,auth_epoch=host.settings:get('auth_epoch',0),
+        account=host.library_db and host.library_db:accountKey(),epoch=host.discovery_epoch or 0,
         document=host.ui and host.ui.document,file=host.ui and host.ui.document and host.ui.document.file,
         session=host._reader_session_gen,cache=host.settings.cache_dir,api_key=host.settings:get('api_key',''),source=source}
 end
 local function context_current(host,owner)
     return (not owner.source or host._mp_article_list_view==owner.source)
+        and owner.settings==host.settings and owner.library==host.library_db and owner.auth_epoch==host.settings:get('auth_epoch',0)
         and owner.account==(host.library_db and host.library_db:accountKey()) and owner.epoch==(host.discovery_epoch or 0)
         and owner.document==(host.ui and host.ui.document) and owner.file==(host.ui and host.ui.document and host.ui.document.file)
         and owner.session==host._reader_session_gen and owner.cache==host.settings.cache_dir and owner.api_key==host.settings:get('api_key','')
@@ -27,10 +29,24 @@ function M.network_disconnected(host)
     local job=host.mp_catalog_job
     if job then job.on_disconnect() end
 end
+local function list_current(host,menu,id)
+    return menu and menu==host._mp_article_list_view and menu._mp_catalog_current and menu._mp_catalog_current(id)
+end
 local function restore(host,book,source)
-    if source then return end
-    local cached=host:getCachedMPArticles(book.book_id)
-    if type(cached)=='table' then host:showMPArticleList(book,cached) end
+    local id=Model.book_id(book)
+    if not id then return false end
+    if source then return list_current(host,source,id) end
+    if list_current(host,host._mp_article_list_view,id) then return true end
+    local settings,owner=host.settings,scope(host)
+    local auth=settings:get_auth_scope()
+    if not owner.account or not auth or not settings:auth_scope_matches(auth)
+        or book._library_account_key and book._library_account_key~=owner.account then return false end
+    local cached,saved=host:getCachedMPArticles(id)
+    if type(cached)~='table' or not context_current(host,owner) or not settings:auth_scope_matches(auth)
+        or saved and saved._library_account_key and saved._library_account_key~=owner.account then return false end
+    host:showMPArticleList({book_id=id,title=book.title or saved and saved.title,author=book.author or saved and saved.author,
+        cache_dir=Content.book_resolved_dir(settings,id,saved or book)},cached)
+    return true
 end
 local function failed(host,book,kind,source)
     restore(host,book,source)
@@ -41,15 +57,24 @@ end
 function M.start(host,book,options)
     options=options or {}
     local latest,source=options.latest==true,options.source
-    if source and (host._mp_article_list_view~=source or host.busy_message) then return false end
-    if not NetworkLink.available(host) then host:showOffline(_(latest and 'Refresh latest article' or 'Refresh article list'));return false end
-    if not host:requireLogin(true,false) then return false end
-    if not source then host:closeWeReadUI() end
-    local owner=scope(host,source)
+    if source and (host.busy_message or not list_current(host,source,Model.book_id(book))) then return false end
+    if not NetworkLink.available(host) then
+        restore(host,book,source)
+        host:showOffline(_(latest and 'Refresh latest article' or 'Refresh article list'))
+        return false
+    end
     local captured,input=pcall(Model.capture,host.settings,book)
     if not captured or not input then
-        host:showInfo(_('Could not read the public-account credential. Please check your login.'));return false
+        if restore(host,book,source) or host:requireLogin(true,false) then
+            host:showInfo(_('Could not read the public-account credential. Please check your login.'))
+        end
+        return false
     end
+    if not source then
+        host:closeWeReadUI()
+        if not Model.matches(host.settings,input) then return false end
+    end
+    local owner=scope(host,source)
     local selected={book_id=input.book_id,title=type(book.title)=='string' and book.title or _('Public Account'),
         author=book.author,cache_dir=Content.book_resolved_dir(host.settings,input.book_id,book)}
     local job={owner=owner,input=input,book=selected,started=os.time()};host.mp_catalog_job=job
@@ -93,7 +118,8 @@ function M.start(host,book,options)
                     host:showInfo(require('weread.ui.web_renewal').error_text(reason));return
                 end
                 local valid,fresh=pcall(Model.capture,host.settings,selected)
-                if not valid or not fresh or not target_current() then M.cancel(host);return end
+                if not target_current() then M.cancel(host);return end
+                if not valid or not fresh then stop('login');return end
                 input=fresh;job.input=fresh;job.started=os.time();job.web_request=nil;run()
             end)
             if host.mp_catalog_job==job then

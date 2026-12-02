@@ -223,6 +223,18 @@ expect(host._book_search_owner==unavailable_owner and host._cached_book_search_o
     and unavailable_owner.state.pages==0 and cached_calls==1
     and cached_request.keyword=='term' and cached_request.rows==chapters,
     'first-page transport failure did not move the query to the local search')
+Search.cancel(host);cached_calls=0
+unavailable_owner=open_and_submit();access_current=false;active_worker:complete();access_current=true
+expect(not host._book_search_owner and not host._cached_book_search_owner and cached_calls==0
+    and unavailable_owner.state.pages==0,'service failure opened cached search after the Web session changed')
+unavailable_owner=open_and_submit()
+local invalid_result=active_worker.task()
+invalid_result.state.pages=1
+active_worker.callback(invalid_result)
+expect(host._book_search_owner==unavailable_owner and not host._cached_book_search_owner and cached_calls==0
+    and unavailable_owner.state.pages==0 and downloaded_action(unavailable_owner),
+    'invalid failure result opened local search or removed fallback')
+Search.cancel(host)
 cached_calls=0;cached_available=false
 unavailable_owner=open_and_submit();active_worker:complete()
 expect(host._book_search_owner==unavailable_owner and downloaded_action(unavailable_owner)

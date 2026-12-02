@@ -668,7 +668,7 @@ def main():
                 if args.search_offline_fallback:
                     expected=dict(result='PASS',offline_entry=True,disconnect_fallback=True,
                                   cloud_results_preserved=True,offline_results=2,offline_network_requests=0,
-                                  renewal_pending_preserved=True,expired_login_fallback=True)
+                                  renewal_pending_preserved=True,expired_login_fallback=True,service_failure_fallback=True)
                 if args.search_no_login_fallback:
                     expected=dict(result='PASS',signed_out_entry=True,offline_results=2,network_requests=0)
                 if args.search_empty_local:
@@ -690,7 +690,11 @@ def main():
                               if event['path']=='/web/book/search_v2' and event['status']!=200]
                     assert failures==[503,429], 'pagination faults did not reach the search request'
                 if args.search_fallback_early:search_requests=3
-                if args.search_offline_fallback:search_requests=4
+                if args.search_offline_fallback:
+                    search_requests=6
+                    failures=[event['status'] for event in server.events
+                              if event['path']=='/web/book/search_v2' and event['status']!=200]
+                    assert failures==[401,401,408,503,401], 'first-page service faults did not reach search'
                 if args.search_no_login_fallback:search_requests=0
                 if args.search_empty_local:search_requests=1
                 if args.search_cancel_only:search_requests=0

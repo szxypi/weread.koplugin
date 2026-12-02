@@ -1,7 +1,8 @@
 package.path = './?.lua;' .. package.path
 local pending, started, views, failures, cancellations, closes = {}, {}, {}, 0, 0, 0
 local access_valid, source_error = true, nil
-local allow_recovery, recovery_callback = false, nil
+local allow_recovery, recovery_callback, cancel_recovery = false, nil, nil
+local capture_available=true
 local reply_opens, reply_cancels = 0, 0
 local saved_reviews,cache_writes,cache_reads,fetch_calls=nil,0,0,0
 local extends=require('weread.lib.native_book_reviews_cache').extends
@@ -15,7 +16,8 @@ end,new=function()
                 has_more=saved_reviews.has_more,limited=false} end}
 end} end
 local selected = {native = {scope = {vid = '123'}, revision = 1}}
-local source = {capture = function() return selected end, matches = function(_, value) return access_valid and value == selected end}
+local source = {capture = function() if capture_available then return selected end end,
+    matches = function(_, value) return access_valid and value == selected end}
 source.fetch = function(_, book, limit, previous, value)
     assert(book == '42' and value == selected)
     fetch_calls = fetch_calls + 1
@@ -27,11 +29,12 @@ source.fetch = function(_, book, limit, previous, value)
 end
 package.preload['weread.lib.native_book_reviews_source'] = function() return source end
 package.preload['weread.lib.native_read_recovery'] = function()
-    return {cancel = function() end, current = function() return true end,
+    return {cancel = function(_,context) if context.renewing and cancel_recovery then cancel_recovery() end end,
+        current = function() return true end,
         start = function(_, context, _, options)
             if not allow_recovery then return false end
             context.renewing = true
-            recovery_callback = function(success) context.renewing = false; options.complete(success, selected) end
+            recovery_callback = function(success,grant) context.renewing = false; options.complete(success,grant or selected) end
             return true
         end}
 end
@@ -200,6 +203,50 @@ expect(views[#views].data.tab_text=='Saved latest reviews' and not views[#views]
     'late network results interfered with the saved continuation or lost scroll')
 UI.cancel(host)
 online=true
+UI.open(host,{book_id='42'},selected);schedule();tick()
+views[#views].callbacks.on_switch('five_stars')
+local retained=views[#views]
+retained._review_scroll={getScrolledOffset=function() return {x=0,y=250} end}
+retained.callbacks.on_load_more();schedule()
+local cancelled_page=table.remove(started,1)
+local cancelled_dialog=host.cancel_busy
+local owner=host._native_reviews_owner
+local cancelled_before=cancellations
+local previous_cache_writes=cache_writes
+cancelled_dialog()
+expect(host._native_reviews_owner==owner and owner.view==retained and owner.mode=='five_stars'
+    and not owner.context and not host.busy_message and cancellations==cancelled_before+1,
+    'cancelled pagination closed the loaded reviews')
+retained.callbacks.on_load_more();schedule()
+cancelled_dialog()
+cancelled_page.callback({ok=true,page={items={}}})
+expect(owner.view==retained and owner.context and host.busy_message and cache_writes==previous_cache_writes,
+    'cancelled pagination affected a newer review request')
+tick()
+expect(owner.view~=retained and owner.view.data.mode=='five_stars' and #owner.view.result.items==20
+    and owner.view.data.scroll_offset.y==250,'retry did not extend the retained reviews')
+UI.cancel(host)
+UI.open(host,{book_id='42'},selected);schedule();tick()
+owner=host._native_reviews_owner
+retained=owner.view
+source_error='native_reviews/native_expired'
+retained.callbacks.on_load_more();schedule();tick()
+expect(owner.context.renewing,'pagination did not start expired-grant recovery')
+cancel_recovery=function()
+    recovery_callback(true,{native={scope={vid='123'},revision=9}})
+    access_valid,capture_available=false,false
+end
+host.cancel_busy()
+expect(owner.view==retained and owner.selected==selected and not owner.context and #started==0,
+    'synchronous renewal cancellation changed the selected grant or restarted pagination')
+cancel_recovery=nil;source_error=nil
+retained.callbacks.on_load_more();schedule();tick()
+expect(host._native_reviews_owner==owner and owner.view==retained and not owner.context and #started==0,
+    'unable to recapture grant during cancellation lost the current reviews')
+access_valid,capture_available=true,true
+retained.callbacks.on_load_more();schedule();tick()
+expect(owner.view~=retained and #owner.view.result.items==40,'pagination did not recover after grant became available')
+UI.cancel(host)
 source.fetch=function(_,book,limit,previous,value)
     assert(book=='CB_Imported' and limit==20 and not previous and value==selected)
     return {items={{review_id='imported-review',rating=5}},ids={'imported-review'},limit=20,has_more=false}

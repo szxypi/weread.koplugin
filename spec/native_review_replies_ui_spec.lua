@@ -1,6 +1,7 @@
 package.path = './?.lua;' .. package.path
 local pending, started, views, closed = {}, {}, {}, 0
 local source_error, valid, recovery_callback, allow_recovery = nil, true, nil, false
+local capture_available,cancel_recovery=true,nil
 local saved,reads,writes=nil,0,0
 local extends=require('weread.lib.native_review_replies_cache').extends
 package.loaded['weread.lib.native_review_replies_cache']=nil
@@ -13,7 +14,8 @@ end,new=function()
                 has_more=saved.has_more,limited=false} end}
 end} end
 local selected = {native = {scope = {vid = '123'}, revision = 1}}
-local source = {capture = function() return selected end, matches = function(_, value) return valid and value == selected end}
+local source = {capture = function() if capture_available then return selected end end,
+    matches = function(_, value) return valid and value == selected end}
 source.fetch_replies = function(_, book, review, limit, previous, access)
     assert(book == '42' and review == 'review_1' and access == selected)
     if source_error then error(source_error, 0) end
@@ -27,11 +29,12 @@ source.fetch_replies = function(_, book, review, limit, previous, access)
 end
 package.preload['weread.lib.native_book_reviews_source'] = function() return source end
 package.preload['weread.lib.native_read_recovery'] = function()
-    return {cancel = function() end, current = function() return true end,
+    return {cancel = function(_,context) if context.renewing and cancel_recovery then cancel_recovery() end end,
+        current = function() return true end,
         start = function(_, context, _, options)
             if not allow_recovery then return false end
             context.renewing = true
-            recovery_callback = function(success) context.renewing = false; options.complete(success, selected) end
+            recovery_callback = function(success,grant) context.renewing = false; options.complete(success,grant or selected) end
             return true
         end}
 end
@@ -150,5 +153,50 @@ tick()
 expect(views[#views].data.tab_text=='Saved replies' and #views[#views].result.items==40
     and views[#views].data.scroll_offset.y==200 and not views[#views].result.has_more,
     'interrupted reply continuation lost the longer saved list or scroll')
+Replies.cancel(host)
+online=true;parent.selected=selected
+open();schedule();tick()
+first=views[#views]
+first._review_scroll={getScrolledOffset=function() return {x=0,y=180} end}
+first.callbacks.on_load_more();schedule()
+local cancelled_page=table.remove(started,1)
+local cancelled_dialog=host.cancel_busy
+local owner=host._native_review_replies_owner
+local detail=parent.detail
+local previous_writes=writes
+cancelled_dialog()
+expect(host._native_review_replies_owner==owner and owner.view==first and parent.detail==detail
+    and not owner.context and not host.busy_message,'cancelled pagination closed loaded replies or their parent')
+first.callbacks.on_select(first.result.items[1]);expect(owner.viewer,'retained replies did not open')
+owner.viewer.close_callback()
+first.callbacks.on_load_more();schedule()
+cancelled_dialog()
+cancelled_page.callback({ok=true,page={items={}}})
+expect(owner.view==first and owner.context and host.busy_message and writes==previous_writes,
+    'cancelled pagination affected a newer reply request')
+tick()
+expect(owner.view~=first and #owner.view.result.items==40 and owner.view.data.scroll_offset.y==180,
+    'retry did not extend the retained replies')
+Replies.cancel(host)
+open();schedule();tick()
+owner=host._native_review_replies_owner
+first=owner.view
+source_error='native_reviews/native_expired'
+first.callbacks.on_load_more();schedule();tick()
+expect(owner.context.renewing,'reply pagination did not start expired-grant recovery')
+cancel_recovery=function()
+    recovery_callback(true,{native={scope={vid='123'},revision=9}})
+    valid,capture_available=false,false
+end
+host.cancel_busy()
+expect(owner.view==first and parent.selected==selected and not owner.context and #started==0,
+    'synchronous renewal cancellation changed the parent grant or restarted reply pagination')
+cancel_recovery=nil;source_error=nil
+first.callbacks.on_load_more();schedule();tick()
+expect(host._native_review_replies_owner==owner and owner.view==first and not owner.context and #started==0,
+    'unable to recapture grant during cancellation lost the current replies')
+valid,capture_available=true,true
+first.callbacks.on_load_more();schedule();tick()
+expect(owner.view~=first and #owner.view.result.items==40,'reply pagination did not recover when the grant returned')
 Replies.cancel(host)
 print('native_review_replies_ui_spec: ' .. checks .. ' checks')

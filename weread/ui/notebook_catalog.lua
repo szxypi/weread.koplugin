@@ -4,6 +4,7 @@ local Store=require('weread.lib.notebook_catalog_store')
 local Recovery=require('weread.lib.native_read_recovery')
 local Popup=require('weread.ui.shelf_popup')
 local Marks=require('weread.lib.my_cloud_marks')
+local Saved=require('weread.lib.my_cloud_marks_store')
 local Search=require('weread.lib.shelf_search')
 local Query=require('weread.lib.search_query')
 local Protocol=require('weread.lib.protocol')
@@ -352,7 +353,7 @@ local function browse_saved(host,owner)
     context.busy=host.busy_message
     local catalog=owner.value
     local started,active=pcall(worker.start,worker,function()
-        local ids=require('weread.lib.my_cloud_marks_store').with_read_snapshot(host.library_db,host.client,function(marks,thoughts)
+        local ids=Saved.with_read_snapshot(host.library_db,host.client,function(marks,thoughts)
             local marked,reviewed=marks:list_ids(),thoughts:list_ids()
             if marked and reviewed then return {marked,reviewed} end
         end)
@@ -534,7 +535,7 @@ local function load_saved_catalog(host,owner,search)
         render(host,owner)
         if search then
             require('weread.ui.notebook_search').prompt(host,owner,current)
-        elseif read and not owner.value then
+        elseif read and not owner.value and result.has_saved_notes==false then
             refresh(host,owner,true)
         elseif not read then
             host:showInfo(_('Could not list books with saved notes.'))
@@ -547,7 +548,12 @@ local function load_saved_catalog(host,owner,search)
     if not ok or not worker then complete();return end
     context.worker=worker
     local called,started=pcall(worker.start,worker,function()
-        return {read=true,snapshot=owner.store:read()}
+        local snapshot=owner.store:read()
+        local result={read=true,snapshot=snapshot}
+        if not snapshot and not search then
+            result.has_saved_notes=Saved.has_saved_snapshots(host.library_db,host.client)
+        end
+        return result
     end,complete)
     if not called or not started then
         worker:cancel()

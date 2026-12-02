@@ -14,13 +14,14 @@ package.preload['weread.lib.plugin_util']=function()
     return {tr=function(value) return value end,T=function(value,id) return (value:gsub('%%1',id)) end}
 end
 local Data=require('weread.lib.notebook_catalog');local Store=require('weread.lib.notebook_catalog_store')
+local Saved=require('weread.lib.my_cloud_marks_store')
 local Catalog=require('weread.ui.notebook_catalog')
 local checks=0
 local function expect(value,label) checks=checks+1;assert(value,label) end
 local function snapshot() return {schema=1,fetched_at=1000,books={{bookId='900001',title='Synthetic book',author='Author',noteCount=2,reviewCount=1,bookmarkCount=3},
     {bookId='unsupported',title='Unsupported',author=''}}} end
 local function fixture(saved)
-    local value={account='account',scope={vid='900000',epoch=1},online=false,saved=saved,notices={},writes=0,valid=true,revision=1}
+    local value={account='account',scope={vid='900000',epoch=1},online=false,saved=saved,has_saved_notes=false,notices={},writes=0,valid=true,revision=1}
     local host={_reader_session_gen=1,ui={document={}},settings={},client={}}
     host.settings.get_auth_scope=function() return value.scope end
     host.settings.auth_scope_matches=function(_self,scope) return value.valid and scope==value.scope end
@@ -57,6 +58,11 @@ local function fixture(saved)
         value.cache_reads=(value.cache_reads or 0)+1;return value.saved
     end,write=function(_self,row)
         if value.save_fail then return false end;value.saved=row;value.writes=value.writes+1;return true end} end
+    Saved.has_saved_snapshots=function(library)
+        assert(library==host.library_db and value.reading_cache,'saved notes checked outside their account worker')
+        value.saved_note_checks=(value.saved_note_checks or 0)+1
+        return value.has_saved_notes
+    end
     Data.capture=function() if value.native_missing then return nil end;return {native={scope=value.scope,revision=value.revision,credentials={}},base_revision='a'} end
     Data.matches=function(_settings,access) return access.native.revision==value.revision and value.valid end
     Data.validate=function(_client,row) assert(type(row)=='table' and row.schema==1);return row end
@@ -89,7 +95,8 @@ local menu=host._notebook_menu
 expect(value.cache_task and not value.cache_reads and menu.item_table[1].text=='Loading saved notebooks…'
     and not menu.item_table[1].select_enabled and not host.busy_message,'local read blocked the menu or opened another dialog')
 value.cache_complete(saved_result(value))
-expect(not value.link_checks and not value.started and row(menu,'Synthetic book').mandatory=='Author','cached catalog not shown offline')
+expect(not value.link_checks and not value.started and not value.saved_note_checks
+    and row(menu,'Synthetic book').mandatory=='Author','cached catalog not shown offline')
 expect(row(menu,'Save all notebook notes for offline use'),'offline notebook-save entry missing')
 menu:onMenuSelect(row(menu,'Save all notebook notes for offline use'))
 expect(not value.started and #value.notices==1 and not menu._shelf_popup,'offline save attempted a request')
@@ -370,7 +377,6 @@ annotation_owner=nil;annotation_action();expect(not annotation_owner,'closed not
 package.loaded['weread.ui.thought_editor']=original_editor
 package.loaded['weread.ui.mark_editor']=original_marks
 
-local Saved=require('weread.lib.my_cloud_marks_store')
 local old_snapshot=Saved.with_read_snapshot
 Saved.with_read_snapshot=function(_library,_client,task)
     return task({list_ids=function() return {'900099','900100'} end},
@@ -378,7 +384,11 @@ Saved.with_read_snapshot=function(_library,_client,task)
 end
 local Notes=require('weread.ui.my_cloud_marks')
 local old_open=Notes.open_saved_book
-host,value=fixture();open_catalog(host,value);menu=host._notebook_menu
+host,value=fixture();value.online=true;value.has_saved_notes=true
+open_catalog(host,value);menu=host._notebook_menu
+expect(not value.started and not host.busy_message and not host._notebook_owner.context,
+    'an automatic cloud refresh blocked the saved notes')
+expect(value.saved_note_checks==1 and value.writes==0,'cached notes did not take precedence during notebook startup')
 host.settings.book_lookup=function()
     return function(id) if id=='900099' then return {book_id=id,title='Local book',author='Local author'} end end
 end
@@ -415,6 +425,15 @@ popup.buttons[2][1].callback()
 expect(value.opened[1]=='900099' and value.opened[2]=='bookmarks','saved bookmarks did not open')
 Catalog.cancel(host)
 expect(value.child_closed and saved_menu.closed,'saved notebook widgets survived closing their parent')
+host,value=fixture();value.online=true;value.has_saved_notes=nil
+open_catalog(host,value);menu=host._notebook_menu
+expect(not value.started and not host.busy_message,'an unreadable saved-note index was treated as an empty cache')
+row(menu,'Refresh my notebooks').callback()
+expect(value.started==1 and host.busy_message,'manual refresh was lost without a catalog')
+value.complete({error='failed'})
+expect(not host.busy_message and value.writes==0 and #value.notices==1 and row(menu,'Browse saved notes by book'),
+    'a failed manual refresh removed the saved-note entry')
+Catalog.cancel(host)
 host,value=fixture();open_catalog(host,value);menu=host._notebook_menu
 row(menu,'Browse saved notes by book').callback()
 local complete=value.complete

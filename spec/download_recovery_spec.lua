@@ -331,6 +331,33 @@ assert(options.local_only and not options.full_auth_recovery and not options.man
 assert(options.on_start()==Plan:new(host.library_db,scope,'standard'):checkpointScope(saved))
 options.on_complete(false,'web_expired')
 assert(#tasks==0 and renewals==0 and not host._full_download_recovery)
+
+do
+    local original=saved
+    require('weread.lib.shelf_source').web_access=function() return true end
+    state.connected=true
+    function host.library_db:compareProfileState(key,expected,replacement)
+        assert(key=='standard_full_v1:900001' and expected==saved)
+        saved=replacement
+        return true
+    end
+    for _,failure in ipairs({'network_unavailable','cancelled'}) do
+        local completions=0
+        assert(Recovery.start(host,local_job.book,local_job.chapters,'full',{resume_plan=saved,
+            on_complete=function(ok,reason,plan)
+                if not ok and reason==failure and plan==saved then completions=completions+1 end
+            end}))
+        local transfer=state.job.options
+        assert(transfer.on_start() and saved.revision~=original.revision)
+        if failure=='cancelled' then expire();state.cancel()
+        else transfer.on_complete(false,failure) end
+        transfer.on_complete(false,failure)
+        assert(completions==1 and not host._full_download_recovery and not request,
+            'interrupted resume lost its persisted plan after '..failure)
+    end
+    host.library_db.compareProfileState=nil
+    saved=original
+end
 state.epoch=2
 assert(not Recovery.cachedTargets(host,{kind='standard',book=entry.book,record={revision=string.rep('b',32)}},current))
 

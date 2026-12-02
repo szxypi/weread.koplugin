@@ -440,4 +440,6 @@ return function(host,evidence)
     Plans.list,Recovery.workspace_bytes,Reading.has_saved_text,Reading.list=list,bytes,has_text,read_saved
     assert(os.remove(scans))
     print(('PASS: offline task list opened during slow sizing; measured %d of %d tasks on page two and kept focus'):format(#visible,count))
+    local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+    dofile(fixtures..'resumed_download_queue_case.lua')(host,pump,open_queue)
 end

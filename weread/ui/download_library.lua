@@ -448,9 +448,15 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
     local function catalog_unavailable(_,disconnected)
         if disconnected then interrupted();return true end
     end
-    local function finished(ok,value)
-        if not ok and value=='offline' then interrupted();return end
-        if not ok or not ready() then return end
+    local function finished(ok,value,plan)
+        if not ready() then return end
+        if not ok then
+            -- A resumed EPUB transfer can replace a legacy plan before it
+            -- stops. Keep the plan the transfer actually saved in this row.
+            if entry.kind~='eink' and plan then update_record(plan,true) end
+            if value=='offline' then interrupted() end
+            return
+        end
         local position=view:getBrowsePosition()
         Popup.close(view)
         reload(position)
@@ -662,10 +668,17 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
         local job=host._download_library_job
         if job and job.plan_search_menu==menu then M.cancel(host) end
         local entry=plans[item.index]
-        show_plan_actions(host,entry,view,menu,current,changed,reload,function() discard(item.index) end,function(record)
+        show_plan_actions(host,entry,view,menu,current,changed,reload,function() discard(item.index) end,function(record,workspace_changed)
             entry.record=record
+            local measure=workspace_changed and scoped_epub(entry)
+            local redraw=measure and item.mandatory~=nil
+            if measure then
+                cancel_work()
+                sizes[item.index],item.mandatory=nil,nil
+            end
             local text=plan_label(entry,saved_only)
-            if text~=item.text then item.text=text;redraw_items(menu.items_max_lines) end
+            if text~=item.text or redraw then item.text=text;redraw_items(menu.items_max_lines) end
+            if measure then UI:nextTick(measure_visible) end
         end)
     end})
     if not menu then return end

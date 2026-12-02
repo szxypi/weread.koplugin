@@ -32,10 +32,14 @@ end
 local function headers(settings)
     return text(settings:get('wr_ticket',''),4096),text(settings:get('wr_wrpa',''),4096)
 end
-function M.capture(settings,book)
+function M.book_id(book)
     local id=type(book)=='table' and (book.book_id or book.bookId)
     if type(id)~='string' or #id>27 or not id:match('^MP_WXS_[1-9]%d*$')
         or book.bookId~=nil and book.bookId~=id then return nil end
+    return id
+end
+function M.capture(settings,book)
+    local id=M.book_id(book);if not id then return nil end
     local access=Access.capture(settings);if not access or not access.web then return nil end
     local ticket,wrpa=headers(settings)
     return {book_id=id,access=access,ticket=ticket,wrpa=wrpa}

@@ -387,7 +387,7 @@ fetch_page=function(host,owner,recovered)
             or value.state.pages~=previous.pages+1 or #value.page.hits>1000 then
             local reason=type(value)=='table' and value.reason
             local login_unavailable=reason=='web_http_401' or reason=='web_expired'
-            if (failed_page and login_unavailable or reason=='network_unavailable') and try_downloaded(host,owner) then return end
+            if failed_page and (login_unavailable or reason=='network_unavailable') and try_downloaded(host,owner) then return end
             local message=reason=='rate_limited' and 'Search requests are temporarily limited. Wait and try again. Existing results are kept.'
                 or login_unavailable
                     and 'The search login is unavailable. Check your login and try again. Existing results are kept.'

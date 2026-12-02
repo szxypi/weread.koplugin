@@ -95,7 +95,7 @@ function M:list_ids()
     return run(self,function(db) return list_ids(db,self.table_name) end,true,{})
 end
 
-local empty_reader={list_ids=function() return {} end,read=function() return nil end}
+local empty_reader={list_ids=function() return {} end,read=function() return nil end,has_entries=function() return false end}
 local function payload_fingerprint(row)
     if row and type(row[1])=='string' then return Crypto.sha256_accelerated_hex(row[1]) end
 end
@@ -113,6 +113,7 @@ local function snapshot_reader(db,store,statements)
     end
     return {
         list_ids=function() return list_ids(db,store.table_name) end,
+        has_entries=function() return statement(db,'SELECT 1 FROM '..store.table_name..' LIMIT 1')~=nil end,
         fingerprint=function(_,id) return payload_fingerprint(payload(id)) end,
         read=function(_,id,with_fingerprint)
             local row=payload(id)
@@ -143,6 +144,14 @@ function M.with_read_snapshot(library,codec,task)
     end
     if ok and library:accountKey()==account then return result end
 end
+
+-- Only an inspected, empty cache returns false. An unreadable cache returns nil.
+function M.has_saved_snapshots(library,codec)
+    return M.with_read_snapshot(library,codec,function(marks,thoughts)
+        return marks:has_entries() or thoughts:has_entries()
+    end)
+end
+
 -- Return only snapshots that can actually be decoded and validated. A corrupt
 -- or inaccessible existing row is an error, not proof that it is missing.
 function M:valid_ids(ids)

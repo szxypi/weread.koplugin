@@ -2482,7 +2482,6 @@ function M:showMPAccount(book)
         self:showMPArticleList(book, cached)
         return
     end
-    if not self:requireLogin(true, false) then return end
     self:fetchMPLatest(book)
 end
 
@@ -2550,6 +2549,8 @@ function M:showMPArticleList(book, articles, reader)
     if self.cancelMPArticleCatalog then self:cancelMPArticleCatalog() end
     local previous=self._mp_article_list_view;self._mp_article_list_view=nil
     if previous then UIManager:close(previous) end
+    local owner_settings,owner_library=self.settings,self.library_db
+    local owner_auth_epoch=self.settings:get('auth_epoch',0)
     local owner_account=self.library_db and self.library_db:accountKey()
     local owner_epoch=self.discovery_epoch or 0
     local owner_document=self.ui and self.ui.document
@@ -2563,6 +2564,7 @@ function M:showMPArticleList(book, articles, reader)
     local positions={[false]={},[true]={}}
     local function current()
         return menu and self._mp_article_list_view==menu and owner_account==(self.library_db and self.library_db:accountKey())
+            and owner_library==self.library_db and owner_settings==self.settings and owner_auth_epoch==self.settings:get('auth_epoch',0)
             and owner_epoch==(self.discovery_epoch or 0) and owner_document==(self.ui and self.ui.document)
             and owner_session==self._reader_session_gen and (not reader or reader.current())
     end
@@ -2647,6 +2649,8 @@ function M:showMPArticleList(book, articles, reader)
     })
     self._mp_article_list_view=menu
     if menu then
+        local book_id=book.book_id or book.bookId
+        menu._mp_catalog_current=function(id) return id==book_id and current() end
         if reader and reader.export then
             menu.onMenuHold=function(_,row)
                 if row and row.export then row.export() end
