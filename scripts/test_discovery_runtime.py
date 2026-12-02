@@ -102,7 +102,7 @@ def main():
     parser.add_argument('--retained-download-search',action='store_true',
                         help='Search materialized earlier EPUBs after discarding their download task')
     parser.add_argument('--retained-download-library',action='store_true',
-                        help='Open earlier EPUBs from Downloads after discarding their task')
+                        help='Open earlier EPUBs from Downloads and Read actions after discarding their task')
     parser.add_argument('--download-auth-expiry',action='store_true',help='Pause an expired full-book download and resume completed chapters')
     parser.add_argument('--download-auth-renewal',choices=('reader','chapter','repeat401','unknown-version'),
                         help='Renew an expired full-book download once')
@@ -479,9 +479,25 @@ def main():
                         retained=json.loads(report.read_text())
                         assert retained.get('result')=='PASS' and all(retained.get(name) for name in (
                             'fresh_offline_process','offline_reader_chapter_switch','other_version_filtered',
-                            'replaced_reader_target_kept_page'))
+                            'replaced_reader_target_kept_page','retained_home_shelf_and_details'))
                         retained['offline_http_requests']=0
                         report.write_text(json.dumps(retained,indent=2)+'\n')
+                        catalog='/web/book/chapterInfos'
+                        with server.lock:
+                            saved_control=server.control.copy()
+                            server.control.update(match=catalog,status=503,times=-1)
+                        try:
+                            result=subprocess.run(['./luajit',str(REPO/'spec/koreader'/fixture)],cwd=runtime,
+                                env=dict(environment,WEREAD_READING_REOPEN='1',WEREAD_TEST_RETAINED_LIBRARY_REOPEN='1',
+                                    WEREAD_TEST_RETAINED_SERVICE_UNAVAILABLE='1'),
+                                stdout=log,stderr=subprocess.STDOUT,timeout=120)
+                        finally:
+                            with server.lock:
+                                server.control.update(saved_control)
+                        if result.returncode==0:
+                            assert server.request_totals[(catalog,'')]==before[(catalog,'')]+1
+                            assert server.request_totals[('/web/book/read','')]==before[('/web/book/read','')]
+                            assert json.loads(report.read_text()).get('service_failure_offered_earlier_copies')
                 if args.cached_resume and result.returncode==0:
                     (root/'evidence/cached-resume-offline.json').write_text(json.dumps(dict(
                         result='PASS',fresh_process=True,offline_http_requests=0,progress_or_time_posts=0),indent=2)+'\n')

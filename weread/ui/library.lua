@@ -1715,9 +1715,11 @@ local function store_book_record(self, book, book_id)
     for key, value in pairs(cached or {}) do
         if saved[key] == nil and not BookStore.is_reading_field(key) then saved[key] = value end
     end
+    local version=require('weread.lib.book_file_identity').version
     for key, value in pairs(book) do
         if value ~= nil and key ~= "_cached" and key ~= "_public_info"
-            and not BookStore.is_reading_field(key) then saved[key] = value end
+            and not BookStore.is_reading_field(key)
+            and (key~='bookVersion' or version(value)>version(saved.bookVersion)) then saved[key] = value end
     end
     saved.book_id = book_id
     saved._library_account_key = account_key
@@ -2147,10 +2149,7 @@ function M:showBookMenu(book, options)
             self:refreshBookRecord(book, view)
         end),
         on_close = function()
-            if retained_action then
-                require('weread.ui.shelf_popup').close(view)
-                require('weread.ui.cached_chapter_open').cancel(self,view)
-            end
+            if view._shelf_popup then require('weread.ui.shelf_popup').close(view) end
             CacheStatus.cancel(self,view)
             local chapter_open=package.loaded['weread.ui.cached_chapter_open']
             if chapter_open then chapter_open.cancel(self,view) end
@@ -3975,10 +3974,14 @@ function M:readCachedCopy(record,view,origin)
             if choose_paused_chapter(self,record,view,origin) then return true end
             if origin and origin.saved_eink_fallback and choose_saved_eink(self,record,view,origin) then return true end
             if reason=='resume_not_cached' then return require('weread.ui.missing_resume').show(self,id,view,uid,origin) end
-            if reason=='ambiguous_cache' then
-                self:showInfo(_('No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'))
-            else self:showInfo(_(reason=='damaged_cache' and unreadable_epub_message or 'No cached file.')) end
-            return false
+            local function no_copy()
+                self:showInfo(_(reason=='ambiguous_cache'
+                    and 'No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'
+                    or reason=='damaged_cache' and unreadable_epub_message or 'No cached file.'))
+                return false
+            end
+            return require('weread.ui.retained_chapters').offer(self,record,view or origin and origin.owner,
+                origin and origin.current,no_copy) or no_copy()
         end
         if require('weread.ui.checkpoint_reading').resume(self,record,uid,view,origin,unavailable,catalog,index) then return true end
         return unavailable()
@@ -4067,21 +4070,31 @@ function M:startBookReading(book, view, origin, options)
         if reason=='resume_not_cached' and not exact then
             return require('weread.ui.missing_resume').show(self,id,view,uid,origin)
         end
-        if reason=='ambiguous_cache' and not exact then
-            self:showInfo(_('No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'));return false
-        end
-        if reason=='damaged_cache' and not online then
-            self:showInfo(_(unreadable_epub_message));return false
+        local Reading=require('weread.ui.book_reading')
+        local Retained=require('weread.ui.retained_chapters')
+        if not exact then
+            local function no_copy()
+                if reason=='ambiguous_cache' then
+                    self:showInfo(_('No verifiable cached chapter is available. The old files and notes are kept. Download the chapter again.'))
+                    return false
+                end
+                if reason=='damaged_cache' and not online then
+                    self:showInfo(_(unreadable_epub_message));return false
+                end
+                return Reading.start(self,latest,view,origin)
+            end
+            return Retained.offer(self,latest,owner,origin and origin.current,no_copy) or no_copy()
         end
         local cached_fallback
-        if paused or reason=='resume_not_cached' or saved_eink then
-            cached_fallback=function()
+        if paused or reason=='resume_not_cached' or saved_eink or owner and Retained.may_have_copies(self,latest) then
+            cached_fallback=function(on_empty)
                 if paused and choose_paused_chapter(self,latest,view,origin) then return true end
                 if reason=='resume_not_cached' and require('weread.ui.missing_resume').show(self,id,view,uid,origin) then return true end
-                return saved_eink and choose_saved_eink(self,latest,view,origin)
+                if saved_eink and choose_saved_eink(self,latest,view,origin) then return true end
+                return Retained.offer(self,latest,owner,origin and origin.current,on_empty)
             end
         end
-        return require("weread.ui.book_reading").start(self, latest, view, origin, cached_fallback)
+        return Reading.start(self,latest,view,origin,cached_fallback)
     end
     return self:openCachedReading(latest,view,origin,{prefer_exact=true},function(reason,uid,catalog,index)
         local function on_unavailable() return fallback(reason,uid) end

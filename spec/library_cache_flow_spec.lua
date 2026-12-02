@@ -650,10 +650,10 @@ local reading_fields = {
     'progress','psvts','read_context_updated_at','read_session_entered_at','read_session_id',
     'reader_url','summary','token','verified_at','verified_source',
 }
-local stale = { bookId='44', title='Updated metadata', detail_updated_at=123, cache_dir='/cache/44' }
+local stale = { bookId='44', title='Updated metadata', detail_updated_at=123, cache_dir='/cache/44', bookVersion=7 }
 for _i, key in ipairs(reading_fields) do stale[key] = { stale=true } end
 db_detail = stale
-books['44'] = { book_id='44', last_uploaded_position={chapter_uid=7,chapter_offset=200} }
+books['44'] = { book_id='44', last_uploaded_position={chapter_uid=7,chapter_offset=200}, bookVersion=8 }
 host:showBookRecord({bookId='44',title='Fresh title'})
 expect(books['44'].title=='Fresh title' and books['44'].cache_dir=='/cache/44', 'metadata/cache paths stopped merging')
 for _i, key in ipairs(reading_fields) do
@@ -667,6 +667,7 @@ host:showBookRecord(stale)
 expect(books['44'].pending_upload_position==pending and books['44'].pending_upload_account=='account-a'
     and books['44'].last_uploaded_position.chapter_offset==200, 'stale incoming menu replaced current checkpoint')
 expect(books['44'].title=='Updated metadata' and stale.pending_upload_position.stale, 'metadata merge mutated caller or lost title')
+expect(books['44'].bookVersion==8 and shown_book.bookVersion==8, 'stale cached shelf row downgraded the saved edition')
 db_detail = nil
 
 local catalog_book,catalog_cancelled

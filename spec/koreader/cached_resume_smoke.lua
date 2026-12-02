@@ -18,10 +18,15 @@ local sync=settings:get('sync');sync.pull_on_open=false;sync.upload_on_close=fal
 local cache=settings:get('cache');cache.auto_prefetch_next_chapter=false;cache.download_book_images=false;cache.download_underlines_and_thoughts=false;settings:set('cache',cache)
 local config=settings:get('read_report');config.enabled=false;settings:set('read_report',config);settings:flush()
 local offline=os.getenv('WEREAD_READING_REOPEN')=='1'
+local retained_service_unavailable=os.getenv('WEREAD_TEST_RETAINED_SERVICE_UNAVAILABLE')=='1'
 local Common=require('weread.ui.common')
-Common.isNetworkOnline=function() return not offline end;Common.isNetworkConnected=Common.isNetworkOnline
+Common.isNetworkOnline=function() return not offline or retained_service_unavailable end
+Common.isNetworkConnected=Common.isNetworkOnline
 local Client=require('weread.lib.client');local request=Client.request
-function Client:request(options) assert(not offline,'offline HTTP attempted');return request(self,options) end
+function Client:request(options)
+    assert(not offline or retained_service_unavailable,'offline HTTP attempted')
+    return request(self,options)
+end
 local Loader=require('pluginloader');Loader.enabled_plugins,Loader.disabled_plugins,Loader.loaded_plugins={},{},{}
 for _i,entry in ipairs(Loader:_discover()) do if entry.name=='weread' then Loader:_load{entry} end end
 assert(#Loader.enabled_plugins==1)

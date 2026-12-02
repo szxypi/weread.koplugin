@@ -78,6 +78,12 @@ function M.list(book,id,account,current,version)
     return account_matches(book,account) and scan(book,id,current,false,version) or {}
 end
 
+function M.may_have_copies(host,book)
+    return host.client and book and Identity.version(book.bookVersion)>0
+        and type(book.annotation_documents)=='table' and next(book.annotation_documents)~=nil
+        and account_matches(book,host.library_db and host.library_db:accountKey())
+end
+
 function M.open(host,id,copy,current,options)
     if not current() then return false end
     local account=host.library_db:accountKey()
@@ -115,7 +121,8 @@ function M.open(host,id,copy,current,options)
     end,{max_bytes=65536})
 end
 
-function M.show(host,id,owner,current)
+function M.show(host,id,owner,current,options)
+    options=options or {}
     local account=host.library_db:accountKey()
     local function load_book()
         local book=Access.load_cached_book(host.settings,id)
@@ -127,6 +134,10 @@ function M.show(host,id,owner,current)
     return Open.start(host,owner,waiting,function()
         return scan(load_book(),id,waiting)
     end,function(rows)
+        if options.on_empty and (type(rows)~='table' or #rows==0) then
+            options.on_empty()
+            return true
+        end
         if type(rows)~='table' then host:showInfo(_('Could not load downloaded chapters.'));return end
         local menu
         local labels,ordinals={},{}
@@ -145,7 +156,7 @@ function M.show(host,id,owner,current)
             end
         end
         menu=host:showList(_('Earlier EPUB copies'),rows,_('No verified chapters are available to read offline.'),{
-            subtitle=_('Reading position is saved for this copy.'),
+            subtitle=options.subtitle or _('Reading position is saved for this copy.'),
             on_choice=function(row)
                 if not menu or type(row)~='table' or rows[row.row]~=row then return end
                 local page=menu.page
@@ -163,7 +174,22 @@ function M.show(host,id,owner,current)
             if closing then return closing(widget,...) end
         end
         Popup.show(owner,menu,function() end)
-    end,{message=_('Loading downloaded chapters…\nTap or press a key to cancel.')})
+    end,{message=_('Loading downloaded chapters…\nTap or press a key to cancel.'),
+        shelf_owner=host.shelf_view==owner and owner or nil})
+end
+
+function M.offer(host,book,owner,current,on_empty)
+    if not owner or not M.may_have_copies(host,book) then return false end
+    local id=Access.display_book_id(book.book_id or book.bookId)
+    if not id then return false end
+    local detail=host._book_detail_view==owner
+    local scope=require('weread.ui.page_scope').capture(host,owner,detail and '_book_detail_view')
+    return M.show(host,id,owner,function()
+        return (not detail or not owner._detail_closed) and scope() and (not current or current())
+    end,{
+        on_empty=on_empty,
+        subtitle=_('Current edition unavailable. Choose a saved earlier copy.'),
+    })
 end
 
 return M

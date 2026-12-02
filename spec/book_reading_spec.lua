@@ -256,6 +256,21 @@ for _,failure in ipairs({
     expect(offered==1 and state.errors==0 and state.opened==0,'reading lost the local choice: '..failure.reason)
 end
 
+for _,online in ipairs({false,true}) do
+    host,state=fixture()
+    state.online=online
+    local unavailable
+    expect(Reading.start(host,book,nil,nil,function(on_empty)
+        unavailable=on_empty
+        return true
+    end),'reading did not start the deferred cache lookup')
+    if online then state.job.complete({error='reading_unavailable'}) end
+    expect(type(unavailable)=='function' and state.errors==0 and not host.book_reading_context,
+        'network failure displayed an error before the cache lookup finished')
+    unavailable()
+    expect(state.errors==1 and state.opened==0,'missing offline copies lost the original error')
+end
+
 for _,change in ipairs({'cancel','account','credential'}) do
     local scoped_host,scoped_state,scoped_cookies=fixture()
     local offered=false

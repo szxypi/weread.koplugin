@@ -32,7 +32,7 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         return host.shelf_view
     end
     local function row_for(view)
-        for _,row in ipairs(view.books) do if row.bookId==id then return row end end
+        for _,row in ipairs(view.books) do if tostring(row.bookId or row.book_id)==id then return row end end
     end
     local function picker(owner)
         pump(function()
@@ -47,6 +47,24 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
             end
         end
         error('the retained chapter was absent from the picker')
+    end
+    local function read_picker(owner,entry)
+        pump(function()
+            return not host._cached_chapter_open and not host.book_reading_context and not host.book_metadata_context
+        end)
+        assert(owner._shelf_popup and owner._shelf_popup.title==old_label and not Reader.instance,
+            entry..' did not offer verified earlier copies')
+        assert(owner._shelf_popup.subtitle==tr('Current edition unavailable. Choose a saved earlier copy.'))
+        return picker(owner)
+    end
+    local function detail_picker(detail)
+        for _,button in ipairs(detail._footer_actions) do
+            if button.text==tr('▤ Read') then
+                button.callback()
+                return read_picker(detail,'Book details Read')
+            end
+        end
+        error('Book details did not offer Read')
     end
     local scope=assert(host.settings:get_auth_scope())
     assert(not Plan:new(host.library_db,scope,fixture.kind):read(id,function() return true end,fixture.slot))
@@ -98,6 +116,25 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
     hide(saved.cached_full_book);hide(saved.cached_file)
     for _,path in pairs(saved.cached_chapters or {}) do hide(path) end
     assert(#hidden>0 and Crypto.sha256_hex(read(fixture.old_path))==fixture.old_hash)
+    local function restore_current()
+        for _,path in ipairs(hidden) do assert(os.rename(path..'.hidden',path)) end
+    end
+    if os.getenv('WEREAD_TEST_RETAINED_SERVICE_UNAVAILABLE')=='1' then
+        assert(reopen and host:isNetworkConnected())
+        local detail=host:showBookMenu(saved)
+        local menu,copy=detail_picker(detail)
+        UI:close(detail)
+        menu:onMenuSelect(copy);tick()
+        assert(not detail._shelf_popup and not Reader.instance,'closing details retained an actionable fallback')
+        restore_current()
+        local latest=book(host)
+        assert(latest.bookVersion==8 and same(latest.pending_upload_position,saved.pending_upload_position)
+            and same(latest.last_local_position,saved.last_local_position) and latest.home_recent_at==saved.home_recent_at)
+        local result=Json.decode(read(report_path))
+        result.service_failure_offered_earlier_copies=true
+        write(report_path,Json.encode(result))
+        return
+    end
     local only_old=inventory()
     local function choose(view)
         local row=assert(row_for(view),'Downloads lost the book with only retained EPUBs')
@@ -130,7 +167,36 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         assert(not Reader.instance,'a closed copy picker could still open an EPUB')
         only_old=inventory()
     end
-    local menu,choice=choose(only_old)
+    local copies=choose(only_old)
+    UI:close(copies)
+    host:closeWeReadUI()
+    host:showHome()
+    local home=assert(host.shelf_view)
+    home.on_select(assert(row_for(home)), 'books')
+    copies=read_picker(home,'Home')
+    UI:close(copies)
+    assert(not host._book_detail_view)
+
+    host:closeWeReadUI()
+    host:showBookshelf()
+    local shelf=assert(host.shelf_view)
+    local book_row=assert(row_for(shelf))
+    local preference=host.settings:get('shelf')
+    local previous_tap=preference.tap_to_read
+    preference.tap_to_read=true
+    host.settings:set('shelf',preference)
+    shelf.on_select(book_row,'books')
+    copies=read_picker(shelf,'Bookshelf direct reading')
+    UI:close(copies)
+    preference.tap_to_read=false
+    host.settings:set('shelf',preference)
+    shelf.on_select(book_row,'books')
+    preference.tap_to_read=previous_tap
+    host.settings:set('shelf',preference)
+    pump(function() return host._book_detail_view and not host.book_metadata_context end)
+    local detail=host._book_detail_view
+    assert(book(host).bookVersion==8,'the stale shelf row downgraded the saved edition')
+    local menu,choice=detail_picker(detail)
     local show_info,open_file=host.showInfo,host.openFile
     local notice,dispatch
     host.showInfo=function(_,message) notice=message end
@@ -150,7 +216,7 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         and opened.document:isXPointerInCurrentPage(fixture.pointer)
         and Identity.read_document(opened.document,id).book_version==7)
     assert(opened.annotation.annotations[1] and opened.annotation.annotations[1].note=='Historical EPUB local note')
-    for _,path in ipairs(hidden) do assert(os.rename(path..'.hidden',path)) end
+    restore_current()
     local chapter_ids=fixture.kind=='selected' and {'1','2','5'} or {'1','2','3'}
     local function quick_button(reader,name)
         local top=UI:getTopmostVisibleWidget()
@@ -260,7 +326,7 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         exact_old_page_and_note=true,standard_filter=true,mixed_hold_and_details=true,changed_copy_rejected=true,
         current_edition_preserved=true,offline_reader_chapter_switch=true,other_version_filtered=true,
         replaced_reader_target_kept_page=true,original_chapter_order=true,offline_advance_at_end=true,
-        missing_chapter_does_not_skip=fixture.kind=='selected' or nil}
+        missing_chapter_does_not_skip=fixture.kind=='selected' or nil,retained_home_shelf_and_details=true}
     if reopen then result.fresh_offline_process=true end
     write(report_path,Json.encode(result))
 end

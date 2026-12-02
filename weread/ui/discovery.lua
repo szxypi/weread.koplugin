@@ -190,7 +190,13 @@ function M:showDiscoveryPage(tab, books, options)
                         and not self:isNetworkConnected() then
                         self:readCachedCopy(stored,nil,origin)
                     else
-                        local function details() if current() then self:showBookRecord(book) end end
+                        local function details()
+                            if not current() then return end
+                            local function show_record() self:showBookRecord(book) end
+                            if not require('weread.lib.network_link').available(self)
+                                and require('weread.ui.retained_chapters').offer(self,stored,view,current,show_record) then return end
+                            show_record()
+                        end
                         if not require('weread.ui.checkpoint_reading').resume(self,stored,nil,nil,origin,details) then details() end
                     end
                 else self:showBookRecord(book) end

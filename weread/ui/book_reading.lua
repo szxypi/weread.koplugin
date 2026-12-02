@@ -188,8 +188,9 @@ function M.start(host, book, view, origin, cached_fallback)
     local id = Access.display_book_id(book.book_id or book.bookId)
     if not id then return false end
     if not Link.available(host) then
-        if cached_fallback and cached_fallback() then return true end
-        host:showOffline(_("Read"));return false
+        local function unavailable() host:showOffline(_("Read")) end
+        if cached_fallback and cached_fallback(unavailable) then return true end
+        unavailable();return false
     end
     local continuation
     if (view or origin) and host.library_db and not host.library_db:accountKey()
@@ -240,8 +241,11 @@ function M.start(host, book, view, origin, cached_fallback)
         if host.book_reading_context ~= context then return end
         if not current() then M.cancel(host); return end
         M.cancel(host)
-        if use_cache and cached_fallback and cached_fallback() then return end
-        host:showInfo(_(message or "Could not prepare this book for reading. Check your connection and login, then try again."))
+        local function unavailable()
+            host:showInfo(_(message or "Could not prepare this book for reading. Check your connection and login, then try again."))
+        end
+        if use_cache and cached_fallback and cached_fallback(unavailable) then return end
+        unavailable()
     end
     context.on_network_disconnected=function()
         -- The downloader handles a transfer in flight. A completed file can
