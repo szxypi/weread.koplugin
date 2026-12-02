@@ -331,36 +331,42 @@ local function show_note(host,owner,row,generation)
         end}}
     end
     if owner.mark_writable and not owner.thoughts and row.type==1 then
+        local mark_editor=require('weread.ui.mark_editor')
+        local styles,colors=require('weread.lib.mark_style'),require('weread.lib.mark_color')
+        local pending=mark_editor.local_appearance(host,owner,row)
+        local current_style=pending and pending.style or row.style
+        local current_color=pending and pending.color or row.colorStyle
+        if pending then
+            parts[#parts+1]=_('Highlight appearance draft')..'\n'.._(styles.labels[pending.style])..' · '.._(colors.labels[pending.color])
+        end
         buttons=buttons or {};buttons[#buttons+1]={{id='delete_highlight',text=_('Delete highlight'),callback=function()
             if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
-            stop(host,owner);require('weread.ui.mark_editor').start(host,owner,'delete',row,current,render)
+            stop(host,owner);mark_editor.start(host,owner,'delete',row,current,render)
         end}}
-        local styles=require('weread.lib.mark_style')
         if styles.editable(row) then
             buttons[#buttons+1]={{id='change_highlight_style',text=_('Change highlight style'),callback=function()
                 if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
                 local choices={};local dialog
                 for _j,style in ipairs(styles.values) do
-                    choices[#choices+1]={{id='highlight_style_'..style,text=_(styles.labels[style])..(row.style==style and ' ✓' or ''),
-                        enabled=row.style~=style,callback=function()
+                    choices[#choices+1]={{id='highlight_style_'..style,text=_(styles.labels[style])..(current_style==style and ' ✓' or ''),
+                        enabled=current_style~=style,callback=function()
                         if not current(host,owner) or not Popup.current(owner.menu,dialog) then return end
-                        stop(host,owner);require('weread.ui.mark_editor').start(host,owner,'style',row,current,render,style)
+                            stop(host,owner);mark_editor.start(host,owner,'style',row,current,render,style)
                     end}}
                 end
                 dialog=require('ui/widget/buttondialog'):new{title=_('Change highlight style'),buttons=choices}
                 Popup.show(owner.menu,dialog)
             end}}
         end
-        local colors=require('weread.lib.mark_color')
-        if colors.editable(row) then
+        if pending or colors.editable(row) then
             buttons[#buttons+1]={{id='change_highlight_color',text=_('Change highlight color'),callback=function()
                 if not current(host,owner) or not Popup.current(owner.menu,viewer) then return end
                 local choices,dialog={}
                 for _j,color in ipairs(colors.values) do
-                    choices[#choices+1]={{id='highlight_color_'..color,text=_(colors.labels[color])..(row.colorStyle==color and ' ✓' or ''),
-                        enabled=row.colorStyle~=color,callback=function()
+                    choices[#choices+1]={{id='highlight_color_'..color,text=_(colors.labels[color])..(current_color==color and ' ✓' or ''),
+                        enabled=current_color~=color,callback=function()
                         if not current(host,owner) or not Popup.current(owner.menu,dialog) then return end
-                        stop(host,owner);require('weread.ui.mark_editor').start(host,owner,'color',row,current,render,nil,color)
+                            stop(host,owner);mark_editor.start(host,owner,'color',row,current,render,nil,color)
                     end}}
                 end
                 dialog=require('ui/widget/buttondialog'):new{title=_('Change highlight color'),buttons=choices}

@@ -32,7 +32,7 @@ end
 local function intent_drafts(self,operation)
     if not self.marks then return self.draft_table end
     if operation=='bookmark_create' or operation=='bookmark_delete' then return 'bookmark_drafts' end
-    if operation=='create' or operation=='delete' then return 'highlight_drafts' end
+    if operation=='create' or operation=='delete' or operation=='appearance' then return 'highlight_drafts' end
 end
 local function draft_operation(self,operation)
     if not self.marks then return operation=='create' or operation=='edit' end

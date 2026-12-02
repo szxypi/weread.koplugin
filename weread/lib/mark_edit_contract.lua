@@ -53,7 +53,8 @@ local function disjoint(rows,reference,ignore_bookmarks)
 end
 local function creating(operation) return operation=='create' or operation=='bookmark_create' end
 local function deleting(operation) return operation=='delete' or operation=='bookmark_delete' end
-local function updating(operation) return operation=='style' or operation=='color' end
+local function updating(operation) return operation=='style' or operation=='color' or operation=='appearance' end
+M.updates_appearance=updating
 function M.can_delete(operation,row)
     if type(row)~='table' or not Base.key(row.bookmarkId) then return false end
     if operation=='bookmark_delete' then return Point.can_locate(row) end
@@ -115,7 +116,10 @@ function M.make(client,snapshot,operation,reference,metadata,style,color,source_
         if operation=='bookmark_create' then body.type=0;body.style=0;body.colorStyle=nil end
     else
         for _i,v in ipairs(snapshot.marks.updated) do if v.bookmarkId==reference.bookmarkId then row=v end end
-        local expected=deleting(operation) and reference.delete_hash or M.row_hash(reference)
+        local expected
+        if operation=='appearance' then expected=reference.appearance_hash
+        elseif deleting(operation) then expected=reference.delete_hash or M.row_hash(reference)
+        else expected=M.row_hash(reference) end
         if not row or M.row_hash(row)~=expected then fail('changed') end
         if deleting(operation) then
             if not M.can_delete(operation,row) then fail('changed') end
@@ -124,9 +128,13 @@ function M.make(client,snapshot,operation,reference,metadata,style,color,source_
         elseif operation=='style' then
             if not Style.editable(row) or not Style.valid(style) or style==row.style then fail('style') end
             body={bookmarkId=row.bookmarkId,style=style,colorStyle=row.colorStyle}
-        else
+        elseif operation=='color' then
             if not Color.editable(row) or not Color.valid(color) or color==row.colorStyle then fail('color') end
             body={bookmarkId=row.bookmarkId,style=row.style,colorStyle=color}
+        else
+            if not Style.editable(row) or not Style.valid(style) or not Color.valid(color)
+                or style==row.style and color==row.colorStyle then fail('appearance') end
+            body={bookmarkId=row.bookmarkId,style=style,colorStyle=color}
         end
     end
     if (operation=='create' or operation=='delete') and not disjoint(snapshot.thoughts.reviews,row) then fail('linked_thought') end
@@ -140,7 +148,7 @@ function M.make(client,snapshot,operation,reference,metadata,style,color,source_
         for _i,value in ipairs(snapshot.marks.updated) do
             local copy={};for k,v in pairs(value) do copy[k]=v end
             if value.bookmarkId==row.bookmarkId then
-                if operation=='style' then copy.style=style else copy.colorStyle=color end
+                copy.style,copy.colorStyle=body.style,body.colorStyle
             end
             rows[#rows+1]=copy
         end

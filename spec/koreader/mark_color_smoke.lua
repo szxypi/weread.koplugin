@@ -49,9 +49,77 @@ return function(reader,plugin,pump,shot,clean_popups,tap,request,same,created)
     assert(Journal:read().phase=='idle' and request('/__state').highlight_posts==posts,'color recovery replayed a write')
     plugin:cancelMyCloudMarks();clean_popups(reader);request('/__control',{selection_thought_mode='plain'})
     local state=request('/__state');assert(same(state.selection_marks,before.selection_marks) and same(state.selection_thoughts,before.selection_thoughts))
+    local tr=require('weread.lib.plugin_util').tr
+    local Draft=require('weread.lib.mark_draft')
+    local drafts=require('weread.lib.mark_edit_service').new_journal(plugin.library_db,plugin.client,{highlights=true})
+    local original=assert(state.selection_marks[created])
+    local style=(original.style+1)%3
+    local color=(original.colorStyle+1)%6
+    local function choose(field,value)
+        plugin:cancelMyCloudMarks();clean_popups(reader);select(created);tap(owner,'change_highlight_'..field)
+        UI:forceRePaint()
+        owner.menu._shelf_popup.buttontable:getButtonById('highlight_'..field..'_'..value):onTapSelectButton()
+        pump(function() return not owner.mark_editor or owner.mark_editor.service.preview
+            or owner.mark_editor.dialog and owner.mark_editor.dialog.ok_text end)
+        local dialog=assert(owner.mark_editor and owner.mark_editor.dialog)
+        assert(dialog.ok_text==tr('Save highlight appearance locally'),'could not stage appearance in the native picker')
+        dialog.ok_callback();notice()
+    end
+    local function saved_appearance()
+        local saved=assert(drafts:drafts())
+        assert(#saved==1 and saved[1].operation=='appearance' and saved[1].reference_id==created)
+        return assert(Draft.decode(plugin.client,saved[1],plugin:detectWeReadBook(),'appearance'))
+    end
+    request('/__control',{match='/book/bookmarklist',status=503,times=1})
+    choose('style',style)
+    request('/__control',{match='',times=0})
+    local staged=saved_appearance()
+    assert(staged.style==style and staged.color==original.colorStyle)
+    local link=plugin.isNetworkLinkAvailable;plugin.isNetworkLinkAvailable=function() return false end
+    choose('color',color)
+    staged=saved_appearance();assert(staged.style==style and staged.color==color)
+    choose('style',original.style)
+    staged=saved_appearance();assert(staged.style==original.style and staged.color==color,'resetting style lost the color draft')
+    choose('color',original.colorStyle)
+    assert(#assert(drafts:drafts())==0,'restoring the original appearance left a no-op draft')
+    choose('style',style);choose('color',color)
+    assert(Journal:read().phase=='idle' and request('/__state').highlight_posts==posts,
+        'saving style or color to the device sent a cloud write')
+    plugin:cancelMyCloudMarks();clean_popups(reader)
+    local rendered
+    pump(function()
+        for _,record in ipairs(plugin._personal_marks.records) do
+            if record.bookmarkId==created and record.style==style then rendered=record;return true end
+        end
+    end)
+    assert(rendered.note.style==original.style and rendered.note.colorStyle==original.colorStyle,
+        'offline presentation replaced the cached cloud mark')
+    shot('highlight-appearance-offline')
+    select(created);tap(owner,'change_highlight_color');UI:forceRePaint()
+    assert(owner.menu._shelf_popup.buttontable:getButtonById('highlight_color_'..color).enabled==false,
+        'the picker did not show the pending color')
+    require('weread.ui.shelf_popup').close(owner.menu)
+    local listed
+    for _,item in ipairs(owner.menu.item_table) do
+        if item.text==tr('Local highlight drafts') then item.callback();listed=true;break end
+    end
+    assert(listed)
+    pump(function() return owner.mark_editor and owner.mark_editor.dialog and owner.mark_editor.dialog.item_table end)
+    local list=owner.mark_editor.dialog.item_table
+    assert(#list==1 and list[1].text:find(tr('Highlight appearance draft'),1,true));list[1].callback()
+    plugin.isNetworkLinkAvailable=link
+    tap(owner,'submit_highlight_appearance');preview()
+    assert(owner.mark_editor.service.preview.operation=='appearance')
+    assert(owner.mark_editor.dialog.text:find(tr(Colors.labels[color]),1,true) and request('/__state').highlight_posts==posts)
+    request('/__control',{selection_thought_mode='empty'});tap(owner,'confirm_highlight_change');notice()
+    plugin:cancelMyCloudMarks();clean_popups(reader);request('/__control',{selection_thought_mode='plain'})
+    local applied=request('/__state');state.selection_marks[created].style=style;state.selection_marks[created].colorStyle=color
+    assert(applied.highlight_posts==posts+1 and same(applied.selection_marks,state.selection_marks)
+        and same(applied.selection_thoughts,state.selection_thoughts) and Journal:read().phase=='idle' and #assert(drafts:drafts())==0)
     local f=assert(io.open(os.getenv('WEREAD_EVIDENCE')..'/mark-color-result.json','wb'))
     f:write(require('json').encode{result='PASS',synthetic_only=true,all_palette_values=true,style_source_and_time_preserved=true,
         linked_thought_color_pending=true,lost_receipt_readback=true,unknown_receipt_no_replay=true,readonly_recovery=true,
-        mock_data_posts=7,real_account_data_posts=0});f:close()
-    return 7
+        offline_appearance_painted=true,merged_appearance_submitted_once=true,service_outage_staged=true,
+        mock_data_posts=8,real_account_data_posts=0});f:close()
+    return 8
 end

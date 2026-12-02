@@ -59,6 +59,27 @@ local function publish_drafts(s)
     lane.overlay:setRecords(records,true)
     return true
 end
+local function mark_style(s,row,known_hash)
+    local appearances=s.local_marks.appearances
+    local draft=appearances and appearances[row.bookmarkId]
+    local style=row.style
+    if draft and draft.hash==(known_hash or Contract.row_hash(row)) then style=draft.style end
+    return (style==1 or style==2) and style or 0
+end
+local function publish_appearances(host,s,appearances)
+    local previous=s.local_marks.appearances
+    s.local_marks.appearances=appearances
+    if not previous and not appearances then return end
+    local changed=false
+    for _,record in ipairs(s.records) do
+        local id=record.bookmarkId
+        if not record.thoughtId and (previous and previous[id] or appearances and appearances[id]) then
+            local style=mark_style(s,record.note)
+            if style~=record.style then record.style=style;changed=true end
+        end
+    end
+    if changed then s.overlay:invalidate();dirty(host) end
+end
 local function clear(host,s)
     close_picker(s)
     s.indicator.allow_page_index=false
@@ -223,8 +244,12 @@ batch=function(host,s,job)
                 if type(ids)~='table' then lane.job=nil;return end
                 local seen,first_changed={}
                 for _i,id in ipairs(ids) do if pending[id] and not seen[id] then
-                    local at=insert(s,lane.records,pending[id]);first_changed=math.min(first_changed or at,at);seen[id]=true
-                    if not job.drafts and not pending[id].thoughtId then s.painted_ranges[pending[id].range]=true end
+                    local record=pending[id]
+                    if not job.drafts and not record.thoughtId then
+                        record.style=mark_style(s,record.note,originals[id].hash)
+                        s.painted_ranges[record.range]=true
+                    end
+                    local at=insert(s,lane.records,record);first_changed=math.min(first_changed or at,at);seen[id]=true
                 end end
                 for _,row in ipairs(points) do insert(s,lane.bookmarks,row) end
                 if first_changed and not job.drafts then s.overlay:setRecords(s.records,true,first_changed) end
@@ -279,7 +304,7 @@ local function update_drafts(host,s)
         if lane.loading then return end
         lane.loading=true
         local started=worker(host,s,function()
-            local rows=require('weread.lib.mark_draft').rows(host.library_db,host.client,s.book,s.direct)
+            local rows,appearances=require('weread.lib.mark_draft').rows(host.library_db,host.client,s.book,s.direct)
             local journal=require('weread.lib.thought_edit_store'):new(host.library_db,host.client)
             local Selection=require('weread.lib.selection_reference')
             for _,draft in ipairs(journal:selection_previews(s.book) or {}) do
@@ -296,11 +321,12 @@ local function update_drafts(host,s)
                     return host.settings:auth_scope_matches(s.scope)
                 end)
             end
-            return {rows=rows,entry=entry}
+            return {rows=rows,entry=entry,appearances=appearances}
         end,function(result)
             lane.loading=false;lane.loaded=true
             lane.rows=type(result)=='table' and result.rows or {}
             lane.entry=type(result)=='table' and result.entry or nil
+            publish_appearances(host,s,type(result)=='table' and result.appearances or nil)
             update_drafts(host,s)
         end,lane)
         if not started then lane.loading=false end
@@ -375,7 +401,6 @@ function M.update(host)
     for _i,row in ipairs(Chapters.rows(s,'snapshot',uid)) do
         if row.type==1 or row.type==0 then
             rows[#rows+1]=row;ranges[row.bookmarkId]=row.range
-            styles[row.bookmarkId]=(row.style==1 or row.style==2) and row.style or 0
         end
     end
     -- Prefix with a control byte: validated bookmark IDs cannot contain one,

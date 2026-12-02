@@ -230,6 +230,7 @@ expect(not Display.available(host) and not host._personal_marks.overlay.enabled,
 state.account='owner-a';Display.detach(host)
 state.book='MP_WXS_synthetic';expect(not Display.attach(host),'unsupported publication attached personal marks')
 state.book='900001';snapshot=value('matching-cloud')
+snapshot.updated[1].style=1
 snapshot.updated[2]={bookmarkId='cloud-point',type=0,chapterUid=7,range='15',markText='Cloud point'}
 local local_row=Fixture.clone(snapshot.updated[1])
 local_row.bookmarkId='local-selection';local_row.style=2
@@ -238,10 +239,10 @@ local local_point=Fixture.clone(snapshot.updated[2])
 local_point.bookmarkId='local-point';local_point.markText='Saved offline bookmark';local_point.source=local_row.source
 local point_draft={row=local_point,draft_key=string.rep('f',64),token=string.rep('a',32)}
 local drafts={{row=local_row,draft_key=string.rep('d',64),token=string.rep('b',32)},point_draft}
-local draft_loads=0
+local draft_loads,appearances=0,nil
 package.loaded['weread.lib.mark_draft']={rows=function()
     assert(in_worker,'local draft read blocked the renderer')
-    draft_loads=draft_loads+1;return drafts
+    draft_loads=draft_loads+1;return drafts,appearances
 end}
 local cached_marks=snapshot
 snapshot=value('unaccepted-remote-mark')
@@ -266,6 +267,21 @@ expect(store.writes==offline_writes and network_checks==offline_checks and draft
 expect(s.complete and s.records[1].bookmarkId=='matching-cloud','disconnect did not draw the saved cloud snapshot')
 expect(#s.records==1 and #s.local_marks.overlay.records==0,'matching cloud highlight drew over the draft')
 expect(#s.indicator.records==1 and #s.indicator.drafts==1,'matching cloud bookmark hid the draft')
+local old_span,old_checks=s.records[1],verify_calls
+appearances={['matching-cloud']={hash=Contract.row_hash(cached_marks.updated[1]),style=2}}
+Display.drafts_changed(host,state.book);drain()
+expect(s.records[1]==old_span and old_span.style==2 and old_span.note.style==1 and verify_calls==old_checks,
+    'saving an appearance changed the mark or rebuilt its source position')
+local edited=Fixture.clone(cached_marks);edited.updated[1].markText='A different quotation.'
+Display.changed(host,edited);drain()
+expect(s.records[1].style==1,'appearance draft decorated a remotely changed mark')
+Display.changed(host,cached_marks);drain()
+expect(s.records[1].style==2,'verified mark did not recover the saved appearance')
+old_span,old_checks=s.records[1],verify_calls
+appearances=nil
+Display.drafts_changed(host,state.book);drain()
+expect(s.records[1]==old_span and old_span.style==1 and verify_calls==old_checks,
+    'discarding appearance did not restore the original mark in place')
 local visible=s.records
 Display.network_connected(host)
 local second_remote=table.remove(jobs,1);expect(second_remote and s.loading_remote=='marks')

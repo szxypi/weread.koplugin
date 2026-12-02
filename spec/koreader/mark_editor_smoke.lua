@@ -2,6 +2,7 @@
 -- Real widgets/workers/SQLite/loopback HTTP; no public network or account data.
 return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
     local Selection=require('weread.ui.selection_thought');local Service=require('weread.lib.mark_edit_service')
+    local Contract=require('weread.lib.mark_edit_contract')
     local Journal=Service.new_journal(plugin.library_db,plugin.client);local Json=require('json');local UI=require('ui/uimanager')
     local Drafts=Service.new_journal(plugin.library_db,plugin.client,{highlights=true})
     local tr=require('weread.lib.plugin_util').tr
@@ -22,8 +23,8 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
         if op then
             assert(tonumber(require('ffi').C.getpid())~=parent,'highlight write blocked native UI')
             local intent=assert(Journal:read());local body=Json.decode(options.body)
-            local expected=op=='style' and (intent.metadata.operation=='style' or intent.metadata.operation=='color') or intent.metadata.operation==op
-            assert(intent.phase=='pending' and expected and intent.metadata.request_hash==require('weread.lib.mark_edit_contract').body_hash(body))
+            local expected=op=='style' and Contract.updates_appearance(intent.metadata.operation) or intent.metadata.operation==op
+            assert(intent.phase=='pending' and expected and intent.metadata.request_hash==Contract.body_hash(body))
             assert(options.sensitive and options.skip_cookie and options.persist_response_cookies==false and not options.headers.Cookie)
         end
         if op=='create' and hold_create then return delayed_receipt(transport(self,options)) end
@@ -270,6 +271,15 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
     assert(local_request.ok_text==tr('Save deletion request'))
     local_request.ok_callback();notice()
     assert(#assert(Drafts:drafts())==1 and Journal:read().metadata.operation=='style')
+    for _i,choice in ipairs({{field='style',value=0},{field='color',value=3}}) do
+        select('synthetic-display-offline');tap(owner,'change_highlight_'..choice.field)
+        owner.menu._shelf_popup.buttontable:getButtonById('highlight_'..choice.field..'_'..choice.value):onTapSelectButton()
+        local saving=assert(owner.mark_editor and owner.mark_editor.dialog)
+        assert(saving.ok_text==tr('Save highlight appearance locally'))
+        saving.ok_callback();notice()
+    end
+    assert(#assert(Drafts:drafts())==2 and Journal:read().metadata.operation=='style'
+        and request('/__state').highlight_posts==extra+6)
     plugin:cancelMyCloudMarks();clean_popups(reader)
     plugin.isNetworkLinkAvailable=link
     plugin.client.request=transport

@@ -36,7 +36,7 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
     if reopen then
         assert(require('weread.lib.mark_style').default(plugin.settings)==2,'fresh process lost the chosen default style')
         assert(require('weread.lib.mark_color').default(plugin.settings)==3,'fresh process lost the chosen default color')
-        pump(function() return plugin._personal_marks and plugin._personal_marks.complete end)
+        pump(function() return plugin._personal_marks and plugin._personal_marks.complete and plugin._personal_marks.local_marks.loaded end)
         local own_display=plugin._personal_marks
         local saved_marks=assert(require('weread.lib.my_cloud_marks_store'):new(plugin.library_db,plugin.client):read(id))
         local saved_color=false
@@ -52,9 +52,12 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
             if color_action then break end
         end
         assert(color_action);UI:forceRePaint()
-        assert(color_owner.menu._shelf_popup.buttontable:getButtonById('highlight_color_5').enabled==false)
+        assert(color_owner.menu._shelf_popup.buttontable:getButtonById('highlight_color_3').enabled==false
+            and color_owner.menu._shelf_popup.buttontable:getButtonById('highlight_color_5').enabled==true)
         shot('highlight-color-offline-reopen');plugin:cancelMyCloudMarks();clean_popups(reader)
-        assert(#own_display.records==1 and own_display.records[1].bookmarkId=='synthetic-display-offline','fresh offline process lost cached highlight')
+        assert(#own_display.records==1 and own_display.records[1].bookmarkId=='synthetic-display-offline'
+            and own_display.records[1].style==0 and own_display.records[1].note.style==2,
+            'fresh offline process lost the local appearance or the cached cloud mark')
         local origin=reader.document:getXPointer()
         reader.rolling:onGotoXPointer(own_display.records[1].pos0)
         UI:forceRePaint();assert(#own_display.overlay.visible>0,'fresh offline underline has no native screen boxes')
@@ -96,34 +99,44 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
         assert(journal:read().phase=='pending','offline resume replayed or cleared pending operation')
         assert(TextSmoke.input(own.editor.input,{['😀']=true,['🙂']=true})==2)
         shot('selection-thought-offline-reopen');plugin:cancelMyCloudMarks();clean_popups(reader)
-        assert(require('weread.ui.notebook_catalog').show(plugin))
-        local deletion_notebook=assert(plugin._notebook_owner)
-        pump(function() return not deletion_notebook.context end)
-        local list_opened
-        for _i,item in ipairs(deletion_notebook.menu.item_table) do
-            if item.text==tr('Local bookmark and highlight drafts') then item.callback();list_opened=true;break end
+        local function discard_draft(label,button,expected_count,screenshot)
+            assert(require('weread.ui.notebook_catalog').show(plugin))
+            local drafts_notebook=assert(plugin._notebook_owner)
+            pump(function() return not drafts_notebook.context end)
+            local list_opened
+            for _,item in ipairs(drafts_notebook.menu.item_table) do
+                if item.text==tr('Local bookmark and highlight drafts') then item.callback();list_opened=true;break end
+            end
+            assert(list_opened)
+            pump(function() return drafts_notebook.mark_editor and drafts_notebook.mark_editor.dialog
+                and drafts_notebook.mark_editor.dialog.item_table end)
+            local saved=drafts_notebook.mark_editor.dialog.item_table
+            assert(#saved==expected_count)
+            local selected=false
+            for _,item in ipairs(saved) do
+                if item.text:find(tr(label),1,true) then item.callback();selected=true;break end
+            end
+            assert(selected,'fresh process lost '..label)
+            pump(function() return plugin._my_marks_owner and plugin._my_marks_owner.mark_editor end)
+            local draft_owner=assert(plugin._my_marks_owner);assert(drafts_notebook.child==draft_owner)
+            UI:forceRePaint();shot(screenshot)
+            draft_owner.menu._shelf_popup.button_table:getButtonById(button):onTapSelectButton()
+            plugin:cancelMyCloudMarks();clean_popups(reader)
         end
-        assert(list_opened)
-        pump(function() return deletion_notebook.mark_editor and deletion_notebook.mark_editor.dialog
-            and deletion_notebook.mark_editor.dialog.item_table end)
-        local saved_deletions=deletion_notebook.mark_editor.dialog.item_table
-        assert(#saved_deletions==1 and saved_deletions[1].text:find(tr('Highlight deletion request'),1,true),
-            'fresh process lost the queued deletion')
-        saved_deletions[1].callback()
-        pump(function() return plugin._my_marks_owner and plugin._my_marks_owner.mark_editor end)
-        local deletion_owner=assert(plugin._my_marks_owner);assert(deletion_notebook.child==deletion_owner)
-        UI:forceRePaint();shot('highlight-deletion-offline-reopen')
-        deletion_owner.menu._shelf_popup.button_table:getButtonById('discard_mark_deletion'):onTapSelectButton()
+        discard_draft('Highlight deletion request','discard_mark_deletion',2,'highlight-deletion-offline-reopen')
+        discard_draft('Highlight appearance draft','discard_highlight_appearance',1,'highlight-appearance-offline-reopen')
         local marks=require('weread.lib.mark_edit_service').new_journal(plugin.library_db,plugin.client,{highlights=true})
         assert(#assert(marks:drafts())==0 and marks:read().metadata.operation=='style',
-            'offline discard changed the submitted intent or kept the deletion')
+            'offline discard changed the submitted intent or kept a draft')
+        pump(function() return own_display.complete and #own_display.records==1 and own_display.records[1].style==2 end)
         local cached=require('weread.lib.my_cloud_marks_store'):new(plugin.library_db,plugin.client):read(id)
         assert(same(cached,saved_marks),'offline discard changed the saved mark')
         plugin:cancelMyCloudMarks();clean_popups(reader)
         local file=assert(io.open(os.getenv('WEREAD_EVIDENCE')..'/selection-thought-reopen-result.json','wb'))
         file:write(Json.encode{result='PASS',synthetic_only=true,fresh_process=true,offline_source_restore=true,
             local_draft_and_pending_kept=true,pending_style_kept=true,cached_personal_highlight_displayed=true,offline_bookmark_located=true,
-            offline_deletion_discarded=true,offline_http_requests=0,automatic_replay=false});file:close();return
+            offline_deletion_discarded=true,offline_appearance_restored_and_discarded=true,
+            offline_http_requests=0,automatic_replay=false});file:close();return
     end
     local original=copy(request('/__state').selection_thoughts)
     local auth_posts=counter('/login')+counter('/web/login/renewal')

@@ -267,6 +267,8 @@ def main():
     if args.guest_hold_login_read:environment['WEREAD_GUEST_HOLD']='1'
     server.finish_fixture=args.finish_change
     server.selection_fixture=args.selection_thought or args.cb_highlight_edit
+    if args.selection_thought:
+        server.max_highlight_posts = 18  # The module also submits one combined appearance change.
     server.cb_reading=args.cb_resume
     if args.cb_resume:environment['WEREAD_TEST_CB_RESUME']='1'
     if args.combined_unweighted:environment['WEREAD_TEST_COMBINED_UNWEIGHTED']=args.combined_unweighted
