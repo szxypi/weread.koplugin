@@ -463,14 +463,21 @@ return function(reader,host,book,id,path,dir,pump)
     picker:onMenuSelect(first_item)
     pump(function() return not host._cached_chapter_open end)
     Open.stamp=stat
-    assert(replaced and not opened and host._saved_chapter_menu==picker and first_item.select_enabled~=false,
-        'a result for a replaced file opened it or disabled the retry option')
-    UI:close(assert(UI:getTopmostVisibleWidget()~=picker and UI:getTopmostVisibleWidget()))
+    assert(replaced,'the EPUB was not replaced after background verification')
+    assert(not opened and not confirmation and host._saved_chapter_menu==picker,
+        'a stale verification opened an EPUB or dismissed the saved chapter list')
+    assert(picker.item_table[1]==first_item and first_item.select_enabled~=false,
+        'an in-flight file replacement disabled the retry option')
+    local changed_notice=assert(UI:getTopmostVisibleWidget())
+    assert(changed_notice.text==require('weread.lib.i18n').tr('The downloaded chapter is unavailable or could not be verified.'))
+    UI:close(changed_notice)
+    local replacement=assert(io.open(replaceable,'rb'))
+    assert(replacement:read('*a')=='invalid EPUB');assert(replacement:close())
     assert(os.remove(replaceable))
     shadow.cached_chapters['2']=path
-    picker:onMenuSelect(picker.item_table[1])
+    picker:onMenuSelect(first_item)
     pump(function() return not host._cached_chapter_open end)
-    assert(opened==path and not host._saved_chapter_menu,'another saved chapter could not be selected')
+    assert(opened==path and not host._saved_chapter_menu,'a retry could not open the newly available chapter')
     print('PASS: downloaded chapter verification is cancellable, scoped to the reader page and rejects replacement files')
     opened=nil
     shadow.cached_full_book=combined

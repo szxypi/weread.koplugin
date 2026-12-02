@@ -392,6 +392,11 @@ local function check_saved_chapter_picker(reader, with_standalone)
             and anchored:getFocusItem().entry.chapter_id=='4'
             and anchored.item_table[4].text:find(tr('Current chapter'),1,true)==1,
             'saved picker did not restore the opening chapter on its own page')
+        local page,pointer=reader:getCurrentPage(),reader.document:getXPointer()
+        anchored:onMenuSelect(anchored.item_table[4])
+        assert(not current._saved_chapter_menu and not current._cached_chapter_open and Reader.instance==reader
+            and reader:getCurrentPage()==page and reader.document:getXPointer()==pointer,
+            'selecting the reading chapter did not return to the original viewport')
         local ChapterSearch=require('weread.ui.chapter_search')
         local label,labels=ChapterSearch.label,0
         ChapterSearch.label=function(...) labels=labels+1;return label(...) end
@@ -422,6 +427,11 @@ local function check_saved_chapter_picker(reader, with_standalone)
         assert(menu.page==menu:getPageNumber(6) and menu.page>1 and menu:getFocusItem().entry.chapter_id=='6'
             and menu.item_table[6].text:find(tr('Current chapter'),1,true)==1,
             'catalog-free combined EPUB shortcuts lost the current chapter')
+        local combined_page,combined_point=reader:getCurrentPage(),reader.document:getXPointer()
+        menu:onMenuSelect(menu.item_table[6])
+        assert(not current._saved_chapter_menu and not current._cached_chapter_open and Reader.instance==reader
+            and reader:getCurrentPage()==combined_page and reader.document:getXPointer()==combined_point,
+            'selecting the current combined chapter did not keep the exact reading viewport')
         clean(reader);assert(current:onShowWeReadQuickMenu())
         pump(function() return not current._cached_chapter_open end)
         quick=assert(UI:getTopmostVisibleWidget());UI:forceRePaint()

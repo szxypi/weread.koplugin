@@ -3071,9 +3071,9 @@ end
 
 local function earlier_saved_chapter_rows(host,book,book_id,reader,current)
     local Checkpoint=require('weread.ui.checkpoint_reading')
-    local _,_,saved=Checkpoint.available(host,book_id,book,current,nil,{
+    local saved=select(3,Checkpoint.available(host,book_id,book,current,nil,{
         previous_version=reader.earlier_version,probe_receipts=true,
-    })
+    }))
     local catalog=require('weread.lib.cached_catalog_snapshot').navigation(host,book,
         require('weread.ui.cached_chapter_open').stamp,reader.earlier_version)
     local positions={}
@@ -3085,7 +3085,7 @@ local function earlier_saved_chapter_rows(host,book,book_id,reader,current)
     for _,copy in ipairs(retained) do
         if copy.uid~=reader.unavailable_chapter then counts[copy.uid]=(counts[copy.uid] or 0)+1 end
     end
-    for _,copy in ipairs(retained) do
+    for _copy_index,copy in ipairs(retained) do
         if counts[copy.uid] then
             ordinal[copy.uid]=(ordinal[copy.uid] or 0)+1
             local title=copy.title
@@ -3095,7 +3095,7 @@ local function earlier_saved_chapter_rows(host,book,book_id,reader,current)
                 cached_path=copy.path,retained_stamp=copy.stamp}
         end
     end
-    for _,entry in ipairs(saved) do
+    for _entry_index,entry in ipairs(saved) do
         if not counts[entry.uid] and entry.uid~=reader.unavailable_chapter then
             local title=entry.title~='' and entry.title or T(_('Chapter ID %1'),entry.uid)
             rows[#rows+1]={chapterUid=entry.uid,title=title,position=positions[entry.uid],
@@ -3108,6 +3108,31 @@ local function earlier_saved_chapter_rows(host,book,book_id,reader,current)
         return #a.chapterUid<#b.chapterUid or #a.chapterUid==#b.chapterUid and a.chapterUid<b.chapterUid
     end)
     return rows
+end
+
+local function saved_chapter_anchor(host,book_id,reader)
+    if not reader or not reader.current_chapter then return end
+    local Scope=require('weread.lib.reader_progress_context')
+    local viewport=Scope.capture(host)
+    if not viewport or reader.file and reader.file~=viewport.file then return end
+    local stamp=require('weread.ui.cached_chapter_open').stamp
+    local snapshot=stamp(viewport.file)
+    if not snapshot then return end
+    local document=viewport.document
+    local uid=tostring(reader.current_chapter)
+    local identity=require('weread.lib.book_file_identity').read_document(document,book_id)
+    local version=reader.earlier_version or reader.exact_version
+    if identity.file_id=='' or version and identity.book_version~=version then return end
+    if not require('weread.lib.chapter_cache_claim').document_single(document,book_id,uid,identity) then
+        local Chapters=require('weread.lib.reader_progress_chapter')
+        if reader.earlier_version or not Chapters.combined_main_flow(document) then return end
+        local path=Chapters.combined_viewport_path(viewport)
+        local ok,opf=pcall(document.getDocumentFileContent,document,'OEBPS/content.opf')
+        if not ok or require('weread.lib.source_dom').chapter_member(opf,path)~='chapter_'..uid then return end
+    end
+    return {uid=uid,path=viewport.file,stamp=snapshot,current=function()
+        return Scope.current(host,viewport) and stamp(viewport.file)==snapshot
+    end}
 end
 
 local function show_saved_chapter_list(self, source, rows)
@@ -3128,16 +3153,20 @@ local function show_saved_chapter_list(self, source, rows)
             end
         end
     end
-    local current_chapter = reader and reader.current_chapter
+    local anchor = source.anchor
+    if anchor and not anchor.current() then anchor=nil end
     local unavailable_label = _('Unavailable offline')
+    -- Keep chapter titles visible when a page displays only one item.
+    local shortcut_width = require('device').screen:scaleBySize(24)
     local function is_current_chapter(row)
-        return row.chapterUid==current_chapter and (not row.retained_stamp or earlier and row.cached_path==reader.file)
+        return anchor and row.chapterUid==anchor.uid
+            and (not earlier or row.cached_path==anchor.path and row.retained_stamp==anchor.stamp)
     end
     local function current()
         return menu and self._saved_chapter_menu == menu and not menu._shelf_closed and source.current()
     end
     local function items()
-        local entries, anchor = {}, nil
+        local entries, selected = {}, nil
         local count_titles = not counts and not full_counts
         if count_titles then full_counts = {} end
         local title_counts = counts or full_counts
@@ -3163,14 +3192,17 @@ local function show_saved_chapter_list(self, source, rows)
             if count_titles then
                 full_counts[row.title] = (full_counts[row.title] or 0) + 1
             end
-            if not matches and is_current_chapter(row) then anchor = index end
-            entries[index] = setmetatable({chapter=row, chapter_id=row.chapterUid}, entry_type)
+            if not matches and is_current_chapter(row) then selected = index end
+            entries[index] = setmetatable({chapter=row, chapter_id=row.chapterUid,shortcut_icon_width=shortcut_width}, entry_type)
         end
-        if matches and #matches==0 then entries[1]={text=_('No matching chapters.'),select_enabled=false} end
-        return entries,anchor
+        if matches and #matches==0 then
+            entries[1]={text=_('No matching chapters.'),select_enabled=false,shortcut_icon_width=shortcut_width}
+        end
+        return entries,selected
     end
     local function active_chapter(entry)
-        if getmetatable(entry) == entry_type then return entry.chapter end
+        if getmetatable(entry) == entry_type and entry.idx and menu.item_table[entry.idx]==entry
+            and menu:getPageNumber(entry.idx)==menu.page then return entry.chapter end
     end
     local function browse_position()
         local focus = menu:getFocusItem()
@@ -3190,8 +3222,12 @@ local function show_saved_chapter_list(self, source, rows)
     menu = self:showList(title, initial_items, empty, {
         left_icon='appbar.search', subtitle=subtitle, on_choice=function(entry)
             local chapter = active_chapter(entry)
-            if not current() or not chapter or chapter.unavailable then return end
+            if not current() or menu._shelf_popup or not chapter or chapter.unavailable then return end
             ChapterSearch.cancel(self, menu)
+            if is_current_chapter(chapter) then
+                if anchor.current() then UIManager:close(menu) end
+                return
+            end
             local fresh = source.load_book()
             if not current() then return end
             if not fresh then source.missing();return end
@@ -3199,10 +3235,13 @@ local function show_saved_chapter_list(self, source, rows)
             local function selection_current()
                 return current() and menu.page==page and active_chapter(entry)==chapter and not menu._shelf_popup
             end
-            local function unavailable()
+            local function unavailable(reason)
                 if not selection_current() then return false end
-                chapter.unavailable = true
-                ChapterSearch.mark_unavailable(menu, entry)
+                -- A changed file invalidates this attempt, so the reader can recheck it.
+                if reason~='changed' then
+                    chapter.unavailable = true
+                    ChapterSearch.mark_unavailable(menu, entry)
+                end
                 self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
                 return false
             end
@@ -3313,6 +3352,7 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
         return source.current() and (not reader or not reader.is_load_current or reader.is_load_current())
     end
     if not request_current() then return end
+    source.anchor=saved_chapter_anchor(self,book_id,reader)
     self:cancelSavedChapterLoad()
     if self._saved_chapter_menu then UIManager:close(self._saved_chapter_menu) end
     local ok,worker = pcall(function()
@@ -4504,10 +4544,10 @@ function M:openChapter(book, chapter, on_downloaded, options)
         end
         return cached_only
     end
-    local function unavailable(callback)
+    local function unavailable(callback,reason)
         if not current() then return false end
         if callback and (only_cached() or not require('weread.lib.network_link').available(self)) then
-            return callback()
+            return callback(reason)
         end
         self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
         return false
@@ -4526,9 +4566,11 @@ function M:openChapter(book, chapter, on_downloaded, options)
     end
     local read_in_background
     local function finish(result,checked_offline)
-        if type(result)~='table' or result.error or result.changed
-            or background and result.path and (not result.stamp or loader.stamp(result.path)~=result.stamp) then
+        if type(result)~='table' or result.error then
             return unavailable(options and options.on_cache_invalid)
+        end
+        if result.changed or background and result.path and (not result.stamp or loader.stamp(result.path)~=result.stamp) then
+            return unavailable(options and options.on_cache_invalid,'changed')
         end
         if background and only_cached() and not checked_offline then
             -- The online check can accept a legacy file with weaker evidence.

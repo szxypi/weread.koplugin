@@ -184,6 +184,27 @@ model:toggle(model.by_uid["3"]); model:toggle(model.by_uid["1"])
 picker_options.on_select(model:selection())
 assert(#chosen == 2 and chosen[1].chapterUid == "1" and chosen[2].chapterUid == "3",
     "chapter picker must allow selecting completed chapters again")
+do
+    local old_get, old_db = host.settings.get, host.library_db
+    local account, epoch = "account-a", 3
+    host.settings.get = function(self, key, default)
+        if key == "auth_epoch" then return epoch end
+        return old_get(self, key, default)
+    end
+    host.library_db = { accountKey = function() return account end }
+    host:chooseAnnotationChapters()
+    local options, previous = picker_options, chosen
+    assert(options.host == host and options.is_current(), "picker search did not receive the live plugin scope")
+    options.model:toggle(options.model.by_uid["2"])
+    account = "account-b"
+    assert(not options.is_current(), "account change did not invalidate the picker")
+    options.on_select(options.model:selection())
+    account, epoch = "account-a", 4
+    assert(not options.is_current(), "authorization change did not invalidate the picker")
+    options.on_select(options.model:selection())
+    assert(chosen == previous, "stale picker dispatched chapters after an account or authorization change")
+    host.settings.get, host.library_db = old_get, old_db
+end
 -- Current chapter uses local bounds, independent of remote UID numbering.
 context.chapters, context.ranges = {}, {}
 local starts = { 0, 8, 19, 33, 48, 65, 79, 91, 103, 1000, 1300, 1600, 1900, 2200, 2500 }

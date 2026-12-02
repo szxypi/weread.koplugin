@@ -155,8 +155,10 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
 
     local Chapters=require('weread.lib.reader_progress_chapter')
     local identity=Chapters.book_identity(book)
-    local earlier_version=is_regular_weread_book
-        and require('weread.lib.chapter_cache_claim').document_earlier_single(book,document,book_id) or nil
+    local earlier_version,earlier_chapter
+    if is_regular_weread_book then
+        earlier_version,earlier_chapter=require('weread.lib.chapter_cache_claim').document_earlier_single(book,document,book_id)
+    end
     local function reader_current()
         local scope=self.settings.get_auth_scope and self.settings:get_auth_scope()
         local same=search_scope and self.settings:auth_scope_matches(search_scope) or not search_scope and not scope
@@ -202,7 +204,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             end,
             subtitle = downloads and downloads.subtitle,
             unavailable_chapter = downloads and downloads.unavailable_chapter,
-            current_chapter = current_chapter or downloads and downloads.current_chapter,
+            current_chapter = earlier_chapter or current_chapter or downloads and downloads.current_chapter,
             earlier_version = earlier_version,
             file = file_path,
         })

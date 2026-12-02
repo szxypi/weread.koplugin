@@ -299,8 +299,63 @@ wait_for(function() return showed_target(note,'1') end,'return from the retained
 returned=Reader.instance
 assert(returned:getCurrentPage()==original_page)
 local history_count=#returned.link.location_stack
-tap(returned,2)
 local link_host=returned.weread
+local duplicate=source_path:match('^(.*)/')..'/0-synthetic-earlier-picker.epub'
+write(duplicate,read(source_path))
+local config=link_host.settings
+local get_book=config.get_book
+function config:get_book(book_id,...)
+    local value=get_book(self,book_id,...)
+    if value and tostring(book_id)==id then
+        local documents={}
+        for file,entry in pairs(value.annotation_documents or {}) do documents[file]=entry end
+        value.annotation_documents=documents
+        Content.register_annotation_document(value,duplicate,{{chapterUid='1',chapterIdx=1,title='Synthetic alternate copy'}})
+    end
+    return value
+end
+local list_size=G_reader_settings:readSetting('items_per_page')
+G_reader_settings:saveSetting('items_per_page',1)
+assert(link_host:onShowWeReadQuickMenu())
+wait_for(function() return not link_host._cached_chapter_open end,'earlier quick menu did not finish')
+local saved_button=assert(UI:getTopmostVisibleWidget():getButtonById('chapter_list'))
+assert(saved_button.enabled and saved_button.text==tr('Downloaded chapters'))
+saved_button.callback()
+wait_for(function() return link_host._saved_chapter_menu end,'no saved earlier chapter picker from quick menu')
+local chooser=link_host._saved_chapter_menu
+local active,alternate
+for _,entry in ipairs(chooser.item_table) do
+    if entry.chapter.cached_path==source_path then active=entry end
+    if entry.chapter.cached_path==duplicate then alternate=entry end
+end
+assert(active and alternate and active.chapter_id==alternate.chapter_id and active.idx>1
+    and chooser:getFocusItem().entry==active and chooser.page==chooser:getPageNumber(active.idx)
+    and active.text:find(tr('Current chapter'),1,true)==1
+    and not alternate.text:find(tr('Current chapter'),1,true),
+    'earlier quick menu did not focus the exact retained copy')
+chooser:onMenuSelect(alternate)
+assert(not link_host._cached_chapter_open and chooser==link_host._saved_chapter_menu)
+chooser:onLeftButtonTap()
+local search=assert(chooser._shelf_popup)
+search:setInputText('Synthetic alternate copy')
+search.buttons[1][2].callback()
+assert(#chooser.item_table==1 and chooser.item_table[1].chapter.cached_path==duplicate
+    and not chooser.item_table[1].text:find(tr('Current chapter'),1,true))
+chooser:onLeftButtonTap()
+assert(chooser._shelf_popup).buttons[1][1].callback()
+active=chooser:getFocusItem().entry
+assert(active.chapter.cached_path==source_path and chooser.page==chooser:getPageNumber(active.idx)
+    and active.text:find(tr('Current chapter'),1,true)==1)
+local before=returned.rolling.xpointer
+chooser:onMenuSelect(active)
+assert(not link_host._saved_chapter_menu and not link_host._cached_chapter_open and Reader.instance==returned
+    and returned.rolling.xpointer==before and returned:getCurrentPage()==original_page
+    and #returned.link.location_stack==history_count,'selecting the open earlier copy changed its reading position')
+config.get_book=get_book
+assert(os.remove(duplicate))
+if list_size then G_reader_settings:saveSetting('items_per_page',list_size)
+else G_reader_settings:delSetting('items_per_page') end
+tap(returned,2)
 wait_for(function() return link_host._chapter_link_fallback end,'missing earlier link offered no saved alternatives offline')
 assert(link_host._chapter_link_fallback.dialog.ok_text==tr('Downloaded chapters'))
 link_host._chapter_link_fallback.dialog.ok_callback()
