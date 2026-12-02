@@ -62,7 +62,7 @@ package.preload['weread.lib.cached_search_target']=function() return {row=functi
     if not hit.offset then return nil end
     local chapter=tonumber(hit.chapter_uid)
     if chapter>2147483647 then chapter=hit.chapter_uid end
-    return {bookId=book,chapterUid=chapter,markText=keyword,type=1,range='1'}
+    return {bookId=book,chapterUid=chapter,markText=keyword,type=1,range='1',checkpoint=hit.checkpoint}
 end} end
 local navigations=0
 package.preload['weread.ui.my_mark_navigation']=function() return {
@@ -143,7 +143,7 @@ local function find_item(menu,text)
 end
 local function hit_item(owner,index)
     local hit=owner.value[index]
-    return assert(find_item(owner.menu,owner.titles[hit.chapter_uid]..' · '..hit.context))
+    return assert(find_item(owner.menu,(hit.title or owner.titles[hit.chapter_uid])..' · '..hit.context))
 end
 do
     defer_plan=true
@@ -190,6 +190,35 @@ do
         and not find_item(archived.menu,'Download full book and search again'),
         'a missing archived copy was reported as a chapter the current catalog could redownload')
     Cached.cancel(host);search.scan=scan
+end
+
+do
+    local Checkpoint=require('weread.ui.checkpoint_reading')
+    local available,read=Checkpoint.available,Checkpoint.search_reader
+    local search=require('weread.lib.cached_book_search')
+    local scan=search.scan
+    local previous={kind='standard',revision=('e'):rep(32),slot=('f'):rep(64),index=3,previous_version=7}
+    Checkpoint.available=function(_,_,_,_,_,options)
+        assert(options.include_previous_versions)
+        return {},nil,{{uid='1',title='Earlier chapter',checkpoint=previous}}
+    end
+    Checkpoint.search_reader=function() return function() end,function() end end
+    search.scan=function(request)
+        if not request.checkpoint then return scan(request) end
+        assert(request.chapter=='1' and #request.paths==0 and request.checkpoint.previous_version==7)
+        return {complete=true,hits={{chapter_uid='1',context='previous edition hit',offset=1,checkpoint=previous}}}
+    end
+    local both_editions=open({chapters[1],chapters[2]})
+    for _index=1,3 do worker:complete();task=scheduled;scheduled=nil;task() end
+    expect(both_editions.finished and #both_editions.value==3 and both_editions.total==3
+        and both_editions.value[1].chapter_uid=='1' and both_editions.titles['1']=='First'
+        and both_editions.value[3].title=='Earlier chapter · Earlier version',
+        'previous task either replaced the current chapter search or lost its edition label')
+    hit_item(both_editions,3).callback()
+    expect(both_editions.navigation and both_editions.navigation.row.checkpoint==previous,
+        'previous search result lost the selected checkpoint')
+    Cached.cancel(host)
+    Checkpoint.available,Checkpoint.search_reader,search.scan=available,read,scan
 end
 
 host.getFullBookCachePath=function() return '/full.epub' end
@@ -391,8 +420,9 @@ expect(owner.catalog_missing and owner.total==2 and owner.job,'signed-out offlin
 worker:complete();task=scheduled;scheduled=nil;task();worker:complete();task=scheduled;scheduled=nil;task()
 expect(owner.finished and find_item(owner.menu,'Chapter list unavailable; only mapped downloads were searched.'),
     'missing catalog coverage was not disclosed')
+local before_navigation=navigations
 hit_item(owner,1).callback()
-expect(navigations==3 and owner.navigation.row.chapterUid==1,
+expect(navigations==before_navigation+1 and owner.navigation.row.chapterUid==1,
     'a mapped downloaded result without a catalog did not start guarded local navigation')
 Cached.cancel(host)
 scope={vid='123',epoch=1};account='account';catalog_rows=chapters

@@ -68,7 +68,8 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         end
         assert(chapter)
         local body='<html><body><p>This chapter is the current synthetic edition.</p></body></html>'
-        local _,copy=Content.save_chapter_epub(host.settings,latest,chapter,body,{},nil,Identity.capture(latest),nil,nil,nil,true)
+        local source=assert(require('weread.lib.position_source').capture(latest,chapter,body,'web_xhtml'))
+        local _,copy=Content.save_chapter_epub(host.settings,latest,chapter,body,{},nil,Identity.capture(latest),source,nil,nil,true)
         assert(require('weread.lib.chapter_cache_path').publish_copy(copy))
         latest.cached_chapters[uid]=copy.target
         Content.register_annotation_document(latest,copy.target,{chapter})
@@ -87,9 +88,7 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         fixture.catalog=assert(Content.catalog_cache_path(host.settings,latest))
         fixture.catalog_hash=Crypto.sha256_hex(read(fixture.catalog))
         fixture.current_first_title=catalog[1].title
-        fixture.latest_position=latest.last_local_position
         fixture.pending=latest.pending_upload_position
-        fixture.home_recent=latest.home_recent_at
         fixture.revision=plan.revision
         assert(not require('weread.ui.download_recovery').cachedTargets(host,entry,current))
         local show=host.showInfo
@@ -101,6 +100,74 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         assert(info==tr('The saved download needs verification. Connect to continue.') and not Reader.instance)
         write(fixture.catalog_backup,snapshot)
         host.showInfo=show
+
+        local current_reader
+        host:openFile(fixture.current_path,function(reader) current_reader=reader end)
+        pump(function()
+            return current_reader and Reader.instance==current_reader
+                and current_reader.weread.progress_sync.current_book_id==id
+        end)
+        local plugin=current_reader.weread
+        local current_snapshot=assert(require('weread.lib.cached_book_search').snapshot(fixture.current_path,id,uid))
+        local startup_notice=UI:getTopmostVisibleWidget()
+        while startup_notice and startup_notice~=current_reader do
+            UI:close(startup_notice)
+            startup_notice=UI:getTopmostVisibleWidget()
+        end
+        assert(plugin:detectWeReadBook()==id and plugin:onShowWeReadQuickMenu())
+        pump(function() return not plugin._cached_chapter_open end)
+        local quick=assert(UI:getTopmostVisibleWidget())
+        assert(type(quick.getButtonById)=='function','reader quick menu did not open')
+        local search_button=assert(quick:getButtonById('search_cached'))
+        assert(search_button.enabled~=false)
+        search_button.callback()
+        pump(function() return plugin._cached_book_search_owner and plugin._cached_book_search_owner.input end)
+        local owner=assert(plugin._cached_book_search_owner)
+        owner.input:setInputText('这是第'..uid..'章的第12段')
+        owner.input.buttons[1][2].callback()
+        pump(function() return owner.finished and not owner.job end)
+        local hit=assert(owner.value[1],'search omitted the earlier download when a current EPUB had the same chapter ID')
+        assert(#owner.value==1 and hit.chapter_uid==uid and hit.checkpoint.previous_version==7)
+        local result
+        for _,item in ipairs(owner.menu.item_table) do
+            if item.text:find(hit.context,1,true) then result=item;break end
+        end
+        assert(result and result.text:find(tr('Earlier version'),1,true))
+        UI:forceRePaint()
+        current_reader:saveSettings()
+        plugin:onFlushSettings()
+        local current_state=book(plugin)
+        local current_position=assert(current_state.last_local_position)
+        local current_pointer=assert(current_reader.doc_settings:readSetting('last_xpointer'))
+        fixture.home_recent=current_state.home_recent_at
+        assert(same(current_state.pending_upload_position,fixture.pending))
+        owner.menu:onMenuSelect(result)
+        pump(function()
+            local reader=Reader.instance
+            local sync=reader and reader.weread and reader.weread.progress_sync
+            local position=sync and sync:current_source_target()
+            return reader~=current_reader and position and position.chapter_uid==uid and position.chapter_offset==hit.offset
+        end)
+        local reader=Reader.instance
+        assert(reader.weread:isRetainedChapter() and Identity.read_document(reader.document,id).book_version==7
+            and reader.document:isXPointerInCurrentPage(reader.weread.progress_sync.source_anchor.xpointer))
+        -- The current reader normally checkpoints on close. Its saved page
+        -- and position must still describe the current edition after the jump.
+        local after_jump=book(reader.weread)
+        fixture.latest_position=assert(after_jump.last_local_position)
+        local saved_source=fixture.latest_position.source_position
+        assert(require('weread.lib.progress_readback').same_wire_position(current_position,fixture.latest_position),
+            'the jump changed the current progress coordinates')
+        assert(not saved_source or saved_source.book_version==8 and saved_source.raw_sha256==current_snapshot.record.raw_sha256,
+            'the jump stored a source position for the wrong edition')
+        assert(current_reader.doc_settings:readSetting('last_xpointer')==current_pointer,
+            'the jump changed the current native page')
+        assert(same(after_jump.pending_upload_position,fixture.pending) and after_jump.home_recent_at==fixture.home_recent,
+            'the jump changed current reading recency or pending sync')
+        fixture.search_path=reader.document.file
+        close_reader(true)
+        host=assert(require('apps/filemanager/filemanager').instance.weread)
+        setup.check_offline()
         local preferences=host.settings:get('sync')
         preferences.pull_on_open=true
         host.settings:set('sync',preferences);host.settings:flush()
@@ -185,6 +252,7 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         assert(plugin.library_db:getChapters(id)[1].title==fixture.current_first_title)
     end
     assert(document.file~=fixture.current_path and Identity.read_document(document,id).book_version==7)
+    assert(document.file==fixture.search_path,'the saved chapter did not reuse the verified search copy')
     assert(document:getDocumentFileContent('OEBPS/text/chapter.xhtml'):find('current synthetic edition',1,true)==nil)
     if setup then
         assert(reader.document:getPageCount()>2)
@@ -218,7 +286,7 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
     else
         write(evidence..'/checkpoint-previous-version-result.json',Json.encode({
             result='PASS',earlier_epub=true,current_edition_preserved=true,native_page_and_note_restored=true,
-            offline_download_search=true,download_hold_action=true,
+            offline_download_search=true,download_hold_action=true,offline_earlier_source_search=true,
         }))
     end
 end

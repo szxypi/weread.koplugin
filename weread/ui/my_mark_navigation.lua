@@ -286,7 +286,8 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
     owner.navigation=job
     local checkpoint=owner.local_search and row.checkpoint
     if checkpoint then
-        job.checkpoint={kind=checkpoint.kind,revision=checkpoint.revision,index=checkpoint.index,slot=checkpoint.slot}
+        job.checkpoint={kind=checkpoint.kind,revision=checkpoint.revision,index=checkpoint.index,slot=checkpoint.slot,
+            previous_version=checkpoint.previous_version}
     end
     local function current()
         local age=os.time()-job.started
@@ -435,12 +436,15 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
     local function open_checkpoint(candidates,on_unavailable,version,expected_position)
         close_busy(host,job)
         job.checkpoint_owner=owner.menu or owner
+        local previous_version=job.checkpoint and job.checkpoint.previous_version
         local function cancel() if owner.navigation==job then M.cancel(host,owner) end end
         return require('weread.ui.checkpoint_reading').open(host,book,tostring(frozen.chapterUid),
             candidates,current,{
                 owner=job.checkpoint_owner,
                 -- Binding the note only needs the verified chapter source.
                 preserve_catalog=true,
+                previous_version=previous_version and true or nil,
+                expected_version=previous_version,
                 on_cancel=cancel,
                 on_stale=cancel,
                 on_unavailable=on_unavailable,
@@ -451,13 +455,17 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                         return bound
                     end
                 end,
-                on_ready=function(path,bound)
+                on_ready=function(path,bound,_restored_catalog,retained)
                     local stamp=Open.stamp(path)
                     if not stamp or not Open.matches_opened_file(path,bound.file_stamp) then return fail(cache_changed) end
                     bound.file,bound.file_stamp=path,stamp
+                    bound.retained=retained or bound.retained
                     return open_bound(host,owner,job,bound,current,true)
                 end,
             })
+    end
+    if job.checkpoint and job.checkpoint.previous_version then
+        return open_checkpoint({job.checkpoint},fail,job.checkpoint.previous_version)
     end
     local function no_source()
         if owner.local_search or local_source_sha then fail();return end

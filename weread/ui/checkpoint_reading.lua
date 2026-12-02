@@ -5,6 +5,7 @@ local Identity=require('weread.lib.book_file_identity')
 local Claims=require('weread.lib.chapter_cache_claim')
 local Operations=require('weread.lib.book_operation')
 local Cache=require('weread.lib.chapter_cache_path')
+local MAX_CHAPTERS=require('weread.lib.chapter_catalog').MAX_CHAPTERS
 local Recovery=require('weread.ui.download_recovery')
 local Plan=require('weread.lib.native_direct_batch_plan')
 local Open=require('weread.ui.cached_chapter_open')
@@ -151,7 +152,7 @@ function M.find(host,id,uid,scope,current)
         end)
         for _,record in ipairs(records) do
             if not uid or kind=='standard' or (','..record.selection..','):find(','..uid..',',1,true) then
-                result[#result+1]={kind=kind,revision=record.revision,slot=record.slot}
+                result[#result+1]={kind=kind,revision=record.revision,slot=record.slot,version=record.version}
             end
         end
     end
@@ -184,6 +185,8 @@ function M.available(host,book_id,book,current,already_cached,options)
     end
     local plans=M.find(host,id,nil,scope,live)
     local chapters={}
+    local previous,previous_uids={},{}
+    local book_version=Identity.version(book.bookVersion)
     local catalog,version,conflicting_order
     local skip=setmetatable({}, {__index=already_cached})
     -- Search verifies the source and resolves duplicate receipts when it scans.
@@ -191,7 +194,13 @@ function M.available(host,book_id,book,current,already_cached,options)
     for _,plan in ipairs(plans or {}) do
         local entry={kind=plan.kind,book={bookId=id,title=book.title,author=book.author,
             intro=book.intro,cover=book.cover},record={revision=plan.revision,slot=plan.slot}}
-        local result,plan_catalog,plan_version=M.list(host,entry,live,skip,probe_receipts)
+        local earlier=options.include_previous_versions==true and plan.version<book_version
+        local skipped=skip
+        if earlier then
+            previous_uids[plan.version]=previous_uids[plan.version] or {}
+            skipped=previous_uids[plan.version]
+        end
+        local result,plan_catalog,plan_version=M.list(host,entry,live,skipped,probe_receipts,earlier)
         if options.include_catalog and plan_catalog then
             if not version or plan_version>version then
                 catalog,version,conflicting_order=plan_catalog,plan_version,false
@@ -199,12 +208,24 @@ function M.available(host,book_id,book,current,already_cached,options)
                 conflicting_order=not same_chapter_order(catalog,plan_catalog)
             end
         end
-        for _,row in ipairs(result and result.rows or {}) do
-            chapters[row.uid]={title=row.text,kind=plan.kind,revision=plan.revision,index=row.index,slot=plan.slot}
-            skip[row.uid]=true
+        if result and (result.previous_version==true)==earlier then
+            for _,row in ipairs(result.rows) do
+                local reference={kind=plan.kind,revision=plan.revision,index=row.index,slot=plan.slot}
+                if earlier then
+                    if #previous==MAX_CHAPTERS then
+                        previous.incomplete=true;break
+                    end
+                    reference.previous_version=plan_version
+                    previous[#previous+1]={uid=row.uid,title=row.text,checkpoint=reference}
+                else
+                    reference.title=row.text
+                    chapters[row.uid]=reference
+                end
+                skipped[row.uid]=true
+            end
         end
     end
-    return chapters,not conflicting_order and catalog or nil
+    return chapters,not conflicting_order and catalog or nil,previous
 end
 
 local function entry_for(book,id,candidate)
@@ -291,11 +312,14 @@ function M.search_reader(host,id,current)
     local dir=book and root(host,book)
     local plans,lease,alternatives={}
     local function live() return current() and lease:owns() end
-    local function load_plan(candidate)
-        local key=candidate.kind..candidate.revision
+    local function load_plan(candidate,previous_version)
+        local key=candidate.kind..':'..candidate.revision..':'..(candidate.slot or '')..':'..(previous_version or 0)
         if plans[key]==nil then
             local entry=entry_for(book,id,candidate)
-            local target=Recovery.cachedTargets(host,entry,live)
+            local target=Recovery.cachedTargets(host,entry,live,previous_version~=nil)
+            if previous_version and target and (not target.previous_version or target.plan.version~=previous_version) then
+                target=nil
+            end
             local workspace=target and root(host,target.book)==dir and Recovery.checkpointWorkspace(host,entry,target)
             plans[key]=workspace and {target=target,workspace=workspace,css=Content.load_full_download_css(workspace)} or false
         end
@@ -311,16 +335,18 @@ function M.search_reader(host,id,current)
         if not dir or not current() then return end
         lease=lease or Operations.open(dir,false)
         if not lease or not live() then return end
-        if accept(load_plan(candidate),uid,candidate,use) then return candidate end
+        local previous_version=candidate.previous_version
+        if accept(load_plan(candidate,previous_version),uid,candidate,use) then return candidate end
         -- A readable checkpoint may lack the original text needed for search.
-        -- Resolve other current plans only when the projected copy fails.
+        -- Try other receipts for the same edition when the projected copy fails.
         if not alternatives then
             alternatives=M.find(host,id,nil,host.settings:get_auth_scope(),live) or {}
         end
         for _,other in ipairs(alternatives) do
             if not live() then return end
-            if other.kind~=candidate.kind or other.revision~=candidate.revision or other.slot~=candidate.slot then
-                local plan=load_plan(other)
+            if (not previous_version or other.version==previous_version)
+                and (other.kind~=candidate.kind or other.revision~=candidate.revision or other.slot~=candidate.slot) then
+                local plan=load_plan(other,previous_version)
                 if plan then
                     if not plan.indices then
                         plan.indices={}
@@ -328,7 +354,7 @@ function M.search_reader(host,id,current)
                     end
                     local index=plan.indices[uid]
                     if index then
-                        local ref={kind=other.kind,revision=other.revision,index=index,slot=other.slot}
+                        local ref={kind=other.kind,revision=other.revision,index=index,slot=other.slot,previous_version=previous_version}
                         if accept(plan,uid,ref,use) then return ref end
                     end
                 end
@@ -388,7 +414,7 @@ end
 
 function M.open(host,metadata,uid,candidates,current,options)
     options=options or {}
-    local allow_previous_version=options.previous_version==true and not options.bind and not options.on_ready
+    local allow_previous_version=options.previous_version==true
     local function unavailable()
         if not current() then return false end
         if options.on_unavailable then return options.on_unavailable() end
@@ -441,6 +467,7 @@ function M.open(host,metadata,uid,candidates,current,options)
         for i,candidate in ipairs(candidates) do
             local target,chapter,html,assets,css,source,resolved=load_chapter(host,metadata,id,uid,candidate,dir,live,allow_previous_version)
             if target and (options.expected_idx==nil or chapter.chapterIdx==options.expected_idx)
+                and (options.expected_version==nil or target.plan.version==options.expected_version)
                 and (options.previous_version==nil or (target.previous_version==true)==options.previous_version) then
                 local version=target.plan.version
                 local rendered=Content.single_chapter_xhtml(target.book,chapter,html)
@@ -488,7 +515,8 @@ function M.open(host,metadata,uid,candidates,current,options)
         local latest=Plan:new(host.library_db,scope,candidate.kind):read(id,live,candidate.slot)
         local saved,changed=Access.load_cached_book(host.settings,id)
         local first,second=Access.cached_chapter_candidates(saved and saved.cached_chapters,uid)
-        if not latest or latest.revision~=candidate.revision or changed or first~=previous
+        if not latest or latest.revision~=candidate.revision
+            or options.expected_version and latest.version~=options.expected_version or changed or first~=previous
             or second~=alternate or root(host,saved or book)~=dir then return fail() end
         local previous_version=saved and Identity.version(saved.bookVersion)>latest.version or false
         if previous_version~=(result.previous_version==true) then return fail() end
@@ -515,8 +543,8 @@ function M.open(host,metadata,uid,candidates,current,options)
         end
         if not path or file_stamp(path)~=stamp then return fail() end
         cleanup()
+        if options.on_ready then return options.on_ready(path,result.bound,result.restored_catalog,previous_version) end
         if previous_version then return host:openFile(path) end
-        if options.on_ready then return options.on_ready(path,result.bound,result.restored_catalog) end
         return host:openFile(path,nil,saved or metadata,function()
             return current() and host.settings:auth_scope_matches(scope) and file_stamp(path)==stamp
         end,{recreated_chapter_uid=result.copy and uid or nil,

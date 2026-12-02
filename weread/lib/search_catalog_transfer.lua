@@ -9,6 +9,11 @@ local MAX_BATCH_ROWS=32
 local ROWS_PER_STEP=64
 local M={MAX_BATCH_LINE=MAX_BATCH_LINE,MAX_BATCH_ROWS=MAX_BATCH_ROWS}
 
+local function queue_key(uid,checkpoint)
+    local version=checkpoint and checkpoint.previous_version
+    return version and uid..':'..version or uid
+end
+
 function M.write(codec,result,send,previous_queue)
     local parts,size={},0
     local function append(line)
@@ -61,13 +66,16 @@ function M.write(codec,result,send,previous_queue)
     end
     if not flush('c','C') then return false end
     local previous_by_uid={}
-    for index,entry in ipairs(previous_queue or {}) do previous_by_uid[entry.uid]=index end
+    for index,entry in ipairs(previous_queue or {}) do
+        previous_by_uid[queue_key(entry.uid,entry.checkpoint)]=index
+    end
     for _,entry in ipairs(entries or {}) do
         -- A known catalog has already sent the chapter UID and title.
-        local index=index_by_uid[entry.uid]
+        local earlier=entry.checkpoint and entry.checkpoint.previous_version
+        local index=not earlier and index_by_uid[entry.uid] or nil
         local row={index=index,uid=not index and entry.uid or nil,title=not index and entry.title or nil}
         if previous_queue then
-            row.prior,row.archive=previous_by_uid[entry.uid],entry.archive
+            row.prior,row.archive=previous_by_uid[queue_key(entry.uid,entry.checkpoint)],entry.archive
             row.skip_full,row.skip_alternate=entry.skip_full,entry.skip_alternate
             if row.prior and previous_queue[row.prior].title==row.title then row.title=nil end
         else
@@ -90,6 +98,7 @@ end
 function M.reader(codec,previous_queue,validate_chapter)
     local tail,result,complete,failed='',nil,false,false
     local chapters,entries,full_paths,shared_paths,catalog_uids
+    local previous_editions={}
     local function accept_row(tag,value)
         if not result or type(value)~='table' then return false end
         if tag=='c' and chapters and #result.chapters<chapters then
@@ -111,11 +120,13 @@ function M.reader(codec,previous_queue,validate_chapter)
                         catalog_uids={}
                         for _,chapter in ipairs(result.chapters) do catalog_uids[chapter.chapterUid]=true end
                     end
-                    if catalog_uids[uid] then return false end
+                    if catalog_uids[uid] and not (type(value.checkpoint)=='table' and value.checkpoint.previous_version) then
+                        return false
+                    end
                     outside_catalog=true
                 end
             end
-            if type(uid)~='string' or result.titles[uid]~=nil then return false end
+            if type(uid)~='string' then return false end
             local paths,checkpoint=value.paths,value.checkpoint
             if previous_queue then
                 local previous=previous_queue[value.prior]
@@ -162,9 +173,16 @@ function M.reader(codec,previous_queue,validate_chapter)
                 end
             end
             if type(title)~='string' then return false end
+            if checkpoint and checkpoint.previous_version then
+                local key=queue_key(uid,checkpoint)
+                if previous_editions[key] or value.index~=nil or value.archive~=nil or #paths~=0 then return false end
+                previous_editions[key]=true
+            else
+                if result.titles[uid]~=nil then return false end
+                result.titles[uid]=title
+            end
             result.queue[#result.queue+1]={uid=uid,title=title,paths=paths,checkpoint=checkpoint,archive=value.archive,
                 outside_catalog=outside_catalog}
-            result.titles[uid]=title
         else return false end
         return true
     end

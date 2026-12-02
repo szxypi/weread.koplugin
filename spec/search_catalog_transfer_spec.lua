@@ -85,6 +85,21 @@ assert(archived.missing==1 and archived.missing_catalog==0 and #archived.chapter
     and not archived.queue[1].outside_catalog and archived.queue[2].outside_catalog
     and archived.queue[2].title=='Saved old chapter' and archived.queue[2].paths[1]=='/previous.epub')
 
+local older_checkpoint={kind='standard',revision=('b'):rep(32),slot=('c'):rep(64),index=2,previous_version=7}
+local editions={chapters={{chapterUid='1',title='Current'}},full='/book.epub',missing=0,total=2,
+    queue={{uid='1',title='Current',paths={'/one.epub'}},
+        {uid='1',title='Earlier',paths={},checkpoint=older_checkpoint}}}
+local edition_plan=read(write(editions),7)
+assert(edition_plan.queue[2].outside_catalog and edition_plan.titles['1']=='Current'
+    and edition_plan.queue[2].title=='Earlier' and edition_plan.queue[2].checkpoint==older_checkpoint)
+local edition_scan={full=editions.full,queue=edition_plan.queue,discovered=true,discovery_incomplete=false,missing=0,total=2}
+local scanned=read(write(edition_scan,edition_plan.queue),7,edition_plan.queue)
+assert(scanned.queue[1].paths[1]=='/one.epub' and #scanned.queue[2].paths==0
+    and scanned.queue[2].checkpoint.previous_version==7)
+assert(not require('weread.lib.cached_book_search').valid_checkpoint({
+    kind=older_checkpoint.kind,revision=older_checkpoint.revision,index=2,previous_version=7,
+}))
+
 local previous={{uid='1',title='Old chapter',paths={'/legacy.epub'},checkpoint=entries[1].checkpoint}}
 local discovered={queue={{uid='1',title='Old chapter',archive={uid='1'}},
     {uid='2',title='New chapter',archive={uid='2'}}},
