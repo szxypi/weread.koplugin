@@ -2,10 +2,6 @@
 local Model=require('weread.lib.mp_download_recovery')
 local Content=require('weread.lib.content')
 local Identity=require('weread.lib.mp_cache_identity')
-local ChapterSearch=require('weread.ui.chapter_search')
-local Popup=require('weread.ui.shelf_popup')
-local Query=require('weread.lib.search_query')
-local Text=require('weread.lib.utf8_text')
 local UIManager=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
@@ -170,6 +166,10 @@ function M.show(host,book,article)
 end
 function M.list(host,book,articles)
     host:closeWeReadUI()
+    local ChapterSearch=require('weread.ui.chapter_search')
+    local Popup=require('weread.ui.shelf_popup')
+    local Query=require('weread.lib.search_query')
+    local Text=require('weread.lib.utf8_text')
     local owner=scope(host,book)
     local settings,library=host.settings,host.library_db
     local auth_epoch=settings:get('auth_epoch',0)
