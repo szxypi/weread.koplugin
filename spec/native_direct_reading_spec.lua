@@ -948,7 +948,55 @@ do
     expect(not fallback('transport') and host._native_direct_reading.menu and #s.items==1,
         'catalog failure did not prefer the saved chapter list')
     UI.cancel(host)
+    local alternative={}
+    for key,value in pairs(saved_entry) do alternative[key]=value end
+    alternative.chapter_uid='2'
+    cache.list=function(_,_,_,_,uid) return uid and {} or {alternative} end
+    for _,mode in ipairs({'shelf','catalog','worker_timeout'}) do
+        host,s=fixture();web_live=true
+        local options={cloud_chapter=mode~='catalog',standard_read=function() s.standard=1 end}
+        if mode=='shelf' then
+            host._book_detail_view=nil;host.shelf_view=s.view
+            options.shelf_current=function() return host.shelf_view==s.view end
+        end
+        cloud_progress={book={bookId='456',chapterUid=1,chapterIdx=1,chapterOffset=12,progress=10,summary='Synthetic summary'}}
+        UI.start(host,{book_id='456'},s.view,options);s.finish(1)
+        if mode=='catalog' then s.select(1) end
+        if mode=='worker_timeout' then s.jobs[2].callback(nil,'worker_timeout')
+        else build_error='transport';s.finish(2) end
+        expect(host._native_direct_reading.phase=='saved_matches','temporary failure did not check local copies')
+        s.finish(3)
+        local ctx=assert(host._native_direct_reading)
+        expect(ctx.offline and not ctx.cloud_target and not ctx.auto_open and not ctx.confirm and not s.standard
+            and s.title=='Saved E-Ink chapters' and #s.items==1 and s.opened==0,
+            'chapter outage did not offer the saved alternative before any network fallback')
+        expect(progress_calls==(mode=='catalog' and 0 or 1),'opening the local list checked cloud progress again')
+        UI.cancel(host)
+    end
+    local partial_copy={}
+    for key,value in pairs(matching) do partial_copy[key]=value end
+    partial_copy.missing_images=1
+    local previous_open,previous_current=cache.open,cache.open_current
+    cache.list=function() return {partial_copy} end
+    cache.open=function(_,_,_,entry)
+        if entry==partial_copy then return {path='/tmp/settings/native-reader-v1/account/book/partial.epub',
+            book_version=7,source_sha256=digest,missing_images=1} end
+    end
+    cache.open_current=function() return true end
+    host,s=fixture()
+    cloud_progress={book={bookId='456',chapterUid=0,chapterOffset=0,progress=0}}
+    UI.start(host,{book_id='456'},s.view,{cloud_chapter=true});s.finish(1)
+    build_error='transport';s.finish(2);s.finish(3)
+    expect(s.opened==1 and s.path:find('/partial.epub',1,true) and progress_calls==1,
+        'opening a matching saved chapter during an outage retried the cloud position')
+    cache.open,cache.open_current=previous_open,previous_current
     cache.list=function() return {} end
+    host,s=fixture();UI.start(host,{book_id='456'},s.view);s.finish(1)
+    local original_menu=host._native_direct_reading.menu
+    build_error='transport';s.select(1);s.finish(2);s.finish(3)
+    expect(s.opened==0 and host._native_direct_reading.menu==original_menu and not host.busy_message,
+        'a failed chapter with an empty cache removed the open catalog')
+    UI.cancel(host)
     for _,reason in ipairs({'unsupported_format','transport','not_entitled','catalog_changed'}) do
         host,s=fixture();web_live=true
         cloud_progress={book={bookId='456',chapterUid=1,chapterIdx=1,chapterOffset=12,progress=10,summary='Synthetic summary'}}

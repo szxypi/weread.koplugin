@@ -498,15 +498,19 @@ function M.start(host,book,view,options)
         busy=host.busy_message;ctx.busy=busy
         launch()
     end
-    local function load_saved_chapters(message,try_standard,notice)
+    local function use_saved_chapters(message,try_standard,notice)
         fallback_reason=message or 'Could not prepare the E-Ink chapter. Please try again.'
         offer_standard=try_standard
         offline_notice=notice or offline_notice
         offline,ctx.offline,ctx.selected=true,true,nil
         ctx.target,ctx.chapter,ctx.catalog=nil,nil,nil
+        ctx.auto_open,ctx.cloud_target=nil,nil
         current,worker_current=view_current,worker_view_current
         local menu=ctx.menu;ctx.menu=nil
         if menu then UIManager:close(menu) end
+    end
+    local function load_saved_chapters(message,try_standard,notice)
+        use_saved_chapters(message,try_standard,notice)
         load_chapters('offline_list')
     end
     local function catalog_unavailable(message,try_standard)
@@ -515,10 +519,11 @@ function M.start(host,book,view,options)
         end
         load_saved_chapters(message,try_standard)
     end
-    local function begin_open(phase,missing_notice,show_saved_list)
+    local function begin_open(phase,missing_notice,show_saved_list,outage)
         close_busy()
         ctx.phase,ctx.saved_notice=phase,missing_notice
         ctx.show_saved_list=show_saved_list
+        ctx.chapter_outage=outage
         if phase=='saved_matches' and ctx.menu then ctx.cloud_target=nil end
         local busy
         host:showBusy(_(phase=='chapter' and 'Preparing E-Ink chapter...' or 'Checking saved E-Ink chapter...'),function()
@@ -999,6 +1004,56 @@ function M.start(host,book,view,options)
         if latest and latest.unstarted==true then return result end
         return {error='new_book_position_changed',cloud_chapter=latest}
     end
+    local function list_saved_chapters(task_current)
+        if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
+        local recovered,filter,positions
+        if saved_plan then
+            recovered,positions={},{}
+            local lookup=Catalog.plan_chapter_lookup(host.library_db,host.settings,host.client,scope,saved_plan,task_current)
+            local function recover(uid)
+                local order=lookup(uid);recovered[uid]=order;return order
+            end
+            filter=function(entry)
+                local order=Plan.saved_chapter_order(saved_plan,entry,recover)
+                if order then positions[entry]=order;return true end
+            end
+        end
+        local rows=Cache.list(host.settings,scope.vid,id,task_current,catalog_uid or nil,filter)
+        if not rows then return {error='storage'} end
+        if failed_copy then
+            for index,row in ipairs(rows) do
+                if row.key==failed_copy.key and row.copy==failed_copy.copy then table.remove(rows,index);break end
+            end
+        end
+        local saved_outline
+        if host.library_db then
+            pcall(require('weread.lib.native_direct_pending').mark,host.library_db,host.settings,scope,id,rows,task_current)
+            local entry=not catalog_uid and saved_catalog_entry(rows,anchor)
+            if entry then
+                local ok,snapshot=pcall(Catalog.read_saved_catalog,
+                    host.library_db,host.settings,host.client,scope,entry,task_current)
+                if ok and snapshot then rows,saved_outline=arrange_saved_catalog(rows,snapshot) end
+            end
+        end
+        if not saved_outline and recovered and next(recovered) then
+            local indices={}
+            for index,entry in ipairs(rows) do indices[entry]=index end
+            table.sort(rows,function(a,b)
+                if positions[a]~=positions[b] then return positions[a]<positions[b] end
+                return indices[a]<indices[b]
+            end)
+        end
+        if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
+        local record=cached_standard_record()
+        local standard_copy
+        if record then
+            if host:bookRecordHasDownload(record) then standard_copy='epub'
+            elseif require('weread.ui.checkpoint_reading').book_has_saved_text(host,record,scope,task_current) then
+                standard_copy='paused'
+            end
+        end
+        return {rows=rows,saved_outline=saved_outline,standard_copy=standard_copy,recovered_orders=recovered}
+    end
     launch=function()
         local phase,saved_entry=ctx.phase,ctx.entry
         local is_current=phase_guard(phase)
@@ -1032,54 +1087,7 @@ function M.start(host,book,view,options)
                 return result
             end
             if phase=='offline_list' then
-                if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
-                local recovered,filter,positions
-                if saved_plan then
-                    recovered,positions={},{}
-                    local lookup=Catalog.plan_chapter_lookup(host.library_db,host.settings,host.client,scope,saved_plan,task_current)
-                    local function recover(uid)
-                        local order=lookup(uid);recovered[uid]=order;return order
-                    end
-                    filter=function(entry)
-                        local order=Plan.saved_chapter_order(saved_plan,entry,recover)
-                        if order then positions[entry]=order;return true end
-                    end
-                end
-                local rows=Cache.list(host.settings,scope.vid,id,task_current,catalog_uid or nil,filter)
-                if not rows then return {error='storage'} end
-                if failed_copy then
-                    for index,row in ipairs(rows) do
-                        if row.key==failed_copy.key and row.copy==failed_copy.copy then table.remove(rows,index);break end
-                    end
-                end
-                local saved_outline
-                if host.library_db then
-                    pcall(require('weread.lib.native_direct_pending').mark,host.library_db,host.settings,scope,id,rows,task_current)
-                    local entry=not catalog_uid and saved_catalog_entry(rows,anchor)
-                    if entry then
-                        local ok,snapshot=pcall(Catalog.read_saved_catalog,
-                            host.library_db,host.settings,host.client,scope,entry,task_current)
-                        if ok and snapshot then rows,saved_outline=arrange_saved_catalog(rows,snapshot) end
-                    end
-                end
-                if not saved_outline and recovered and next(recovered) then
-                    local indices={}
-                    for index,entry in ipairs(rows) do indices[entry]=index end
-                    table.sort(rows,function(a,b)
-                        if positions[a]~=positions[b] then return positions[a]<positions[b] end
-                        return indices[a]<indices[b]
-                    end)
-                end
-                if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
-                local record=cached_standard_record()
-                local standard_copy
-                if record then
-                    if host:bookRecordHasDownload(record) then standard_copy='epub'
-                    elseif require('weread.ui.checkpoint_reading').book_has_saved_text(host,record,scope,task_current) then
-                        standard_copy='paused'
-                    end
-                end
-                return {rows=rows,saved_outline=saved_outline,standard_copy=standard_copy,recovered_orders=recovered}
+                return list_saved_chapters(task_current)
             elseif phase=='offline_open' then
                 local lookup,order
                 if saved_plan then
@@ -1096,6 +1104,13 @@ function M.start(host,book,view,options)
                 return result or {error='damaged'}
             elseif phase=='saved_matches' then
                 local saved,reason=lookup_saved(task_current,false)
+                if ctx.chapter_outage then
+                    if saved then return saved end
+                    if not ctx.target and not ctx.show_saved_list and (reason=='not_saved' or reason=='damaged') then
+                        local listing=list_saved_chapters(task_current)
+                        if listing.rows and #listing.rows>0 then listing.saved_alternatives=true;return listing end
+                    end
+                end
                 return saved and confirm_first_chapter(saved) or {error=reason}
             end
             if phase=='catalog' then
@@ -1132,7 +1147,7 @@ function M.start(host,book,view,options)
             local result,why=require('weread.lib.native_direct_reader').build(host.client,host.settings,
                 ctx.book,ctx.chapter,expected,{is_current=task_current,allow_missing_images=true})
             return result and confirm_first_chapter(result) or {error=why or 'unavailable'}
-        end,function(result)
+        end,function(result,worker_error)
             if host._native_direct_reading~=ctx or ctx.generation~=generation then return end
             if not is_current() then
                 if not try_saved_choice(expired_notice) then M.cancel(host) end
@@ -1147,8 +1162,10 @@ function M.start(host,book,view,options)
                 ctx.auto_open=result.cloud_chapter or ctx.auto_open
                 show_resume_catalog();return
             end
-            if phase=='chapter' and (ctx.menu or ctx.auto_open or ctx.target) and (reason=='transport' or reason=='timeout') then
-                begin_open('saved_matches');return
+            if phase=='chapter' and (ctx.menu or ctx.auto_open or ctx.target)
+                and (reason=='transport' or reason=='timeout' or reason=='server_unavailable' or worker_error=='worker_timeout') then
+                ctx.cloud_target=nil
+                begin_open('saved_matches',nil,nil,true);return
             end
             if reason=='rate_limited' and try_saved_choice('WeRead is limiting requests. Please try again later.') then return end
             if reason=='unavailable' and try_saved_choice('Could not prepare the E-Ink chapter. Please try again.') then return end
@@ -1216,7 +1233,8 @@ function M.start(host,book,view,options)
                 else host:showInfo(_('The download stopped. Completed E-Ink chapters were kept; check the connection or storage and try again.')) end
                 return
             end
-            if phase=='offline_list' then
+            local saved_alternatives=phase=='saved_matches' and type(result)=='table' and result.saved_alternatives==true
+            if phase=='offline_list' or saved_alternatives then
                 local rows=type(result)=='table' and result.rows
                 local recovered=type(result)=='table' and result.recovered_orders
                 local filter
@@ -1226,6 +1244,9 @@ function M.start(host,book,view,options)
                     filter=function(entry) return Plan.saved_chapter_order(saved_plan,entry,lookup) end
                 end
                 if not valid_saved_rows(rows,id,scope.vid,catalog_uid,filter) then fail(fallback_reason);return end
+                if saved_alternatives then
+                    use_saved_chapters(nil,false,'The online chapter could not be loaded. Choose a saved chapter.')
+                end
                 local standard_copy=result.standard_copy
                 show_chapter_menu(rows,nil,result.saved_outline,nil,
                     (standard_copy=='epub' or standard_copy=='paused') and standard_copy or nil);return

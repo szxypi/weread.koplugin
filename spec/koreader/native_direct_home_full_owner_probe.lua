@@ -8,6 +8,11 @@ G_reader_settings:saveSetting('extra_plugin_paths',{home..'/plugins'})
 local Device=require('device');require('document/canvascontext'):init(Device)
 local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
 local live_cloud=input.live_cloud_resume==true
+local saved_fallback=input.saved_fallback
+if saved_fallback then
+    assert(input.mock_endpoint and input.exact_resume and os.getenv('WEREAD_SYNTHETIC')=='1'
+        and (input.read_entry=='shelf' or input.read_entry=='details') and saved_fallback.uid~=input.uid)
+end
 if input.close_pending then
     assert(input.mock_endpoint and input.read_entry=='catalog' and os.getenv('WEREAD_SYNTHETIC')=='1')
     require('weread.ui.native_home_resume').record=function() return false end
@@ -290,7 +295,21 @@ local function choose_chapter()
     host.showInfo=function() ui_failed=true end
     ctx.menu:onMenuSelect(ctx.menu.item_table[index])
 end
-if not direct then choose_chapter() end
+local requests_before_saved
+if saved_fallback then
+    stage='saved chapter after service error'
+    pump(function()
+        local ctx=host._native_direct_reading
+        return ui_failed or ctx and ctx.offline and ctx.menu
+    end)
+    local ctx=assert(host._native_direct_reading)
+    assert(not ui_failed and not Reader.instance and ctx.offline and not ctx.cloud_target
+        and host:isNetworkConnected() and (not shelf_owner or ctx.shelf_owner==shelf_owner))
+    assert(ctx.menu.title==require('weread.lib.plugin_util').tr('Saved E-Ink chapters')
+        and #ctx.menu.item_table==1 and ctx.menu.item_table[1].select_enabled)
+    requests_before_saved=count_reads('request-count')
+    ctx.menu:onMenuSelect(ctx.menu.item_table[1])
+elseif not direct then choose_chapter() end
 stage='reader';pump(function() return ui_failed or Reader.instance and Reader.instance.weread and Reader.instance.document end)
 if ui_failed then print('WEREAD_DIRECT_HOME_REASON='..(failure or 'unavailable'));error('chapter preparation failed') end
 local reader=Reader.instance;local path=reader.document.file
@@ -312,7 +331,10 @@ if input.plain_text then
     doc:clearSelection()
     assert(quote=='原文 & <tag>','KOReader did not render the plain text or preserve its indentation')
 end
-if input.exact_resume then
+if saved_fallback then
+    assert(path==saved_fallback.path and not reader.weread._native_direct_cloud_open,
+        'the saved chapter acquired the failed cloud position')
+elseif input.exact_resume then
     stage='cloud_position';pump(function()
         return resume_message~=nil or cloud_xpointer and not reader.weread._native_direct_cloud_open
     end)
@@ -354,7 +376,8 @@ else
         return book and book.native_home_resume and book.native_home_resume.entry end)
     entry=active.settings:get_book(input.book_id).native_home_resume.entry
 end
-assert(entry.book_id==input.book_id and entry.chapter_uid==input.uid and entry.book_version==input.book_version
+assert(entry.book_id==input.book_id and entry.chapter_uid==(saved_fallback and saved_fallback.uid or input.uid)
+    and entry.book_version==input.book_version
     and entry.source_sha256==input.source_sha256 and not reader.weread:detectWeReadBook())
 local anchor
 if live_cloud or input.preserve_cloud_position or input.plain_text and input.exact_resume and not input.wrong_cloud_offset then
@@ -421,6 +444,7 @@ end
 assert(not Reader.instance)
 local requests=count_reads('request-count') or 0
 assert(input.offline~=true or requests==0)
+assert(not saved_fallback or requests==requests_before_saved,'the saved choice made a new network request')
 if input.close_pending then
     local reminders=require('weread.lib.native_direct_pending')
     local reminder=assert(reminders.read(active.library_db,active.settings,scope,entry,function() return true end),
@@ -430,5 +454,6 @@ if input.close_pending then
 end
 print('WEREAD_DIRECT_HOME_FULL='..json.encode{ok=true,path=path,requests=requests,source_matches=true,
     store_search=input.store_search_keyword~=nil,quick_search=input.quick_search==true,
-    cloud_position_verified=input.exact_resume==true and not input.wrong_cloud_offset,first_page_verified=input.start_unread==true,
+    cloud_position_verified=input.exact_resume==true and not (input.wrong_cloud_offset or saved_fallback),
+    saved_fallback_verified=saved_fallback~=nil or nil,first_page_verified=input.start_unread==true,
     cloud_reads=count_reads('cloud-count'),chapter_reads=count_reads('chapter-count'),home_return_verified=live_cloud})

@@ -2026,6 +2026,7 @@ local zh = {
     ["E-Ink saved"] = "已存墨水屏",
     ["This chapter is saved in an unfinished download."] = "此章正文保存在未完成的下载中。",
     ["Chapter unavailable offline"] = "该章节暂不能离线阅读",
+    ["The online chapter could not be loaded. Choose a saved chapter."] = "在线章节暂时无法加载，请选择已保存的章节。",
     ["Could not connect to WeRead."] = "暂时无法连接微信读书。",
     ["Unavailable offline"] = "离线不可用",
     ["The downloaded chapter is unavailable or could not be verified."] = "已下载的章节不可用，或无法核对章节身份。",
