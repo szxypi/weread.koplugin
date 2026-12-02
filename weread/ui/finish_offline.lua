@@ -5,7 +5,7 @@ local ShelfSnapshot=require('weread.lib.shelf_snapshot')
 local Util=require('weread.lib.plugin_util')
 local Paused=require('weread.ui.offline_paused')
 local Retry=require('weread.ui.offline_shelf_retry')
-local _,T=Util.tr,Util.T
+local _=Util.tr
 local M={}
 local function queue(host)
     if not host._finish_offline_queue then
@@ -173,7 +173,7 @@ local function current(host,owner)
         and owner.session==host._reader_session_gen and owner.document==(host.ui and host.ui.document)
         and owner.parent==host._book_detail_view and owner.menu==host._shelf_state_menu
 end
-function M.open(host,id)
+function M.open(host,id,service_unavailable)
     local owner=context(host)
     if not current(host,owner) then return false end
     local pending,reason=queue(host):get(id)
@@ -194,9 +194,13 @@ function M.open(host,id)
             text=_('This offline change may have been sent. Remove its local record without retrying? Check the current cloud status separately; a delayed change may still appear.')
         else text=_('Cancel this saved offline finished-mark change? No request will be sent.') end
         label=_('Remove saved change')
+    elseif service_unavailable then
+        text=before and _('WeRead is temporarily unavailable. Save an offline request to mark this book unfinished?')
+            or _('WeRead is temporarily unavailable. Save an offline request to mark this book finished?')
+        label=_('Save offline change')
     else
-        text=T(before and _('Save an offline request to mark this book unfinished? It will sync after reconnecting.')
-            or _('Save an offline request to mark this book finished? It will sync after reconnecting.'))
+        text=before and _('Save an offline request to mark this book unfinished? It will sync after reconnecting.')
+            or _('Save an offline request to mark this book finished? It will sync after reconnecting.')
         label=_('Save offline change')
     end
     local dialog
@@ -215,9 +219,14 @@ function M.open(host,id)
             host:showInfo(_('Could not save the offline change. Refresh the bookshelf and try again.'))
             Paused.wake(host);return
         end
+        if not pending and service_unavailable and host:isNetworkConnected() then
+            retry:schedule(host,owner.account,saved)
+        end
         require('weread.ui.shelf_state').show(host,id)
-        host:showInfo(pending and _('The saved offline change was removed.') or _('Offline finished mark saved. It will sync after reconnecting.'))
-        if not pending then M.pump(host) end
+        host:showInfo(pending and _('The saved offline change was removed.')
+            or service_unavailable and _('Offline finished mark saved. It will sync when WeRead is reachable again.')
+            or _('Offline finished mark saved. It will sync after reconnecting.'))
+        if not pending and not service_unavailable then M.pump(host) end
         Paused.wake(host)
     end,cancel_callback=function()
         if host._finish_offline_dialog==dialog then host._finish_offline_dialog=nil;UI:close(dialog);Paused.wake(host) end

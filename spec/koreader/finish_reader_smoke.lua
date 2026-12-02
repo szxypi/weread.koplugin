@@ -55,7 +55,7 @@ return function(reader,plugin,pump,shot,clean_popups)
         for _i,item in ipairs(assert(plugin._shelf_state_menu).item_table) do if item.text==tr(label) then return item end end
         error('missing finished-mark native row')
     end
-    local function preview(resolving)
+    local function mark_action(resolving)
         clean_popups(reader)
         assert(plugin:onShowWeReadQuickMenu())
         pump(function() return not plugin._cached_chapter_open end);UI:forceRePaint()
@@ -64,9 +64,21 @@ return function(reader,plugin,pump,shot,clean_popups)
         assert(menu:getButtonById('shelf_status')):onTapSelectButton()
         pump(function() return plugin._shelf_state_menu~=nil end)
         assert(not plugin._book_detail_view and not plugin.book_metadata_context,'reader status opened book details')
-        row(resolving and 'Check pending finished-mark change' or 'Change finished mark').callback()
+        return row(resolving and 'Check pending finished-mark change' or 'Change finished mark')
+    end
+    local function preview(resolving)
+        mark_action(resolving).callback()
         pump(function() return plugin._finish_change_ui and plugin._finish_change_ui.dialog end)
         return plugin._finish_change_ui.dialog
+    end
+    local function failed_preview(path,code,resolving)
+        local action=mark_action(resolving)
+        local reads=count(path)
+        request('/__control',{match=path,times=1,status=code})
+        action.callback()
+        assert(plugin._finish_change_ui)
+        pump(function() return not plugin._finish_change_ui end)
+        assert(count(path)==reads+1,'finished-mark preparation did not issue the expected read')
     end
     local function confirm(view) UI:forceRePaint();view.ok_callback();pump(function() return not plugin._finish_change_ui end) end
     local function accept()
@@ -111,8 +123,49 @@ return function(reader,plugin,pump,shot,clean_popups)
     assert(count('/book/markstatus')==posts+2 and journal:read().phase=='idle');preserved()
     request('/__control',{progress_offset_delta=0,finished_mark_mode='position'});view=preview();confirm(view)
     assert(count('/book/markstatus')==posts+3 and journal:read().phase=='pending');preserved()
-    shot('finished-reader-position-conflict');accept();preserved()
+    shot('finished-reader-position-conflict')
+    local Offline=require('weread.ui.finish_offline')
+    failed_preview('/shelf/sync',503,true)
+    assert(not plugin._finish_offline_dialog and not Offline.get(plugin,id)
+        and count('/book/markstatus')==posts+3 and journal:read().phase=='pending',
+        'outage during a pending check offered to replace or replay the possible write')
+    accept();preserved()
     request('/__control',{progress_offset_delta=0,finished_mark_mode='plain'})
+
+    assert(plugin:isNetworkConnected())
+    for _,code in ipairs({401,403,429}) do
+        failed_preview('/shelf/sync',code)
+        assert(not plugin._finish_offline_dialog and not Offline.get(plugin,id)
+            and count('/book/markstatus')==posts+3,'access or rate-limit failure offered an offline finished mark')
+    end
+    failed_preview('/shelf/sync',503)
+    local canceled=assert(plugin._finish_offline_dialog,'service outage did not offer an offline finished mark')
+    canceled.cancel_callback();canceled.ok_callback()
+    assert(not Offline.get(plugin,id) and not plugin._finish_offline_retry and count('/book/markstatus')==posts+3,
+        'cancelled outage confirmation saved a change')
+    for index,path in ipairs({'/shelf/sync','/book/getProgress'}) do
+        local before=index==1
+        local writes=count('/book/markstatus')
+        failed_preview(path,503)
+        local dialog=assert(plugin._finish_offline_dialog)
+        assert(dialog.ok_text==tr('Save offline change') and not Offline.get(plugin,id) and journal:read().phase=='idle')
+        local reads=count(path)
+        dialog.ok_callback()
+        local entry=assert(Offline.get(plugin,id))
+        local retry=assert(plugin._finish_offline_retry)
+        assert(entry.before==before and entry.desired~=before and entry.phase=='queued' and retry.id==entry.id
+            and count(path)==reads and count('/book/markstatus')==writes,'outage confirmation started HTTP before the queued retry')
+        assert(row('Finished reading').mandatory:find(tr('Pending sync'),1,true)
+            and row('Saved cloud finished mark').mandatory==tr(before and 'Yes' or 'No'),'queued state hid the previous cloud mark')
+        local timer=assert(retry.timer)
+        UI:unschedule(timer);UI:nextTick(timer)
+        pump(function() return not Offline.get(plugin,id) end)
+        local saved=plugin.library_db:getShelfStatus(id)
+        assert(saved.present and require('weread.lib.shelf_flags').display(saved.book,'finished')==not before
+            and count('/book/markstatus')==writes+1 and journal:read().phase=='idle' and not plugin._finish_offline_retry,
+            'finished mark was not independently verified after a single queued write')
+        preserved()
+    end
 
     -- Uploads below are explicit independent progress operations. They must
     -- complete normally, while the finished-mark check notices the change
@@ -179,5 +232,6 @@ return function(reader,plugin,pump,shot,clean_popups)
         local_checkpoint_preserved=true,native_note_preserved=true,native_file_and_location_preserved=true,
         independent_manual_sync_concurrency=true,independent_interval_sync_concurrency=true,
         newer_progress_not_overwritten=true,readonly_pending_acceptance_no_post=true,
+        connected_outage_finish_requests_deferred_and_synced_once=true,connected_outage_pending_and_authorization_guarded=true,
         finished_mark_posts=count('/book/markstatus')-posts,real_account_requests_attempted=0});file:close()
 end

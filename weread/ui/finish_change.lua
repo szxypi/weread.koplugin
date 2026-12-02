@@ -90,6 +90,11 @@ function M.open(host,id,resolving,expected)
     busy(_('Checking finished mark and reading position…'))
     local started,reason=task:prepare(id,function() return current(host,ctx) end,function(plan,why)
         if not current(host,ctx) then return end
+        if not plan and why=='temporary' and not resolving then
+            M.cancel(host)
+            offline.open(host,id,true)
+            return
+        end
         if not plan then finish(message(why));return end
         if host.busy_message==ctx.busy then host:closeBusy() end;ctx.busy=nil
         local book_id=plan.metadata.book_id;local book=host.library_db:getBook(book_id)
