@@ -249,6 +249,10 @@ local stale_group=groups.item_table[own_index]
 switch_account('900007')
 stale_group.callback()
 assert(not shelf._cached_chapter_open)
+local registered=require('weread.lib.mp_saved_article_store')
+local active_account=shelf.library_db:accountKey()
+assert(not registered.record(shelf.library_db,active_account,other,a,Identity.key(unowned,a)))
+assert(registered.record(shelf.library_db,active_account,other,a,Identity.key(other,a)))
 assert(shelf.library_db:cacheShelf({{bookId=book.book_id,title=book.title},{bookId=other.book_id,title=other.title}},{}))
 groups=downloads()
 local labels={}

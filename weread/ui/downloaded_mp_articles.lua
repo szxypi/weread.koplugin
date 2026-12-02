@@ -5,6 +5,7 @@ local Identity=require('weread.lib.mp_cache_identity')
 local Imports=require('weread.lib.mp_link_store')
 local Downloads=require('weread.lib.mp_saved_article_store')
 local Search=require('weread.lib.shelf_search')
+local Text=require('weread.lib.utf8_text')
 local Saved=require('weread.ui.mp_reader_saved')
 local Open=require('weread.ui.cached_chapter_open')
 local Popup=require('weread.ui.shelf_popup')
@@ -27,7 +28,7 @@ local function registered_by_book(host,account,id)
 end
 
 local function title(value)
-    if type(value)=='string' and value~='' and #value<=4096 and not value:find('[%z%c]') then return value end
+    if Text.valid(value,4096) then return value end
 end
 
 local function inspect(host,account,id,registered,first,wanted)
