@@ -12,7 +12,10 @@ if input.plugin_home==true then
     assert(lfs.attributes(data,'mode')=='directory')
 end
 local scope={vid=input.credentials.vid,epoch=1}
-local settings={data_dir=data,cache_dir=data,mock_endpoint=input.mock_endpoint,get=function(_,_,default) return default end,
+local settings={data_dir=data,cache_dir=data,mock_endpoint=input.mock_endpoint,get=function(_,key,default)
+    if key=='account' and input.catalog_total then return {user_vid=scope.vid} end
+    return default
+end,
     get_book=function() return nil end,get_auth_scope=function() return scope end,auth_scope_matches=function(_,value) return value==scope end}
 local store={read=function() return input.credentials,1,nil,false end}
 local Access=require('weread.lib.native_read_access');local original=Access.capture
@@ -83,14 +86,27 @@ assert(action and action.enabled~=false);action.callback()
 wait(function() return host.failed or host._native_direct_reading and host._native_direct_reading.menu end)
 assert(not host.failed)
 local ctx=assert(host._native_direct_reading);local menu=assert(ctx.menu);local index
+if input.catalog_total then
+    assert(#ctx.catalog.chapters==input.catalog_total)
+    local library=require('weread.lib.library_db'):new(settings)
+    assert(require('weread.lib.native_direct_catalog_store').save(library,settings,client,scope,ctx.catalog,
+        function() return host._native_direct_reading==ctx and ctx.menu==menu end))
+end
 for i,row in ipairs(ctx.catalog.chapters) do if row.chapterUid==input.uid then assert(not index and row.downloadable);index=i end end
 assert(index and menu.item_table[index].select_enabled)
 assert(menu.subtitle==require('weread.lib.plugin_util').tr('Online: sync position or save selected highlights and private thoughts.'))
 local title=ctx.catalog.chapters[index].title
-assert(menu.title_bar.left_button).callback()
+local tr=require('weread.lib.plugin_util').tr
+menu:onLeftButtonTap()
 local search=assert(menu._shelf_popup)
-search:setInputText(title~='' and title or require('weread.lib.plugin_util').tr('Untitled chapter'))
+if type(search.setInputText)~='function' then
+    local find=search.buttons[1][1];assert(find.text==tr('Find chapter'));find.callback()
+    wait(function() return menu._shelf_popup and type(menu._shelf_popup.setInputText)=='function' end)
+    search=menu._shelf_popup
+end
+search:setInputText(title~='' and title or tr('Untitled chapter'))
 search.buttons[1][2].callback()
+wait(function() return not host._chapter_title_search end)
 local item
 for _,row in ipairs(menu.item_table) do if row.chapter_index==index then item=row end end
 assert(item and item.select_enabled,'real chapter search omitted the selected chapter')

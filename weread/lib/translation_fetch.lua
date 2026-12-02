@@ -7,7 +7,7 @@ local DisplayArchive=require('weread.lib.translation_archive')
 local Model=require('weread.lib.translation')
 local Protocol=require('weread.lib.protocol')
 local M={MAX_OUTPUT=48*1024*1024,MAX_BOOK_SOURCE=16*1024*1024,MAX_BOOK_ASSETS=16*1024*1024,MAX_BOOK_CHAPTERS=2000,
-    MAX_ANNOTATIONS=500,MAX_ANNOTATION_CHAPTERS=64}
+    MAX_ANNOTATIONS=500,MAX_ANNOTATION_CHAPTERS=64,WEB_EXPIRED='book_reading/web_expired'}
 local function fail(reason) error('translation_fetch/'..reason,0) end
 local function equal(a,b)
     if type(a)~=type(b) then return false end
@@ -17,7 +17,7 @@ local function equal(a,b)
     return true
 end
 function M.client(client,book,uid)
-    local proxy=setmetatable({},{__index=client})
+    local proxy=setmetatable({book_reading_auth_classification=true},{__index=client})
     local requests,asset_count,asset_bytes=0,0,0
     function proxy:request(options)
         local url,method=options.url,options.method or (options.body and 'POST' or 'GET')
@@ -56,6 +56,7 @@ function M.client(client,book,uid)
             chunks,bytes={},0
             local ok,response,code,headers,status=pcall(client.request,client,copy)
             if bytes>6*1024*1024 then fail('response_limit') end
+            if ok and code==401 then error(M.WEB_EXPIRED,0) end
             local transient=ok and (code==502 or code==503 or code==504
                 or code==nil and (status=='timeout' or status=='closed'))
                 or not ok and response=='sensitive_request_failed'
@@ -213,7 +214,7 @@ end
 -- EPUB through the caller's exclusively owned descriptor. Any missing chapter,
 -- changed catalog or limit failure aborts the whole copy rather than silently
 -- producing a truncated book.
-function M.run_book(client,settings,input,output,progress,resume_store,resume,range_count)
+function M.run_book(client,settings,input,output,progress,resume_store,resume,range_count,on_checkpoint)
     local function report(value) if type(progress)=='function' then pcall(progress,value) end end
     local book={book_id=input.book_id,title=input.title,author=input.author,cache_dir=input.directory}
     local before,metadata,original,_,_,identity_record=local_source(input,input.path)
@@ -244,6 +245,7 @@ function M.run_book(client,settings,input,output,progress,resume_store,resume,ra
     -- checkpoint to the original file. The download still works normally.
     local token=resume_store and Identity.has_text_digest(identity_record)
         and resume_store:begin(input.book_id,original.file_id,chapters,version,resume)
+    if token and on_checkpoint then on_checkpoint(token) end
     report(0)
     book.bookVersion=version
     local identity=Identity.capture(book)

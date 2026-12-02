@@ -105,6 +105,9 @@ function M:tokens()
 end
 function M:begin(book_id,source_id,chapters,version,resume)
     if not text(book_id,256) or not text(source_id,64) or type(chapters)~='table' or #chapters<1 or #chapters>2000 then return nil end
+    local exact=type(resume)=='table'
+    if exact and (resume.book_id~=book_id or not text(resume.generation,32) or #resume.generation~=32
+        or not resume.generation:match('^[a-f0-9]+$')) then return nil end
     local encoded=self.codec:json_encode({chapters=chapters,version=version})
     if type(encoded)~='string' or #encoded>M.MAX_MANIFEST then return nil end
     -- The catalogue can contain signed resource URLs. Persist only a stable
@@ -120,6 +123,7 @@ function M:begin(book_id,source_id,chapters,version,resume)
         local rows=query(db,'SELECT source_id,generation,manifest FROM translation_pending WHERE book_id=?',book_id)
         local row=rows[1];local accepted=false
         if resume and row and row[1]==source_id and row[3]==manifest then accepted=true end
+        if exact and (not accepted or row[2]~=resume.generation) then db:exec('COMMIT');return nil end
         local generation
         if accepted then generation=row[2]
         else

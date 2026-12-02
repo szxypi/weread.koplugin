@@ -1,8 +1,12 @@
 package.path='./?.lua;'..package.path
 local state
 local function clone(v) local t={};for k,x in pairs(v) do t[k]=x end;return t end
-package.loaded['weread.lib.translation_fetch']={MAX_OUTPUT=10000,MAX_BOOK_CHAPTERS=2000,
-    run=function() return state.result end,run_book=function(...) state.resume_choice=select(7,...);state.range_count=select(8,...)
+package.loaded['weread.lib.translation_fetch']={MAX_OUTPUT=10000,MAX_BOOK_CHAPTERS=2000,WEB_EXPIRED='book_reading/web_expired',
+    run=function()
+        if state.run_error then error(state.run_error,0) end;return state.result end,
+    run_book=function(...) state.resume_choice=select(7,...);state.range_count=select(8,...)
+        if state.checkpoint then select(9,...)(state.checkpoint) end
+        if state.worker_cookie then state.cookie=state.worker_cookie end
         if state.run_error then error(state.run_error,0) end;return state.result end}
 package.loaded['weread.lib.position_source']={document_metadata=function() return {chapter_uid='1',metadata='metadata',record={format='web_xhtml'},identity={file_id=string.rep('a',64)}} end}
 package.loaded['weread.lib.source_dom']={member=function() return {render_path='OEBPS/chapter.xhtml'} end}
@@ -27,6 +31,7 @@ package.preload['ui/widget/buttondialog']=function() return {new=function(_self,
 package.loaded['weread.ui.download_dialog']={new=function(_self,options)
     function options:show() state.progress_dialog=self end
     function options:reportProgress(value) state.progress_values[#state.progress_values+1]=value end
+    function options:setTitle(value) self.title=value end
     return options
 end}
 package.loaded['weread.lib.plugin_util']={tr=function(text) return text end,T=function(text) return text end}
@@ -220,4 +225,92 @@ state.offline=true;UI.network_disconnected(host)
 for _,row in ipairs(prompt.buttons) do row[1].callback() end
 expect(prompt.closed and not host._translation_resume_prompt and not host.translation_fetch_job and not state.cleared
     and #state.jobs==0,'disconnect kept a live checkpoint action')
+
+package.loaded['weread.lib.web_authorization']={capture=function()
+    if state.no_web_grant then error('web_auth/invalid',0) end
+    return {revision=state.cookie or 'synthetic',scope={vid=state.vid or '900000',epoch=1}}
+end}
+package.loaded['weread.ui.web_renewal']={
+    run=function(target,options,callback)
+        state.renewals=(state.renewals or 0)+1
+        expect(options.expected_revision==(state.cookie or 'synthetic') and options.is_current(),
+            'renewal was not bound to the initiating authorization and page')
+        local request={host=target,guard=options.is_current,complete=callback}
+        state.renewal=request;return true,request
+    end,
+    cancel=function(target,request)
+        expect(state.renewal==request and request.host==target,'cancelled an unrelated renewal')
+        state.renewal_cancelled=true
+    end,
+    error_text=function(reason) return 'Renewal failed: '..reason end,
+}
+local function expired(target,mode,checkpoint)
+    state.run_error='book_reading/web_expired';state.checkpoint=checkpoint
+    expect(UI.start(target,mode,false),'expiry fixture did not begin the requested download')
+    local first=state.jobs[1]
+    if first.progress then first.progress(0);first.progress(30) end
+    local packet=first.task();first.callback(packet)
+    expect(packet.reason=='web_expired' and target.translation_fetch_job and state.renewal,
+        'confirmed expiry did not open one guarded renewal')
+    return packet
+end
+local function finish_renewal(receipt)
+    state.cookie='synthetic-renewed';state.run_error=nil;state.checkpoint=nil
+    state.renewal.complete(true,receipt or {revision=state.cookie})
+end
+host,deliver=fixture();host.library_db.open=function() end
+local checkpoint={book_id='900001',generation=string.rep('a',32)}
+local expired_packet=expired(host,true,checkpoint)
+local first=state.jobs[1];local paused_dialog=state.progress_dialog
+expect(paused_dialog.title=='Renewing WeRead login…','full-book renewal did not keep its progress dialog')
+first.progress(90);first.callback(expired_packet)
+expect(#state.progress_values==2 and state.renewals==1 and state.aborted==0 and state.released==0,
+    'late progress or response altered the pending renewal')
+finish_renewal()
+expect(#state.jobs==2 and state.progress_dialog==paused_dialog
+    and paused_dialog.title=='Download existing translations for full book','renewal did not resume the same job and progress dialog')
+state.jobs[2].progress(0);state.jobs[2].progress(30);state.jobs[2].progress(60)
+expect(table.concat(state.progress_values,',')=='0,30,60','reauthorizing regressed download progress')
+state.result={ok=true,chapter_uid='1',bytes=100,blocks=2,chapters=6,translated_chapters=4,matched=true,
+    target='/body/DocFragment[3]/body/p[1]',file_id=string.rep('b',64),resume_token=checkpoint}
+local outcome=state.jobs[2].task()
+expect(state.resume_choice==checkpoint,'retry did not bind to the checkpoint actually claimed by the first worker')
+deliver(2,outcome)
+expect(state.copies.__full and state.cleared==checkpoint and state.released==1 and state.aborted==0,
+    'renewed download did not finish its existing checkpoint')
+
+for _,mode in ipairs({false,'range',true}) do
+    host,deliver=fixture();host.library_db.open=function() end
+    expired(host,mode);finish_renewal()
+    expect(#state.jobs==2,'verified renewal did not retry the selected mode')
+    state.run_error='book_reading/web_expired';deliver(2,state.jobs[2].task())
+    expect(state.renewals==1 and not host.translation_fetch_job and state.aborted==1 and state.released==1 and not state.copies,
+        'a second 401 renewed again or published a partial output')
+    expect(not state.resume_choice and not state.cleared,'retry before checkpoint creation reused a different job')
+    expect(state.range_count==(mode=='range' and 3 or nil),'retry changed the requested chapter range')
+end
+for _,change in ipairs({'cancel','disconnect','page','account','revision','owner','suspend','deadline','unconfirmed'}) do
+    host=fixture();expired(host,false)
+    local waiting=state.renewal
+    if change=='cancel' then state.dismiss()
+    elseif change=='disconnect' then state.offline=true;UI.network_disconnected(host)
+    elseif change=='page' then state.location.page=2;UI.view_changed(host)
+    elseif change=='account' then state.account='different'
+    elseif change=='suspend' then host._weread_suspended=true;UI.view_changed(host)
+    elseif change=='deadline' then host.translation_fetch_job.started=os.time()-76
+    elseif change=='owner' then state.vid='900002';finish_renewal()
+    elseif change=='unconfirmed' then waiting.complete(false,'renewal_unconfirmed')
+    else finish_renewal({revision='different'}) end
+    expect(not waiting.guard(),'invalidated renewal still owned the reader')
+    waiting.complete(true,{revision='different'})
+    expect(#state.jobs==1 and not host.translation_fetch_job and not state.copies and state.aborted==1 and state.released==1,
+        change..' did not stop the retry or retained staged output')
+end
+host,deliver=fixture();state.worker_cookie='changed-in-worker';state.run_error='book_reading/web_expired';UI.start(host,'range')
+expect(not pcall(state.jobs[1].task),'worker rotated authentication before expiry but requested renewal')
+deliver(1,{error='worker_failed'});expect(not state.renewal and not host.translation_fetch_job,'credential mismatch started renewal')
+for _,reason in ipairs({'missing','limit','rate_limited','unavailable','business_error'}) do
+    host,deliver=fixture();UI.start(host);deliver(1,{ok=false,reason=reason})
+    expect(not state.renewal and not host.translation_fetch_job and not state.copies,reason..' started renewal')
+end
 print('translation_fetch_ui_spec: '..checks..' checks')

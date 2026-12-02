@@ -29,12 +29,15 @@ local function owner(host)
         scope=host.settings:get_auth_scope(),auth=WorkerSettings.fingerprint(host.settings),stat=info,
         mode=mode,location=location,source=source,doc_settings=host.ui.doc_settings}
 end
-local function current(host,o)
-    return o and host.ui and host.ui.document==o.document and o.document.file==o.file
+local function current_view(host,o)
+    return o and not host._weread_suspended and host.ui and host.ui.document==o.document and o.document.file==o.file
         and tostring(host:detectWeReadBook() or '')==o.book_id and host._reader_session_gen==o.session
         and host.library_db:accountKey()==o.account and host.settings:auth_scope_matches(o.scope)
-        and WorkerSettings.fingerprint(host.settings)==o.auth and same(stat(o.file),o.stat)
+        and same(stat(o.file),o.stat)
         and Context.same_location(o.location,Context.location(o.document,o.mode))
+end
+local function current(host,o)
+    return current_view(host,o) and WorkerSettings.fingerprint(host.settings)==o.auth
 end
 local function close_result(host)
     local dialog=host._translation_fetch_result;host._translation_fetch_result=nil
@@ -49,6 +52,7 @@ local function cancel_fetch(host)
     local job=host.translation_fetch_job;host.translation_fetch_job=nil
     if not job then return end
     if host.translation_fetch_worker then host.translation_fetch_worker:cancel() end
+    if job.renewal and job.renewal.request then require('weread.ui.web_renewal').cancel(host,job.renewal.request) end
     if job.output then job.output:abort() end
     if job.gate then job.gate:release() end
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
@@ -64,7 +68,7 @@ function M.view_changed(host)
     local generation=package.loaded['weread.ui.translation_generation'];if generation then generation.view_changed(host) end
     local annotations=package.loaded['weread.ui.translation_annotations'];if annotations then annotations.view_changed(host) end
     local job=host.translation_fetch_job
-    if job and not current(host,job.owner) then M.cancel(host) end
+    if job and not (job.renewal and current_view(host,job.owner) or current(host,job.owner)) then M.cancel(host) end
     if host._translation_resume_owner and not current(host,host._translation_resume_owner) then M.cancel(host) end
     if host._translation_fetch_owner and not current(host,host._translation_fetch_owner) then close_result(host) end
 end
@@ -303,6 +307,10 @@ local function success(host,o,output,result,full,cleanup_failed,range)
         end}
     host._translation_fetch_result=dialog;host._translation_fetch_owner=o;UIManager:show(dialog)
 end
+local function checkpoint_for(book_id,token)
+    return type(token)=='table' and token.book_id==book_id and type(token.generation)=='string'
+        and #token.generation==32 and token.generation:match('^[a-f0-9]+$')~=nil
+end
 function M.start(host,full,resume)
     local range=full=='range'
     full=full==true
@@ -357,41 +365,111 @@ function M.start(host,full,resume)
     local created,output=pcall(Output.create,directory,title,'epub_part')
     if not created or not output then gate:release();failed(host,false,full,false,range);return false end
     local input=input_for(o,book)
-    local job={owner=o,output=output,gate=gate,started=os.time(),online=true};host.translation_fetch_job=job
+    local job={owner=o,output=output,gate=gate,online=true};host.translation_fetch_job=job
     job.cancel=function() if host.translation_fetch_job==job then M.cancel(host) end end
-    if multiple then
-        local shown=pcall(function()
+    local function fail_download(missing,limit)
+        M.cancel(host);failed(host,missing,full,limit,range)
+    end
+    local download_title=_(range and 'Download existing translations for next chapters' or 'Download existing translations for full book')
+    local function show_download()
+        if multiple then
+            if job.busy then job.busy:setTitle(download_title);return end
             local dialog=require('weread.ui.download_dialog'):new{
-                title=_(range and 'Download existing translations for next chapters' or 'Download existing translations for full book'),
+                title=download_title,
                 description=_(range and 'Downloading the current and next two chapters, then checking the copy.'
                     or 'Downloading chapters and checking the completed copy. Completed chapters are saved when storage is available.'),
                 buttons={{{text=_('Cancel'),callback=job.cancel}}},
             }
             host:closeBusy();host.busy_message=dialog;job.busy=dialog;dialog:show()
-        end)
-        if not shown then M.cancel(host);failed(host,false,full,false,range);return false end
-    else
-        host:showBusy(_('Downloading existing translation…\nTap or press a key to cancel.'),job.cancel)
+        else
+            host:showBusy(_('Downloading existing translation…\nTap or press a key to cancel.'),job.cancel)
+        end
+        job.busy=host.busy_message
     end
-    job.busy=host.busy_message
     if not host.translation_fetch_worker then
         local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{scheduler=UIManager,codec=host.client} end)
-        if not ok then M.cancel(host);failed(host,false,full,false,range);return false end;host.translation_fetch_worker=worker
+        if not ok then fail_download();return false end;host.translation_fetch_worker=worker
     end
-    host.translation_fetch_worker.timeout=range and 300 or full and 3600 or 75
-    local launched,started=pcall(host.translation_fetch_worker.start,host.translation_fetch_worker,function(progress)
-        local capture=WorkerSettings.capture(host.settings)
-        local good,result=pcall(multiple and Fetch.run_book or Fetch.run,host.client,host.settings,input,output,progress,resume_store,resume==true,range and 3 or nil)
+    local worker,settings=host.translation_fetch_worker,host.settings
+    local timeout=range and 300 or full and 3600 or 75
+    local function within_deadline()
+        local elapsed=os.time()-job.started
+        return elapsed>=0 and elapsed<timeout
+    end
+    local function download(progress,resume_choice)
+        local capture=WorkerSettings.capture(settings)
+        local checkpoint
+        local good,result=pcall(multiple and Fetch.run_book or Fetch.run,host.client,settings,input,output,progress,resume_store,
+            resume_choice,range and 3 or nil,function(token) checkpoint=token end)
         if not good then
+            -- Cookie rotations in a worker are local until a verified download
+            -- succeeds. A 401 under changed credentials cannot renew the parent.
+            if result==Fetch.WEB_EXPIRED and WorkerSettings.fingerprint(settings)==o.auth then
+                return {ok=false,reason='web_expired',checkpoint=checkpoint}
+            end
             if multiple and (result=='translation_fetch/source_limit' or result=='translation_fetch/asset_limit'
                 or result=='translation_fetch/content_limit' or result=='translation_fetch/chapter_limit') then return {ok=false,reason='limit'} end
             error(result,0)
         end
         result.auth=capture();return result
-    end,function(result)
-        if host.translation_fetch_job~=job then return end
-        local age=os.time()-job.started
-        if not current(host,o) or age<0 or age>(range and 300 or full and 3600 or 75) then M.cancel(host);return end
+    end
+    local launch
+    local function renew(checkpoint)
+        if job.renewal_attempted or checkpoint and not (resume_store and checkpoint_for(input.book_id,checkpoint)) then
+            fail_download();return
+        end
+        local Auth=require('weread.lib.web_authorization')
+        local valid_original,original=pcall(Auth.capture,settings)
+        if not valid_original then fail_download();return end
+        job.renewal_attempted=true
+        local Renewal=require('weread.ui.web_renewal')
+        local recovery={started=os.time()};job.renewal=recovery
+        local function same_action()
+            local age=os.time()-recovery.started
+            return host.translation_fetch_job==job and job.renewal==recovery and host.settings==settings and host.busy_message==job.busy
+                and age>=0 and age<=180 and within_deadline() and current_view(host,o)
+        end
+        local function renewal_failed(reason)
+            M.cancel(host)
+            local message=Renewal.error_text(reason)
+            if not offer_saved(host,o,message) then host:showInfo(message) end
+        end
+        if multiple then
+            job.busy:setTitle(_('Renewing WeRead login…'))
+        else
+            host:showBusy(_('Renewing WeRead login…\nTap or press a key to cancel.'),job.cancel)
+            job.busy=host.busy_message
+        end
+        local called,started,request=pcall(Renewal.run,host,{
+            is_current=function() return same_action() and Link.available(host) end,
+            expected_revision=original.revision,
+        },function(ok,receipt)
+            if host.translation_fetch_job~=job or job.renewal~=recovery then return end
+            local live=same_action();job.renewal=nil
+            if not live then M.cancel(host);return end
+            if not ok then
+                if not Link.available(host) then M.network_disconnected(host)
+                elseif receipt=='session_changed' then M.cancel(host)
+                else renewal_failed(receipt) end
+                return
+            end
+            local verified,fresh=pcall(Auth.capture,settings)
+            if not verified or type(receipt)~='table' or receipt.revision~=fresh.revision
+                or fresh.scope.vid~=original.scope.vid or fresh.scope.epoch~=original.scope.epoch then
+                M.cancel(host);return
+            end
+            o.auth=WorkerSettings.fingerprint(settings)
+            if not Link.available(host) then M.network_disconnected(host);return end
+            launch(checkpoint or resume==true)
+        end)
+        if host.translation_fetch_job==job and job.renewal==recovery then
+            if called and started and request then recovery.request=request
+            else renewal_failed(called and request or 'renewal_unconfirmed') end
+        elseif called and started and request then
+            Renewal.cancel(host,request)
+        end
+    end
+    local function completed(result)
         local target=type(result)=='table' and result.target
         local number,tail
         if type(target)=='string' then number,tail=target:match('^/body/DocFragment%[(%d+)%](/body.*)$') end
@@ -419,16 +497,16 @@ function M.start(host,full,resume)
             or target~=nil and (not ordinal or ordinal<1 or ordinal>(multiple and result.chapters or 1) or #target>4096
                 or tail~='/body' and tail:sub(1,6)~='/body/' and tail:sub(1,6)~='/body.') then
             local missing=type(result)=='table' and result.reason=='missing'
-            local limit=type(result)=='table' and result.reason=='limit';M.cancel(host);failed(host,missing,full,limit,range);return
+            local limit=type(result)=='table' and result.reason=='limit';fail_download(missing,limit);return
         end
-        if result.auth and not WorkerSettings.merge(host.settings,o.auth,result.auth) then M.cancel(host);failed(host,false,full,false,range);return end
+        if result.auth and not WorkerSettings.merge(host.settings,o.auth,result.auth) then fail_download();return end
         o.auth=WorkerSettings.fingerprint(host.settings)
         local committed,published=pcall(publish,output,directory,title,result.bytes)
-        if not committed or not published then M.cancel(host);failed(host,false,full,false,range);return end
+        if not committed or not published then fail_download();return end
         local cleanup_failed=false
-        if resume_store and type(result.resume_token)=='table' and result.resume_token.book_id==input.book_id
-            and type(result.resume_token.generation)=='string' and #result.resume_token.generation==32
-            and result.resume_token.generation:match('^[a-f0-9]+$') then cleanup_failed=not resume_store:clear(result.resume_token) end
+        if resume_store and checkpoint_for(input.book_id,result.resume_token) then
+            cleanup_failed=not resume_store:clear(result.resume_token)
+        end
         job.output=nil;M.cancel(host)
         -- Keep an offline entry on the original document's existing sidecar;
         -- it never replaces its native bookmarks or current book cache path.
@@ -449,15 +527,35 @@ function M.start(host,full,resume)
         if not saved or not where then host:showInfo(_('The translated copy was saved, but its offline shortcut could not be saved. Check storage.')) end
         pcall(require('weread.ui.downloaded_translations').remember,host,o,output.path,result)
         success(host,o,output,result,full,cleanup_failed,range)
-    end,multiple and function(value)
-        if host.translation_fetch_job~=job then return end
-        if not current(host,o) or host.busy_message~=job.busy then M.cancel(host);return end
-        if type(value)=='number' and value%1==0 and value>=0 and value<=98
-            and value>(job.progress or -1) then
-            job.progress=value;job.busy:reportProgress(value)
-        end
-    end or nil)
-    if not launched or not started then M.cancel(host);failed(host,false,full,false,range);return false end
-    return true
+    end
+    launch=function(resume_choice)
+        local now=os.time();job.started=job.started or now
+        local elapsed=now-job.started
+        if elapsed<0 or elapsed>=timeout then fail_download();return false end
+        worker.timeout=timeout-elapsed
+        local shown=pcall(show_download)
+        if not shown then fail_download();return false end
+        local attempt={};job.attempt=attempt
+        local function active() return host.translation_fetch_job==job and job.attempt==attempt end
+        local called,started=pcall(worker.start,worker,function(progress) return download(progress,resume_choice) end,function(result)
+            if not active() then return end
+            job.attempt=nil
+            if host.settings~=settings or host.busy_message~=job.busy or not current(host,o) or not within_deadline() then
+                M.cancel(host);return
+            end
+            if not Link.available(host) then M.network_disconnected(host);return end
+            if type(result)=='table' and result.ok==false and result.reason=='web_expired' then renew(result.checkpoint)
+            else completed(result) end
+        end,multiple and function(value)
+            if not active() then return end
+            if not current(host,o) or host.busy_message~=job.busy then M.cancel(host);return end
+            if type(value)=='number' and value%1==0 and value>=0 and value<=98 and value>(job.progress or -1) then
+                job.progress=value;job.busy:reportProgress(value)
+            end
+        end or nil)
+        if (not called or not started) and active() then fail_download();return false end
+        return called and started==true
+    end
+    return launch(resume==true)
 end
 return M

@@ -32,7 +32,7 @@ def main():
                 payload=dict(credentials=dict(vid='12345678',accessToken='synthetic-access',
                     refreshToken='synthetic-refresh',deviceId='eink334691225'+'0'*19),book_id='42',uid='37',book_version=1,
                     source_sha256=hashlib.sha256(fixture.body('37').encode()).hexdigest(),
-                    search_token='Chapter 37 synthetic paragraph 0050',mock_endpoint='http://127.0.0.1:'+str(server.server_port),
+                    search_token='Chapter 37 synthetic paragraph 0050',catalog_total=3,mock_endpoint='http://127.0.0.1:'+str(server.server_port),
                     neighbor=dict(uid='38',source_sha256=hashlib.sha256(fixture.body('38').encode()).hexdigest(),
                                   search_token='Chapter 38 synthetic paragraph 0050'))
                 command=[sys.executable,str(REPO/'scripts/run_native_direct_owner.py'),'--koreader',str(args.koreader),
@@ -43,7 +43,7 @@ def main():
                 assert child.stdout.count(marker)==1
                 result=json.loads(child.stdout.split(marker,1)[1].splitlines()[0])
                 assert child.returncode==0 and result['result']=='PASS',result
-                assert all(result[key] is True for key in ('offline_search','offline_network_guard','profile_removed',
+                assert all(result[key] is True for key in ('offline_search','offline_catalog_coverage','offline_network_guard','profile_removed',
                     'credential_file_audit','installed_bytes_match','neighbor_offline_roundtrip'))
                 assert server.valid and not server.leaked and server.chapters==['37','38']
         print('PASS: installed offline search owner runner at both screen sizes')

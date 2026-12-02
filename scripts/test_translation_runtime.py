@@ -8,7 +8,7 @@ import threading
 from urllib.parse import urlsplit
 import zipfile
 import warnings
-from mock_weread import MockServer,prepare
+from mock_weread import MockServer, prepare, weread_e
 
 REPO=Path(__file__).resolve().parent.parent
 
@@ -28,6 +28,7 @@ def main():
     parser.add_argument('--annotations',action='store_true',help='exercise annotation copying into the full-book translation')
     parser.add_argument('--cross-chapter',action='store_true',help='exercise cross-chapter highlights and changed-selection rejection')
     parser.add_argument('--transient',action='store_true',help='inject one transient error during full-book download')
+    parser.add_argument('--renewal',action='store_true',help='renew after one explicit HTTP 401 and resume the selected download')
     parser.add_argument('--resume',action='store_true',help='interrupt and resume the full-book download in a new process')
     parser.add_argument('--disconnect',action='store_true',help='interrupt a held HTTP request using the KOReader disconnect event')
     parser.add_argument('--hash-storage',action='store_true',help='exercise KOReader hash-based metadata storage')
@@ -43,6 +44,11 @@ def main():
     if args.transient and not args.fetch_book: parser.error('--transient requires --fetch-book')
     if args.resume and (not args.fetch_book or args.transient or args.annotations): parser.error('--resume requires a separate --fetch-book scenario')
     if args.disconnect and not args.resume: parser.error('--disconnect requires --resume')
+    if args.renewal and (not (args.fetch or args.fetch_book or args.fetch_range) or args.transient or args.resume or args.annotations):
+        parser.error('--renewal requires a separate translation download scenario')
+    if args.renewal:
+        fault_path = '/web/book/chapter/e_0' if args.fetch_book else '/web/book/chapterInfos' if args.fetch_range else '/web/reader/'
+        server.control.update(match=fault_path, status=401, times=1, skip=2 if args.fetch_book else 0, web_renewal_mode='rotate')
     if args.resume:
         # Exercise KOReader's JSON-null sentinel in the persisted fingerprint.
         import mock_weread
@@ -101,6 +107,7 @@ def main():
         if args.annotations:env['WEREAD_TRANSLATION_ANNOTATIONS']='1'
         if args.cross_chapter:env['WEREAD_TRANSLATION_CROSS_CHAPTER']='1'
         if args.transient:env['WEREAD_TRANSLATION_TRANSIENT']='1'
+        if args.renewal:env['WEREAD_TRANSLATION_RENEWAL']='1'
         if args.disconnect:env['WEREAD_TRANSLATION_DISCONNECT']='1'
         if args.hash_storage:env['WEREAD_TRANSLATION_HASH_STORAGE']='1'
         if args.dir_storage:env['WEREAD_TRANSLATION_DIR_STORAGE']='1'
@@ -127,9 +134,22 @@ def main():
             assert b'forceRePaint failed' not in log.read_bytes(),'native repaint failed'
             if not (args.fetch or args.fetch_book or args.fetch_range):assert not server.events,'display core attempted network requests'
             else:
+                assert server.web_renewal_posts == int(args.renewal), 'unexpected Web renewal count'
                 for event in server.events:
                     path=event['path']
-                    assert (event['method']=='GET' and path.startswith('/web/reader/')) or (event['method']=='POST' and (path=='/web/book/chapterInfos' or path in ('/web/book/chapter/e_0','/web/book/chapter/e_1','/web/book/chapter/e_2','/web/book/chapter/e_3'))), 'translation fetch attempted an account mutation'
+                    read = ((event['method'] == 'GET' and path.startswith('/web/reader/')) or
+                        (event['method'] == 'POST' and path in ('/web/book/chapterInfos',
+                            '/web/book/chapter/e_0', '/web/book/chapter/e_1', '/web/book/chapter/e_2', '/web/book/chapter/e_3')))
+                    auth = args.renewal and ((event['method'], path) in (('POST','/web/login/renewal'),
+                        ('GET','/api/userInfo'), ('GET','/web/shelf/sync')))
+                    assert read or auth, 'translation fetch attempted an account mutation'
+                if args.renewal:
+                    faults = [(index, event) for index, event in enumerate(server.events) if event['status'] == 401]
+                    renewal = next(index for index, event in enumerate(server.events) if event['path'] == '/web/login/renewal')
+                    assert len(faults) == 1 and faults[0][0] < renewal and faults[0][1]['path'].startswith(fault_path)
+                    if args.fetch_book:
+                        reads = [event['encoded_chapter'] for event in server.events if event['path'] == '/web/book/chapter/e_0']
+                        assert reads[:7] == [weread_e(uid) for uid in (1,2,3,3,4,5,6)], 'completed chapters were fetched again'
         print(('PASS' if result.returncode==0 else 'FAIL')+': '+str(log))
         raise SystemExit(result.returncode)
     finally: server.server_close()

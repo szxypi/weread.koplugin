@@ -275,7 +275,12 @@ assert(progress_shot and #progress_updates>=3 and progress_updates[1]==0 and pro
 for i=2,#progress_updates do assert(progress_updates[i]>progress_updates[i-1],'native progress moved backwards') end
 local dialog=assert(plugin._translation_fetch_result,'full book copy not published')
 local record=assert(reader.doc_settings:readSetting('weread_translation_copies').__full)
-if resume_stage=='resume' then
+local renewed=os.getenv('WEREAD_TRANSLATION_RENEWAL')=='1'
+if renewed then
+    assert(plugin.web_renewal.store:read().phase=='done'
+        and plugin.settings:get('cookies').wr_skey=='XXXrenewed-native','full-book download did not verify and save renewed credentials')
+end
+if resume_stage=='resume' or renewed then
     local pending=require('weread.lib.translation_resume'):new(plugin.library_db,plugin.client,plugin.settings:get_auth_scope())
     local source=assert(Source.document_metadata(doc,'900001',nil,assert(require('weread.lib.source_dom').member(doc,
         require('weread.lib.source_context').location(doc,'page').xpointer)).render_path))
@@ -433,7 +438,8 @@ assert(saw_empty and not require('libs/libkoreader-lfs').attributes(partial),'em
 assert(bytes(path)==original and bytes(copy)==accepted and reader.doc_settings:readSetting('weread_translation_copies').__full.path==copy,
     'empty chapter replaced original or accepted copy')
 if transient then
-    for _,test in ipairs({{code=503,reads=4},{code=401,reads=3},{code=429,reads=3}}) do
+    for _,test in ipairs({{code=503,reads=4},{code=401,reads=3,reason='book_reading/web_expired'},
+        {code=403,reads=3},{code=429,reads=3,reason='download_read/rate_limited'}}) do
         core.run_book=function(client,...)
             local request,reads=client.request,0
             client.request=function(self,options)
@@ -444,7 +450,8 @@ if transient then
                 return request(self,options)
             end
             local ok,reason=pcall(run,client,...)
-            assert(not ok and reads==test.reads and tostring(reason):find('HTTP '..test.code,1,true),
+            assert(not ok and reads==test.reads and (test.reason and reason==test.reason
+                or not test.reason and tostring(reason):find('HTTP '..test.code,1,true)),
                 'persistent or unauthorized read retry was not bounded')
             return {ok=false,retry_guard=true}
         end

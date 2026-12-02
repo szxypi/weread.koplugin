@@ -192,7 +192,12 @@ function M.view_changed(host)
 end
 function M.network_disconnected(host)
     local job=host._chapter_link_job
-    if job and not job.dispatched then job.offline=true end
+    if not job or job.dispatched then return end
+    job.offline=true
+    -- An overlapping request can replace a queued download while a prefetch
+    -- is winding down. In that case the downloader has no callback to deliver.
+    local complete=job.download_callback
+    if complete and not host.downloader:hasRequest(complete) then complete(false,'reading_unavailable') end
 end
 local function fail(host,job,message)
     if host._chapter_link_job~=job then return end
@@ -399,7 +404,8 @@ local function download(host,job,result,book)
     local function callback(ok,reason)
         if job.download_callback~=callback then return end
         job.download_callback=nil
-        if not ok and (reason=='reading_unavailable' or not network_available(host)) then job.offline=true end
+        if not ok and (reason=='reading_unavailable' or reason=='network_unavailable' or reason=='offline'
+            or not network_available(host)) then job.offline=true end
         UI:scheduleIn(0.1,function()
             local refreshed=current_book(host,job,true)
             if not refreshed then return end
@@ -412,7 +418,7 @@ local function download(host,job,result,book)
     local ok,started=pcall(host.downloader.start,host.downloader,book,{chapter},'chapter',{
         single_chapter=true,silent_completion=true,offer_read=false,reading_cached_fallback=true,on_complete=callback,
         read_current=function()
-            return live(job) and same_view(host,job) and Open.stamp(job.path)==job.source_stamp
+            return job.download_callback==callback and live(job) and same_view(host,job) and Open.stamp(job.path)==job.source_stamp
                 and account(host)==job.owner and host.settings:auth_scope_matches(job.auth)
         end})
     if (not ok or not started) and job.download_callback==callback then fail(host,job) end

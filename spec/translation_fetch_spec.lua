@@ -91,6 +91,8 @@ for _,scenario in ipairs({'gateway','gateway502','gateway504','timeout','closed'
     if scenario=='gateway' or scenario=='gateway502' or scenario=='gateway504'
         or scenario=='timeout' or scenario=='closed' or scenario=='transport' then
         expect(ok and attempts==2 and result=='successful-response' and code==200,scenario..' did not recover cleanly')
+    elseif scenario=='unauthorized' then expect(not ok and result=='book_reading/web_expired' and attempts==1,
+        'auth transport status did not propagate without retry')
     elseif scenario=='other_error' then expect(not ok and attempts==1,'unexpected error was retried')
     else expect(ok and attempts==(scenario=='persistent' and 2 or 1) and code==(scenario=='persistent' and 503
         or scenario=='limited' and 429 or 401),scenario..' was retried unexpectedly') end

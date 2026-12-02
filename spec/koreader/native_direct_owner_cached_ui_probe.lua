@@ -53,10 +53,17 @@ for i,row in ipairs(rows) do
 end
 assert(index)
 local title=rows[index].title
-assert(menu.title_bar.left_button).callback()
+local tr=require('weread.lib.plugin_util').tr
+menu:onLeftButtonTap()
 local search=assert(menu._shelf_popup)
-search:setInputText(title~='' and title or require('weread.lib.plugin_util').tr('Untitled chapter'))
+if type(search.setInputText)~='function' then
+    local find=search.buttons[1][1];assert(find.text==tr('Find chapter'));find.callback()
+    wait(function() return menu._shelf_popup and type(menu._shelf_popup.setInputText)=='function' end)
+    search=menu._shelf_popup
+end
+search:setInputText(title~='' and title or tr('Untitled chapter'))
 search.buttons[1][2].callback()
+wait(function() return not host._chapter_title_search end)
 local item
 for _,row in ipairs(menu.item_table) do if row.chapter_index==index then item=row end end
 assert(item and item.select_enabled,'saved chapter search omitted the selected copy')

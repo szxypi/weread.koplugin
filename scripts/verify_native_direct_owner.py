@@ -168,6 +168,7 @@ def main(argv=None):
                 second=read(data,password(envelope,credentials['vid']),uid)
                 payload['neighbor']=dict(uid=uid,source_sha256=hashlib.sha256(second['source']).hexdigest(),
                     search_token=search_token(second['source']))
+                if args.offline_search:payload['catalog_total']=len(rows)
             if args.online_search:
                 phase='online_search_preflight'
                 payload['online_search']=prepare_online_search(web,sample['book_id'],str(chapter['uid']),native['source'])
@@ -199,6 +200,9 @@ def main(argv=None):
                                                  'quick_menu','quick_input','quick_results','reader','quick','input','results','confirm','switch','locate'}:
                     report['runner_stage']=result['probe_stage']
                 if type(result.get('probe_line')) is int and 0<=result['probe_line']<=10000:report['runner_line']=result['probe_line']
+                if result.get('prepare_status') in {'timeout','output_limit','missing_or_invalid_result',
+                        'invalid_result','invalid_path','invalid_neighbor'}:
+                    report['prepare_status']=result['prepare_status']
                 if result.get('preflight_last') in {'none','metadata','native_progress','shelf','statistics','config','feature',
                     'native_catalog','native_source','user','web_progress','web_catalog','reader','web_source'}:
                     report['preflight_last']=result['preflight_last']
@@ -278,7 +282,7 @@ def main(argv=None):
                 if args.neighbor:required|={'neighbor_matches','neighbor_offline_roundtrip','neighbor_missing_images'}
                 if args.copies:required|={'copies_offline_verified','copies_reader_positions'}
                 if args.image_refresh:required|={'image_refresh_verified','image_refresh_resumed','image_refresh_missing_before','image_refresh_missing_after'}
-                if args.offline_search:required.add('offline_search')
+                if args.offline_search:required|={'offline_search','offline_catalog_coverage'}
                 if args.online_search:required.add('online_search')
                 if args.online_missing:required.add('online_missing')
                 if (set(result)!=required or type(result['native_requests']) is not int or not 5<=result['native_requests']<=69
@@ -314,7 +318,7 @@ def main(argv=None):
                 if args.copies:report.update(copies_offline_verified=True,copies_reader_positions=True)
                 if args.image_refresh:report.update(image_refresh_verified=True,image_refresh_missing_before=result['image_refresh_missing_before'],
                     image_refresh_missing_after=result['image_refresh_missing_after'],image_refresh_resumed=True)
-                if args.offline_search:report['offline_search_verified']=True
+                if args.offline_search:report.update(offline_search_verified=True,offline_catalog_coverage_verified=True)
                 if args.online_search:report.update(online_search_verified=True,native_progress_unchanged=True)
                 if args.online_missing:report.update(missing_cancel_verified=True,missing_download_verified=True)
                 if args.compare_web_progress:report['web_position_unchanged']=True

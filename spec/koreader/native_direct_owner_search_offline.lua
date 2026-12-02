@@ -42,6 +42,13 @@ stage='input';wait(function() return host._native_direct_search and host._native
 local owner=host._native_direct_search;owner.input:setInputText(input.token);owner.input.buttons[1][2].callback()
 stage='results';wait(function() return owner.finished and not owner.job end)
 assert(owner.checked==2 and owner.unavailable==0)
+assert(owner.coverage and owner.coverage.total==input.catalog_total and owner.coverage.indexed==2)
+local util=require('weread.lib.plugin_util')
+local caption=util.T(util.tr('Indexed downloads cover %1 of %2 chapters in the saved catalog, with %3 still unindexed.'),
+    2,input.catalog_total,input.catalog_total-2)
+local shown=false
+for _,item in ipairs(owner.menu.item_table) do if item.text==caption then shown=true end end
+assert(shown,'catalog coverage is missing from the offline search list')
 local selected
 for _,value in ipairs(owner.value) do if value.entry.chapter_uid==input.uid then selected=value;break end end
 assert(selected,'verified chapter did not return a locatable hit')
@@ -57,4 +64,4 @@ local matches=assert(target.document:findAllText(input.token,false,0,64,false,0)
 for _,match in ipairs(matches) do if match.start and target.document:isXPointerInCurrentPage(match.start) then visible=true end end
 assert(visible,'independent text search did not find token on opened page')
 print('WEREAD_DIRECT_OWNER_SEARCH='..json.encode{ok=true,network_blocked=true,credentials_not_required=true,
-    installed_plugin=true,cross_chapter=true,independent_text=true})
+    installed_plugin=true,cross_chapter=true,independent_text=true,catalog_coverage=true})

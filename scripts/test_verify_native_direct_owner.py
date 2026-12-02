@@ -356,9 +356,11 @@ class NativeDirectOwnerTests(unittest.TestCase):
             offline_network_guard=True,web_coordinates=False,manual_time_blocked=True,credential_file_audit=True,
             installed_bytes_match=True,missing_images=0,warning_verified=True,neighbor_matches=True,
             neighbor_offline_roundtrip=True,neighbor_missing_images=0)
-        for checked,changed in ((False,False),(True,False),(True,True)):
-            if checked:result['offline_search']=True
-            child=SimpleNamespace(returncode=0,stdout=task.FRAME+json.dumps(result).encode()+b'\n')
+        for searched,covered,changed in ((False,False,False),(True,False,False),(True,True,False),(True,True,True)):
+            observed=dict(result)
+            if searched:observed['offline_search']=True
+            if covered:observed['offline_catalog_coverage']=True
+            child=SimpleNamespace(returncode=0,stdout=task.FRAME+json.dumps(observed).encode()+b'\n')
             calls=[]
             web=SimpleNamespace(cookies=SimpleNamespace(clear=lambda:None),set_cookie=lambda *_args:None,
                 verify_account=lambda:None,request=lambda stage,*_args:calls.append(stage) or {})
@@ -373,10 +375,12 @@ class NativeDirectOwnerTests(unittest.TestCase):
                 saved.return_value.load.return_value={'vid':'123','cookies':{'wr_skey':'private-token'}}
                 native.return_value.load.return_value={'vid':'123','accessToken':'private-token'}
                 code=task.main(['--saved-session','--neighbor','--offline-search','--compare-web-progress','--lua-command','runner'])
+            checked=searched and covered
             self.assertEqual(code,0 if checked and not changed else 1)
             self.assertEqual(calls,['progress_before','progress_after'] if checked else ['progress_before'])
             report=json.loads(output.getvalue())
             self.assertEqual(report.get('offline_search_verified'),True if checked and not changed else None)
+            self.assertEqual(report.get('offline_catalog_coverage_verified'),True if checked and not changed else None)
             self.assertNotIn('private',output.getvalue())
 
     def test_copy_check_requires_proof_and_unchanged_web_position(self):

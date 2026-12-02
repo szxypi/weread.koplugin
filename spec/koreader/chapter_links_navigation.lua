@@ -64,6 +64,7 @@ local saved_source,saved_target=bytes(path),bytes(target_path)
 local reader,origin,first_target,downloaded_path
 local history_count
 local receipts={}
+local delayed_prefetch,orphaned_link,queued_requests,queued_forward,queued_result
 local checkpoint_kind=os.getenv('WEREAD_TEST_CHAPTER_LINK_CHECKPOINT') or 'standard'
 local checkpoint_catalog_only=os.getenv('WEREAD_TEST_CHAPTER_LINK_CATALOG_ONLY')=='1'
 local illustrated=os.getenv('WEREAD_TEST_CHAPTER_LINK_ILLUSTRATIONS')=='1'
@@ -117,6 +118,13 @@ local function chapter_request_active()
         if url:find(shard,1,true) then return true end
     end
     return false
+end
+local function chapter_request_count()
+    local count=0
+    for _,row in ipairs(mock('/__state').totals) do
+        if row.path:find('/web/book/chapter/',1,true)==1 then count=count+row.count end
+    end
+    return count
 end
 local function current()
     reader=ReaderUI.instance
@@ -933,6 +941,37 @@ end,function()
         'online sync did not restore the full catalog context')
     receipts.full_context_restored_online=true
     assert(os.rename(native_path,native_path..'.held'))
+    local downloader=reader.weread.downloader
+    history_count,queued_forward=#reader.link.location_stack,#reader.link.forward_location_stack
+    queued_requests=chapter_request_count()
+    assert(downloader:start(book,{chapters[3]},'chapter',{single_chapter=true,prefetch=true,start_delay=60}))
+    delayed_prefetch=assert(downloader:getActivePrefetch())
+    tap(4)
+end,function()
+    local host=reader.weread
+    local downloader=host.downloader
+    local link=host._chapter_link_job
+    if not link or not link.download_callback then return false end
+    orphaned_link=link.download_callback
+    assert(delayed_prefetch.cancelled and downloader:hasRequest(orphaned_link),'the link never queued behind the prefetch')
+    assert(downloader:start(book,{chapters[3]},'chapter',{single_chapter=true,reading_cached_fallback=true,
+        on_complete=function(ok,reason) queued_result=not ok and reason end}))
+    assert(not downloader:hasRequest(orphaned_link),'the test did not replace the queued link')
+    offline=true;host:onNetworkDisconnected()
+    -- Release the deliberately delayed prefetch without waiting for its timer.
+    downloader:_applyPrefetchResult(delayed_prefetch)
+    offline=false
+    orphaned_link(true)
+end,function()
+    if not arrived(path) then return false end
+    local host=reader.weread
+    link_offer(host):onClose()
+    assert(queued_result=='reading_unavailable' and not host.downloader._active_job
+        and not host.downloader._pending_start and not host.downloader._scheduled_start)
+    assert(reader.rolling.xpointer==origin and #reader.link.location_stack==history_count
+        and #reader.link.forward_location_stack==queued_forward and chapter_request_count()==queued_requests,
+        'the replaced link changed its source, history or requests after reconnecting')
+    receipts.displaced_link_offers_saved_chapters=true
     mock('/__control',{match=shard,times=1,status=503,delay=6})
     history_count=#reader.link.location_stack
     tap(4)

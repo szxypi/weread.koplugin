@@ -345,6 +345,10 @@ assert(plugin.translation_fetch_job and plugin.translation_fetch_worker.job,'dow
 local heartbeat=false;UIManager:scheduleIn(.05,function() heartbeat=true end)
 pump(function() return not plugin.translation_fetch_job and heartbeat end)
 local dialog=assert(plugin._translation_fetch_result,'translated result absent')
+if os.getenv('WEREAD_TRANSLATION_RENEWAL')=='1' then
+    assert(plugin.web_renewal.store:read().phase=='done'
+        and plugin.settings:get('cookies').wr_skey=='XXXrenewed-native','translation did not verify and save renewed credentials')
+end
 UIManager:forceRePaint();Device.screen:shot(evidence..'/translation-fetch-result.png')
 local record=assert(reader.doc_settings:readSetting('weread_translation_copies')['1'])
 copy=record.path

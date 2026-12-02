@@ -369,6 +369,17 @@ function Downloader:isPromotedPrefetch(book, chapter)
     return false
 end
 
+-- A callback may still belong to a pending, scheduled or active request.
+function Downloader:hasRequest(on_complete)
+    if type(on_complete)~='function' then return false end
+    local pending = self._pending_start
+    local scheduled = self._scheduled_start and self._scheduled_start.pending
+    local active = self._active_job
+    return pending~=nil and pending.options.on_complete==on_complete
+        or scheduled~=nil and scheduled.options.on_complete==on_complete
+        or active~=nil and active.on_complete==on_complete and not active.completion_notified
+end
+
 -- Revoke a caller's queued or active foreground request without touching others.
 function Downloader:cancelRequest(on_complete, reason)
     local pending = self._pending_start

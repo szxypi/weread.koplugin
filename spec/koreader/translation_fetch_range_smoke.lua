@@ -99,6 +99,10 @@ choose('Download existing translations for next chapters')
 assert(plugin.translation_fetch_job and plugin.busy_message and plugin.busy_message.progress_bar)
 pump(function() return not plugin.translation_fetch_job end)
 local result=assert(plugin._translation_fetch_result)
+if os.getenv('WEREAD_TRANSLATION_RENEWAL')=='1' then
+    assert(plugin.web_renewal.store:read().phase=='done'
+        and plugin.settings:get('cookies').wr_skey=='XXXrenewed-native','range did not verify and save renewed credentials')
+end
 local entries=assert(reader.doc_settings:readSetting('weread_translation_copies'))
 local record=assert(entries.__range_2);copy=record.path
 assert(entries.__range_3.path==copy and entries.__range_4.path==copy and not entries.__full and not entries.__range_5)

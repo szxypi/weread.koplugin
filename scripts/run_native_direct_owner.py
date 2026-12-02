@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -50,6 +51,9 @@ def main(argv=None):
         raw=sys.stdin.buffer.read(65537)
         if len(raw)>65536:raise ValueError('input_limit')
         payload=json.loads(raw);repo=Path(__file__).resolve().parent.parent
+        if args.offline_search and (type(payload.get('catalog_total')) is not int or not 2<=payload['catalog_total']<=20000):
+            raise ValueError('catalog_total')
+        if not args.offline_search and 'catalog_total' in payload:raise ValueError('catalog_total')
         if args.online_search and not synthetic_endpoint_allowed(payload,payload.get('mock_endpoint')):
             raise ValueError('synthetic_endpoint')
         with tempfile.TemporaryDirectory(prefix='weread-native-direct-owner-',dir='/dev/shm') as temporary:
@@ -65,9 +69,21 @@ def main(argv=None):
             probe='native_direct_owner_ui_probe.lua' if args.ui else 'native_direct_owner_probe.lua'
             prepare=dict(payload,plugin_home=plugin_home,simulate_missing_images=args.image_refresh)
             phase='prepare'
-            code,out,repaint=run_child([str(runtime/'luajit'),str(repo/'spec/koreader'/probe),str(plugin)],
-                                       env,json.dumps(prepare,ensure_ascii=False).encode(),runtime,timeout=180)
-            result=line(out,b'WEREAD_DIRECT_OWNER=')
+            command=[str(runtime/'luajit'),str(repo/'spec/koreader/native_direct_owner_error_guard.lua'),
+                     str(plugin),str(repo/'spec/koreader'/probe)]
+            try:
+                code,out,repaint=run_child(command,env,json.dumps(prepare,ensure_ascii=False).encode(),runtime,timeout=180)
+            except subprocess.TimeoutExpired:
+                report['prepare_status']='timeout'
+                raise
+            if code:
+                match=re.search(rb'(?m)^WEREAD_DIRECT_OWNER_ERROR=([0-9]{1,5})$',out)
+                if match:report['probe_line']=int(match.group(1))
+            try:
+                result=line(out,b'WEREAD_DIRECT_OWNER=')
+            except (ValueError,TypeError):
+                report['prepare_status']='output_limit' if len(out)>65536 else 'missing_or_invalid_result'
+                raise
             if not result.get('ok'):
                 if type(result.get('requests')) is int and 0<=result['requests']<=69:
                     report['native_requests_before_stop']=result['requests']
@@ -81,14 +97,19 @@ def main(argv=None):
             if code or repaint or set(result)!=fields or result['source_matches'] is not True \
                     or type(result['requests']) is not int or not 5<=result['requests']<=69 \
                     or type(result['missing_images']) is not int or not 0<=result['missing_images']<=64:
+                report['prepare_status']='invalid_result'
                 raise ValueError('native_result')
             path=Path(result['path'])
-            if not path.is_file() or profile not in path.parents:raise ValueError('native_path')
+            if not path.is_file() or profile not in path.parents:
+                report['prepare_status']='invalid_path'
+                raise ValueError('native_path')
             if args.neighbor:
                 neighbor_path=Path(result['neighbor_path'])
                 if (not neighbor_path.is_file() or profile not in neighbor_path.parents or neighbor_path==path
                         or result['neighbor_source_matches'] is not True or type(result['neighbor_missing_images']) is not int
-                        or not 0<=result['neighbor_missing_images']<=64):raise ValueError('neighbor_path')
+                        or not 0<=result['neighbor_missing_images']<=64):
+                    report['prepare_status']='invalid_neighbor'
+                    raise ValueError('neighbor_path')
             phase='offline_first'
             offline=json.dumps(dict(path=str(path),token=payload['search_token'],uid=payload['uid'],book_id=payload['book_id'],
                                     missing_images=result['missing_images'],plugin_home=plugin_home,required_images=args.require_images),
@@ -180,7 +201,7 @@ def main(argv=None):
                 if args.offline_search:
                     phase='offline_search'
                     search_input=json.dumps(dict(first=str(path),second=str(neighbor_path),vid=payload['credentials']['vid'],
-                        uid=payload['uid'],token=payload['search_token']),ensure_ascii=False).encode()
+                        uid=payload['uid'],token=payload['search_token'],catalog_total=payload['catalog_total']),ensure_ascii=False).encode()
                     code,out,repaint=run_child([str(runtime/'luajit'),str(repo/'spec/koreader/native_direct_owner_error_guard.lua'),
                                                 str(repo),str(repo/'spec/koreader/native_direct_owner_search_offline.lua')],
                                                env,search_input,runtime,timeout=240)
@@ -190,7 +211,8 @@ def main(argv=None):
                         stage=re.search(rb'(?m)^WEREAD_DIRECT_SEARCH_STAGE=(reader|quick|input|results|switch|locate)$',out)
                         if stage:report['probe_stage']=stage.group(1).decode()
                     if code or repaint or line(out,b'WEREAD_DIRECT_OWNER_SEARCH=')!=dict(ok=True,network_blocked=True,
-                            credentials_not_required=True,installed_plugin=True,cross_chapter=True,independent_text=True):
+                            credentials_not_required=True,installed_plugin=True,cross_chapter=True,independent_text=True,
+                            catalog_coverage=True):
                         raise ValueError('offline_search')
                 if args.online_search:
                     phase='online_search'
@@ -276,7 +298,7 @@ def main(argv=None):
             if args.copies:report.update(copies_offline_verified=True,copies_reader_positions=True)
             if args.image_refresh:report.update(image_refresh_verified=True,image_refresh_missing_before=result['missing_images'],
                 image_refresh_missing_after=0,image_refresh_resumed=True)
-            if args.offline_search:report['offline_search']=True
+            if args.offline_search:report.update(offline_search=True,offline_catalog_coverage=True)
             if args.online_search:report['online_search']=True
             if args.online_missing:report['online_missing']=True
     except (Exception,KeyboardInterrupt):report['phase']=phase

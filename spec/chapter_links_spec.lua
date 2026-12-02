@@ -111,6 +111,7 @@ local function setup()
         function host:closeBusy() self.busy_message=nil end
         function host:showTransientInfo(message) state.messages=state.messages+1;state.message=message end
         host.downloader={cancelRequest=function() state.cancels=state.cancels+1 end,
+            hasRequest=function(_self,callback) return not state.displaced_download and callback==state.download_callback end,
             start=function(_self,_book,chapters,suffix,options)
                 expect(chapters[1].chapterUid==2 and suffix=='chapter' and options.single_chapter and options.silent_completion and not options.offer_read,'existing single chapter producer not used')
                 state.downloads=state.downloads+1;state.download_options=options
@@ -252,7 +253,7 @@ workers[1].callback({kind='needs_download',target_uid='2'})
 expect(state.downloads==1 and state.messages==1,'unverified download was blindly retried')
 host,state,book,click=setup();click();state.disconnected=true;workers[1].callback({kind='needs_download',target_uid='2'})
 expect(state.downloads==0 and state.messages==1 and not host._chapter_link_job,'lost Wi-Fi started a download')
-for _,outage in ipairs({'disconnect','service','during_start'}) do
+for _,outage in ipairs({'disconnect','service','during_start','network_completion','offline_completion'}) do
     host,state,book,click,ready=setup();book.cached_chapters['2']=nil
     click();state.start_outage=outage=='during_start';state.download_started=not state.start_outage
     workers[1].callback({kind='needs_download',target_uid='2'})
@@ -262,13 +263,41 @@ for _,outage in ipairs({'disconnect','service','during_start'}) do
     if outage=='disconnect' then
         state.disconnected=true;M.network_disconnected(host);state.disconnected=false
     end
-    if outage~='during_start' then download(false,'reading_unavailable') end
+    if outage~='during_start' then
+        download(false,outage=='network_completion' and 'network_unavailable'
+            or outage=='offline_completion' and 'offline' or 'reading_unavailable')
+    end
     download(true);pump()
     expect(state.worker_starts==2 and state.opens==0 and state.cancels==0,
         outage..' did not reverify the saved chapter exactly once')
     workers[1].callback(ready())
     expect(state.opens==1 and state.applied and state.downloads==1 and not host._chapter_link_job,
         outage..' did not open the verified target')
+end
+for _,outcome in ipairs({'saved','unavailable','new_link'}) do
+    host,state,book,click,ready=setup();book.cached_chapters['2']=nil
+    click();workers[1].callback({kind='needs_download',target_uid='2'})
+    local callback=assert(state.download_callback)
+    state.displaced_download=true
+    M.network_disconnected(host)
+    expect(not state.download_options.read_current(),'a displaced request could still start after disconnect')
+    M.network_disconnected(host);callback(true)
+    if outcome=='saved' then book.cached_chapters['2']='/b.epub' end
+    if outcome=='new_link' then
+        host.ui.document.page=2;M.view_changed(host);click()
+        local new_request=host._chapter_link_job
+        pump()
+        expect(host._chapter_link_job==new_request and state.worker_starts==2 and state.opens==0 and state.messages==0,
+            'late completion displaced a new link after the page changed')
+    else
+        pump()
+        expect(state.worker_starts==2 and state.downloads==1 and state.opens==0,
+            'a displaced request did not run exactly one saved chapter lookup')
+        workers[1].callback(outcome=='saved' and ready() or {kind='needs_download',target_uid='2'})
+        expect(not host._chapter_link_job and state.downloads==1 and (outcome=='saved' and state.applied
+            or outcome=='unavailable' and state.opens==0 and state.messages==1),
+            'a displaced request failed to open the verified target or report a missing copy')
+    end
 end
 host,state,book,click=setup();click();M.network_disconnected(host)
 workers[1].callback({kind='needs_download',target_uid='2'})
