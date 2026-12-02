@@ -434,6 +434,24 @@ if input.mode:find('^selection_direct') then
                     elseif input.mode~='selection_direct_thought_web_index_changed' then
                         owner.editor.input:setInputText('Synthetic private thought')
                     end
+                    if input.mode=='selection_direct_thought_autosave_crash' then
+                        local backup=require('weread.lib.thought_recovery_store'):new(host.settings.data_dir,host.library_db:accountKey())
+                        local journal=require('weread.lib.thought_edit_store'):new(host.library_db,host.client)
+                        local editor=owner.editor.input
+                        assert(not backup:exists() and #assert(journal:drafts())==0)
+                        editor:setInputText(restart_draft_text())
+                        local limit=socket.gettime()+3
+                        wait(function() return socket.gettime()>=limit end)
+                        local previews=assert(backup:previews());assert(#previews==1)
+                        local slot=assert(backup:read(previews[1]))
+                        assert(slot.reference_id==owner.reference.bookmarkId and slot.base_hash==owner.editor.base_hash
+                            and slot.content==editor:getInputText() and #assert(journal:drafts())==0)
+                        assert(Reader.instance==reader and owner.editor.input==editor)
+                        print('WEREAD_POSITION_READER='..json.encode{ok=true,mode=input.mode});io.flush()
+                        require('ffi/posix_h')
+                        local ffi=require('ffi');ffi.C.kill(ffi.C.getpid(),9)
+                        error('forced stop failed')
+                    end
                     if input.mode=='selection_direct_thought_checkpoint_exit' then
                         local Recovery=require('weread.lib.thought_recovery_store')
                         local backup=Recovery:new(host.settings.data_dir,host.library_db:accountKey())

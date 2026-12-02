@@ -61,7 +61,8 @@ end
 
 function M:openReaderChapter(book, chapter, options)
     options=options or {}
-    local cached_only=options.cached_only or self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable()
+    local offline_guard=options.cached_only_current or require('weread.ui.reader_adjacent').offline_guard(self)
+    local cached_only=options.cached_only or offline_guard()
     local Scope=require('weread.lib.reader_progress_context')
     local viewport=Scope.capture(self)
     local function picker_current()
@@ -102,6 +103,7 @@ function M:openReaderChapter(book, chapter, options)
     end
     return self:openChapter(book, chapter, nil, {
         cached_only = cached_only,
+        cached_only_current = offline_guard,
         preserve_catalog = options.preserve_catalog,
         background = true,
         is_current = chapter_current,

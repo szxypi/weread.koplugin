@@ -44,6 +44,87 @@ return function(reader,host,id,saved_path,format,scenario,pump,clean,set_offline
     local pending=assert(record.pending_upload_position)
     assert(tostring(pending.chapter_uid)=='4')
     local before=mock('/__state')
+    if scenario=='cache-check' then
+        local Event=require('ui/event')
+        local Open=require('weread.ui.cached_chapter_open')
+        local start=Open.start
+        local disconnect,connect=host.onNetworkDisconnected,host.onNetworkConnected
+        local drop_events,join_events=0,0
+        function host:onNetworkDisconnected()
+            drop_events=drop_events+1
+            return disconnect(self)
+        end
+        function host:onNetworkConnected()
+            join_events=join_events+1
+            return connect(self)
+        end
+        local function quick_previous()
+            assert(host:onShowWeReadQuickMenu())
+            pump(function() return not host._cached_chapter_open end)
+            UI:forceRePaint()
+            assert(UI:getTopmostVisibleWidget():getButtonById('previous_chapter')):onTapSelectButton()
+        end
+        local function chapter_end()
+            local action=G_reader_settings:readSetting('end_document_action')
+            G_reader_settings:saveSetting('end_document_action','next_file')
+            reader.rolling:onGotoPage(reader.document:getPageCount())
+            reader.rolling:onGotoViewRel(1)
+            if action then G_reader_settings:saveSetting('end_document_action',action)
+            else G_reader_settings:delSetting('end_document_action') end
+        end
+        local function interrupt(phase,action)
+            clean(reader)
+            local intent=host._chapter_open_intent
+            local anchor,at_page
+            Open.start=function(owner,parent,current,task,done,options)
+                local message=options and options.message
+                local order_check=message==tr('Checking chapter order…\nTap or press a key to cancel.')
+                local chapter_check=not message and intent~=host._chapter_open_intent
+                if owner~=host or not (phase=='order' and order_check or phase=='chapter' and chapter_check) then
+                    return start(owner,parent,current,task,done,options)
+                end
+                Open.start=start
+                local started=start(owner,parent,current,task,done,options)
+                assert(started and owner._cached_chapter_open,'fixture did not start the intended local worker')
+                anchor,at_page=reader.document:getXPointer(),reader:getCurrentPage()
+                set_offline(true);reader:handleEvent(Event:new('NetworkDisconnected'))
+                set_offline(false);reader:handleEvent(Event:new('NetworkConnected'))
+                return started
+            end
+            action()
+            pump(function() return at_page and (host._saved_chapter_menu or host._reading_download_confirmation) end)
+            assert(not host._reading_download_confirmation and host._saved_chapter_menu,
+                'a reconnect revived the online action after the '..phase..' check')
+            assert(Reader.instance==reader and reader:getCurrentPage()==at_page and reader.document:getXPointer()==anchor,
+                'fallback moved the reader before explicit selection')
+            assert(not host.downloader._active_job and requests(mock('/__state'))==requests(before),
+                'local fallback started a network request')
+        end
+        accept_download(false)
+        interrupt('order',chapter_end)
+        interrupt('chapter',quick_previous)
+        assert(drop_events==2 and join_events==2,'the reader did not receive the KOReader connectivity events')
+        clean(reader)
+        quick_previous()
+        pump(function() return host._reading_download_confirmation end)
+        UI:close(host._reading_download_confirmation.dialog)
+        assert(not host.downloader._active_job and requests(mock('/__state'))==requests(before),
+            'a new online action downloaded without explicit confirmation')
+        host.onNetworkDisconnected,host.onNetworkConnected=disconnect,connect
+        assert(host:showEndOfBookDialog(id,nil,{subtitle=tr('Chapter unavailable offline')}))
+        pump(function() return host._saved_chapter_menu end)
+        local picker=host._saved_chapter_menu
+        local saved
+        for _,item in ipairs(picker.item_table) do if item.chapter_id=='2' then saved=item;break end end
+        set_offline(true)
+        picker:onMenuSelect(assert(saved,'the saved list omitted the available chapter'))
+        pump(function() return Reader.instance and Reader.instance.document.file==saved_path end)
+        assert(requests(mock('/__state'))==requests(before),'reading the saved chapter attempted HTTP')
+        set_offline(false)
+        accept_download(true)
+        print('PASS: standard chapter check and chapter-end order check keep the local fallback after reconnect')
+        return
+    end
     if scenario=='catalog-selection' then
         clean(reader)
         local scope=assert(host.settings:get_auth_scope())

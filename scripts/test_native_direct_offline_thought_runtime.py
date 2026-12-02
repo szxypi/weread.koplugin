@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Installed native ReaderUI: offline selection draft and online source recheck."""
-import argparse,json,os,sqlite3,subprocess,tempfile,threading
+import argparse,json,os,signal,sqlite3,subprocess,tempfile,threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs,urlsplit
@@ -23,7 +23,7 @@ class DisconnectHandler(Handler):
         super().dispatch()
 
 
-def run(runtime,plain_text=False,unindexed=False,alternate_source=False):
+def run(runtime,plain_text=False,unindexed=False,alternate_source=False,autosave_only=False):
     server=ThreadingHTTPServer(('127.0.0.1',0),DisconnectHandler)
     server.plain_text=plain_text
     server.unindexed_native_catalog=unindexed
@@ -58,10 +58,22 @@ def run(runtime,plain_text=False,unindexed=False,alternate_source=False):
                         server.mode=mode;server.calls=[]
                         child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_position_reader_probe.lua')],
                             input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
-                        result=frame(child,'WEREAD_POSITION_READER=');assert result['ok'] and result['mode']==mode
+                        marker='WEREAD_POSITION_READER='
+                        if mode=='selection_direct_thought_autosave_crash':
+                            assert child.returncode==-signal.SIGKILL,child.stdout[-4000:]+child.stderr[-4000:]
+                            result=json.loads(child.stdout.rsplit(marker,1)[1])
+                        else:
+                            result=frame(child,marker)
+                        assert result['ok'] and result['mode']==mode
                         if offline or credential_state:assert not server.calls,'local draft requested network'
                         assert server.valid and not server.leaked
                         return list(server.calls)
+                    if autosave_only:
+                        reader('selection_direct_thought_autosave_crash',True,credential_state='missing_native')
+                        reader('selection_direct_recover_after_restart',True,credential_state='missing_native')
+                        print(json.dumps(dict(result='PASS',width=width,height=height,autosave_restart=True,
+                                              offline_requests=0,synthetic_only=True)),flush=True)
+                        continue
                     if alternate_source:
                         alternate=Path(prepared['second'])
                         alternate_archive=alternate.read_bytes()
@@ -190,5 +202,6 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--koreader',type=Path,required=True)
     parser.add_argument('--txt',action='store_true')
     parser.add_argument('--unindexed',action='store_true')
-    parser.add_argument('--alternate-source',action='store_true');args=parser.parse_args()
-    run(args.koreader.resolve(),args.txt,args.unindexed,args.alternate_source)
+    parser.add_argument('--alternate-source',action='store_true')
+    parser.add_argument('--autosave-only',action='store_true');args=parser.parse_args()
+    run(args.koreader.resolve(),args.txt,args.unindexed,args.alternate_source,args.autosave_only)

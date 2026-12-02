@@ -4479,9 +4479,15 @@ function M:openChapter(book, chapter, on_downloaded, options)
         self:downloadChapterAndRead(book,chapter,complete,current,confirmation_text,network_unavailable)
     end
     local cached_only=options and options.cached_only
+    local function only_cached()
+        if not cached_only and options and options.cached_only_current then
+            cached_only=options.cached_only_current()
+        end
+        return cached_only
+    end
     local function unavailable(callback)
         if not current() then return false end
-        if callback and (cached_only or not require('weread.lib.network_link').available(self)) then
+        if callback and (only_cached() or not require('weread.lib.network_link').available(self)) then
             return callback()
         end
         self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
@@ -4489,7 +4495,7 @@ function M:openChapter(book, chapter, on_downloaded, options)
     end
     local function after_cache_miss(result)
         if not current() then return false end
-        if cached_only then
+        if only_cached() then
             return unavailable(options.on_cache_miss)
         elseif network_unavailable and self.isNetworkLinkAvailable and not self:isNetworkLinkAvailable() then
             return network_unavailable()
@@ -4499,10 +4505,17 @@ function M:openChapter(book, chapter, on_downloaded, options)
             return download()
         end
     end
-    local function finish(result)
+    local read_in_background
+    local function finish(result,checked_offline)
         if type(result)~='table' or result.error or result.changed
             or background and result.path and (not result.stamp or loader.stamp(result.path)~=result.stamp) then
             return unavailable(options and options.on_cache_invalid)
+        end
+        if background and only_cached() and not checked_offline then
+            -- The online check can accept a legacy file with weaker evidence.
+            -- Check it once under the offline rules before offering it.
+            if not current() then return false end
+            return read_in_background(true)
         end
         if result.checkpoints then
             local candidates=result.checkpoints
@@ -4510,7 +4523,7 @@ function M:openChapter(book, chapter, on_downloaded, options)
             return require('weread.ui.checkpoint_reading').open(self,book,chapter_id,candidates,current,{
                 owner=options.owner,preserve_catalog=options.preserve_catalog,
                 remember_selection=cached_only,
-                on_unavailable=function() return finish(result) end,
+                on_unavailable=function() return finish(result,checked_offline) end,
                 on_cancel=options.on_cache_cancel,on_stale=options.on_cache_cancel,
             })
         elseif result.proof then
@@ -4530,11 +4543,10 @@ function M:openChapter(book, chapter, on_downloaded, options)
             and options.try_cached_alternative(function() return after_cache_miss(result) end) then return true end
         return after_cache_miss(result)
     end
-    if background then
-        if self._read_resume_token then require('weread.ui.read_resume').cancel(self) end
+    read_in_background=function(check_offline)
         return loader.start(self,options.owner,current,function()
-            local version=cached_only and options.exact_version or nil
-            local result=resolve_chapter_file(self,book,chapter_uid,file,cached_only,loader.stamp,version)
+            local version=check_offline and options.exact_version or nil
+            local result=resolve_chapter_file(self,book,chapter_uid,file,check_offline,loader.stamp,version)
             if scope and not options.skip_checkpoint and not result.changed then
                 local Checkpoint=require('weread.ui.checkpoint_reading')
                 if not result.path then
@@ -4545,9 +4557,14 @@ function M:openChapter(book, chapter, on_downloaded, options)
                 end
             end
             return result
-        end,finish,{on_cancel=options.on_cache_cancel,on_stale=options.on_cache_cancel})
+        end,function(result) return finish(result,check_offline) end,
+            {on_cancel=options.on_cache_cancel,on_stale=options.on_cache_cancel})
     end
-    return finish(resolve_chapter_file(self,book,chapter_uid,file,cached_only))
+    if background then
+        if self._read_resume_token then require('weread.ui.read_resume').cancel(self) end
+        return read_in_background(only_cached())
+    end
+    return finish(resolve_chapter_file(self,book,chapter_uid,file,only_cached()))
 end
 
 -- Open a chapter selected by cloud-progress resolution. Unlike ordinary

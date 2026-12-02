@@ -971,6 +971,7 @@ function M:onNetworkConnected()
 end
 
 function M:onNetworkDisconnected()
+    local adjacent=package.loaded['weread.ui.reader_adjacent'];if adjacent then adjacent.network_disconnected(self) end
     if self.onShelfCoversDisconnected then self:onShelfCoversDisconnected() end
     personal_action(self,'network_disconnected')
     local note_request=package.loaded['weread.ui.cloud_note_request'];if note_request then note_request.network_disconnected(self) end

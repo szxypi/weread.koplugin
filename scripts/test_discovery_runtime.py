@@ -36,7 +36,7 @@ def main():
                         help='Check local reading fallback after a stalled catalog or failed login renewal')
     parser.add_argument('--resume-network-disconnect', action='store_true',
                         help='Verify that disconnect stops in-flight home and shelf resume requests')
-    parser.add_argument('--reader-chapter-recovery', choices=('confirmation', 'disconnect', 'renewal', 'catalog-timeout', 'catalog-selection'),
+    parser.add_argument('--reader-chapter-recovery', choices=('confirmation', 'disconnect', 'renewal', 'catalog-timeout', 'catalog-selection', 'cache-check'),
                         help='Verify saved chapters remain available after a reader chapter request fails')
     parser.add_argument('--guest-login-read',action='store_true',help='Exercise guest public search through synthetic QR login into the native reader')
     parser.add_argument('--guest-hold-login-read',action='store_true',help='Exercise guest book hold through synthetic QR login into the native reader')

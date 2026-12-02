@@ -9,6 +9,7 @@ local CloudRequest=require('weread.ui.cloud_note_request')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local DRAFT_RESULT_LIMIT=6*Contract.MAX_CONTENT+8192 -- JSON escaping and bounded draft metadata.
+local AUTOSAVE_DELAY=2
 local RECOVERY_SAVED='Recovery copy saved. Open Local thought drafts to recover the text.'
 local DELETION_TITLE='Thought deletion request'
 -- Reserve a slot while input is open, so closing a widget can always keep its
@@ -42,6 +43,17 @@ local function recovery_store(ctx)
     end
     return ctx.recovery_store
 end
+local function clear_checkpoint(slot)
+    slot.content,slot.id,slot.revision,slot.checkpoint_text,slot.autosaved=nil,nil,nil,nil,nil
+end
+
+local function clear_reverted_input(ctx)
+    local slot=ctx.recovery_slot
+    if slot and slot.autosaved and local_current(ctx) and recovery_store(ctx):remove(slot) then
+        clear_checkpoint(slot)
+    end
+end
+
 local function save(ctx,text)
     if not Contract.valid_content(text) then return false,'invalid_content' end
     if not local_current(ctx) then return false end
@@ -53,12 +65,12 @@ local function save(ctx,text)
     if not draft then return false end
     ctx.draft,ctx.text,ctx.saved_input=draft,text,text
     if checkpoint then recovery_store(ctx):remove(checkpoint) end
-    if slot then slot.content=nil;slot.id=nil;slot.revision=nil;slot.checkpoint_text=nil end
+    if slot then clear_checkpoint(slot) end
     if ctx.draft_only or ctx.reference.selection then drafts_changed(ctx.host,book_id) end
     return true
 end
 local function save_input_changes(ctx,text)
-    if text==ctx.saved_input then return true end
+    if text==ctx.saved_input then clear_reverted_input(ctx);return true end
     return save(ctx,text)
 end
 local function checkpoint_recovery(ctx,text,reason)
@@ -77,6 +89,33 @@ local function checkpoint_recovery(ctx,text,reason)
     slot.content=nil
     return true
 end
+local function cancel_autosave(ctx)
+    if not ctx.autosave then return end
+    UI:unschedule(ctx.autosave)
+    ctx.autosave=nil
+end
+
+-- Persist an independent recovery copy once typing settles. The normal draft
+-- save still checks the original draft version and records recovery receipts.
+local function queue_autosave(ctx,input)
+    cancel_autosave(ctx)
+    local function run()
+        if ctx.autosave~=run then return end
+        ctx.autosave=nil
+        if ctx.suspended or ctx.host._weread_suspended or ctx.close_prompt or not alive(ctx)
+            or ctx.input~=input or not Popup.current(ctx.owner.menu,input) or not local_current(ctx) then return end
+        local text=input:getInputText()
+        local slot=ctx.recovery_slot
+        if text==ctx.saved_input then
+            clear_reverted_input(ctx)
+        elseif text~=slot.checkpoint_text and Contract.valid_content(text) and checkpoint_recovery(ctx,text) then
+            slot.autosaved=true
+        end
+    end
+    ctx.autosave=run
+    UI:scheduleIn(AUTOSAVE_DELAY,run)
+end
+
 local function save_on_close(ctx,input)
     local text=input:getInputText()
     local saved,reason=save_input_changes(ctx,text)
@@ -96,6 +135,7 @@ local function cancel_drafts_read(ctx)
 end
 local function detach(ctx)
     if ctx.owner.editor~=ctx then return end
+    cancel_autosave(ctx)
     ctx.owner.editor=nil;ctx.dialog=nil
     CloudRequest.clear(ctx)
     local slot=ctx.recovery_slot
@@ -125,6 +165,7 @@ function M.cancel(_host,owner)
     if Popup.current(owner.menu,dialog) then Popup.close(owner.menu) end
 end
 local function show(ctx,dialog,input)
+    cancel_autosave(ctx)
     ctx.dialog=nil;ctx.input=nil
     Popup.show(ctx.owner.menu,dialog,function(widget)
         ctx.dialog=widget;ctx.input=input and widget or nil
@@ -146,6 +187,7 @@ end
 function M.suspend(host,owner)
     local ctx=owner and owner.editor
     if not ctx then return false end
+    cancel_autosave(ctx)
     if not ctx.input or ctx.dialog~=ctx.input or not alive(ctx) or not local_current(ctx) then
         M.cancel(host,owner);return false
     end
@@ -394,7 +436,8 @@ show_input=function(ctx,title,input,recovery)
         end
     end
     dialog=require('weread.ui.thought_text').input{title=_(title),input=input,
-        input_type='text',allow_newline=true,use_available_height=true,buttons=rows}
+        input_type='text',allow_newline=true,use_available_height=true,buttons=rows,
+        edited_callback=function() if dialog and ctx.input==dialog and valid() then queue_autosave(ctx,dialog) end end}
     show(ctx,dialog,true)
     if not ctx.input then detach(ctx) end
 end

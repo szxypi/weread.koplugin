@@ -4,16 +4,32 @@ local Catalog=require('weread.lib.cached_catalog_snapshot')
 local Scope=require('weread.lib.reader_progress_context')
 local Chapters=require('weread.lib.reader_progress_chapter')
 local Claims=require('weread.lib.chapter_cache_claim')
-local Open=require('weread.ui.cached_chapter_open')
+local Link=require('weread.lib.network_link')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
+function M.network_disconnected(host)
+    host._reader_chapter_disconnect_generation=(host._reader_chapter_disconnect_generation or 0)+1
+end
+
+-- A new reader action can use the connection again. An action already checking
+-- local files cannot regain permission to download after a reconnect.
+function M.offline_guard(host)
+    local generation=host._reader_chapter_disconnect_generation
+    local offline=not Link.available(host)
+    return function()
+        offline=offline or generation~=host._reader_chapter_disconnect_generation or not Link.available(host)
+        return offline
+    end
+end
+
 function M.start(host,book_id,expected,direction,still_current,on_unavailable)
     if not host.client or not host.getChapterFileEvidence then return false end
+    local Open=require('weread.ui.cached_chapter_open')
     local viewport=Scope.capture(host)
     local stamp=viewport and Open.stamp(viewport.file)
     if not stamp then return false end
-    local cached_only=host.isNetworkLinkAvailable and not host:isNetworkLinkAvailable()
+    local offline_guard=M.offline_guard(host)
     local sync=host.progress_sync
     local generation,nav=sync and sync.generation,sync and sync.chapter_navigation_generation
     local epoch=host.settings:get('auth_epoch',0)
@@ -103,7 +119,8 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
                 on_unavailable=open_retained,
             })
         end
-        return host:openReaderChapter(book,chapter,{cached_only=cached_only or from_download or expected and expected.from_download,
+        return host:openReaderChapter(book,chapter,{cached_only=from_download or expected and expected.from_download,
+            cached_only_current=offline_guard,
             preserve_catalog=from_download,catalog_current=catalog_current,
             get_current_chapter=verified_origin,is_current=current})
     end,{max_bytes=65536,message=_('Checking chapter order…\nTap or press a key to cancel.')})

@@ -7,7 +7,9 @@ local plugin
 local function expect(value) report.checks=report.checks+1;if not value then error('assertion failed',2) end end
 local ok,reason=pcall(function()
     local home=assert(os.getenv('KO_HOME'));assert(home:match('^/dev/shm/weread%-thought%-[%w_]+/profile$'))
-    assert(mode=='live' or mode=='reopen');local source=home..'/plugins/weread.koplugin';package.path=source..'/?.lua;'..package.path
+    local setting_up=mode=='live' or mode=='input_crash'
+    assert(setting_up or mode=='reopen' or mode=='input_recover')
+    local source=home..'/plugins/weread.koplugin';package.path=source..'/?.lua;'..package.path
     G_defaults=require('luadefaults'):open();G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
     G_reader_settings:saveSetting('language','zh_CN');require('gettext').changeLang('zh_CN')
     G_reader_settings:saveSetting('virtual_keyboard_enabled',true)
@@ -26,7 +28,7 @@ local ok,reason=pcall(function()
     local function save(db,value)
         local stmt=db:prepare('UPDATE remote SET payload=? WHERE id=1');stmt:bind(json.encode(value)):step();stmt:close()
     end
-    if mode=='live' then remote(function(db)
+    if setting_up then remote(function(db)
         db:exec('PRAGMA journal_mode=WAL')
         db:exec('CREATE TABLE remote(id INTEGER PRIMARY KEY,payload TEXT NOT NULL)')
         db:exec([[INSERT INTO remote(id,payload) VALUES(1,'{}')]])
@@ -85,7 +87,7 @@ local ok,reason=pcall(function()
     local Settings=require('weread.lib.settings');local settings_new=Settings.new
     function Settings:new()
         local value=settings_new(self)
-        if mode=='live' then
+        if setting_up then
             value.store:saveSetting('auth_schema_version',1);value.store:saveSetting('auth_epoch',1)
             value.store:saveSetting('account',{user_vid='900000',name='合成用户'});value:flush()
             local saved=require('weread.lib.native_credentials'):new(value):save({vid='900000',accessToken='synthetic-thought-access',
@@ -102,7 +104,7 @@ local ok,reason=pcall(function()
     for _i,entry in ipairs(Loader:_discover()) do if entry.name=='weread' then Loader:_load{entry} end end
     expect(#Loader.enabled_plugins==1)
     local FM=require('apps/filemanager/filemanager');FM:showFiles(home);plugin=assert(FM.instance.weread)
-    local online=true;plugin.isNetworkConnected=function() return online end
+    local online=mode~='input_crash' and mode~='input_recover';plugin.isNetworkConnected=function() return online end
     plugin.isNetworkLinkAvailable=plugin.isNetworkConnected
     plugin.isNetworkOnline=function()
         assert(tonumber(ffi.C.getpid())~=parent,'thought editing probed Internet reachability on the interface thread')
@@ -112,7 +114,7 @@ local ok,reason=pcall(function()
     local Journal=require('weread.lib.thought_edit_store');local journal=Journal:new(plugin.library_db,plugin.client)
     local mark_journal=require('weread.lib.mark_edit_service').new_journal(plugin.library_db,plugin.client)
     local edited_pending_text='合成离线正文修改 😀\n保留原引用。'
-    if mode=='live' then
+    if setting_up then
         expect(plugin.library_db:putBook{bookId='900001',title='合成测试书籍'})
         expect(cache:write(F.snapshot(codec)))
         expect(Cache:new(plugin.library_db,plugin.client):write(require('weread.lib.my_cloud_marks').project(codec,F.marks(codec),'900001','900000',1000)))
@@ -200,7 +202,62 @@ local ok,reason=pcall(function()
     local function confirm_offline_note(menu)
         local dialog=assert(menu._shelf_popup);assert(type(dialog.ok_callback)=='function');dialog.ok_callback()
     end
-    if mode=='live' then
+    if mode=='input_crash' or mode=='input_recover' then
+        local Recovery=require('weread.lib.thought_recovery_store')
+        local backup=Recovery:new(plugin.settings.data_dir,plugin.library_db:accountKey())
+        local text='合成输入强制退出 😀\n断网恢复后保留最后一行。'
+        local owner=open(false)
+        local function wait_for_editing(seconds)
+            local until_time=socket.gettime()+seconds
+            wait(function() return socket.gettime()>=until_time end)
+        end
+        if mode=='input_crash' then
+            select(owner,'synthetic-mark');tap(owner,'thought_create')
+            local editor=assert(owner.editor.input)
+            wait_for_editing(2.5)
+            expect(not backup:exists())
+            editor:addTextToInput('合成输入');wait_for_editing(1.25)
+            editor:addTextToInput(text:sub(#'合成输入'+1));wait_for_editing(1.25)
+            expect(not backup:exists())
+            wait_for_editing(1.25)
+            expect(owner.editor.input==editor and editor:getInputText()==text and #journal:drafts()==0)
+            local previews=backup:previews() or {}
+            expect(#previews==1 and previews[1].revision==1 and backup:read(previews[1]).content==text)
+            editor:setInputText(' ');wait_for_editing(2.3)
+            expect(backup:matches(previews[1]) and backup:read(previews[1]).content==text)
+            editor:setInputText(text);wait_for_editing(2.3)
+            expect(backup:matches(previews[1]) and #assert(backup:previews())==1)
+            editor:setInputText('');wait_for_editing(2.3)
+            expect(#assert(backup:previews())==0 and #journal:drafts()==0)
+            editor:addTextToInput(text);wait_for_editing(2.3)
+            local final=assert(backup:previews())
+            expect(#final==1 and final[1].id~=previews[1].id and backup:read(final[1]).content==text)
+            report.checkpoint,report.reverted_input_cleared=true,true
+            report.result,report.phase='PASS','editing'
+            expect(state().requests==0)
+            io.write('\nWEREAD_THOUGHT_EDITOR_RESULT='..json.encode(report)..'\n');io.flush()
+            ffi.C.kill(ffi.C.getpid(),9)
+            error('forced stop failed')
+        end
+        local previews=assert(backup:previews(),'No recovery file after forced termination')
+        expect(#previews==1 and #journal:drafts()==0)
+        local saved=assert(backup:read(previews[1]))
+        expect(saved.content==text and saved.operation=='create' and saved.book_id=='900001'
+            and saved.reference_id=='synthetic-mark')
+        select_draft(owner,draft_list(owner))
+        expect(owner.editor.input:getInputText()==text)
+        local newer=assert(journal:save_draft(saved.book_id,saved.operation,saved.reference_id,saved.base_hash,'Another editor',false))
+        tap(owner,'save_thought_draft')
+        expect(owner.editor.input:getInputText()==text and journal:drafts()[1].token==newer.token)
+        local notice_widget=UI:getTopmostVisibleWidget()
+        if notice_widget~=owner.editor.input then UI:close(notice_widget) end
+        expect(journal:delete_draft(newer))
+        tap(owner,'save_thought_draft');notice(owner)
+        local draft=assert(journal:drafts()[1])
+        expect(draft.content==text and draft.reference_id==saved.reference_id and draft.base_hash==saved.base_hash)
+        expect(#assert(backup:previews())==0 and state().requests==0)
+        report.recovered_after_forced_stop=true
+    elseif mode=='live' then
         report.phase='draft'
         local notes=open(true)
         for index,item in ipairs(notes.menu.item_table) do if item.my_note_id=='synthetic-note' then
