@@ -5,7 +5,10 @@ local fixture
 package.preload['ui/uimanager']=function() return {
     scheduleIn=function(_self,delay,fn) assert(delay>=0.1);queue[#queue+1]=fn end,
     unschedule=function(_self,fn) for index,task in ipairs(queue) do if task==fn then table.remove(queue,index);return end end end,
+    show=function(_self,widget) fixture.state.dialog=widget end,
+    close=function(_self,widget) widget:onCloseWidget() end,
 } end
+package.preload['ui/widget/confirmbox']=function() return {new=function(_,o) return o end} end
 package.preload['weread.ui.cached_chapter_open']=function() return {
     stamp=function(path) return fixture.stamp(path) end,
     matches_opened_file=function(path,stamp) return fixture.stamp(path)==stamp end,
@@ -278,6 +281,38 @@ workers[1].callback({kind='needs_download',target_uid='2'})
 expect(state.downloads==1 and state.opens==0 and not host._chapter_link_job
     and state.message=='The linked chapter is unavailable offline. Connect to download it.',
     'an interrupted request with no target did not stay at the original reader')
+local function offline_offer(change)
+    local owner,current,record,tap,_,copies=setup()
+    current.disconnected=true
+    function owner:showSavedChapters(id,detail,opts)
+        assert(id=='900001' and not detail)
+        current.list=opts
+    end
+    tap();workers[1].callback({kind='needs_download',target_uid='2'})
+    local dialog=current.dialog
+    expect(dialog and dialog.ok_text=='Downloaded chapters' and not owner._chapter_link_job
+        and owner.ui.rolling.xpointer=='/body/start' and #owner.ui.link.location_stack==0,
+        'an unavailable link did not preserve the source and offer offline choices')
+    if change=='cancel' then dialog:onCloseWidget()
+    elseif change=='file' then copies['/a.epub'].id=string.rep('f',64)
+    elseif change=='account' then current.owner='foreign'
+    elseif change=='catalog' then record.chapters[2].files={'changed.xhtml'}
+    elseif change=='sleep' then owner._weread_suspended=true;M.cancel(owner)
+    elseif change=='page' then owner.ui.document.page=2;M.view_changed(owner) end
+    dialog.ok_callback()
+    expect(current.opens==0 and current.downloads==0,'opening the chooser navigated or downloaded')
+    if change then
+        expect(not current.list and not owner._chapter_link_fallback,'stale '..change..' offer opened the chooser')
+    else
+        local list=assert(current.list)
+        expect(list.current_chapter=='1' and list.unavailable_chapter=='2' and list.is_current()
+            and list.load_book()==record,'offline alternatives lost the source book or admitted the unavailable target')
+        owner.ui.document.page=2;M.view_changed(owner)
+        expect(not list.is_current(),'an old downloaded chapter list survived a page turn')
+    end
+end
+offline_offer()
+for _,change in ipairs({'cancel','file','account','catalog','sleep','page'}) do offline_offer(change) end
 host,state,book,click,ready=setup();click();workers[1].callback({kind='needs_download',target_uid='2'})
 M.network_disconnected(host);expect(state.cancels==0 and host._chapter_link_job,'disconnect cancelled local publication')
 state.download_callback(true);pump();workers[1].callback(ready())

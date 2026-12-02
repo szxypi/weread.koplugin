@@ -79,7 +79,7 @@ local legacy_proof
 local previous_target_path,previous_target_bytes
 local native_path,native_bytes,native_reference
 local native_origin
-local pure_source,pure_target,pure_collision,pure_origin
+local pure_source,pure_target,pure_collision,pure_origin,pure_other
 local partial_path,full_path,partial_position,partial_bytes
 local previous_cached_file,linked_position,restore_book_lookup
 local link_test_pending={book_id=book.bookId,chapter_uid='4',chapter_idx=4,chapter_offset=27,percent=60}
@@ -137,6 +137,13 @@ local function tap(index)
     assert(reader.link:getLinkFromGes(gesture));reader.link:onTap(nil,gesture)
 end
 local function backward() assert(reader.link:onGoBackLink(true)) end
+local function link_offer(host,native)
+    local offer=assert(host._chapter_link_fallback,'an offline chapter link offered no saved chapters')
+    local dialog=assert(offer.dialog)
+    assert(dialog.text==require('weread.lib.plugin_util').tr('The linked chapter is unavailable offline. Connect to download it.')
+        and dialog.ok_text==require('weread.lib.plugin_util').tr(native and 'Saved E-Ink chapters' or 'Downloaded chapters'))
+    return dialog
+end
 local function checkpoint_store(host)
     return require('weread.lib.native_direct_batch_plan'):new(host.library_db,host.settings:get_auth_scope(),checkpoint_kind)
 end
@@ -223,7 +230,7 @@ end
 local cache_file=assert(Content.catalog_cache_path(settings,book))
 assert(Library:new(settings):putChapters(book.bookId,long))
 assert(os.rename(cache_file,cache_file..'.short'))
-local heartbeat,replaced,missing,forbid_catalog,replaced_file
+local heartbeat,replaced,forbid_catalog,replaced_file
 local cold_open=true
 local progress_reads,shared_index,packed_index=0
 function Catalog.read(...)
@@ -426,20 +433,24 @@ end,function()
     if not arrived(path) then return false end
     assert(reader.rolling.xpointer==origin)
     local host=reader.weread
-    local notify,start=host.showTransientInfo,host.downloader.start
-    function host:showTransientInfo(message,...)
-        if message==tr('The linked chapter is unavailable offline. Connect to download it.') then missing=true end
-        return notify(self,message,...)
-    end
+    local start=host.downloader.start
     function host.downloader:start(...)
         assert(not offline,'an uncached offline link started a download')
         return start(self,...)
     end
+    history_count=#reader.link.location_stack
     tap(4)
 end,function()
-    if reader.weread._chapter_link_job then return false end
-    assert(missing and reader.document.file==path and reader.rolling.xpointer==origin,
+    local host=reader.weread
+    if host._chapter_link_job then return false end
+    local offer=link_offer(host)
+    assert(reader.document.file==path and reader.rolling.xpointer==origin and #reader.link.location_stack==history_count,
         'an uncached link left the offline reading page')
+    offer:onClose()
+    offer.ok_callback()
+    assert(not host._chapter_link_fallback and not host._saved_chapter_load and not host._saved_chapter_menu
+        and reader.rolling.xpointer==origin and #reader.link.location_stack==history_count,
+        'closing the offer navigated or an old button opened the downloaded list')
     receipts.missing_offline_keeps_page=true
     Library.getChapters=read_chapters
     Catalog.read=read_catalog
@@ -447,15 +458,42 @@ end,function()
     receipts.offline_checkpoint_did_not_rewrite_catalog=true
     assert(reader.weread.library_db:putChapters(book.bookId,chapters))
     assert(os.rename(cache_file..'.short',cache_file))
+    service_available=false
+    tap(4)
+end,function()
+    local host=reader.weread
+    if host._chapter_link_job then return false end
+    link_offer(host).ok_callback()
+end,function()
+    local host=reader.weread
+    local menu=host._saved_chapter_menu
+    if not menu then return false end
+    assert(menu.title==tr('Downloaded chapters') and menu.subtitle==tr('Chapter unavailable offline')
+        and reader.document.file==path and reader.rolling.xpointer==origin and #reader.link.location_stack==history_count)
+    local selected
+    for _,row in ipairs(menu.item_table) do
+        assert(row.chapter_id~='4','the unavailable target was offered as a saved alternative')
+        if row.chapter_id=='2' then selected=row end
+    end
+    menu:onMenuSelect(assert(selected,'verified offline alternative was absent'))
+end,function()
+    if not arrived(target_path) then return false end
+    assert(not require('libs/libkoreader-lfs').attributes(failed_requests),'the offline chooser attempted a network request')
+    receipts.missing_offline_offers_saved_alternative=true
+    reader.weread:openFile(path)
+end,function()
+    if not arrived(path) then return false end
+    reader.rolling:onGotoXPointer(origin)
+    service_available=true
     while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
-    missing=false
     save_link_checkpoint(reader.weread,'<aside id="different">锚点不存在</aside>')
     tap(4)
 end,function()
     local host=reader.weread
     if host._chapter_link_job then return false end
     local saved=assert(host.settings:get_book(book.bookId))
-    assert(missing and reader.document.file==path and reader.rolling.xpointer==origin and not saved.cached_chapters['4'],
+    link_offer(host):onClose()
+    assert(reader.document.file==path and reader.rolling.xpointer==origin and not saved.cached_chapters['4'],
         'a paused chapter without the requested anchor was opened or published')
     assert(bytes(receipt_path)==checkpoint_bytes
         and assert(checkpoint_store(host):read(book.bookId,live,checkpoint.slot)).revision==checkpoint.revision)
@@ -564,7 +602,6 @@ end,function()
             return value
         end
     end
-    missing=false
     tap(4)
 end,function()
     if not use_paused_catalog then return true end
@@ -680,17 +717,12 @@ end,function()
     save_native_link_target(host,4,book.bookVersion+1,'<p id="note1">不同版本的锚点</p>')
     save_native_link_target(host,4,book.bookVersion,'<p id="note1">重复一</p><p id="note1">重复二</p>')
     save_native_link_target(host,4,book.bookVersion,'<p id="different">另一版本的排版</p>')
-    missing=false
-    local show=host.showTransientInfo
-    function host:showTransientInfo(message,...)
-        if message==tr('The linked chapter is unavailable offline. Connect to download it.') then missing=true end
-        return show(self,message,...)
-    end
     tap(4)
 end,function()
     local host=reader.weread
     if host._chapter_link_job then return false end
-    assert(missing and reader.document.file==path and reader.rolling.xpointer==origin)
+    link_offer(host):onClose()
+    assert(reader.document.file==path and reader.rolling.xpointer==origin)
     receipts.native_link_requires_matching_version_and_unique_anchor=true
     while UIManager:getTopmostVisibleWidget() and UIManager:getTopmostVisibleWidget()~=reader do UIManager:close(UIManager:getTopmostVisibleWidget()) end
     native_path=save_native_link_target(host,4,book.bookVersion,string.rep('<p>离线缓存原文。</p>',100)
@@ -860,7 +892,38 @@ end,function()
     assert(reader.rolling.xpointer=='#_doc_fragment_0_ exact')
     receipts.native_manifest_link_with_pathless_outline=true
     local host=reader.weread
-    host:openFile(path)
+    assert(os.rename(pure_target,pure_target..'.held'))
+    save_native_manifest_copy(host,'2','vol/notes/脚注 100%.xhtml','<p id="wrong">没有目标锚点</p>')
+    pure_other=save_native_manifest_copy(host,'5','vol/text/other.xhtml','<p>同一版的离线替代章节</p>')
+    host:openFile(pure_source)
+end,function()
+    if not arrived(pure_source) then return false end
+    assert(reader.rolling.xpointer==pure_origin)
+    service_available=false;tap(1)
+end,function()
+    local host=reader.weread
+    if host._chapter_link_job then return false end
+    link_offer(host,true).ok_callback()
+end,function()
+    local host=reader.weread
+    local state=host._native_direct_reading
+    local menu=state and state.menu
+    if not menu then return false end
+    assert(menu.title==tr('Saved E-Ink chapters') and #menu.item_table==2 and reader.rolling.xpointer==pure_origin)
+    local selected
+    for _,row in ipairs(menu.item_table) do
+        assert(not row.text:find('墨水屏单章 2',1,true) and not row.text:find('墨水屏单章 4',1,true),
+            'the native chooser exposed the missing target or another catalog edition')
+        if row.text:find('墨水屏单章 5',1,true) then selected=row end
+    end
+    menu:onMenuSelect(assert(selected,'the same native edition alternative was absent'))
+end,function()
+    if not arrived(pure_other) then return false end
+    assert(not require('libs/libkoreader-lfs').attributes(failed_requests),'the offline E-Ink chooser attempted a request')
+    receipts.missing_native_offline_offers_same_edition=true
+    assert(os.rename(pure_target..'.held',pure_target))
+    service_available=true
+    reader.weread:openFile(path)
 end,function()
     if not arrived(path) then return false end
     reader.rolling:onGotoXPointer(origin)
@@ -871,13 +934,6 @@ end,function()
     receipts.full_context_restored_online=true
     assert(os.rename(native_path,native_path..'.held'))
     mock('/__control',{match=shard,times=1,status=503,delay=6})
-    local host=reader.weread
-    local notice=host.showTransientInfo
-    missing=false
-    function host:showTransientInfo(message,...)
-        if message==tr('The linked chapter is unavailable offline. Connect to download it.') then missing=true end
-        return notice(self,message,...)
-    end
     history_count=#reader.link.location_stack
     tap(4)
 end,function()
@@ -886,7 +942,8 @@ end,function()
 end,function()
     if not arrived(path) then return false end
     local host=reader.weread
-    assert(missing and not host.downloader._active_job and reader.rolling.xpointer==origin
+    link_offer(host):onClose()
+    assert(not host.downloader._active_job and reader.rolling.xpointer==origin
         and #reader.link.location_stack==history_count and not host.settings:get_book(book.bookId).cached_chapters['4'])
     assert(chapter_request_active(),'the reader waited for the abandoned HTTP response')
     receipts.disconnected_link_kept_page_and_history=true

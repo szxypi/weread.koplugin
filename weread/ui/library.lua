@@ -2886,7 +2886,7 @@ end
 
 -- Match the chapter-opening rules when presenting offline availability.
 -- A combined EPUB may contain only part of the catalog, so check each UID.
-local function chapter_cache_lookup(host,book)
+local function chapter_cache_lookup(host,book,exact_version)
     local claims=require('weread.lib.chapter_cache_claim')
     local identity=require('weread.lib.reader_context')
     local Health=require('weread.lib.combined_chapter_health')
@@ -2895,6 +2895,7 @@ local function chapter_cache_lookup(host,book)
     local verification
     local full=host.getFullBookCachePath and host:getFullBookCachePath(book,nil,cache) or book.cached_full_book
     local copies={}
+    local function same_edition(proof) return not exact_version or proof.book_version==exact_version end
     local function check_container(path)
         if containers[path]==nil then containers[path]=cached_epub_readable(path) end
         return containers[path]
@@ -2912,12 +2913,15 @@ local function chapter_cache_lookup(host,book)
     end
     for _,path in ipairs(combined_cache_paths(book,full)) do
         local proof=file_exists(path) and claims.inspect(book,path,cache,true)
-        if proof and proof.kind=='combined' and check_container(path) then copies[#copies+1]={path=path,proof=proof} end
+        if proof and proof.kind=='combined' and same_edition(proof) and check_container(path) then
+            copies[#copies+1]={path=path,proof=proof}
+        end
     end
     return function(uid)
         for _,path in ipairs({ReadAccess.cached_chapter_candidates(book.cached_chapters,uid)}) do
             if file_exists(path) and claims.usable(book,path,uid,cache,true) then
-                if check_container(path) and check_body(path,uid,claims.inspect(book,path,cache,true)) then
+                local proof=claims.inspect(book,path,cache,true)
+                if same_edition(proof) and check_container(path) and check_body(path,uid,proof) then
                     return true,path
                 end
             end
@@ -2946,9 +2950,9 @@ local function scan_chapter_downloads(host,book,chapters)
     end
 end
 
-local function saved_chapter_rows(host, book, book_id, unavailable_chapter, current, include_paths)
+local function saved_chapter_rows(host, book, book_id, unavailable_chapter, current, include_paths, exact_version)
     local identity = require('weread.lib.reader_context')
-    local is_cached, copies, verification = chapter_cache_lookup(host, book)
+    local is_cached, copies, verification = chapter_cache_lookup(host, book, exact_version)
     local rows, missing_titles = {}, {}
     local available, paths, ids, spine = {}, {}, {}, {}
     local function remember(uid)
@@ -2970,7 +2974,7 @@ local function saved_chapter_rows(host, book, book_id, unavailable_chapter, curr
     end
     for uid in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do remember(uid) end
     local checkpoints,checkpoint_catalog=require('weread.ui.checkpoint_reading').available(
-        host,book_id,book,current,available,{include_catalog=true})
+        host,book_id,book,current,available,{include_catalog=true,exact_version=exact_version})
     checkpoints[unavailable_chapter or '']=nil
     for id in pairs(checkpoints) do
         available[id]=true
@@ -3041,14 +3045,18 @@ local function earlier_saved_chapter_rows(host,book,book_id,reader,current)
         current,reader.earlier_version)
     local rows={}
     local counts,ordinal={},{}
-    for _,copy in ipairs(retained) do counts[copy.uid]=(counts[copy.uid] or 0)+1 end
     for _,copy in ipairs(retained) do
-        ordinal[copy.uid]=(ordinal[copy.uid] or 0)+1
-        local title=copy.title
-        if counts[copy.uid]>1 then title=title..' · '..T(_('Copy %1'),ordinal[copy.uid]) end
-        local position=positions[copy.uid]
-        rows[#rows+1]={chapterUid=copy.uid,title=title,position=position,order=position or copy.order,
-            cached_path=copy.path,retained_stamp=copy.stamp}
+        if copy.uid~=reader.unavailable_chapter then counts[copy.uid]=(counts[copy.uid] or 0)+1 end
+    end
+    for _,copy in ipairs(retained) do
+        if counts[copy.uid] then
+            ordinal[copy.uid]=(ordinal[copy.uid] or 0)+1
+            local title=copy.title
+            if counts[copy.uid]>1 then title=title..' · '..T(_('Copy %1'),ordinal[copy.uid]) end
+            local position=positions[copy.uid]
+            rows[#rows+1]={chapterUid=copy.uid,title=title,position=position,order=position or copy.order,
+                cached_path=copy.path,retained_stamp=copy.stamp}
+        end
     end
     for _,entry in ipairs(saved) do
         if not counts[entry.uid] and entry.uid~=reader.unavailable_chapter then
@@ -3173,10 +3181,12 @@ local function show_saved_chapter_list(self, source, rows)
             end
             self:openChapter(fresh, chapter, nil, {
                 cached_only = true,
+                exact_version = reader and reader.exact_version,
                 background = true,
                 owner = menu,
                 is_current = selection_current,
                 on_cache_miss = unavailable,
+                on_cache_invalid = unavailable,
             })
         end,
     })
@@ -3289,7 +3299,7 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
         if not book then return {missing=true} end
         if reader and reader.earlier_version then return {rows=earlier_saved_chapter_rows(self,book,book_id,reader,request_current)} end
         local rows,missing_titles,full_paths,verification=saved_chapter_rows(self,book,book_id,
-            reader and reader.unavailable_chapter,request_current,not reader)
+            reader and reader.unavailable_chapter,request_current,not reader,reader and reader.exact_version)
         if #missing_titles>0 then
             local loaded,titles=pcall(require('weread.lib.chapter_cache_claim').saved_titles,
                 book,full_paths,missing_titles,source.current)
@@ -4249,14 +4259,14 @@ function M:startBookReading(book, view, origin, options)
         local paused=owner and require('weread.ui.checkpoint_reading').has_plan(self,latest)
         if not exact and paused and choose_paused_chapter(self,latest,view,origin) then return true end
         if not exact and saved_eink and choose_saved_eink(self,latest,view,origin) then return true end
-        if reason=='resume_not_cached' and not exact then
-            return require('weread.ui.missing_resume').show(self,id,view,uid,origin)
-        end
-        local Reading=require('weread.ui.book_reading')
-        local Retained=require('weread.ui.retained_chapters')
         local original=owner and selected_id and selected_id==ShelfSnapshot.persisted_id(latest)
             and selected_id:match('^CB_[A-Za-z0-9]+$')
             and require('weread.lib.personal_original').snapshot(self,selected_id)
+        if reason=='resume_not_cached' and not exact then
+            return require('weread.ui.missing_resume').show(self,id,view,uid,origin,original)
+        end
+        local Reading=require('weread.ui.book_reading')
+        local Retained=require('weread.ui.retained_chapters')
         local function try_original(on_empty)
             return original and require('weread.ui.personal_original').offer_read(
                 self,selected_id,owner,origin and origin.current,original,on_empty)
@@ -4279,7 +4289,7 @@ function M:startBookReading(book, view, origin, options)
         if paused or reason=='resume_not_cached' or saved_eink or original or owner and Retained.may_have_copies(self,latest) then
             cached_fallback=function(on_empty)
                 if paused and choose_paused_chapter(self,latest,view,origin) then return true end
-                if reason=='resume_not_cached' and require('weread.ui.missing_resume').show(self,id,view,uid,origin) then return true end
+                if reason=='resume_not_cached' and require('weread.ui.missing_resume').show(self,id,view,uid,origin,original) then return true end
                 if saved_eink and choose_saved_eink(self,latest,view,origin) then return true end
                 local function after_retained()
                     if not try_original(on_empty) and on_empty then on_empty() end
@@ -4304,7 +4314,7 @@ function M:cancelBookReading()
     return require("weread.ui.book_reading").cancel(self)
 end
 
-local function resolve_chapter_file(host,book,chapter_uid,reader_file,cached_only,stamp)
+local function resolve_chapter_file(host,book,chapter_uid,reader_file,cached_only,stamp,exact_version)
     local preferred,alternate=ReadAccess.cached_chapter_candidates(book.cached_chapters,chapter_uid)
     local stamps
     if stamp then
@@ -4324,7 +4334,8 @@ local function resolve_chapter_file(host,book,chapter_uid,reader_file,cached_onl
         if checked[path] then return end
         checked[path]=true
         local info=file_exists(path) and claims.inspect(book,path,claim_cache,true)
-        if info and info.kind=='combined' and info.items['chapter_'..chapter_id] and cached_epub_readable(path)
+        if info and info.kind=='combined' and (not exact_version or info.book_version==exact_version)
+            and info.items['chapter_'..chapter_id] and cached_epub_readable(path)
             and cached_chapter_readable(book,path,chapter_id,claim_cache,info) then
             return info
         end
@@ -4342,7 +4353,8 @@ local function resolve_chapter_file(host,book,chapter_uid,reader_file,cached_onl
             if file_exists(path) then
                 local info=claims.inspect(book,path,claim_cache,verify_source)
                 local is_combined=info.kind=='combined' and info.items['chapter_'..chapter_id]
-                if (is_combined or claims.usable(book,path,chapter_uid,claim_cache,verify_source))
+                if (not exact_version or info.book_version==exact_version)
+                    and (is_combined or claims.usable(book,path,chapter_uid,claim_cache,verify_source))
                     and cached_epub_readable(path) and cached_chapter_readable(book,path,chapter_id,claim_cache,info) then
                     if is_combined then combined,proof=path,info else cached=path end
                     break
@@ -4441,7 +4453,10 @@ function M:openChapter(book, chapter, on_downloaded, options)
     end
     local cached_only=options and options.cached_only
     local function unavailable(callback)
-        if cached_only and callback then return current() and callback() end
+        if not current() then return false end
+        if callback and (cached_only or not require('weread.lib.network_link').available(self)) then
+            return callback()
+        end
         self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
         return false
     end
@@ -4491,11 +4506,12 @@ function M:openChapter(book, chapter, on_downloaded, options)
     if background then
         if self._read_resume_token then require('weread.ui.read_resume').cancel(self) end
         return loader.start(self,options.owner,current,function()
-            local result=resolve_chapter_file(self,book,chapter_uid,file,cached_only,loader.stamp)
+            local version=cached_only and options.exact_version or nil
+            local result=resolve_chapter_file(self,book,chapter_uid,file,cached_only,loader.stamp,version)
             if scope and not options.skip_checkpoint and not result.changed then
                 local Checkpoint=require('weread.ui.checkpoint_reading')
                 if not result.path then
-                    result.checkpoints=Checkpoint.find(self,book_id,chapter_id,scope,current)
+                    result.checkpoints=Checkpoint.find(self,book_id,chapter_id,scope,current,version)
                 elseif not result.proof then
                     local repair=Checkpoint.illustration_repair_candidate(self,book,chapter_id,result.path)
                     if repair then result.checkpoints={repair} end

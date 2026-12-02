@@ -138,17 +138,28 @@ local function recent_event(event)
         and type(event.record)=='table' and type(event.record.identity)=='table'
 end
 
-function M.record_home_recent(host,path)
+-- The open reader has already checked the path against the book cache. Recheck
+-- only its association and file identity for actions within that reader.
+function M.current_reader_original(host,path,expected_id,expected)
+    local document=host.ui and host.ui.document
+    if not document or document.file~=path or host._personal_original_local_only~=path then return end
     local account=owner(host)
-    local prefs=host.ui and host.ui.doc_settings
+    local prefs=host.ui.doc_settings
     local hint=prefs and prefs:readSetting(reader_setting)
     if not account or type(hint)~='table' or hint.account~=account or type(hint.book_id)~='string'
-        or not hint.book_id:match('^CB_[A-Za-z0-9]+$') then return end
+        or not hint.book_id:match('^CB_[A-Za-z0-9]+$') or expected_id and hint.book_id~=expected_id then return end
     local id=hint.book_id
     local record=M.snapshot(host,id)
     if not record or record.path~=path then return end
     local ok,file=pcall(Model.capture,path)
-    if not ok or not file or not same_original(record,file) then return end
+    if not ok or not file or not same_original(record,file) or expected and not same_original(expected,file)
+        or account~=owner(host) then return end
+    return record,id,account
+end
+
+function M.record_home_recent(host,path)
+    local record,id,account=M.current_reader_original(host,path)
+    if not record then return end
     local at=os.time()
     local library=host.library_db
     for _attempt=1,2 do
@@ -158,7 +169,7 @@ function M.record_home_recent(host,path)
         for _,event in ipairs(events or {}) do
             if recent_event(event) then
                 if event.book_id==id then
-                    if event.at==at and same_original(event.record,file) then return end
+                    if event.at==at and same_original(event.record,record) then return end
                 elseif #updated<recent_limit then
                     updated[#updated+1]=event
                 end

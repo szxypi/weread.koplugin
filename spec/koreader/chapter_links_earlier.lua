@@ -76,6 +76,7 @@ local cache=settings:get('cache');cache.auto_prefetch_next_chapter=false;setting
 local id='900001'
 local result_path=evidence..'/chapter-links-earlier-result.json'
 local input_path=evidence..'/chapter-links-earlier-reopen.json'
+local tr=require('weread.lib.plugin_util').tr
 local function showed_target(previous,uid)
     local reader=Reader.instance
     return reader and reader~=previous and reader.weread:isRetainedChapter()
@@ -297,6 +298,19 @@ assert(note.link:onGoBackLink(true))
 wait_for(function() return showed_target(note,'1') end,'return from the retained target failed')
 returned=Reader.instance
 assert(returned:getCurrentPage()==original_page)
+local history_count=#returned.link.location_stack
+tap(returned,2)
+local link_host=returned.weread
+wait_for(function() return link_host._chapter_link_fallback end,'missing earlier link offered no saved alternatives offline')
+assert(link_host._chapter_link_fallback.dialog.ok_text==tr('Downloaded chapters'))
+link_host._chapter_link_fallback.dialog.ok_callback()
+wait_for(function() return link_host._saved_chapter_menu end,'no earlier edition chapter list opened')
+local earlier_menu=link_host._saved_chapter_menu
+local present={}
+for _,entry in ipairs(earlier_menu.item_table) do present[entry.chapter_id]=true end
+assert(earlier_menu.title==tr('Read saved chapters · Earlier version') and present['1'] and present['2'] and not present['3'])
+UI:close(earlier_menu)
+assert(Reader.instance==returned and returned:getCurrentPage()==original_page and #returned.link.location_stack==history_count)
 online=true
 refused=notice(returned)
 tap(returned,2)
@@ -332,6 +346,6 @@ write(result_path,Json.encode({
     result='PASS',checkpoint=kind,earlier_anchor=true,back_and_forward=true,explicit_return=true,
     retained_without_body=true,missing_kept_page=true,current_edition_preserved=true,network_requests=0,
     restored_history_after_missing_file=true,unversioned_copy_rejected=true,
-    paths_write_error_kept_task=true,
+    paths_write_error_kept_task=true,offline_picker_kept_earlier_edition=true,
 }))
 print('PASS: earlier chapter links, literal anchors and native history')

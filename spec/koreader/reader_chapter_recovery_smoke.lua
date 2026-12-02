@@ -149,6 +149,48 @@ return function(reader,host,id,saved_path,format,scenario,pump,clean,set_offline
     end
     local worker,deadline
     if scenario=='confirmation' then
+        clean(reader)
+        local Open=require('weread.ui.cached_chapter_open')
+        local start=Open.start
+        local delivered=false
+        local function move_after_verifying(drop_link)
+            delivered=false
+            Open.start=function(value,owner,current,task,done,options)
+                Open.start=start
+                return start(value,owner,current,task,function(result)
+                    assert(result.path==saved_path,'the worker did not verify the requested EPUB')
+                    local parked=saved_path..'.disconnect-fixture'
+                    assert(os.rename(saved_path,parked))
+                    if drop_link then set_offline(true);host:onNetworkDisconnected() end
+                    local ok,answer=pcall(done,result)
+                    assert(os.rename(parked,saved_path))
+                    assert(ok,answer)
+                    delivered=true
+                    return answer
+                end,options)
+            end
+        end
+        move_after_verifying(true)
+        assert(host:openReaderChapter(record,{chapterUid='2',title='Synthetic saved chapter'}))
+        pump(function() return delivered and not host._cached_chapter_open and not host._native_direct_reading
+            and not host._saved_chapter_load end)
+        assert(host._saved_chapter_menu and Reader.instance==reader and reader:getCurrentPage()==page
+            and reader.document:getXPointer()==point and requests(mock('/__state'))==requests(before),
+            'verifying a changed cache over a disconnect did not offer saved chapters on the current page')
+        clean(reader)
+        assert(host:showEndOfBookDialog(id,nil,{subtitle=tr('Chapter unavailable offline')}))
+        pump(function() return host._saved_chapter_menu end)
+        local picker=host._saved_chapter_menu
+        local entry
+        for _,row in ipairs(picker.item_table) do if row.chapter_id=='2' then entry=row;break end end
+        move_after_verifying(false)
+        picker:onMenuSelect(assert(entry,'the verified saved chapter was not listed'))
+        pump(function() return delivered end)
+        assert(not entry.select_enabled and host._saved_chapter_menu==picker and reader:getCurrentPage()==page,
+            'an invalidated saved result stayed selectable or displaced the picker')
+        assert(requests(mock('/__state'))==requests(before),'the saved chapter was not checked entirely offline')
+        clean(reader)
+        set_offline(false)
         accept_download(false)
         for _,method in ipairs({'event','confirmation'}) do
             start_switch()

@@ -179,7 +179,7 @@ function M.available(host,book_id,book,current,already_cached,options)
     local function live()
         return current() and host.settings:auth_scope_matches(scope)
     end
-    local plans=M.find(host,id,nil,scope,live,options.previous_version)
+    local plans=M.find(host,id,nil,scope,live,options.previous_version or options.exact_version)
     local chapters={}
     local previous,previous_uids={},{}
     local book_version=Identity.version(book.bookVersion)

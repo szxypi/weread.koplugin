@@ -371,6 +371,11 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     local annotations_visible = cache.show_annotations ~= false
     local location=self._native_account_location and require('weread.lib.native_account_location')
     local account=book and self.library_db and self.library_db:accountKey()
+    local Original,original,original_id
+    if not book_id and self._personal_original_local_only==file_path and search_scope and valid_reader() then
+        Original=require('weread.lib.personal_original')
+        original,original_id,account=Original.current_reader_original(self,file_path)
+    end
     local close_scope=account and search_scope or nil
     local shelf_id=close_scope and is_regular_weread_book and ReadAccess.display_book_id(book_id)
     EndOfBookDialog.show({
@@ -581,6 +586,10 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         end,
         on_close_book = function()
             if not valid_reader() then return end
+            if original and not Original.current_reader_original(self,file_path,original_id,original) then
+                self:showTransientInfo(_('The local original file is unavailable or has changed.'),3)
+                return
+            end
             require('weread.ui.reader_exit').close(self,reader_ui,close_scope)
         end,
     })

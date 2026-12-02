@@ -822,6 +822,7 @@ local zh = {
     ["The saved chapter changed or could not be verified. Existing files were kept."] = "已保存章节发生变化或无法核对，原文件已保留。",
     ["Untitled chapter"] = "无标题章节",
     ["Your last reading chapter is unavailable offline. Opening another cached chapter may change your local reading position, even without turning a page. Continue?"] = "上次阅读的章节无法离线打开。打开其他缓存章节后，即使不翻页，也可能改变本机阅读位置。是否继续？",
+    ["The original file keeps its own reading position on this device."] = "原文件保留自己的本机阅读位置。",
     ["The downloaded EPUB is unreadable. The file and your reading position are kept."] = "已下载的 EPUB 无法读取。原文件和阅读位置已保留。",
     ["The standard download is unavailable. Choose a saved E-Ink chapter."] = "普通下载副本无法使用，请选择已保存的墨水屏章节。",
     ["Reading position or cache changed. Please try again."] = "阅读位置或缓存已变化，请重新操作。",

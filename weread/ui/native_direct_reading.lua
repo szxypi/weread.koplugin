@@ -279,6 +279,14 @@ function M.start(host,book,view,options)
     if catalog_uid and not Cache.book_directory(host.settings,scope.vid,id) then return false end
     local anchor=type(options)=='table' and options.anchor or nil
     if anchor and not Cache.valid_entry(anchor,id,scope.vid) then anchor=nil end
+    local link_target=type(options)=='table' and options.unavailable_link_target
+    if link_target and (not from_reader or not cached or not reader_current or not anchor
+        or Protocol.id(link_target)~=link_target) then return false end
+    local function same_link_edition(entry)
+        return not link_target or entry.chapter_uid~=link_target and entry.book_version==anchor.book_version
+            and (anchor.source_catalog_sha256 and anchor.source_catalog_sha256==entry.source_catalog_sha256
+                or not anchor.source_catalog_sha256 and anchor.book_version>0)
+    end
     local target=type(options)=='table' and options.target or nil
     if target and (not from_reader or cached or batch or type(target)~='table' or not anchor or not Catalog.trusted_reference(anchor)
         or target.direction~=1 and target.direction~=-1
@@ -1069,6 +1077,7 @@ function M.start(host,book,view,options)
     local function list_saved_chapters(task_current)
         if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
         local recovered,filter,positions
+        if link_target then filter=same_link_edition end
         if saved_plan then
             recovered,positions={},{}
             local lookup=Catalog.plan_chapter_lookup(host.library_db,host.settings,host.client,scope,saved_plan,task_current)
@@ -1300,7 +1309,7 @@ function M.start(host,book,view,options)
             if phase=='offline_list' or saved_alternatives then
                 local rows=type(result)=='table' and result.rows
                 local recovered=type(result)=='table' and result.recovered_orders
-                local filter
+                local filter=link_target and same_link_edition or nil
                 if saved_plan then
                     if type(recovered)~='table' then fail(fallback_reason);return end
                     local function lookup(uid) return recovered[uid] end

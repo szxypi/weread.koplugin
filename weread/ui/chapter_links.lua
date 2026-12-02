@@ -143,9 +143,9 @@ end
 local function network_available(host)
     return host.isNetworkLinkAvailable and host:isNetworkLinkAvailable()
 end
-local function same_view(host,job)
+local function same_reader(host,job)
     local ui=host.ui
-    return host._chapter_link_job==job and ui and ui.document==job.document
+    return not host._weread_suspended and ui and ui.document==job.document
         and ui.document.file==job.path and ui.link==job.link
         and (job.native and host._chapter_links and host._chapter_links.native==job.native
             or not job.native and tostring(host._current_weread_book_id or '')==job.book_id)
@@ -153,12 +153,17 @@ local function same_view(host,job)
         and (host._reader_session_gen or 0)==job.session and marker(host)==job.marker
         and Context.same_location(job.location,location(host))
 end
+local function same_view(host,job)
+    return host._chapter_link_job==job and same_reader(host,job)
+end
 local function dismiss(host,job)
     if job.notice then UI:unschedule(job.notice);job.notice=nil end
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
     job.busy=nil
 end
 function M.cancel(host)
+    local fallback=host._chapter_link_fallback;host._chapter_link_fallback=nil
+    if fallback and fallback.dialog then UI:close(fallback.dialog) end
     local job=host._chapter_link_job;host._chapter_link_job=nil
     if not job then return end
     job.cancelled=true
@@ -182,6 +187,8 @@ function M.view_changed(host)
     -- Repeated viewport notifications only check the active reader. Results
     -- still recheck the catalog and authorization before they are used.
     if job and not job.dispatched and not (live(job) and same_view(host,job)) then M.cancel(host) end
+    local fallback=host._chapter_link_fallback
+    if fallback and not fallback.current() then M.cancel(host) end
 end
 function M.network_disconnected(host)
     local job=host._chapter_link_job
@@ -191,6 +198,58 @@ local function fail(host,job,message)
     if host._chapter_link_job~=job then return end
     M.cancel(host)
     host:showTransientInfo(message or _('Could not open this chapter link. The current reading position is kept.'),4)
+end
+
+local function offer_saved_chapters(host,job,result)
+    if host._chapter_link_job~=job then return end
+    local message=_('The linked chapter is unavailable offline. Connect to download it.')
+    local target=ReadAccess.book_id(result.target_uid)
+    if not target or not (job.native or host.showSavedChapters) then return fail(host,job,message) end
+    local function owned_book()
+        local book=checked_book(host,job)
+        if book and (not book._library_account_key or book._library_account_key==job.owner) then return book end
+    end
+    if not owned_book() then return fail(host,job,message) end
+    M.cancel(host)
+    local fallback={}
+    local function current()
+        return host._chapter_link_fallback==fallback and same_reader(host,job) and account(host)==job.owner
+            and host.settings:auth_scope_matches(job.auth) and Open.stamp(job.path)==job.source_stamp
+    end
+    fallback.current=current
+    local dialog
+    dialog=require('ui/widget/confirmbox'):new{keep_dialog_open=true,
+        text=message,ok_text=_(job.native and 'Saved E-Ink chapters' or 'Downloaded chapters'),cancel_text=_('Cancel'),
+        ok_callback=function()
+            if host._chapter_link_fallback~=fallback or fallback.dialog~=dialog then return end
+            local book=current() and owned_book()
+            if not book then M.cancel(host);return end
+            fallback.dialog=nil
+            UI:close(dialog)
+            if not current() then return end
+            if job.native then
+                return require('weread.ui.native_direct_reading').start(host,book,host.ui,{
+                    from_reader=true,cached=true,anchor=job.native,reader_current=current,
+                    offline_notice='Chapter unavailable offline',unavailable_link_target=target,
+                })
+            end
+            return host:showSavedChapters(job.book_id,nil,{
+                is_current=current,load_book=owned_book,file=job.path,
+                subtitle=_('Chapter unavailable offline'),current_chapter=job.uid,unavailable_chapter=target,
+                earlier_version=job.snapshot.previous_version and job.snapshot.version or nil,
+                exact_version=job.book_version,
+            })
+        end,
+    }
+    local closed=dialog.onCloseWidget
+    dialog.onCloseWidget=function(widget,...)
+        if host._chapter_link_fallback==fallback and fallback.dialog==widget then
+            host._chapter_link_fallback=nil
+        end
+        if closed then return closed(widget,...) end
+    end
+    fallback.dialog=dialog;host._chapter_link_fallback=fallback
+    UI:show(dialog)
 end
 local function busy(host,job)
     host:showBusy(_('Checking chapter link…'),function() if host._chapter_link_job==job then M.cancel(host) end end)
@@ -411,7 +470,7 @@ local function find_earlier_target(host,job,result,book,archive,current,allow_ch
     if result.source_version~=job.book_version then result.kind='unavailable';return end
     result.exact_version=true
     local paths=type(book.annotation_documents)=='table' and book.annotation_documents or {}
-    local cache,target,ambiguous={}
+    local cache,target,ambiguous,mapped_conflict={}
     local function examine(path)
         if not current() then return false end
         local bound=Task.bind_target(result,path,archive)
@@ -423,7 +482,8 @@ local function find_earlier_target(host,job,result,book,archive,current,allow_ch
     end
     local preferred,alternate=ReadAccess.cached_chapter_candidates(book.cached_chapters,result.target_uid)
     for _,path in ipairs({preferred or false,alternate or false}) do
-        if Claims.earlier_single(book,path,job.book_version)==result.target_uid and not examine(path) then break end
+        if path and Claims.shared(book,path,cache) then mapped_conflict=true
+        elseif Claims.earlier_single(book,path,job.book_version)==result.target_uid and not examine(path) then break end
     end
     if not ambiguous then
         for path in pairs(paths) do
@@ -440,6 +500,7 @@ local function find_earlier_target(host,job,result,book,archive,current,allow_ch
         result.checkpoints=require('weread.ui.checkpoint_reading').find(host,job.book_id,result.target_uid,
             job.auth,current,job.book_version)
     end
+    result.target_conflict=ambiguous or mapped_conflict or nil
     result.source_stamp=job.source_stamp
 end
 
@@ -447,11 +508,11 @@ local function follow(host,job,result,book)
     local has_target=result.kind=='ready'
     if has_target and not result.checkpoints then return open(host,job,result,book) end
     local function unavailable(latest)
-        if result.local_only then return fail(host,job) end
+        if result.target_conflict then return fail(host,job) end
         if job.offline or not network_available(host) then
-            return fail(host,job,_('The linked chapter is unavailable offline. Connect to download it.'))
+            return offer_saved_chapters(host,job,result)
         end
-        if not job.allow_download then return fail(host,job) end
+        if result.local_only or not job.allow_download then return fail(host,job) end
         if latest then return download(host,job,result,latest) end
     end
     if not result.checkpoints then return unavailable(book) end
@@ -723,7 +784,7 @@ local function go_history(host,direction)
 end
 function M.detach(host)
     local job=host._chapter_link_job
-    if job and not job.dispatched then M.cancel(host) end
+    if host._chapter_link_fallback or job and not job.dispatched then M.cancel(host) end
     local state=host._chapter_links;host._chapter_links=nil
     if not state then return end
     for name,wrapper in pairs(state.wrappers) do

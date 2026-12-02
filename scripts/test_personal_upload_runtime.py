@@ -62,12 +62,19 @@ def main():
                 stored=(root/f'profile/LocalOriginal.{extension}').read_bytes()
                 assert hashlib.sha256(stored).digest()==hashlib.sha256(body).digest(),extension
             probe('linked_originals_search_smoke.lua',60)
-            probe('linked_original_home_smoke.lua',60)
-            probe('linked_original_home_smoke.lua',60,WEREAD_REOPEN_LINKED_HOME='1')
+            home_format='epub' if a.original_epub else 'txt'
+            home_original=root/f'profile/HomeOriginal.{home_format}'
+            if a.original_epub:
+                shutil.copyfile(original,home_original)
+            probe('linked_original_home_smoke.lua',60,WEREAD_LINKED_HOME_FORMAT=home_format)
+            probe('linked_original_home_smoke.lua',60,WEREAD_LINKED_HOME_FORMAT=home_format,WEREAD_REOPEN_LINKED_HOME='1')
+            probe('missing_resume_original_smoke.lua',60)
             assert requests()==baseline,'linked local originals made network requests'
             with original.open('rb') as stream:
                 assert hashlib.file_digest(stream,'sha256').digest()==original_hash
             if a.original_epub:
+                with home_original.open('rb') as stream:
+                    assert hashlib.file_digest(stream,'sha256').digest()==original_hash
                 with a.original_epub.open('rb') as stream:
                     assert hashlib.file_digest(stream,'sha256').digest()==original_hash
             assert server.request_totals[('/cos/getcredential','')]==4
