@@ -112,11 +112,14 @@ local function cancel_page(owner,index,read_cache)
     wait(function() return calls[index]==2 and owner.worker.job~=nil end)
     local page,focus=owner.view,owner.view.selected.y
     local offset=page._review_scroll:getScrolledOffset().y
+    local saved=assert(read_cache())
     local dialog=assert(host.busy_message)
     dialog:onTapClose()
     assert(owner.view==page and not owner.worker.job and not owner.context and not host.busy_message
         and page.selected.y==focus and page._review_scroll:getScrolledOffset().y==offset
-        and #page.result.items==20 and #read_cache().items==20,'cancel changed the first page or its saved copy')
+        and #page.result.items==20,'cancel changed the first page')
+    local after=assert(read_cache())
+    assert(after.saved_at==saved.saved_at and table.concat(after.ids)==table.concat(saved.ids),'cancel changed the saved page')
     page._review_buttons[#page._review_buttons].callback()
 end
 UI:setRunForeverMode();UI:setInputTimeout(0)
