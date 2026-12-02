@@ -127,6 +127,16 @@ function M.start(host,book,article,options)
             host:showInfo(_('The article was downloaded, but its library record could not be saved. Please check available storage.'))
             return
         end
+        if owner.account then
+            local indexed,written=pcall(require('weread.lib.mp_saved_article_store').record,
+                host.library_db,owner.account,book,article,input.key)
+            if not indexed or not written then
+                host:openFile(path,function(reader)
+                    (reader and reader.weread or host):showInfo(_('The article was downloaded, but its library record could not be saved. Please check available storage.'))
+                end)
+                return
+            end
+        end
         host:openFile(path)
     end)
     if not ok or not started then stop();return false end

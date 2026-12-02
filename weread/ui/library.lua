@@ -2665,6 +2665,7 @@ function M:showMPArticleList(book, articles, reader)
             if on_close then return on_close(instance,...) end
         end
     end
+    return menu
 end
 
 function M:downloadMPArticleAndRead(book, article, options)

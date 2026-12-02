@@ -55,8 +55,11 @@ local conflict_two = {reviewId='offline-conflict-2',title=conflict.title}
 book.mp_articles = {a,b,missing,legacy,conflict,conflict_two}
 book.cache_dir = Content.book_resolved_dir(settings,book.book_id,book)
 local other = {book_id='MP_WXS_990082',title='其他合成公众号',mp_articles={a}}
+other._library_account_key=require('weread.lib.crypto').sha256_hex('weread-library:900007'):sub(1,20)
 other.cache_dir = Content.book_resolved_dir(settings,other.book_id,other)
-settings:set('books', {[book.book_id]=book,[other.book_id]=other})
+local unowned={book_id='MP_WXS_990083',title='无法确认归属的旧公众号',mp_articles={a}}
+unowned.cache_dir=Content.book_resolved_dir(settings,unowned.book_id,unowned)
+settings:set('books', {[book.book_id]=book,[other.book_id]=other,[unowned.book_id]=unowned})
 settings:flush()
 
 local function save(owner, article, text)
@@ -74,6 +77,7 @@ end
 local path_a = save(book,a,'SYNTHETIC FIRST ARTICLE')
 local path_b = save(book,b,'SYNTHETIC SECOND ARTICLE')
 save(other,a,'SYNTHETIC OTHER PUBLIC ACCOUNT')
+save(unowned,a,'SYNTHETIC UNKNOWN PUBLIC ACCOUNT')
 write(Content.mp_article_legacy_path(settings,book,legacy),'<html><body>Legacy article</body></html>')
 write(Content.mp_article_legacy_path(settings,book,conflict),'<html><body>Ambiguous legacy copy</body></html>')
 
@@ -179,4 +183,89 @@ assert(text and text:find('SYNTHETIC SECOND ARTICLE',1,true) and not text:find('
 assert(requests==0 and not selected.weread._mp_article_list_view)
 selected:onClose(false)
 print('PASS: native offline MP quick menu, title search, stale row and missing-cache guards, and end-of-article handoff')
+
+local FM=require('apps/filemanager/filemanager')
+FM:showFiles(home)
+local shelf=assert(FM.instance.weread)
+local imported={book_id='MP_WXS_990084'}
+imported.cache_dir=Content.book_resolved_dir(shelf.settings,imported.book_id,imported)
+local imported_article={bookId=imported.book_id,reviewId=imported.book_id..'_saved',title='合成已导入文章'}
+local imported_path=save(imported,imported_article,'SYNTHETIC IMPORTED ARTICLE')
+assert(require('weread.lib.mp_link_store').add(shelf.library_db,shelf.library_db:accountKey(),
+    imported.book_id,imported_article.reviewId,imported_article.title))
+assert(shelf.library_db:cacheShelf({{bookId=book.book_id,title=book.title},{bookId=unowned.book_id,title=unowned.title}},{}))
+assert(shelf.library_db:cacheShelf({},{}))
+assert(#assert(shelf.library_db:getShelf())==0)
+
+local DownloadLibrary=require('weread.ui.download_library')
+local function downloads()
+    DownloadLibrary.show(shelf)
+    pump(function() return shelf.shelf_view and not shelf._download_library_job end)
+    local view=assert(shelf.shelf_view)
+    view.on_settings()
+    local options=assert(view._shelf_popup)
+    local found=false
+    for _,row in ipairs(options.buttons) do
+        for _,button in ipairs(row) do
+            if button.text==tr('Downloaded articles') then button.callback();found=true end
+        end
+    end
+    assert(found,'download settings did not offer saved articles')
+    pump(function() return not shelf._cached_chapter_open end)
+    return view._shelf_popup,view
+end
+local function select_group(index,groups,expected)
+    groups:onMenuSelect(groups.item_table[index])
+    pump(function() return not shelf._cached_chapter_open end)
+    local list=assert(shelf._mp_article_list_view)
+    assert(groups._shelf_popup==list and #list.item_table==expected and list.subtitle==tr('Only downloaded articles'))
+    return list
+end
+local function switch_account(vid)
+    shelf.settings:set('account',vid and {user_vid=vid,login_method='qr'} or {})
+    shelf.settings:set('cookies',{})
+    assert(shelf.settings:flush())
+end
+local groups,view=downloads()
+assert(groups and #groups.item_table==2,'only verified account associations should appear')
+local by_title={}
+for index,item in ipairs(groups.item_table) do by_title[item.text]=index end
+local own_index=assert(by_title[book.title])
+local imported_index=assert(by_title[tr('Public Account')])
+local scoped=select_group(own_index,groups,3)
+local row=scoped.item_table[2]
+assert(os.rename(path_b,path_b..'.missing'))
+scoped:onMenuSelect(row)
+pump(function() return not shelf._cached_chapter_open end)
+assert(shelf._mp_article_list_view==scoped and UI:getTopmostVisibleWidget().text
+    ==tr('The saved article changed or is unavailable. Reopen its article list and try again.'))
+UI:close(UI:getTopmostVisibleWidget())
+assert(os.rename(path_b..'.missing',path_b))
+UI:close(scoped)
+assert(view._shelf_popup==groups and not groups._shelf_popup)
+select_group(imported_index,groups,1)
+assert(shelf._mp_article_list_view.item_table[1].text==imported_article.title)
+local stale_group=groups.item_table[own_index]
+switch_account('900007')
+stale_group.callback()
+assert(not shelf._cached_chapter_open)
+assert(shelf.library_db:cacheShelf({{bookId=book.book_id,title=book.title},{bookId=other.book_id,title=other.title}},{}))
+groups=downloads()
+local labels={}
+for _,item in ipairs(groups and groups.item_table or {}) do labels[#labels+1]=item.text end
+assert(groups and #groups.item_table==1 and groups.item_table[1].text==other.title,
+    'account switch did not isolate the downloaded groups: '..table.concat(labels,', '))
+switch_account(nil)
+groups=downloads()
+assert(not groups and UI:getTopmostVisibleWidget().text==tr('No public accounts have downloaded articles.'))
+UI:close(UI:getTopmostVisibleWidget())
+switch_account('900000')
+groups=downloads()
+for index,item in ipairs(groups.item_table) do if item.text==tr('Public Account') then imported_index=index end end
+local import_menu=select_group(imported_index,groups,1)
+import_menu:onMenuSelect(import_menu.item_table[1])
+pump(function() return Reader.instance and Reader.instance.document.file==imported_path end)
+assert(requests==0)
+Reader.instance:onClose(false)
+print('PASS: native Downloaded books settings -> offline public accounts and imported articles; missing files, account switch and sign-out')
 os.exit(0)

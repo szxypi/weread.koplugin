@@ -772,6 +772,11 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
                     end,
                 }}
             end
+            buttons[#buttons+1]={{text=_('Downloaded articles'),callback=function()
+                if not current() or not Popup.current(view,dialog) then return end
+                Popup.close(view)
+                require('weread.ui.downloaded_mp_articles').open(host,view,current)
+            end}}
             dialog = require('ui/widget/buttondialog'):new{title=_('Filter by download type'),buttons=buttons}
             Popup.show(view,dialog)
         end,

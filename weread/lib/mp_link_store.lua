@@ -44,18 +44,39 @@ function M.add(library,account,book,review,title)
         commit();return true
     end)==true
 end
-function M.list(library,account)
-    return run(library,account,function(db)
-        local stmt=db:prepare('SELECT book_id,review_id,title FROM imported_mp_articles ORDER BY serial DESC LIMIT 501')
-        local rows={};local ok=pcall(function()
-            local row=stmt:step()
-            while row do
-                assert(#rows<M.MAX_ROWS and identity(row[1],row[2]) and Model.title(row[3]),'mp_link_store/invalid')
-                rows[#rows+1]={book_id=row[1],review_id=row[2],title=row[3]};row=stmt:step()
-            end
-        end)
-        stmt:close();if not ok then error('mp_link_store/read',0) end
-        return rows
+local function read_rows(db)
+    local stmt=db:prepare('SELECT book_id,review_id,title FROM imported_mp_articles ORDER BY serial DESC LIMIT 501')
+    local rows={};local ok=pcall(function()
+        local row=stmt:step()
+        while row do
+            assert(#rows<M.MAX_ROWS and identity(row[1],row[2]) and Model.title(row[3]),'mp_link_store/invalid')
+            rows[#rows+1]={book_id=row[1],review_id=row[2],title=row[3]};row=stmt:step()
+        end
     end)
+    stmt:close();if not ok then error('mp_link_store/read',0) end
+    return rows
+end
+
+function M.list(library,account)
+    return run(library,account,read_rows)
+end
+
+function M.list_saved(library,account)
+    if not account or library:accountKey()~=account then return end
+    local db=library:openRead()
+    if not db then
+        local path=library:databasePath()
+        if path then
+            local _,_,reason=require('libs/libkoreader-lfs').attributes(path)
+            if reason==2 then return {} end
+        end
+        return
+    end
+    local ok,rows=pcall(function()
+        if not statement(db,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='imported_mp_articles'") then return {} end
+        return read_rows(db)
+    end)
+    pcall(db.close,db)
+    if ok and library:accountKey()==account then return rows end
 end
 return M

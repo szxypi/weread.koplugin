@@ -56,6 +56,36 @@ return function(plugin,count,flush,home,pump,assert_snapshot,control,active)
     local root=path:match('^(.*)/[^/]+$');local old_bitmap=read(root..'/'..relative)
     assert(#old_bitmap>32 and previous:find('合成后台文章正文',1,true),'bitmap/body not published together')
     assert(not lfs.symlinkattributes(first.stage.directory..'/body.html'),'unexpected stage body')
+    local records=assert(require('weread.lib.mp_saved_article_store').list(plugin.library_db,plugin.library_db:accountKey()))
+    assert(records[book.book_id] and #records[book.book_id].articles==1
+        and Identity.key(book,records[book.book_id].articles[1])==Identity.key(book,article),
+        'the ordinary downloader did not save the precise article identity for its account')
+    local connection=plugin.isNetworkConnected
+    plugin.isNetworkConnected=function() return false end
+    require('weread.ui.download_library').show(plugin)
+    pump(function() return plugin.shelf_view and not plugin._download_library_job end)
+    local downloads=assert(plugin.shelf_view)
+    downloads.on_settings()
+    local settings_menu=assert(downloads._shelf_popup)
+    local chosen
+    for _,buttons in ipairs(settings_menu.buttons) do
+        if buttons[1].text==require('weread.lib.i18n').tr('Downloaded articles') then chosen=buttons[1];break end
+    end
+    assert(chosen).callback()
+    pump(function() return not plugin._cached_chapter_open end)
+    local downloaded_accounts=assert(downloads._shelf_popup)
+    local account_entry
+    for _,item in ipairs(downloaded_accounts.item_table) do if item.text==book.title then account_entry=item;break end end
+    downloaded_accounts:onMenuSelect(assert(account_entry,'the new download was absent from the offline index'))
+    pump(function() return not plugin._cached_chapter_open end)
+    local downloaded_articles=assert(plugin._mp_article_list_view)
+    local entry=assert(downloaded_articles.item_table[1])
+    assert(#downloaded_articles.item_table==1 and entry.text==article.title)
+    opened=nil;downloaded_articles:onMenuSelect(entry)
+    pump(function() return not plugin._cached_chapter_open and not plugin.mp_records_job end)
+    assert(opened==path,'the ordinary download could not be reopened from the offline index')
+    plugin:closeWeReadUI()
+    plugin.isNetworkConnected=connection
     local doc=assert(require('document/documentregistry'):openDocument(path));assert(doc:loadDocument());doc:render()
     assert((doc:getTextFromXPointer('/html/body') or doc:getTextFromXPointer('/body')):find('合成后台文章正文',1,true),'CRE lost background body');doc:close()
     -- Generated image resources must also survive standalone EPUB export.

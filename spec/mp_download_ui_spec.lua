@@ -7,6 +7,10 @@ package.preload['weread.ui.web_renewal']=function() return {
     cancel=function() state.renewal_cancelled=true end,error_text=function() return 'fixed renewal failure' end}
 end
 package.preload['weread.lib.mp_download_stage']=function() return {} end
+package.preload['weread.lib.mp_saved_article_store']=function() return {record=function()
+    state.registered=(state.registered or 0)+1
+    return not state.index_failed
+end} end
 package.preload['weread.lib.mp_download']=function() return {
     capture=function() if not state.invalid then return {book_id='MP_WXS_1',root='/cache/book',key='key',images=false} end end,
     matches=function() return not state.auth_changed end,refresh_access=function(_settings,input) return input end,write=function() return {ok=true} end} end
@@ -23,7 +27,7 @@ local function fixture()
         closeWeReadUI=function(self) Download.cancel(self);self.discovery_epoch=self.discovery_epoch+1 end,
         showBusy=function(self,_text,fn) self.busy_message={};state.dismiss=fn end,
         closeBusy=function(self) self.busy_message=nil end,showInfo=function(_self,text) state.notice=text end,
-        openFile=function(_self,path) state.opened=path end,
+        openFile=function(_self,path,callback) state.opened=path;if callback then callback() end end,
         create_mp_stage=function()
             if state.no_space then return nil end
             return {same_target=function() return not state.target_changed end,close=function() state.closed=state.closed+1 end,cleanup=function() state.cleanups=state.cleanups+1 end,
@@ -40,8 +44,12 @@ local function fixture()
     return host,deliver
 end
 local host,deliver=fixture();expect(Download.start(host,{},{}),'start failed');deliver()
-expect(state.commits==1 and state.opened and not host.mp_download_job and not host.busy_message,'completed job not opened')
+expect(state.commits==1 and state.registered==1 and state.opened and not host.mp_download_job and not host.busy_message,'completed job not registered or opened')
 expect(state.books.MP_WXS_1.progress==.4 and state.books.MP_WXS_1.pending_upload_position.offset==12 and state.books.MP_WXS_1.cache_dir=='/cache/book','progress or intent overwritten')
+host,deliver=fixture();state.index_failed=true
+expect(Download.start(host,{},{}),'index failure case could not start');deliver()
+expect(state.commits==1 and state.registered==1 and state.opened and state.notice,
+    'index failure stopped reading an already published article or hid the warning')
 host,deliver=fixture();local menu={page=3};host._mp_article_list_view=menu
 expect(Download.start(host,{},{},{source=menu}) and host.discovery_epoch==0,'download closed its article list')
 state.running=true;state.offline=true;Download.network_disconnected(host);deliver()

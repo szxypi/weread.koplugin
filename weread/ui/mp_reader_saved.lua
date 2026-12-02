@@ -33,7 +33,7 @@ local function owns_file(settings, book, id, file)
     return file:sub(1, #root) == root
 end
 
-local function cached_copy(settings, book, article, index, key)
+function M.cached_copy(settings, book, article, index, key)
     local path, reason = Content.mp_article_cached_path(settings, book, article)
     local stamp = CacheOpen.stamp(path)
     if not stamp then return end
@@ -51,7 +51,7 @@ local function verified_copies(settings, book, articles)
     for index, article in ipairs(articles) do
         local key = Identity.key(book, article)
         if key and not seen[key] then
-            local ok, copy = pcall(cached_copy, settings, book, article, index, key)
+            local ok, copy = pcall(M.cached_copy, settings, book, article, index, key)
             if ok and copy then
                 seen[key] = true
                 copies[#copies + 1] = copy
