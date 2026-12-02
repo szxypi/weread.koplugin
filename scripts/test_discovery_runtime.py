@@ -468,7 +468,9 @@ def main():
                     if result.returncode==0:
                         report=root/'evidence/retained-download-library-result.json'
                         retained=json.loads(report.read_text())
-                        assert retained.get('result')=='PASS' and retained.get('fresh_offline_process')
+                        assert retained.get('result')=='PASS' and all(retained.get(name) for name in (
+                            'fresh_offline_process','offline_reader_chapter_switch','other_version_filtered',
+                            'replaced_reader_target_kept_page'))
                         retained['offline_http_requests']=0
                         report.write_text(json.dumps(retained,indent=2)+'\n')
                 if args.cached_resume and result.returncode==0:

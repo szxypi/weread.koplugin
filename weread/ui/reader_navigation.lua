@@ -200,6 +200,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             unavailable_chapter = downloads and downloads.unavailable_chapter,
             current_chapter = current_chapter or downloads and downloads.current_chapter,
             earlier_version = earlier_version,
+            file = file_path,
         })
     end
     if downloads and (earlier_version or has_saved_chapters or downloads.subtitle and is_regular_weread_book) then

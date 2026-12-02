@@ -24,14 +24,15 @@ end
 
 local function nonempty(bytes) return bytes~='' end
 
-local function verify(book,id,uid,path)
+local function verify(book,id,uid,path,expected_version)
     local before=stamp(path)
     if not before then return end
     local proof=Claims.inspect({book_id=id,cached_chapters={[uid]=path}},path,nil,true)
     local version=proof.book_version
     local member=proof.rendered_paths and proof.rendered_paths.chapter
     if proof.kind~='single' or proof.uid~=uid or not version or version==0
-        or version>=Identity.version(book.bookVersion) or not member then return end
+        or version>=Identity.version(book.bookVersion) or expected_version and expected_version~=version
+        or not member then return end
     if not Archive.verify_members(path,{
         ['META-INF/container.xml']={maximum=1024*1024,validate=nonempty},
         [member]={maximum=Archive.MAX_MEMBER_BYTES,validate=nonempty},
@@ -39,15 +40,15 @@ local function verify(book,id,uid,path)
     return {path=path,uid=uid,version=version,stamp=before,file_id=proof.file_id,opf_hash=proof.opf_hash}
 end
 
-local function scan(book,id,current,first)
+local function scan(book,id,current,first,version,chapter_uid)
     local rows={}
     if not book or Identity.version(book.bookVersion)==0 or type(book.annotation_documents)~='table' then return rows end
     local cache={}
     for path,registered in pairs(book.annotation_documents) do
         local uid=Access.book_id(Claims.retained_uid(book,path,cache))
-        if uid then
+        if uid and (not chapter_uid or uid==chapter_uid) then
             if not current() then return {} end
-            local row=verify(book,id,uid,path)
+            local row=verify(book,id,uid,path,version)
             if row then
                 if first then return true end
                 local chapter=registered.chapters[1]
@@ -73,6 +74,47 @@ function M.present(book,id,account,current)
     return account_matches(book,account) and scan(book,id,current,true)==true
 end
 
+function M.list(book,id,account,current,version)
+    return account_matches(book,account) and scan(book,id,current,false,version) or {}
+end
+
+function M.open(host,id,copy,current,options)
+    if not current() then return false end
+    local account=host.library_db:accountKey()
+    local function load_book()
+        local book=options.load_book()
+        if account_matches(book,account) and copy.version<Identity.version(book.bookVersion) then return book end
+    end
+    local function registered(book,target)
+        return book and Claims.retained_copy(book,target.path,copy.uid) and stamp(target.path)==target.stamp
+    end
+    return Open.start(host,options.owner,current,function()
+        local book=load_book()
+        if not book then return end
+        if copy.path then
+            if registered(book,copy) then return verify(book,id,copy.uid,copy.path,copy.version) end
+        else
+            -- A catalog can identify a chapter without identifying a
+            -- particular reading copy. Leave multiple copies to the picker.
+            local matches=scan(book,id,current,false,copy.version,copy.uid)
+            if #matches==1 then return matches[1] end
+        end
+    end,function(ready)
+        if not ready or ready.uid~=copy.uid or ready.version~=copy.version
+            or copy.path and (ready.path~=copy.path or ready.stamp~=copy.stamp)
+            or copy.file_id and ready.file_id~=copy.file_id or copy.opf_hash and ready.opf_hash~=copy.opf_hash
+            or not registered(load_book(),ready) then
+            if options.on_unavailable then return options.on_unavailable() end
+            host:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
+            return false
+        end
+        local document=host.ui and host.ui.document
+        if document and document.file==ready.path then host:closeWeReadUI()
+        else host:openFile(ready.path) end
+        return true
+    end,{max_bytes=65536})
+end
+
 function M.show(host,id,owner,current)
     local account=host.library_db:accountKey()
     local function load_book()
@@ -82,7 +124,6 @@ function M.show(host,id,owner,current)
     local function waiting()
         return not host._weread_suspended and current() and Popup.current(owner,nil)
     end
-    local unavailable='The downloaded chapter is unavailable or could not be verified.'
     return Open.start(host,owner,waiting,function()
         return scan(load_book(),id,waiting)
     end,function(rows)
@@ -112,21 +153,7 @@ function M.show(host,id,owner,current)
                     return not host._weread_suspended and current() and Popup.current(owner,menu)
                         and menu.page==page and rows[row.row]==row
                 end
-                local function registered(book)
-                    return book and row.version<Identity.version(book.bookVersion)
-                        and Claims.retained_copy(book,row.path,row.uid) and stamp(row.path)==row.stamp
-                end
-                if not selected() then return end
-                Open.start(host,menu,selected,function()
-                    local book=load_book()
-                    if registered(book) then return verify(book,id,row.uid,row.path) end
-                end,function(copy)
-                    if copy and copy.version==row.version and copy.file_id==row.file_id and copy.opf_hash==row.opf_hash
-                        and copy.stamp==row.stamp and registered(load_book()) then
-                        -- Enter as this file's retained reader, independent of the shelf resume.
-                        host:openFile(row.path)
-                    else host:showInfo(_(unavailable)) end
-                end,{max_bytes=65536})
+                return M.open(host,id,row,selected,{owner=menu,load_book=load_book})
             end,
         })
         if not menu then return end

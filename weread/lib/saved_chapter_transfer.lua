@@ -22,9 +22,10 @@ function M.write(result, send)
     end
     for _, row in ipairs(result.rows) do
         local path = type(row.cached_path) == 'string' and row.cached_path or ''
-        local header = ('%d %d %d %d %d\n'):format(#row.chapterUid, #row.title, #path, row.position or 0,
-            row.checkpoint and 1 or 0)
-        if not append(header) or not append(row.chapterUid) or not append(row.title) or not append(path) then
+        local stamp = row.retained_stamp or ''
+        local header = ('%d %d %d %d %d%s\n'):format(#row.chapterUid, #row.title, #path, row.position or 0,
+            row.checkpoint and 1 or 0, stamp~='' and ' '..#stamp or '')
+        if not append(header) or not append(row.chapterUid) or not append(row.title) or not append(path) or not append(stamp) then
             return false
         end
     end
@@ -36,7 +37,7 @@ end
 function M.reader()
     local rows, header = {}, ''
     local sizes, field, remaining, pieces, row, result, verifying, verification
-    local names = {'chapterUid', 'title', 'cached_path'}
+    local names = {'chapterUid', 'title', 'cached_path', 'retained_stamp'}
     local function receive(bytes)
         local offset = 1
         while offset <= #bytes do
@@ -58,10 +59,16 @@ function M.reader()
                     sizes, remaining, pieces, verifying = {}, verification_length, {}, true
                 else
                     local id, title, path, position, checkpoint = header:match('^(%d+) (%d+) (%d+) (%d+) ([01])$')
+                    local stamp
+                    if not id then
+                        id, title, path, position, checkpoint, stamp = header:match('^(%d+) (%d+) (%d+) (%d+) ([01]) (%d+)$')
+                    end
                     id, title, path, position = tonumber(id), tonumber(title), tonumber(path), tonumber(position)
+                    stamp = tonumber(stamp)
                     if not id or id < 1 or id > 128 or title < 1 or title > MAX_INTEGER
-                        or path > MAX_INTEGER or position > MAX_INTEGER or checkpoint=='1' and path>0 then return false end
-                    sizes, field, remaining = {id, title, path}, 1, id
+                        or path > MAX_INTEGER or position > MAX_INTEGER or checkpoint=='1' and path>0
+                        or stamp and (stamp<1 or stamp>128 or path<1 or path>4096) then return false end
+                    sizes, field, remaining = {id, title, path, stamp}, 1, id
                     row = {position=position > 0 and position or nil,checkpoint=checkpoint=='1' or nil}
                     pieces = {}
                 end
@@ -81,6 +88,7 @@ function M.reader()
                     if verifying then
                         verification, verifying, sizes = piece, nil, nil
                     else
+                        if field==4 and not piece:match('^%-?%d+:%-?%d+:%-?%d+:%-?%d+:%-?%d+$') then return false end
                         row[names[field]] = piece
                         field = field + 1
                         remaining = sizes[field]

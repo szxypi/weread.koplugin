@@ -2856,15 +2856,29 @@ local function earlier_saved_chapter_rows(host,book,book_id,reader,current)
         require('weread.ui.cached_chapter_open').stamp,reader.earlier_version)
     local positions={}
     for index,chapter in ipairs(catalog or {}) do positions[chapter.chapterUid]=index end
+    local retained=require('weread.ui.retained_chapters').list(book,book_id,host.library_db:accountKey(),
+        current,reader.earlier_version)
     local rows={}
+    local counts,ordinal={},{}
+    for _,copy in ipairs(retained) do counts[copy.uid]=(counts[copy.uid] or 0)+1 end
+    for _,copy in ipairs(retained) do
+        ordinal[copy.uid]=(ordinal[copy.uid] or 0)+1
+        local title=copy.title
+        if counts[copy.uid]>1 then title=title..' · '..T(_('Copy %1'),ordinal[copy.uid]) end
+        local position=positions[copy.uid]
+        rows[#rows+1]={chapterUid=copy.uid,title=title,position=position,order=position or copy.order,
+            cached_path=copy.path,retained_stamp=copy.stamp}
+    end
     for _,entry in ipairs(saved) do
-        if entry.uid~=reader.unavailable_chapter then
+        if not counts[entry.uid] and entry.uid~=reader.unavailable_chapter then
             local title=entry.title~='' and entry.title or T(_('Chapter ID %1'),entry.uid)
-            rows[#rows+1]={chapterUid=entry.uid,title=title,position=positions[entry.uid],checkpoint=true}
+            rows[#rows+1]={chapterUid=entry.uid,title=title,position=positions[entry.uid],
+                order=positions[entry.uid],checkpoint=true}
         end
     end
     table.sort(rows,function(a,b)
-        if a.position~=b.position then return (a.position or math.huge)<(b.position or math.huge) end
+        if a.order~=b.order then return (a.order or math.huge)<(b.order or math.huge) end
+        if a.chapterUid==b.chapterUid then return a.cached_path<b.cached_path end
         return #a.chapterUid<#b.chapterUid or #a.chapterUid==#b.chapterUid and a.chapterUid<b.chapterUid
     end)
     return rows
@@ -2890,6 +2904,9 @@ local function show_saved_chapter_list(self, source, rows)
     end
     local current_chapter = reader and reader.current_chapter
     local unavailable_label = _('Unavailable offline')
+    local function is_current_chapter(row)
+        return row.chapterUid==current_chapter and (not row.retained_stamp or earlier and row.cached_path==reader.file)
+    end
     local function current()
         return menu and self._saved_chapter_menu == menu and not menu._shelf_closed and source.current()
     end
@@ -2906,7 +2923,7 @@ local function show_saved_chapter_list(self, source, rows)
                 if not row.position and title_counts[row.title] > 1 then
                     text = text .. ' · ' .. T(_('Chapter ID %1'), row.chapterUid)
                 end
-                if row.chapterUid == current_chapter then text = _('Current chapter') .. ' · ' .. text end
+                if is_current_chapter(row) then text = _('Current chapter') .. ' · ' .. text end
                 return text
             elseif key == 'select_enabled' then
                 return not row.unavailable
@@ -2920,7 +2937,7 @@ local function show_saved_chapter_list(self, source, rows)
             if count_titles then
                 full_counts[row.title] = (full_counts[row.title] or 0) + 1
             end
-            if not matches and row.chapterUid == current_chapter then anchor = index end
+            if not matches and is_current_chapter(row) then anchor = index end
             entries[index] = setmetatable({chapter=row, chapter_id=row.chapterUid}, entry_type)
         end
         if matches and #matches==0 then entries[1]={text=_('No matching chapters.'),select_enabled=false} end
@@ -2964,6 +2981,11 @@ local function show_saved_chapter_list(self, source, rows)
                 return false
             end
             if earlier then
+                if chapter.retained_stamp then
+                    return require('weread.ui.retained_chapters').open(self,source.book_id,{
+                        uid=chapter.chapterUid,version=earlier,path=chapter.cached_path,stamp=chapter.retained_stamp,
+                    },selection_current,{owner=menu,on_unavailable=unavailable,load_book=source.load_book})
+                end
                 return require('weread.ui.checkpoint_reading').open_earlier(self,fresh,chapter.chapterUid,earlier,selection_current,{
                     owner=menu,on_unavailable=unavailable,
                 })

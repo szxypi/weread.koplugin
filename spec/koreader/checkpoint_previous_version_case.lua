@@ -302,6 +302,7 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         plugin.openReaderChapter=function() error('earlier chapter navigation used the current edition') end
         quick_button(reader,'previous_chapter').callback()
         local first=wait_earlier(reader,'1')
+        local first_path=first.document.file
         plugin.openReaderChapter=open_regular
         local end_action=G_reader_settings:readSetting('end_document_action')
         G_reader_settings:saveSetting('end_document_action','next_file')
@@ -310,6 +311,22 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         G_reader_settings:saveSetting('end_document_action',end_action)
         assert(again.document.file==fixture.old_path and again.document:isXPointerInCurrentPage(fixture.pointer))
         assert(again.annotation.annotations[1] and again.annotation.annotations[1].note=='Historical EPUB local note')
+        local Recovery=require('weread.ui.download_recovery')
+        local entry={kind=fixture.kind,book={bookId=id,title=book(again.weread).title},record=plan}
+        local old=assert(Recovery.cachedTargets(again.weread,entry,current,true))
+        local workspace=assert(Recovery.checkpointWorkspace(again.weread,entry,old))
+        local body
+        for index,chapter in ipairs(old.chapters) do
+            if chapter.chapterUid=='1' then body=Content.full_download_chapter_path(workspace,chapter,index);break end
+        end
+        assert(body and os.rename(body,body..'.hidden'))
+        quick_button(again,'previous_chapter').callback()
+        local from_copy=wait_earlier(again,'1')
+        assert(from_copy.document.file==first_path,'adjacent chapter did not reuse its retained EPUB')
+        assert(os.rename(body..'.hidden',body))
+        quick_button(from_copy,'next_chapter').callback()
+        again=wait_earlier(from_copy,uid)
+        assert(again.document.file==fixture.old_path and again.document:isXPointerInCurrentPage(fixture.pointer))
         quick_button(again,'next_chapter').callback()
         local choices,from
         if fixture.kind=='selected' then
@@ -317,13 +334,18 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
             -- Missing chapters must not be skipped implicitly.
             from=again
             choices=saved_choices(from,{'1','2','5'})
+            assert(choices.item_table[3].chapter.checkpoint,'a staged-only chapter was lost from the mixed list')
         else
             from=wait_earlier(again,'3')
             quick_button(from,'next_chapter').callback()
             choices=saved_choices(from,{'1','2','3'})
         end
         choices:onMenuSelect(choices.item_table[2])
-        reader=wait_earlier(from,uid)
+        if fixture.kind=='selected' then
+            pump(function() return not from.weread._saved_chapter_menu end)
+            assert(Reader.instance==from,'choosing the current retained chapter reopened the reader')
+            reader=from
+        else reader=wait_earlier(from,uid) end
         plugin,document=reader.weread,reader.document
         assert(document.file==fixture.old_path and document:isXPointerInCurrentPage(fixture.pointer))
         assert(reader.annotation.annotations[1] and reader.annotation.annotations[1].note=='Historical EPUB local note')
@@ -333,15 +355,13 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
 
         local stale=quick_button(reader,'next_chapter')
         local snapshot=read(fixture.catalog_backup)
-        local show_info=plugin.showInfo
-        local message
-        plugin.showInfo=function(_,text) message=text end
         write(fixture.catalog_backup,'damaged catalog')
         stale.callback()
-        pump(function() return message~=nil end)
-        assert(message==tr('No verified chapters are available to read offline.') and Reader.instance==reader
-            and document:isXPointerInCurrentPage(fixture.pointer),'an invalid earlier catalog moved the reader')
-        plugin.showInfo=show_info
+        local manual=saved_choices(reader,fixture.kind=='selected' and {'1','2'} or {'1','2','3'})
+        assert(manual.subtitle==tr('Chapter order is unavailable offline') and document:isXPointerInCurrentPage(fixture.pointer),
+            'an invalid earlier catalog moved the reader or reused its order')
+        for _,item in ipairs(manual.item_table) do assert(item.chapter.retained_stamp and not item.chapter.checkpoint) end
+        UI:close(manual)
         write(fixture.catalog_backup,snapshot)
         setup.check_offline()
         setup.reconnect()

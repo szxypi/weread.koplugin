@@ -81,12 +81,23 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
             if not from_download or not result.catalog.previous_version or result.catalog.version~=earlier then
                 return on_unavailable('changed')
             end
-            return require('weread.ui.checkpoint_reading').open_earlier(host,book,chapter.chapterUid,earlier,current,{
-                owner=viewport.ui,check_catalog=catalog_current,expected_idx=chapter.chapterIdx,
-                on_unavailable=function()
+            local function retained_fallback()
+                local function verified_order() return current() and catalog_current() end
+                local function load_book()
+                    local latest=ReadAccess.load_cached_book(host.settings,request.book_id)
+                    if Chapters.same_book_identity(latest,result.identity) then return latest end
+                end
+                if not catalog_current() then return on_unavailable('changed') end
+                return require('weread.ui.retained_chapters').open(host,request.book_id,{
+                    uid=chapter.chapterUid,version=earlier,
+                },verified_order,{owner=viewport.ui,load_book=load_book,on_unavailable=function()
                     return host:showEndOfBookDialog(request.book_id,nil,{subtitle=_('Chapter unavailable offline'),
                         current_chapter=result.file_uid,unavailable_chapter=chapter.chapterUid,is_current=current})
-                end,
+                end})
+            end
+            return require('weread.ui.checkpoint_reading').open_earlier(host,book,chapter.chapterUid,earlier,current,{
+                owner=viewport.ui,check_catalog=catalog_current,expected_idx=chapter.chapterIdx,
+                on_unavailable=retained_fallback,
             })
         end
         return host:openReaderChapter(book,chapter,{cached_only=cached_only or from_download or expected and expected.from_download,
