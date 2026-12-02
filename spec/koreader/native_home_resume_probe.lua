@@ -199,15 +199,22 @@ if record then
             reconnect.connected(active)
             local retry=assert(ctx.autosave_task)
             assert(retry~=task and ctx.pending_dirty and not ctx.record)
-            local anchor=assert(require('weread.lib.source_context').location(reader.document,'page')).xpointer
-            assert(require('docsettings'):open(input.path):readSetting('last_xpointer')==anchor,
+            local Context=require('weread.lib.source_context')
+            local previous=assert(Context.location(reader.document,'page')).xpointer
+            assert(require('docsettings'):open(input.path):readSetting('last_xpointer')==previous,
                 'busy reminder storage prevented the reconnect from saving the reader page')
+            reader.rolling:onGotoPage(next_page==2 and 1 or 2);UI:forceRePaint()
+            local anchor=assert(Context.location(reader.document,'page')).xpointer
+            assert(anchor~=previous and ctx.pending_dirty and ctx.autosave_task==retry and not ctx.task and not ctx.dialog,
+                'page turn during the SQLite lock lost the pending save or enabled a choice for the old page')
             reconnect.connected(active);assert(ctx.autosave_task==retry)
             blocker:exec('ROLLBACK');blocker:close()
             pump(function() return ctx.dialog and ctx.dialog:getButtonById('reconnect_cloud') end)
             pump(function() return not ctx.autosave_task end)
             assert(socket.gettime()-started>=14 and not ctx.pending_dirty and ctx.dialog
                 and assert(saved()).xpointer==anchor and reader.document:isXPointerInCurrentPage(anchor))
+            assert(require('docsettings'):open(input.path):readSetting('last_xpointer')==anchor,
+                'the retry did not flush the latest page')
             assert(not require('libs/libkoreader-lfs').attributes(requests),'reconnect wrote to the service while waiting')
             local file=assert(io.open(home..'/anchor','wb'));assert(file:write(anchor));assert(file:close())
             sync.pull_on_open=false;active.settings:set('sync',sync);assert(active.settings:flush())

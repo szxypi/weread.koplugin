@@ -67,43 +67,54 @@ local function fixture(connected,enabled)
     return host,state
 end
 local function pump() local task=table.remove(tasks,1);assert(task);task() end
-local host,s=fixture(true,true);expect(Reconnect.ready(host),'ready failed');Reconnect.disconnected(host);s.online=false
+local entry={book_id='42',chapter_uid='3',file_id='file',book_version=1,source_sha256='source',key='key',copy=0}
+local function verified_reader(connected,enabled)
+    saved=nil
+    local reader,state=fixture(connected,enabled)
+    reader.ui.document.identity={book_id=entry.book_id,file_id=entry.file_id,book_version=entry.book_version}
+    reader.ui.document.isXPointerInCurrentPage=function(_,point) return point=='xp'..page end
+    expect(Reconnect.ready(reader),'ready failed')
+    Reconnect.bind(reader,entry,nil,nil,true)
+    return reader,state
+end
+local host,s=verified_reader(true,true);Reconnect.disconnected(host);s.online=false
 page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);Reconnect.connected(host)
 expect(#tasks==1 and not shown,'duplicate connection did not deduplicate');pump()
-expect(shown and #shown.buttons==3 and not invoked,'offline change did not show the choice')
+expect(shown and #shown.buttons==4 and saved.xpointer=='xp2' and not invoked,'offline change did not show the choice after saving')
 shown.buttons[1][1].callback();expect(invoked=='cloud' and not shown,'cloud comparison was not selected')
-host,s=fixture(false,true);expect(Reconnect.ready(host));page=3;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
+host,s=verified_reader(false,true);page=3;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
 shown.buttons[2][1].callback();expect(invoked=='upload','manual position upload was not selected')
-host,s=fixture(false,true);Reconnect.ready(host);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
-shown.buttons[3][1].callback();expect(not invoked and not shown,'later triggered a position action')
-host,s=fixture(false,false);Reconnect.ready(host);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host)
+host,s=verified_reader(false,true);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
+shown.buttons[#shown.buttons][1].callback();expect(not invoked and not shown,'later triggered a position action')
+host,s=verified_reader(false,false);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host)
 expect(#tasks==0,'disabled automatic pull displayed a reconnect prompt')
-host,s=fixture(false,true);Reconnect.ready(host);s.online=true;Reconnect.connected(host)
+host,s=verified_reader(false,true);s.online=true;Reconnect.connected(host)
 expect(#tasks==0,'unchanged page displayed a reconnect prompt')
-host,s=fixture(false,true);Reconnect.ready(host);page=2;Reconnect.view_changed(host);page=1;Reconnect.view_changed(host)
+host,s=verified_reader(false,true);page=2;Reconnect.view_changed(host);page=1;Reconnect.view_changed(host)
 s.online=true;Reconnect.connected(host);expect(#tasks==0,'returning to the original page displayed a prompt')
-host,s=fixture(false,true);Reconnect.ready(host);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
+host,s=verified_reader(false,true);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
 local callback=shown.buttons[2][1].callback;page=3;Reconnect.view_changed(host);callback()
 expect(not invoked and not shown and closed==1,'stale page could trigger an upload')
-host,s=fixture(false,true);Reconnect.ready(host);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
+host,s=verified_reader(false,true);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
 callback=shown.buttons[2][1].callback;s.account='other';callback();expect(not invoked,'stale account could trigger an upload')
-host,s=fixture(false,true);Reconnect.ready(host);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
+host,s=verified_reader(false,true);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
 callback=shown.buttons[1][1].callback;s.online=false;callback();expect(not invoked,'offline confirmation started a cloud request')
-host,s=fixture(false,true);Reconnect.ready(host);page=2;Reconnect.view_changed(host);host._weread_suspended=true;s.online=true
-Reconnect.connected(host);expect(#tasks==0,'prompt appeared during suspend');host._weread_suspended=nil;Reconnect.connected(host);pump()
+host,s=verified_reader(false,true);page=2;Reconnect.view_changed(host);Reconnect.suspend(host)
+host._weread_suspended=true;s.online=true
+Reconnect.connected(host);expect(#tasks==0,'prompt appeared during suspend');host._weread_suspended=nil;Reconnect.resume(host);pump()
 expect(shown~=nil,'reconnection during suspend was not offered after resume')
-host,s=fixture(false,true);Reconnect.ready(host);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host)
+host,s=verified_reader(false,true);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host)
 Reconnect.cancel(host);expect(#tasks==0 and not host._native_direct_reconnect,'closing did not cancel pending reminder')
-host,s=fixture(false,true);Reconnect.ready(host);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
+host,s=verified_reader(false,true);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
 Reconnect.suspend(host);host._weread_suspended=true;expect(not shown,'suspend left the reminder open')
 host._weread_suspended=nil;Reconnect.connected(host);pump();expect(shown~=nil,'suspend lost the unanswered reminder')
-host,s=fixture(false,true);Reconnect.ready(host);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
+host,s=verified_reader(false,true);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
 callback=shown.buttons[2][1].callback;s.enabled=false;callback();expect(not invoked,'disabled pull allowed an old reminder')
-host,s=fixture(false,true);Reconnect.ready(host);local checks_before=s.account_checks
+host,s=verified_reader(false,true);local checks_before=s.account_checks
 page=2;Reconnect.view_changed(host);expect(s.account_checks==checks_before,'page event reread account state')
 s.account='other';s.online=true;Reconnect.connected(host)
 expect(#tasks==0 and not host._native_direct_reconnect,'changed account reached the reconnect prompt')
-local entry={book_id='42',chapter_uid='3',file_id='file',book_version=1,source_sha256='source',key='key',copy=0}
+saved=nil
 host=fixture(false,false);host.ui.document.identity={book_id='42',file_id='file',book_version=1}
 host.ui.document.isXPointerInCurrentPage=function(_,point) return point=='xp'..page end
 Reconnect.ready(host);Reconnect.bind(host,entry);page=2;Reconnect.view_changed(host)
@@ -277,16 +288,17 @@ Reconnect.ready(host);expect(Reconnect.open_manual(host,entry,saved));pump();sho
 expect(page==2 and shown.buttons[1][1].id=='reconnect_cloud','manual restore did not preserve manual mode')
 Reconnect.cancel(host)
 saved=nil;host,s=fixture(false,true);host.ui.document.identity={book_id='42',file_id='file',book_version=1}
-Reconnect.ready(host);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
-shown.buttons[3][1].callback();expect(not saved and not shown,'later unexpectedly wrote an unverified chapter')
-Reconnect.bind(host,entry,nil)
-expect(saved and saved.xpointer=='xp2' and #tasks==0,'late source verification lost or repeated the offline reminder')
+Reconnect.ready(host);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host)
+expect(not saved and #tasks==0,'an unverified chapter received a reconnect choice')
+Reconnect.bind(host,entry,nil,nil,true);pump()
+shown.buttons[#shown.buttons][1].callback();Reconnect.connected(host)
+expect(saved and saved.xpointer=='xp2' and #tasks==0 and not invoked,'late verification did not preserve the saved choice')
 Reconnect.cancel(host);saved=nil
 host,s=fixture(false,true);host.ui.document.identity={book_id='42',file_id='file',book_version=1}
-Reconnect.ready(host);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
-shown.buttons[3][1].callback();page=3;Reconnect.view_changed(host);Reconnect.bind(host,entry,nil)
-expect(not saved,'late source verification saved a page that was no longer current')
-Reconnect.cancel(host)
+Reconnect.ready(host);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host)
+page=3;Reconnect.view_changed(host);Reconnect.bind(host,entry,nil,nil,true);pump()
+expect(saved and saved.xpointer=='xp3' and not invoked,'late source verification did not save the latest page')
+Reconnect.cancel(host);saved=nil
 host,s=fixture(false,true);host.ui.document.identity={book_id='42',file_id='file',book_version=1}
 host.ui.document.isXPointerInCurrentPage=function(_,point) return point=='xp'..page end
 Reconnect.ready(host);Reconnect.bind(host,entry,nil);page=2;Reconnect.view_changed(host);Reconnect.suspend(host)
@@ -470,6 +482,41 @@ save_fails=false;pump()
 expect(saved and saved.xpointer=='xp2' and #tasks==0 and not invoked,
     'idle reconnect retry did not save the fixed page locally')
 Reconnect.cancel(host)
+for _,older in ipairs({false,true}) do
+    local original=older and {file_id=entry.file_id,book_id=entry.book_id,chapter_uid=entry.chapter_uid,version=entry.book_version,
+        source_sha256=entry.source_sha256,key=entry.key,copy=entry.copy,xpointer='xp5'} or nil
+    saved=original;host,s=offline_reader();s.enabled=true
+    Reconnect.bind(host,entry,original,nil,true)
+    page=2;Reconnect.view_changed(host)
+    if older then s.flush_failed=true else save_fails=true end
+    s.online=true;Reconnect.connected(host)
+    local deadline=assert(host._native_direct_reconnect.autosave_task)
+    page=3;Reconnect.view_changed(host);page=4;Reconnect.view_changed(host)
+    expect(host._native_direct_reconnect.autosave_task==deadline and tasks[1]==deadline,
+        'turning pages online cancelled the pending local checkpoint')
+    expect(#tasks==1 and not shown and not invoked,'the old page still had a cloud choice while saving')
+    Reconnect.connected(host)
+    expect(#tasks==1 and tasks[1]==deadline,'another connection postponed or duplicated the pending write')
+    s.flush_failed=false;save_fails=false;pump()
+    expect(s.flushed_pointer=='xp4' and saved and saved.xpointer==(older and 'xp5' or 'xp4'),
+        'the retry lost the latest reading page or the earlier reminder')
+    pump()
+    expect(shown and shown.buttons[1][1].id==(older and 'reconnect_restore' or 'reconnect_cloud') and not invoked,
+        'the saved page did not reach the appropriate reconnect choices')
+    shown.buttons[#shown.buttons][1].callback()
+    Reconnect.connected(host)
+    expect(#tasks==0 and not shown and not invoked,'repeated connection reopened a dismissed choice')
+    Reconnect.cancel(host)
+end
+host,s=verified_reader(false,true)
+page=2;Reconnect.view_changed(host);save_fails=true;s.online=true;Reconnect.connected(host)
+page=3;Reconnect.view_changed(host);save_fails=false
+Reconnect.suspend(host);host._weread_suspended=true
+expect(saved and saved.xpointer=='xp3' and s.flushed_pointer=='xp3' and #tasks==0 and not shown,
+    'suspending before the retry lost the latest page or left the old prompt active')
+host._weread_suspended=nil;Reconnect.resume(host);pump()
+expect(shown and not invoked and saved.xpointer=='xp3','waking did not offer the successfully saved position')
+Reconnect.cancel(host)
 saved=nil;host,s=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
 page=2;Reconnect.view_changed(host);save_fails=true;s.online=true;Reconnect.connected(host)
 s.online=false;Reconnect.disconnected(host);save_fails=false;pump()
@@ -477,19 +524,21 @@ expect(saved and saved.xpointer=='xp2' and #tasks==0,'losing the link again prev
 Reconnect.cancel(host)
 saved=nil;host,s=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
 page=2;Reconnect.view_changed(host);save_fails=true;s.online=true;Reconnect.connected(host)
-local stale_retry=assert(tasks[1]);s.online=false;Reconnect.disconnected(host)
-page=3;Reconnect.view_changed(host);save_fails=false;stale_retry();pump()
+local pending_retry=assert(tasks[1]);s.online=false;Reconnect.disconnected(host)
+page=3;Reconnect.view_changed(host);save_fails=false
+expect(tasks[1]==pending_retry and #tasks==1,'a second disconnect postponed the local retry')
+pump()
 expect(saved and saved.xpointer=='xp3' and save_calls==2 and not invoked,
     'a stale reconnect retry saved the previous page or blocked the new offline page')
 Reconnect.cancel(host)
 saved=nil;host,s=offline_reader();Reconnect.bind(host,entry,nil,nil,true)
 page=2;Reconnect.view_changed(host);save_fails=true;s.online=true;Reconnect.connected(host)
-pump();pump();save_fails=false
+pump();page=3;Reconnect.view_changed(host);pump();save_fails=false
 expect(not saved and #tasks==0 and save_calls==3,'reconnect continued retrying after two attempts')
-Reconnect.connected(host)
+Reconnect.view_changed(host);Reconnect.connected(host)
 expect(not saved and #tasks==0 and save_calls==3,'duplicate link event restarted an exhausted retry')
 s.online=false;Reconnect.disconnected(host);s.online=true;Reconnect.connected(host)
-expect(saved and saved.xpointer=='xp2' and save_calls==4,'a new connection could not save the pending page')
+expect(saved and saved.xpointer=='xp3' and save_calls==4,'a new connection could not save the latest pending page')
 Reconnect.cancel(host)
 saved=nil;host,s=offline_reader();Reconnect.bind(host,entry)
 page=2;Reconnect.view_changed(host);save_fails=true;s.online=true;Reconnect.connected(host)

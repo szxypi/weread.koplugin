@@ -144,12 +144,11 @@ local function can_autosave(ctx)
 end
 local function schedule_autosave(host,ctx,delay,point)
     if ctx.autosave_task or not can_autosave(ctx) then return end
-    if not ctx.home_backup_retry and (not (ctx.dirty or ctx.pending_dirty) or not can_replace_reminder(ctx))
+    if not ctx.pending_dirty and not ctx.home_backup_retry and (not ctx.dirty or not can_replace_reminder(ctx))
         and Context.same_location(ctx.flushed_page,point or location(ctx)) then return end
     -- Keep one deadline across repeated page turns and a bounded retry when
     -- the local store is temporarily busy.
     local remaining=CHECKPOINT_RETRIES-(ctx.pending_dirty and 1 or 0)
-    if ctx.pending_dirty then ctx.attempted_pending=ctx.unsaved end
     local function save()
         if ctx.autosave_task~=save then return end
         ctx.autosave_task=nil
@@ -158,9 +157,11 @@ local function schedule_autosave(host,ctx,delay,point)
         if not current(host,ctx) or host._weread_suspended or not can_autosave(ctx)
             or not ctx.pending_dirty and ((ctx.dialog or ctx.task) and not backup_only
                 or not ctx.home_backup_retry and not ctx.service_unavailable and online(host)) then return end
-        local waiting=ctx.pending_dirty and ctx.pending
+        local pending=ctx.pending_dirty
+        local waiting=pending and ctx.pending
+        if pending then ctx.attempted_pending=ctx.unsaved end
         local saved,position_saved=M.checkpoint(host,false,false,true)
-        if position_saved then ctx.dismissed=nil end
+        if position_saved and (not pending or waiting) then ctx.dismissed=nil end
         if saved and waiting and not ctx.pending_dirty and online(host) then M.connected(host) end
         if (saved==false or ctx.home_backup_retry) and remaining>0 then
             remaining=remaining-1
@@ -329,20 +330,27 @@ function M.view_changed(host)
     local now=location(ctx)
     if not now then M.cancel(host);return end
     if ctx.home_backup_retry and not Context.same_location(ctx.home_backup_retry,now) then ctx.home_backup_retry=nil end
+    local pending_changed=ctx.pending_dirty and not Context.same_location(ctx.unsaved,now)
     if ctx.pending and not Context.same_location(ctx.pending,now) then
-        dismiss(ctx);ctx.pending=nil;if ctx.record then ctx.dismissed=true end
+        local waiting=pending_changed and not ctx.dialog
+        dismiss(ctx);ctx.pending=waiting and now or nil
+        if not waiting and ctx.record then ctx.dismissed=true end
     end
-    if ctx.pending_dirty and not Context.same_location(ctx.unsaved,now) then
-        cancel_autosave(ctx)
-        ctx.pending_dirty=false;ctx.unsaved=nil;ctx.attempted_pending=nil;ctx.conflict=nil
+    if pending_changed then
+        -- Carry the unfinished local write forward without moving its deadline.
+        ctx.unsaved=now
+        schedule_autosave(host,ctx,CHECKPOINT_RETRY_DELAY,now)
     end
     if local_only(ctx) or not online(host) then
         if not ctx.service_unavailable then ctx.offline=true end
         ctx.dirty=not Context.same_location(ctx.baseline,now)
-        if not ctx.dirty and not ctx.pending_dirty then ctx.conflict=nil end
-        schedule_autosave(host,ctx,nil,now)
+        if not ctx.pending_dirty then
+            if not ctx.dirty then ctx.conflict=nil end
+            schedule_autosave(host,ctx,nil,now)
+        end
     else
         ctx.baseline=now
+        if ctx.pending_dirty then return end
         local config=host.settings:get('sync',{})
         if ctx.record and not ctx.dismissed and type(config)=='table' and config.pull_on_open==true then
             ctx.pending=now;M.connected(host)
@@ -411,13 +419,13 @@ function M.connected(host,manual)
     end
     if not ctx.pending and ctx.record and not ctx.dismissed then ctx.pending=now end
     if not ctx.pending or not Context.same_location(ctx.pending,now) then ctx.pending=nil;return end
-    if not manual and ctx.pending_dirty and not can_replace_reminder(ctx) then return end
+    if not manual and ctx.pending_dirty then return end
     if ctx.dialog or ctx.task then return end
     local snapshot=ctx.pending
     local function valid()
         local config=host.settings:get('sync',{})
         return current(host,ctx) and not host._weread_suspended
-            and (manual or online(host) and type(config)=='table' and config.pull_on_open==true)
+            and (manual or not ctx.pending_dirty and online(host) and type(config)=='table' and config.pull_on_open==true)
             and Context.same_location(snapshot,location(ctx))
     end
     ctx.task=function()

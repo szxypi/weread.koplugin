@@ -124,6 +124,11 @@ if crash_checkpoint then
             link_available=true;host:onNetworkConnected();host:onNetworkConnected()
             assert(attempts==1 and owner.autosave_task and not owner.task and not owner.dialog
                 and read().xpointer==reminder,'reconnect did not wait while the latest page was unsaved')
+            local retry=owner.autosave_task
+            local previous=point()
+            turn(5);host:onNetworkConnected()
+            assert(point()~=previous and reader:getCurrentPage()==5 and owner.autosave_task==retry
+                and attempts==1 and not owner.dialog,'an online page turn dropped or restarted the pending save')
             pump(function() return owner.dialog~=nil end)
             reader.doc_settings.flush=flush
             assert(attempts==2 and disk_pointer()==point() and read().xpointer==reminder,
@@ -136,7 +141,7 @@ if crash_checkpoint then
             assert(owner.dialog and owner.dialog.cancel_callback and read().xpointer==reminder,
                 'replacement was not confirmed separately')
             owner.dialog:onClose()
-            assert(not owner.dialog and reader:getCurrentPage()==4 and read().xpointer==reminder,
+            assert(not owner.dialog and reader:getCurrentPage()==5 and read().xpointer==reminder,
                 'cancelling the replacement changed either position')
         elseif backup_mode=='suspend' then
             UI:broadcastEvent(require('ui/event'):new('Suspend'))
