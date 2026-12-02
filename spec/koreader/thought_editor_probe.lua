@@ -72,6 +72,7 @@ local ok,reason=pcall(function()
         local socket=require('socket');socket.sleep(.15)
         if writing and result.mode=='cancel_after_send' then socket.sleep(5) end
         if writing and result.mode=='lost_ack' then error('synthetic timeout',0) end
+        if kind=='thoughts' and result.mode=='read_unavailable' then return '',503 end
         if kind=='thoughts' then
             local rows=json.decode('[]');for _i,row in ipairs(result.snapshot.reviews) do
                 local copy=json.decode(json.encode(row));copy.bookId='900001';copy.userVid=900000;copy.chapterUid=tostring(copy.chapterUid)
@@ -163,6 +164,16 @@ local ok,reason=pcall(function()
     local function confirm(owner)
         wait(function() local ctx=owner.editor;return ctx and ctx.service.preview end)
         tap(owner,'confirm_thought_change')
+    end
+    local function save_deletion(owner,id)
+        select(owner,id);tap(owner,'thought_delete')
+        wait(function()
+            local ctx=owner.editor
+            return not ctx or ctx.service.preview or (ctx.dialog and ctx.dialog.ok_text)
+        end)
+        local dialog=assert(owner.editor and owner.editor.dialog)
+        expect(dialog.ok_text==tr('Save deletion request'))
+        dialog.ok_callback();notice(owner)
     end
     local function offline_changes()
         plugin:closeWeReadUI()
@@ -410,8 +421,31 @@ local ok,reason=pcall(function()
         confirm(owner);notice(owner)
         expect(state().posts==2 and state().snapshot.reviews[2].content=='合成编辑后想法 😀\n第二行仍完整。' and journal:read().phase=='idle')
         report.phase='delete'
-        fault('normal');select(owner,'synthetic-created');tap(owner,'thought_delete');confirm(owner);notice(owner)
+        fault('read_unavailable');save_deletion(owner,'synthetic-created');fault('normal')
+        local deletion=assert(journal:drafts()[1])
+        local original_text=state().snapshot.reviews[2].content
+        expect(deletion.operation=='delete' and deletion.reference_id=='synthetic-created'
+            and state().posts==2 and journal:read().phase=='idle')
+        remote(function(db) local v=load(db);v.snapshot.reviews[2].content='删除确认前从另一设备修改';save(db,v) end)
+        select_draft(owner,draft_list(owner));tap(owner,'submit_thought_deletion');notice(owner)
+        expect(state().posts==2 and journal:draft(deletion.draft_key).token==deletion.token
+            and journal:read().phase=='idle')
+        remote(function(db) local v=load(db);v.snapshot.reviews[2].content=original_text;save(db,v) end)
+        online=false;expect(Catalog.show(plugin))
+        local delete_notebook=assert(plugin._notebook_owner)
+        wait(function() return not delete_notebook.context end)
+        local saved_deletions=draft_list(delete_notebook)
+        expect(saved_deletions.item_table[1].text:find(tr('Thought deletion request'),1,true))
+        select_draft(delete_notebook,saved_deletions);shot('saved-deletion')
+        online=true;tap(delete_notebook,'submit_thought_deletion')
+        wait(function() return plugin._my_marks_owner and plugin._my_marks_owner.editor end)
+        owner=assert(plugin._my_marks_owner);expect(owner.thoughts and delete_notebook.child==owner)
+        wait(function() return owner.editor.service.preview end);expect(state().posts==2)
+        fault('lost_ack');confirm(owner);notice(owner);fault('normal')
         expect(state().posts==3 and #state().snapshot.reviews==1 and journal:read().phase=='idle')
+        expect(not journal:draft(deletion.draft_key))
+        report.offline_deletion_submitted_from_notebook=true
+        report.cloud_change_blocks_saved_deletion=true
         report.phase='stale-reference'
         select(owner,'synthetic-note');tap(owner,'thought_edit');owner.editor.input:setInputText('合成旧版本编辑草稿')
         remote(function(db) local v=load(db);v.snapshot.reviews[1].content='合成另一设备修改';save(db,v) end)
@@ -500,12 +534,27 @@ local ok,reason=pcall(function()
             and edited.reference_id==pending.reference_id and journal:read().draft_token==pending.token
             and journal:read().phase=='pending' and state().requests==requests)
         report.offline_draft_text_saved=true
+        plugin:closeWeReadUI();online=false;local reads=state().requests
+        owner=open(true);save_deletion(owner,'synthetic-note')
+        expect(#journal:drafts()==2 and journal:drafts()[1].operation=='delete'
+            and journal:read().phase=='pending' and state().posts==5 and state().requests==reads)
         expect(state().forbidden==0)
     else
         report.phase='reconcile-restart'
-        expect(journal:read().phase=='pending' and #journal:drafts()==1
-            and journal:drafts()[1].content==edited_pending_text and state().posts==5)
+        expect(journal:read().phase=='pending' and #journal:drafts()==2 and journal:drafts()[1].operation=='delete'
+            and journal:drafts()[2].content==edited_pending_text and state().posts==5)
         online=false;local reads=state().requests
+        expect(require('weread.ui.notebook_catalog').show(plugin))
+        local delete_notebook=assert(plugin._notebook_owner)
+        wait(function() return not delete_notebook.context end)
+        local deletions=draft_list(delete_notebook)
+        expect(deletions.item_table[1].text:find(tr('Thought deletion request'),1,true))
+        select_draft(delete_notebook,deletions);shot('deletion-reopen')
+        tap(delete_notebook,'discard_thought_deletion');notice(delete_notebook)
+        expect(#journal:drafts()==1 and journal:drafts()[1].content==edited_pending_text
+            and journal:read().phase=='pending' and state().posts==5 and state().requests==reads)
+        report.offline_deletion_restored_and_discarded=true
+        plugin:closeWeReadUI()
         local menu=offline_changes();review(menu,'mark','pending');confirm_offline_note(menu);refresh_done(menu)
         expect(state().requests==reads and mark_journal:read().phase=='pending')
         online=true

@@ -129,7 +129,8 @@ function M.make(client,snapshot,operation,reference,content,marks,metadata,owner
     else
         target=reference.reviewId;local original
         for _i,row in ipairs(snapshot.reviews) do if row.reviewId==target then original=row end end
-        if not original or M.row_hash(original)~=M.row_hash(reference) then fail('changed') end
+        local expected=operation=='delete' and reference.delete_hash or M.row_hash(reference)
+        if not original or M.row_hash(original)~=expected then fail('changed') end
         if original.attachment_state~=nil and (operation=='edit' or not M.hash(original.attachment_digest)) then fail('attachments') end
         if original.isPrivate~=0 and original.isPrivate~=1 then fail('privacy') end
         if not Marks.id(book) and original.isPrivate~=1 then fail('privacy') end

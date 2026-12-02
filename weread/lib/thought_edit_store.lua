@@ -35,7 +35,7 @@ local function intent_drafts(self,operation)
     if operation=='create' or operation=='delete' or operation=='appearance' then return 'highlight_drafts' end
 end
 local function draft_operation(self,operation)
-    if not self.marks then return operation=='create' or operation=='edit' end
+    if not self.marks then return operation=='create' or operation=='edit' or operation=='delete' end
     return intent_drafts(self,operation)==self.draft_table
 end
 function M.draft_key(book,operation,reference) return Crypto.sha256_hex(book..'\0'..operation..'\0'..reference) end
@@ -107,7 +107,16 @@ local function matches(actual,record)
         and actual.draft_key==record.draft_key and actual.draft_token==record.draft_token
 end
 function M:owns(record,phase)
-    local value=self:read();return value~=nil and matches(value,record) and (phase==nil or value.phase==phase)
+    local value=self:peek();return value~=nil and matches(value,record) and (phase==nil or value.phase==phase)
+end
+local function require_draft(self,db,metadata,key,version)
+    local name=intent_drafts(self,metadata.operation)
+    if not name or key~=M.draft_key(metadata.book_id,metadata.operation,metadata.target_id) then
+        error('thought_store/draft_changed',0)
+    end
+    local row=statement(db,'SELECT token FROM '..name..' WHERE draft_key=? AND book_id=? AND operation=? AND reference_id=?',
+        key,metadata.book_id,metadata.operation,metadata.target_id)
+    if not row or row[1]~=version then error('thought_store/draft_changed',0) end
 end
 function M:begin(metadata,scope,revision,draft)
     if not self.contract.validate_metadata(metadata) or not scope or not integer(scope.epoch) or not integer(revision) then return nil,'invalid' end
@@ -120,27 +129,23 @@ function M:begin(metadata,scope,revision,draft)
         if draft then
             key,version=draft.draft_key,draft.token
             if not Contract.hash(key) or not token(version) then error('thought_store/draft',0) end
-            if self.marks then
-                local name=intent_drafts(self,metadata.operation)
-                if not name or key~=M.draft_key(metadata.book_id,metadata.operation,metadata.target_id) then
-                    error('thought_store/draft_changed',0)
-                end
-                local stored=statement(db,'SELECT token FROM '..name..' WHERE draft_key=? AND book_id=? AND operation=?',
-                    key,metadata.book_id,metadata.operation)
-                if not stored or stored[1]~=version then error('thought_store/draft_changed',0) end
-            end
+            require_draft(self,db,metadata,key,version)
         end
         return save(self,db,previous,{phase='prepared',id=id,epoch=scope.epoch,metadata=copy,draft_key=key,draft_token=version})
     end,true,draft~=nil and not self.marks)
     if not value then return nil,reason end
-    local actual=self:read()
-    if actual and actual.revision==value.revision and self:owns(value,'prepared') then return actual end
+    local actual=self:peek()
+    if actual and actual.revision==value.revision and actual.phase=='prepared' and matches(actual,value) then return actual end
     return nil,'storage'
 end
 function M:claim(record)
     local value=run(self,function(db,account)
         local previous=read(self,db,account)
         if previous.phase~='prepared' or previous.revision~=record.revision or not matches(previous,record) then error('thought_store/replaced',0) end
+        -- Editing text can replace a draft while a worker verifies the cloud snapshot.
+        if previous.draft_key~='' then
+            require_draft(self,db,previous.metadata,previous.draft_key,previous.draft_token)
+        end
         local changed={};for k,v in pairs(previous) do changed[k]=v end;changed.phase='pending'
         return save(self,db,previous,changed)
     end,true)
@@ -164,7 +169,7 @@ function M:save_draft(book,operation,reference,base_hash,content,expected,recove
     if not require('weread.lib.my_cloud_marks').display_id(book) or not draft_operation(self,operation)
         or not Contract.key(reference) or not Contract.hash(base_hash) or not Contract.valid_content(content)
         or expected~=nil and expected~=false and not token(expected)
-        or recovery and (self.marks or type(recovery)~='table' or not token(recovery.id)
+        or recovery and (self.marks or operation=='delete' or type(recovery)~='table' or not token(recovery.id)
             or not integer(recovery.revision) or recovery.revision==0)
         then return nil,'invalid' end
     local version=self.nonce();if not token(version) then return nil,'storage' end
@@ -177,7 +182,7 @@ function M:save_draft(book,operation,reference,base_hash,content,expected,recove
         if expected~=nil and (expected==false and previous or expected~=false and (not previous or previous[2]~=expected)) then
             error('thought_store/draft_changed',0)
         end
-        if self.marks and previous then
+        if previous and (self.marks or operation=='delete') then
             local intent=read(self,db,account)
             if intent.draft_key==key and intent.draft_token==previous[2] then error('thought_store/draft_pending',0) end
         end
@@ -279,7 +284,7 @@ end
 function M:draft_previews()
     local Protocol=require('weread.lib.protocol')
     return list_drafts(self,function(draft)
-        return {draft_key=draft.draft_key,book_id=draft.book_id,token=draft.token,
+        return {draft_key=draft.draft_key,book_id=draft.book_id,token=draft.token,operation=draft.operation,
             preview=Protocol.utf8_substr(draft.content,60):gsub('[%z%c]',' ')}
     end)
 end
@@ -309,12 +314,12 @@ end
 function M:delete_draft(draft)
     if type(draft)~='table' or not Contract.hash(draft.draft_key) or not token(draft.token) then return false end
     return run(self,function(db,account)
-        if self.marks then
+        local old=statement(db,'SELECT token,operation FROM '..self.draft_table..' WHERE draft_key=?',draft.draft_key)
+        if not old or old[1]~=draft.token then return false end
+        if self.marks or old[2]=='delete' then
             local record=read(self,db,account)
             if record.draft_key==draft.draft_key and record.draft_token==draft.token then return false end
         end
-        local old=statement(db,'SELECT token FROM '..self.draft_table..' WHERE draft_key=?',draft.draft_key)
-        if not old or old[1]~=draft.token then return false end
         statement(db,'DELETE FROM '..self.draft_table..' WHERE draft_key=? AND token=?',draft.draft_key,draft.token);return true
     end,true)==true
 end

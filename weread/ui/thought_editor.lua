@@ -10,6 +10,7 @@ local _=require('weread.lib.plugin_util').tr
 local M={}
 local DRAFT_RESULT_LIMIT=6*Contract.MAX_CONTENT+8192 -- JSON escaping and bounded draft metadata.
 local RECOVERY_SAVED='Recovery copy saved. Open Local thought drafts to recover the text.'
+local DELETION_TITLE='Thought deletion request'
 -- Reserve a slot while input is open, so closing a widget can always keep its
 -- text after a failed write. Slots survive ReaderUI/FileManager replacement.
 local recovery_slots={}
@@ -42,7 +43,6 @@ local function recovery_store(ctx)
     return ctx.recovery_store
 end
 local function save(ctx,text)
-    if ctx.operation=='delete' then return true end
     if not Contract.valid_content(text) then return false,'invalid_content' end
     if not local_current(ctx) then return false end
     local book_id=draft_book(ctx)
@@ -220,6 +220,38 @@ local function return_to_draft(ctx)
     ctx.host:showTransientInfo(_('Could not reach WeRead. You can continue editing the local draft.'))
     return true
 end
+local function deletion_draft(ctx)
+    return ctx.journal:draft(Store.draft_key(ctx.owner.id,'delete',ctx.reference_id))
+end
+local function offer_deletion(ctx)
+    if ctx.operation~='delete' or ctx.draft or not alive(ctx) or not local_current(ctx)
+        or ctx.reference.attachment_state and not Contract.hash(ctx.reference.attachment_digest) then return false end
+    CloudRequest.clear(ctx)
+    ctx.service:cancel()
+    local dialog
+    dialog=require('ui/widget/confirmbox'):new{
+        text=_('Save a deletion request on this device? You can check and submit it after reconnecting.'),
+        ok_text=_('Save deletion request'),keep_dialog_open=true,ok_callback=function()
+            if not alive(ctx) or not local_current(ctx) or not Popup.current(ctx.owner.menu,dialog) then return end
+            local previous,err=deletion_draft(ctx)
+            local saved=not err and previous and previous.base_hash==ctx.base_hash
+            if not err and not saved then
+                local row=ctx.reference
+                local text=row.content~='' and row.content or row.abstract
+                local preview=require('weread.lib.protocol').utf8_substr(text,160):gsub('[%z%c]',' ')
+                if not Contract.valid_content(preview) then preview=_('No thought text was returned.') end
+                saved=ctx.journal:save_draft(ctx.owner.id,'delete',ctx.reference_id,ctx.base_hash,preview,
+                    previous and previous.token or false)
+            end
+            message(ctx,saved and 'Thought deletion request saved. Open Local thought drafts to submit it.'
+                or 'Could not save this deletion request.')
+        end}
+    show(ctx,dialog)
+    return true
+end
+local function recover_before_send(ctx)
+    return offer_deletion(ctx) or return_to_draft(ctx)
+end
 local function submit(ctx)
     if not alive(ctx) then return end
     if ctx.operation~='delete' then
@@ -233,19 +265,21 @@ local function submit(ctx)
         end
     end
     if not NetworkLink.available(ctx.host) then
-        if ctx.operation=='delete' then done(ctx);ctx.host:showOffline(_('Thought'))
+        if ctx.operation=='delete' then
+            if not offer_deletion(ctx) then done(ctx);ctx.host:showOffline(_('Thought')) end
         else ctx.host:showInfo(_('Thought draft saved on this device. Connect to Wi-Fi to continue.')) end
         return
     end
     CloudRequest.track(ctx,function(active)
-        if not return_to_draft(active) then interrupted(active) end
+        if not recover_before_send(active) then interrupted(active) end
     end)
     busy(ctx,'Checking this thought…')
     local input={book_id=ctx.owner.id,operation=ctx.operation,reference=ctx.reference,content=ctx.text,draft=ctx.draft,source_file=ctx.source_file}
     local started,reason=ctx.service:prepare(input,function() return connected(ctx) end,function(plan,why)
         if not alive(ctx) then return end
         if not plan then
-            if why~='temporary' or not return_to_draft(ctx) then failure(ctx,why) end
+            if (why=='temporary' or not NetworkLink.available(ctx.host)) and recover_before_send(ctx) then return end
+            failure(ctx,why)
             return
         end
         local title=ctx.operation=='create' and 'Create private thought?' or ctx.operation=='edit' and 'Save changes to this thought?' or 'Delete this thought?'
@@ -255,7 +289,9 @@ local function submit(ctx)
                 or 'This deletes only the selected thought from WeRead. This cannot be undone.')
             or privacy and _('This thought is private. Only the text shown below will be saved.')
             or _('This thought is public. Editing keeps it public. Only the text shown below will be saved.')
-        if ctx.operation~='delete' then
+        if ctx.operation=='delete' and ctx.draft then
+            text=_('This permanently deletes the selected thought and any attachments from WeRead.')..'\n\n'..ctx.draft.content
+        elseif ctx.operation~='delete' then
             if ctx.reference.selection then text=text..'\n\n'.._('Quoted text')..'\n'..ctx.reference.markText..'\n\n'.._('Thought') end
             text=text..'\n\n'..ctx.text
         end
@@ -264,7 +300,7 @@ local function submit(ctx)
             buttons_table={{{id='confirm_thought_change',text=_(ctx.operation=='delete' and 'Delete this thought' or 'Save thought'),callback=function()
                 if not alive(ctx) or not Popup.current(ctx.owner.menu,dialog) then return end
                 if not NetworkLink.available(ctx.host) then
-                    if not return_to_draft(ctx) then ctx.host:showOffline(_('Thought')) end
+                    if not recover_before_send(ctx) then ctx.host:showOffline(_('Thought')) end
                     return
                 end
                 CloudRequest.track(ctx,interrupted)
@@ -281,7 +317,7 @@ local function submit(ctx)
             end}}}}
         show(ctx,dialog)
     end)
-    if not started then failure(ctx,reason) end
+    if not started and (NetworkLink.available(ctx.host) or not recover_before_send(ctx)) then failure(ctx,reason) end
 end
 show_input=function(ctx,title,input,recovery)
     local slot=recovery or ctx.recovery_slot
@@ -418,11 +454,17 @@ local function start_editor(host,owner,operation,reference,current,redraw,restor
     ctx.source_file=source_file
     ctx.reference_id=operation=='create' and reference.bookmarkId or reference.reviewId
     ctx.base_hash=Contract.reference_hash(operation,reference)
-    local draft_key=operation~='delete' and (restore and restore.draft_key
-        or Store.draft_key(owner.id,operation,ctx.reference_id))
+    if operation=='delete' then
+        if NetworkLink.available(host) then
+            local saved=deletion_draft(ctx)
+            if saved and saved.base_hash==ctx.base_hash then ctx.draft=saved end
+        end
+        submit(ctx)
+        return owner.editor==ctx
+    end
+    local draft_key=restore and restore.draft_key or Store.draft_key(owner.id,operation,ctx.reference_id)
     local function open_editor(result)
         if not alive(ctx) then return end
-        if operation=='delete' then submit(ctx);return end
         local draft=result and result.draft
         if restore then
             if not draft or draft.draft_key~=restore.draft_key or draft.token~=restore.token or draft.book_id~=owner.id
@@ -549,6 +591,13 @@ function M.check(host,owner,current,redraw,expected)
 end
 local function resume_draft(ctx,draft,local_source)
     local host,owner,current,redraw=ctx.host,ctx.owner,ctx.current,ctx.redraw
+    if draft.operation=='delete' then
+        if local_source or not owner.thoughts or not local_current(ctx) then done(ctx);return false end
+        ctx.operation,ctx.draft='delete',draft
+        ctx.reference={reviewId=draft.reference_id,delete_hash=draft.base_hash}
+        submit(ctx)
+        return owner.editor==ctx
+    end
     local selection=draft.operation=='create' and require('weread.lib.selection_reference').parse(draft.reference_id)
     if local_source and not selection then done(ctx);return false end
     if not selection and ((draft.operation=='edit')~=owner.thoughts) then
@@ -658,7 +707,7 @@ local function cross_book(host,owner,current,draft,ctx)
     local request={book_id=draft.book_id,key=draft.draft_key,token=draft.token,operation=draft.operation,
         selection=draft.operation=='create' and require('weread.lib.selection_reference').parse(draft.reference_id)~=nil}
     done(ctx)
-    return require('weread.ui.my_cloud_marks').open(host,draft.book_id,draft.operation=='edit' and 'thoughts' or nil,{
+    return require('weread.ui.my_cloud_marks').open(host,draft.book_id,draft.operation~='create' and 'thoughts' or nil,{
         resume_draft=request,
         source=owner.menu,
         current=function() return current(host,owner) and not owner.menu._shelf_popup end,
@@ -683,32 +732,39 @@ local function present_draft(ctx,preview,draft)
         return
     end
     local host,owner=ctx.host,ctx.owner
+    local deletion=draft.operation=='delete'
     local dialog
-    local function valid() return alive(ctx) and Popup.current(owner.menu,dialog) end
-    local buttons={{{id='delete_thought_draft',text=_('Delete local draft'),callback=function()
+    local function valid() return alive(ctx) and local_current(ctx) and Popup.current(owner.menu,dialog) end
+    local buttons={{{id=deletion and 'discard_thought_deletion' or 'delete_thought_draft',
+        text=_(deletion and 'Discard deletion request' or 'Delete local draft'),callback=function()
         if not valid() then return end
         if ctx.journal:delete_draft(draft) then
-            drafts_changed(host,draft.book_id)
-            message(ctx,'Local thought draft deleted.')
-        else message(ctx,'Could not load local thought drafts.') end
+            if not deletion then drafts_changed(host,draft.book_id) end
+            message(ctx,deletion and 'Local deletion request discarded.' or 'Local thought draft deleted.')
+        else message(ctx,deletion and 'Could not discard this deletion request. Check the pending thought change first.'
+            or 'Could not load local thought drafts.') end
     end}}}
     local selection=draft.operation=='create' and require('weread.lib.selection_reference').parse(draft.reference_id)
-    if draft.book_id==owner.id and ((draft.operation=='edit')==owner.thoughts or selection) then
-        buttons[1][2]={id='resume_thought_draft',text=_('Resume draft'),callback=function()
-            if valid() then M.resume(host,owner,draft.draft_key,draft.token,ctx.current,ctx.redraw) end
-        end}
-    else
-        buttons[1][2]={id='resume_other_book_draft',text=_('Open book and resume draft'),callback=function()
-            if valid() then cross_book(host,owner,ctx.current,draft,ctx) end
-        end}
+    local same_book=draft.book_id==owner.id and ((draft.operation~='create')==owner.thoughts or selection)
+    buttons[1][2]={id=deletion and 'submit_thought_deletion' or same_book and 'resume_thought_draft' or 'resume_other_book_draft',
+        text=_(deletion and 'Check and submit deletion' or same_book and 'Resume draft' or 'Open book and resume draft'),callback=function()
+        if not valid() then return end
+        if deletion and not NetworkLink.available(host) then host:showOffline(_('Thought'));return end
+        if same_book then M.resume(host,owner,draft.draft_key,draft.token,ctx.current,ctx.redraw)
+        else cross_book(host,owner,ctx.current,draft,ctx) end
+    end}
+    if not deletion then
+        buttons[2]={{id='edit_local_thought_text',text=_('Edit draft text'),callback=function()
+            if not valid() then return end
+            ctx.draft_only=true
+            ctx.draft,ctx.operation,ctx.reference_id,ctx.base_hash=draft,draft.operation,draft.reference_id,draft.base_hash
+            show_input(ctx,'Edit draft text',draft.content)
+        end}}
     end
-    buttons[2]={{id='edit_local_thought_text',text=_('Edit draft text'),callback=function()
-        if not valid() or not local_current(ctx) then return end
-        ctx.draft_only=true
-        ctx.draft,ctx.operation,ctx.reference_id,ctx.base_hash=draft,draft.operation,draft.reference_id,draft.base_hash
-        show_input(ctx,'Edit draft text',draft.content)
-    end}}
-    dialog=require('weread.ui.thought_text').viewer{title=_('Local thought draft'),text=draft.content,buttons_table=buttons,add_default_buttons=true}
+    local text=draft.content
+    if deletion then text=_('Connect to check and confirm thought deletion.')..'\n\n'..text end
+    dialog=require('weread.ui.thought_text').viewer{title=_(deletion and DELETION_TITLE or 'Local thought draft'),
+        text=text,buttons_table=buttons,add_default_buttons=true}
     show(ctx,dialog)
 end
 local function read_saved_previews(ctx)
@@ -731,8 +787,9 @@ local function show_saved_previews(ctx,result)
     if #values==0 then message(ctx,'No local thought drafts.');return end
     local owner=ctx.owner
     local items,menu={}
-    for _,preview in ipairs(values) do
-        items[#items+1]={text=preview.preview,mandatory=preview.label,callback=function()
+    for _i,preview in ipairs(values) do
+        local text=preview.operation=='delete' and _(DELETION_TITLE)..' · '..preview.preview or preview.preview
+        items[#items+1]={text=text,mandatory=preview.label,callback=function()
             if not alive(ctx) or not local_current(ctx) or not Popup.current(owner.menu,menu) then return end
             read_drafts(ctx,function()
                 return read_draft(ctx.journal,preview.draft_key)

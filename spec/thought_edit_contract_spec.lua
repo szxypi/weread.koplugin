@@ -38,8 +38,15 @@ local other=F.snapshot(codec);other.reviews[2]=F.clone(image_row);other.reviews[
 expect(not pcall(C.make,codec,other,'delete',other.reviews[1]),'another unverifiable attachment was ignored')
 image_row.attachment_digest=string.rep('a',64)
 expect(C.validate_body('delete',C.make(codec,image_snapshot,'delete',image_row).body),'explicit deletion of attachment-bearing thought refused')
+local delete_request={reviewId=image_row.reviewId,delete_hash=C.row_hash(image_row)}
+local requested=C.make(codec,image_snapshot,'delete',delete_request)
+expect(C.validate_body('delete',requested.body) and requested.body.reviewId==image_row.reviewId
+    and C.check({book_id=image_snapshot.book_id,reviews={}},requested.metadata),
+    'a saved deletion did not bind the verified thought and its attachments')
 local prior=F.clone(image_row);image_row.attachment_digest=string.rep('b',64)
 expect(not pcall(C.make,codec,image_snapshot,'delete',prior),'changed attachment metadata was ignored before deletion')
+expect(not pcall(C.make,codec,image_snapshot,'delete',delete_request),'a saved request deleted changed attachments')
+expect(not pcall(C.make,codec,snapshot,'delete',delete_request),'a saved request deleted a changed thought')
 expect(C.digest({'中😀',12,'12'})=='be80ffb5ab35c48e543bcff520d2402918946844ebfdd1c1e7a4bdd2a802d958','Python typed digest differs')
 local plan=C.make(codec,snapshot,'create',F.mark(),input,F.marks(codec),{bookId='900001',version=77},'900000')
 expect(plan.body.content==input and plan.body.isPrivate==1 and plan.body.chapterUid=='7','user text or private context changed')

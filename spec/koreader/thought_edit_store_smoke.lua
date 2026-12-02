@@ -51,6 +51,9 @@ local draft=assert(store:save_draft('900001','edit','synthetic-note',C.row_hash(
 expect(store:draft(draft.draft_key).content=='New text','draft not durable')
 local record,reason=store:begin(metadata,scope,0,draft);expect(record and not reason and record.phase=='prepared','prepare not durable')
 local intent=Store.intent(store:peek());expect(Store.same_intent(record,intent) and not intent.metadata,'offline intent summary leaked fields')
+local write_open=library.open;library.open=function() error('ownership check opened a write connection') end
+expect(store:owns(record,'prepared'),'checking a prepared claim required write access')
+library.open=write_open
 expect(not store:begin(metadata,scope,0,draft),'stale revision prepared twice')
 local memory=ffi.C.mmap(nil,4096,3,0x21,-1,0);assert(memory~=ffi.cast('void *',-1));local counter=ffi.cast('int *',memory)
 local function fork(task)
@@ -85,6 +88,8 @@ expect(not store:save_draft('900001','edit','synthetic-note',C.row_hash(F.row())
 expect(not store:save_draft('900001','edit','synthetic-note',C.row_hash(F.row()),'Stale edit',previous.token),
     'stale draft token overwrote a newer version')
 expect(store:draft(draft.draft_key).token==draft.token,'rejected save changed the draft')
+expect(not store:begin(metadata,scope,store:read().revision,previous),
+    'a superseded thought draft was prepared for submission')
 counter[0],counter[1]=0,0
 local function save_race()
     while counter[1]==0 do require('socket').sleep(.001) end
@@ -95,6 +100,10 @@ local current=assert(store:draft(draft.draft_key))
 expect(counter[0]==1 and current.token~=draft.token and current.content=='Concurrent edit','draft compare-and-save was not exclusive')
 draft=current
 record=assert(store:begin(metadata,scope,store:read().revision,draft))
+draft=assert(store:save_draft('900001','edit','synthetic-note',C.row_hash(F.row()),'Replaced before send',draft.token))
+expect(not store:claim(record) and store:finish(record,'prepared') and store:draft(draft.draft_key).token==draft.token,
+    'a draft changed after confirmation could reach the network')
+record=assert(store:begin(metadata,scope,store:read().revision,draft))
 expect(store:finish(record,'prepared') and store:draft(draft.draft_key),'unsent cancellation deleted draft')
 expect(not store:claim(record),'cancelled child claimed later')
 record=assert(store:begin(metadata,scope,store:read().revision,draft));assert(store:claim(record))
@@ -102,6 +111,13 @@ local replacement=assert(store:save_draft('900001','edit','synthetic-note',C.row
 expect(store:finish(record,'pending') and store:draft(draft.draft_key).token==replacement.token,'pending completion deleted newer draft')
 record=assert(store:begin(metadata,scope,store:read().revision,replacement));assert(store:claim(record))
 expect(store:finish(record,'pending',true) and store:draft(draft.draft_key),'accept-current discarded uncertain draft')
+local deletion=C.make(codec,F.snapshot(codec),'delete',F.row()).metadata
+local request=assert(store:save_draft('900001','delete',deletion.target_id,deletion.reference_hash,'Deletion preview',false))
+expect(store:draft_previews()[1].operation=='delete','the deletion request was listed as editable text')
+record=assert(store:begin(deletion,scope,store:read().revision,request));assert(store:claim(record))
+expect(not store:delete_draft(request) and not store:save_draft('900001','delete',deletion.target_id,
+    deletion.reference_hash,'Replacement while pending',request.token),'the pending deletion request could be changed or discarded')
+expect(store:finish(record,'pending') and not store:draft(request.draft_key),'a confirmed deletion kept its local request')
 for i=2,16 do expect(store:save_draft('900001','edit','synthetic-'..i,C.row_hash(F.row()),'Draft '..i),'draft quota failed early') end
 expect(#store:drafts()==16 and not store:save_draft('900001','edit','overflow',C.row_hash(F.row()),'Overflow'),'draft quota evicted data or overflowed')
 expect(store:save_draft('900001','edit','synthetic-2',C.row_hash(F.row()),'Replacement at quota'),'quota blocked replacement')
