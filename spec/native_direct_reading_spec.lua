@@ -599,6 +599,43 @@ s.finish(2)
 expect(s.title=='Saved E-Ink chapters' and #s.items==1 and host.ui.document.file==reader_path and s.opened==0,
     'the interrupted download did not open the reader’s local chapter list')
 UI.cancel(host)
+do
+    local recovery=require('weread.lib.native_read_recovery')
+    local start,cancel=recovery.start,recovery.cancel
+    local renewal,cancelled
+    recovery.start=function(_,ctx,access,callbacks)
+        ctx.renewing=true;renewal=callbacks
+        selected={scope=scope,revision=access.native.revision+1,renewal_pending=true,
+            credentials=access.native.credentials,store=access.native.store}
+        return true
+    end
+    recovery.cancel=function(_,ctx) if ctx.renewing then cancelled=true end end
+    host,s=fixture()
+    UI.start(host,{book_id='456'},s.view,{batch=true})
+    s.jobs[1].callback({error='auth_expired'})
+    expect(renewal and renewal.is_current(),'download catalog did not begin renewal')
+    host.isNetworkConnected=function() return false end
+    UI.network_disconnected(host)
+    local renewal_prompt=assert(host._native_direct_reading.confirm)
+    expect(cancelled and not renewal.is_current(),'disconnect did not cancel catalog renewal')
+    renewal.stale()
+    expect(host._native_direct_reading.confirm==renewal_prompt and not renewal_prompt.choice2_enabled,
+        'a late renewal changed the saved option or enabled Retry')
+    host.isNetworkConnected=function() return true end
+    renewal_prompt.choice2_callback()
+    local disabled_retry=assert(host._native_direct_reading.confirm)
+    expect(disabled_retry.choice2_enabled==false and #s.jobs==1,'Retry used the interrupted authorization')
+    host.isNetworkConnected=function() return false end
+    disabled_retry.choice1_callback()
+    expect(next_tick~=nil,'interrupted renewal rejected the local download fallback')
+    local resume_saved=next_tick;next_tick=nil;resume_saved()
+    expect(#s.jobs==2 and host._native_direct_reading.phase=='offline_list',
+        'local fallback tried to use the interrupted grant')
+    s.finish(2)
+    expect(s.title=='Saved E-Ink chapters' and #s.items==1,'interrupted renewal hid the saved chapters')
+    UI.cancel(host)
+    recovery.start,recovery.cancel=start,cancel
+end
 host,s=fixture();selected=nil
 expect(UI.start(host,{book_id='456'},s.view),'saved chapters should be available when E-Ink access is missing')
 expect(host._native_direct_reading.phase=='offline_list','missing E-Ink access started an online request')

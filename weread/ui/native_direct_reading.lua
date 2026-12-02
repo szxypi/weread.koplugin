@@ -850,10 +850,10 @@ function M.start(host,book,view,options)
         if not ok or not widget then fail();return end
         host.busy_message=widget;ctx.busy=widget;widget:show();launch()
     end
-    local function take_confirmation(dialog)
+    local function take_confirmation(dialog,is_current)
         if ctx.confirm~=dialog then return false end
         ctx.confirm=nil
-        if current() then return true end
+        if (is_current or current)() then return true end
         M.cancel(host);return false
     end
     local function confirm_image_repair()
@@ -891,17 +891,19 @@ function M.start(host,book,view,options)
                 if read_saved then UIManager:nextTick(open_batch_saved) end
             end
         end
+        local retry_available=current()
         dialog=require('ui/widget/multiconfirmbox'):new{
-            text=message..'\n\n'..prompt,
-            choice1_text=_('Saved E-Ink chapters'),choice2_text=_('Retry'),cancel_text=_('Cancel'),
-            choice1_callback=function() if take_confirmation(dialog) then leave(true) end end,
+            text=retry_available and message..'\n\n'..prompt or _(expired_notice),
+            choice1_text=_('Saved E-Ink chapters'),choice2_text=_('Retry'),choice2_enabled=retry_available,
+            cancel_text=_('Cancel'),
+            choice1_callback=function() if take_confirmation(dialog,view_current) then leave(true) end end,
             choice2_callback=function()
-                if not take_confirmation(dialog) then return end
-                if not connected(host) then show_batch_retry(reason);return end
+                if not take_confirmation(dialog,view_current) then return end
+                if not connected(host) or not current() then show_batch_retry(reason);return end
                 ctx.recovery_attempted=nil
                 load_chapters('catalog')
             end,
-            cancel_callback=function() if take_confirmation(dialog) then leave(false) end end,
+            cancel_callback=function() if take_confirmation(dialog,view_current) then leave(false) end end,
         }
         show_confirmation(dialog,function() leave(false) end)
     end
