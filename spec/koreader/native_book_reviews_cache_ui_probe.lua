@@ -185,6 +185,25 @@ assert(filtered.result.items[1].review_id=='synthetic-1' and filtered.result.ite
 assert(filtered.incomplete_text:find('仅筛选已加载',1,true),'filtered scope notice missing')
 UI:forceRePaint();filtered._review_buttons[1].callback();detail=assert(host._native_reviews_owner.detail)
 assert(detail.text:find('合成书评 1',1,true));detail:onClose()
+filtered:moveFocusTo(1,7)
+filtered._review_scroll:setScrolledOffset({x=0,y=300})
+local original_focus=filtered.selected.y
+filtered.title_bar.left_button.callback()
+local find=assert(filtered._shelf_popup)
+find:setInputText('　合成书评 19　');find.buttons[1][3].callback()
+local match=host._native_reviews_owner.view
+assert(match~=filtered and match.mode=='five_stars' and #match.result.items==1 and match.loaded_count==20
+    and match.result.items[1].review_id=='synthetic-19','text search did not compose with the five-star filter')
+assert(match.title_bar.subtitle:find('匹配 1 条',1,true))
+UI:forceRePaint();match._review_buttons[1].callback();detail=assert(host._native_reviews_owner.detail)
+assert(detail.text:find('合成书评 19',1,true));detail:onClose()
+match.title_bar.left_button.callback()
+find=assert(match._shelf_popup)
+find.buttons[1][2].callback()
+filtered=host._native_reviews_owner.view
+assert(filtered~=match and not filtered.filter and #filtered.result.items==20
+    and filtered._review_scroll:getScrolledOffset().y==300 and filtered.selected.y==original_focus
+    and calls[0]==prior_calls,'clear did not restore the review list and position locally')
 filtered._tab_buttons[1].callback();view=host._native_reviews_owner.view
 assert(view.mode=='latest' and #view.result.items==40 and calls[0]==prior_calls)
 UI:forceRePaint();view:onClose();assert(not host._native_reviews_owner and not host.busy_message)

@@ -1,5 +1,18 @@
 local BookReviews = {}
 
+function BookReviews.filter_items(items, query)
+    local Search = require("weread.lib.shelf_search")
+    local needle = Search.prepare(query)
+    if not needle then return items end
+    local matches = {}
+    for _, item in ipairs(items) do
+        if Search.contains(item.author, needle) or Search.contains(item.content, needle) then
+            matches[#matches + 1] = item
+        end
+    end
+    return matches
+end
+
 local function trim(text)
     return tostring(text or ""):match("^%s*(.-)%s*$")
 end

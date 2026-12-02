@@ -65,18 +65,22 @@ function M.open(host, book, selected)
         owner.busy = nil
     end
     local fetch,show_cached
-    local function render(page,from_cache,mode_changed)
+    local function render(page,from_cache,mode_changed,presentation)
         local saved_time
         if from_cache then
             local ok,value=pcall(os.date,'%Y-%m-%d %H:%M',page.saved_at)
             saved_time=ok and type(value)=='string' and value or _('Time unavailable')
         end
-        local offset, focus_row
+        local offset, focus_row, focus_column, filter
         if owner.view then
             local scroll = owner.view._review_scroll
-            if not mode_changed then
+            if presentation then
+                offset, focus_row, focus_column, filter = presentation.scroll_offset, presentation.focus_row,
+                    presentation.focus_column, presentation.filter
+            elseif not mode_changed then
                 if scroll and scroll.getScrolledOffset then offset = scroll:getScrolledOffset() end
                 focus_row = #owner.view.result.items + 2
+                filter = owner.view.filter
             end
             owner.replacing = true
             UI:close(owner.view)
@@ -99,19 +103,26 @@ function M.open(host, book, selected)
             incomplete = T(_('Saved %1; reviews may be incomplete.'),saved_time)
         end
         local view
+        local function list_current()
+            return current_view() and owner.view == view and not owner.context and not owner.detail
+        end
         view = require('weread.ui.book_reviews_view').show({ book_title = book.title,
             mode = owner.mode, result = display, latest_only = true, native_filters = true, scroll_offset = offset, focus_row = focus_row,
+            focus_column = focus_column, filter = filter,
             tab_text = from_cache and 'Saved latest reviews' or nil,
             empty_text = owner.mode == 'five_stars' and 'No five-star reviews in loaded results.' or nil,
             incomplete_text = incomplete }, {
+            can_search = list_current,
+            on_search = function(change)
+                if list_current() then render(page,from_cache,false,change) end
+            end,
             on_switch = function(mode)
-                if current_view() and owner.view == view and not owner.context and not owner.detail
-                    and (mode == 'latest' or mode == 'five_stars') and mode ~= owner.mode then
+                if list_current() and (mode == 'latest' or mode == 'five_stars') and mode ~= owner.mode then
                     owner.mode = mode;render(page,from_cache,true)
                 end
             end,
             on_select = function(review)
-                if not current_view() or owner.view ~= view or owner.context or owner.detail then return end
+                if not list_current() then return end
                 local detail
                 detail = host:showBookReviewDetail(book, review, 'latest', {
                     on_image = function(index)
@@ -137,7 +148,7 @@ function M.open(host, book, selected)
                 owner.detail = detail
             end,
             on_load_more = function()
-                if current_view() and owner.view == view and not owner.context and page.has_more then
+                if list_current() and page.has_more then
                     fetch(math.min(Data.MAX_ITEMS, page.limit + Data.PAGE_SIZE), page)
                 end
             end,

@@ -103,6 +103,13 @@ local function wait(predicate)
     end
 end
 UI:setRunForeverMode(); UI:setInputTimeout(0)
+local function filter_reviews(view, query)
+    view.title_bar.left_button.callback()
+    local dialog = assert(view._shelf_popup)
+    dialog:setInputText(query)
+    dialog.buttons[1][3].callback()
+    return host._gateway_reviews_owner.view
+end
 if offline then
     client.request=function() error('offline review attempted HTTP') end
     local show=require('weread.ui.library').showBookReviews
@@ -117,10 +124,17 @@ if offline then
             and not view.result.seen_cursors and #view._review_buttons==100
             and view.incomplete_text:find('保存于',1,true),'could not restore the saved recommendation list')
         assert(view.result.items[1].review_id=='recommended-1' and view.result.items[100].review_id=='recommended-100')
-        view._review_buttons[1].callback()
+        local filtered=filter_reviews(view,'合成读者')
+        assert(filtered~=view and #filtered.result.items==100 and filtered.loaded_count==100
+            and not filtered.result.has_more,'saved author search changed the displayed snapshot')
+        filtered=filter_reviews(filtered,'合成书评 100')
+        assert(#filtered.result.items==1 and filtered.result.items[1].review_id=='recommended-100')
+        filtered._review_buttons[1].callback()
         local detail=assert(host._gateway_reviews_owner.detail)
-        assert(detail.text:find('合成书评 1',1,true),'cached review body was not visible')
+        assert(detail.text:find('合成书评 100',1,true),'cached review body was not visible')
         detail:onClose()
+        view=filter_reviews(filtered,'')
+        assert(view~=filtered and not view.filter and #view.result.items==100,'clearing search lost cached results')
         view._tab_buttons[2].callback()
         wait(function() return host._gateway_reviews_owner.view~=view end)
         local latest=host._gateway_reviews_owner.view
@@ -201,9 +215,19 @@ local function load_more(current, expected_count, expected_more)
         'gateway returned the wrong continuation or cursor')
     return result
 end
-view = load_more(view, 60, true)
-assert(#view.result.seen_cursors == 2 and view.result.seen_cursors[1] == 20
-    and view._review_scroll:getScrolledOffset().y == 500, 'gateway cursor or scroll roundtrip failed')
+local filtered = filter_reviews(view, '合成书评 2')
+assert(#filtered.result.items==2 and filtered.result.has_more and filtered.loaded_count==20)
+filtered._review_buttons[#filtered._review_buttons].callback()
+wait(function() return host._gateway_reviews_owner.view~=filtered end)
+filtered=host._gateway_reviews_owner.view
+assert(#filtered.result.items==11 and filtered.result.has_more and filtered.loaded_count==60
+    and filtered.result.items[1].review_id=='recommended-2'
+    and filtered.result.items[11].review_id=='recommended-29',
+    'Skill pagination did not extend the filtered results')
+view=filter_reviews(filtered,'')
+assert(#view.result.items==60 and #view.result.seen_cursors==2 and view.result.seen_cursors[1]==20
+    and view.result.seen_cursors[2]==60 and view._review_scroll:getScrolledOffset().y==500,
+    'clearing Skill search lost cursor or scroll position')
 view = load_more(view, 100, false)
 UI:forceRePaint(); view._tab_buttons[2].callback()
 local previous = view; wait(function() return host._gateway_reviews_owner.view ~= previous end)

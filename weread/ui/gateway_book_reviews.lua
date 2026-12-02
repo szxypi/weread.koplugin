@@ -60,12 +60,16 @@ function M.open(host, book, selected)
         return not owner.selected or Source.matches(host.settings, owner.selected)
     end
     local load
-    local function render(mode, result, old_view, more)
-        local offset, focus_row
-        if old_view and more then
+    local function render(mode, result, old_view, more, presentation)
+        local offset, focus_row, focus_column, filter
+        if presentation then
+            offset, focus_row, focus_column, filter = presentation.scroll_offset, presentation.focus_row,
+                presentation.focus_column, presentation.filter
+        elseif old_view and more then
             local scroll = old_view._review_scroll
             if scroll and scroll.getScrolledOffset then offset = scroll:getScrolledOffset() end
             focus_row = #old_view.result.items + 2
+            filter = old_view.filter
         end
         if old_view then owner.replacing = true; UI:close(old_view); owner.replacing = false end
         local cache_note
@@ -74,11 +78,19 @@ function M.open(host, book, selected)
             cache_note = T(_('Saved %1; reviews may be incomplete.'), ok and date or _('Time unavailable'))
         end
         local view
+        local function list_current()
+            return current_view() and owner.view == view and not owner.context and not owner.detail
+        end
         view = require('weread.ui.book_reviews_view').show({book_title = book.title, mode = mode,
-            result = result, scroll_offset = offset, focus_row = focus_row, incomplete_text = cache_note}, {
-            on_switch = function(next_mode) if current_view() and not owner.detail then load(next_mode, view, false) end end,
+            result = result, scroll_offset = offset, focus_row = focus_row, focus_column = focus_column,
+            filter = filter, incomplete_text = cache_note}, {
+            can_search = list_current,
+            on_search = function(change)
+                if list_current() then render(mode,result,view,false,change) end
+            end,
+            on_switch = function(next_mode) if list_current() then load(next_mode, view, false) end end,
             on_select = function(review, selected_mode)
-                if not current_view() or owner.view ~= view or owner.context or owner.detail then return end
+                if not list_current() then return end
                 local can_reply = (owner.account or owner.selected and owner.selected.native) and NativeData.book_id(id)
                     and require('weread.lib.native_review_replies').review_id(review.review_id)
                 local detail
@@ -107,7 +119,7 @@ function M.open(host, book, selected)
                 })
                 owner.detail = detail
             end,
-            on_load_more = function() if current_view() and not owner.detail then load(mode, view, true) end end,
+            on_load_more = function() if list_current() then load(mode, view, true) end end,
             on_close = function()
                 if not owner.replacing and host._gateway_reviews_owner == owner then M.cancel(host) end
             end,

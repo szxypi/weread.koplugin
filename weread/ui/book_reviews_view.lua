@@ -27,6 +27,8 @@ local BookReviews = require("weread.lib.book_reviews")
 local I18n = require("weread.lib.i18n")
 local ListPaint = require("weread.lib.shelf_list_paint")
 local ListEvents = require("weread.lib.shelf_list_events")
+local Popup = require("weread.ui.shelf_popup")
+local SearchQuery = require("weread.lib.search_query")
 
 local ReviewListGroup = VerticalGroup:extend{}
 function ReviewListGroup:paintTo(bb, x, y)
@@ -115,11 +117,16 @@ local BookReviewsView = FocusManager:extend{
     on_switch = nil,
     on_select = nil,
     on_load_more = nil,
+    can_search = nil,
+    on_search = nil,
     on_close = nil,
     latest_only = false,
     native_filters = false,
     scroll_offset = nil,
     focus_row = nil,
+    focus_column = nil,
+    filter = nil,
+    loaded_count = nil,
     title_text = nil,
     tab_text = nil,
     empty_text = nil,
@@ -204,7 +211,7 @@ function BookReviewsView:buildContent()
     if #items == 0 then
         table.insert(content, VerticalSpan:new{ width = Size.padding.large })
         table.insert(content, TextWidget:new{
-            text = _(self.empty_text or "No reviews."),
+            text = _(self.filter and "No matching loaded reviews." or self.empty_text or "No reviews."),
             face = Font:getFace("cfont", 18),
             max_width = self.content_width,
         })
@@ -281,8 +288,10 @@ function BookReviewsView:init()
     local scrollbar_reserve = 3 * Screen:scaleBySize(6)
     self.content_width = self.screen_w - 2 * self.outer_margin - scrollbar_reserve
 
+    local can_find = self.on_search and self.result and (self.filter or #self.result.items > 0)
     if Device:hasKeys() then
         self.key_events.Close = { { Device.input.group.Back } }
+        if can_find then self.key_events.SearchReviews = { { "Menu" } } end
     end
 
     self.title_bar = TitleBar:new{
@@ -290,6 +299,9 @@ function BookReviewsView:init()
         title = T("%1 · %2", _(self.title_text or "Book reviews"), self.book_title or _("Untitled")),
         title_multilines = true,
         align = "center",
+        subtitle = self.filter and T(_("%1 of %2 loaded reviews match"), #self.result.items, self.loaded_count) or nil,
+        left_icon = can_find and "appbar.search" or nil,
+        left_icon_tap_callback = function() self:onSearchReviews() end,
         with_bottom_line = true,
         close_callback = function() self:onClose() end,
         show_parent = self,
@@ -324,7 +336,8 @@ function BookReviewsView:init()
     for _i, button in ipairs(self._tab_buttons) do outside_scroll[button] = true end
     FocusNav.apply(self, rows, { scroll = scroll, outside_scroll = outside_scroll, windowed = true })
     -- Reviews follow the tab row.
-    FocusNav.initialFocus(self, 1, math.min(#rows, self.focus_row or (#rows > 1 and 2 or 1)))
+    local focus_row = math.min(#rows, self.focus_row or (#rows > 1 and 2 or 1))
+    FocusNav.initialFocus(self, math.min(#rows[focus_row], self.focus_column or 1), focus_row)
 
     self[1] = FrameContainer:new{
         background = Blitbuffer.COLOR_WHITE,
@@ -336,6 +349,45 @@ function BookReviewsView:init()
     }
 end
 
+function BookReviewsView:onSearchReviews()
+    if self._shelf_closed or not self.on_search or self.can_search and not self.can_search() then return false end
+    if self._shelf_popup then return true end
+    local InputDialog = require("ui/widget/inputdialog")
+    local filter = self.filter
+    local dialog
+    local function apply(value)
+        if not Popup.current(self, dialog) then return end
+        local query = SearchQuery.trim(value)
+        if #query > 1024 then
+            UIManager:show(require("ui/widget/infomessage"):new{ text = _("Search text is too long."), timeout = 2 })
+            return
+        end
+        Popup.close(self)
+        if query == (filter and filter.query or "") then return end
+        local restore = filter and filter.restore or {
+            scroll_offset = self._review_scroll:getScrolledOffset(),
+            focus_row = self.selected.y,
+            focus_column = self.selected.x,
+        }
+        self.on_search(query == "" and restore or { filter = { query = query, restore = restore } })
+    end
+    dialog = InputDialog:new{
+        title = _("Find in loaded reviews"),
+        description = _("Search author names and review text in this tab."),
+        input = filter and filter.query or "",
+        buttons = {{
+            { text = _("Cancel"), id = "close", callback = function() if Popup.current(self, dialog) then Popup.close(self) end end },
+            { text = _("Clear"), enabled = filter ~= nil, callback = function() apply("") end },
+            { text = _("Search"), is_enter_default = true, callback = function() apply(dialog:getInputText()) end },
+        }},
+    }
+    Popup.show(self, dialog, function(widget)
+        UIManager:show(widget)
+        widget:onShowKeyboard()
+    end)
+    return true
+end
+
 function BookReviewsView:onShow()
     UIManager:setDirty(self, function() return "ui", self.dimen end)
     return true
@@ -343,6 +395,8 @@ end
 
 function BookReviewsView:onCloseWidget()
     self._review_closed = true
+    self._shelf_closed = true
+    Popup.close(self)
     if self.on_close then self.on_close() end
     UIManager:setDirty(nil, function() return "ui", self.dimen end)
 end
@@ -356,18 +410,31 @@ local M = {}
 
 function M.show(data, callbacks)
     callbacks = callbacks or {}
+    local result, loaded_count = data.result
+    if data.filter then
+        local display = {}
+        for key, value in pairs(result) do display[key] = value end
+        loaded_count = #result.items
+        display.items = BookReviews.filter_items(result.items, data.filter.query)
+        result = display
+    end
     local view = BookReviewsView:new{
         book_title = data.book_title,
         mode = data.mode,
-        result = data.result,
+        result = result,
         on_switch = callbacks.on_switch,
         on_select = callbacks.on_select,
         on_load_more = callbacks.on_load_more,
+        can_search = callbacks.can_search,
+        on_search = callbacks.on_search,
         on_close = callbacks.on_close,
         latest_only = data.latest_only == true,
         native_filters = data.native_filters == true,
         scroll_offset = data.scroll_offset,
         focus_row = data.focus_row,
+        focus_column = data.focus_column,
+        filter = data.filter,
+        loaded_count = loaded_count,
         title_text = data.title_text,
         tab_text = data.tab_text,
         empty_text = data.empty_text,

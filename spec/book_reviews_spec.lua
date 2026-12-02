@@ -25,6 +25,21 @@ local function test(name, fn)
     fn()
 end
 
+test("finds loaded reviews by author or body in list order", function()
+    local reviews = {
+        { author = "Reader [A]", content = "First review" },
+        { author = "Another reader", content = "Second review" },
+        { author = "", content = "Reply to reader [a]" },
+    }
+    local matches = BookReviews.filter_items(reviews, "READER [a]")
+    eq(#matches, 2, "literal fold matches author and text")
+    eq(matches[1], reviews[1], "first match retains identity")
+    eq(matches[2], reviews[3], "second match retains order")
+    eq(#reviews, 3, "original results remain intact")
+    eq(#BookReviews.filter_items(reviews, "missing"), 0, "no matches")
+    eq(BookReviews.filter_items(reviews, ""), reviews, "empty filter restores original list")
+end)
+
 test("normalizes nested gateway reviews", function()
     local result = BookReviews.normalize_list({
         reviewsCnt = 12,
