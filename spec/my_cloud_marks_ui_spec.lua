@@ -5,7 +5,8 @@ local UI={close=function(_self,view) view.closed=true;if view.onCloseWidget then
     unschedule=function(self,callback) if self.scheduled==callback then self.scheduled=nil end end}
 -- Capture popup ownership through the actual helper.
 package.preload['ui/uimanager']=function() return UI end
-package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end} end
+package.preload['weread.lib.plugin_util']=function() return {tr=function(value) return value end,
+    T=function(value,arg) return (value:gsub('%%1',function() return arg end)) end} end
 package.preload['weread.ui.thought_text']=function() return {viewer=function(v) return v end} end
 package.preload['ui/widget/inputdialog']=function() return {new=function(_self,data)
     function data:getInputText() return self.input end
@@ -38,8 +39,9 @@ local function fixture(saved)
     host.showInfo=function(_self,text) value.notices[#value.notices+1]=text end
     host.showOffline=host.showInfo
     host.showInputDialog=function(_self,dialog) UI:show(dialog) end
-    host.showList=function(_self,title,items)
-        return {item_table=items,title=title,switchItemTable=function(self,_title,rows) self.item_table=rows end}
+    host.showList=function(_self,title,items,_,options)
+        return {item_table=items,title=title,switchItemTable=function(self,_title,rows) self.item_table=rows end,
+            onMenuChoice=function(_,item) if options and options.on_choice then options.on_choice(item) end end}
     end
     host.showBusy=function(self,_text,cancel) self.busy_message={cancel=cancel} end
     host.closeBusy=function(self) self.busy_message=nil end
@@ -303,6 +305,64 @@ sort(2);expect(visible_ids()=='f,b','bookmark-only view did not sort within its 
 sort(4);expect(visible_ids()=='f,b','bookmark chapter ordering failed')
 expect(value.writes==0 and not value.started,'bookmark sorting accessed storage or network')
 Marks.cancel(host)
+
+do
+    local chapters=snapshot()
+    chapters.chapters={{chapterUid=7,title='Identical chapter'},{chapterUid=9,title='Identical chapter'}}
+    chapters.updated={
+        {bookmarkId='h7',chapterUid=7,chapterIdx=3,type=1,markText='Match first',createTime=110},
+        {bookmarkId='h9',chapterUid=9,chapterIdx=2,type=1,markText='Match second',createTime=120},
+        {bookmarkId='b7',chapterUid=7,chapterIdx=3,type=0,markText='Match bookmark',createTime=130},
+        {bookmarkId='h14',chapterUid=14,type=1,markText='Uncatalogued',createTime=140},
+        {bookmarkId='u',type=0,markText='No chapter'},
+    }
+    host,value=fixture(chapters);open_view(host,'900001');menu=host._my_marks_menu
+    local function picker()
+        row(menu,'Filter by chapter').callback();return assert(menu._shelf_popup)
+    end
+    local chooser=picker()
+    expect(chooser.item_table[2].uid==9 and chooser.item_table[3].uid==7
+        and row(chooser,'Chapter ID 9 · Identical chapter').mandatory=='1'
+        and row(chooser,'Chapter ID 7 · Identical chapter').mandatory=='2',
+        'same-title chapters were merged or ordered incorrectly')
+    expect(row(chooser,'Chapter ID 14').uid==14 and #chooser.item_table==4,
+        'missing titles hid a known chapter or a record without a chapter became a choice')
+    chooser:onMenuChoice(row(chooser,'Chapter ID 9 · Identical chapter'))
+    expect(visible_ids()=='h9' and not menu._shelf_popup,'chapter identity did not select exactly one chapter')
+    chooser:onMenuChoice(row(chooser,'Entire book'))
+    expect(visible_ids()=='h9','closed chapter chooser cleared the current selection')
+    chooser=picker();chooser:onMenuChoice(row(chooser,'Chapter ID 7 · Identical chapter'))
+    sort(2);search('Match')
+    expect(visible_ids()=='b7,h7','chapter filter did not compose with saved sort and search')
+    row(menu,'Highlights only').callback();expect(visible_ids()=='h7','chapter filter ignored mark type')
+    search('second');expect(row(menu,'No matching notes in this view.'),'search escaped the chosen chapter')
+    chooser=picker();chooser:onMenuChoice(row(chooser,'Entire book'))
+    expect(visible_ids()=='h9' and host._my_marks_owner.search=='second' and host._my_marks_owner.sort=='newest',
+        'clearing the chapter changed the other filters')
+    chooser=picker();value.account='other';chooser:onMenuChoice(row(chooser,'Chapter ID 14'))
+    expect(visible_ids()=='h9' and not host._my_marks_owner.chapter_uid,'old picker applied after an account change')
+    expect(not value.started and value.writes==0 and not value.link_checks,'chapter filter used the network or saved the filter')
+    Marks.cancel(host)
+    host,value=fixture(chapters);open_view(host,'900001','bookmarks');menu=host._my_marks_menu
+    chooser=picker()
+    expect(#chooser.item_table==2 and chooser.item_table[2].uid==7 and chooser.item_table[2].mandatory=='1',
+        'bookmark chooser included chapters from highlights or skipped the bookmark')
+    chooser:onMenuChoice(chooser.item_table[2]);expect(visible_ids()=='b7' and not value.link_checks and value.writes==0,
+        'bookmark chapter filter opened a different mark or used the network')
+    Marks.cancel(host)
+    host,value=fixture(chapters);value.online=true;open_view(host,'900001');menu=host._my_marks_menu
+    chooser=picker();chooser:onMenuChoice(row(chooser,'Chapter ID 9 · Identical chapter'))
+    row(menu,'Refresh my cloud marks').callback()
+    chooser=picker()
+    local refreshed=snapshot();refreshed.chapters={{chapterUid=9,title='Renamed chapter'}}
+    refreshed.updated={{bookmarkId='new9',chapterUid=9,type=1,markText='Replacement note'}}
+    value.complete(refreshed)
+    chooser:onMenuChoice(row(chooser,'Chapter ID 7 · Identical chapter'))
+    expect(visible_ids()=='new9' and host._my_marks_owner.chapter_uid==9
+        and row(menu,'Filter by chapter').mandatory=='Renamed chapter',
+        'a refreshed catalog lost the selected chapter or accepted a stale choice')
+    Marks.cancel(host)
+end
 
 for _,change in ipairs({'account','epoch','session','document','parent','scope','revision','close','cancel'}) do
     host,value=fixture(snapshot());value.online=true;open_view(host,'900001');menu=host._my_marks_menu

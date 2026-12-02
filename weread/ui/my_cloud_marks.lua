@@ -9,7 +9,8 @@ local SearchQuery=require('weread.lib.search_query')
 local Order=require('weread.lib.personal_notes_order')
 local NetworkLink=require('weread.lib.network_link')
 local UI=require('ui/uimanager')
-local _=require('weread.lib.plugin_util').tr
+local Util=require('weread.lib.plugin_util')
+local _,T=Util.tr,Util.T
 local M={}
 local MAX_PREVIEWS=128
 local TITLE_WIRE_LIMIT=2*1024*1024
@@ -149,6 +150,57 @@ local function sort_dialog(host,owner)
         {choice('original')},{choice('newest')},{choice('oldest')},{choice('chapter')},
     }}
     Popup.show(owner.menu,dialog)
+end
+
+local function chapter_index(owner,view)
+    if view.chapter_index then return view.chapter_index end
+    local by_uid,chapters={},{}
+    for _,row in ipairs(view.rows) do
+        local uid=row.chapterUid
+        if uid and uid>0 and (not owner.bookmarks or row.type==0) then
+            local choice=by_uid[uid]
+            if not choice then
+                choice={uid=uid,count=0};by_uid[uid]=choice;chapters[#chapters+1]=choice
+            end
+            choice.count=choice.count+1
+            if not choice.chapterIdx then choice.chapterIdx=row.chapterIdx end
+            if not choice.title then
+                local title=chapter_title(owner,row)
+                if title and title~='' then choice.title=preview(title) end
+            end
+        end
+    end
+    local seen={}
+    for _,choice in ipairs(chapters) do
+        if choice.title then seen[choice.title]=(seen[choice.title] or 0)+1 end
+    end
+    for _i,choice in ipairs(chapters) do
+        local id=T(_('Chapter ID %1'),tostring(choice.uid))
+        choice.label=choice.title or id
+        if choice.title and seen[choice.title]>1 then choice.label=id..' · '..choice.title end
+    end
+    local index={by_uid=by_uid,choices=Order.rows(chapters,'chapter')}
+    view.chapter_index=index
+    return index
+end
+
+local function choose_chapter(host,owner,view,generation)
+    local parent=owner.menu
+    local picker
+    local choices=chapter_index(owner,view).choices
+    local items={{text=_('Entire book'),mandatory=owner.chapter_uid==nil and '✓' or '',chapter_choice=1}}
+    for index,choice in ipairs(choices) do
+        local selected=owner.chapter_uid==choice.uid and '✓ ' or ''
+        items[index+1]={text=choice.label,mandatory=selected..tostring(choice.count),uid=choice.uid,chapter_choice=index+1}
+    end
+    picker=host:showList(_('Filter by chapter'),items,nil,{thought_text=true,on_choice=function(item)
+        if not current(host,owner) or not Popup.current(parent,picker) or items[item.chapter_choice]~=item then return end
+        local valid=owner.value==view.value and owner.generation==generation
+        if valid then owner.chapter_uid=item.uid end
+        Popup.close(parent)
+        if valid then render(host,owner) end
+    end})
+    if picker then Popup.show(parent,picker,function() end) end
 end
 
 local function catalog_titles(host,owner,value,titles,wire_limit)
@@ -451,6 +503,15 @@ render=function(host,owner)
             mandatory=owner.search and search_summary(owner.search) or '',callback=function()
                 if current(host,owner) then search_dialog(host,owner) end
             end} end
+        if owner.value and (#view.rows>0 or owner.chapter_uid) then
+            local choice=owner.chapter_uid and chapter_index(owner,view).by_uid[owner.chapter_uid]
+            local label=choice and choice.label or owner.chapter_uid and T(_('Chapter ID %1'),tostring(owner.chapter_uid))
+            items[#items+1]={text=_('Filter by chapter'),mandatory=label and search_summary(label) or _('Entire book'),callback=function()
+                if current(host,owner) and owner.generation==generation and not owner.menu._shelf_popup then
+                    choose_chapter(host,owner,view,generation)
+                end
+            end}
+        end
         if owner.value then items[#items+1]={text=_('Sort saved notes'),mandatory=_(sort_labels[owner.sort]),callback=function()
             if current(host,owner) and owner.generation==generation then sort_dialog(host,owner) end
         end} end
@@ -482,14 +543,15 @@ render=function(host,owner)
             for _i,row in ipairs(rows) do
                 local has_quote=row.abstract~=nil and row.abstract~=''
                 local row_type=owner.thoughts and (has_quote and 1 or 0) or row.type
-                if (owner.filter==nil or row_type==owner.filter) and matches(owner,view,row) then
+                if (owner.chapter_uid==nil or row.chapterUid==owner.chapter_uid)
+                    and (owner.filter==nil or row_type==owner.filter) and matches(owner,view,row) then
                     count=count+1
                     items[#items+1]=setmetatable({
                         note=row,my_note_id=owner.thoughts and row.reviewId or row.bookmarkId,
                     },entry)
                 end
             end
-            if count==0 then items[#items+1]={text=_(owner.needle and 'No matching notes in this view.' or owner.labels.empty),select_enabled=false} end
+            if count==0 then items[#items+1]={text=_((owner.needle or owner.chapter_uid) and 'No matching notes in this view.' or owner.labels.empty),select_enabled=false} end
         else items[#items+1]={text=_(owner.labels.missing),select_enabled=false} end
         owner.menu:switchItemTable(nil,items)
     end)

@@ -26,7 +26,7 @@ return function(reader,request_count,flush_tasks)
         local known=index>121 and index<=146;local duration=known and 60 or 1;local at=start+index*61
         local book=index==1 and '904202' or index==147 and '904203' or index==148 and '904204' or '904201'
         local window=assert(ledger:begin(account,{book_id=book,
-            stats_book=index==1 and 2 or 1,start_time=at,time_zone='+08:00',
+            stats_book=index==1 and 2 or 1,start_time=at,time_zone=index==2 and '-03:30' or '+08:00',
             book_version=known and 7 or 0,file_id=known and string.rep('f',64) or '',version_source=known and 'epub_snapshot' or 'unavailable'}))
         assert(ledger:collect(account,window,{{page=tostring(index),start_time=at,duration=duration}},at+duration,true))
     end
@@ -68,14 +68,21 @@ return function(reader,request_count,flush_tasks)
     end
     local function wait_menu() pump(function() return plugin._offline_time_menu~=nil end) end
     local function wait_detail() pump(function() return plugin._offline_time_detail~=nil end) end
-    local function query(value)
+    local Event,Key=require('ui/event'),require('device/key')
+    local function press(key) UI:sendEvent(Event:new('KeyPress',Key:new(key,{}))) end
+    local function search_input(value,date)
         local menu=assert(plugin._offline_time_menu)
         menu:onLeftButtonTap()
         local dialog=assert(menu._shelf_popup)
         assert(dialog.title==tr('Search saved reading time'))
-        dialog:setInputText(value or '')
-        dialog.buttons[1][value and 2 or 1].callback()
-        return menu
+        dialog.input_fields[1]:setText(value or '')
+        dialog.input_fields[2]:setText(date or '')
+        return menu,dialog
+    end
+    local function query(value,date)
+        local menu,dialog=search_input(value,date)
+        dialog.buttons[1][(value or date) and 2 or 1].callback()
+        return menu,dialog
     end
     local function changed(old_menu)
         pump(function() return plugin._offline_time_menu and plugin._offline_time_menu~=old_menu end)
@@ -115,6 +122,34 @@ return function(reader,request_count,flush_tasks)
     assert(plugin._offline_time_menu.item_table[1].text:find('904204',1,true),'untitled record could not be found by normalized ID')
     changed(query('只保存在本机的书'))
     assert(plugin._offline_time_menu.item_table[1].text:find('只保存在本机的书',1,true),'search missed the locally indexed title')
+    local current_day=os.date('!%Y-%m-%d',start+8*3600)
+    local previous_day=os.date('!%Y-%m-%d',start-3.5*3600)
+    local old_dialog_owner,day_dialog=search_input(nil,previous_day)
+    day_dialog:onSwitchFocus(day_dialog.input_fields[2]);assert(day_dialog.focused_field_idx==2)
+    shot('search-date')
+    press('Press')
+    local previous=changed(old_dialog_owner)
+    assert(#previous.item_table==2 and previous.subtitle==previous_day
+        and previous.item_table[1].text:find('-03:30',1,true),'date did not follow the stored offset')
+    local no_previous=changed(query('只保存在本机的书',previous_day))
+    assert(no_previous.item_table[1].text==tr('No matching saved time records.'),'title and date were not combined')
+    local search_owner,title_dialog=search_input('只保存在本机的书',current_day)
+    assert(title_dialog.focused_field_idx==1)
+    press('Press')
+    local combined=changed(search_owner)
+    assert(#combined.item_table==2 and combined.subtitle:find(current_day,1,true)
+        and combined.item_table[1].text:find('只保存在本机的书',1,true),'combined search missed the saved title')
+    combined:onMenuSelect(combined.item_table[1]);wait_detail()
+    plugin._offline_time_detail.buttons[1][1].callback();wait_menu()
+    assert(plugin._offline_time_menu.subtitle==combined.subtitle,'detail return did not restore both filters')
+    local invalid_menu,invalid_input=query(nil,'2023-02-29')
+    assert(plugin._offline_time_menu==invalid_menu and not plugin.busy_message and invalid_menu._shelf_popup==invalid_input,
+        'invalid leap date did not keep the date prompt available')
+    press('Back') -- dismiss the invalid-date notice
+    assert(invalid_menu._shelf_popup==invalid_input)
+    press('Back') -- close the original prompt; leave the combined result untouched
+    assert(not invalid_menu._shelf_popup and plugin._offline_time_menu==invalid_menu
+        and invalid_menu.subtitle==combined.subtitle,'hardware Back applied or cleared an unsubmitted date')
     changed(query('未保存的测试词'))
     assert(plugin._offline_time_menu.item_table[1].text==tr('No matching saved time records.'))
     local unfiltered=changed(query(nil))
@@ -130,13 +165,13 @@ return function(reader,request_count,flush_tasks)
     assert(plugin._offline_time_detail.title:find(tr('Download source needs verification'),1,true),'legacy source was shown as verified')
     plugin._offline_time_detail.buttons[1][1].callback();wait_menu()
     choose('Local reading time');wait_menu();choose('Uncertain time records');wait_menu();shot('uncertain')
-    assert(#changed(query('904201')).item_table==3,'uncertain search mixed record categories')
+    assert(#changed(query('904201',current_day)).item_table==3,'uncertain search mixed record categories')
     plugin._offline_time_menu:onMenuSelect(plugin._offline_time_menu.item_table[2]);wait_detail();shot('unknown-detail')
     assert(plugin._offline_time_detail.title:find(tr('Uncertain records are kept and will not be sent again automatically.'),1,true))
     assert(plugin._offline_time_detail.title:find(tr('Overlapping local time is kept for review.'),1,true))
     plugin._offline_time_detail.buttons[1][1].callback();wait_menu();choose('Local reading time');wait_menu()
     choose('Covered time records');wait_menu();shot('covered')
-    assert(#changed(query('904201')).item_table==2,'covered search mixed record categories')
+    assert(#changed(query('904201',current_day)).item_table==2,'covered search mixed record categories')
     choose('Local reading time');wait_menu()
     choose('Check saved time');wait_detail();shot('selection')
     assert(plugin._offline_time_detail.title:find('600',1,true),'native scan did not reach valid rows after page one')
@@ -186,7 +221,8 @@ return function(reader,request_count,flush_tasks)
         stale_callback_rejected=true,busy_dismiss_cancelled=true,suspend_closed_views=true,late_result_no_reopen=true,detail_dismiss_guard=true,
         native_title_reads_in_child=true,local_only_title_restored=true,production_collected_ledger_preserved=true,reading_writes=0,
         search_all_batches=true,search_in_each_category=true,search_clear_restores_focus=true,search_cancel_keeps_list=true,
-        search_network_requests=0,review_read_committed_during_capture=true}
+        search_network_requests=0,review_read_committed_during_capture=true,date_search_saved_offset=true,
+        date_search_validated=true,combined_date_title_search=true,date_search_keyboard=true}
     local file=assert(io.open(home..'/../evidence/offline-time-review.json','w'));file:write(plugin.client:json_encode(report));file:close()
     print('PASS: native offline ledger summary/pagination/detail/overlap/source/selection -> real workers/SQLite; cancel/suspend/stale guards, no writes, collected source unchanged')
 end

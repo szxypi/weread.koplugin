@@ -424,6 +424,24 @@ local ok,reason=pcall(function()
             local result={};for _,row in ipairs(menu.item_table) do if row.my_note_id then result[#result+1]=row.my_note_id end end
             return result
         end
+        local function pick_chapter(uid)
+            menu:onMenuSelect(item('Filter by chapter'))
+            local picker=assert(menu._shelf_popup)
+            local labels={}
+            local selected
+            for index,row in ipairs(picker.item_table) do
+                labels[row.uid or false]=row.text
+                if row.uid==uid then selected=row;picker:onGotoPage(picker:getPageNumber(index)) end
+            end
+            local chapter_label=require('weread.lib.plugin_util').T
+            assert(labels[7]:find(chapter_label(tr('Chapter ID %1'),'7'),1,true)
+                and labels[8]:find(chapter_label(tr('Chapter ID %1'),'8'),1,true)
+                and labels[23]==chapter_label(tr('Chapter ID %1'),'23') and labels[false]==tr('Entire book'))
+            UI:forceRePaint()
+            picker:onMenuSelect(assert(selected));tick()
+            assert(not menu._shelf_popup and owner.chapter_uid==uid)
+            return picker,selected
+        end
         local before_requests=counters[0]
         assert(not owner.search and not owner.needle)
         local prefix=thoughts and 'synthetic-thought-' or 'synthetic-mark-'
@@ -435,7 +453,14 @@ local ok,reason=pcall(function()
         assert(ordered[1]==prefix..'0' and ordered[2]==prefix..'11' and ordered[3]==prefix..'22'
             and ordered[4]==prefix..'33' and ordered[#ordered]==prefix..'44')
         assert(counters[0]==before_requests);report.sort_checked=true
+        local old_picker,old_choice=pick_chapter(23);local chapter_rows=ids()
+        assert(#chapter_rows==1 and chapter_rows[1]==prefix..'44')
+        pick_chapter(8);chapter_rows=ids()
+        assert(#chapter_rows==2 and chapter_rows[1]==prefix..'10' and chapter_rows[2]==prefix..'9')
+        old_picker:onMenuChoice(old_choice);assert(owner.chapter_uid==8)
         search('　STRASSE　')
+        assert(#ids()==0 and item('No matching notes in this view.').select_enabled==false)
+        pick_chapter(7)
         local results={};for _,row in ipairs(menu.item_table) do if row.my_note_id then results[#results+1]=row end end
         assert(#results==1 and results[1].my_note_id==(thoughts and 'synthetic-thought-3' or 'synthetic-mark-3'))
         -- The filtered view exports both complete saved snapshots, never just
@@ -481,7 +506,7 @@ local ok,reason=pcall(function()
                 assert(hits[1],'KOReader did not decode the Chinese chapter title as UTF-8')
                 document:close()
             end
-            assert(counters[0]==before_export and owner.search,'export changed filter or accessed network')
+            assert(counters[0]==before_export and owner.search and owner.chapter_uid==7,'export changed filter or accessed network')
             local info=UI:getTopmostVisibleWidget();if info and info~=menu then UI:close(info) end
         end
         local search_db=assert(plugin.library_db:open())
@@ -491,12 +516,29 @@ local ok,reason=pcall(function()
         menu:onMenuSelect(item(thoughts and 'Other thoughts' or 'Bookmarks only'))
         assert(item('No matching notes in this view.').select_enabled==false)
         menu:onMenuSelect(item(thoughts and 'All my thoughts' or 'All cloud marks'))
+        pick_chapter(nil)
         menu:onMenuSelect(item('Search saved notes'));local dialog=assert(menu._shelf_popup)
         dialog.buttons[1][1].callback();tick()
         assert(not owner.search and not owner.needle)
         assert(owner.sort=='chapter');sort(1);assert(owner.sort=='original')
         local restored=0;for _,row in ipairs(menu.item_table) do if row.my_note_id then restored=restored+1 end end
         assert(restored==#(thoughts and expected.reviews or expected.updated) and counters[0]==before_requests)
+        if not thoughts and mode=='reopen' then
+            plugin:showMyCloudBookmarks(input.book_id,{})
+            wait(function() return not plugin._my_marks_loading_source end)
+            owner=assert(plugin._my_marks_owner);menu=assert(plugin._my_marks_menu)
+            assert(owner.bookmarks and #ids()==5)
+            menu:onMenuSelect(item('Filter by chapter'));local picker=assert(menu._shelf_popup)
+            assert(#picker.item_table==3,'bookmark selector offered a chapter with no saved bookmarks')
+            local selected
+            for _,row in ipairs(picker.item_table) do if row.uid==8 then selected=row end end
+            UI:forceRePaint();picker:onMenuSelect(assert(selected));tick()
+            assert(owner.chapter_uid==8 and #ids()==1 and ids()[1]=='synthetic-mark-10' and counters[0]==before_requests)
+            plugin:cancelMyCloudMarks();open()
+            wait(function() return not plugin._my_marks_loading_source end)
+            owner=assert(plugin._my_marks_owner);menu=assert(plugin._my_marks_menu)
+            assert(not owner.bookmarks and same(owner.value,expected) and #ids()==45)
+        end
         UI:forceRePaint();report.search_checked=true
     else
         -- Real text stays in this private process; no query or screenshot is exported.

@@ -352,13 +352,16 @@ function Store:review_page(account,category,after_id,upper_id,limit)
     end,function() return empty_page(after_id,upper_id) end)
 end
 
--- Resolve local book names in bounded batches inside one read snapshot. A
+-- Resolve local book names and dates in bounded batches inside one read snapshot. A
 -- search result needs no overlap calculation until the existing detail action.
-function Store:search_review_page(account,category,after_id,upper_id,limit,matching_titles)
+function Store:search_review_page(account,category,after_id,upper_id,limit,matching_titles,date)
     local C=require('weread.lib.readtime_transfer_contract')
     local path=self:path(account)
     if not path or not CATEGORIES[category] or not C.integer(after_id,0,2^53-1) or not C.integer(limit,1,100)
         or upper_id~=nil and not C.integer(upper_id,after_id,2^53-1) then return nil,'invalid_page' end
+    local ReviewDate=date~=nil and require('weread.lib.readtime_review_date')
+    local midnight=ReviewDate and ReviewDate.midnight(date)
+    if date~=nil and not midnight then return nil,'invalid_page' end
     return self:_read(account,function(db)
         check_segments(db)
         local ceiling=upper_id or tonumber(query(db,'SELECT COALESCE(MAX(id),0) FROM segments')[1][1])
@@ -369,11 +372,27 @@ function Store:search_review_page(account,category,after_id,upper_id,limit,match
         -- The combined review category can advance in row order without
         -- repeatedly sorting the two state-index ranges.
         local from=category=='review' and 'segments s NOT INDEXED' or 'segments s'
+        local select='SELECT '..columns..' FROM '..from..' JOIN windows w ON w.id=s.window_id WHERE '
+            ..CATEGORIES[category]..' AND s.id>? AND s.id<=?'
+        local order=' ORDER BY s.id LIMIT ?'
+        local end_of_day=midnight and midnight+ReviewDate.DAY_SECONDS
         while cursor<ceiling do
-            local rows=query(db,'SELECT '..columns..' FROM '..from..' JOIN windows w ON w.id=s.window_id WHERE '
-                ..CATEGORIES[category]..' AND s.id>? AND s.id<=? ORDER BY s.id LIMIT ?',cursor,ceiling,batch_size)
+            local rows
+            if midnight then
+                -- Limit SQLite output to plausible UTC times before reading each recorded offset.
+                rows=query(db,select..' AND s.start_time>=? AND s.start_time<?'..order,
+                    cursor,ceiling,midnight-ReviewDate.MAX_OFFSET,end_of_day+ReviewDate.MAX_OFFSET,batch_size)
+            else rows=query(db,select..order,cursor,ceiling,batch_size) end
             local ids={}
-            for _,row in ipairs(rows) do
+            local eligible=rows
+            if midnight then
+                eligible={}
+                for _,row in ipairs(rows) do
+                    local stamp=ReviewDate.local_stamp(tonumber(row[3]),row[5])
+                    if stamp and stamp>=midnight and stamp<end_of_day then eligible[#eligible+1]=row end
+                end
+            end
+            for _,row in ipairs(eligible) do
                 local id=row[2]
                 if labels[id]==nil then
                     ids[#ids+1]=id
@@ -384,7 +403,7 @@ function Store:search_review_page(account,category,after_id,upper_id,limit,match
                 local matched=matching_titles(ids)
                 for _,id in ipairs(ids) do labels[id]=matched[id] or false end
             end
-            for _,row in ipairs(rows) do
+            for _,row in ipairs(eligible) do
                 if labels[row[2]] then
                     if #page.rows==limit then page.has_more=true;return page end
                     local source=review_source(row,C)

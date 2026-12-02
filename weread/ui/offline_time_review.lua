@@ -4,6 +4,7 @@ local Queue=require('weread.lib.readtime_transfer_queue')
 local Coverage=require('weread.lib.readtime_coverage')
 local Popup=require('weread.ui.shelf_popup')
 local Query=require('weread.lib.search_query')
+local Date=require('weread.lib.readtime_review_date')
 local UI=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
@@ -71,11 +72,12 @@ local function titles(host,ids,matches)
     return result
 end
 local function matching_titles(host,query)
-    local search=require('weread.lib.shelf_search')
-    local needle=search.prepare(query)
-    local terms,fold=search.terms(needle),search.cached_fold()
-    local function matches(id,name)
-        return search.matches({book_id=id,title=name},needle,terms,fold)
+    local matches
+    if query then
+        local search=require('weread.lib.shelf_search')
+        local needle=search.prepare(query)
+        local terms,fold=search.terms(needle),search.cached_fold()
+        matches=function(id,name) return search.matches({book_id=id,title=name},needle,terms,fold) end
     end
     return function(ids)
         local found={}
@@ -92,11 +94,10 @@ local function title(host,id)
     return titles(host,{id})[id]
 end
 local function time_label(row)
-    local ok=pcall(require('weread.lib.readtime_protocol').zone,row.time_zone)
-    if not ok then return _('Time needs verification') end
-    local z=row.time_zone;local offset=(tonumber(z:sub(2,3))*60+tonumber(z:sub(5,6)))*60*(z:sub(1,1)=='-' and -1 or 1)
-    local valid,value=pcall(os.date,'!%Y-%m-%d %H:%M:%S',row.start_time+offset)
-    return valid and type(value)=='string' and value..' '..z or _('Time needs verification')
+    local stamp=Date.local_stamp(row.start_time,row.time_zone)
+    if not stamp then return _('Time needs verification') end
+    local valid,value=pcall(os.date,'!%Y-%m-%d %H:%M:%S',stamp)
+    return valid and type(value)=='string' and value..' '..row.time_zone or _('Time needs verification')
 end
 local function seconds(value) return T(_('%1 s'),tostring(value)) end
 local load,transfer
@@ -167,6 +168,10 @@ local function menu_position(widget)
     end
     return {page=widget.page}
 end
+local function search_label(args)
+    if args.date and args.query then return args.date..'  ·  '..args.query end
+    return args.date or args.query
+end
 local function search_menu(host,context,widget,args)
     local function current()
         return owns(host,context) and host._offline_time_menu==widget and not context.busy
@@ -174,26 +179,36 @@ local function search_menu(host,context,widget,args)
     widget.onLeftButtonTap=function()
         if not current() or widget._shelf_popup then return true end
         local input
-        local function submit(value)
+        local function submit(clear)
             if not current() or not Popup.current(widget,input) then return end
-            local keyword=Query.trim(value)
+            local keyword,date='',''
+            if not clear then keyword,date=unpack(input:getFields()) end
+            keyword,date=Query.trim(keyword),Query.trim(date)
             if not require('weread.lib.utf8_text').valid(keyword,1024,true) then
                 host:showInfo(_('Search text is too long or invalid.'));return
             end
+            if date~='' and not Date.midnight(date) then
+                host:showInfo(_('Enter a valid date in YYYY-MM-DD format.'));return
+            end
             Popup.close(widget)
-            if keyword==(args.query or '') then return end
+            if keyword==(args.query or '') and date==(args.date or '') then return end
             local original=args.original or args
-            if not args.query then original.position=menu_position(widget) end
+            if not args.original then original.position=menu_position(widget) end
             local next_page=original
-            if keyword~='' then
-                next_page={category=args.category,cursors={0},index=1,upper_id=args.upper_id,original=original,query=keyword}
+            if keyword~='' or date~='' then
+                next_page={category=args.category,cursors={0},index=1,upper_id=args.upper_id,original=original,
+                    query=keyword~='' and keyword or nil,date=date~='' and date or nil}
             end
             load(host,context,'page',next_page,widget)
         end
-        input=require('ui/widget/inputdialog'):new{
-            title=_('Search saved reading time'),input=args.query or '',input_type='text',buttons={{
-                {text=_('Clear'),callback=function() submit('') end},
-                {text=_('Search'),is_enter_default=true,callback=function() submit(input:getInputText()) end},
+        local function search() submit(false) end
+        input=require('ui/widget/multiinputdialog'):new{
+            title=_('Search saved reading time'),enter_callback=search,fields={
+                {description=_('Book title or ID'),text=args.query or ''},
+                {description=_('Date (YYYY-MM-DD)'),text=args.date or ''},
+            },buttons={{
+                {text=_('Clear'),callback=function() submit(true) end},
+                {text=_('Search'),callback=search},
                 {text=_('Cancel'),id='close',callback=function()
                     if Popup.current(widget,input) then Popup.close(widget) end
                 end},
@@ -216,7 +231,7 @@ local function menu(host,context,name,items,page)
             end
         else item.select_enabled=false end
     end
-    widget=host:showList(name,items,nil,{items_per_page=8,left_icon=page and 'appbar.search',subtitle=page and page.query})
+    widget=host:showList(name,items,nil,{items_per_page=8,left_icon=page and 'appbar.search',subtitle=page and search_label(page)})
     host._offline_time_menu=widget
     if not widget then return end
     widget.close_callback=function()
@@ -284,7 +299,7 @@ local function render(host,context,kind,value,args)
         args.upper_id=page.upper_id
         local function goto_batch(widget,index)
             load(host,context,'page',{category=args.category,cursors=args.cursors,index=index,upper_id=args.upper_id,
-                query=args.query,original=args.original},args.query and widget or nil)
+                query=args.query,date=args.date,original=args.original},args.original and widget or nil)
         end
         for _i,entry in ipairs(page.rows) do
             items[#items+1]={text=time_label(entry.source)..'\n'..entry.title,mandatory=seconds(entry.source.duration),
@@ -293,7 +308,7 @@ local function render(host,context,kind,value,args)
                     load(host,context,'detail',{entry=entry,back=args})
                 end}
         end
-        if #items==0 then items[1]={text=_(args.query and 'No matching saved time records.' or 'No saved time in this category.')} end
+        if #items==0 then items[1]={text=_(args.original and 'No matching saved time records.' or 'No saved time in this category.')} end
         if args.index>1 then items[#items+1]={text=_('Previous batch'),callback=function(widget)
             goto_batch(widget,args.index-1)
         end} end
@@ -503,7 +518,7 @@ load=function(host,context,kind,args,source_menu)
             and (not source_menu or host._offline_time_menu==source_menu)
     end
     if kind=='summary' then context.state,context.error=host.offline_time.state,host.offline_time.error end
-    local message=args.query and 'Searching saved reading time…\nTap or press a key to cancel.' or 'Reading saved time...'
+    local message=args.original and 'Searching saved reading time…\nTap or press a key to cancel.' or 'Reading saved time...'
     host:showBusy(_(message),function()
         if not active() then return end
         if not source_menu then M.close(host);return end
@@ -532,9 +547,9 @@ load=function(host,context,kind,args,source_menu)
             return {record=saved.record,title=saved.record and title(host,saved.record.metadata.book_id)}
         end
         if kind=='page' then
-            if args.query then
+            if args.original then
                 return {page=assert(ledger:search_review_page(context.account,args.category,args.cursors[args.index],
-                    args.upper_id,20,matching_titles(host,args.query)))}
+                    args.upper_id,20,matching_titles(host,args.query),args.date))}
             end
             local page=assert(ledger:review_page(context.account,args.category,args.cursors[args.index],args.upper_id,20))
             local ids={}

@@ -6,8 +6,8 @@ package.preload['ui/uimanager']=function() return UI end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(x) return x end,T=function(pattern,...)
     local args={...};return (pattern:gsub('%%(%d+)',function(n) return tostring(args[tonumber(n)]) end)) end} end
 package.preload['ui/widget/buttondialog']=function() return {new=function(_self,x) return x end} end
-package.preload['ui/widget/inputdialog']=function() return {new=function(_self,x)
-    x.getInputText=function(self) return self.input end
+package.preload['ui/widget/multiinputdialog']=function() return {new=function(_self,x)
+    x.getFields=function(self) return {self.fields[1].text,self.fields[2].text} end
     return x
 end} end
 local Ledger=require('weread.lib.offline_time_store')
@@ -42,7 +42,7 @@ function host:showBusy(text,cancel) self.busy_message={text=text,cancel=cancel} 
 function host:closeBusy() self.busy_message=nil end
 function host:showInfo(text) self.info=text end
 function host:showInputDialog(input) UI:show(input) end
-function host:showList(title,items) return {title=title,item_table=items} end
+function host:showList(title,items,_,options) return {title=title,item_table=items,subtitle=options.subtitle} end
 local jobs={};host.offline_time_review_worker={start=function(self,task,callback)
     local job={task=task,callback=callback};jobs[#jobs+1]=job;self.job=job;return true
 end,cancel=function(self) self.job=nil end}
@@ -103,17 +103,47 @@ host.settings.book_title_lookup=nil;missing_titles=false
 -- The old prompt and cancelled search cannot replace a newer view.
 local source_list=host._offline_time_menu;source_list:onLeftButtonTap()
 local dismissed_search=source_list._shelf_popup
-dismissed_search.input='标题';dismissed_search.buttons[1][3].callback()
+dismissed_search.fields[1].text='标题';dismissed_search.buttons[1][3].callback()
 source_list:onLeftButtonTap();local fresh_search=source_list._shelf_popup
+dismissed_search.getFields=function() error('stale input fields were read') end
 dismissed_search.buttons[1][2].callback();eq(source_list._shelf_popup,fresh_search)
-fresh_search.input='书籍';fresh_search.buttons[1][2].callback()
+fresh_search.fields[1].text='书籍';fresh_search.buttons[1][2].callback()
 local search_job=#jobs;eq(host._offline_time_menu,source_list)
 host.busy_message.cancel();deliver(search_job);eq(host._offline_time_menu,source_list);eq(host.busy_message,nil)
 source_list:onLeftButtonTap();fresh_search=source_list._shelf_popup
-fresh_search.input='42';fresh_search.buttons[1][2].callback();search_job=#jobs
+fresh_search.fields[1].text='42';fresh_search.fields[2].text='1970-01-01';fresh_search.buttons[1][2].callback();search_job=#jobs
 owner=string.rep('b',20);deliver(search_job);owner=account
 eq(host._offline_time_menu,nil);eq(host._offline_time_review,nil);eq(host.busy_message,nil)
 Review.show(host);deliver();choose('Pending local records');deliver()
+local function search_fields(keyword,date)
+    host._offline_time_menu:onLeftButtonTap()
+    local dialog=assert(host._offline_time_menu._shelf_popup)
+    dialog.fields[1].text,dialog.fields[2].text=keyword,date
+    return dialog
+end
+source_list=host._offline_time_menu
+local invalid_day=search_fields('42','2026-02-29')
+local before_valid_search=#jobs
+invalid_day.enter_callback()
+eq(host.info,'Enter a valid date in YYYY-MM-DD format.')
+eq(source_list._shelf_popup,invalid_day);eq(#jobs,before_valid_search)
+invalid_day.fields[2].text='　1970-01-01　';invalid_day.enter_callback();deliver()
+eq(host._offline_time_menu.subtitle,'1970-01-01  ·  42')
+choose('Next batch');deliver();eq(#host._offline_time_menu.item_table,7)
+eq(host._offline_time_menu.subtitle,'1970-01-01  ·  42')
+host._offline_time_menu.item_table[1].callback();deliver()
+assert(host._offline_time_detail.title:find('1970-01-01',1,true))
+host._offline_time_detail.buttons[1][1].callback();deliver()
+eq(host._offline_time_menu.subtitle,'1970-01-01  ·  42')
+missing_titles=true
+search_fields('','1970-01-01').enter_callback();deliver()
+eq(host._offline_time_menu.subtitle,'1970-01-01')
+eq(host._offline_time_menu.item_table[1].text:find('Unknown book',1,true)~=nil,true)
+missing_titles=false
+search_fields('42','1970-01-02').buttons[1][2].callback();deliver()
+eq(host._offline_time_menu.item_table[1].text,'No matching saved time records.')
+search_fields('42','1970-01-02').buttons[1][1].callback();deliver()
+eq(host._offline_time_menu.subtitle,nil);eq(#host._offline_time_menu.item_table,22)
 choose('Local reading time');deliver();choose('Check saved time');deliver()
 eq(host._offline_time_detail.title:find('Local duplicate check: 600 s',1,true)~=nil,true)
 eq(C.digest(ledger:pending(account)),original)

@@ -9,6 +9,7 @@ local Stats = require("weread.lib.offline_time_stats")
 local Collector = require("weread.lib.offline_time")
 local FileIdentity = require("weread.lib.book_file_identity")
 local Crypto = require("weread.lib.crypto")
+local Date = require("weread.lib.readtime_review_date")
 local checks = 0
 local function eq(got, expected, label)
     checks = checks + 1
@@ -87,6 +88,9 @@ db:exec("ROLLBACK")
 db:close()
 eq(store:summary(e).rows, 0, "unused account has an empty ledger summary")
 eq(#assert(store:review_page(e, 'pending')).rows, 0, "unused ledger opens an empty list")
+local function unexpected_titles() error('no matching day should mean no title lookup') end
+eq(#assert(store:search_review_page(e, 'pending', 0, nil, 20, unexpected_titles, '2024-02-29')).rows, 0,
+    'unused ledger accepts a valid date filter')
 eq(io.open(store:path(e), 'rb'), nil, "review did not create an unused ledger")
 assert(io.open(store:path(e) .. '-wal', 'wb')):close()
 local missing, read_error = store:summary(e)
@@ -272,6 +276,9 @@ eq(legacy_review.version_source, 'legacy_unverified', "old ledger view reports t
 eq(legacy_review.file_id, '', "old ledger view cannot invent a file identity")
 local found = assert(store:search_review_page(f, 'pending', 0, nil, 20, function() return {['old-book']='old title'} end))
 eq(found.rows[1].title, 'old title', "old ledger remains searchable")
+local legacy_day = assert(store:search_review_page(f, 'pending', 0, nil, 20,
+    function() return {['old-book']='old title'} end, '1970-01-01'))
+eq(legacy_day.rows[1].source.version_source, 'legacy_unverified', 'date search reads older schema without inventing provenance')
 db = helper.connect(store:path(f))
 local columns = db:prepare('PRAGMA table_info(windows)')
 while true do
@@ -287,6 +294,63 @@ eq(migrated.version_source, "legacy_unverified", "migration does not promote old
 eq(migrated.file_id, "", "migration never fabricates a file fingerprint")
 eq(store:summary(f).pending, 10, "schema migration preserves recorded seconds")
 
+local date_account = string.rep('1', 20)
+local leap_day = assert(Date.midnight('2024-02-29'))
+eq(leap_day, 1709164800, 'leap-day midnight uses UTC independent of device time zone')
+eq(Date.midnight('1970-01-01'), 0, 'epoch day is valid')
+eq(Date.midnight('2000-03-01')-Date.midnight('2000-02-29'), 86400, 'century divisible by 400 has a leap day')
+for _, invalid in ipairs({'2023-02-29','1900-02-29','2100-02-29','2024-04-31','2024-2-29','0000-01-01','2024-00-00'}) do
+    eq(Date.midnight(invalid), nil, 'invalid date is rejected: '..invalid)
+end
+assert(store:_access(date_account, function(conn)
+    local fixtures={
+        {'10',leap_day-1,'+05:30','pending'},         -- Feb 29 in this zone
+        {'11',leap_day-1,'+00:00','pending'},         -- Feb 28, including a segment crossing midnight
+        {'12',leap_day+86400,'-03:30','pending'},      -- still Feb 29
+        {'13',leap_day+86400,'+00:00','pending'},      -- exclusive next midnight
+        {'14',leap_day-14*3600,'+14:00','in_flight'},  -- inclusive earliest instant
+        {'15',leap_day+14*3600,'-14:00','unknown'},   -- inclusive local midnight
+        {'16',leap_day+86400+14*3600,'-14:00','covered'}, -- exclusive latest instant
+        {'17',leap_day+86400+14*3600-1,'-14:00','covered'},
+        {'18',leap_day,'+14:01','pending'},           -- legacy/unusable time zone
+    }
+    local windows=conn:prepare([[INSERT INTO windows VALUES(?,?,1,?,?,?,0,1,'','unavailable')]])
+    local segments=conn:prepare([[INSERT INTO segments VALUES(?,?,?,2,?,'')]])
+    for index,row in ipairs(fixtures) do
+        windows:reset():bind(index,row[1],row[2],row[2]+2,row[3]):step()
+        segments:reset():bind(index,index,row[2],row[4]):step()
+    end
+    windows:close();segments:close()
+    return true
+end))
+local function all_titles(ids)
+    local labels={}
+    for _, book in ipairs(ids) do labels[book]=book end
+    return labels
+end
+local dated = assert(store:search_review_page(date_account,'pending',0,nil,1,all_titles,'2024-02-29'))
+eq(dated.rows[1].title, '10', 'the offset moves a previous UTC instant onto the requested date')
+eq(dated.has_more, true, 'date-only search retains a next cursor')
+local next_dated = assert(store:search_review_page(date_account,'pending',dated.last_id,dated.upper_id,1,all_titles,'2024-02-29'))
+eq(next_dated.rows[1].title, '12', 'negative fractional offset brings a next-day UTC instant back')
+eq(next_dated.has_more, false, 'date pagination excludes other days and invalid offsets')
+local checks_only_matching_days
+local both_filters = assert(store:search_review_page(date_account,'pending',0,nil,20,function(ids)
+    checks_only_matching_days=table.concat(ids,',')
+    return {['12']='only matching title'}
+end,'2024-02-29'))
+eq(checks_only_matching_days, '10,12', 'only date matches cause title lookups')
+eq(#both_filters.rows, 1, 'title and date must both match')
+eq(both_filters.rows[1].title, 'only matching title', 'combined filters preserve title projection')
+local uncertain = assert(store:search_review_page(date_account,'review',0,nil,20,all_titles,'2024-02-29'))
+eq(uncertain.rows[1].title, '14', 'earliest UTC boundary is inclusive')
+eq(uncertain.rows[2].title, '15', 'uncertain category retains both valid midnight records')
+local covered = assert(store:search_review_page(date_account,'covered',0,nil,20,all_titles,'2024-02-29'))
+eq(#covered.rows, 1, 'latest UTC boundary is exclusive')
+eq(covered.rows[1].title, '17', 'date filter keeps exact last second in the local day')
+eq(#assert(store:search_review_page(date_account,'all',0,nil,20,unexpected_titles,'2024-03-02')).rows, 0,
+    'no date matches do not read book titles')
+
 id = assert(store:begin(e, window(4000)))
 db = helper.connect(store:path(e))
 db:exec("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<50000) INSERT INTO segments(window_id,start_time,duration) SELECT " .. id .. ",4000,1 FROM n")
@@ -295,7 +359,7 @@ result, err = store:collect(e, id, { { page = 1, start_time = 4000, duration = 5
 eq(result, nil, "full ledger never overwrites earlier time")
 eq(err, "ledger_full", "full ledger is distinguishable from storage failure")
 eq(store:summary(e).pending, 50000, "ledger-full failure rolls back the new suffix")
-for _, key in ipairs({ a, b, c, d, e, f }) do
+for _, key in ipairs({ a, b, c, d, e, f, date_account }) do
     for _, suffix in ipairs({ "", "-wal", "-shm" }) do os.remove(store:path(key) .. suffix) end
 end
 os.remove(root .. "/statistics.sqlite3")
