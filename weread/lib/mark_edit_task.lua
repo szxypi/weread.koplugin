@@ -14,7 +14,7 @@ function M.observe(client,settings,selected,book)
     if not ok then error(value,0) end
     if not current(settings,selected) then error('mark_edit/login',0) end
     return {book_id=book,marks=Marks.project(client,value,book,selected.scope.vid,os.time()),
-        thoughts=Thoughts.fetch(client,book,{native=selected},{recover_auth=true})}
+        thoughts=Thoughts.fetch(client,book,{native=selected},{recover_auth=true,report_temporary=true})}
 end
 function M.preview(client,settings,selected,input,library)
     local snapshot=M.observe(client,settings,selected,input.book_id)
@@ -26,7 +26,8 @@ function M.preview(client,settings,selected,input,library)
             local checked,why,version,format=require('weread.lib.native_direct_reference').verify(client,settings,selected,reference,
                 input.source_file,function() return current(settings,selected) end,bookmark,input.draft~=nil,library)
             if not checked then error(why=='auth_expired' and 'native_direct/auth_expired'
-                or why=='web_expired' and 'source_currentness/web_expired' or 'mark_edit/source',0) end
+                or why=='web_expired' and 'source_currentness/web_expired'
+                or why=='transport' and 'mark_edit/source_transport' or 'mark_edit/source',0) end
             if not require('weread.lib.native_position_protocol').integer(version,0,2147483647) then error('mark_edit/source',0) end
             direct_version,source_format=version,format
             if bookmark or input.draft then reference=checked end
@@ -62,6 +63,10 @@ end
 function M.expired(reason) return reason==Thoughts.EXPIRED or reason=='native_auth/my_marks/http_401' or reason=='native_auth/metadata/http_401'
     or reason=='native_direct/auth_expired' end
 function M.source_login(reason) return reason=='mark_edit/source_access' or reason=='source_currentness/web_expired' end
+function M.temporary(reason)
+    return reason==Thoughts.TEMPORARY or reason=='source_currentness/transport' or reason=='mark_edit/source_transport'
+        or Auth.read_error(reason,'my_marks','metadata')=='temporary'
+end
 function M.same(a,b)
     if not Contract.validate_metadata(a) or not Contract.validate_metadata(b) then return false end
     for k,v in pairs(a) do if b[k]~=v then return false end end

@@ -1,6 +1,7 @@
 -- Synthetic native current-page bookmark, list navigation and deletion.
 return function(reader,plugin,pump,shot,clean_popups,row,tap,request,same)
     local UI=require('ui/uimanager');local Selection=require('weread.ui.selection_thought');local Json=require('json')
+    local tr=require('weread.lib.plugin_util').tr
     local C=require('weread.lib.mark_edit_contract');local Journal=require('weread.lib.mark_edit_service').new_journal(plugin.library_db,plugin.client)
     local before=request('/__state');local origin=reader.document:getXPointer();local notes=Json.decode(Json.encode(reader.annotation.annotations))
     local file=assert(io.open(reader.document.file,'rb'));local original_bytes=file:read('*a');file:close()
@@ -34,9 +35,18 @@ return function(reader,plugin,pump,shot,clean_popups,row,tap,request,same)
     end
     clean_popups(reader)
     local connectivity,network=plugin.isNetworkConnected,plugin.isNetworkOnline
-    plugin.isNetworkConnected=function() return false end
-    plugin.isNetworkOnline=plugin.isNetworkConnected
-    open();assert(owner.offline_source);row(owner,'Save bookmark locally')
+    open();assert(not owner.offline_source)
+    request('/__control',{match='/book/bookmarklist',status=503,times=1})
+    row(owner,'Save cloud bookmark')
+    pump(function()
+        local editor=owner.mark_editor
+        return not editor or editor.service.preview or (editor.dialog and editor.dialog.ok_text)
+    end)
+    local offline=owner.mark_editor and owner.mark_editor.dialog
+    assert(offline and offline.ok_text==tr('Save bookmark locally'),'bookmark preview failure did not offer local storage')
+    assert(#Journal:drafts()==0 and Journal:read().phase=='idle' and not plugin._cloud_note_requests)
+    offline.ok_callback()
+    request('/__control',{match='',times=0})
     saved_range=owner.reference.range
     assert(#assert(Journal:drafts())==1 and request('/__state').bookmark_posts==before.bookmark_posts)
     Selection.cancel(plugin);clean_popups(reader)
@@ -131,5 +141,6 @@ return function(reader,plugin,pump,shot,clean_popups,row,tap,request,same)
     receipt:write(Json.encode{result='PASS',synthetic_only=true,current_page_source_bound=true,native_list_locate=true,native_delete=true,
         duplicate_no_dispatch=true,missing_preview_supported=true,lost_receipt_independent_readback=true,
         original_records_restored=true,reader_position_and_notes_preserved=true,downloaded_file_unchanged=true,
-        background_workers=true,durable_intent_before_post=true,mock_data_posts=2,real_account_data_posts=0});receipt:close()
+        background_workers=true,durable_intent_before_post=true,preview_outage_draft_saved=true,
+        mock_data_posts=2,real_account_data_posts=0});receipt:close()
 end

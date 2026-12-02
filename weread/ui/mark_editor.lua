@@ -12,11 +12,13 @@ local Store=require('weread.lib.thought_edit_store')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local bookmark_draft={operation='bookmark_create',kind='Bookmark',title='Local bookmark draft',list='Local bookmark drafts',
+    offer='WeRead is temporarily unavailable. Save this bookmark as a local draft?',save_label='Save bookmark locally',
     saved='Bookmark draft saved on this device.',save_error='Could not save this bookmark draft.',
     open='Open bookmark position',submit='Submit bookmark draft',deleted='Local bookmark draft deleted.',
     checking='Checking bookmark position…',empty='No local bookmark drafts for this book.',
     open_id='open_local_bookmark',submit_id='submit_bookmark_draft',delete_id='delete_bookmark_draft'}
 local highlight_draft={operation='create',kind='Highlight',title='Local highlight draft',list='Local highlight drafts',
+    offer='WeRead is temporarily unavailable. Save this highlight as a local draft?',save_label='Save highlight locally',
     saved='Highlight draft saved on this device.',save_error='Could not save this highlight draft.',
     open='Open highlighted text',submit='Submit highlight draft',deleted='Local highlight draft deleted.',
     checking='Checking this highlight…',empty='No local highlight drafts for this book.',
@@ -87,6 +89,24 @@ local function context(host,owner,current,redraw,highlights)
     ctx.service=Service:new{settings=host.settings,client=host.client,scheduler=UI,journal=journal,cache=cache}
     owner.mark_editor=ctx;return ctx
 end
+local function save_draft(host,owner,current,kind,value)
+    if not current(host,owner) then return false end
+    local lease
+    if owner.direct then
+        lease=require('weread.lib.native_direct_cache').acquire(host.settings,owner.scope.vid,owner.id)
+        if not lease then host:showInfo(_(kind.save_error));return false end
+    end
+    local ok,saved,added=pcall(function()
+        if not current(host,owner) then return false end
+        return Draft.save(Service.new_journal(host.library_db,host.client,{highlights=kind==highlight_draft}),
+            host.client,owner.id,kind.operation,value)
+    end)
+    if lease then lease:release() end
+    if ok and added then display(host,'drafts_changed',owner.id) end
+    host:showInfo(_(ok and saved and kind.saved or kind.save_error))
+    return ok and saved==true
+end
+
 function M.start(host,owner,operation,reference,current,redraw,style,color,draft)
     if not current(host,owner) or operation~='create' and operation~='delete' and operation~='style' and operation~='color'
         and operation~='bookmark_create' and operation~='bookmark_delete' then return false end
@@ -98,16 +118,38 @@ function M.start(host,owner,operation,reference,current,redraw,style,color,draft
         style=Style.default(host.settings)
         color=Color.default(host.settings)
     end
-    if not NetworkLink.available(host) then host:showOffline(_(bookmark and 'Bookmark' or 'Highlight'));return false end
+    local offline_kind=not draft and (operation=='create' and highlight_draft or operation=='bookmark_create' and bookmark_draft)
+    local online=NetworkLink.available(host)
+    if not online and not offline_kind then host:showOffline(_(bookmark and 'Bookmark' or 'Highlight'));return false end
     local ctx=context(host,owner,current,redraw,operation=='create')
-    CloudRequest.track(ctx,interrupted)
+    local function offer_draft()
+        if not offline_kind or not alive(ctx) then return false end
+        CloudRequest.clear(ctx)
+        ctx.service:cancel()
+        local dialog
+        dialog=require('ui/widget/confirmbox'):new{text=_(offline_kind.offer),ok_text=_(offline_kind.save_label),
+            keep_dialog_open=true,ok_callback=function()
+                if not alive(ctx) or not Popup.current(owner.menu,dialog) then return end
+                M.cancel(host,owner)
+                save_draft(host,owner,current,offline_kind,{reference=reference,direct=owner.direct==true,style=style,color=color})
+            end}
+        present(ctx,dialog)
+        return true
+    end
+    if not online then return offer_draft() end
+    CloudRequest.track(ctx,function(active)
+        if not offer_draft() then interrupted(active) end
+    end)
     busy(ctx,bookmark and 'Checking bookmark position…' or 'Checking this highlight…')
     local file=owner.source_file or host.ui and host.ui.document and host.ui.document.file
     if draft then file=draft.source_file end
     local started,reason=ctx.service:prepare({book_id=owner.id,operation=operation,reference=reference,style=style,color=color,
         source_file=file,draft=draft and {draft_key=draft.draft_key,token=draft.token}},function() return connected(ctx) end,function(plan,why)
         if not alive(ctx) then return end
-        if not plan then failure(ctx,why);return end
+        if not plan then
+            if why~='temporary' or not offer_draft() then failure(ctx,why) end
+            return
+        end
         local title=operation=='bookmark_create' and 'Save this cloud bookmark?' or operation=='bookmark_delete' and 'Delete this cloud bookmark?'
             or operation=='create' and 'Save this highlight?' or operation=='style' and 'Change this highlight style?'
             or operation=='color' and 'Change this highlight color?' or 'Delete this highlight?'
@@ -124,7 +166,11 @@ function M.start(host,owner,operation,reference,current,redraw,style,color,draft
             or operation=='bookmark_delete' and 'Delete cloud bookmark' or operation=='create' and 'Save highlight' or operation=='style' and 'Change highlight style'
             or operation=='color' and 'Change highlight color' or 'Delete highlight'),callback=function()
             if not alive(ctx) or not Popup.current(owner.menu,dialog) then return end
-            if not NetworkLink.available(host) then host:showOffline(_(bookmark and 'Bookmark' or 'Highlight'));return end
+            if not NetworkLink.available(host) then
+                if not offer_draft() then host:showOffline(_(bookmark and 'Bookmark' or 'Highlight')) end
+                return
+            end
+            CloudRequest.track(ctx,interrupted)
             busy(ctx,bookmark and 'Saving cloud bookmark…' or 'Saving this highlight…')
             local sent,err=ctx.service:commit(plan,function(result,finished)
                 if not alive(ctx) then return end
@@ -141,25 +187,10 @@ function M.start(host,owner,operation,reference,current,redraw,style,color,draft
 end
 
 function M.save_draft(host,owner,current)
-    if not current(host,owner) then return false end
     local kind=owner.bookmarks and bookmark_draft or highlight_draft
-    local lease
-    if owner.direct then
-        lease=require('weread.lib.native_direct_cache').acquire(host.settings,owner.scope.vid,owner.id)
-        if not lease then host:showInfo(_(kind.save_error));return false end
-    end
-    local ok,saved,added=pcall(function()
-        if not current(host,owner) then return false end
-        local value={reference=owner.reference,direct=owner.direct==true}
-        local highlights=kind==highlight_draft
-        if highlights then value.style,value.color=Style.default(host.settings),Color.default(host.settings) end
-        return Draft.save(Service.new_journal(host.library_db,host.client,{highlights=highlights}),
-            host.client,owner.id,kind.operation,value)
-    end)
-    if lease then lease:release() end
-    if ok and added then display(host,'drafts_changed',owner.id) end
-    host:showInfo(_(ok and saved and kind.saved or kind.save_error))
-    return ok and saved==true
+    local value={reference=owner.reference,direct=owner.direct==true}
+    if kind==highlight_draft then value.style,value.color=Style.default(host.settings),Color.default(host.settings) end
+    return save_draft(host,owner,current,kind,value)
 end
 
 local function draft_worker(ctx,task,callback)

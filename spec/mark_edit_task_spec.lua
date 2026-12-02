@@ -59,4 +59,12 @@ for _i,operation in ipairs({'create','delete','style','bookmark_create','bookmar
         expect(not result.attempted and f.posts==0 and f.phase=='prepared','preflight failure wrote: '..mode)
     end
 end
+for _,reason in ipairs({'native_auth/my_marks/http_503','native_auth/metadata/http_408',
+    'my_thoughts/temporary','mark_edit/source_transport','source_currentness/transport'}) do
+    expect(Task.temporary(reason),'read failure did not permit a draft offer: '..reason)
+end
+for _,reason in ipairs({'native_auth/my_marks/http_401','native_auth/my_marks/http_429',
+    'native_auth/my_highlight_write/http_503','mark_edit/source','source_currentness/source_changed'}) do
+    expect(not Task.temporary(reason),'unrelated failure was treated as a service outage: '..reason)
+end
 print('mark_edit_task_spec: '..checks..' checks')

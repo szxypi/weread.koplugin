@@ -4,6 +4,7 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
     local Selection=require('weread.ui.selection_thought');local Service=require('weread.lib.mark_edit_service')
     local Journal=Service.new_journal(plugin.library_db,plugin.client);local Json=require('json');local UI=require('ui/uimanager')
     local Drafts=Service.new_journal(plugin.library_db,plugin.client,{highlights=true})
+    local tr=require('weread.lib.plugin_util').tr
     local Text=assert(loadfile('/source/spec/koreader/thought_text_smoke.lua'))()
     local before=request('/__state');local original=before.selection_marks;local thoughts=before.selection_thoughts
     local origin=reader.document:getXPointer();local annotations=Json.decode(Json.encode(reader.annotation.annotations))
@@ -37,8 +38,34 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
         local top=UI:getTopmostVisibleWidget();if top~=owner.menu then UI:close(top) end
     end
     local extra=dofile('/source/spec/koreader/default_highlight_style_smoke.lua')(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
+    owner=open(true)
+    request('/__control',{match='/web/book/chapter/e_0',status=503,times=1})
+    row(owner,'Save highlight')
+    pump(function()
+        local editor=owner.mark_editor
+        return not editor or editor.service.preview or (editor.dialog and editor.dialog.ok_text)
+    end)
+    local canceled=owner.mark_editor and owner.mark_editor.dialog
+    assert(canceled and canceled.ok_text==tr('Save highlight locally'),'source outage did not offer a local highlight')
+    UI:close(canceled);canceled.ok_callback()
+    assert(not owner.mark_editor and #Drafts:drafts()==0 and request('/__state').highlight_posts==extra)
+    request('/__control',{match='',times=0})
+    row(owner,'Save highlight');wait_preview()
+    local stale=assert(owner.mark_editor.dialog.button_table:getButtonById('confirm_highlight_change'))
     plugin.isNetworkLinkAvailable=function() return false end
-    owner=open(true);row(owner,'Save highlight locally');row(owner,'Save highlight locally')
+    plugin:onNetworkDisconnected()
+    local offline=owner.mark_editor and owner.mark_editor.dialog
+    stale:onTapSelectButton()
+    assert(offline and offline.ok_text==tr('Save highlight locally') and #Drafts:drafts()==0
+        and Journal:read().phase=='idle' and not plugin._cloud_note_requests)
+    plugin.settings:set('cloud_highlight_style',2);plugin.settings:set('cloud_highlight_color',4)
+    offline.ok_callback()
+    local stored=assert(Drafts:drafts()[1])
+    local saved_draft=require('weread.lib.mark_draft').decode(plugin.client,stored,owner.id,'create')
+    assert(saved_draft and saved_draft.style==1 and saved_draft.color==0 and saved_draft.reference.range==owner.reference.range,
+        'the draft lost the quoted range or the chosen appearance')
+    plugin.settings:set('cloud_highlight_style',1);plugin.settings:set('cloud_highlight_color',0)
+    row(owner,'Save highlight locally')
     assert(not owner.mark_editor and #Drafts:drafts()==1 and request('/__state').highlight_posts==extra)
     Selection.cancel(plugin);clean_popups(reader)
     local drafts=assert(plugin._personal_marks).local_marks
@@ -178,8 +205,16 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
     Selection.cancel(plugin);clean_popups(reader)
     assert(not service:commit(preview,function() error('stale commit escaped') end) and request('/__state').highlight_posts==extra+4)
     owner=open(true);row(owner,'Save highlight');wait_preview()
-    request('/__control',{selection_thought_mode='no_change'});tap(owner,'confirm_highlight_change');notice()
-    assert(request('/__state').highlight_posts==extra+5 and Journal:read().phase=='pending')
+    request('/__control',{selection_thought_mode='no_change'});hold_create=true;tap(owner,'confirm_highlight_change')
+    local direct_pid=assert(owner.mark_editor.service.worker.job).pid
+    pump(function() return request('/__state').highlight_posts==extra+5 end)
+    plugin.isNetworkLinkAvailable=function() return false end
+    plugin:onNetworkDisconnected()
+    assert(not owner.mark_editor and not plugin._cloud_note_requests and #Drafts:drafts()==0
+        and Journal:read().phase=='pending','disconnect after dispatch offered a duplicate local highlight')
+    pump(function() return require('ffi/util').isSubProcessDone(direct_pid) end)
+    hold_create=false
+    notice();plugin.isNetworkLinkAvailable=link;plugin:onNetworkConnected()
     row(owner,'Save highlight');assert(not owner.mark_editor and request('/__state').highlight_posts==extra+5,'unknown result resent')
     notice();row(owner,'Check last cloud mark change');wait_preview()
     assert(not owner.mark_editor.service.preview.confirmed);tap(owner,'resolve_highlight_change');notice()
@@ -220,5 +255,6 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
         native_styles_changed=true,style_color_and_quote_preserved=true,style_lost_receipt_confirmed=true,style_unknown_pending=true,
         mock_data_posts=6+extra,default_style_direct_create=true,default_style_snapshot_frozen=true,offline_default_saved=true,
         offline_draft_appearance=true,draft_appearance_locked_during_intent=true,
+        interrupted_preview_preserves_range_and_appearance=true,
         disconnected_after_send_readonly_recovery=true,real_account_data_posts=0});file:close()
 end
