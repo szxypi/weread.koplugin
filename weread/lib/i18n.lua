@@ -971,6 +971,7 @@ local zh = {
     ["Export this book’s local text highlights and attached notes to:\n%1\n\nChoose a format."] = "将本书的本机文字划线和附注导出到：\n%1\n\n请选择格式。",
     ["JSON"] = "JSON",
     ["Markdown"] = "Markdown",
+    ["Plain text (TXT)"] = "纯文本（TXT）",
     ["Note"] = "附注",
     ["Recorded page"] = "记录页码",
     ["Exported at"] = "导出时间",

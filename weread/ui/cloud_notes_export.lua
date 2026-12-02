@@ -98,7 +98,10 @@ function M.show(host,owner,current)
             describe(marks,'updated'),describe(thoughts,'reviews')),
         ok_text=_('JSON'),ok_callback=choose('json'),cancel_text=_('Cancel'),
         cancel_callback=function() if owner.export_picker==dialog then owner.export_picker=nil end end,
-        other_buttons={{{text=_('Markdown'),callback=choose('markdown')}}},other_buttons_first=true}
+        other_buttons={{
+            {text=_('Markdown'),callback=choose('markdown')},
+            {text=_('Plain text (TXT)'),callback=choose('txt')},
+        }},other_buttons_first=true}
     dialog.onCloseWidget=function() if owner.export_picker==dialog then owner.export_picker=nil end end
     owner.export_picker=dialog;Popup.show(owner.menu,dialog)
     return true

@@ -34,9 +34,21 @@ end
 local md=run('markdown')
 expect(md:find('> quote\n> line',1,true) and md:find('&lt;script&gt;',1,true)
     and not md:find('<script>',1,true) and md:find('Private',1,true),'Markdown content was unsafe or incomplete')
+local txt
+txt,result=run('txt',{book_id=input.book_id,book={title='合成 <书籍>',author='合成作者'},
+    marks=marks,thoughts=thoughts,now=0})
+expect(txt:find('合成 <书籍>\n\nAuthor: 合成作者\n',1,true)==1 and result.count==3 and result.bytes==#txt,
+    'TXT did not preserve UTF-8 metadata and item count')
+expect(txt:find('1 · Highlight\n\nChapter: Chapter <one>\n\nquote\nline [link](x)\n\n',1,true)
+    and txt:find('2 · Bookmark',1,true) and txt:find('Thought <script>',1,true) and txt:find('Private',1,true),
+    'TXT lost literal punctuation, chapter, note type or visibility')
+expect(not txt:find('secret-',1,true) and not txt:find(input.book_id,1,true) and not txt:find('1-2',1,true)
+    and not txt:find('##',1,true) and not txt:find('\r',1,true),'TXT included identifiers, coordinates or Markdown framing')
 local partial={book_id=input.book_id,book=input.book,marks=marks,now=0}
 md,result=run('markdown',partial)
 expect(result.count==2 and md:find('Not saved on this device',1,true),'missing thought snapshot was hidden')
+txt,result=run('txt',partial)
+expect(result.count==2 and txt:find('Thoughts\n\nNot saved on this device',1,true),'TXT hid the missing snapshot')
 local partial_json,partial_result
 partial_json,partial_result,values=run('json',partial)
 expect(partial_json~='' and partial_result.count==2 and values[2].marks.available and not values[2].thoughts.available and values[2].thoughts.fetched_at==nil,
@@ -51,6 +63,7 @@ fails(function() run('json',{book_id=input.book_id,marks=marks,thoughts=false}) 
 fails(function() run('json',{book_id=input.book_id,marks={schema=1,book_id=input.book_id,fetched_at=1,updated=rows(),chapters=rows()}}) end)
 fails(function() run('html') end)
 fails(function() run('json',input,function() return false end) end)
+fails(function() run('txt',input,function() return false end) end)
 local maximum=Model.MAX_OUTPUT_BYTES;Model.MAX_OUTPUT_BYTES=8
-fails(function() run('markdown') end);Model.MAX_OUTPUT_BYTES=maximum
+fails(function() run('markdown') end);fails(function() run('txt') end);Model.MAX_OUTPUT_BYTES=maximum
 print('cloud_notes_export_spec: '..checks..' checks')

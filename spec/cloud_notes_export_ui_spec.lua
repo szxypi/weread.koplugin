@@ -24,9 +24,9 @@ local function fixture(view_thoughts,missing)
     function host:showInfo(value) state.notices[#state.notices+1]=value end
     function host:showBusy(_text,cancel) self.busy_message={cancel=cancel} end
     function host:closeBusy() self.busy_message=nil end
-    function host.create_notes_output(_dir,_title,_format)
+    function host.create_notes_output(_dir,_title,format)
         if state.create_fail then return nil end
-        local output={path='/synthetic/export.md',contents='',aborted=false}
+        local output={path='/synthetic/export',format=format,contents='',aborted=false}
         function output:write(value) self.contents=self.contents..value;return not state.write_fail end
         function output:sync() return not state.sync_fail end
         function output:accept(bytes) return not state.accept_fail and bytes==#self.contents end
@@ -51,7 +51,7 @@ end
 local original=Model.write
 local expected_marks,expected_thoughts=marks,thoughts
 Model.write=function(input,format,_codec,sink)
-    assert(input.book_id=='41' and (format=='json' or format=='markdown'))
+    assert(input.book_id=='41' and (format=='json' or format=='markdown' or format=='txt'))
     assert(input.marks==expected_marks and input.thoughts==expected_thoughts)
     if not sink('synthetic export') then error('synthetic write') end
     return {ok=true,count=2,bytes=#'synthetic export'}
@@ -67,7 +67,15 @@ expect(not owner.export_job and not state.outputs[1].aborted and state.outputs[1
 host,owner,state,current=fixture(true)
 expect(Export.show(host,owner,current) and state.variant==nil,'thought view did not read the saved marks snapshot')
 UI.top.ok_callback();state:deliver()
-expect(not state.outputs[1].aborted,'JSON export was removed')
+expect(not state.outputs[1].aborted and state.outputs[1].format=='json','JSON export was removed')
+host,owner,state,current=fixture(true)
+expect(Export.show(host,owner,current),'thought view did not offer saved notes export')
+local text_button=UI.top.other_buttons[1][2]
+expect(text_button.text=='Plain text (TXT)','TXT option was missing')
+text_button.callback()
+expect(state.outputs[1].format=='txt' and owner.export_job and #state.jobs==1,'TXT export did not start in a worker')
+state:deliver()
+expect(not owner.export_job and not state.outputs[1].aborted,'TXT export was removed')
 host,owner,state,current=fixture(false,true)
 expect(state.other==nil and Export.show(host,owner,current) and UI.top.text:find('Thoughts: Not saved or unavailable',1,true),
     'missing saved thought data was presented as complete')

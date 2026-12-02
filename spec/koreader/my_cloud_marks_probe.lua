@@ -453,9 +453,10 @@ local ok,reason=pcall(function()
             assert(Store:new(plugin.library_db,plugin.client,'thoughts'):write(other))
         end
         local before_export=counters[0]
-        for _,format in ipairs({'markdown','json'}) do
+        for _,format in ipairs({'markdown','json','txt'}) do
             menu:onMenuSelect(item('Export saved cloud notes'));local picker=assert(menu._shelf_popup)
-            if format=='markdown' then picker.other_buttons[1][1].callback() else picker.ok_callback() end
+            if format=='json' then picker.ok_callback()
+            else picker.other_buttons[1][format=='txt' and 2 or 1].callback() end
             local job=assert(owner.export_job);local path=job.output.path
             assert(owner.export_worker.job and owner.export_worker.job.pid~=parent,'export did not run in a worker')
             wait(function() return not owner.export_job end)
@@ -468,6 +469,17 @@ local ok,reason=pcall(function()
             else
                 assert(bytes:find(thoughts and 'Synthetic other mark' or 'Synthetic other thought',1,true))
                 assert(not bytes:find('synthetic%-other%-mark') and not bytes:find('synthetic%-other%-thought'))
+            end
+            if format=='txt' then
+                local info=assert(require('libs/libkoreader-lfs').symlinkattributes(path))
+                assert(path:match('%.txt$') and info.mode=='file' and info.permissions=='rw-------')
+                local document=assert(require('document/documentregistry'):openDocument(path))
+                assert(document:loadDocument(),'KOReader could not open the exported TXT')
+                document:setFontFace('Noto Sans');document:render()
+                local chapter=thoughts and '合成想法章节' or '合成章节：长名称与中文分页'
+                local hits=document:findAllText(chapter,false,0,4,false,0) or {}
+                assert(hits[1],'KOReader did not decode the Chinese chapter title as UTF-8')
+                document:close()
             end
             assert(counters[0]==before_export and owner.search,'export changed filter or accessed network')
             local info=UI:getTopmostVisibleWidget();if info and info~=menu then UI:close(info) end
