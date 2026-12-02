@@ -53,7 +53,8 @@ def main():
                 report['stages'].append(stage)
                 if code or repaint or stage['result'] != 'PASS' or stage['phase'] != phase:
                     raise ValueError('native_acceptance')
-                if reopening == '4' and stage.get('saved_positions') is not True:
+                if reopening == '4' and not (stage.get('saved_positions') is True and
+                                               stage.get('resumed_pending_position') is True):
                     raise ValueError('saved_positions')
             with zipfile.ZipFile(candidate) as archive:
                 for item in archive.infolist():

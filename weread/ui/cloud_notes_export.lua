@@ -1,6 +1,7 @@
 -- Export the two already-saved account snapshots without fetching or changing
 -- cloud data. The reader/menu owns cancellation and the worker owns no DOM.
 local Model=require('weread.lib.cloud_notes_export')
+local Marks=require('weread.lib.my_cloud_marks')
 local Notes=require('weread.lib.notes_export')
 local Output=require('weread.lib.notes_export_file')
 local Store=require('weread.lib.my_cloud_marks_store')
@@ -20,47 +21,112 @@ function M.cancel(host,owner)
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
 end
 
-local function start(host,owner,current,snapshot,format)
-    if not current(host,owner) or owner.export_job or owner.value~=snapshot.visible then return false end
+local function start(host,owner,current,export)
+    if not current(host,owner) or host._weread_suspended or owner.export_job or owner.value~=export.visible then return false end
     local directory=Notes.directory(host.settings)
-    local ok,metadata=pcall(Notes.book,snapshot.book,_('WeRead notes'))
+    local ok,metadata=pcall(Notes.book,export.book,_('WeRead notes'))
     if not ok or not directory then host:showInfo(_('Could not prepare cloud notes export.'));return false end
-    local made,output=pcall(host.create_notes_output or Output.create,directory,metadata.title,format)
+    local output_format=export.collection and 'txt_part' or export.format
+    local made,output=pcall(host.create_notes_output or Output.create,directory,metadata.title,output_format)
     if not made or not output then host:showInfo(_('Could not create the notes export. Check storage and try again.'));return false end
     local job={output=output,started=os.time()};owner.export_job=job
     host:showBusy(_('Exporting saved cloud notes…\nTap or press a key to cancel.'),function()
         if owner.export_job==job then M.cancel(host,owner) end
     end)
     job.busy=host.busy_message
-    local function fail()
-        M.cancel(host,owner);if current(host,owner) then host:showInfo(_('Could not export cloud notes. Check storage and try again.')) end
+    local function fail(empty)
+        M.cancel(host,owner)
+        if current(host,owner) then
+            host:showInfo(_(empty and 'No saved cloud notes to export. Refresh the lists while online.'
+                or export.failure or 'Could not export cloud notes. Check storage and try again.'))
+        end
     end
     if not owner.export_worker then
         local built,worker=pcall(function() return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client} end)
         if not built or not worker then fail();return false end
         owner.export_worker=worker
     end
-    local input={book_id=owner.id,book=snapshot.book,marks=snapshot.marks,thoughts=snapshot.thoughts,now=os.time()}
     local labels={author=_('Author'),date=_('Exported at'),marks=_('Cloud marks'),thoughts=_('Thoughts'),
         missing=_('Not saved on this device'),saved=_('Saved at'),time_unknown=_('Time unavailable'),chapter=_('Chapter'),quoted=_('Quoted text'),note=_('Thought'),
         highlight=_('Highlight'),bookmark=_('Bookmark'),mark=_('Cloud mark'),private=_('Private'),public=_('Public'),unknown=_('Visibility unknown')}
     local launched,active=pcall(owner.export_worker.start,owner.export_worker,function()
-        local valid,result=pcall(Model.write,input,format,host.client,function(bytes) return output:write(bytes) end,labels)
-        if valid and output:sync() then return result end
-        return {ok=false}
+        local valid,result=pcall(export.write,function(bytes) return output:write(bytes) end,labels)
+        if valid and result and result.ok and output:sync() then return result end
+        return {ok=false,empty=valid and result and result.empty==true}
     end,function(result)
         if owner.export_job~=job then return end
         local age=os.time()-job.started
-        if not current(host,owner) or owner.value~=snapshot.visible or age<0 or age>120 then M.cancel(host,owner);return end
+        if not current(host,owner) or host._weread_suspended or owner.value~=export.visible or age<0 or age>120 then
+            M.cancel(host,owner);return
+        end
         if type(result)~='table' or result.ok~=true or type(result.count)~='number' or result.count<1
-            or result.count%1~=0 or result.count>Model.MAX_ITEMS or type(result.bytes)~='number' or result.bytes<1
-            or result.bytes%1~=0 or result.bytes>Model.MAX_OUTPUT_BYTES then fail();return end
-        local accepted,complete=pcall(output.accept,output,result.bytes)
+            or result.count%1~=0 or result.count>(export.max_items or Model.MAX_ITEMS) or type(result.bytes)~='number' or result.bytes<1
+            or result.bytes%1~=0 or result.bytes>Model.MAX_OUTPUT_BYTES then fail(type(result)=='table' and result.empty==true);return end
+        local accepted,complete
+        if export.collection then accepted,complete=pcall(output.publish,output,directory,metadata.title,export.format,result.bytes)
+        else accepted,complete=pcall(output.accept,output,result.bytes) end
         if not accepted or not complete then fail();return end
         local path=output.path;job.output=nil;M.cancel(host,owner)
         host:showInfo(T(_('Exported %1 saved cloud notes to:\n%2'),result.count,path))
     end)
     if not launched or not active then fail();return false end
+    return true
+end
+
+local function write_notebooks(host,owner,catalog,sink,labels)
+    if host.library_db:accountKey()~=owner.account then return end
+    return Store.with_read_snapshot(host.library_db,host.client,function(marks,thoughts)
+        local known,catalog_books={},catalog and catalog.books or {}
+        for _,book in ipairs(catalog_books) do known[book.bookId]=book end
+        local lookup=host.settings.book_lookup and host.settings:book_lookup()
+        local books=require('weread.lib.notebook_catalog').saved_books(catalog_books,marks:list_ids(),thoughts:list_ids(),function() end)
+        local index,now=0,os.time()
+        local function next_book()
+            index=index+1
+            local row=books[index]
+            if not row then return end
+            local id=row.bookId
+            local marked=row.marks and marks:read(id) or nil
+            local reviewed=row.thoughts and thoughts:read(id) or nil
+            -- IDs and payloads came from one transaction, so a missing payload
+            -- for an indexed ID is an unreadable snapshot, not an absent one.
+            if row.marks and not marked or row.thoughts and not reviewed then error('unreadable saved notebook',0) end
+            local book=known[id] or lookup and lookup(id)
+            if type(book)~='table' or book._library_account_key and book._library_account_key~=owner.account then book={} end
+            local title=Marks.valid_text(book.title,4096,false) and book.title or T(_('Book ID: %1'),id)
+            local author=type(book.author)=='string' and book.author or type(book.authors)=='string' and book.authors or ''
+            if not Marks.valid_text(author,4096,true) then author='' end
+            return {book_id=id,book={title=title,author=author},marks=marked,thoughts=reviewed,now=now}
+        end
+        local ok,result=pcall(Model.write_collection,next_book,host.client,sink,labels)
+        if ok then return result end
+        if result=='cloud_notes_export/empty' then return {empty=true} end
+    end)
+end
+
+function M.show_notebooks(host,owner,current)
+    if not current(host,owner) or host._weread_suspended or owner.context or owner.export_job or owner.menu._shelf_popup then return false end
+    local catalog=owner.value
+    local dialog
+    dialog=require('ui/widget/confirmbox'):new{
+        keep_dialog_open=true,
+        text=_('Export saved notes from all books into one TXT file? Only notes saved on this device are included.'),
+        ok_text=_('Plain text (TXT)'),cancel_text=_('Cancel'),
+        ok_callback=function()
+            if not current(host,owner) or owner.value~=catalog or owner.export_picker~=dialog
+                or not Popup.current(owner.menu,dialog) then return end
+            owner.export_picker=nil;Popup.close(owner.menu)
+            start(host,owner,current,{
+                visible=catalog,book={title=_('My notebooks')},format='txt',collection=true,
+                max_items=Model.MAX_ITEMS*2*Store.MAX_BOOKS,
+                failure='Could not export all saved notes. Check storage and saved notes, then try again.',
+                write=function(sink,labels) return write_notebooks(host,owner,catalog,sink,labels) end,
+            })
+        end,
+        cancel_callback=function() if owner.export_picker==dialog then owner.export_picker=nil end end,
+    }
+    dialog.onCloseWidget=function() if owner.export_picker==dialog then owner.export_picker=nil end end
+    owner.export_picker=dialog;Popup.show(owner.menu,dialog)
     return true
 end
 
@@ -90,7 +156,13 @@ function M.show(host,owner,current)
         return function()
             if not current(host,owner) or owner.export_picker~=dialog or not Popup.current(owner.menu,dialog) then return end
             owner.export_picker=nil;Popup.close(owner.menu)
-            start(host,owner,current,snapshot,format)
+            start(host,owner,current,{
+                visible=snapshot.visible,book=snapshot.book,format=format,
+                write=function(sink,labels)
+                    local input={book_id=owner.id,book=snapshot.book,marks=snapshot.marks,thoughts=snapshot.thoughts,now=os.time()}
+                    return Model.write(input,format,host.client,sink,labels)
+                end,
+            })
         end
     end
     dialog=require('ui/widget/confirmbox'):new{keep_dialog_open=true,

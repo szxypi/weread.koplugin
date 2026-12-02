@@ -38,6 +38,46 @@ end
 
 local settings = Settings:new()
 assert(settings.mock_endpoint, 'isolated profile required')
+local function pump(predicate)
+    local deadline = socket.gettime()+20
+    while not predicate() do
+        assert(socket.gettime()<deadline,'offline reader deadline')
+        UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+    end
+end
+local DownloadLibrary=require('weread.ui.download_library')
+local function downloads(shelf)
+    DownloadLibrary.show(shelf)
+    pump(function() return shelf.shelf_view and not shelf._download_library_job end)
+    local view=assert(shelf.shelf_view)
+    view.on_settings()
+    local options=assert(view._shelf_popup)
+    local found=false
+    for _,row in ipairs(options.buttons) do
+        for _,button in ipairs(row) do
+            if button.text==tr('Downloaded articles') then button.callback();found=true end
+        end
+    end
+    assert(found,'download settings did not offer saved articles')
+    pump(function() return not shelf._cached_chapter_open end)
+    return view._shelf_popup,view
+end
+if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
+    local FM=require('apps/filemanager/filemanager')
+    FM:showFiles(home)
+    local shelf=assert(FM.instance.weread)
+    local recent=assert(require('weread.lib.mp_saved_article_store').recent(shelf.library_db,shelf.library_db:accountKey()))
+    assert(recent.book_id=='MP_WXS_990084','the most recent article was not persisted under its account')
+    local list=assert(downloads(shelf))
+    assert(list.item_table[1].text==tr('Continue the last downloaded article')
+        and list.item_table[1].mandatory=='合成已导入文章 CAFÉ','the persisted article was not offered after restart')
+    list:onMenuSelect(list.item_table[1])
+    pump(function() return Reader.instance and Reader.instance.document.file==recent.path end)
+    assert(requests==0)
+    Reader.instance:onClose(false)
+    print('PASS: fresh offline process resumes the most recent downloaded article')
+    os.exit(0)
+end
 settings:set('account', {user_vid='900000',login_method='qr'})
 settings:set('sync', {pull_on_open=false,upload_on_close=false,upload_interval_minutes=0})
 settings:set('read_report', {enabled=false})
@@ -81,13 +121,6 @@ save(unowned,a,'SYNTHETIC UNKNOWN PUBLIC ACCOUNT')
 write(Content.mp_article_legacy_path(settings,book,legacy),'<html><body>Legacy article</body></html>')
 write(Content.mp_article_legacy_path(settings,book,conflict),'<html><body>Ambiguous legacy copy</body></html>')
 
-local function pump(predicate)
-    local deadline = socket.gettime()+20
-    while not predicate() do
-        assert(socket.gettime()<deadline,'offline reader deadline')
-        UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
-    end
-end
 local reader = Reader:new{dimen=Device.screen:getSize(),document=require('document/documentregistry'):openDocument(path_a)}
 UI:show(reader)
 local host = assert(reader.weread)
@@ -181,6 +214,8 @@ local selected = Reader.instance
 local text = selected.document:getTextFromXPointer('/html/body') or selected.document:getTextFromXPointer('/body')
 assert(text and text:find('SYNTHETIC SECOND ARTICLE',1,true) and not text:find('SYNTHETIC FIRST ARTICLE',1,true))
 assert(requests==0 and not selected.weread._mp_article_list_view)
+selected.rolling:onGotoPage(4)
+local last_article_pointer=selected.document:getXPointer()
 selected:onClose(false)
 print('PASS: native offline MP quick menu, title search, stale row and missing-cache guards, and end-of-article handoff')
 
@@ -197,23 +232,6 @@ assert(shelf.library_db:cacheShelf({{bookId=book.book_id,title=book.title},{book
 assert(shelf.library_db:cacheShelf({},{}))
 assert(#assert(shelf.library_db:getShelf())==0)
 
-local DownloadLibrary=require('weread.ui.download_library')
-local function downloads()
-    DownloadLibrary.show(shelf)
-    pump(function() return shelf.shelf_view and not shelf._download_library_job end)
-    local view=assert(shelf.shelf_view)
-    view.on_settings()
-    local options=assert(view._shelf_popup)
-    local found=false
-    for _,row in ipairs(options.buttons) do
-        for _,button in ipairs(row) do
-            if button.text==tr('Downloaded articles') then button.callback();found=true end
-        end
-    end
-    assert(found,'download settings did not offer saved articles')
-    pump(function() return not shelf._cached_chapter_open end)
-    return view._shelf_popup,view
-end
 local function select_group(index,groups,expected)
     groups:onMenuSelect(groups.item_table[index])
     pump(function() return not shelf._cached_chapter_open end)
@@ -241,8 +259,35 @@ local function article_search(groups,keyword,source)
     assert(results.title==tr('Search results'))
     return results.item_table,results
 end
-local groups,view=downloads()
-assert(groups and #groups.item_table==2,'only verified account associations should appear')
+local versions=require('weread.lib.mp_cache_versions')
+local last_key=assert(Identity.key(book,b))
+local earlier_head=assert(versions.capture(book.cache_dir,last_key))
+local newer_name='article-0000000000000002.html'
+local newer_path=earlier_head.parent..'/'..newer_name
+write(newer_path,Content.render_mp_article_html(b,'<p>SYNTHETIC UPDATED ARTICLE</p>',last_key,'0000000000000002'))
+assert(versions.publish(earlier_head,newer_name))
+local groups=downloads(shelf)
+assert(groups and #groups.item_table==3 and groups.item_table[1].text==tr('Continue the last downloaded article')
+    and groups.item_table[1].mandatory==b.title,'the previously opened article is missing from downloads')
+groups:onMenuSelect(groups.item_table[1])
+pump(function() return Reader.instance and Reader.instance.document.file==path_b end)
+local last_reader=Reader.instance
+assert(last_reader.document:isXPointerInCurrentPage(last_article_pointer),'the saved article opened a different position')
+last_reader:onClose(false)
+FM:showFiles(home)
+shelf=assert(FM.instance.weread)
+assert(os.remove(earlier_head.selector.path))
+assert(os.remove(newer_path))
+local view
+groups,view=downloads(shelf)
+assert(groups and #groups.item_table==3,'only verified account associations should appear')
+assert(os.rename(path_b,path_b..'.recent-missing'))
+groups:onMenuSelect(groups.item_table[1])
+pump(function() return not shelf._cached_chapter_open end)
+assert(not Reader.instance and view._shelf_popup==groups
+    and UI:getTopmostVisibleWidget().text==tr('The saved article changed or is unavailable. Reopen its article list and try again.'))
+UI:close(UI:getTopmostVisibleWidget())
+assert(os.rename(path_b..'.recent-missing',path_b))
 assert(groups.title_bar_left_icon=='appbar.search','downloaded articles did not offer search')
 local by_title={}
 for index,item in ipairs(groups.item_table) do by_title[item.text]=index end
@@ -326,22 +371,23 @@ local active_account=shelf.library_db:accountKey()
 assert(not registered.record(shelf.library_db,active_account,other,a,Identity.key(unowned,a)))
 assert(registered.record(shelf.library_db,active_account,other,a,Identity.key(other,a)))
 assert(shelf.library_db:cacheShelf({{bookId=book.book_id,title=book.title},{bookId=other.book_id,title=other.title}},{}))
-groups=downloads()
+groups=downloads(shelf)
 local labels={}
 for _,item in ipairs(groups and groups.item_table or {}) do labels[#labels+1]=item.text end
 assert(groups and #groups.item_table==1 and groups.item_table[1].text==other.title,
     'account switch did not isolate the downloaded groups: '..table.concat(labels,', '))
 switch_account(nil)
-groups=downloads()
+groups=downloads(shelf)
 assert(not groups and UI:getTopmostVisibleWidget().text==tr('No public accounts have downloaded articles.'))
 UI:close(UI:getTopmostVisibleWidget())
 switch_account('900000')
-groups=downloads()
+groups=downloads(shelf)
 matches,results=article_search(groups,'已导入')
 assert(#matches==1 and matches[1].text==imported_article.title)
 results:onMenuSelect(matches[1])
 pump(function() return Reader.instance and Reader.instance.document.file==imported_path end)
 assert(requests==0)
 Reader.instance:onClose(false)
+print('PASS: last downloaded article resumes the exact saved version and page')
 print('PASS: native Downloaded books settings -> offline accounts and articles; cross-account-list search, pagination, cancellation and ownership')
 os.exit(0)

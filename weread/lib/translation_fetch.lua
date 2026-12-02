@@ -123,6 +123,19 @@ function M.saved(input,path)
         target=target,chapter_uid=input.chapter_uid}
 end
 
+function M.downloaded(entry,verify)
+    local headers=Archive.read(entry.path,{[Identity.PATH]=Identity.MAX_BYTES})
+    local identity=headers and Identity.decode(headers[Identity.PATH])
+    if not identity or identity.book_id~=entry.book_id or identity.file_id~=entry.file_id then return end
+    if verify then
+        local _,_,source,ordinal,meta=local_source(entry,entry.path)
+        local profile=DisplayArchive.inspect(entry.path,entry.book_id)
+        if not profile or profile.file_id~=source.file_id or profile.blocks<1
+            or not profile.chapters[ordinal] or profile.chapters[ordinal].member_path~=meta.render_path then return end
+    end
+    return identity.chapter_count
+end
+
 -- Verify both copies with new archive descriptors. A lookup for a different
 -- chapter may fail when the original was only a single-chapter download.
 function M.original(input)

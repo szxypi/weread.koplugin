@@ -85,6 +85,95 @@ local function large_book_search(host,catalog,counters,wait,tick)
     db:close()
 end
 
+local function export_saved_notes(host,owner,mode,find,wait)
+    local Export=require('weread.lib.cloud_notes_export')
+    local Output=require('weread.lib.notes_export_file')
+    local Notes=require('weread.lib.my_cloud_marks_store')
+    local UI=require('ui/uimanager')
+    local tr=require('weread.lib.plugin_util').tr
+    local lfs=require('libs/libkoreader-lfs')
+    local ffi=require('ffi')
+    local parent=tonumber(ffi.C.getpid())
+    local imported='CB_SavedExport'
+    local marks=Notes:new(host.library_db,host.client)
+    if mode=='live' then
+        local rows=host.client:json_decode('[]')
+        rows[1]={bookmarkId='private-export-identifier',type=1,markText='批量导出导入书摘录',createTime=1000}
+        assert(marks:write{schema=1,book_id=imported,fetched_at=1000,updated=rows})
+        local alternate=require('weread.lib.library_db'):new{
+            data_dir=host.settings.data_dir,get=function(_,key,default)
+                return key=='account' and {user_vid='900199'} or default
+            end,
+        }
+        assert(alternate:accountKey()~=host.library_db:accountKey())
+        rows[1].markText='另一个账号的已保存笔记'
+        assert(Notes:new(alternate,host.client):write{schema=1,book_id=imported,fetched_at=1000,updated=rows})
+    end
+    assert(marks:read(imported),'imported notes did not survive restart')
+    local directory=assert(require('weread.lib.notes_export').directory(host.settings))
+    local previous=assert(Output.create(directory,tr('My notebooks'),'txt'))
+    assert(previous:write('already exported') and previous:sync() and previous:accept(16))
+    local function read(path)
+        local file=assert(io.open(path,'rb'));local bytes=file:read('*a');file:close();return bytes
+    end
+    local function finished()
+        local dialog=assert(UI:getTopmostVisibleWidget())
+        assert(dialog~=owner.menu and dialog.text)
+        UI:close(dialog)
+        return dialog.text
+    end
+    local function launch()
+        local action=assert(find(owner.menu,'text',tr('Export all saved notebook notes')))
+        owner.menu:onMenuSelect(action)
+        local prompt=assert(owner.menu._shelf_popup)
+        assert(prompt.ok_text==tr('Plain text (TXT)'))
+        prompt.ok_callback()
+        local job=assert(owner.export_job)
+        assert(owner.export_worker.job.pid~=parent and job.output.path:match('%.txt%.part$'))
+        return job.output.path
+    end
+    local write=Export.write_collection
+    Export.write_collection=function(...)
+        assert(tonumber(ffi.C.getpid())~=parent,'bulk export ran in the reader process')
+        require('socket').sleep(.3)
+        return write(...)
+    end
+    local partial=launch()
+    local unpublished=partial:sub(1,-6)
+    assert(lfs.attributes(partial) and (unpublished==previous.path or not lfs.attributes(unpublished)))
+    assert(host.busy_message):onTapClose()
+    assert(not owner.export_job and not lfs.attributes(partial))
+    partial=launch()
+    wait(function() return not owner.export_job end)
+    local notice=finished()
+    local exported=assert(notice:match('\n([^\n]+%.txt)$'))
+    assert(exported~=previous.path and not lfs.attributes(partial) and read(previous.path)=='already exported')
+    local bytes=read(exported)
+    assert(bytes:find('Synthetic saved book',1,true) and bytes:find('Separate local thought',1,true)
+        and bytes:find('批量导出导入书摘录',1,true) and bytes:find(tr('Not saved on this device'),1,true)
+        and not bytes:find('另一个账号的已保存笔记',1,true) and not bytes:find('private-export-identifier',1,true))
+    local document=assert(require('document/documentregistry'):openDocument(exported))
+    assert(document:loadDocument());document:render()
+    local results=document:findAllText('批量导出导入书摘录',false,3,20,false,0)
+    document:close()
+    assert(type(results)=='table' and #results==1,'KOReader could not search for the merged note')
+    Export.write_collection=write
+
+    local db=assert(host.library_db:open())
+    local stmt=assert(db:prepare('SELECT payload FROM my_cloud_marks WHERE book_id=?'))
+    local payload=assert(stmt:bind(imported):step()[1]);stmt:close()
+    local function replace(value)
+        local update=assert(db:prepare('UPDATE my_cloud_marks SET payload=? WHERE book_id=?'))
+        update:bind(value,imported):step();update:close()
+    end
+    replace('unreadable synthetic cache')
+    partial=launch();wait(function() return not owner.export_job end)
+    assert(finished()==tr('Could not export all saved notes. Check storage and saved notes, then try again.'))
+    assert(not lfs.attributes(partial) and read(exported)==bytes)
+    replace(payload);db:close()
+    assert(os.remove(previous.path) and os.remove(exported))
+end
+
 return function(host,mode,catalog,counters,wait,tick)
     local UI=require('ui/uimanager')
     local Catalog=require('weread.ui.notebook_catalog')
@@ -279,6 +368,7 @@ return function(host,mode,catalog,counters,wait,tick)
     assert(marks:write(previous))
     UI:close(saved);tick()
     assert(not host._my_marks_owner and not menu._shelf_popup)
+    export_saved_notes(host,owner,mode,find,wait)
     assert(tonumber(counters[0])==before,'saved book browsing issued a request')
     Catalog.cancel(host)
     if mode=='reopen' then

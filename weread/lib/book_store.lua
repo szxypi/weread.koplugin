@@ -321,6 +321,7 @@ function BookStore.load_pending_progress(settings, book_id, index, known_scope, 
         merge_fields(book,index,title_fields)
         merge_fields(book,metadata,title_fields)
         merge_fields(book,state,progress_review_fields)
+        book.bookVersion=metadata and metadata.bookVersion or type(index)=='table' and index.bookVersion or nil
     end
     if type(book.pending_upload_position) ~= 'table' and not (review and book.source_dispatch) then return end
     book.book_id = book.book_id or book.bookId or tostring(book_id)

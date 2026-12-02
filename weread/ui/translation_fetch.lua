@@ -7,6 +7,7 @@ local Output=require('weread.lib.notes_export_file')
 local WorkerSettings=require('weread.lib.worker_settings')
 local Link=require('weread.lib.network_link')
 local Open=require('weread.ui.cached_chapter_open')
+local Isolation=require('weread.lib.translation_record_isolation')
 local UIManager=require('ui/uimanager')
 local _,T=require('weread.lib.plugin_util').tr,require('weread.lib.plugin_util').T
 local M={}
@@ -93,7 +94,8 @@ local function publish(output,directory,title,bytes)
 end
 local function open_copy(host,o,path,result,after_open)
     if not current(host,o) then return false end
-    if not require('weread.lib.translation_record_isolation').check(o.file,path) then
+    local separate,source_hash=Isolation.check(o.file,path)
+    if not separate then
         host:showInfo(_('The translated copy may share reading records with the original book, so it cannot be opened safely. The original notes are kept.'))
         return false
     end
@@ -107,6 +109,7 @@ local function open_copy(host,o,path,result,after_open)
         path=o.file,file_id=o.source.identity.file_id,chapter_uid=o.source.chapter_uid,copy_file_id=result.file_id})
     local good,saved=pcall(pref.flush,pref)
     if not good or not saved then failed(host);return false end
+    pcall(require('weread.ui.downloaded_translations').remember,host,o,path,result,source_hash)
     if sync then sync:begin_cloud_source_navigation() end
     host:openFile(path,function(reader)
         local next_host=reader and reader.weread
@@ -169,20 +172,16 @@ end
 local function hash(value)
     return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil
 end
-local function epub_directory(path)
-    if type(path)=='string' and #path<=4096 and path:sub(1,1)=='/' and path:lower():match('%.epub$')
-        and not path:find('[%z%c]') and not path:find('/%.%.?/') then return path:match('^(.+)/[^/]+$') end
-end
 function M.original_entry(host)
     local ui=host.ui
     local doc=ui and ui.document
-    local copy_directory=doc and epub_directory(doc.file)
+    local copy_directory=doc and Isolation.epub_directory(doc.file)
     local entry=copy_directory and ui.doc_settings and ui.doc_settings:readSetting('weread_translation_original')
     local account=host.library_db and host.library_db:accountKey()
     if type(entry)~='table' or entry.schema~=1 or not account or entry.account~=account
         or entry.book_id~=tostring(host:detectWeReadBook() or '')
         or not require('weread.lib.read_access').book_id(entry.chapter_uid)
-        or epub_directory(entry.path)~=copy_directory or entry.path==doc.file
+        or Isolation.epub_directory(entry.path)~=copy_directory or entry.path==doc.file
         or not hash(entry.file_id) or not hash(entry.copy_file_id) or entry.file_id==entry.copy_file_id then return end
     if require('weread.lib.book_file_identity').read_document(doc,entry.book_id).file_id==entry.copy_file_id then return entry end
 end
@@ -231,7 +230,7 @@ function M.open_original(host,profile,expected)
     if snapshot then input.current={book_id=entry.book_id,chapter_uid=snapshot.chapter_uid,metadata=snapshot.metadata} end
     host:closeWeReadUI()
     return Open.start(host,doc,active,function()
-        if not require('weread.lib.translation_record_isolation').check(copy_path,original_path) then return end
+        if not Isolation.check(copy_path,original_path) then return end
         return Fetch.original(input)
     end,function(result)
         if type(result)~='table' or result.ok~=true or not same(stat(original_path),original_info)
@@ -447,6 +446,7 @@ function M.start(host,full,resume)
         o.doc_settings:saveSetting('weread_translation_copies',records)
         local saved,where=pcall(o.doc_settings.flush,o.doc_settings)
         if not saved or not where then host:showInfo(_('The translated copy was saved, but its offline shortcut could not be saved. Check storage.')) end
+        pcall(require('weread.ui.downloaded_translations').remember,host,o,output.path,result)
         success(host,o,output,result,full,cleanup_failed,range)
     end,multiple and function(value)
         if host.translation_fetch_job~=job then return end

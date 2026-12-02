@@ -33,17 +33,40 @@ local function owns_file(settings, book, id, file)
     return file:sub(1, #root) == root
 end
 
-function M.cached_copy(settings, book, article, index, key)
-    local path, reason = Content.mp_article_cached_path(settings, book, article)
+function M.cached_copy(settings, book, article, index, key, exact_path)
+    local path, reason
+    if exact_path then
+        local input = require('weread.lib.mp_record_recovery').capture(settings, book, article, exact_path)
+        if not input or input.key ~= key or not input.info or input.info.size == 0 then return end
+        path, reason = exact_path, input.legacy and 'legacy' or nil
+    else
+        path, reason = Content.mp_article_cached_path(settings, book, article)
+    end
     local stamp = CacheOpen.stamp(path)
     if not stamp then return end
-    if reason == 'legacy' then
+    if reason == 'legacy' and not exact_path then
         local input = require('weread.lib.mp_record_recovery').capture(settings, book, article, path)
         if not input or not input.info or input.info.size == 0 then return end
     end
     if path:match('%.epub$') and require('weread.lib.source_archive').epub_container_readable(path) == false then return end
     if CacheOpen.stamp(path) ~= stamp then return end
     return { index = index, key = key, path = path, stamp = stamp, reason = reason }
+end
+
+function M.open_and_remember(host, book, article, path)
+    local owner = account(host)
+    local scope = owner and host.settings.get_auth_scope and host.settings:get_auth_scope()
+    local key = scope and Identity.key(book, article)
+    local stamp = key and CacheOpen.stamp(path)
+    if not stamp then return host:openFile(path) end
+    return host:openFile(path, function(reader)
+        local next_host = reader and reader.weread
+        if not next_host or not reader.document or reader.document.file ~= path
+            or account(next_host) ~= owner or not next_host.settings:auth_scope_matches(scope)
+            or not CacheOpen.matches_opened_file(path, stamp) then return end
+        pcall(require('weread.lib.mp_saved_article_store').remember, next_host.library_db, owner,
+            book.book_id or book.bookId, key, path, CacheOpen.stamp(path))
+    end)
 end
 
 local function verified_copies(settings, book, articles)

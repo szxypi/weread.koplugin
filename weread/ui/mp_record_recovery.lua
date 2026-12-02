@@ -141,7 +141,9 @@ end
 function M.show(host,book,article,path,automatic,options)
     M.cancel(host)
     if not external_current(options) then return false end
-    local open_file=options and options.open_file or function(selected) return host:openFile(selected) end
+    local open_file=options and options.open_file or function(selected)
+        return require('weread.ui.mp_reader_saved').open_and_remember(host,book,article,selected)
+    end
     local captured,input=pcall(Model.capture,host.settings,book,article,path)
     if not captured or not input then failed(host);return false end
     local frozen,rows=pcall(Model.freeze,input)
@@ -197,7 +199,8 @@ function M.open(host,book,article,path,options)
     local ok,input,reason=pcall(Model.capture,host.settings,book,article,path)
     if not ok then failed(host);return false end
     if reason=='legacy' or input and input.stamped and not input.legacy then
-        if options and options.open_file then options.open_file(path) else host:openFile(path) end
+        if options and options.open_file then options.open_file(path)
+        else require('weread.ui.mp_reader_saved').open_and_remember(host,book,article,path) end
         return true
     end
     return M.show(host,book,article,path,true,options)

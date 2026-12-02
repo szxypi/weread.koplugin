@@ -38,6 +38,7 @@ local function stop(host,owner)
     if notes then notes.cancel_saved(host,owner.menu) end
     require('weread.ui.notebook_bulk').cancel(host,owner)
     require('weread.ui.notebook_image_bulk').cancel(host,owner)
+    require('weread.ui.cloud_notes_export').cancel(host,owner)
     require('weread.ui.thought_editor').cancel(host,owner)
     require('weread.ui.mark_editor').cancel(host,owner)
     require('weread.ui.notebook_search').cancel(host,owner)
@@ -348,6 +349,9 @@ render=function(host,owner)
             {text=_('Browse saved notes by book'),callback=function() browse_saved(host,owner) end},
             {text=_('Search all saved notes'),callback=function()
                 if current(host,owner) then require('weread.ui.notebook_search').prompt(host,owner,current) end
+            end},
+            {text=_('Export all saved notebook notes'),callback=function()
+                require('weread.ui.cloud_notes_export').show_notebooks(host,owner,current)
             end},
             {text=_('Local thought drafts'),callback=function()
                 if current(host,owner) then stop(host,owner);require('weread.ui.thought_editor').drafts(host,owner,current,render) end

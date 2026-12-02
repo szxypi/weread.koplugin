@@ -3,6 +3,10 @@ local home,evidence=assert(os.getenv('KO_HOME')),assert(os.getenv('WEREAD_EVIDEN
 G_defaults=require('luadefaults'):open()
 G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
 G_reader_settings:saveSetting('extra_plugin_paths',{home..'/plugins'})
+if os.getenv('WEREAD_TRANSLATION_HASH_STORAGE')=='1' then
+    G_reader_settings:saveSetting('document_metadata_folder','hash')
+    require('docsettings').setIsHashLocationEnabled(true)
+end
 require('gettext').changeLang('zh_CN')
 local Device=require('device');require('document/canvascontext'):init(Device)
 local Loader=require('pluginloader');Loader.enabled_plugins,Loader.disabled_plugins,Loader.loaded_plugins={},{},{}
@@ -110,9 +114,72 @@ if offline_process then
     pump(function() return Reader.instance and Reader.instance~=previous and Reader.instance.document.file==copy end)
     adopt(Reader.instance);assert(plugin._translation_mode=='bilingual' and not plugin.progress_sync.verified)
     assert(bytes(path)==original,'offline process changed original EPUB')
+    reader.rolling:onGotoPage(3)
+    local copy_page=doc:getCurrentPage()
+    reader.bookmark:onToggleBookmark()
+    local copy_bookmark=assert(reader.annotation.annotations[1]).page
+    reader:onClose(false)
+    local file_manager=require('apps/filemanager/filemanager')
+    file_manager:showFiles(home)
+    local shelf=assert(file_manager.instance.weread)
+    shelf.isNetworkLinkAvailable=function() return false end
+    local calls=0
+    require('weread.lib.client').request=function() calls=calls+1;error('downloaded translation used HTTP') end
+    local popup=require('weread.ui.shelf_popup')
+    local function saved_translations()
+        require('weread.ui.download_library').show(shelf)
+        pump(function() return shelf.shelf_view and not shelf._download_library_job end)
+        local view=assert(shelf.shelf_view)
+        view.on_settings()
+        local selected
+        for _,buttons in ipairs(assert(view._shelf_popup).buttons) do
+            for _,button in ipairs(buttons) do
+                if button.text==tr('Downloaded translations') then selected=button end
+            end
+        end
+        assert(selected,'downloaded translation settings entry is missing').callback()
+        pump(function() return not shelf._cached_chapter_open end)
+        return view._shelf_popup,view
+    end
+    local chooser,view=saved_translations()
+    assert(chooser and chooser.title==tr('Downloaded translations') and #chooser.item_table==1,
+        'no registered saved translation after restart')
+    local choice=chooser.item_table[1]
+    local active_account=shelf.library_db.accountKey
+    shelf.library_db.accountKey=function() return 'different-test-account' end
+    chooser:onMenuSelect(choice)
+    assert(not shelf._cached_chapter_open,'old translation list could open across accounts')
+    popup.close(view)
+    local foreign_list=saved_translations()
+    assert(not foreign_list,'foreign account obtained the saved translation list')
+    while UIManager:getTopmostVisibleWidget()~=file_manager.instance do
+        UIManager:close(assert(UIManager:getTopmostVisibleWidget()))
+    end
+    shelf.library_db.accountKey=active_account
+    chooser,view=saved_translations()
+    choice=assert(chooser.item_table[1])
+    local moved_copy=copy..'.fixture-copy'
+    assert(os.rename(copy,moved_copy))
+    chooser:onMenuSelect(choice)
+    pump(function() return not shelf._cached_chapter_open end)
+    assert(popup.current(view,chooser) and UIManager:getTopmostVisibleWidget().text
+        ==tr('The saved translated copy is unavailable or has changed.'),'missing translated copy did not keep the list')
+    UIManager:close(UIManager:getTopmostVisibleWidget())
+    assert(os.rename(moved_copy,copy))
+    popup.close(view)
+    assert(os.rename(path,moved))
+    chooser=saved_translations()
+    chooser:onMenuSelect(assert(chooser.item_table[1]))
+    pump(function() return Reader.instance and Reader.instance.document.file==copy end)
+    adopt(Reader.instance)
+    assert(plugin._translation_mode=='bilingual' and doc:getCurrentPage()==copy_page
+        and reader.annotation.annotations[1].page==copy_bookmark,'download list lost the copy’s page, notes or language')
+    assert(calls==0,'downloaded translation unexpectedly used HTTP')
+    assert(os.rename(moved,path))
     local out=assert(io.open(evidence..'/translation-fetch-offline.json','w'));out:write(require('json').encode{result='PASS',new_process=true,
         original_bookmark_preserved=true,translated_copy_opened=true,bilingual_mode_retained=true,network_requests=0,
-        return_from_copy=true,missing_or_changed_original_preserved_page=true,foreign_account_excluded=true});out:close()
+        return_from_copy=true,missing_or_changed_original_preserved_page=true,foreign_account_excluded=true,
+        downloaded_translation_selection=true,copy_read_without_original=true});out:close()
     reader:onClose(false);print('PASS: new-process offline translation return, position, bookmark, and account guard');return
 end
 open(path)
@@ -131,6 +198,12 @@ local dialog=assert(plugin._translation_fetch_result,'translated result absent')
 UIManager:forceRePaint();Device.screen:shot(evidence..'/translation-fetch-result.png')
 local record=assert(reader.doc_settings:readSetting('weread_translation_copies')['1'])
 copy=record.path
+local registered
+assert(require('weread.lib.translation_saved_copies').visit(plugin.library_db,plugin.library_db:accountKey(),nil,copy,function(entry)
+    registered=entry
+end))
+assert(registered and registered.file_id==record.file_id and registered.source==path,
+    'successful publication did not register the copy before opening')
 assert(copy~=path and bytes(path)==original and reader.annotation.annotations[1].page==bookmark,'download changed original file/bookmark')
 assert(plugin.settings:get_book('900001').cached_chapters['1']==path,'download replaced normal cached chapter')
 local accepted_copy=bytes(copy)

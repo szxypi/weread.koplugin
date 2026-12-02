@@ -47,9 +47,10 @@ local function inspect(host,account,id,registered,first,wanted,query)
         or saved and title(book.title) or _('Public Account')
     local function verify(article,allow_legacy,key)
         if not key or seen[key] or wanted and wanted.key~=key then return end
-        local ok,copy=pcall(Saved.cached_copy,host.settings,book,article,#articles+1,key)
+        local ok,copy=pcall(Saved.cached_copy,host.settings,book,article,#articles+1,key,wanted and wanted.exact and wanted.path)
         if not ok or not copy or not allow_legacy and copy.reason=='legacy' then return end
         if wanted and (copy.path~=wanted.path or copy.stamp~=wanted.stamp) then return end
+        copy.exact=wanted and wanted.exact or nil
         seen[key]=true
         articles[#articles+1]={copy=copy,article={reviewId=article.reviewId,originalId=article.originalId,
             bookId=article.bookId,title=title(article.title),createTime=tonumber(article.createTime)}}
@@ -110,7 +111,13 @@ local function groups(host,account)
         if folded[a]==folded[b] then return a.book_id<b.book_id end
         return folded[a]<folded[b]
     end)
-    return entries
+    local recent=Downloads.recent(host.library_db,account)
+    local resume
+    if recent then
+        recent.exact=true
+        resume=inspect(host,account,recent.book_id,registered[recent.book_id],true,recent)
+    end
+    return {entries=entries,resume=resume}
 end
 
 local function search(host,account,keyword,cursor)
@@ -267,10 +274,19 @@ function M.open(host,view,current)
     end
     return scan(view,function() return active() and not view._shelf_popup end,function()
         return groups(host,account)
-    end,function(entries)
-        if not entries then return host:showInfo(_('Could not check downloaded articles. Try again.')) end
+    end,function(result)
+        if not result then return host:showInfo(_('Could not check downloaded articles. Try again.')) end
         local items={}
-        for _,book in ipairs(entries) do
+        if result.resume then
+            local last=result.resume.articles[1]
+            items[1]={text=_('Continue the last downloaded article'),mandatory=last.article.title or _('Article'),
+                callback=function()
+                    return open_verified(result.resume.book.book_id,last.copy,chooser,function()
+                        return picker_current() and not chooser._shelf_popup
+                    end)
+                end}
+        end
+        for _,book in ipairs(result.entries) do
             items[#items+1]={text=book.title,callback=function() show_group(book.book_id) end}
         end
         chooser=host:showList(_('Downloaded articles'),items,_('No public accounts have downloaded articles.'),{left_icon='appbar.search'})

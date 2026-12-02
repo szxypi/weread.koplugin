@@ -4,6 +4,8 @@ local Access=require('weread.lib.read_access')
 local BookStore=require('weread.lib.book_store')
 local Readback=require('weread.lib.progress_readback')
 local Text=require('weread.lib.utf8_text')
+local Identity=require('weread.lib.book_file_identity')
+local Crypto=require('weread.lib.crypto')
 local M={}
 
 local function title(value)
@@ -16,6 +18,41 @@ local function point(id,value,percent)
     if not uid then return end
     local fraction=tonumber(value[percent])
     return {book_id=id,chapter_uid=uid,percent=fraction and fraction>=0 and fraction<=100 and fraction or nil}
+end
+
+local function saved_target(book,id,account)
+    if (book.pending_upload_account or book.recent_read_account)~=account
+        or book.pending_upload_reason=='upload_readback_unconfirmed' then return end
+    local pending=book.pending_upload_position
+    local wire=Readback.expected(id,pending)
+    if not wire then return end
+    local source=require('weread.ui.read_resume').position(pending.source_position,id)
+    local version=Identity.version(book.bookVersion)
+    if not source or source.chapter_uid~=wire.chapter_uid
+        or version~=0 and source.book_version~=version then return end
+    local dispatch=book.source_dispatch
+    if dispatch and (type(dispatch)~='table' or not dispatch.account
+        or dispatch.account==account and (dispatch.schema~=1 or dispatch.book_id~=id
+            or Readback.same_wire_position(pending,dispatch.position))) then return end
+    local stamp=Crypto.sha256_hex(table.concat({account,id,source.chapter_uid,wire.chapter_idx,
+        wire.chapter_offset,string.format('%.17g',pending.percent),version,source.book_version,source.chapter_offset,
+        source.file_id,source.basis,source.raw_sha256,source.render_path},'\0'))
+    return stamp,source
+end
+
+function M.resume_position(host,account,row)
+    if not account or host.settings:account_state_scope()~=account or host.library_db:accountKey()~=account
+        or type(row)~='table' or row.kind~='pending' or type(row.resume_stamp)~='string' then return end
+    local id=Access.display_book_id(row.book_id)
+    if id~=row.book_id then return end
+    local indexes=host.settings:get_book_indexes() or {}
+    local key=indexes[id] and id or tonumber(id)
+    local index=key and indexes[key]
+    if not index or tostring(key)~=id then return end
+    local book=BookStore.load_pending_progress(host.settings,key,index,account,true)
+    if not Access.cached_book({[id]=book},id) then return end
+    local stamp,source=saved_target(book,id,account)
+    if stamp==row.resume_stamp and source.chapter_uid==row.chapter_uid then return source end
 end
 
 local function standard(settings,account,rows,titles)
@@ -40,6 +77,7 @@ local function standard(settings,account,rows,titles)
                         local_position.kind='review'
                         attempt=nil
                     end
+                    if local_position.kind=='pending' then local_position.resume_stamp=saved_target(book,id,account) end
                     rows[#rows+1]=local_position
                 elseif local_owner==account and book.pending_upload_position then failed=true end
                 if attempt then

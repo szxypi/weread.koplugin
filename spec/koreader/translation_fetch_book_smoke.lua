@@ -282,6 +282,11 @@ if resume_stage=='resume' then
     assert(not pending:summary('900001',source.identity.file_id),'completed download retained its checkpoint')
 end
 copy=record.path
+local indexed
+assert(require('weread.lib.translation_saved_copies').visit(plugin.library_db,plugin.library_db:accountKey(),nil,copy,function(entry)
+    indexed=entry
+end))
+assert(indexed and indexed.file_id==record.file_id and indexed.source==path,'published full translation did not register')
 assert(copy~=path and bytes(path)==original and reader.annotation.annotations[1].page==bookmark,'original file or bookmark changed')
 local isolation=require('weread.lib.translation_record_isolation')
 assert(isolation.check(path,copy),'translated copy does not have independent record locations')

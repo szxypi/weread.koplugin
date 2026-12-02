@@ -3,6 +3,27 @@ local Identity=require('weread.lib.mp_cache_identity')
 local Accounts=require('weread.lib.shelf_membership_write')
 local Text=require('weread.lib.utf8_text')
 local M={}
+local RECENT='recent_downloaded_mp_article'
+
+local function recent_entry(value,account)
+    return type(value)=='table' and value.schema==1 and value.account==account
+        and Accounts.is_account(value.book_id) and type(value.key)=='string' and #value.key==64
+        and value.key:match('^[a-f0-9]+$') and type(value.path)=='string' and #value.path<=4096
+        and value.path:sub(1,1)=='/' and not value.path:find('[%z%c]')
+        and type(value.stamp)=='string' and #value.stamp<=160 and value.stamp:match('^[%d:%-]+$')
+end
+
+function M.recent(library,account)
+    if not account or not library.getProfileState or library:accountKey()~=account then return end
+    local value=library:getProfileState(RECENT)
+    if library:accountKey()==account and recent_entry(value,account) then return value end
+end
+
+function M.remember(library,account,book_id,key,path,stamp)
+    if not account or not library.putProfileState or library:accountKey()~=account then return end
+    local value={schema=1,account=account,book_id=book_id,key=key,path=path,stamp=stamp}
+    if recent_entry(value,account) then return library:putProfileState(RECENT,value) end
+end
 
 local function identifier(value)
     if type(value)=='number' and value>=0 and value<=9007199254740991 and value%1==0 then

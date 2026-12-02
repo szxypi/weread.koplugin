@@ -137,7 +137,7 @@ function M.start(host,book,article,options)
                 return
             end
         end
-        host:openFile(path)
+        require('weread.ui.mp_reader_saved').open_and_remember(host,book,article,path)
     end)
     if not ok or not started then stop();return false end
     job.pid=host.mp_download_worker.job and host.mp_download_worker.job.pid

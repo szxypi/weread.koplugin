@@ -20,4 +20,17 @@ expect(not check(),'aliased sidecar directories accepted');stats={}
 expect(not Isolation.check('/source.epub','/source.epub',settings,util,lfs),'same file path accepted')
 local bad={getSidecarDir=function() error('unavailable') end}
 expect(not Isolation.check('/source.epub','/copy.epub',bad,util,lfs),'sidecar lookup failure accepted')
+local remembered=string.rep('a',32)
+settings.getSidecarStorage=function() return '/hash' end
+hashes['/source.epub']=nil
+local function check_saved()
+    return Isolation.check('/source.epub','/copy.epub',settings,util,lfs,remembered)
+end
+expect(not check() and check_saved(),'missing source was not bound to the saved hash')
+local saved_sidecar='/hash/aa/'..remembered..'.sdr'
+stats[saved_sidecar]={dev=1,ino=42};stats['/copy.epub:dir']={dev=1,ino=42}
+expect(not check_saved(),'missing source’s historical hash sidecar could alias the copy')
+stats={}
+hashes['/copy.epub']=remembered
+expect(not check_saved(),'missing source’s sampled hash could alias the copy')
 print('translation_record_isolation_spec: '..checks..' checks')

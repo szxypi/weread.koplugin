@@ -420,6 +420,9 @@ def main():
                                         cwd=runtime, env=environment, stdout=log, stderr=subprocess.STDOUT,
                                         timeout=240 if extended else 120)
             if args.offline_article_chooser and result.returncode == 0:
+                result = subprocess.run(["./luajit", str(REPO / "spec/koreader" / fixture), *fixture_args],
+                                        cwd=runtime, env=dict(environment, WEREAD_TEST_REOPEN_ARTICLE_RECENT="1"),
+                                        stdout=log, stderr=subprocess.STDOUT, timeout=120)
                 assert not server.request_totals, 'the offline article chooser contacted the mock service'
             if args.chapter_link_earlier and result.returncode==0:
                 before=server.request_totals.copy()

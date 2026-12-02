@@ -64,6 +64,26 @@ fails(function() run('json',{book_id=input.book_id,marks={schema=1,book_id=input
 fails(function() run('html') end)
 fails(function() run('json',input,function() return false end) end)
 fails(function() run('txt',input,function() return false end) end)
+local function collection(books)
+    local index,chunks=0,{}
+    local aggregate=Model.write_collection(function()
+        index=index+1
+        return books[index]
+    end,codec,function(part) chunks[#chunks+1]=part;return true end)
+    return table.concat(chunks),aggregate
+end
+local imported={book_id='42',book={title='合成普通书'},now=0,
+    marks={schema=1,book_id='42',fetched_at=1,updated=rows{{bookmarkId='hidden-id',type=1,markText='另一册的划线'}}}}
+local combined,total=collection({input,{},imported})
+expect(total.count==4 and total.bytes==#combined and combined:find('合成普通书',1,true)
+    and combined:find('另一册的划线',1,true) and not combined:find('hidden-id',1,true),
+    'cross-book TXT did not keep separate notes without internal identities')
+expect(combined:find('========================\n\n合成普通书',1,true),'books were not separated')
+fails(function() collection({{}}) end)
+local saved_limit=Model.MAX_OUTPUT_BYTES
+Model.MAX_OUTPUT_BYTES=#assert(run('txt',input))+10
+fails(function() collection({input,imported}) end)
+Model.MAX_OUTPUT_BYTES=saved_limit
 local maximum=Model.MAX_OUTPUT_BYTES;Model.MAX_OUTPUT_BYTES=8
 fails(function() run('markdown') end);fails(function() run('txt') end);Model.MAX_OUTPUT_BYTES=maximum
 print('cloud_notes_export_spec: '..checks..' checks')

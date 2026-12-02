@@ -851,6 +851,7 @@ function M:onSuspend()
     if notebook then
         if notebook.editor then require('weread.ui.thought_editor').suspend(self,notebook) end
         if notebook.note_search_job then require('weread.ui.notebook_search').cancel(self,notebook) end
+        if notebook.export_job or notebook.export_picker then require('weread.ui.cloud_notes_export').cancel(self,notebook) end
     end
     excerpt_action(self,'cancel')
     require('weread.ui.mp_reader_open').cancel(self)

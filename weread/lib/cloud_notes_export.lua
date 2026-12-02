@@ -97,4 +97,24 @@ function M.write(input,format,codec,sink,labels)
     if format=='json' then emit(']}\n') end
     return {ok=true,count=count,bytes=bytes}
 end
+
+-- Each call to next_book reads one book from the caller's pinned snapshot.
+function M.write_collection(next_book,codec,sink,labels)
+    local count,bytes=0,0
+    local function emit(value)
+        bytes=bytes+#value
+        if bytes>M.MAX_OUTPUT_BYTES then fail('too_large') end
+        if sink(value)~=true then fail('write') end
+        return true
+    end
+    for book in next_book do
+        if (book.marks and #book.marks.updated or 0)+(book.thoughts and #book.thoughts.reviews or 0)>0 then
+            if count>0 then emit('========================\n\n') end
+            local result=M.write(book,'txt',codec,emit,labels)
+            count=count+result.count
+        end
+    end
+    if count==0 then fail('empty') end
+    return {ok=true,count=count,bytes=bytes}
+end
 return M

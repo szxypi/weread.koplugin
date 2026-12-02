@@ -9,6 +9,7 @@ function M.create(directory,title,format)
     local ext=format=='markdown' and 'md' or format=='json' and 'json' or format=='epub' and 'epub'
         or format=='epub_part' and 'epub.part' or format=='lua_part' and 'lua.part'
         or format=='html' and 'html' or format=='png' and 'png' or format=='txt' and 'txt'
+        or format=='txt_part' and 'txt.part'
     if not ext then return nil end
     local made=require('util').makePath(directory)
     if not made and lfs.attributes(directory,'mode')~='directory' then return nil end
@@ -52,6 +53,17 @@ function M:accept(bytes)
     local closed=self:close()
     local info=self.path and self.lfs.symlinkattributes(self.path)
     return closed and self:owns() and info.size==bytes
+end
+function M:publish(directory,title,format,bytes)
+    if not self:accept(bytes) then return false end
+    local reserved=M.create(directory,title,format)
+    if not reserved then return false end
+    if not reserved:accept(0) or not self:owns() or not os.rename(self.path,reserved.path) then
+        reserved:abort()
+        return false
+    end
+    self.path=reserved.path
+    return true
 end
 function M:abort()
     self:close()

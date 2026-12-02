@@ -238,7 +238,8 @@ function ProgressSync:begin_file_resume(options)
     local unweighted_combined=combined_counts_unavailable and local_page_usable
     local reuse_local_page=options.reuse_local_page==true and local_page_usable
     local retained_chapter=reason=='retained_chapter' and options.allow_retained_chapter==true
-    local anchor_only=retained_chapter or missing_catalog and options.preserve_missing_catalog==true
+    local preserve_pending=options.preserve_pending==true
+    local anchor_only=preserve_pending or retained_chapter or missing_catalog and options.preserve_missing_catalog==true
         or (missing_catalog or missing_weights) and options.preserve_unmapped_source==true
     local local_only=preserve_only or anchor_only or missing_catalog and options.allow_missing_catalog==true
         or missing_weights and options.allow_missing_weights==true or unweighted_combined or reuse_local_page
@@ -250,7 +251,8 @@ function ProgressSync:begin_file_resume(options)
         auth_epoch=self.settings:get('auth_epoch',0),preserve_only=preserve_only or nil,anchor_only=anchor_only or nil,
         missing_weights=(missing_weights or unweighted_combined) or nil,unweighted_combined=unweighted_combined or nil,
         remember_partial_page=preserve_only and options.remember_partial_page==true or nil,
-        reuse_local_page=reuse_local_page or nil,retained_chapter=retained_chapter or nil}
+        reuse_local_page=reuse_local_page or nil,retained_chapter=retained_chapter or nil,
+        preserve_pending=preserve_pending or nil}
     self.current_book_id,self.checkpoint_account=id,self:_account_key()
     self.local_position,self.dirty=copy(baseline),false
     self.file_resume=frame
@@ -271,6 +273,16 @@ end
 
 function ProgressSync:finish_file_resume(frame, applied, source_position)
     if self.file_resume~=frame or not self:_session_current(frame.scope) then return false end
+    if frame.preserve_pending then
+        -- Opening a pending point is not a new reading decision. Keep its
+        -- durable record until a subsequent page turn or explicit sync.
+        frame.baseline=copy(self:capture_local(true))
+        frame.marker=self:_navigation_marker()
+        frame.failed=true
+        self.local_position,self.dirty=copy(frame.baseline),false
+        self.state='unverified'
+        return true
+    end
     -- Without usable chapter weights there is no safe whole-book position to checkpoint.
     -- Keep the previous local/pending records and stop automatic sync for the
     -- rest of this reader session. KOReader still owns this file's page state.

@@ -248,12 +248,31 @@ function M.show(host)
             local child
             child=host:showList(_('Pending reading positions'),items,_('No saved reading positions need attention.'),{
                 on_choice=function(item)
-                    if scoped() and Popup.current(menu,child) and item.position then
-                        host:showInfo(item.text..'\n'..format_position(item.position)..'\n\n'.._(descriptions[item.position.kind]))
-                    end
+                    local row=item.position
+                    local function selected() return scoped() and Popup.current(menu,child) end
+                    if not selected() or not row or child._shelf_popup then return end
+                    local details=item.text..'\n'..format_position(row)..'\n\n'.._(descriptions[row.kind])
+                    if not row.resume_stamp then host:showInfo(details);return end
+                    local prompt
+                    prompt=require('ui/widget/confirmbox'):new{keep_dialog_open=true,text=details,
+                        ok_text=_('Continue reading offline'),cancel_text=_('Back'),ok_callback=function()
+                            if not selected() or not Popup.current(child,prompt) then return end
+                            Popup.close(child)
+                            return require('weread.ui.pending_position_open').open(host,child,owner.account,row,
+                                function() return selected() and not child._shelf_popup end)
+                        end}
+                    Popup.show(child,prompt)
                 end,
             })
-            if child then Popup.show(menu,child,function() end) end
+            if child then
+                local close=child.onCloseWidget
+                child.onCloseWidget=function(widget,...)
+                    require('weread.ui.cached_chapter_open').cancel(host,widget)
+                    Popup.close(widget)
+                    if close then return close(widget,...) end
+                end
+                Popup.show(menu,child,function() end)
+            end
         end,'Reading saved positions…\nTap or press a key to cancel.')
         return true
     end
