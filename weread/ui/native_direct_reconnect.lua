@@ -75,7 +75,7 @@ local function flush_page(ctx,point)
     return false
 end
 local function can_replace_reminder(ctx)
-    return not ctx.conflict and (ctx.pending_dirty or not ctx.record or ctx.autosave_record==ctx.record)
+    return not ctx.conflict and (not ctx.record or ctx.autosave_record==ctx.record)
 end
 function M.checkpoint(host,replace_conflict,force,idle)
     local ctx=host._native_direct_reconnect
@@ -87,8 +87,11 @@ function M.checkpoint(host,replace_conflict,force,idle)
     -- The reader's sidecar and the comparison reminder can advance separately.
     local save_page=idle and point and not Context.same_location(ctx.flushed_page,point)
     local save_backup=idle and (save_page or Context.same_location(ctx.home_backup_retry,point))
-    local save_reminder=required and (not idle or can_replace_reminder(ctx))
-    if not save_backup and not save_reminder then return nil end
+    local save_reminder=required and (replace_conflict or can_replace_reminder(ctx))
+    -- Reconnection can finish its local checkpoint while an older reminder
+    -- remains available for explicit review.
+    local preserve_reminder=idle and ctx.pending_dirty and not save_reminder
+    if not save_backup and not save_reminder and not preserve_reminder then return nil end
     if not point or not ctx.entry or not current(host,ctx)
         or ctx.pending_dirty and not Context.same_location(ctx.unsaved,point) then return false end
     local identity=require('weread.lib.book_file_identity').read_document(ctx.document,ctx.entry.book_id)
@@ -109,7 +112,11 @@ function M.checkpoint(host,replace_conflict,force,idle)
             ctx.home_backup_retry=(not ok or saved==false) and point or nil
         end
     end
-    if not save_reminder then lease:release();return true,save_page end
+    if not save_reminder then
+        lease:release()
+        if preserve_reminder then ctx.pending_dirty,ctx.unsaved,ctx.attempted_pending=false,nil,nil end
+        return true,save_page
+    end
     local estimate
     if ctx.weights then
         local viewport=require('weread.lib.reader_progress_context').capture(host)
@@ -151,8 +158,10 @@ local function schedule_autosave(host,ctx,delay,point)
         if not current(host,ctx) or host._weread_suspended or not can_autosave(ctx)
             or not ctx.pending_dirty and ((ctx.dialog or ctx.task) and not backup_only
                 or not ctx.home_backup_retry and not ctx.service_unavailable and online(host)) then return end
+        local waiting=ctx.pending_dirty and ctx.pending
         local saved,position_saved=M.checkpoint(host,false,false,true)
         if position_saved then ctx.dismissed=nil end
+        if saved and waiting and not ctx.pending_dirty and online(host) then M.connected(host) end
         if (saved==false or ctx.home_backup_retry) and remaining>0 then
             remaining=remaining-1
             ctx.autosave_task=save
@@ -402,6 +411,7 @@ function M.connected(host,manual)
     end
     if not ctx.pending and ctx.record and not ctx.dismissed then ctx.pending=now end
     if not ctx.pending or not Context.same_location(ctx.pending,now) then ctx.pending=nil;return end
+    if not manual and ctx.pending_dirty and not can_replace_reminder(ctx) then return end
     if ctx.dialog or ctx.task then return end
     local snapshot=ctx.pending
     local function valid()
@@ -417,7 +427,7 @@ function M.connected(host,manual)
         local function choose(action)
             if ctx.dialog~=dialog then return end
             local allowed=valid();ctx.dialog=nil;ctx.pending=nil;ctx.dismissed=true;UI:close(dialog)
-            if allowed and action=='replace' and manual and ctx.record and ctx.entry and not ctx.pending_dirty then
+            if allowed and action=='replace' and ctx.record and ctx.entry and not ctx.pending_dirty then
                 offer_replace(host,ctx,ctx.entry,snapshot)
             elseif allowed and action=='discard' and ctx.record and ctx.entry and not ctx.pending_dirty then
                 local record,entry=ctx.record,ctx.entry
@@ -460,8 +470,9 @@ function M.connected(host,manual)
                     local moved=require('weread.lib.reader_position').goto_xpointer(ctx.reader,ctx.record.xpointer)
                     if moved and current(host,ctx) and visible(host,ctx,ctx.record.xpointer) then
                         ctx.dismissed=nil;ctx.pending=location(ctx)
+                        ctx.autosave_record=ctx.record;ctx.conflict=nil
                         if manual and local_only(ctx) then
-                            ctx.baseline=ctx.pending;ctx.dirty=false;ctx.autosave_record=ctx.record
+                            ctx.baseline=ctx.pending;ctx.dirty=false
                         end
                         M.connected(host,manual);return
                     end
@@ -475,9 +486,8 @@ function M.connected(host,manual)
         local restore=ctx.record and not ctx.pending_dirty and not visible(host,ctx,ctx.record.xpointer)
         local buttons={}
         if restore then
-            buttons[1]={{text=_('Open offline position'),id='reconnect_restore',callback=function() choose('restore') end}}
-            if manual then buttons[#buttons+1]={{text=_('Save current page instead'),id='reconnect_replace',
-                callback=function() choose('replace') end}} end
+            buttons={{{text=_('Open offline position'),id='reconnect_restore',callback=function() choose('restore') end}},
+                {{text=_('Save current page instead'),id='reconnect_replace',callback=function() choose('replace') end}}}
         elseif online(host) then
             buttons={{{text=_('Compare cloud position'),id='reconnect_cloud',callback=function() choose('cloud') end}},
                 {{text=_('Sync this page'),id='reconnect_upload',callback=function() choose('upload') end}}}
@@ -487,7 +497,7 @@ function M.connected(host,manual)
         end
         buttons[#buttons+1]={{text=_('Later'),id='reconnect_later',callback=function() choose() end}}
         dialog=require('ui/widget/buttondialog'):new{
-            title=restore and _('This chapter has a saved offline position. Open that position?')
+            title=restore and _('This chapter has an offline reminder for a different page.')
                 or not online(host) and _('The saved offline position is on this page.')
                 or _('You changed pages offline. Your local page is kept. Compare with the cloud or sync this page?'),
             buttons=buttons,

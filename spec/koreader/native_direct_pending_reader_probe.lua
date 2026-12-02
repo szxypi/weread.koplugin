@@ -22,12 +22,13 @@ local crash_reopen=input.stage=='crash_reopen'
 local crash_checkpoint=input.stage=='crash_checkpoint'
 local backup_mode=type(input.backup_mode)=='string' and input.backup_mode
 local wake_backup=backup_mode=='wake'
+local keep_older_on_close=input.stage=='keep_older_on_close'
 assert(not owner_test or not (crash_checkpoint or crash_reopen))
 if crash_checkpoint and backup_mode then
     settings:set('books',{['42']={book_id='42',title='Synthetic book',author='Fixture'}})
 end
 local manual=input.stage=='manual_offline' or input.stage=='manual_restore' or input.stage=='manual_discard' or crash_reopen
-    or input.stage=='manual_conflict' or input.stage=='conflict_cancel_close' or input.stage=='reopen_replace'
+    or input.stage=='manual_conflict' or input.stage=='conflict_cancel_close' or input.stage=='reopen_replace' or keep_older_on_close
 local sync=settings:get('sync',{});sync.pull_on_open=not manual;sync.upload_on_close=false;sync.upload_interval_minutes=0
 settings:set('sync',sync);settings:flush()
 local Common=require('weread.ui.common')
@@ -91,7 +92,7 @@ if crash_checkpoint then
         local schedule=UI.scheduleIn
         UI.scheduleIn=function(instance,delay,task,...)
             if task==owner.autosave_task then
-                assert(delay==60 or wake_backup and delay==15)
+                assert(delay==60 or (wake_backup or backup_mode=='reconnect') and delay==15)
                 delay=delay==60 and .1 or .4
             end
             return schedule(instance,delay,task,...)
@@ -113,6 +114,30 @@ if crash_checkpoint then
             pump(function() return attempts>=3 end)
             assert(attempts==3 and owner.dialog==dialog and not owner.home_backup_retry and not owner.autosave_task
                 and owner.record==record,'the online wake changed the reminder or skipped its local backup')
+        elseif backup_mode=='reconnect' then
+            local flush=reader.doc_settings.flush
+            reader.doc_settings.flush=function(instance,...)
+                attempts=attempts+1
+                if attempts==1 then return false end
+                return flush(instance,...)
+            end
+            link_available=true;host:onNetworkConnected();host:onNetworkConnected()
+            assert(attempts==1 and owner.autosave_task and not owner.task and not owner.dialog
+                and read().xpointer==reminder,'reconnect did not wait while the latest page was unsaved')
+            pump(function() return owner.dialog~=nil end)
+            reader.doc_settings.flush=flush
+            assert(attempts==2 and disk_pointer()==point() and read().xpointer==reminder,
+                'retry did not save the local page independently of the earlier reminder')
+            local dialog=owner.dialog
+            UI:forceRePaint()
+            assert(dialog:getContentSize().h<=Device.screen:getHeight() and dialog:getButtonById('reconnect_restore')
+                and not dialog:getButtonById('reconnect_upload'),'the reconnect choice did not show two local positions')
+            assert(dialog:getButtonById('reconnect_replace')):onTapSelectButton()
+            assert(owner.dialog and owner.dialog.cancel_callback and read().xpointer==reminder,
+                'replacement was not confirmed separately')
+            owner.dialog:onClose()
+            assert(not owner.dialog and reader:getCurrentPage()==4 and read().xpointer==reminder,
+                'cancelling the replacement changed either position')
         elseif backup_mode=='suspend' then
             UI:broadcastEvent(require('ui/event'):new('Suspend'))
             assert(host._weread_suspended and not owner.autosave_task)
@@ -190,6 +215,16 @@ elseif input.stage=='save' then
         browser.shelf_view.on_display_change('view_mode','list');check_view()
         browser:closeWeReadUI()
     end
+elseif keep_older_on_close then
+    local reminder=assert(read()).xpointer
+    assert(not reader.document:isXPointerInCurrentPage(reminder),'older reminder was on the opening page')
+    reader.rolling:onGotoPage(2);host:onPageUpdate()
+    assert(owner.dirty and reader:getCurrentPage()==2 and not reader.document:isXPointerInCurrentPage(reminder))
+    local pointer=reader.rolling.xpointer
+    local path=reader.document.file
+    reader:onClose(false)
+    assert(not Reader.instance and read().xpointer==reminder,'closing replaced an older reminder')
+    assert(require('docsettings'):open(path):readSetting('last_xpointer')==pointer,'closing did not preserve the newest page')
 elseif manual then
     local record=assert(read())
     local restore=input.stage=='manual_restore' or crash_reopen and record.xpointer~=input.anchor

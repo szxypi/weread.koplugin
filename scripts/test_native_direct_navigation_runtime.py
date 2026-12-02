@@ -235,7 +235,8 @@ def run_cases(runtime,server,candidate,selected):
                     payload.update(first=saved['37'],second=saved.get('38'),missing_copy=saved.get('missing_copy'),last=saved.get('39'))
                     if not disconnected and not catalog_choice and mode not in ('online','legacy','gap_online'):payload.pop('credentials')
                     if mode.startswith('checkpoint'):
-                        backup_modes={'checkpoint_backup':'timed','checkpoint_suspend':'suspend','checkpoint_wake':'wake'}
+                        backup_modes={'checkpoint_backup':'timed','checkpoint_suspend':'suspend',
+                                      'checkpoint_wake':'wake','checkpoint_reconnect':'reconnect'}
                         verify_offline_process_loss(runtime,env,payload,Path(root),return_to_opening=mode=='checkpoint_return',
                                                     backup_mode=backup_modes.get(mode))
                         assert server.chapters==['37','38'] and server.valid and not server.leaked
@@ -267,7 +268,7 @@ def run_cases(runtime,server,candidate,selected):
                         assert frame(child,'WEREAD_DIRECT_FULL_READER=')==dict(ok=True,network_blocked=True,plugin_loaded=True,
                             roundtrip=True,native_page_restored=True,end_of_book=True,web_coordinates=False,offline_search=True,
                             search_cancel=True,same_chapter=True)
-                        for stage in ('save','conflict_cancel_close','reopen_replace','save','manual_conflict','save','manual_offline','discard_cancel','different','restore','manual_restore',
+                        for stage in ('save','conflict_cancel_close','keep_older_on_close','reopen_replace','save','manual_conflict','save','manual_offline','discard_cancel','different','restore','manual_restore',
                                       'manual_discard','save','discard','cleared'):
                             child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_pending_reader_probe.lua'),str(REPO)],
                                 input=json.dumps(dict(payload,stage=stage)),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
@@ -321,7 +322,7 @@ if __name__=='__main__':
     args=parser.parse_args()
     run(args.koreader.resolve(),('full',) if args.full_only else ('adjacent_resume',) if args.adjacent_resume_only
         else ('checkpoint','checkpoint_return') if args.checkpoint_only
-        else ('checkpoint_backup','checkpoint_suspend','checkpoint_wake') if args.checkpoint_backup_only
+        else ('checkpoint_backup','checkpoint_suspend','checkpoint_wake','checkpoint_reconnect') if args.checkpoint_backup_only
         else ('bookmark_drafts','bookmark_drafts_txt') if args.bookmark_drafts_only
         else ('highlight_drafts_epub','highlight_drafts_txt') if args.highlight_drafts_only
         else DRAFT_COPY_MODES if args.draft_copy_only

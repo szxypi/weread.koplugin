@@ -132,6 +132,8 @@ expect(shown and shown.buttons[1][1].id=='reconnect_restore','different page did
 shown.buttons[1][1].callback();pump()
 expect(page==2 and shown and shown.buttons[1][1].id=='reconnect_cloud' and saved,
     'restoring the offline position did not offer comparison while retaining its reminder')
+expect(host._native_direct_reconnect.autosave_record==host._native_direct_reconnect.record,
+    'explicitly resuming an older position did not allow later checkpoints from that page')
 Reconnect.cancel(host)
 host,s=fixture(true,true);host.ui.document.identity={book_id='42',file_id='file',book_version=1}
 host.ui.document.isXPointerInCurrentPage=function(_,point) return point=='xp'..page end
@@ -140,14 +142,26 @@ Reconnect.ready(host);Reconnect.bind(host,entry,saved);pump();callback=shown.but
 s.account='other';callback();expect(page==1 and saved,'stale account opened a saved position')
 host,s=fixture(false,true);host.ui.document.identity={book_id='42',file_id='file',book_version=1}
 host.ui.document.isXPointerInCurrentPage=function(_,point) return point=='xp'..page end
-Reconnect.ready(host);Reconnect.bind(host,entry,saved);page=3;Reconnect.view_changed(host);save_fails=true
-s.online=true;Reconnect.connected(host);pump()
-expect(shown and shown.buttons[1][1].id=='reconnect_cloud' and saved.xpointer=='xp2',
-    'failed checkpoint displaced the current offline page with an older reminder')
-save_fails=false;Reconnect.cancel(host)
+local previous_reminder=saved
+Reconnect.ready(host);Reconnect.bind(host,entry,saved,nil,true);page=3;Reconnect.view_changed(host)
+s.flush_failed=true;s.online=true;Reconnect.connected(host);Reconnect.connected(host)
+expect(saved==previous_reminder and not shown and #tasks==1 and delays[tasks[1]]==15,
+    'reconnect offered an older reminder before the current page was saved')
+s.flush_failed=false;pump()
+expect(s.flushed_pointer=='xp3' and saved==previous_reminder and save_calls==0,
+    'saving the latest page overwrote the earlier reminder')
+pump()
+expect(shown and shown.buttons[1][1].id=='reconnect_restore' and shown.buttons[2][1].id=='reconnect_replace',
+    'reconnect did not offer both verified local positions')
+shown.buttons[2][1].callback()
+expect(shown and shown.ok_callback and saved==previous_reminder,'automatic replacement skipped confirmation')
+shown.ok_callback();pump()
+expect(saved.xpointer=='xp3' and shown and shown.buttons[1][1].id=='reconnect_cloud' and not invoked,
+    'explicit replacement did not save the current page without cloud activity')
+Reconnect.cancel(host);saved=previous_reminder
 host=fixture(false,true);host.ui.document.identity={book_id='42',file_id='file',book_version=1}
 Reconnect.ready(host);Reconnect.bind(host,entry,saved);page=3;Reconnect.view_changed(host);lease_allowed=false
-expect(Reconnect.checkpoint(host)==false and saved.xpointer=='xp2','cache lease conflict overwrote an offline reminder')
+expect(Reconnect.checkpoint(host,false,false,true)==false and saved.xpointer=='xp2','cache lease conflict overwrote an offline reminder')
 lease_allowed=true
 local function saved_fixture()
     local h,state=fixture(true,true);page=2
@@ -183,8 +197,8 @@ saved={file_id=entry.file_id,book_id=entry.book_id,chapter_uid=entry.chapter_uid
 host=fixture(true,true);host.ui.document.identity={book_id='42',file_id='file',book_version=1}
 host.ui.document.isXPointerInCurrentPage=function(_,point) return point=='xp'..page end
 Reconnect.ready(host);Reconnect.bind(host,entry,saved);pump()
-expect(shown.buttons[2][1].id=='reconnect_discard','different page omitted the discard action')
-shown.buttons[2][1].callback();shown.ok_callback()
+expect(shown.buttons[3][1].id=='reconnect_discard','different page omitted the discard action')
+shown.buttons[3][1].callback();shown.ok_callback()
 expect(not saved and page==1 and not invoked,'discarding another page moved the reader or contacted the cloud')
 saved={file_id=entry.file_id,book_id=entry.book_id,chapter_uid=entry.chapter_uid,version=entry.book_version,
     source_sha256=entry.source_sha256,key=entry.key,copy=entry.copy,xpointer='xp2'}
@@ -298,7 +312,8 @@ local cancelled_replace=shown.ok_callback;shown.cancel_callback();cancelled_repl
 expect(saved.xpointer=='xp2' and page==1 and not host._native_direct_reconnect.conflict,
     'cancelled replacement changed the old reminder or created a false conflict')
 page=3;Reconnect.view_changed(host)
-expect(Reconnect.checkpoint(host)==true and saved.xpointer=='xp3','cancelled replacement blocked later offline reading')
+expect(Reconnect.checkpoint(host)==nil and saved.xpointer=='xp2' and page==3,
+    'closing after reading further replaced the earlier reminder')
 Reconnect.cancel(host);saved.xpointer='xp2'
 host=reopened_old();shown.buttons[2][1].callback();shown.ok_callback();pump()
 expect(saved.xpointer=='xp1' and page==1 and shown.buttons[1][1].id=='reconnect_discard',
