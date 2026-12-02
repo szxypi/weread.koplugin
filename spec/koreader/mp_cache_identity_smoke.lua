@@ -79,6 +79,72 @@ return function(plugin,count,flush,home,pump,assert_snapshot)
     plugin:showMPArticleList(book,{a,b,e})
     menu=assert(plugin._mp_article_list_view);assert(menu.item_table[3].mandatory==tr('Legacy cache'),'legacy provenance not labelled')
     UIManager:forceRePaint();Screen:shot(home..'/../evidence/mp-cache-distinct.png')
+
+    -- Exercise the same list with Wi-Fi unavailable, including its original page and focus.
+    local connected=plugin.isNetworkConnected
+    plugin.isNetworkConnected=function() return false end
+    local filter_reads=count('/web/mp/content')
+    local rows={a,b,c,d,e}
+    for index=6,50 do rows[index]={reviewId='filter-fixture-'..index,title='未下载的合成文章 '..index} end
+    plugin:showMPArticleList(book,rows)
+    menu=assert(plugin._mp_article_list_view)
+    menu.itemnumber=menu.perpage+3
+    menu:onGotoPage(2)
+    menu.itemnumber=nil
+    local old_page=menu.page
+    local old_focus=assert(menu:getFocusItem()).idx
+    local stale=menu.item_table[4].callback
+    local function select_filter(index)
+        assert(menu:onLeftButtonTap())
+        local dialog=assert(menu._shelf_popup)
+        dialog.buttons[index][1].callback()
+    end
+    select_filter(2)
+    assert(#menu.item_table==8 and menu.subtitle==tr('Only downloaded articles')
+        and menu.item_table[1].text==a.title and menu.item_table[2].text==b.title
+        and menu.item_table[3].text==c.title and menu.item_table[4].text==e.title
+        and menu.item_table[4].mandatory==tr('Legacy cache'),'downloaded filter included missing or ambiguous caches')
+    assert(menu.item_table[5].text==tr('Article cache and versions')
+        and menu.item_table[6].text==tr('Repair interrupted downloads')
+        and menu.item_table[7].text==tr('Export cached article')
+        and menu.item_table[8].text==tr('Refresh latest article'),'downloaded filter hid article actions')
+    opened=nil
+    stale()
+    assert(not plugin.mp_download_job and not opened,'stale unfiltered row tried to open')
+    assert(os.rename(path_a,path_a..'.hidden'))
+    menu:onMenuSelect(menu.item_table[1])
+    local missing_notice=assert(UIManager:getTopmostVisibleWidget())
+    assert(not opened and not plugin.mp_download_job
+        and missing_notice.text==tr('The saved article changed or is unavailable. Reopen its article list and try again.'),
+        'a removed cached article started a download or opened')
+    UIManager:close(missing_notice)
+    assert(os.rename(path_a..'.hidden',path_a))
+    menu:onMenuSelect(menu.item_table[1])
+    pump(function() return not plugin.mp_records_job end)
+    assert(opened==path_a,'downloaded filter did not open the verified local article')
+    select_filter(1)
+    assert(menu.page==old_page and menu:getFocusItem().idx==old_focus and #menu.item_table==54,
+        'clearing downloaded filter did not restore the complete list and focus')
+    assert(menu:onLeftButtonTap())
+    local delayed=assert(menu._shelf_popup).buttons[2][1].callback
+    local account_key=plugin.library_db.accountKey
+    plugin.library_db.accountKey=function() return 'other-test-account' end
+    delayed()
+    plugin.library_db.accountKey=account_key
+    assert(menu.page==old_page and #menu.item_table==54,'a filter callback changed a different account’s view')
+    plugin:showMPArticleList(book,{d,rows[6]})
+    local old_menu=menu
+    menu=assert(plugin._mp_article_list_view)
+    delayed()
+    assert(not UIManager:isWidgetShown(old_menu) and not old_menu._shelf_popup and #menu.item_table==6,
+        'a filter callback survived replacement of its menu')
+    select_filter(2)
+    assert(menu.item_table[1].text==tr('No downloaded articles.') and menu.item_table[1].select_enabled==false
+        and #menu.item_table==5 and count('/web/mp/content')==filter_reads,
+        'an empty downloaded filter discarded its actions or fetched content')
+    plugin.isNetworkConnected=connected
+    plugin:closeWeReadUI()
+
     local factory=Output.create
     Output.create=function() return nil end
     local ok=pcall(Content.save_mp_article_html,settings,book,a,'<p>must not replace old body</p>')
@@ -114,6 +180,7 @@ return function(plugin,count,flush,home,pump,assert_snapshot)
         no_legacy_promotion=true,legacy_label_visible=true,atomic_save_failure_preserved_body=true,
         wrong_identity_rejected=true,cache_symlink_not_followed=true,local_progress_pending_unchanged=true}
     report.managed_parent_symlink_rejected=true
+    report.offline_downloaded_filter_verified=true
     write(home..'/../evidence/mp-cache-identity.json',client:json_encode(report))
     print('PASS: native HTTP MP cache -> same-title distinct identities, rename/CRE/menus/export; legacy ambiguity/redownload/read-only preservation, failed atomic save and symlink guard')
 end

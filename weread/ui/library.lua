@@ -2415,73 +2415,110 @@ function M:showMPArticleList(book, articles)
     local owner_epoch=self.discovery_epoch or 0
     local owner_document=self.ui and self.ui.document
     local owner_session=self._reader_session_gen
+    local Popup=require('weread.ui.shelf_popup')
     local menu
+    local downloaded_only,full_position=false,nil
     local function current()
-        return self._mp_article_list_view==menu and owner_account==(self.library_db and self.library_db:accountKey())
+        return menu and self._mp_article_list_view==menu and owner_account==(self.library_db and self.library_db:accountKey())
             and owner_epoch==(self.discovery_epoch or 0) and owner_document==(self.ui and self.ui.document)
             and owner_session==self._reader_session_gen
     end
-    local items = {}
-    if #articles==0 then items[1]={text=_("No articles."),select_enabled=false} end
-    for _i, article in ipairs(articles) do
-        local title=type(article.title)=="string" and article.title~="" and article.title or _("Article")
-        local cached_path,cache_reason = Content.mp_article_cached_path(self.settings, book, article)
-        local is_cached = cached_path ~= nil
-        local date_str = ""
-        if article.createTime and article.createTime > 0 then
-            date_str = os.date("%Y-%m-%d", article.createTime)
-        end
-        table.insert(items, {
-            text = title,
-            post_text = date_str,
-            mandatory = is_cached and (cache_reason=='legacy' and _("Legacy cache") or _("Cached"))
-                or cache_reason=='ambiguous_legacy' and _("Legacy cache needs refresh") or "",
-            callback = self:safeCallback(title, function()
-                if not current() then return end
-                if is_cached then
-                    require('weread.ui.mp_record_recovery').open(self,book,article,cached_path)
-                else
-                    self:downloadMPArticleAndRead(book, article, {source=menu})
-                end
-            end),
-        })
-    end
-    if #articles==100 then items[#items+1]={text=_("First 100 articles loaded."),select_enabled=false} end
-    local record=self.settings:get('books',{})[book.book_id or book.bookId]
-    if type(record)=='table' and record.mp_latest_only then
-        items[#items+1]={text=_("Latest article and saved articles; earlier articles may be unavailable."),select_enabled=false}
-    end
-    table.insert(items, {
+    local actions = {{
         text = _("Article cache and versions"),
         callback = self:safeCallback(_("Article cache and versions"), function()
             if current() then self:showMPArticleActions(book,articles) end
         end),
-    })
-    table.insert(items, {
+    }, {
         text = _("Repair interrupted downloads"),
         callback = self:safeCallback(_("Repair interrupted downloads"), function()
             if current() then require('weread.ui.mp_download_recovery').list(self,book,articles) end
         end),
-    })
-    table.insert(items, {
+    }, {
         text = _("Export cached article"),
         callback = self:safeCallback(_("Export cached article"), function()
             if not current() then return end
             self:showMPArticleExportList(book, articles)
         end),
-    })
-    table.insert(items, {
+    }, {
         text = _("Refresh latest article"),
         callback = self:safeCallback(_("Refresh latest article"), function()
             if not current() then return end
             self:fetchMPLatest(book,menu)
         end),
-    })
-    menu=self:showList(book.title or _("Public Account"), items, _("No articles."));self._mp_article_list_view=menu
+    }}
+    local function build_items()
+        local items = {}
+        for _index,article in ipairs(articles) do
+            local cached_path,cache_reason = Content.mp_article_cached_path(self.settings, book, article)
+            if cached_path or not downloaded_only then
+                local title=type(article.title)=="string" and article.title~="" and article.title or _("Article")
+                local date_str = article.createTime and article.createTime > 0 and os.date("%Y-%m-%d", article.createTime) or ""
+                items[#items+1] = {
+                    text = title,
+                    post_text = date_str,
+                    mandatory = cached_path and (cache_reason=='legacy' and _("Legacy cache") or _("Cached"))
+                        or cache_reason=='ambiguous_legacy' and _("Legacy cache needs refresh") or "",
+                    callback = self:safeCallback(title, function()
+                        if not current() or menu.item_table~=items then return end
+                        if cached_path then
+                            local path=Content.mp_article_cached_path(self.settings,book,article)
+                            if path then require('weread.ui.mp_record_recovery').open(self,book,article,path)
+                            else self:showInfo(_('The saved article changed or is unavailable. Reopen its article list and try again.')) end
+                        else
+                            self:downloadMPArticleAndRead(book,article,{source=menu})
+                        end
+                    end),
+                }
+            end
+        end
+        if #items==0 then
+            items[1]={text=_(downloaded_only and 'No downloaded articles.' or 'No articles.'),select_enabled=false}
+        end
+        if #articles==100 then items[#items+1]={text=_("First 100 articles loaded."),select_enabled=false} end
+        local record=self.settings:get('books',{})[book.book_id or book.bookId]
+        if type(record)=='table' and record.mp_latest_only then
+            items[#items+1]={text=_("Latest article and saved articles; earlier articles may be unavailable."),select_enabled=false}
+        end
+        for _,action in ipairs(actions) do items[#items+1]=action end
+        return items
+    end
+    menu=self:showList(book.title or _('Public Account'),build_items(),_('No articles.'),{left_icon='appbar.settings'})
+    self._mp_article_list_view=menu
     if menu then
+        menu.onLeftButtonTap=function()
+            if not current() or menu._shelf_popup or self.busy_message then return true end
+            local dialog
+            local function choose(value)
+                if not current() or not Popup.current(menu,dialog) then return end
+                Popup.close(menu)
+                if value==downloaded_only then return end
+                if value then
+                    local focus=menu:getFocusItem()
+                    full_position={first=menu:getFirstVisibleItemIndex(),focus=focus and focus.entry and focus.idx}
+                end
+                downloaded_only=value
+                local position=not value and full_position or nil
+                menu.subtitle=value and _('Only downloaded articles') or ''
+                menu.itemnumber=position and position.focus
+                menu:switchItemTable(nil,build_items(),position and (position.focus or position.first),nil,menu.subtitle)
+                menu.itemnumber=nil
+            end
+            dialog=require('ui/widget/buttondialog'):new{
+                title=_('Filter'),
+                buttons={
+                    {{text=_('All articles'),enabled=downloaded_only,callback=function() choose(false) end}},
+                    {{text=_('Only downloaded articles'),enabled=not downloaded_only,callback=function() choose(true) end}},
+                    {{text=_('Cancel'),callback=function() if Popup.current(menu,dialog) then Popup.close(menu) end end}},
+                },
+            }
+            Popup.show(menu,dialog)
+            return true
+        end
         local on_close=menu.onCloseWidget
         menu.onCloseWidget=function(instance,...)
             if self._mp_article_list_view==instance then self._mp_article_list_view=nil end
+            instance._shelf_closed=true
+            Popup.close(instance)
             local catalog=self.mp_catalog_job
             if catalog and catalog.owner.source==instance then self:cancelMPArticleCatalog() end
             local download=self.mp_download_job
