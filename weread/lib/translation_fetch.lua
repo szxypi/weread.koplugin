@@ -123,6 +123,28 @@ function M.saved(input,path)
         target=target,chapter_uid=input.chapter_uid}
 end
 
+-- Verify both copies with new archive descriptors. A lookup for a different
+-- chapter may fail when the original was only a single-chapter download.
+function M.original(input)
+    local origin={book_id=input.book_id,chapter_uid=input.original_chapter_uid}
+    local original,_,original_id,ordinal=local_source(origin,input.original_path)
+    local translated,translated_metadata,copy_id=local_source(origin,input.copy_path)
+    if not original or not translated or original_id.file_id~=input.original_file_id
+        or copy_id.file_id~=input.copy_file_id or input.original_path==input.copy_path
+        or not Archive.epub_container_readable(input.original_path) then fail('source') end
+    local current=input.current
+    if not current then return {ok=true} end
+    if current.chapter_uid~=origin.chapter_uid then
+        local ok
+        ok,translated,translated_metadata,copy_id=pcall(local_source,current,input.copy_path)
+        if not ok or not translated or copy_id.file_id~=input.copy_file_id then return {ok=true} end
+        ok,original,_,original_id,ordinal=pcall(local_source,current,input.original_path)
+        if not ok or not original or original_id.file_id~=input.original_file_id then return {ok=true} end
+    end
+    local target=translated_metadata==current.metadata and Model.refresh_target(translated,original,input.xpointer,ordinal)
+    return {ok=true,target=target or nil}
+end
+
 -- Build pointer candidates from independently read EPUB members. The reader
 -- must still verify every target node and quote before creating any annotation.
 function M.plan_annotations(input,path,items,target_file_id)

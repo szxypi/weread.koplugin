@@ -19,11 +19,21 @@ local function estimates(ids)
     db:close()
     return values
 end
+local function positions()
+    local db=helper.connect(path)
+    local values,partial=Store.saved_positions(db)
+    db:close()
+    return values,partial
+end
 assert(not Store.read(library,settings,scope,entry,live))
 assert(next(estimates({'42'}))==nil,'an old database required an estimate table')
+assert(#positions()==0,'a missing reminder table projected a saved position')
 assert(Store.save(library,settings,scope,entry,'/body/p.2',live,nil,23.5))
 local first=assert(Store.read(library,settings,scope,entry,live));assert(first.xpointer=='/body/p.2')
 assert(estimates({'42'})['42']==23.5 and next(estimates({'43'}))==nil,'estimate was shown for the wrong book')
+local view=positions()
+assert(#view==1 and view[1].book_id=='42' and view[1].chapter_uid=='12' and view[1].percent==23.5
+    and not view[1].xpointer and not view[1].file_id, 'inventory did not project the exact reminder and hide its source')
 local cache=require('weread.lib.native_direct_cache');local original_open=cache.open
 cache.open=function() return {file_id=entry.file_id} end
 local listed={entry};assert(Store.mark(library,settings,scope,'42',listed,live) and entry.pending_offline==true,
@@ -34,6 +44,7 @@ assert(Store.mark(library,settings,scope,'42',listed,live) and not entry.pending
 cache.open=original_open
 assert(Store.save(library,settings,scope,entry,'/body/p.4',live,first))
 assert(next(estimates({'42'}))==nil,'a replacement without a catalog kept the old estimate')
+assert(not positions()[1].percent,'inventory exposed a stale estimate')
 local replaced=assert(Store.read(library,settings,scope,entry,live))
 assert(Store.save(library,settings,scope,entry,'/body/p.5',live,replaced,25))
 assert(not Store.save(library,settings,scope,entry,'/body/stale',live,first),

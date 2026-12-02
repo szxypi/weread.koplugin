@@ -31,6 +31,13 @@ expect(summary.count==2 and #md==summary.bytes and md:find('> 第一行\n> 第�
 expect(not md:find('<script>',1,true) and not md:find('<img',1,true) and not md:find('[link](',1,true)
     and not md:find('![remote](',1,true) and md:find('&lt;script&gt;',1,true),'Markdown activated raw HTML or remote link')
 expect(md:find('Note:\n\n> 想法',1,true) and md:find('Recorded page: xii',1,true),'Markdown note/page absent')
+local plain,plain_summary,encoded=export('txt')
+expect(plain_summary.count==2 and plain_summary.bytes==#plain and #encoded==0,'TXT export did not use the plain output path')
+expect(plain:find(input.annotations[2].text,1,true) and plain:find(input.annotations[2].note,1,true)
+    and plain:find('Chapter: 章节 *一*',1,true) and plain:find('Recorded page: xii',1,true),
+    'TXT changed the text, chapter or page label')
+expect(not plain:find('Bookmark only',1,true) and not plain:find('/secret/',1,true)
+    and not plain:find('> 第一行',1,true),'TXT included private fields or Markdown decoration')
 expect(Notes.item({drawer='lighten',note='yes',page='/pointer'}).page==nil,'native xpointer exported as page')
 expect(Notes.item({drawer='lighten',text='a\r\nb\rc'}).text=='a\nb\nc','line endings not normalized')
 for _,bad in ipairs({'\255',string.char(0),'bad\1',string.rep('a',Notes.MAX_TEXT_BYTES+1)}) do

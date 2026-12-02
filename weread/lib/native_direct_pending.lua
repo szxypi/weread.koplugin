@@ -66,6 +66,40 @@ function M.display_estimates(db,ids)
     return ok and value or {}
 end
 
+-- Read only display coordinates, with estimates from the exact saved reminder.
+function M.saved_positions(db)
+    local pending=schema(db)
+    if pending=='missing' then return {} end
+    assert(pending=='present','native_direct_pending/schema')
+    local estimates=schema(db,display_table)
+    local fields='p.book_id,p.chapter_uid,p.version,p.file_id,p.source_sha256,p.cache_key,p.copy,p.xpointer'
+    local base=' FROM native_direct_offline_pending p'
+    local invalid=estimates=='invalid'
+    local rows
+    if estimates=='present' then
+        local ok,joined=pcall(query,db,'SELECT '..fields..',d.percent'..base
+            ..' LEFT JOIN native_direct_offline_display d ON d.book_id=p.book_id AND d.file_id=p.file_id AND d.xpointer=p.xpointer'
+            ..display_limit)
+        if ok and #joined<=M.MAX_RECORDS then rows=joined else invalid=true end
+    end
+    rows=rows or query(db,'SELECT '..fields..base..display_limit)
+    assert(#rows<=M.MAX_RECORDS,'native_direct_pending/overflow')
+    local result={}
+    local function hash(value)
+        return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil
+    end
+    local max_copy=require('weread.lib.native_direct_cache').MAX_COPIES-1
+    for _,row in ipairs(rows) do
+        local book,uid,version,copy,estimate=row[1],row[2],tonumber(row[3]),tonumber(row[7]),tonumber(row[9])
+        if P.id(book)==book and type(book)=='string' and P.id(uid)==uid and type(uid)=='string'
+            and P.integer(version,0,2147483647) and hash(row[4]) and hash(row[5]) and hash(row[6])
+            and P.integer(copy,0,max_copy) and pointer(row[8]) then
+            result[#result+1]={book_id=book,chapter_uid=uid,percent=percentage(estimate) and estimate or nil}
+        else invalid=true end
+    end
+    return result,invalid
+end
+
 local function save_display(db,entry,xpointer,estimate)
     if percentage(estimate) then
         db:exec([[CREATE TABLE IF NOT EXISTS native_direct_offline_display (

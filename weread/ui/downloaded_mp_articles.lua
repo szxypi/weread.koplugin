@@ -6,11 +6,13 @@ local Imports=require('weread.lib.mp_link_store')
 local Downloads=require('weread.lib.mp_saved_article_store')
 local Search=require('weread.lib.shelf_search')
 local Text=require('weread.lib.utf8_text')
+local Query=require('weread.lib.search_query')
 local Saved=require('weread.ui.mp_reader_saved')
 local Open=require('weread.ui.cached_chapter_open')
 local Popup=require('weread.ui.shelf_popup')
 local _=require('weread.lib.plugin_util').tr
 local M={}
+local SEARCH_RESULTS_PER_BATCH=60
 
 local function registered_by_book(host,account,id)
     local result=Downloads.list(host.library_db,account,id)
@@ -31,7 +33,7 @@ local function title(value)
     if Text.valid(value,4096) then return value end
 end
 
-local function inspect(host,account,id,registered,first,wanted)
+local function inspect(host,account,id,registered,first,wanted,query)
     local book,conflict=Access.load_cached_book(host.settings,id)
     if conflict then return end
     local saved=book and (book._library_account_key==account or book._library_account_key==nil
@@ -43,8 +45,7 @@ local function inspect(host,account,id,registered,first,wanted)
     book=book or {book_id=id}
     local label=title(current_book and current_book.title) or title(registered and registered.title)
         or saved and title(book.title) or _('Public Account')
-    local function visit(article,allow_legacy)
-        local key=Identity.key(book,article)
+    local function verify(article,allow_legacy,key)
         if not key or seen[key] or wanted and wanted.key~=key then return end
         local ok,copy=pcall(Saved.cached_copy,host.settings,book,article,#articles+1,key)
         if not ok or not copy or not allow_legacy and copy.reason=='legacy' then return end
@@ -52,32 +53,54 @@ local function inspect(host,account,id,registered,first,wanted)
         seen[key]=true
         articles[#articles+1]={copy=copy,article={reviewId=article.reviewId,originalId=article.originalId,
             bookId=article.bookId,title=title(article.title),createTime=tonumber(article.createTime)}}
-        return first or wanted
+        return first or wanted or query and #articles>=query.limit
     end
-    if type(catalog)=='table' and #catalog<=Identity.MAX_CATALOG then
-        for _,article in ipairs(catalog) do
-            if visit(article,true) then break end
+    local function walk(visitor)
+        if type(catalog)=='table' and #catalog<=Identity.MAX_CATALOG then
+            for _,article in ipairs(catalog) do
+                if visitor(article,true,Identity.key(book,article)) then return end
+            end
         end
-    end
-    if not ((first or wanted) and #articles>0) then
         for _,article in ipairs(registered and registered.articles or {}) do
-            if visit(article,false) then break end
+            if visitor(article,false,Identity.key(book,article)) then return end
         end
+    end
+    if query then
+        local candidates={}
+        walk(function(article,allow_legacy,key)
+            if key and (not query.after or key>query.after)
+                and Search.matches({title=title(article.title) or _('Article'),author=label},query.needle,query.terms,query.normalize) then
+                candidates[#candidates+1]={article=article,allow_legacy=allow_legacy,key=key,order=#candidates+1}
+            end
+        end)
+        -- The key is the cursor, independent of title or catalog order changes.
+        table.sort(candidates,function(a,b)
+            return a.key<b.key or a.key==b.key and a.order<b.order
+        end)
+        for _,candidate in ipairs(candidates) do
+            if verify(candidate.article,candidate.allow_legacy,candidate.key) then break end
+        end
+    else
+        walk(verify)
     end
     if #articles==0 then return end
     return {book={book_id=id,title=label,cache_dir=book.cache_dir},articles=articles}
 end
 
-local function groups(host,account)
-    local registered=registered_by_book(host,account)
-    if not registered then return end
+local function account_ids(host,registered)
     local ids={}
     for id in pairs(host.settings:get_book_indexes() or {}) do
         if Accounts.is_account(id) then ids[id]=true end
     end
     for id in pairs(registered) do ids[id]=true end
+    return ids
+end
+
+local function groups(host,account)
+    local registered=registered_by_book(host,account)
+    if not registered then return end
     local entries={}
-    for id in pairs(ids) do
+    for id in pairs(account_ids(host,registered)) do
         local row=inspect(host,account,id,registered[id],true)
         if row then entries[#entries+1]=row.book end
     end
@@ -90,8 +113,103 @@ local function groups(host,account)
     return entries
 end
 
+local function search(host,account,keyword,cursor)
+    local registered=registered_by_book(host,account)
+    if not registered then return end
+    local ids={}
+    for id in pairs(account_ids(host,registered)) do
+        if not cursor or id>=cursor.id then ids[#ids+1]=id end
+    end
+    table.sort(ids)
+    local needle=Search.prepare(keyword)
+    local query={needle=needle,terms=Search.terms(needle),normalize=Search.cached_fold()}
+    local matches={}
+    for _,id in ipairs(ids) do
+        query.after=cursor and id==cursor.id and cursor.key or nil
+        query.limit=SEARCH_RESULTS_PER_BATCH+1-#matches
+        local result=inspect(host,account,id,registered[id],false,nil,query)
+        for _,row in ipairs(result and result.articles or {}) do
+            if #matches==SEARCH_RESULTS_PER_BATCH then
+                local last=matches[#matches]
+                return {matches=matches,after={id=last.id,key=last.proof.key}}
+            end
+            matches[#matches+1]={id=id,label=result.book.title,title=row.article.title,proof=row.copy}
+        end
+    end
+    return {matches=matches}
+end
+
 local function changed(host)
     host:showInfo(_('The saved article changed or is unavailable. Reopen its article list and try again.'))
+end
+
+local function add_search(host,chooser,picker_current,run_search,open_verified)
+    local prompt, find
+    local last_query=''
+    local function current(source)
+        return picker_current() and (source==chooser or Popup.current(chooser,source))
+    end
+    local function show_results(keyword,cursors,batch,result)
+        local menu
+        cursors[batch+1]=result.after
+        local function ready() return current(menu) and not menu._shelf_popup end
+        local items={}
+        if batch>1 then
+            items[1]={text=_('Previous results'),callback=function() find(menu,keyword,cursors,batch-1) end}
+        end
+        if #result.matches==0 then items[#items+1]={text=_('No matching articles.'),select_enabled=false} end
+        for _,match in ipairs(result.matches) do
+            items[#items+1]={text=match.title or _('Article'),mandatory=match.label,callback=function()
+                open_verified(match.id,match.proof,menu,ready)
+            end}
+        end
+        if result.after then
+            items[#items+1]={text=_('More results'),callback=function() find(menu,keyword,cursors,batch+1) end}
+        end
+        menu=host:showList(_('Search results'),items,nil,{left_icon='appbar.search',subtitle=keyword})
+        if not menu then return end
+        menu.onLeftButtonTap=function() return prompt(menu,keyword) end
+        local closed=menu.onCloseWidget
+        menu.onCloseWidget=function(widget,...)
+            widget._shelf_closed=true
+            Open.cancel(host,widget);Popup.close(widget)
+            if closed then return closed(widget,...) end
+        end
+        Popup.show(chooser,menu,function() end)
+    end
+    find=function(source,keyword,cursors,batch)
+        local function ready() return current(source) and not source._shelf_popup end
+        if not ready() or host.busy_message then return end
+        return run_search(source,ready,keyword,cursors[batch],function(result)
+            if not result then return host:showInfo(_('Could not check downloaded articles. Try again.')) end
+            last_query=keyword
+            show_results(keyword,cursors,batch,result)
+        end)
+    end
+    prompt=function(source,keyword)
+        if not current(source) or source._shelf_popup or host.busy_message then return true end
+        Open.cancel(host,source)
+        local dialog
+        local function submit()
+            if not current(source) or not Popup.current(source,dialog) then return end
+            local query=Query.trim(dialog:getInputText())
+            if #query>1024 then host:showInfo(_('Search text is too long.'));return end
+            Popup.close(source)
+            if query~='' then find(source,query,{},1) end
+        end
+        dialog=require('ui/widget/inputdialog'):new{
+            title=_('Find downloaded articles'),input=keyword,input_type='text',
+            buttons={{
+                {text=_('Cancel'),id='close',callback=function()
+                    if Popup.current(source,dialog) then Popup.close(source) end
+                end},
+                {text=_('Search'),is_enter_default=true,callback=submit},
+            }},
+        }
+        Popup.show(source,dialog,function(widget) host:showInputDialog(widget) end)
+        return true
+    end
+    chooser.onLeftButtonTap=function() return prompt(chooser,last_query) end
 end
 
 function M.open(host,view,current)
@@ -116,6 +234,15 @@ function M.open(host,view,current)
     end
     local chooser
     local function picker_current() return active() and Popup.current(view,chooser) and chooser~=nil end
+    local function open_verified(id,proof,source,select_current)
+        if not select_current() or host.busy_message then return end
+        return scan(source,select_current,function() return check(id,true,proof) end,function(fresh)
+            if not fresh or Open.stamp(proof.path)~=proof.stamp then return changed(host) end
+            return require('weread.ui.mp_record_recovery').open(host,fresh.book,fresh.articles[1].article,proof.path,{
+                context_valid=account_current,
+            })
+        end)
+    end
     local function show_group(id)
         local function ready() return picker_current() and not chooser._shelf_popup end
         if not ready() or host.busy_message then return end
@@ -132,13 +259,7 @@ function M.open(host,view,current)
                     local function select_current()
                         return article_current() and host._mp_article_list_view==source and not source._shelf_popup
                     end
-                    if not select_current() or host.busy_message then return end
-                    return scan(source,select_current,function() return check(id,true,proof) end,function(fresh)
-                        if not fresh or Open.stamp(proof.path)~=proof.stamp then return changed(host) end
-                        return require('weread.ui.mp_record_recovery').open(host,fresh.book,fresh.articles[1].article,proof.path,{
-                            context_valid=account_current,
-                        })
-                    end)
+                    return open_verified(id,proof,source,select_current)
                 end,
             })
             if menu then Popup.show(chooser,menu,function() end) end
@@ -152,14 +273,17 @@ function M.open(host,view,current)
         for _,book in ipairs(entries) do
             items[#items+1]={text=book.title,callback=function() show_group(book.book_id) end}
         end
-        chooser=host:showList(_('Downloaded articles'),items,_('No public accounts have downloaded articles.'))
+        chooser=host:showList(_('Downloaded articles'),items,_('No public accounts have downloaded articles.'),{left_icon='appbar.search'})
         if not chooser then return end
         local closed=chooser.onCloseWidget
         chooser.onCloseWidget=function(widget,...)
             widget._shelf_closed=true
-            Popup.close(widget)
+            Open.cancel(host,widget);Popup.close(widget)
             if closed then return closed(widget,...) end
         end
+        add_search(host,chooser,picker_current,function(source,ready,keyword,cursor,done)
+            return scan(source,ready,function() return search(host,account,keyword,cursor) end,done)
+        end,open_verified)
         Popup.show(view,chooser,function() end)
     end)
 end

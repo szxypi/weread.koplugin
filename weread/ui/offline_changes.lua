@@ -194,7 +194,7 @@ function M.show(host)
         if show_notice then
             menu._offline_notice=function()
                 if not active() or menu._offline_worker~=worker or host.busy_message then return end
-                host:showBusy(_('Checking saved shelf status…\nTap or press a key to cancel.'),function()
+                host:showBusy(_(type(show_notice)=='string' and show_notice or 'Checking saved shelf status…\nTap or press a key to cancel.'),function()
                     if menu._offline_worker==worker then stop_worker(menu) end
                 end)
                 menu._offline_busy=host.busy_message
@@ -208,6 +208,54 @@ function M.show(host)
         end
         local started,running=pcall(worker.start,worker,task,complete)
         if not started or not running then complete() end
+    end
+    local function show_positions()
+        if not scoped() or menu._offline_worker or menu._shelf_popup then return true end
+        start_worker(8*1024*1024,function()
+            if scoped() then return require('weread.lib.pending_reading_positions').read(host,owner.account) end
+        end,function(result)
+            if not scoped() or menu._shelf_popup then return end
+            local rows=type(result)=='table' and result.rows
+            if type(rows)~='table' then host:showInfo(_('Could not read some saved reading positions.'));return end
+            local labels={pending='Pending sync',review='Needs review',reminder='Offline position',unsent='Unsent'}
+            local descriptions={
+                pending='This local reading position is waiting to sync.',
+                review='This reading position has a cloud result to check.',
+                reminder='This E-Ink reading position is saved as a local reminder.',
+                unsent='This reading position was prepared but never sent.',
+            }
+            local function format_position(row)
+                local chapter=T(_('Chapter ID %1'),row.chapter_uid)
+                local percent=row.percent and require('weread.lib.shelf_progress').label(row.percent,false,row.percent)
+                return percent and T(_('%1 · %2'),chapter,percent) or chapter
+            end
+            local layout={__index=function(item,key)
+                local row=item.position
+                if key=='text' then return row.title or T(_('Book ID: %1'),row.book_id) end
+                if key=='mandatory' then
+                    local percent=row.percent and require('weread.lib.shelf_progress').label(row.percent,false,row.percent)
+                    local status=_(labels[row.kind])
+                    return percent and T(_('%1 · %2'),status,percent) or status
+                end
+            end}
+            local items={}
+            for _,row in ipairs(rows) do
+                items[#items+1]=setmetatable({position=row},layout)
+            end
+            if result.partial then
+                items[#items+1]={text=_('Could not read some saved reading positions.'),select_enabled=false}
+            end
+            local child
+            child=host:showList(_('Pending reading positions'),items,_('No saved reading positions need attention.'),{
+                on_choice=function(item)
+                    if scoped() and Popup.current(menu,child) and item.position then
+                        host:showInfo(item.text..'\n'..format_position(item.position)..'\n\n'.._(descriptions[item.position.kind]))
+                    end
+                end,
+            })
+            if child then Popup.show(menu,child,function() end) end
+        end,'Reading saved positions…\nTap or press a key to cancel.')
+        return true
     end
     local function review_note(item,label)
         if not scoped() then host:showInfo(_('Sign in to view offline changes.'));return end
@@ -300,7 +348,9 @@ function M.show(host)
             return callback
         end
     end}
-    menu=host:showList(_('Offline changes'),status_row('Loading offline changes…'),nil,{on_choice=select_item})
+    menu=host:showList(_('Offline changes'),status_row('Loading offline changes…'),nil,{
+        left_icon='appbar.settings',on_choice=select_item,
+    })
     if not menu then return false end
     host._offline_changes_menu=menu;menu._offline_owner=owner.owner
     local close=menu.onCloseWidget
@@ -315,6 +365,9 @@ function M.show(host)
         end
         if close then return close(widget,...) end
     end
+    menu.onLeftButtonTap=show_positions
+    if menu.key_events then menu.key_events.PendingReadingPositions={{'Menu'}} end
+    menu.onPendingReadingPositions=show_positions
     if owner.owner then Popup.show(owner.owner,menu,function() end) end
     local function rows(records,result)
         local items={}

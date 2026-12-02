@@ -6,6 +6,7 @@ local Dom=require('weread.lib.source_dom')
 local Output=require('weread.lib.notes_export_file')
 local WorkerSettings=require('weread.lib.worker_settings')
 local Link=require('weread.lib.network_link')
+local Open=require('weread.ui.cached_chapter_open')
 local UIManager=require('ui/uimanager')
 local _,T=require('weread.lib.plugin_util').tr,require('weread.lib.plugin_util').T
 local M={}
@@ -102,6 +103,8 @@ local function open_copy(host,o,path,result,after_open)
     end
     local pref=require('docsettings'):open(path)
     pref:saveSetting('weread_translation',{schema=1,book_id=o.book_id,mode='bilingual',scale=host._translation_scale or 100})
+    pref:saveSetting('weread_translation_original',{schema=1,book_id=o.book_id,account=o.account,
+        path=o.file,file_id=o.source.identity.file_id,chapter_uid=o.source.chapter_uid,copy_file_id=result.file_id})
     local good,saved=pcall(pref.flush,pref)
     if not good or not saved then failed(host);return false end
     if sync then sync:begin_cloud_source_navigation() end
@@ -161,6 +164,94 @@ function M.open_saved(host)
     end)
     if not good or not started then M.cancel(host);failed(host);return false end
     return true
+end
+
+local function hash(value)
+    return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil
+end
+local function epub_directory(path)
+    if type(path)=='string' and #path<=4096 and path:sub(1,1)=='/' and path:lower():match('%.epub$')
+        and not path:find('[%z%c]') and not path:find('/%.%.?/') then return path:match('^(.+)/[^/]+$') end
+end
+function M.original_entry(host)
+    local ui=host.ui
+    local doc=ui and ui.document
+    local copy_directory=doc and epub_directory(doc.file)
+    local entry=copy_directory and ui.doc_settings and ui.doc_settings:readSetting('weread_translation_original')
+    local account=host.library_db and host.library_db:accountKey()
+    if type(entry)~='table' or entry.schema~=1 or not account or entry.account~=account
+        or entry.book_id~=tostring(host:detectWeReadBook() or '')
+        or not require('weread.lib.read_access').book_id(entry.chapter_uid)
+        or epub_directory(entry.path)~=copy_directory or entry.path==doc.file
+        or not hash(entry.file_id) or not hash(entry.copy_file_id) or entry.file_id==entry.copy_file_id then return end
+    if require('weread.lib.book_file_identity').read_document(doc,entry.book_id).file_id==entry.copy_file_id then return entry end
+end
+
+function M.open_original(host,profile,expected)
+    local entry=M.original_entry(host)
+    if entry~=expected then return false end
+    local scope=host.settings:get_auth_scope()
+    if not entry or not scope or not host.settings:auth_scope_matches(scope) then return false end
+    local ui,session=host.ui,host._reader_session_gen
+    local doc,copy_path=ui.document,ui.document.file
+    local original_path,original_id,account=entry.path,entry.file_id,entry.account
+    local view_mode=ui.view and ui.view.view_mode or 'page'
+    local location=Context.location(doc,view_mode)
+    if not location then return false end
+    local original_info,copy_info=stat(original_path),stat(copy_path)
+    local original_stamp,copy_stamp=Open.stamp(original_path),Open.stamp(copy_path)
+    local function unavailable()
+        host:showInfo(_('The original book is unavailable or has changed.'))
+        return false
+    end
+    if not original_stamp or not copy_stamp or not original_info or original_info.mode~='file'
+        or not copy_info or copy_info.mode~='file'
+        or original_info.dev==copy_info.dev and original_info.ino==copy_info.ino then return unavailable() end
+    local function same_account(next_host)
+        return next_host.library_db:accountKey()==account and next_host.settings:auth_scope_matches(scope)
+    end
+    local function active()
+        return not host._weread_suspended and host.ui==ui and ui.document==doc and doc.file==copy_path
+            and host._reader_session_gen==session and same_account(host)
+            and M.original_entry(host)==entry and entry.path==original_path and entry.file_id==original_id
+            and Open.stamp(copy_path)==copy_stamp
+            and Context.same_location(location,Context.location(doc,view_mode))
+    end
+    local sync=host.progress_sync
+    local function busy()
+        return sync and (sync.uploading or sync.pulling) or host.read_report and host.read_report.job
+    end
+    if busy() then host:showInfo(_('The reader is busy. Please try again shortly.'));return false end
+    local member=Dom.member(doc,location.xpointer)
+    local snapshot=member and Source.document_metadata(doc,entry.book_id,nil,member.render_path)
+    local pointer=member and member.xpointer or location.xpointer
+    local mapped=require('weread.lib.translation').remap_xpointer(profile,pointer,'original')
+    local input={book_id=entry.book_id,original_chapter_uid=entry.chapter_uid,original_path=original_path,
+        copy_path=copy_path,original_file_id=original_id,copy_file_id=entry.copy_file_id,xpointer=mapped or pointer}
+    if snapshot then input.current={book_id=entry.book_id,chapter_uid=snapshot.chapter_uid,metadata=snapshot.metadata} end
+    host:closeWeReadUI()
+    return Open.start(host,doc,active,function()
+        if not require('weread.lib.translation_record_isolation').check(copy_path,original_path) then return end
+        return Fetch.original(input)
+    end,function(result)
+        if type(result)~='table' or result.ok~=true or not same(stat(original_path),original_info)
+            or Open.stamp(original_path)~=original_stamp then return unavailable() end
+        if busy() then host:showInfo(_('The reader is busy. Please try again shortly.'));return false end
+        if sync then sync:begin_cloud_source_navigation() end
+        host:openFile(original_path,function(reader)
+            local next_host=reader and reader.weread
+            local original=reader and reader.document
+            if not next_host or not original or original.file~=original_path or not same_account(next_host)
+                or not Open.matches_opened_file(original_path,original_stamp)
+                or require('weread.lib.book_file_identity').read_document(original,input.book_id).file_id~=original_id then return end
+            if next_host.progress_sync then next_host.progress_sync:begin_cloud_source_navigation() end
+            local target=result.target
+            if type(target)=='string' and #target<=4096 and original:isXPointerInDocument(target) then
+                require('weread.lib.reader_position').goto_xpointer(reader,target)
+            end
+        end)
+        return true
+    end,{message=_('Checking saved translation…'),max_bytes=64*1024})
 end
 local function offer_saved(host,o,message)
     if not saved_entry(o) then return false end

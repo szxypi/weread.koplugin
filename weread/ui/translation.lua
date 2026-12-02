@@ -256,6 +256,12 @@ local function show_choices(host,profile,owner)
     end}
     local fetch=package.loaded['weread.ui.translation_fetch']
     if not fetch then local ok,value=pcall(require,'weread.ui.translation_fetch');if ok then fetch=value end end
+    local original=fetch and fetch.original_entry(host)
+    if original then
+        items[#items+1]={text=_('Return to original book'),callback=function()
+            if host._translation_menu==menu and current(host,owner) then fetch.open_original(host,profile,original) end
+        end}
+    end
     if fetch and fetch.saved_entry(host) then
         items[#items+1]={text=_('Open saved translated copy'),callback=function()
             if host._translation_menu==menu and current(host,owner) then fetch.open_saved(host) end

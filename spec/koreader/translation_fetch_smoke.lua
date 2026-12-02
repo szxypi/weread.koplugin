@@ -54,22 +54,68 @@ local function open(file)
     local value=Reader:new{dimen=Device.screen:getSize(),document=require('document/documentregistry'):openDocument(file)}
     UIManager:show(value);adopt(value)
 end
-open(path)
 if offline_process then
-    assert(reader.annotation.annotations[1].page==bookmark,'new process lost original bookmark')
+    open(copy)
     plugin.client.request=function() error('new offline process tried HTTP') end
-    plugin:showReadingLanguage();pump(function() return not plugin.translation_job end)
-    local menu=assert(plugin._translation_menu);local entry
-    for _,item in ipairs(menu.item_table) do if item.text==tr('Open saved translated copy') then entry=item end end
+    local function language_item(label)
+        assert(plugin:showReadingLanguage())
+        pump(function() return not plugin.translation_job end)
+        local menu=assert(plugin._translation_menu)
+        for _,item in ipairs(menu.item_table) do if item.text==tr(label) then return menu,item end end
+        return menu
+    end
+    local function back()
+        local menu,item=language_item('Return to original book')
+        assert(item,'new process lost the original book shortcut on the copy')
+        menu:onMenuSelect(item)
+        pump(function() return not plugin._cached_chapter_open end)
+    end
+    local previous=reader
+    assert(reader.document:getPageCount()>3)
+    reader.rolling:onGotoPage(reader.document:getPageCount()-1)
+    local page=reader.document:getCurrentPage()
+    local moved=path..'.fixture-original'
+    assert(os.rename(path,moved))
+    back()
+    assert(Reader.instance==reader and reader.document:getCurrentPage()==page and UIManager:getTopmostVisibleWidget().text
+        ==tr('The original book is unavailable or has changed.'),'missing original displaced the translated reader')
+    clean()
+    local substitute=assert(io.open(path,'wb'));assert(substitute:write(bytes(copy)));assert(substitute:close())
+    back()
+    assert(Reader.instance==reader and reader.document:getCurrentPage()==page and UIManager:getTopmostVisibleWidget().text
+        ==tr('The original book is unavailable or has changed.'),'a substituted original displaced the translated reader')
+    clean()
+    assert(os.rename(moved,path))
+    local account_key=plugin.library_db.accountKey
+    local menu,item=language_item('Return to original book')
+    plugin.library_db.accountKey=function() return 'different-test-account' end
+    menu:onMenuSelect(assert(item))
+    assert(not plugin._cached_chapter_open and Reader.instance==previous,'stale return switched accounts')
+    local _,foreign=language_item('Return to original book')
+    assert(not foreign,'another account saw the original book shortcut')
+    plugin.library_db.accountKey=account_key
+    back()
+    local declined=UIManager:getTopmostVisibleWidget()
+    assert(not declined or declined.text~=tr('The original book is unavailable or has changed.'),
+        'return verification rejected the intact original')
+    pump(function() return Reader.instance and Reader.instance~=previous and Reader.instance.document.file==path end,8)
+    adopt(Reader.instance)
+    assert(reader.annotation.annotations[1].page==bookmark,'returning lost the original bookmark')
+    assert(reader.document:getCurrentPage()>1 and not plugin.progress_sync.verified,
+        'the return did not restore a corresponding paragraph or granted sync authority')
+    local entry
+    menu,entry=language_item('Open saved translated copy')
     assert(entry,'new process lost translated shortcut')
-    local previous=reader;menu:onMenuSelect(entry)
+    previous=reader;menu:onMenuSelect(entry)
     pump(function() return Reader.instance and Reader.instance~=previous and Reader.instance.document.file==copy end)
     adopt(Reader.instance);assert(plugin._translation_mode=='bilingual' and not plugin.progress_sync.verified)
     assert(bytes(path)==original,'offline process changed original EPUB')
     local out=assert(io.open(evidence..'/translation-fetch-offline.json','w'));out:write(require('json').encode{result='PASS',new_process=true,
-        original_bookmark_preserved=true,translated_copy_opened=true,bilingual_mode_retained=true,network_requests=0});out:close()
-    reader:onClose(false);print('PASS: new-process offline translated copy shortcut and original bookmark');return
+        original_bookmark_preserved=true,translated_copy_opened=true,bilingual_mode_retained=true,network_requests=0,
+        return_from_copy=true,missing_or_changed_original_preserved_page=true,foreign_account_excluded=true});out:close()
+    reader:onClose(false);print('PASS: new-process offline translation return, position, bookmark, and account guard');return
 end
+open(path)
 reader.bookmark:onToggleBookmark();bookmark=assert(reader.annotation.annotations[1]).page
 local native_read=doc.getDocumentFileContent
 doc.getDocumentFileContent=function(self,name) assert(tonumber(ffi.C.getpid())==parent,'translation child used inherited reader');return native_read(self,name) end

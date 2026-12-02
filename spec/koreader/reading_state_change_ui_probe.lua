@@ -221,6 +221,74 @@ local ok,reason=pcall(function()
         wait(function() return not changes._offline_worker end)
         return changes
     end
+    local function position(id,uid,percent)
+        return {book_id=id,chapter_uid=uid,chapter_idx=2,chapter_offset=123,percent=percent,summary='fixture-private-summary'}
+    end
+    local function seed_positions()
+        local settings=plugin.settings
+        local account=plugin.library_db:accountKey()
+        for id,title in pairs({['41']='合成普通书',CB_abc='书架外的本机导入书',['43']='发出后未核对的图书',['44']='外账号试验书'}) do
+            expect(settings:remember_catalog_book(id,{book_id=id,title=title}))
+        end
+        expect(settings:patch_reading_state('41',{pending_upload_account=account,pending_upload_reason='offline',
+            pending_upload_position=position('41','7',18.5)}))
+        expect(settings:patch_reading_state('CB_abc',{pending_upload_account=account,pending_upload_reason='upload_readback_unconfirmed',
+            pending_upload_position=position('CB_abc','8',36)}))
+        expect(settings:patch_reading_state('43',{source_dispatch={schema=1,account=account,book_id='43',
+            position=position('43','9',41),kind='position'}}))
+        local other=require('weread.lib.native_position_contract').account_key('900001')
+        local foreign={cache_dir=settings.cache_dir,account_state_scope=function() return other end}
+        expect(require('weread.lib.book_store').patch_reading(foreign,'44',settings:get_book_indexes()['44'],{
+            pending_upload_account=other,pending_upload_position=position('44','13',91)}))
+        local scope=settings:get_auth_scope()
+        local entry={owner=require('weread.lib.crypto').sha256_hex('native-direct-account\0'..scope.vid),
+            book_id='42',chapter_uid='12',book_version=7,chapter_idx=1,title='合成其他书',missing_images=0,
+            text_digest=string.rep('b',64),source_sha256=string.rep('c',64),key=string.rep('d',64),copy=0,file_id=string.rep('a',64)}
+        expect(require('weread.lib.native_direct_pending').save(plugin.library_db,settings,scope,entry,
+            '/fixture-private-pointer',function() return true end,nil,23.5))
+        local point={book_id='41',chapter_uid='3',chapter_idx=3,chapter_offset=12,raw_percent=17.5,summary='fixture-private-summary'}
+        local store=require('weread.lib.native_position_store'):new(plugin.library_db,plugin.client)
+        expect(store:begin({book_id='41',before=point,desired=point,counts={readingTime=10,recordReadingTime=20,ttsTime=0},
+            version=0,shelf_sha256=string.rep('a',64),source_sha256=string.rep('b',64),file_id='synthetic-file',
+            basis='raw_txt_utf16'},scope,assert(store:read()).revision))
+    end
+    local function verify_positions(changes)
+        assert(changes.title_bar.left_button).callback()
+        wait(function() return not changes._offline_worker end)
+        local list=assert(changes._shelf_popup)
+        expect(list.title==tr('Pending reading positions') and #list.item_table==5)
+        UI:forceRePaint()
+        Device.screen:shot(assert(os.getenv('WEREAD_READING_CHANGE_SHOTS'))..'/pending-reading-positions.png')
+        report.screenshots=report.screenshots+1
+        local found={}
+        local wanted={
+            ['7']={'41','pending',18.5,'合成普通书'},
+            ['8']={'CB_abc','review',36,'书架外的本机导入书'},
+            ['9']={'43','review',41,'发出后未核对的图书'},
+            ['12']={'42','reminder',23.5,'合成其他书'},
+            ['3']={'41','unsent',17.5,'合成普通书'},
+        }
+        local selected
+        for _,item in ipairs(list.item_table) do
+            local point=assert(item.position)
+            local expected=wanted[point.chapter_uid]
+            expect(expected and not found[point.chapter_uid] and point.book_id==expected[1] and point.kind==expected[2]
+                and point.percent==expected[3] and item.text==expected[4])
+            expect(not json.encode(point):find('fixture-private',1,true))
+            found[point.chapter_uid]=true
+            if point.kind=='reminder' then selected=item end
+        end
+        local restored=assert(require('weread.lib.native_position_store'):new(plugin.library_db,plugin.client):read())
+        expect(restored.phase=='prepared' and restored.metadata.desired.chapter_uid=='3')
+        list:onMenuSelect(assert(selected))
+        expect(notices[#notices]:find(tr('This E-Ink reading position is saved as a local reminder.'),1,true)~=nil)
+        close_notice();UI:close(list)
+        expect(not changes._shelf_popup and plugin._offline_changes_menu==changes)
+        local count=#notices
+        list:onMenuSelect(selected)
+        expect(#notices==count and state().requests==before.requests and state().posts==before.posts)
+        report.saved_positions=true
+    end
     if stage=='3' then
         report.phase='saving_offline'
         expect(flag:finish(assert(flag:read()),'pending'))
@@ -242,6 +310,7 @@ local ok,reason=pcall(function()
             expect(state().requests==reads+(connected and 2 or 0) and state().posts==before.posts)
             close_notice()
         end
+        seed_positions()
         report.connected_timeout_saved=true
         report.posts=before.posts;report.requests=state().requests;report.result='PASS';report.phase='requests_saved'
         return
@@ -250,6 +319,7 @@ local ok,reason=pcall(function()
         report.phase='reviewing_saved'
         local changes=offline_menu()
         expect(#changes.item_table==2 and journal:read().phase=='idle')
+        verify_positions(changes)
         local function select(id)
             for _,item in ipairs(changes.item_table) do
                 if item.offline_record and item.offline_record.value.book_id==id then

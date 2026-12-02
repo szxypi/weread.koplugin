@@ -46,11 +46,14 @@ local function quote_lines(value)
     return '> '..markdown(value):gsub('\n','\n> ')..'\n\n'
 end
 function M.write(input,format,encode,sink,labels)
-    if format~='markdown' and format~='json' then fail('invalid_format') end
+    local is_markdown=format=='markdown'
+    if not is_markdown and format~='json' and format~='txt' then fail('invalid_format') end
     if type(input)~='table' or type(input.annotations)~='table' or #input.annotations>M.MAX_ITEMS then fail('too_many') end
     local book=M.book(input.book,input.fallback,input.now)
     labels=labels or {author='Author',note='Note',page='Recorded page',chapter='Chapter',date='Exported at'}
     local bytes,count=0,0
+    local function heading(value) return is_markdown and markdown(value) or value end
+    local function paragraph(value) return is_markdown and quote_lines(value) or value..'\n\n' end
     local function emit(value)
         if type(value)~='string' then fail('encoding_failed') end
         bytes=bytes+#value
@@ -60,9 +63,9 @@ function M.write(input,format,encode,sink,labels)
     if format=='json' then
         emit('{"schema":1,"source":"KOReader","book":'..encode(book)..',"annotations":[')
     else
-        emit('# '..markdown(book.title)..'\n\n')
-        if book.author~='' then emit(markdown(labels.author)..': '..markdown(book.author)..'\n\n') end
-        emit(markdown(labels.date)..': '..book.exported_at..'\n\n')
+        emit((is_markdown and '# ' or '')..heading(book.title)..'\n\n')
+        if book.author~='' then emit(heading(labels.author)..': '..heading(book.author)..'\n\n') end
+        emit(heading(labels.date)..': '..book.exported_at..'\n\n')
     end
     for _,row in ipairs(input.annotations) do
         local item=M.item(row)
@@ -72,12 +75,12 @@ function M.write(input,format,encode,sink,labels)
                 if count>1 then emit(',') end
                 emit(encode(item))
             else
-                emit('## '..count..'\n\n')
-                if item.chapter~='' then emit(markdown(labels.chapter)..': '..markdown(item.chapter)..'\n\n') end
-                if item.page then emit(markdown(labels.page)..': '..markdown(item.page)..'\n\n') end
-                if item.text~='' then emit(quote_lines(item.text)) end
-                if item.note~='' then emit(markdown(labels.note)..':\n\n'..quote_lines(item.note)) end
-                emit('---\n\n')
+                emit((is_markdown and '## '..count or count..'.')..'\n\n')
+                if item.chapter~='' then emit(heading(labels.chapter)..': '..heading(item.chapter)..'\n\n') end
+                if item.page then emit(heading(labels.page)..': '..heading(item.page)..'\n\n') end
+                if item.text~='' then emit(paragraph(item.text)) end
+                if item.note~='' then emit(heading(labels.note)..':\n\n'..paragraph(item.note)) end
+                if is_markdown then emit('---\n\n') end
             end
         end
     end

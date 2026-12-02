@@ -78,6 +78,23 @@ return function(plugin,count,flush,home,pump)
     assert(json.annotations[1].text=='Parent edited the highlight after fork' and json.annotations[1].note==rows[1].note
         and json.annotations[1].page=='12' and json.annotations[2].page=='xii','JSON lost text/note/page')
     assert(json.annotations[1].token==nil and json.annotations[1].pos0==nil and json.annotations[1].pageno==nil,'JSON leaked native/private fields')
+    entry.callback()
+    picker=assert(plugin._notes_export_picker)
+    local txt=assert(picker.other_buttons[2][1])
+    assert(txt.text==tr('Plain text (TXT)'))
+    annotation.annotations=rows;plugin.ui.doc_props={title='合成本机笔记',authors='合成作者'}
+    txt.callback()
+    annotation.annotations=original_rows;plugin.ui.doc_props=original_props
+    local txt_path=assert(plugin.notes_export_job).output.path
+    pump(function() return not plugin.notes_export_job end);flush();close_info()
+    local plain=read(txt_path)
+    assert(txt_path:match('%.txt$') and plain:find(rows[1].note,1,true)
+        and plain:find('合成章节',1,true) and not plain:find('discarded-private-field',1,true))
+    local plain_doc=assert(require('document/documentregistry'):openDocument(txt_path))
+    assert(plain_doc:loadDocument());plain_doc:render()
+    local matches=plain_doc:findAllText('合成附注',false,3,20,false,0)
+    assert(type(matches)=='table' and #matches==1,'native TXT search did not find the exported note')
+    plain_doc:close()
     local success_bytes=read(json_path)
     assert(start('json'));local duplicate=plugin.notes_export_job.output.path
     assert(duplicate~=json_path,'new export reused an existing output path')
@@ -138,12 +155,12 @@ return function(plugin,count,flush,home,pump)
     Notes.write=real_write;client.request=request
     assert(annotation.annotations==original_rows and plugin.ui.doc_props==original_props,'native annotation state was not restored')
     local report={result='PASS',synthetic_only=true,native_reader_menu=true,native_format_picker=true,
-        background_process=true,ui_heartbeat=true,start_snapshot=true,markdown_escaped=true,json_round_trip=true,
+        background_process=true,ui_heartbeat=true,start_snapshot=true,markdown_escaped=true,json_round_trip=true,plain_text_round_trip=true,
         native_private_fields_excluded=true,existing_export_preserved=true,exclusive_file_creation=true,
         cancellation_removes_partial=true,session_guard=true,account_cleanup=true,suspend_cleanup=true,document_cleanup=true,
         replacement_inode_preserved=true,same_second_collision_verified=true,linux_private_permissions=true,custom_cache_root_excluded=true,storage_failure_clean=true,network_calls=0}
     local file=assert(io.open(home..'/../evidence/notes-export.json','w'));file:write(client:json_encode(report));file:close()
     -- Verify the actual mock server remains reachable only after restoring HTTP.
     count('/web/book/read')
-    print('PASS: native local-notes Markdown/JSON -> background snapshot -> actual exclusive file/round trip; dismiss/session/account/suspend/close cleanup and replacement-inode guard; no export HTTP')
+    print('PASS: native local-notes Markdown/JSON/TXT -> background snapshot -> actual exclusive file/round trip; dismiss/session/account/suspend/close cleanup and replacement-inode guard; no export HTTP')
 end

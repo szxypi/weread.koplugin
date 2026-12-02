@@ -592,6 +592,16 @@ expect(value==0 and is_local and exact==0.3 and not local_progress.title and not
     'progress preparation lost precise pending progress or loaded unrelated book data')
 expect(display(legacy_progress,nil,owner_a,'51')==18 and not none and without_pending==1,
     'progress preparation lost legacy state or loaded display data without pending progress')
+local review=BookStore.load_pending_progress(scoped,'52',current_home,owner_a,true)
+expect(review.title=='Local' and review.pending_upload_account==owner_a,
+    'progress inventory did not hydrate the title and owned pending position')
+expect(BookStore.patch_reading(scoped,'53',numeric,{source_dispatch={account=owner_a,book_id='53'}}),
+    'could not prepare a standalone uncertain dispatch')
+expect(not BookStore.load_pending_progress(scoped,53,numeric,owner_a)
+    and BookStore.load_pending_progress(scoped,53,numeric,owner_a,true).source_dispatch.book_id=='53',
+    'shelf progress and the read-only dispatch inventory did not preserve their separate projections')
+expect(BookStore.patch_reading(scoped,'53',numeric,{source_dispatch=false}),
+    'could not remove the fixture dispatch')
 active=owner_b
 expect(not BookStore.load_pending_progress(scoped,'51',legacy_home,owner_b)
     and not BookStore.load_pending_progress(scoped,'book/42',index,owner_b),

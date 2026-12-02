@@ -65,6 +65,12 @@ local function matches(value,record)
         and value.epoch==record.epoch and C.same(value.metadata,record.metadata)
 end
 function M:read() return run(self,function(db,account) return read(self,db,account) end) end
+function M:peek(db,account)
+    local schema=statement(db,"SELECT type FROM sqlite_master WHERE name='native_position_write_state'")
+    if not schema then return end
+    assert(schema[1]=='table','native_position_store/schema')
+    return read(self,db,account)
+end
 function M:owns(record,phase)
     local value=self:read();return value~=nil and matches(value,record) and (phase==nil or value.phase==phase)
 end

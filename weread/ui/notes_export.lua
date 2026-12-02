@@ -97,7 +97,10 @@ function M.show(host)
         text=T(_('Export this book’s local text highlights and attached notes to:\n%1\n\nChoose a format.'),directory),
         ok_text=_('JSON'),ok_callback=choose('json'),cancel_text=_('Cancel'),
         cancel_callback=function() if host._notes_export_picker==picker then host._notes_export_picker=nil end end,
-        other_buttons={{{text=_('Markdown'),callback=choose('markdown')}}},other_buttons_first=true}
+        other_buttons={
+            {{text=_('Markdown'),callback=choose('markdown')}},
+            {{text=_('Plain text (TXT)'),callback=choose('txt')}},
+        },other_buttons_first=true}
     host._notes_export_picker=picker;UIManager:show(picker)
 end
 return M

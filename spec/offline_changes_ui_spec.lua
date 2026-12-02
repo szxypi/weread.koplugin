@@ -280,4 +280,27 @@ Changes.cancel(host)
 host=fixture();state.journal_error='finish_change';state.shelf_flag_change=shelf_journal('private','43',true)
 expect(show(host) and #state.items==4 and state.items[3].mandatory=='Make private · Needs review'
     and state.items[4].text=='Could not read saved shelf changes.','one unreadable journal hid other changes')
+
+local position_reads=0
+package.loaded['weread.lib.pending_reading_positions']={read=function(_,account)
+    assert(in_worker and account=='first','position inventory ran inline or for a changed account')
+    position_reads=position_reads+1
+    return {rows={{book_id='41',chapter_uid='7',title='Saved position',kind='pending'}},partial=true}
+end}
+host=fixture()
+expect(show(host),'could not open offline changes for the position inventory')
+menu=host._offline_changes_menu
+menu:onLeftButtonTap();menu:onLeftButtonTap()
+expect(#pending==1 and position_reads==0 and not menu._shelf_popup,'position scan blocked or repeated')
+drain()
+local positions=assert(menu._shelf_popup)
+expect(positions.title=='Pending reading positions' and #positions.item_table==2
+    and positions.item_table[1].text=='Saved position' and positions.item_table[1].mandatory=='Pending sync'
+    and not positions.item_table[2].select_enabled,'position inventory lost rows or its partial result')
+positions:onMenuChoice(positions.item_table[1])
+expect(state.info:find('Chapter ID 7',1,true) and not state.selected,'opening a saved position invoked a write or navigation')
+require('weread.ui.shelf_popup').close(menu)
+menu:onPendingReadingPositions();state.account='switched';drain()
+expect(not menu._shelf_popup and position_reads==1,'changed account received a delayed position scan')
+Changes.cancel(host)
 print('offline_changes_ui_spec: '..checks..' checks')

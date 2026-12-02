@@ -103,8 +103,34 @@ if offline then
             'offline copied annotations changed or included ambiguous text')
         if cross_chapter then assert(notes['Cross-chapter note'] and not notes['Changed selection note'],'offline cross-chapter result changed') end
     end
+    chapter(6)
+    local sync_options=plugin.settings:get('sync')
+    sync_options.pull_on_open=true
+    plugin.settings:set('sync',sync_options);plugin.settings:flush()
+    local ProgressSync=require('weread.lib.progress_sync')
+    local pull=ProgressSync._pull
+    local return_pulls=0
+    ProgressSync._pull=function(self,...)
+        local selected=Reader.instance
+        if selected and selected.document.file==path then
+            return_pulls=return_pulls+1
+        else return pull(self,...) end
+    end
+    old=reader;choose('Return to original book')
+    pump(function() return Reader.instance and Reader.instance~=old and Reader.instance.document.file==path end)
+    adopt(Reader.instance)
+    local return_location=require('weread.lib.source_context').location(doc,'page')
+    local return_member=assert(require('weread.lib.source_dom').member(doc,return_location.xpointer))
+    assert(assert(Source.document_metadata(doc,'900001',nil,return_member.render_path)).chapter_uid=='6',
+        'the copied chapter did not return to the matching original chapter')
+    assert(reader.annotation.annotations[1].page==bookmark and bytes(path)==original,'cross-chapter return changed the original')
+    local deadline=socket.gettime()+1
+    pump(function() return socket.gettime()>=deadline and not plugin.progress_sync.offline_open end)
+    ProgressSync._pull=pull
+    assert(return_pulls==0 and not plugin.progress_sync.verified,'return triggered the configured automatic pull')
     local out=assert(io.open(evidence..'/translation-book-offline.json','w'))
-    out:write(require('json').encode{result='PASS',new_process=true,correct_chapter=true,network_requests=0});out:close()
+    out:write(require('json').encode{result='PASS',new_process=true,correct_chapter=true,returned_across_chapters=true,
+        normal_open_pull_suppressed=true,network_requests=0});out:close()
     reader:onClose(false);return
 end
 chapter(2)

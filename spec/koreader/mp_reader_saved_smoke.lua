@@ -189,7 +189,7 @@ FM:showFiles(home)
 local shelf=assert(FM.instance.weread)
 local imported={book_id='MP_WXS_990084'}
 imported.cache_dir=Content.book_resolved_dir(shelf.settings,imported.book_id,imported)
-local imported_article={bookId=imported.book_id,reviewId=imported.book_id..'_saved',title='合成已导入文章'}
+local imported_article={bookId=imported.book_id,reviewId=imported.book_id..'_saved',title='合成已导入文章 CAFÉ'}
 local imported_path=save(imported,imported_article,'SYNTHETIC IMPORTED ARTICLE')
 assert(require('weread.lib.mp_link_store').add(shelf.library_db,shelf.library_db:accountKey(),
     imported.book_id,imported_article.reviewId,imported_article.title))
@@ -226,8 +226,24 @@ local function switch_account(vid)
     shelf.settings:set('cookies',{})
     assert(shelf.settings:flush())
 end
+local function start_search(source,keyword)
+    UI:forceRePaint()
+    assert(source:onLeftButtonTap())
+    local query_dialog=assert(source._shelf_popup)
+    assert(query_dialog.title==tr('Find downloaded articles'))
+    query_dialog:setInputText(keyword)
+    query_dialog.buttons[1][2].callback()
+end
+local function article_search(groups,keyword,source)
+    start_search(source or groups,keyword)
+    pump(function() return not shelf._cached_chapter_open end)
+    local results=assert(groups._shelf_popup)
+    assert(results.title==tr('Search results'))
+    return results.item_table,results
+end
 local groups,view=downloads()
 assert(groups and #groups.item_table==2,'only verified account associations should appear')
+assert(groups.title_bar_left_icon=='appbar.search','downloaded articles did not offer search')
 local by_title={}
 for index,item in ipairs(groups.item_table) do by_title[item.text]=index end
 local own_index=assert(by_title[book.title])
@@ -243,12 +259,68 @@ UI:close(UI:getTopmostVisibleWidget())
 assert(os.rename(path_b..'.missing',path_b))
 UI:close(scoped)
 assert(view._shelf_popup==groups and not groups._shelf_popup)
+local focus=groups:getFocusItem()
+local focused_index=focus and focus.idx
+local matches,results=article_search(groups,'合成　文章')
+assert(#matches==4,'cross-public-account search did not retain both same-title files or included an unavailable copy')
+local seen={}
+for _,item in ipairs(matches) do
+    seen[item.mandatory]=(seen[item.mandatory] or 0)+1
+end
+assert(seen[book.title]==3 and seen[tr('Public Account')]==1)
+matches,results=article_search(groups,'　'..tr('Public Account')..'　ＣＡＦＥ\204\129　',results)
+assert(#matches==1 and matches[1].text==imported_article.title,'Unicode terms did not match across article and account names')
+local import_row=matches[1]
+assert(os.rename(imported_path,imported_path..'.gone'))
+results:onMenuSelect(import_row)
+pump(function() return not shelf._cached_chapter_open end)
+assert(groups._shelf_popup==results and UI:getTopmostVisibleWidget().text
+    ==tr('The saved article changed or is unavailable. Reopen its article list and try again.'))
+UI:close(UI:getTopmostVisibleWidget())
+assert(os.rename(imported_path..'.gone',imported_path))
+UI:close(results)
+focus=groups:getFocusItem()
+assert(view._shelf_popup==groups and not groups._shelf_popup and (focus and focus.idx)==focused_index)
+
+local bulk={book_id='MP_WXS_990085',title='分页公众号'}
+bulk.cache_dir=Content.book_resolved_dir(shelf.settings,bulk.book_id,bulk)
+local registry=require('weread.lib.mp_saved_article_store')
+for index=1,61 do
+    local article={bookId=bulk.book_id,reviewId='batch-'..index,title='原生结果批次 '..index}
+    save(bulk,article,'SYNTHETIC BATCH ARTICLE')
+    assert(registry.record(shelf.library_db,shelf.library_db:accountKey(),bulk,article,Identity.key(bulk,article)))
+end
+matches,results=article_search(groups,'分页 原生结果')
+assert(#matches==61 and matches[61].text==tr('More results'))
+local first_batch={}
+for index=1,60 do first_batch[matches[index].text]=true end
+results:onMenuSelect(matches[61])
+pump(function() return not shelf._cached_chapter_open end)
+local later=assert(groups._shelf_popup)
+assert(later~=results and #later.item_table==2 and later.item_table[1].text==tr('Previous results')
+    and not first_batch[later.item_table[2].text],'the later search batch omitted a result or repeated an earlier one')
+later:onMenuSelect(later.item_table[1])
+pump(function() return not shelf._cached_chapter_open end)
+assert(groups._shelf_popup~=later and #groups._shelf_popup.item_table==61)
+UI:close(groups._shelf_popup)
+
+start_search(groups,'原生结果')
+assert(shelf._cached_chapter_open)
+require('weread.ui.cached_chapter_open').cancel(shelf,groups)
+assert(not shelf._cached_chapter_open and not groups._shelf_popup,'cancelled search replaced the public-account list')
 select_group(imported_index,groups,1)
 assert(shelf._mp_article_list_view.item_table[1].text==imported_article.title)
 local stale_group=groups.item_table[own_index]
+UI:close(shelf._mp_article_list_view)
+matches,results=article_search(groups,'已导入')
+local stale_result=matches[1]
+start_search(results,'同名')
 switch_account('900007')
 stale_group.callback()
-assert(not shelf._cached_chapter_open)
+pump(function() return not shelf._cached_chapter_open end)
+assert(groups._shelf_popup==results,'a result was published after the account changed')
+stale_result.callback()
+assert(not shelf._cached_chapter_open and not Reader.instance)
 local registered=require('weread.lib.mp_saved_article_store')
 local active_account=shelf.library_db:accountKey()
 assert(not registered.record(shelf.library_db,active_account,other,a,Identity.key(unowned,a)))
@@ -265,11 +337,11 @@ assert(not groups and UI:getTopmostVisibleWidget().text==tr('No public accounts 
 UI:close(UI:getTopmostVisibleWidget())
 switch_account('900000')
 groups=downloads()
-for index,item in ipairs(groups.item_table) do if item.text==tr('Public Account') then imported_index=index end end
-local import_menu=select_group(imported_index,groups,1)
-import_menu:onMenuSelect(import_menu.item_table[1])
+matches,results=article_search(groups,'已导入')
+assert(#matches==1 and matches[1].text==imported_article.title)
+results:onMenuSelect(matches[1])
 pump(function() return Reader.instance and Reader.instance.document.file==imported_path end)
 assert(requests==0)
 Reader.instance:onClose(false)
-print('PASS: native Downloaded books settings -> offline public accounts and imported articles; missing files, account switch and sign-out')
+print('PASS: native Downloaded books settings -> offline accounts and articles; cross-account-list search, pagination, cancellation and ownership')
 os.exit(0)

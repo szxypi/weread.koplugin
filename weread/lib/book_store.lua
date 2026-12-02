@@ -285,10 +285,11 @@ function BookStore.load_title(settings, book_id, index)
 end
 
 local progress_fields = {'book_id', 'bookId', 'recent_read_account', 'pending_upload_account', 'pending_upload_position'}
+local progress_review_fields = {'pending_upload_reason', 'source_dispatch'}
 
 -- Shelf progress can use the cloud snapshot without hydrating a local book
 -- whose current account checkpoint has no pending upload.
-function BookStore.load_pending_progress(settings, book_id, index, known_scope)
+function BookStore.load_pending_progress(settings, book_id, index, known_scope, review)
     local dir = resolved_dir(settings, book_id, index)
     local path, scope = scoped_path(settings, dir, known_scope)
     if path == false then return end
@@ -296,20 +297,32 @@ function BookStore.load_pending_progress(settings, book_id, index, known_scope)
     if path then
         local err
         state, err = read_scoped_state(path)
-        if err or state and type(state.pending_upload_position) ~= 'table' then return end
+        if err then return nil,review and err or nil end
+        if state and type(state.pending_upload_position) ~= 'table'
+            and not (review and state.source_dispatch) then return end
     else
         state = read_json(dir .. '/reading_state.json')
     end
-    local metadata = read_json(dir .. '/metadata.json')
+    local metadata,unreadable = read_json(dir .. '/metadata.json')
+    if review and unreadable then return nil,'invalid book metadata' end
     local book = {}
     merge_fields(book, index, progress_fields)
     merge_fields(book, metadata, progress_fields)
     if path then
         book.pending_upload_account, book.pending_upload_position = nil, nil
-        if not state then state = legacy_state(dir, metadata, scope) end
+        if not state then
+            local err
+            state,err = legacy_state(dir, metadata, scope)
+            if review and err then return nil,err end
+        end
     end
     merge_fields(book, state, progress_fields)
-    if type(book.pending_upload_position) ~= 'table' then return end
+    if review then
+        merge_fields(book,index,title_fields)
+        merge_fields(book,metadata,title_fields)
+        merge_fields(book,state,progress_review_fields)
+    end
+    if type(book.pending_upload_position) ~= 'table' and not (review and book.source_dispatch) then return end
     book.book_id = book.book_id or book.bookId or tostring(book_id)
     return book
 end
