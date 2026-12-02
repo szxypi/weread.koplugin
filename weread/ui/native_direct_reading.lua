@@ -385,7 +385,7 @@ function M.start(host,book,view,options)
         host._native_direct_worker:cancel()
         close_busy()
     end
-    local show_chapter_menu
+    local show_chapter_menu,online_filter
     local function show_resume_catalog(after_close)
         local cloud=ctx.auto_open;ctx.auto_open=nil
         local copies=ctx.copy_menu;ctx.copy_menu=nil
@@ -652,6 +652,8 @@ function M.start(host,book,view,options)
         local saved_labels=offline and require('weread.ui.native_direct_copies').labels(rows)
         local empty_title=_('Untitled chapter')
         local filter_titles=ChapterSearch.title_filter(rows,empty_title,offline)
+        local carry=offline and online_filter
+        online_filter=nil
         local current_index
         if picker then
             local row=anchor and rows[anchor.catalog_order]
@@ -773,6 +775,13 @@ function M.start(host,book,view,options)
             menu:switchItemTable(nil,items(),focus or index,nil,menu.subtitle)
             menu.itemnumber=nil
             if search=='' then unfiltered_position=nil end
+            if not offline and not picker then
+                local position=unfiltered_position
+                local first=position and rows[position.index]
+                local focused=position and position.focus and rows[position.focus]
+                online_filter=position and {query=query,first_uid=first and first.chapterUid,
+                    focus_uid=focused and focused.chapterUid}
+            end
         end
         local function search_titles()
             ChapterSearch.prompt(host,menu,search,menu_current,filter_titles,function(query,indices,title_counts)
@@ -848,7 +857,18 @@ function M.start(host,book,view,options)
             Popup.show(menu,actions)
             return true
         end
-        if initial_index then
+        if carry then
+            local first,focus
+            for index,row in ipairs(rows) do
+                local uid=row.chapterUid or row.chapter_uid
+                if not first and uid==carry.first_uid then first=index end
+                if not focus and uid==carry.focus_uid then focus=index end
+            end
+            unfiltered_position={index=first or initial_index,focus=focus}
+            ChapterSearch.submit(host,menu,carry.query,menu_current,filter_titles,function(query,indices,title_counts)
+                filter(query,nil,nil,indices,title_counts)
+            end)
+        elseif initial_index then
             if adjacent_index and rows[adjacent_index].downloadable then menu.itemnumber=adjacent_index end
             menu:onGotoPage(menu:getPageNumber(initial_index))
         end

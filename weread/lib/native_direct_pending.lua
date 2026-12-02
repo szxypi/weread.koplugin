@@ -1,6 +1,7 @@
 -- Local reminders only: never a grant to send a cloud position.
 local P=require('weread.lib.native_position_protocol')
 local Contract=require('weread.lib.native_position_contract')
+local Crypto=require('weread.lib.crypto')
 local M={MAX_RECORDS=256}
 local function pointer(value)
     return type(value)=='string' and #value>0 and #value<=4096 and not value:find('[%z%c]')
@@ -66,38 +67,78 @@ function M.display_estimates(db,ids)
     return ok and value or {}
 end
 
--- Read only display coordinates, with estimates from the exact saved reminder.
-function M.saved_positions(db)
+local resume_fields='p.book_id,p.chapter_uid,p.version,p.file_id,p.source_sha256,p.cache_key,p.copy,p.xpointer'
+local pending_rows=' FROM native_direct_offline_pending p'
+
+local function hash(value)
+    return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil
+end
+
+local function resume_record(row,max_copy)
+    local book,uid,version,copy=row[1],row[2],tonumber(row[3]),tonumber(row[7])
+    if type(book)~='string' or P.id(book)~=book or type(uid)~='string' or P.id(uid)~=uid
+        or not P.integer(version,0,2147483647) or not hash(row[4]) or not hash(row[5]) or not hash(row[6])
+        or not P.integer(copy,0,max_copy) or not pointer(row[8]) then return end
+    return {book_id=book,chapter_uid=uid,version=version,file_id=row[4],source_sha256=row[5],key=row[6],copy=copy,xpointer=row[8]}
+end
+
+local function resume_stamp(account,record)
+    return Crypto.sha256_hex(table.concat({'native-direct-offline-reminder',account,record.book_id,record.chapter_uid,
+        record.version,record.file_id,record.source_sha256,record.key,record.copy,record.xpointer},'\0'))
+end
+
+-- Project display coordinates and an opaque binding to the exact reminder.
+function M.saved_positions(db,account)
     local pending=schema(db)
     if pending=='missing' then return {} end
     assert(pending=='present','native_direct_pending/schema')
     local estimates=schema(db,display_table)
-    local fields='p.book_id,p.chapter_uid,p.version,p.file_id,p.source_sha256,p.cache_key,p.copy,p.xpointer'
-    local base=' FROM native_direct_offline_pending p'
     local invalid=estimates=='invalid'
     local rows
     if estimates=='present' then
-        local ok,joined=pcall(query,db,'SELECT '..fields..',d.percent'..base
+        local ok,joined=pcall(query,db,'SELECT '..resume_fields..',d.percent'..pending_rows
             ..' LEFT JOIN native_direct_offline_display d ON d.book_id=p.book_id AND d.file_id=p.file_id AND d.xpointer=p.xpointer'
             ..display_limit)
         if ok and #joined<=M.MAX_RECORDS then rows=joined else invalid=true end
     end
-    rows=rows or query(db,'SELECT '..fields..base..display_limit)
+    rows=rows or query(db,'SELECT '..resume_fields..pending_rows..display_limit)
     assert(#rows<=M.MAX_RECORDS,'native_direct_pending/overflow')
     local result={}
-    local function hash(value)
-        return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil
-    end
     local max_copy=require('weread.lib.native_direct_cache').MAX_COPIES-1
     for _,row in ipairs(rows) do
-        local book,uid,version,copy,estimate=row[1],row[2],tonumber(row[3]),tonumber(row[7]),tonumber(row[9])
-        if P.id(book)==book and type(book)=='string' and P.id(uid)==uid and type(uid)=='string'
-            and P.integer(version,0,2147483647) and hash(row[4]) and hash(row[5]) and hash(row[6])
-            and P.integer(copy,0,max_copy) and pointer(row[8]) then
-            result[#result+1]={book_id=book,chapter_uid=uid,percent=percentage(estimate) and estimate or nil}
+        local record=resume_record(row,max_copy)
+        if record then
+            local estimate=tonumber(row[9])
+            result[#result+1]={book_id=record.book_id,chapter_uid=record.chapter_uid,
+                percent=percentage(estimate) and estimate or nil,
+                resume_stamp=account and resume_stamp(account,record) or nil}
         else invalid=true end
     end
     return result,invalid
+end
+
+function M.resume_position(library,settings,scope,row,guard)
+    if type(row)~='table' or row.kind~='reminder' or type(row.book_id)~='string' or P.id(row.book_id)~=row.book_id
+        or type(row.chapter_uid)~='string' or P.id(row.chapter_uid)~=row.chapter_uid or not hash(row.resume_stamp)
+        or not current(library,settings,scope,guard) then return end
+    local opened,db=pcall(library.openRead,library);if not opened or not db then return end
+    local ok,result=pcall(function()
+        db:exec('PRAGMA busy_timeout=200')
+        if schema(db)~='present' then return end
+        local rows=query(db,'SELECT '..resume_fields..pending_rows..' WHERE p.book_id=? AND p.chapter_uid=?'..display_limit,
+            row.book_id,row.chapter_uid)
+        if #rows>M.MAX_RECORDS then return end
+        local account=Contract.account_key(scope.vid)
+        local max_copy=require('weread.lib.native_direct_cache').MAX_COPIES-1
+        for _,raw in ipairs(rows) do
+            local record=resume_record(raw,max_copy)
+            if record and resume_stamp(account,record)==row.resume_stamp and current(library,settings,scope,guard) then
+                return record
+            end
+        end
+    end)
+    pcall(db.close,db)
+    if ok then return result end
 end
 
 local function save_display(db,entry,xpointer,estimate)

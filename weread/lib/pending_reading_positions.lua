@@ -103,7 +103,7 @@ local function native(host,account,rows)
     end
     pcall(db.set_busy_timeout,db,200)
     local reminders_ok,reminders,invalid=pcall(function()
-        return require('weread.lib.native_direct_pending').saved_positions(db)
+        return require('weread.lib.native_direct_pending').saved_positions(db,account)
     end)
     local intent_ok,intent=pcall(function()
         return require('weread.lib.native_position_store'):new(library,host.client):peek(db,account)

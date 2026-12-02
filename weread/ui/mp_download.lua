@@ -26,7 +26,7 @@ local function dispose(job,worker)
     end
     reap()
 end
-function M.cancel(host)
+local function cancel_download(host)
     local job=host.mp_download_job;host.mp_download_job=nil
     if not job then return end
     local worker=host.mp_download_worker
@@ -36,38 +36,58 @@ function M.cancel(host)
     if job.web_request then require('weread.ui.web_renewal').cancel(host,job.web_request) end
     if job.busy and job.busy==host.busy_message then host:closeBusy() end
 end
+function M.cancel(host)
+    cancel_download(host)
+    local batch=host._mp_batch_download
+    if batch then batch.cancel() end
+end
 function M.network_disconnected(host)
+    local batch=host._mp_batch_download
+    if batch then batch.finish('offline');return end
     local job=host.mp_download_job
     if job then job.on_disconnect() end
 end
-local function failed(host,kind)
-    host:showInfo(kind=='verification' and _('WeRead may require verification for public-account access. Complete any verification on the WeRead website, or try again later. Cached articles remain available.')
-        or _('Could not download this article. Check login, network and storage, then try again. The previous cache is kept.'))
+local errors={
+    verification='WeRead may require verification for public-account access. Complete any verification on the WeRead website, or try again later. Cached articles remain available.',
+    login='WeRead login expired. Please sign in again and retry the download.',
+    rate_limited='WeRead is limiting requests. Please try again later.',
+    library='The article was downloaded, but its library record could not be saved. Please check available storage.',
+}
+function M.error_text(kind)
+    return _(errors[kind] or 'Could not download this article. Check login, network and storage, then try again. The previous cache is kept.')
 end
 function M.start(host,book,article,options)
     local source=options and options.source
-    if source and (host._mp_article_list_view~=source or host.busy_message) then return false end
+    local batch=options and options.batch
+    if source and (host._mp_article_list_view~=source or host.busy_message and not batch) then return false end
+    if batch and (host._mp_batch_download~=batch or not batch.current()) then return false end
     if not NetworkLink.available(host) then host:showOffline(_('Download article and read'));return false end
-    if not host:requireLogin(true,false) then return false end
+    if not batch and not host:requireLogin(true,false) then return false end
     if not source then host:closeWeReadUI() end
+    local function fail(kind)
+        if batch then batch.finish(kind or 'failed') else host:showInfo(M.error_text(kind)) end
+        return false
+    end
     local owner=scope(host,source)
     local captured,input=pcall(Model.capture,host.settings,book,article)
-    if not captured or not input then failed(host);return false end
+    if not captured or not input then return fail() end
     local created,stage=pcall(host.create_mp_stage or Stage.create,input.root,input.key,options)
-    if not created or not stage then failed(host);return false end
+    if not created or not stage then return fail() end
     local job={owner=owner,input=input,stage=stage,started=os.time()};host.mp_download_job=job
     local function target_current()
         local record=host.settings:get('books',{})[input.book_id]
-        return context_current(host,owner) and (type(record)~='table' or not record.cache_dir
+        return context_current(host,owner) and (not batch or batch.current()) and (type(record)~='table' or not record.cache_dir
             or record.cache_dir=='' or record.cache_dir==input.root)
     end
-    local function stop(kind) M.cancel(host);failed(host,kind) end
+    local function stop(kind) cancel_download(host);return fail(kind) end
     job.on_disconnect=function()
         if target_current() and (job.web_request or Model.matches(host.settings,input)) then stop()
         else M.cancel(host) end
     end
-    host:showBusy(_('Downloading article…\nTap or press a key to cancel.'),function() if host.mp_download_job==job then M.cancel(host) end end)
-    job.busy=host.busy_message
+    if not batch then
+        host:showBusy(_('Downloading article…\nTap or press a key to cancel.'),function() if host.mp_download_job==job then M.cancel(host) end end)
+        job.busy=host.busy_message
+    end
     if not host.mp_download_worker then
         local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{scheduler=UIManager,codec=host.client} end)
         if not ok then stop();return false end;host.mp_download_worker=worker
@@ -79,16 +99,21 @@ function M.start(host,book,article,options)
     local ok,started=pcall(host.mp_download_worker.start,host.mp_download_worker,function()
         local good,value=pcall(Model.write,host.client,input,active_stage,labels)
         if good then return value end
-        return {ok=false,kind=value=='mp_download/login' and 'login' or value=='mp_download/verification' and 'verification' or nil}
+        return {ok=false,kind=value=='mp_download/login' and 'login' or value=='mp_download/verification' and 'verification'
+            or value=='mp_download/rate_limited' and 'rate_limited' or nil}
     end,function(result)
         if host.mp_download_job~=job then return end
         local age=os.time()-job.started
         -- Refuse a concurrent book-cache move before publishing or saving a pin.
         if not target_current() or not Model.matches(host.settings,input) or age<0 or age>120 then M.cancel(host);return end
-        if (type(result)~='table' or result.ok~=true) and not NetworkLink.available(host) then job.on_disconnect();return end
-        if type(result)=='table' and result.ok~=true and result.kind=='verification' then stop('verification');return end
-        if type(result)=='table' and result.ok~=true and result.kind=='login' and not job.renew_attempted then
+        if (batch or type(result)~='table' or result.ok~=true) and not NetworkLink.available(host) then
+            if batch then batch.finish('offline') else job.on_disconnect() end
+            return
+        end
+        if type(result)=='table' and result.ok~=true and result.kind=='login'
+            and not job.renew_attempted and (not batch or not batch.renew_attempted) then
             job.renew_attempted=true
+            if batch then batch.renew_attempted=true end
             active_stage:cleanup();job.stage=nil
             local started,request=require('weread.ui.web_renewal').run(host,{is_current=function()
                 return host.mp_download_job==job and target_current()
@@ -96,8 +121,12 @@ function M.start(host,book,article,options)
             end},function(ok,reason)
                 if host.mp_download_job~=job then return end
                 if reason=='session_changed' then M.cancel(host);return end
-                if not NetworkLink.available(host) then job.on_disconnect();return end
+                if not NetworkLink.available(host) then
+                    if batch then batch.finish('offline') else job.on_disconnect() end
+                    return
+                end
                 if not ok then
+                    if batch then stop('login');return end
                     M.cancel(host);host:showInfo(require('weread.ui.web_renewal').error_text(reason));return
                 end
                 local fresh=Model.refresh_access(host.settings,input)
@@ -112,6 +141,7 @@ function M.start(host,book,article,options)
             end
             return
         end
+        if type(result)~='table' or result.ok~=true then stop(type(result)=='table' and result.kind);return end
         local committed,path=pcall(active_stage.commit,active_stage,result)
         if not committed or not path then stop();return end
         host.mp_download_job=nil
@@ -124,19 +154,21 @@ function M.start(host,book,article,options)
             host.settings:set('books',records);host.settings:flush()
         end)
         if not saved then
-            host:showInfo(_('The article was downloaded, but its library record could not be saved. Please check available storage.'))
+            fail('library')
             return
         end
         if owner.account then
             local indexed,written=pcall(require('weread.lib.mp_saved_article_store').record,
                 host.library_db,owner.account,book,article,input.key)
             if not indexed or not written then
+                if batch then fail('library');return end
                 host:openFile(path,function(reader)
                     (reader and reader.weread or host):showInfo(_('The article was downloaded, but its library record could not be saved. Please check available storage.'))
                 end)
                 return
             end
         end
+        if batch then batch.saved();return end
         require('weread.ui.mp_reader_saved').open_and_remember(host,book,article,path)
     end)
     if not ok or not started then stop();return false end

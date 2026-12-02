@@ -57,7 +57,8 @@ def main():
                                                stage.get('filtered_offline_changes') is True and
                                                stage.get('filtered_saved_positions') is True and
                                                stage.get('resumed_pending_position') is True and
-                                               stage.get('resumed_imported_pending_position') is True):
+                                               stage.get('resumed_imported_pending_position') is True and
+                                               stage.get('resumed_native_offline_reminder') is True):
                     raise ValueError('saved_positions')
             with zipfile.ZipFile(candidate) as archive:
                 for item in archive.infolist():

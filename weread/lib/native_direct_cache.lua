@@ -971,6 +971,19 @@ function M.identify(settings,account,path,current,with_snapshot,bind_rendered)
     entry.file_id=opened.file_id
     return attach_ref(entry,ref),with_snapshot and opened or nil,bind_rendered and Crypto.sha256_hex(rendered) or nil
 end
+
+-- Resolve only the copy named by the reminder, without enumerating the book.
+function M.open_reminder(settings,account,record,current)
+    if type(record)~='table' or not hash(record.key) or not NativeProtocol.integer(record.copy,0,M.MAX_COPIES-1)
+        or type(record.chapter_uid)~='string' or NativeProtocol.id(record.chapter_uid)~=record.chapter_uid then return end
+    local _,dir=existing_book_dir(settings,account,record.book_id)
+    if not dir then return end
+    local path=dir..'/'..name_of(record)..'/'..filename(record.book_id,record.chapter_uid)
+    local entry,opened=M.identify(settings,account,path,current,true)
+    if entry and entry.book_id==record.book_id and entry.chapter_uid==record.chapter_uid
+        and entry.book_version==record.version and entry.file_id==record.file_id
+        and entry.source_sha256==record.source_sha256 then return entry,opened end
+end
 local function content_key(account,book,chapter,prepared,source_files)
     local parts={'native-direct-content-v1',account,prepared.book_id,prepared.chapter_uid,
         tostring(prepared.book_version),prepared.catalog_sha256,prepared.reading_catalog_sha256,

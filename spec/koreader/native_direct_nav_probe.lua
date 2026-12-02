@@ -117,15 +117,50 @@ if disconnect then
     os.exit(0)
 end
 if catalog_choice then
-    press('chapter_list')
-    wait(function() return saved_menu() or host.message end)
-    local menu=assert(saved_menu(),host.message)
-    menu:onLeftButtonTap()
-    local actions=assert(menu._shelf_popup)
-    actions.buttons[1][1].callback()
-    wait(function() return menu._shelf_popup and menu._shelf_popup~=actions end)
-    local filter=assert(menu._shelf_popup)
-    filter:setInputText('outside');filter.buttons[1][2].callback()
+    G_reader_settings:saveSetting('items_per_page',1)
+    G_reader_settings:saveSetting('items_font_size',20)
+    local function show_catalog()
+        press('chapter_list')
+        wait(function() return saved_menu() or host.message end)
+        return assert(saved_menu(),host.message)
+    end
+    local function search(menu,value)
+        menu:onLeftButtonTap()
+        local actions=assert(menu._shelf_popup)
+        if actions.buttons[1][1].text==tr('Find chapter') then
+            actions.buttons[1][1].callback()
+            wait(function() return menu._shelf_popup and menu._shelf_popup~=actions end)
+        end
+        local filter=assert(menu._shelf_popup)
+        if value then filter:setInputText(value) end
+        filter.buttons[1][value and 2 or 1].callback()
+    end
+    local menu=show_catalog()
+    menu.itemnumber=3
+    menu:onGotoPage(3)
+    assert(menu:getFocusItem().entry.chapter_index==3)
+    search(menu,'Chapter')
+    assert(#menu.item_table==3 and menu.item_table[2].text:find('inside group',1,true))
+    local stale_row=menu.item_table[2]
+    local failure=home..'/interrupt-download'
+    local marker=assert(io.open(failure,'wb'));assert(marker:write('503'));assert(marker:close())
+    menu:onGotoPage(2);menu:onMenuSelect(stale_row)
+    wait(function() return saved_menu() and saved_menu()~=menu or host.opened or host.message end)
+    assert(os.remove(failure))
+    local alternatives=assert(saved_menu(),host.message)
+    local util=require('weread.lib.plugin_util')
+    assert(connected and menu~=alternatives and alternatives.title==tr('Saved E-Ink chapters')
+        and alternatives.subtitle==util.T(tr('Chapter filter: %1'),'Chapter')
+        and #alternatives.item_table==2 and alternatives.item_table[2].text:find('outside group',1,true)
+        and host.ui.document==document and not host.opened,'service outage lost the filter or selected a different chapter')
+    menu:onMenuSelect(stale_row)
+    assert(not host._native_direct_worker.job and saved_menu()==alternatives and not host.opened)
+    search(alternatives)
+    assert(alternatives.page==2 and alternatives:getFocusItem().entry.chapter_index==2
+        and alternatives.item_table[2].text:find('outside group',1,true),'clearing the carried filter lost the saved chapter focus')
+    alternatives:onClose()
+    menu=show_catalog()
+    search(menu,'outside')
     assert(#menu.item_table==1 and menu.item_table[1].chapter_index==3,'title filter did not identify the saved target')
     local row=menu.item_table[1]
     local ref=input.last:gsub('[^/]+$','catalog.txt')
@@ -142,7 +177,8 @@ if catalog_choice then
     local opened=assert(require('document/documentregistry'):openDocument(host.opened))
     assert(opened:loadDocument());opened:setFontFace('Noto Sans');opened:render()
     assert(assert(opened:findAllText('Chapter 39 native marker',false,0,8,false,0))[1]);opened:close()
-    print('WEREAD_DIRECT_NAV_RESULT='..json.encode({ok=true,mode=input.mode,path=host.opened,network_blocked=true}))
+    print('WEREAD_DIRECT_NAV_RESULT='..json.encode({ok=true,mode=input.mode,path=host.opened,network_blocked=true,
+        filter_survived_outage=true}))
     os.exit(0)
 end
 if input.mode=='gap_online' then

@@ -321,11 +321,22 @@ local ok,reason=pcall(function()
         expect(require('weread.lib.book_store').patch_reading(foreign,'44',settings:get_book_indexes()['44'],{
             pending_upload_account=other,pending_upload_position=position('44','13',91)}))
         local scope=settings:get_auth_scope()
-        local entry={owner=require('weread.lib.crypto').sha256_hex('native-direct-account\0'..scope.vid),
-            book_id='42',chapter_uid='12',book_version=7,chapter_idx=1,title='合成其他书',missing_images=0,
-            text_digest=string.rep('b',64),source_sha256=string.rep('c',64),key=string.rep('d',64),copy=0,file_id=string.rep('a',64)}
-        expect(require('weread.lib.native_direct_pending').save(plugin.library_db,settings,scope,entry,
-            '/fixture-private-pointer',function() return true end,nil,23.5))
+        local sha256=require('weread.lib.crypto').sha256_hex
+        local cache=require('weread.lib.native_direct_cache')
+        local current=function() return settings:auth_scope_matches(scope) end
+        local digest=sha256('synthetic offline reminder catalog')
+        local archive=assert(cache.publish(settings,scope.vid,{book_id='42',title='合成其他书',author='合成作者'},
+            {chapterUid='12',chapterIdx=1,title='本机提醒章节'},
+            {book_id='42',chapter_uid='12',book_version=7,catalog_sha256=digest,reading_catalog_sha256=digest,
+                source_sha256=sha256(raw),source_channel='eink',coordinate_source_authoritative=false,
+                missing_images=0,xhtml=raw,css='',assets={}},current))
+        local cre=require('document/credocument'):engineInit()
+        local doc=cre.newDocView(600,800,0)
+        expect(doc:loadDocument(archive.path,false))
+        local pointer=doc:getNormalizedXPointer('/body/DocFragment[1]/body/p[73]/text().0')
+        expect(pointer and doc:isXPointerInDocument(pointer))
+        expect(require('weread.lib.native_direct_pending').save(plugin.library_db,settings,scope,archive.saved_entry,
+            pointer,current,nil,23.5))
         local point={book_id='41',chapter_uid='3',chapter_idx=3,chapter_offset=12,raw_percent=17.5,summary='fixture-private-summary'}
         local store=require('weread.lib.native_position_store'):new(plugin.library_db,plugin.client)
         expect(store:begin({book_id='41',before=point,desired=point,counts={readingTime=10,recordReadingTime=20,ttsTime=0},
@@ -384,8 +395,9 @@ local ok,reason=pcall(function()
         expect(#list.item_table==1 and list.item_table[1].position.book_id=='42')
         selected=list.item_table[1]
         list:onMenuSelect(assert(selected))
-        expect(notices[#notices]:find(tr('This E-Ink reading position is saved as a local reminder.'),1,true)~=nil)
-        close_notice();UI:close(list)
+        expect(list._shelf_popup.ok_text==tr('Continue reading offline')
+            and list._shelf_popup.text:find(tr('This E-Ink reading position is saved as a local reminder.'),1,true)~=nil)
+        require('weread.ui.shelf_popup').close(list);UI:close(list)
         expect(not changes._shelf_popup and plugin._offline_changes_menu==changes)
         count=#notices
         list:onMenuSelect(selected)
@@ -490,6 +502,107 @@ local ok,reason=pcall(function()
         expect(state().requests==requests)
         report[report_field]=true
     end
+    local function verify_native_resume()
+        report.phase='resuming_native_reminder'
+        local Reader=require('apps/reader/readerui')
+        local Store=require('weread.lib.native_direct_pending')
+        local Cache=require('weread.lib.native_direct_cache')
+        local Popup=require('weread.ui.shelf_popup')
+        local settings=plugin.settings
+        local scope=settings:get_auth_scope()
+        local live=function() return settings:auth_scope_matches(scope) end
+        local requests=state().requests
+        local intent_store=require('weread.lib.native_position_store'):new(plugin.library_db,plugin.client)
+        local intent=assert(intent_store:read())
+        local function prompt(host)
+            expect(Changes.show(host))
+            local changes=assert(host._offline_changes_menu)
+            wait(function() return not changes._offline_worker end)
+            changes:onLeftButtonHold()
+            wait(function() return not changes._offline_worker end)
+            local list=assert(changes._shelf_popup)
+            submit_search(search_key(list),'４２')
+            local item=assert(list.item_table[1])
+            expect(#list.item_table==1 and item.position.book_id=='42' and item.position.kind=='reminder'
+                and not item.position.xpointer and not item.position.file_id)
+            list:onMenuSelect(item)
+            local dialog=assert(list._shelf_popup)
+            expect(dialog.ok_text==tr('Continue reading offline'))
+            return dialog,item.position
+        end
+        local dialog,projected=prompt(plugin)
+        local record=assert(Store.resume_position(plugin.library_db,settings,scope,projected,live))
+        local entry,file=Cache.open_reminder(settings,scope.vid,record,live)
+        expect(entry and file)
+        local path=file.path
+        expect(os.rename(path,path..'.missing'))
+        dialog.ok_callback()
+        wait(function() return not plugin._cached_chapter_open end)
+        expect(not Reader.instance and notices[#notices]==tr('The saved offline position changed. Please open it again.'))
+        close_notice()
+        expect(os.rename(path..'.missing',path))
+        expect(Store.save(plugin.library_db,settings,scope,entry,'/body/not_a_valid_pointer.0',live,record,23.5))
+        local invalid=assert(Store.read(plugin.library_db,settings,scope,entry,live))
+        dialog=prompt(plugin);dialog.ok_callback()
+        wait(function() return not plugin._cached_chapter_open end)
+        expect(not Reader.instance and notices[#notices]==tr('The saved offline position changed. Please open it again.'))
+        close_notice()
+        dialog=prompt(plugin)
+        expect(Store.save(plugin.library_db,settings,scope,entry,record.xpointer,live,invalid,23.5))
+        dialog.ok_callback()
+        wait(function() return not plugin._cached_chapter_open end)
+        expect(not Reader.instance and notices[#notices]==tr('The saved offline position changed. Please open it again.'))
+        close_notice()
+        dialog=prompt(plugin)
+        local old_menu=assert(plugin._offline_changes_menu._shelf_popup)
+        Popup.close(old_menu)
+        dialog.ok_callback()
+        expect(not Reader.instance and not plugin._cached_chapter_open)
+        local original_path=home..'/synthetic-other-document.html'
+        local other_file=assert(io.open(original_path,'wb'))
+        assert(other_file:write('<html><body>'..string.rep('<p>独立阅读文档</p>',160)..'</body></html>'))
+        assert(other_file:close())
+        plugin:openFile(original_path)
+        wait(function() return Reader.instance and Reader.instance.document.file==original_path end)
+        local original_reader=assert(Reader.instance)
+        original_reader.rolling:onGotoPage(2);tick()
+        local original_page=original_reader:getCurrentPage()
+        expect(Store.save(plugin.library_db,settings,scope,entry,'/body/not_a_valid_pointer.0',live,record,23.5))
+        invalid=assert(Store.read(plugin.library_db,settings,scope,entry,live))
+        dialog=prompt(original_reader.weread);dialog.ok_callback()
+        wait(function() return not original_reader.weread._cached_chapter_open end)
+        expect(Reader.instance==original_reader and original_reader:getCurrentPage()==original_page)
+        close_notice()
+        expect(Store.save(plugin.library_db,settings,scope,entry,record.xpointer,live,invalid,23.5))
+        dialog=prompt(original_reader.weread)
+        dialog.ok_callback()
+        local function at_reminder()
+            local current=Reader.instance
+            return current and current.document.file==path and current.document:isXPointerInCurrentPage(record.xpointer)
+        end
+        wait(at_reminder)
+        local opened=assert(Reader.instance)
+        local active=assert(opened.weread)
+        expect(opened:getCurrentPage()>1 and state().requests==requests)
+        opened.rolling:onGotoPage(1);tick()
+        expect(not at_reminder())
+        local first_page=opened:getCurrentPage()
+        expect(Store.save(plugin.library_db,settings,scope,entry,'/body/not_a_valid_pointer.0',live,record,23.5))
+        invalid=assert(Store.read(plugin.library_db,settings,scope,entry,live))
+        dialog=prompt(active);dialog.ok_callback()
+        wait(function() return not active._cached_chapter_open end)
+        expect(Reader.instance==opened and opened:getCurrentPage()==first_page)
+        close_notice()
+        expect(Store.save(plugin.library_db,settings,scope,entry,record.xpointer,live,invalid,23.5))
+        dialog=prompt(active)
+        dialog.ok_callback();wait(at_reminder)
+        expect(Reader.instance==opened and state().requests==requests)
+        opened:onClose();wait(function() return not Reader.instance end)
+        expect(assert(Store.read(plugin.library_db,settings,scope,entry,live)).xpointer==record.xpointer)
+        local after=assert(intent_store:read())
+        expect(after.revision==intent.revision and after.phase==intent.phase and state().requests==requests)
+        report.resumed_native_offline_reminder=true
+    end
     if stage=='3' then
         report.phase='saving_offline'
         expect(flag:finish(assert(flag:read()),'pending'))
@@ -569,6 +682,7 @@ local ok,reason=pcall(function()
         expect(not reading_queue:get('CB_abc') and journal:read().phase=='idle')
         verify_resume('41','7','resumed_pending_position')
         verify_resume('CB_resume','10','resumed_imported_pending_position')
+        verify_native_resume()
         local saved=state()
         expect(saved.posts==before.posts+1 and saved.forbidden==0)
         report.outage_request_retained_and_confirmed=true

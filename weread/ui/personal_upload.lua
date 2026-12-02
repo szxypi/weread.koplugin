@@ -98,10 +98,12 @@ local function start(host,ctx,input)
                     or _('The uploaded book was found, but the local confirmation could not be saved. Check the pending record.')
                 if finished then
                     host:applyShelfSnapshot(result.snapshot.books,result.snapshot.archive)
+                    local ok,linked=pcall(function() return require('weread.lib.personal_original').remember(host,result.book_id,input) end)
                     if input.name:lower():match('%.pdf$') then
-                        local ok,linked=pcall(function() return require('weread.lib.personal_original').remember(host,result.book_id,input) end)
                         notice=ok and linked and _('Book uploaded. Its original PDF is available in book details for local reading without cloud sync.')
                             or _('Book uploaded, but its original PDF could not be linked for local reading.')
+                    elseif ok and linked then
+                        notice=_('Book uploaded. Its original file is available for local reading in book details.')
                     end
                 end
                 M.cancel(host);host:showInfo(notice)

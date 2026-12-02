@@ -6,8 +6,8 @@ package.preload['ui/widget/pathchooser']=function() return {new=function(_self,v
 package.preload['ffi/util']=function() return {template=function(text,value) return (text:gsub('%%1',value)) end} end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(text) return text end} end
 package.preload['weread.lib.personal_upload']=function() return {
-    accepts_name=function(name) return type(name)=='string' and name:lower():match('%.pdf$')~=nil end,
-    capture=function(path) if not state.invalid then return {path=path,name='selected.pdf'} end end,
+    accepts_name=function(name) return type(name)=='string' and (name:lower():match('%.pdf$') or name:lower():match('%.epub$'))~=nil end,
+    capture=function(path) if not state.invalid then return {path=path,name=path:match('[^/]+$')} end end,
 } end
 package.preload['weread.lib.personal_original']=function() return {remember=function(_host,id,input)
     state.writes=state.writes+1;state.link={id=id,path=input.path};return not state.fail_save end,
@@ -27,8 +27,8 @@ local function fixture()
 end
 local host,book,view=fixture();expect(M.start(host,book,view),'chooser did not open')
 local chooser=host._personal_original_attach.chooser
-expect(chooser.file_filter('book.PDF') and not chooser.file_filter('book.txt'),'PDF-only filter incorrect')
-chooser.onConfirm('/books/selected.pdf');local dialog=host._personal_original_attach.dialog
+expect(chooser.file_filter('book.PDF') and chooser.file_filter('book.epub') and not chooser.file_filter('book.exe'),'format filter incorrect')
+chooser.onConfirm('/books/selected.epub');local dialog=host._personal_original_attach.dialog
 expect(dialog.text:find('cannot verify',1,true) and dialog.text:find('does not sync',1,true),'manual association lacks matching and sync guidance')
 dialog.ok_callback();expect(state.writes==1 and state.link.id=='CB_old' and state.refreshed==book and state.notice:find('will not sync',1,true),'confirmed local association failed')
 host,book,view=fixture();M.start(host,book,view);host._personal_original_attach.chooser.onConfirm('/books/a.pdf')
@@ -58,4 +58,4 @@ host,book,view=fixture();state.expected={path='/books/a.pdf'};M.forget(host,book
 state.account='two';host._personal_original_attach.dialog.ok_callback();expect(not state.removed,'stale account unlinked association')
 host,book,view=fixture();state.expected={path='/books/a.pdf'};M.forget(host,book,view,state.expected)
 host._personal_original_attach.dialog.ok_callback();expect(state.removed and state.refreshed==book,'confirmed unlink did not refresh')
-print('PASS: manual local PDF association UI ('..checks..' checks)')
+print('PASS: manual local original association UI ('..checks..' checks)')

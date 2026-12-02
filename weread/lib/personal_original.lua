@@ -1,4 +1,4 @@
--- Associate a confirmed personal PDF upload with its original local file.
+-- Associate a personal book with its original local file.
 -- These account-scoped records are local-only; they never enable cloud sync.
 local Model=require('weread.lib.personal_upload')
 local Read=require('weread.lib.read_access')
@@ -22,6 +22,8 @@ function M.take(path)
 end
 local function key(id)
     id=Read.display_book_id(id)
+    -- Keep the existing account-local key so a PDF association can be replaced
+    -- by another format or unlinked without copying the old record.
     return id and 'personal_original_pdf:'..id or nil
 end
 local function inside(path,dir)
@@ -38,7 +40,9 @@ function M.local_only_path(settings,path)
     for id,book in pairs(books) do
         if type(book)=='table' then
             local ok,dir=pcall(Content.book_resolved_dir,settings,id,book)
-            if not ok or type(dir)~='string' or inside(path,dir) or path==book.cached_file then return false end
+            if not ok or type(dir)~='string' or inside(path,dir) or path==book.cached_file or path==book.cached_full_book then
+                return false
+            end
         end
     end
     return true
@@ -54,8 +58,8 @@ local function matches(input)
 end
 function M.remember(host,id,input)
     local name=key(id);local account=owner(host)
-    if not name or not account or type(input)~='table' or type(input.name)~='string'
-        or not input.name:lower():match('%.pdf$') or not M.local_only_path(host.settings,input.path)
+    if not name or not account or type(input)~='table' or not Model.accepts_name(input.name)
+        or not M.local_only_path(host.settings,input.path)
         or not matches(input) then return false end
     local info=input.identity
     if type(info)~='table' or type(info.dev)~='number' or type(info.ino)~='number'
@@ -74,7 +78,7 @@ function M.snapshot(host,id)
     if not name or not account then return nil end
     local ok,data=pcall(host.library_db.getProfileState,host.library_db,name)
     if not ok or type(data)~='table' or type(data.path)~='string' or type(data.identity)~='table'
-        or not data.path:lower():match('%.pdf$') or account~=owner(host) then return nil end
+        or not Model.accepts_name(data.path:match('[^/]+$')) or account~=owner(host) then return nil end
     return data
 end
 function M.forget(host,id,expected)
@@ -83,11 +87,24 @@ function M.forget(host,id,expected)
     local ok,removed=pcall(host.library_db.deleteProfileStateIf,host.library_db,name,expected)
     return ok and removed==true and account==owner(host)
 end
-function M.resolve(host,id)
+local function same_original(record,file)
+    local saved,current=record.identity,file.identity
+    -- KOReader updates the access time on open, which also changes ctime.
+    return record.path==file.path and saved and current and saved.mode=='file' and current.mode=='file'
+        and saved.dev==current.dev and saved.ino==current.ino and saved.size==current.size
+        and saved.modification==current.modification
+end
+function M.resolve(host,id,expected)
     local account=owner(host);local data=M.snapshot(host,id)
     if not account or not data or not M.local_only_path(host.settings,data.path) then return nil end
     local captured,current=pcall(Model.capture,data.path)
-    if not captured or not current or not matches(data) or account~=owner(host) then return nil end
+    if not captured or not current or not same_original(data,current) or expected and not same_original(expected,current)
+        or account~=owner(host) then return nil end
     return data.path
+end
+function M.open(host,path)
+    if not M.arm(path) then return end
+    local opened,err=pcall(require('weread.lib.local_export').open,host,path)
+    if not opened then M.disarm(path);error(err,0) end
 end
 return M

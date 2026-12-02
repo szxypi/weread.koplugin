@@ -11,6 +11,74 @@ for _,entry in ipairs(Loader:_discover()) do if entry.name=='weread' then Loader
 assert(#Loader.enabled_plugins==1)
 local UI=require('ui/uimanager');UI:setRunForeverMode();UI:setInputTimeout(0)
 local FM=require('apps/filemanager/filemanager');FM:showFiles(home);local plugin=assert(FM.instance.weread)
+local socket=require('socket');local function pump(test)
+    local deadline=socket.gettime()+40
+    repeat UI:shiftScheduledTasksBy(-1e9);UI:setInputTimeout(0);UI:handleInput();if test() then return end
+        assert(socket.gettime()<deadline,'native upload or original reading deadline');socket.sleep(.01) until false
+end
+local function open_epub_original(host,reopen)
+    local original=require('weread.lib.personal_original')
+    local tr=require('weread.lib.i18n').tr
+    local path=home..'/LocalOriginal.epub'
+    local book={book_id='CB_originalfixture',title='本机 EPUB 测试',chapters={}}
+    local function menu_action(name)
+        for _,row in ipairs(assert(host._book_detail_view).data.actions) do
+            if row.text==tr(name) then return row.callback end
+        end
+        error('missing local original action: '..name)
+    end
+    local function requests()
+        local body,status=require('socket.http').request(host.settings.mock_endpoint..'/__state')
+        assert(status==200)
+        local total=0
+        for _,row in ipairs(host.client:json_decode(body).totals) do
+            if row.path~='/__state' then total=total+row.count end
+        end
+        return total
+    end
+    host.isNetworkConnected=function() return false end
+    host.isNetworkOnline=host.isNetworkConnected
+    host:closeWeReadUI()
+    local count=requests()
+    host:showBookMenu(book)
+    if not reopen then
+        menu_action('Choose or change local original')()
+        local chooser=assert(host._personal_original_attach.chooser)
+        chooser:onMenuHold({path=path});assert(chooser.button_dialog).buttons[1][2].callback()
+        pump(function() return host._personal_original_attach and host._personal_original_attach.dialog end)
+        host._personal_original_attach.dialog.ok_callback()
+        local info=UI:getTopmostVisibleWidget()
+        if info and info.text then UI:close(info) end
+    end
+    assert(original.resolve(host,book.book_id)==path,'linked local EPUB was not saved')
+    local before=host.settings:get('read_report')
+    local armed={};for k,v in pairs(before) do armed[k]=v end
+    armed.enabled,armed.mode,armed.book_id,armed.report_on_open=true,'manual','CB_uploadtest',false
+    host.settings:set('read_report',armed);host.settings:flush()
+    local Updater=require('weread.ui.updater')
+    local update=Updater.schedule_auto_check
+    Updater.schedule_auto_check=function() error('linked local EPUB scheduled an update check') end
+    menu_action('Read original file (local only, no cloud sync)')()
+    local Reader=require('apps/reader/readerui')
+    pump(function() return Reader.instance and Reader.instance.document and Reader.instance.document.file==path end)
+    Updater.schedule_auto_check=update
+    local reader=Reader.instance;local active=assert(reader.weread)
+    assert(active._personal_original_local_only==path and not active:detectWeReadBook()
+        and not active.read_report.task and not active._startup_shelf_sync,'local EPUB gained cloud background work')
+    assert(reader.document:getPageCount()>3,'local EPUB did not paginate')
+    if reopen then
+        assert(reader.document:getCurrentPage()==3,'fresh process did not restore the local page')
+    else
+        reader.rolling:onGotoPage(3)
+        assert(reader.document:getCurrentPage()==3,'original did not enter the native third page')
+    end
+    active.settings:set('read_report',before);active.settings:flush()
+    reader:onClose()
+    assert(count==requests(),'opening the local original made a network request')
+    print(reopen and 'PASS: linked local EPUB reopened in a fresh offline ReaderUI at its saved page'
+        or 'PASS: linked local EPUB opened from book details; native paging and no network requests')
+end
+if os.getenv('WEREAD_REOPEN_PERSONAL_ORIGINAL')=='1' then open_epub_original(plugin,true);return end
 local login=require('weread.lib.qr_login'):new({},plugin.client,plugin.settings);login.login_cookies={wr_fp='1234567890'}
 login:_complete_protocol({succeed=true,webLoginVid='900000',accessToken='mock-web-access'},login.generation)
 local scope=assert(plugin.settings:get_auth_scope())
@@ -18,11 +86,6 @@ assert(require('weread.lib.native_credentials'):new(plugin.settings):save({vid=s
     refreshToken='mock-native-refresh',deviceId='eink334691225'..string.rep('1',19)},scope,0,0))
 local path=home..'/SyntheticUpload.txt';local content='Synthetic upload for KOReader.\n'
 local f=assert(io.open(path,'wb'));assert(f:write(content));f:close()
-local socket=require('socket');local function pump(test)
-    local deadline=socket.gettime()+40
-    repeat UI:shiftScheduledTasksBy(-1e9);UI:setInputTimeout(0);UI:handleInput();if test() then return end
-        assert(socket.gettime()<deadline,'native upload deadline');socket.sleep(.01) until false
-end
 local Module=require('weread.ui.personal_upload');local Journal=require('weread.lib.personal_upload_journal')
 local function close_info()
     local top=UI:getTopmostVisibleWidget();if top and top~=FM.instance and top.text then UI:close(top) end
@@ -85,7 +148,7 @@ assert(original.resolve(reopened,'CB_uploadpdf')==path,'new database instance lo
 close_info();plugin:showBookMenu{book_id='CB_previous',title='合成旧书',chapters={}}
 local previous=assert(plugin._book_detail_view);local choose_original
 for _,row in ipairs(previous.data.actions or {}) do
-    if row.text==require('weread.lib.i18n').tr('Choose or change local PDF') then choose_original=row end
+    if row.text==require('weread.lib.i18n').tr('Choose or change local original') then choose_original=row end
 end
 assert(choose_original and not original.resolve(plugin,'CB_previous'),'old book unexpectedly linked')
 local function manual_confirm()
@@ -106,7 +169,7 @@ assert(not plugin.library_db:deleteProfileStateIf(record_key,previous_record),'s
 assert(original.snapshot(plugin,'CB_previous').identity.ino==1 and plugin.library_db:putProfileState(record_key,previous_record))
 close_info();local linked=assert(plugin._book_detail_view);local unlink
 for _,row in ipairs(linked.data.actions or {}) do
-    if row.text==require('weread.lib.i18n').tr('Remove local PDF association') then unlink=row end
+    if row.text==require('weread.lib.i18n').tr('Remove local file association') then unlink=row end
 end
 assert(unlink);unlink.callback();local unlink_dialog=assert(plugin._personal_original_attach.dialog)
 assert(unlink_dialog.text:find('原文件和云端书籍都会保留',1,true));unlink_dialog.cancel_callback()
@@ -135,3 +198,4 @@ assert(os.rename(path,path..'.moved'));local replacement=assert(io.open(path,'wb
 assert(not original.resolve(reopened,'CB_uploadpdf'),'replaced local file retained an old association')
 os.remove(path);assert(os.rename(path..'.moved',path))
 print('PASS: native chooser, upload, explicit review and plugin original PDF reader without cloud binding')
+open_epub_original(active,false)

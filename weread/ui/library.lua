@@ -2064,30 +2064,29 @@ function M:showBookMenu(book, options)
     local original_account=self.library_db and self.library_db.accountKey and self.library_db:accountKey()
     local original_session=self._reader_session_gen
     if type(book_id)=='string' and book_id:match('^CB_[A-Za-z0-9]+$') and original_account then
-        actions[#actions+1]={text=_('Choose or change local PDF'),callback=self:safeCallback(_('Choose a local PDF'),function()
+        actions[#actions+1]={text=_('Choose or change local original'),callback=self:safeCallback(_('Choose a local original'),function()
             if self._book_detail_view==view and original_account==self.library_db:accountKey()
                 and original_session==self._reader_session_gen then require('weread.ui.personal_original').start(self,book,view) end
         end)}
     end
     local original_record=original.snapshot(self,tostring(book_id))
     if original_record and original_account then
-        actions[#actions+1]={text=_('Remove local PDF association'),callback=self:safeCallback(_('Remove association'),function()
+        actions[#actions+1]={text=_('Remove local file association'),callback=self:safeCallback(_('Remove association'),function()
             if self._book_detail_view==view and original_account==self.library_db:accountKey()
                 and original_session==self._reader_session_gen then
                 require('weread.ui.personal_original').forget(self,book,view,original_record)
             end
         end)}
     end
-    if original.resolve(self,tostring(book_id)) then
-        actions[#actions+1]={text=_('Read original PDF (local only, no cloud sync)'),
-            callback=self:safeCallback(_('Read original PDF'),function()
+    if original_record and original.resolve(self,tostring(book_id),original_record) then
+        local pdf=original_record.path:lower():match('%.pdf$')
+        actions[#actions+1]={text=_(pdf and 'Read original PDF (local only, no cloud sync)' or 'Read original file (local only, no cloud sync)'),
+            callback=self:safeCallback(_('Read original file'),function()
                 if self._book_detail_view~=view or not original_account
                     or original_account~=self.library_db:accountKey() or original_session~=self._reader_session_gen then return end
-                local path=original.resolve(self,tostring(book_id))
-                if not path then self:showInfo(_('The local original PDF is unavailable or has changed.'));return end
-                if not original.arm(path) then return end
-                local opened,err=pcall(self.openFile,self,path)
-                if not opened then original.disarm(path);error(err) end
+                local path=original.resolve(self,tostring(book_id),original_record)
+                if not path then self:showInfo(_('The local original file is unavailable or has changed.'));return end
+                original.open(self,path)
             end)}
     end
     local before_native=#actions
@@ -2589,12 +2588,18 @@ function M:showMPArticleList(book, articles, reader)
     })
     self._mp_article_list_view=menu
     if menu then
+        local function refresh_items(position)
+            menu.itemnumber=position and position.focus
+            menu:switchItemTable(nil,build_items(),position and (position.focus or position.first),nil,menu.subtitle)
+            menu.itemnumber=nil
+        end
+        local function article_position()
+            local focus=menu:getFocusItem()
+            return {first=menu:getFirstVisibleItemIndex(),focus=focus and focus.entry and focus.idx}
+        end
         local function apply_filters(downloads,text)
             if downloads==downloaded_only and text==query then return end
-            local focus=menu:getFocusItem()
-            positions[downloaded_only][query=='' and 'all' or 'search']={
-                first=menu:getFirstVisibleItemIndex(),focus=focus and focus.entry and focus.idx,
-            }
+            positions[downloaded_only][query=='' and 'all' or 'search']=article_position()
             if text~=query then
                 positions[false].search,positions[true].search=nil,nil
                 query=text
@@ -2606,9 +2611,7 @@ function M:showMPArticleList(book, articles, reader)
             if downloaded_only then subtitle[#subtitle+1]=_('Only downloaded articles') end
             if query~='' then subtitle[#subtitle+1]=T(_('Search: %1'),query) end
             menu.subtitle=table.concat(subtitle,' · ')
-            menu.itemnumber=position and position.focus
-            menu:switchItemTable(nil,build_items(),position and (position.focus or position.first),nil,menu.subtitle)
-            menu.itemnumber=nil
+            refresh_items(position)
         end
         local function find_titles()
             local dialog
@@ -2650,6 +2653,19 @@ function M:showMPArticleList(book, articles, reader)
             buttons[#buttons+1]={{text=_('Find article titles'),enabled=#articles>0,callback=choose(find_titles)}}
             buttons[#buttons+1]={{text=_('Clear title search'),enabled=query~='',
                 callback=choose(function() apply_filters(downloaded_only,'') end)}}
+            if not reader then
+                buttons[#buttons+1]={{text=_('Save articles for offline reading'),enabled=not downloaded_only and #(matches or articles)>0,
+                    callback=choose(function()
+                        local candidates=articles
+                        if matches then
+                            candidates={}
+                            for _,index in ipairs(matches) do candidates[#candidates+1]=articles[index] end
+                        end
+                        local position=article_position()
+                        return require('weread.ui.mp_batch_download').choose(self,menu,book,candidates,current,
+                            function() refresh_items(position) end)
+                    end)}}
+            end
             buttons[#buttons+1]={{text=_('Cancel'),callback=choose()}}
             dialog=require('ui/widget/buttondialog'):new{title=_('Filter'),buttons=buttons}
             Popup.show(menu,dialog)
@@ -2663,7 +2679,8 @@ function M:showMPArticleList(book, articles, reader)
             local catalog=self.mp_catalog_job
             if catalog and catalog.owner.source==instance then self:cancelMPArticleCatalog() end
             local download=self.mp_download_job
-            if download and download.owner.source==instance then self:cancelMPArticleDownload() end
+            local batch=self._mp_batch_download
+            if download and download.owner.source==instance or batch and batch.source==instance then self:cancelMPArticleDownload() end
             if on_close then return on_close(instance,...) end
         end
     end

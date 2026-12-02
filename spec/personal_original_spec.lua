@@ -1,7 +1,16 @@
 package.path='./?.lua;'..package.path
-local files,account,profiles,fail_save,drop_save,changed
+local files,account,profiles,fail_save,drop_save,changed,access_touched
+local supported={epub=true,pdf=true,mobi=true,txt=true,azw3=true}
 package.preload['weread.lib.personal_upload']=function() return {
-    capture=function(path) return files[path] end,
+    accepts_name=function(name) return type(name)=='string' and supported[name:lower():match('%.(%w+)$')]==true end,
+    capture=function(path)
+        local file=files[path]
+        if not file or not (changed or access_touched) then return file end
+        local info={};for k,v in pairs(file.identity) do info[k]=v end
+        if changed then info.modification=info.modification+1 end
+        info.change=info.change+1
+        return {path=path,identity=info}
+    end,
     matches=function(input) local file=files[input.path];return file and file.identity.ino==input.identity.ino and not changed or false end,
 } end
 package.preload['weread.lib.read_access']=function() return {display_book_id=function(id) return type(id)=='string' and id:match('^CB_%w+$') and id or nil end} end
@@ -10,7 +19,7 @@ local M=require('weread.lib.personal_original')
 local checks=0
 local function expect(value,message) checks=checks+1;assert(value,message) end
 local function fixture()
-    account='one';profiles={one={},two={}};files={};fail_save=false;drop_save=false;changed=false
+    account='one';profiles={one={},two={}};files={};fail_save=false;drop_save=false;changed=false;access_touched=false
     local host={settings={cache_dir='/cache',get=function(_self,key,default) if key=='books' then return {['7']={cache_dir='/custom/book',cached_file='/other/cached.pdf'}} end;return default end},
         library_db={accountKey=function() return account end,
             putProfileState=function(_self,key,value) if fail_save then error('private') end;if not drop_save then profiles[account][key]=value end;return true end,
@@ -37,14 +46,24 @@ expect(M.remember(host,'CB_a',input),'confirmed PDF not associated')
 expect(M.resolve(host,'CB_a')==input.path,'same-account original did not resolve')
 account='two';expect(not M.resolve(host,'CB_a'),'different account saw original')
 account='one';changed=true;expect(not M.resolve(host,'CB_a'),'changed file accepted');changed=false
+access_touched=true;expect(M.resolve(host,'CB_a')==input.path,'KOReader last-read timestamp invalidated unchanged original');access_touched=false
 files[input.path]=nil;expect(not M.resolve(host,'CB_a'),'missing file accepted');files[input.path]=input
 expect(not M.remember(host,'invalid-id',input),'invalid identity accepted')
 for _,path in ipairs({'/cache/a.pdf','/custom/book/a.pdf','/other/cached.pdf'}) do
     local bad={path=path,name='a.pdf',identity=input.identity};files[path]=bad
     expect(not M.remember(host,'CB_bad',bad),'WeRead cache path accepted')
 end
-local text={path='/documents/a.txt',name='a.txt',identity=input.identity};files[text.path]=text
-expect(not M.remember(host,'CB_text',text),'non-PDF association accepted')
+local invalid={path='/documents/a.exe',name='a.exe',identity=input.identity};files[invalid.path]=invalid
+expect(not M.remember(host,'CB_invalid',invalid),'unsupported file format accepted')
+local epub={path='/documents/a.epub',name='a.epub',identity=input.identity};files[epub.path]=epub
+local pdf=M.snapshot(host,'CB_a')
+expect(M.remember(host,'CB_a',epub) and M.resolve(host,'CB_a')==epub.path,'EPUB did not replace the legacy PDF association')
+expect(not M.resolve(host,'CB_a',pdf) and not M.forget(host,'CB_a',pdf),'stale PDF action used the replacement')
+for _,format in ipairs({'mobi','txt','azw3'}) do
+    local item={path='/documents/a.'..format,name='a.'..format,identity=input.identity};files[item.path]=item
+    expect(M.remember(host,'CB_a',item) and M.resolve(host,'CB_a')==item.path,'supported local format did not resolve')
+end
+expect(M.remember(host,'CB_a',input),'PDF could not replace EPUB using the same association')
 fail_save=true;expect(not M.remember(host,'CB_save',input),'failed metadata write claimed success')
 fail_save=false;drop_save=true;expect(not M.remember(host,'CB_lost',input),'missing readback claimed a saved association')
 local old=M.snapshot(host,'CB_a');expect(old and old.path==input.path,'association snapshot unavailable')
@@ -53,4 +72,4 @@ expect(not M.forget(host,'CB_a',old) and profiles.one['personal_original_pdf:CB_
 local latest=M.snapshot(host,'CB_a');expect(M.forget(host,'CB_a',latest) and not M.snapshot(host,'CB_a') and files[input.path],'unlink did not keep local file')
 profiles.one['personal_original_pdf:CB_corrupt']={path='/documents/other.pdf',identity={}}
 expect(not M.resolve(host,'CB_corrupt'),'damaged association opened')
-print('PASS: local PDF association ('..checks..' checks)')
+print('PASS: local original association ('..checks..' checks)')

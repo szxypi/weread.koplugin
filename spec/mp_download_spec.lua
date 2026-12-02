@@ -87,11 +87,15 @@ for _,case in ipairs({{value={errCode=-2012},error='mp_download/login'},
     local ok,reason=pcall(Model.write,client,input,stage,{})
     expect(not ok and reason==case.error and #state.requests==1,'body login/verification/conflicting code classification wrong')
 end
-for _,case in ipairs({{code=401,error='mp_download/login'},{code=429,error='mp_download/unavailable'}}) do
+for _,case in ipairs({{code=401,error='mp_download/login'},{code=429,error='mp_download/rate_limited'}}) do
     settings,book,article,stage,client=fixture();state.body_status=case.code;input=assert(Model.capture(settings,book,article))
     local ok,reason=pcall(Model.write,client,input,stage,{})
     expect(not ok and reason==case.error and #state.requests==1,'HTTP login/throttle repeated before recovery')
 end
+settings,book,article,stage,client=fixture();state.image_status=429;input=assert(Model.capture(settings,book,article))
+local downloaded,reason=pcall(Model.write,client,input,stage,{})
+expect(not downloaded and reason=='mp_download/rate_limited' and state.aborted and not state.html and #state.requests==2,
+    'CDN throttle left a partial image or continued downloading')
 settings,book,article=fixture();state.no_web=true;expect(not Model.capture(settings,book,article),'gateway alone accepted for Web article')
 rawset(os,'rename',rename)
 print('PASS: readonly MP background transport ('..checks..' checks)')

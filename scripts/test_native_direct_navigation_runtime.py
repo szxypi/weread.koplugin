@@ -75,7 +75,7 @@ class Handler(fixture.Handler):
         if marker is not None and marker.is_file() and self.command == 'GET':
             if target.hostname == 'i.weread.qq.com' and target.path == '/book/chapterdownload':
                 chapter = self.server.interrupt_chapter
-                assert parse_qs(target.query).get('chapters') == [f'0,{chapter}']
+                assert parse_qs(target.query).get('chapters') == [chapter if self.server.plain_text else f'0,{chapter}']
                 self.server.chapters.append(chapter)
                 self.server.interruptions += 1
                 if marker.read_text() == '503':
@@ -170,8 +170,8 @@ def run_cases(runtime,server,candidate,selected):
                     server.hold_stage=None
                     server.resume=server.expired=False;server.resume_marker=Path(root)/'resume';server.chapters=[]
                     server.valid=True;server.leaked=False;server.image_requests=server.tar_requests=0
-                    server.interrupt_download=Path(root)/'interrupt-download' if mode in ('online','gap_online') else None
-                    server.interrupt_chapter='38' if mode=='gap_online' else '37'
+                    server.interrupt_download=Path(root)/'interrupt-download' if catalog_choice or mode in ('online','gap_online') else None
+                    server.interrupt_chapter='38' if catalog_choice or mode=='gap_online' else '37'
                     server.interruptions=0
                     server.interrupt_catalog=Path(root)/'interrupt-catalog'
                     server.catalog_interruptions=0
@@ -284,9 +284,9 @@ def run_cases(runtime,server,candidate,selected):
                             assert result['path']==saved['39'] and result['network_blocked']
                             print(f'PASS: {mode} cancelled the live request and opened a saved chapter at {width}x{height}',flush=True)
                         if catalog_choice:
-                            assert result['path']==saved['39'] and result['network_blocked']
+                            assert result['path']==saved['39'] and result['network_blocked'] and result['filter_survived_outage']
                             assert not Path(saved['39']).with_name('catalog.txt').exists()
-                            print(f'PASS: {mode} opened from the filtered catalog after disconnect at {width}x{height}',flush=True)
+                            print(f'PASS: {mode} kept the filter and focus through an outage, then opened offline at {width}x{height}',flush=True)
                         if mode=='copies':
                             assert result['path']==saved['missing_copy']
                             payload['choose']='complete'
@@ -301,8 +301,8 @@ def run_cases(runtime,server,candidate,selected):
                               'online':['37','37','38','39','37'],
                               'gap':['37','39'],'gap_online':['37','39','38','38'],'disconnect_catalog':['37','39'],
                               'disconnect_chapter':['37','39','38']}.get(mode,['37','38'])
-                    assert server.chapters==(['37','39'] if catalog_choice else expected) and server.valid and not server.leaked
-                    assert server.interruptions=={'gap_online':2,'online':1}.get(mode,0)
+                    assert server.chapters==(['37','39','38'] if catalog_choice else expected) and server.valid and not server.leaked
+                    assert server.interruptions==(1 if catalog_choice else {'gap_online':2,'online':1}.get(mode,0))
                     assert server.catalog_interruptions==int(mode in ('online','legacy','gap_online'))
 
 if __name__=='__main__':

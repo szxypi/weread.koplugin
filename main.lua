@@ -54,6 +54,11 @@ end
 function WeReadPlugin:init()
     math.randomseed(os.time())
     self.settings = Settings:new()
+    local initial_document=self.ui.document
+    local original=package.loaded['weread.lib.personal_original']
+    if initial_document and original and original.take(initial_document.file) then
+        self._personal_original_local_only=initial_document.file
+    end
     if require('device'):isKindle() then
         require('weread.lib.excerpt_firewall').cleanup(self.settings.data_dir)
     end
@@ -139,6 +144,9 @@ function WeReadPlugin:init()
         scheduler = UIManager,
         get_document = function()
             return self.ui and self.ui.document
+        end,
+        is_local_original = function(current)
+            return self._personal_original_local_only==current.file
         end,
         detect_book = function()
             return self:detectWeReadBook()
@@ -376,8 +384,7 @@ function WeReadPlugin:init()
         self.read_report:maybe_start("plugin_start")
     end
     self._reader_session_gen = 0
-    local document=self.ui.document
-    if not document or not LocalExport.kind(self.settings,document.file) then
+    if not initial_document or not self._personal_original_local_only and not LocalExport.kind(self.settings,initial_document.file) then
         self:scheduleStartupShelfSync()
         self.updater:schedule_auto_check()
     end

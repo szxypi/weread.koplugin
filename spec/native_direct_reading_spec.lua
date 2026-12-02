@@ -548,6 +548,49 @@ for _,mode in ipairs({'catalog','chapter','menu'}) do
         'disconnect did not preserve the reader and replace the online catalog with local choices')
 end
 do
+    local chapter=sample.reading_chapters[2]
+    local title,downloadable=chapter.title,chapter.downloadable
+    chapter.title,chapter.downloadable='First continuation',true
+    for _,mode in ipairs({'disconnect','service'}) do
+        host,s=reader_fixture()
+        expect(UI.start(host,{book_id='456'},host.ui,{from_reader=true,anchor=source}),
+            'could not open the online chapter catalog')
+        s.finish(1)
+        local chooser=assert(host._native_direct_reading.menu)
+        local function search(value)
+            chooser:onLeftButtonTap()
+            s.input.input=value;s.input.buttons[1][2].callback()
+        end
+        s.focus=1
+        search(mode=='disconnect' and 'first' or 'continuation')
+        local outdated_item,old_select=s.items[#s.items],s.choose
+        s.select(#s.items)
+        if mode=='disconnect' then
+            host.isNetworkConnected=function() return false end
+            UI.network_disconnected(host)
+        else
+            build_error='server_unavailable';s.finish(2)
+        end
+        s.finish(3)
+        local jobs=#s.jobs
+        if jobs==4 then s.finish(4) end
+        local local_menu=assert(host._native_direct_reading.menu)
+        expect(chooser._shelf_closed and local_menu~=chooser and s.title=='Saved E-Ink chapters'
+            and local_menu.subtitle=='Chapter filter: '..(mode=='disconnect' and 'first' or 'continuation'),
+            'replacement catalog lost its search filter: '..mode)
+        expect(#s.items==1 and (mode=='disconnect' and s.items[1].select_enabled
+            or mode=='service' and s.items[1].text=='No matching chapters.' and not s.items[1].select_enabled),
+            'replacement included unsaved matches or lost its empty state: '..mode)
+        old_select(outdated_item)
+        expect(#s.jobs==jobs and s.opened==0,'old online row reopened after fallback: '..mode)
+        local_menu:onLeftButtonTap();s.input.buttons[1][1].callback()
+        expect(s.page==1 and s.focus==1 and s.items[1].select_enabled and #s.jobs==jobs,
+            'clearing the carried search did not restore the saved chapter focus: '..mode)
+        UI.cancel(host)
+    end
+    chapter.title,chapter.downloadable=title,downloadable
+end
+do
     local recovery=require('weread.lib.native_read_recovery')
     local start,cancel=recovery.start,recovery.cancel
     local renewal,cancelled

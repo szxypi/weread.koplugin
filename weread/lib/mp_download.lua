@@ -77,7 +77,8 @@ local function body(client,input)
                     if chunk then bytes=bytes+#chunk;if bytes>Stage.MAX_HTML then overflow=true;return nil,'response_limit' end;chunks[#chunks+1]=chunk end
                     return 1
                 end})
-            if overflow or code==429 then fail() end
+            if code==429 then error('mp_download/rate_limited',0) end
+            if overflow then fail() end
             local text=table.concat(chunks)
             local login=ok and code==401
             if ok and code==200 and text:match('^%s*{') then
@@ -123,6 +124,7 @@ function M.write(client,input,stage,labels)
                 return 1
             end})
         local media,ext=Passive.mime(head)
+        if code==429 then file:abort();error('mp_download/rate_limited',0) end
         if not ok or code~=200 or failed or not media or size<1 or not stage:images_owned()
             or not file:sync() or not file:accept(size) then file:abort();fail() end
         local name=string.format('img-%04d.%s',images+1,ext)

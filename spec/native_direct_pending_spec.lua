@@ -19,9 +19,9 @@ local function estimates(ids)
     db:close()
     return values
 end
-local function positions()
+local function positions(account)
     local db=helper.connect(path)
-    local values,partial=Store.saved_positions(db)
+    local values,partial=Store.saved_positions(db,account)
     db:close()
     return values,partial
 end
@@ -34,6 +34,14 @@ assert(estimates({'42'})['42']==23.5 and next(estimates({'43'}))==nil,'estimate 
 local view=positions()
 assert(#view==1 and view[1].book_id=='42' and view[1].chapter_uid=='12' and view[1].percent==23.5
     and not view[1].xpointer and not view[1].file_id, 'inventory did not project the exact reminder and hide its source')
+local selected=positions(owner)[1]
+selected.kind='reminder'
+assert(#selected.resume_stamp==64 and not selected.xpointer and not selected.file_id)
+assert(Store.resume_position(library,settings,scope,selected,live).xpointer==first.xpointer)
+local foreign=positions('another-account')[1]
+foreign.kind='reminder'
+assert(not Store.resume_position(library,settings,scope,foreign,live),'foreign account could load a reminder')
+assert(not Store.resume_position(library,settings,scope,selected,function() return false end),'obsolete action could load a reminder')
 local cache=require('weread.lib.native_direct_cache');local original_open=cache.open
 cache.open=function() return {file_id=entry.file_id} end
 local listed={entry};assert(Store.mark(library,settings,scope,'42',listed,live) and entry.pending_offline==true,
@@ -43,6 +51,7 @@ assert(Store.mark(library,settings,scope,'42',listed,live) and not entry.pending
     'changed saved file was given a reminder')
 cache.open=original_open
 assert(Store.save(library,settings,scope,entry,'/body/p.4',live,first))
+assert(not Store.resume_position(library,settings,scope,selected,live),'old list row selected a newer reminder')
 assert(next(estimates({'42'}))==nil,'a replacement without a catalog kept the old estimate')
 assert(not positions()[1].percent,'inventory exposed a stale estimate')
 local replaced=assert(Store.read(library,settings,scope,entry,live))

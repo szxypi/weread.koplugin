@@ -140,6 +140,11 @@ test("reading a local export cannot start a manual reading report",function()
         eq(started,false,'exported document started manual reporting')
         eq(reason,case[2],'reporting did not identify the exported document')
     end
+    document.file='/books/original.epub'
+    report.is_local_original=function(current) return current.file=='/books/original.epub' end
+    local started,_,reason=report:on_reader_ready()
+    eq(started,false,'a linked local original started manual reporting')
+    eq(reason,'original_file_local_only','reporting did not identify the linked local original')
     document.file='/local/ordinary.epub'
     eq(report:on_reader_ready(),true,'manual reporting did not resume for the next ordinary document')
 end)

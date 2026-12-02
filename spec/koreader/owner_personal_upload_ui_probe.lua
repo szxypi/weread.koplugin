@@ -264,7 +264,7 @@ local ok,reason=pcall(function()
         plugin:showBookMenu{book_id=id,title='Synthetic local PDF',chapters={}}
         local detail=assert(plugin._book_detail_view);local attach
         for _i,action in ipairs(detail.data.actions or {}) do
-            if action.text==tr('Choose or change local PDF') then attach=action;break end
+            if action.text==tr('Choose or change local original') then attach=action;break end
         end
         assert(attach and not original.resolve(plugin,id))
         local function choose_local()
@@ -281,7 +281,7 @@ local ok,reason=pcall(function()
         local info=UI:getTopmostVisibleWidget();if info and info~=FM.instance and info.text then UI:close(info) end
         detail=assert(plugin._book_detail_view);local unlink
         for _i,action in ipairs(detail.data.actions or {}) do
-            if action.text==tr('Remove local PDF association') then unlink=action;break end
+            if action.text==tr('Remove local file association') then unlink=action;break end
         end
         assert(unlink);unlink.callback();local unlink_dialog=assert(plugin._personal_original_attach.dialog)
         unlink_dialog.cancel_callback();assert(original.resolve(plugin,id)==path);report.manual_unlink_cancel_safe=true
@@ -290,7 +290,7 @@ local ok,reason=pcall(function()
         info=UI:getTopmostVisibleWidget();if info and info~=FM.instance and info.text then UI:close(info) end
         detail=assert(plugin._book_detail_view);attach=nil
         for _i,action in ipairs(detail.data.actions or {}) do
-            if action.text==tr('Choose or change local PDF') then attach=action;break end
+            if action.text==tr('Choose or change local original') then attach=action;break end
         end
         assert(attach);manual_dialog=choose_local();manual_dialog.ok_callback();assert(original.resolve(plugin,id)==path)
         info=UI:getTopmostVisibleWidget();if info and info~=FM.instance and info.text then UI:close(info) end
