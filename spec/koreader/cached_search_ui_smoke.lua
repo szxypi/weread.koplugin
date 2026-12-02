@@ -25,7 +25,8 @@ local large_uid=os.getenv('WEREAD_TEST_CACHED_LARGE_UID')=='1'
 local long_full=tonumber(os.getenv('WEREAD_TEST_CACHED_LONG_FULL'))
 local sparse_full=tonumber(os.getenv('WEREAD_TEST_CACHED_SPARSE_FULL'))
 local archive_budget=os.getenv('WEREAD_TEST_CACHED_ARCHIVE_BUDGET')=='1'
-local long_catalog=long_full or sparse_full or tonumber(os.getenv('WEREAD_TEST_SEARCH_LONG_CATALOG'))
+local dense_chapters=os.getenv('WEREAD_TEST_CACHED_DENSE_CHAPTER')=='1' and 64 or nil
+local long_catalog=long_full or sparse_full or dense_chapters or tonumber(os.getenv('WEREAD_TEST_SEARCH_LONG_CATALOG'))
 local second_uid=long_catalog and tostring(long_catalog) or large_uid and '9007199254740993' or '2'
 local target_uid=incomplete and '1' or second_uid
 local imported=os.getenv('WEREAD_TEST_SEARCH_CB')=='1'
@@ -220,7 +221,7 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
         local picker=plugin._saved_chapter_menu
         local selected
         for _,item in ipairs(picker.item_table) do if item.chapter_id==second_uid then selected=item end end
-        assert(#picker.item_table==2 and selected and selected.chapter.title=='合成第二章',
+        assert(#picker.item_table==(dense_chapters or 2) and selected and selected.chapter.title=='合成第二章',
             ('saved chapter picker lost the archived title (%d rows, chapter title %s)')
                 :format(#picker.item_table,tostring(selected and selected.chapter.title)))
         local target_path=path
@@ -281,6 +282,11 @@ for i=1,2 do
         ..(limit_test and i==1 and ' quartzneedle quartzneedle' or '')
         ..(limit_test and i==2 and ' cobaltneedle cobaltneedle cobaltneedle' or '')
         ..(canonical_case~='' and (' S'..string.char(204,135,204,163)..' canonical') or '')..' distinct ending '..uid
+    if dense_chapters and i==1 then
+        local samples={text}
+        for index=1,90 do samples[index+1]=(' Passage %03d amberneedle Section %03d.'):format(index,index) end
+        text=table.concat(samples)
+    end
     local raw=txt_source and ('chapter '..uid..'\n\n    '..text) or '<html><body><p>'..text..'</p></body></html>'
     bodies[uid]=txt_source and Content.txt_to_xhtml(raw) or raw
     sources[uid]=assert(Source.capture(book,chapter,raw,txt_source and 'web_txt' or 'web_xhtml'))
@@ -294,8 +300,9 @@ if long_catalog then
         local uid=tostring(i)
         local chapter={chapterUid=uid,chapterIdx=i,title='合成章节 '..i..long_title,wordCount=1000}
         chapters[i]=chapter
-        if long_full then
-            local text=archive_budget and (' Ordinary synthetic text. '):rep(2400) or ''
+        if long_full or dense_chapters then
+            local text=archive_budget and (' Ordinary synthetic text. '):rep(2400)
+                or dense_chapters and (' Ordinary synthetic text. '):rep(270) or ''
             local raw='<html><body><p>Ordinary synthetic chapter '..uid..text..'</p></body></html>'
             bodies[uid]=raw;sources[uid]=assert(Source.capture(book,chapter,raw,'web_xhtml'))
         end
@@ -318,7 +325,7 @@ end
 book.cached_file=book.cached_chapters['1']
 if full then
     local full_sources=incomplete and {['1']=sources['1']} or sources
-    local full_chapters=long_full and chapters or {chapters[1],chapters[2]}
+    local full_chapters=(long_full or dense_chapters) and chapters or {chapters[1],chapters[2]}
     if sparse_full then full_chapters={chapters[1]} end
     if damaged or alternate_full then
         local middle=chapters[3]
@@ -537,6 +544,16 @@ if sparse_full then
         return original(...)
     end
 end
+if dense_chapters then
+    local batch_reader=Search.batch_reader
+    function Search.batch_reader(file,batch)
+        if batch[1].from>1 then
+            requests[7]=requests[7]+1
+            requests[8]=requests[8]+#batch
+        end
+        return batch_reader(file,batch)
+    end
+end
 local menu_rebuilds,busy_menu_rebuilds=0,0
 discovery_frames,max_discovery_frame=0,0
 local switch_items=owner.menu.switchItemTable
@@ -556,9 +573,9 @@ wait(function() return (owner.finished or limit_test and owner.limit) and not ow
 local search_ms=math.floor((socket.gettime()-search_start)*1000+.5)
 Client.json_decode=decode
 owner.menu.switchItemTable=switch_items
-local count=incomplete and 1 or 2
+local count=dense_chapters and 92 or incomplete and 1 or 2
 local unavailable=(no_catalog or long_full) and 0 or #chapters-2
-local checked=long_full or (limit_test and 1 or count)
+local checked=long_full or dense_chapters or (limit_test and 1 or count)
 if legacy_copies then unavailable=1 end
 if damage=='body' then unavailable,checked=1,3 end
 if alternate_full then count,unavailable,checked=4,0,4 end
@@ -718,7 +735,7 @@ if alternate_full then
 elseif full and no_catalog then
     local partial_index=incomplete or damage=='metadata'
     assert(owner.discovered and owner.discovery_incomplete==partial_index
-        and owner.queue[long_full or checked].uid==target_uid)
+        and owner.queue[checked].uid==target_uid)
     if partial_index then
         local found=false
         for _i,item in ipairs(owner.menu.item_table) do
@@ -766,6 +783,16 @@ if no_catalog then
         and saved.pending_upload_reason=='synthetic_pending' and saved.last_local_position.chapter_uid=='1')
 end
 assert(requests[0]==0,'offline cached search attempted a network request')
+if dense_chapters then
+    for index=1,count-1 do
+        local hit=owner.value[index]
+        assert(hit.chapter_uid=='1' and (index==1 or hit.offset>owner.value[index-1].offset),
+            'search skipped, repeated, or reordered a match in the dense chapter')
+    end
+    print('\nWEREAD_CACHED_DENSE_CHAPTER='..require('json').encode({
+        chapters=owner.checked,continuations=tonumber(requests[7]),
+        prefetched_chapters=tonumber(requests[8]),search_ms=search_ms}))
+end
 if sparse_full then
     assert(requests[6]==2,'search started workers for chapters absent from both EPUBs')
     print('\nWEREAD_CACHED_SPARSE_FULL='..require('json').encode({

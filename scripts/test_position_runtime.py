@@ -170,6 +170,7 @@ def main():
     parser.add_argument('--cached-long-full', action='store_true', help='Discover and search 20,000 chapters in one EPUB')
     parser.add_argument('--cached-sparse-full', action='store_true', help='Search two downloaded chapters in a 20,000-chapter catalog')
     parser.add_argument('--cached-archive-budget', action='store_true', help='Use a smaller EPUB that exceeds one batch of decompressed data')
+    parser.add_argument('--cached-dense-chapter', action='store_true', help='Measure EPUB prefetches when one chapter spans multiple search scans')
     parser.add_argument('--cached-incomplete', action='store_true')
     parser.add_argument('--cached-damaged', choices=('body', 'metadata'), help='Search an EPUB with one damaged chapter member')
     parser.add_argument('--cached-legacy-copies', action='store_true', help='Find a healthy legacy copy behind a damaged download')
@@ -228,7 +229,7 @@ def main():
     if args.search_local_restart and not args.search_local_interrupt:
         parser.error('local restart fixture requires local interruption')
     if (args.cached_signed_out or args.cached_no_catalog or args.cached_full or args.cached_incomplete
-            or args.cached_alternate_full or args.cached_sparse_full
+            or args.cached_alternate_full or args.cached_sparse_full or args.cached_dense_chapter
             or args.cached_damaged or args.cached_legacy_copies or args.cached_dual or args.cached_ignore_case or args.cached_restore_catalog
             or args.cached_limit or args.cached_large_uid) and args.probe!='cached-search':
         parser.error('cached search options require --probe cached-search')
@@ -254,6 +255,10 @@ def main():
         parser.error('--cached-long-full requires the complete cached-search EPUB fixture')
     if args.cached_archive_budget and not args.cached_long_full:
         parser.error('--cached-archive-budget requires --cached-long-full')
+    if args.cached_dense_chapter and (not args.cached_full or not args.cached_no_catalog or any((
+            args.cached_long_full, args.cached_sparse_full, args.cached_damaged, args.cached_incomplete,
+            args.cached_alternate_full, args.cached_dual, args.cached_ignore_case))):
+        parser.error('--cached-dense-chapter requires the whole EPUB without a catalog')
     if args.cached_incomplete and not args.cached_full:
         parser.error('--cached-incomplete requires --cached-full')
     if args.cached_damaged and (not args.cached_full or args.cached_incomplete or args.cached_dual or args.cached_long_full):
@@ -373,6 +378,7 @@ def main():
                                         if args.cached_long_full else '',
                                         WEREAD_TEST_CACHED_SPARSE_FULL=str(LONG_CATALOG_SIZE) if args.cached_sparse_full else '',
                                         WEREAD_TEST_CACHED_ARCHIVE_BUDGET='1' if args.cached_archive_budget else '0',
+                                        WEREAD_TEST_CACHED_DENSE_CHAPTER='1' if args.cached_dense_chapter else '0',
                                         WEREAD_TEST_CACHED_INCOMPLETE='1' if args.cached_incomplete else '0',
                                         WEREAD_TEST_CACHED_DAMAGED=args.cached_damaged or '',
                                         WEREAD_TEST_CACHED_LEGACY_COPIES='1' if args.cached_legacy_copies else '0',
@@ -574,7 +580,8 @@ def main():
                     unavailable = 1
                 if args.cached_alternate_full:
                     unavailable=0
-                assert value==dict(result='PASS',results=4 if args.cached_alternate_full else 1 if args.cached_incomplete else 2,
+                expected_results=92 if args.cached_dense_chapter else 4 if args.cached_alternate_full else 1 if args.cached_incomplete else 2
+                assert value==dict(result='PASS',results=expected_results,
                                    unavailable=unavailable,alternate_full=args.cached_alternate_full,
                                    navigation=True,cancel_resume=True,signed_out=args.cached_signed_out,
                                    imported=args.search_cb,no_catalog=args.cached_no_catalog,full=args.cached_full,
@@ -582,6 +589,13 @@ def main():
                                    ignore_ascii_case=args.cached_ignore_case,legacy_copies=args.cached_legacy_copies), 'cached search result mismatch'
                 request_log=root/'evidence/requests.jsonl'
                 assert not request_log.exists() or not request_log.read_bytes(), 'cached search made a mock request'
+                if args.cached_dense_chapter:
+                    marker=b'\nWEREAD_CACHED_DENSE_CHAPTER='
+                    assert raw.count(marker)==1
+                    metrics=json.loads(raw.split(marker,1)[1].splitlines()[0])
+                    print(json.dumps(metrics), flush=True)
+                    assert metrics['chapters']==64 and metrics['continuations']==3 and metrics['prefetched_chapters']==3, (
+                        'chapter continuations prefetched unrelated chapters')
                 if args.cached_sparse_full:
                     marker=b'\nWEREAD_CACHED_SPARSE_FULL='
                     assert raw.count(marker)==1

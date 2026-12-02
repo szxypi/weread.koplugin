@@ -409,23 +409,40 @@ end
 
 local function scan_batch(requests,room,archive,read_checkpoint)
     local reader
+    local outcome={results={}}
+    local cursor=archive and requests[1].capture_id
     if archive then
-        reader=Search.batch_reader(archive,requests)
-        if not reader then return {archive_unavailable=true} end
-    end
-    local results={}
-    local deadline=Time.now()+BATCH_TIME
-    for index,request in ipairs(requests) do
-        local result=Search.scan(request,reader,read_checkpoint)
-        results[index]=type(result)=='table' and result or {error='unavailable'}
-        if type(result)~='table' or result.error or type(result.hits)~='table' then break end
-        room=room-#result.hits
-        if room<=0 or not (result.missing==true or result.complete==true) then break end
-        if index<#requests and Time.now()>=deadline then
-            return {results=results,time_limited=true}
+        if cursor then
+            -- Defer the rest of the archive batch until the pinned chapter clears.
+            reader=Search.batch_reader(archive,{requests[1]})
+            outcome.cursor_prefetch_failed=not reader or nil
+        else
+            reader=Search.batch_reader(archive,requests)
+            if not reader then return {archive_unavailable=true} end
         end
     end
-    return {results=results}
+    local deadline=Time.now()+BATCH_TIME
+    for index,request in ipairs(requests) do
+        if cursor and index==2 then
+            local remaining={}
+            for i=2,#requests do remaining[#remaining+1]=requests[i] end
+            reader=Search.batch_reader(archive,remaining)
+            if not reader then
+                outcome.remaining_prefetch_failed=true
+                break
+            end
+        end
+        local result=Search.scan(request,reader,read_checkpoint)
+        outcome.results[index]=type(result)=='table' and result or {error='unavailable'}
+        if type(result)~='table' or result.error or type(result.hits)~='table' then break end
+        room=room-#result.hits
+        if outcome.cursor_prefetch_failed or room<=0 or not (result.missing==true or result.complete==true) then break end
+        if index<#requests and Time.now()>=deadline then
+            outcome.time_limited=true
+            break
+        end
+    end
+    return outcome
 end
 
 local function append_hits(owner,hits)
@@ -618,7 +635,7 @@ start=function(host,owner,job)
     if not owner.queue then return prepare_plan(host,owner,job) end
     local ok,worker=pcall(function()
         return owner.worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,
-            max_bytes=(owner.native and 8 or 4)*1024*1024,timeout=owner.native and 180 or nil}
+            max_bytes=(owner.native and 8 or 4)*1024*1024,timeout=owner.native and 180 or nil,fast_start=true}
     end)
     if not ok or not worker then
         stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.'));return false
@@ -694,8 +711,10 @@ start=function(host,owner,job)
         local entry=owner.queue[owner.index].archive
         local copy=entry and (entry.copy or 1)
         local archive=copy==2 and owner.alternate_full or copy and owner.full
-        local limit=job.single_scan and 1 or archive and (job.archive_batch_limits[archive] or Search.MAX_ARCHIVE_BATCH)
-            or M.MAX_SCANS_PER_WORKER
+        local archive_limit=archive and (job.archive_batch_limits[archive] or Search.MAX_ARCHIVE_BATCH)
+        local retry_cursor=archive and owner.capture_id and job.failed_cursor_prefetch==entry
+        local cursor_prefetch=archive_limit and archive_limit>1 and owner.capture_id and not retry_cursor and not job.single_scan
+        local limit=(job.single_scan or retry_cursor) and 1 or archive_limit or M.MAX_SCANS_PER_WORKER
         local last=math.min(#owner.queue,owner.index+limit-1)
         for index=owner.index,last do
             local chapter=owner.queue[index]
@@ -710,7 +729,7 @@ start=function(host,owner,job)
                 from=index==owner.index and owner.from or 1,capture_id=index==owner.index and owner.capture_id or nil,
                 ignore_ascii_case=owner.ignore_ascii_case,archive=chapter.archive}
         end
-        if #requests==1 then archive=nil end
+        if #requests==1 and not cursor_prefetch then archive=nil end
         local used=owner.next_batch and 0 or #owner.value
         local room=M.MAX_RESULTS-used
         local called,started=pcall(worker.start,worker,function()
@@ -738,11 +757,17 @@ start=function(host,owner,job)
                     failed_scan();return
                 end
             end
-            if archive and result.time_limited==true and #results < #requests then
-                -- Avoid reading the same unused members on slow devices. Keep
-                -- the original 256-chapter window for short-lived slowdowns.
-                local smaller=math.max(256,#results)
-                if smaller<limit then job.archive_batch_limits[archive]=smaller end
+            if archive then
+                if result.cursor_prefetch_failed==true then
+                    job.failed_cursor_prefetch=entry
+                elseif result.remaining_prefetch_failed==true then
+                    job.archive_batch_limits[archive]=math.max(1,math.floor((#requests-1)/2))
+                elseif result.time_limited==true and #results < #requests then
+                    -- Avoid reading the same unused members on slow devices. Keep
+                    -- the original 256-chapter window for short-lived slowdowns.
+                    local smaller=math.max(256,#results)
+                    if smaller<limit then job.archive_batch_limits[archive]=smaller end
+                end
             end
             if not owner.next_batch and #owner.value>=M.MAX_RESULTS then
                 owner.finished=not owner.overflow and not owner.queue[owner.index] and not native_pending(owner)

@@ -73,7 +73,7 @@ local worker,starts=nil,0
 local encoded_rows={}
 local defer_plan,plan_task
 package.preload['weread.lib.memory_worker']=function() return {new=function(_,options)
-    local instance={}
+    local instance={fast_start=options.fast_start}
     function instance:start(task,callback) self.task,self.callback=task,callback;worker=self;starts=starts+1;return true end
     function instance:start_stream(produce,receive,complete)
         local function run()
@@ -84,7 +84,7 @@ package.preload['weread.lib.memory_worker']=function() return {new=function(_,op
             end)
             complete(sent~=false)
         end
-        if not options.fast_start then
+        if options.max_bytes==4*1024*1024 or options.timeout==180 then
             return self:start(run,function() end)
         end
         if defer_plan then plan_task=run else run() end
@@ -459,6 +459,46 @@ expect(owner.finished and owner.checked==3 and #owner.value==3 and owner.value[3
     'known catalog did not share grouped reads across its indexed chapters')
 Cached.cancel(host)
 book.cached_chapters={}
+for _,failed_prefetch in ipairs({'none','cursor','remaining'}) do
+    local prefetched,visited={},{}
+    backend.batch_reader=function(file,requests)
+        assert(file=='/full.epub')
+        local first=requests[1]
+        prefetched[#prefetched+1]=first.chapter..':'..#requests
+        if failed_prefetch=='cursor' and first.from>1
+            or failed_prefetch=='remaining' and first.chapter=='3' then return nil end
+        return function() end
+    end
+    backend.scan=function(request,read_archive)
+        visited[#visited+1]=request.chapter..':'..request.from
+        local result=original_scan(request)
+        if request.chapter=='2' then
+            assert((request.from==1 and not request.capture_id) or request.capture_id==capture_id)
+            assert((read_archive~=nil)==(request.from==1 or failed_prefetch~='cursor'))
+            result.hits[1].offset=request.from
+            result.capture_id=capture_id
+            if request.from<3 then result.complete=false;result.next_byte=request.from+1 end
+        else
+            assert(not request.capture_id and request.from==1 and (read_archive~=nil)==(failed_prefetch=='none'))
+        end
+        return result
+    end
+    local starts_before_cursor=starts
+    owner=open(nil);worker:complete()
+    for _i=1,8 do
+        if not scheduled then break end
+        task=scheduled;scheduled=nil;task()
+        if owner.job and scheduled==nil then worker:complete() end
+    end
+    expect(owner.finished and #owner.value==4 and owner.value[4].chapter_uid=='3'
+        and table.concat(visited,',')=='2:1,2:2,2:3,3:1',
+        'archive cursor resume lost or reordered chapter results')
+    expect(table.concat(prefetched,',')==(failed_prefetch=='cursor' and '2:2,2:1' or '2:2,2:1,2:1,3:1')
+        and (failed_prefetch~='none' or starts-starts_before_cursor==4 and worker.fast_start),
+        'archive cursor prefetched unrelated chapters, retried a failed prefetch, or forked unnecessarily')
+    Cached.cancel(host)
+end
+backend.scan=original_scan
 local rejected_batches=0
 backend.batch_reader=function()
     rejected_batches=rejected_batches+1
