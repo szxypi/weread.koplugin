@@ -19,7 +19,6 @@ UI:setInputTimeout(0)
 local FM=require('apps/filemanager/filemanager')
 local Reader=require('apps/reader/readerui')
 local Original=require('weread.lib.personal_original')
-local Upload=require('weread.lib.personal_upload')
 local tr=require('weread.lib.i18n').tr
 local socket=require('socket')
 local network=require('ui/network/manager')
@@ -117,23 +116,30 @@ file_manager()
 local before=requests()
 local reopen=os.getenv('WEREAD_REOPEN_LINKED_HOME')=='1'
 local view,book
+local function detail_action(label)
+    for _,action in ipairs(assert(host._book_detail_view).data.actions) do
+        if action.text==tr(label) then return action.callback end
+    end
+    error('missing original file action: '..label)
+end
 if not reopen then
     if not use_epub then
         local file=assert(io.open(path,'wb'))
         assert(file:write(('Native home original continuation on another offline page.\n\n'):rep(180)))
         assert(file:close())
     end
-    assert(Original.remember(host,id,assert(Upload.capture(path))))
     local original_book={book_id=id,title=title,chapters={}}
     assert(host.library_db:putBook(original_book))
     host:showBookMenu(original_book)
-    local detail=assert(host._book_detail_view)
-    local open
-    for _,action in ipairs(detail.data.actions) do
-        if action.text==tr('Read original file (local only, no cloud sync)') then open=action.callback;break end
-    end
-    assert(open,'the detail view did not offer the linked original')
-    open()
+    detail_action('Choose or change local original')()
+    local chooser=assert(host._personal_original_attach.chooser)
+    chooser:onMenuHold({path=path});assert(chooser.button_dialog).buttons[1][2].callback()
+    pump(function() return host._personal_original_attach and host._personal_original_attach.dialog end,
+        'the chooser rejected a readable original')
+    host._personal_original_attach.dialog.ok_callback()
+    local notice=UI:getTopmostVisibleWidget()
+    if notice and notice.text then UI:close(notice) end
+    detail_action('Read original file (local only, no cloud sync)')()
     local reader=loaded_original()
     reader.rolling:onGotoViewRel(1)
     reader.rolling:onGotoViewRel(1)

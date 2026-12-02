@@ -7,7 +7,7 @@ package.preload['ffi/util']=function() return {template=function(text,value) ret
 package.preload['weread.lib.plugin_util']=function() return {tr=function(text) return text end} end
 package.preload['weread.lib.personal_upload']=function() return {
     accepts_name=function(name) return type(name)=='string' and (name:lower():match('%.pdf$') or name:lower():match('%.epub$'))~=nil end,
-    capture=function(path) if not state.invalid then return {path=path,name=path:match('[^/]+$')} end end,
+    capture_original=function(path) if not state.invalid then return {path=path,name=path:match('[^/]+$')} end end,
 } end
 package.preload['weread.lib.personal_original']=function() return {remember=function(_host,id,input)
     state.writes=state.writes+1;state.link={id=id,path=input.path};return not state.fail_save end,

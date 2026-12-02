@@ -3,7 +3,7 @@ local files,account,profiles,fail_save,drop_save,changed,access_touched
 local supported={epub=true,pdf=true,mobi=true,txt=true,azw3=true}
 package.preload['weread.lib.personal_upload']=function() return {
     accepts_name=function(name) return type(name)=='string' and supported[name:lower():match('%.(%w+)$')]==true end,
-    capture=function(path)
+    capture_original=function(path)
         local file=files[path]
         if not file or not (changed or access_touched) then return file end
         local info={};for k,v in pairs(file.identity) do info[k]=v end

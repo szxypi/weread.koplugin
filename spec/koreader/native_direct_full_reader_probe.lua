@@ -87,14 +87,37 @@ if input.search_recovery then
     end
     local original_bytes=read(input.second)
     write(input.second,original_bytes..'corrupt')
+    local list=cache.list
+    cache.list=function(...)
+        local rows=list(...)
+        if rows then
+            for i=1,math.floor(#rows/2) do rows[i],rows[#rows-i+1]=rows[#rows-i+1],rows[i] end
+        end
+        return rows
+    end
     local owner=search('paragraph 50')
     pump(function() return owner.finished and not owner.job end,'offline search')
+    cache.list=list
     assert(owner.checked==2 and owner.unavailable==0 and #owner.value==2
         and first.document:isXPointerInCurrentPage(anchor),'search missed a matching chapter, mixed editions or moved the page')
     assert(source.copy>0 and owner.value[1].entry.chapter_uid==source.chapter_uid and owner.value[1].entry.copy==source.copy,
         'same-chapter search chose a different copy from the one in the reader')
     assert(owner.value[2].entry.chapter_uid=='38' and owner.value[2].entry.copy==candidate.copy,
         'search did not use the intact duplicate')
+    local format=require('ffi/util').template
+    local coverage=tr('Indexed downloads cover %1 of %2 chapters in the saved catalog, with %3 still unindexed.')
+    local unavailable=tr('Chapter list unavailable; only indexed downloads were searched.')
+    assert(find_item(owner.menu,format(coverage,2,3,1)) and not find_item(owner.menu,unavailable),
+        'saved catalog did not report unique chapters and the missing download')
+    Search.cancel(host)
+    local db=assert(host.library_db:open())
+    db:exec("UPDATE native_direct_catalog_estimate SET payload='{}'")
+    db:close()
+    local fallback=search('paragraph 50')
+    pump(function() return fallback.finished and not fallback.job end,'search without a valid saved catalog')
+    assert(fallback.checked==2 and #fallback.value==2 and find_item(fallback.menu,unavailable)
+        and not find_item(fallback.menu,format(coverage,2,3,1)),
+        'corrupt catalog hid saved text or claimed unverified coverage')
     Search.cancel(host)
     write(input.second,original_bytes)
     local search_limit=Search.MAX_RESULTS;Search.MAX_RESULTS=2

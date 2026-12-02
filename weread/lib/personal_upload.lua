@@ -26,7 +26,7 @@ function M.accepts_name(name)
     local stem=name:sub(1,#name-#extension-1)
     return stem~='' and not stem:match('^%s*$')
 end
-function M.capture(path,lfs)
+function M.capture_original(path,lfs)
     if type(path)~='string' or #path>4096 or path:sub(1,1)~='/' or path:find('[%z%c]')
         or path:find('//',1,true) or Protocol.utf8_substr(path,#path+1)~=path then return nil end
     for part in path:gmatch('[^/]+') do if part=='.' or part=='..' then return nil end end
@@ -36,9 +36,13 @@ function M.capture(path,lfs)
     lfs=lfs or require('libs/libkoreader-lfs')
     local info=lfs.symlinkattributes(path)
     if type(info)~='table' or info.mode~='file' or info.dev==nil or info.ino==nil
-        or type(info.size)~='number' or info.size<1 or info.size>M.MAX_BYTES or info.size%1~=0 then return nil end
+        or type(info.size)~='number' or info.size<1 or info.size>=2^53 or info.size%1~=0 then return nil end
     return {path=path,name=name,stem=stem,size=info.size,identity={mode=info.mode,dev=info.dev,ino=info.ino,
         size=info.size,modification=info.modification,change=info.change}}
+end
+function M.capture(path,lfs)
+    local file=M.capture_original(path,lfs)
+    if file and file.size<=M.MAX_BYTES then return file end
 end
 function M.matches(input,lfs)
     if type(input)~='table' or type(input.path)~='string' then return false end
@@ -62,11 +66,33 @@ local function empty_object(client)
     if not decoded or type(value)~='table' or next(value)~=nil or not encoded or wire~='{}' then fail('invalid_object') end
     return value
 end
+function M.observation(snapshot,receipt)
+    local members=Members.members(snapshot)
+    if not members or type(receipt)~='table' then return 'unavailable' end
+    local found,others=false,{}
+    for _i,id in ipairs(members) do
+        if id==receipt.book_id then found=true else others[#others+1]=id end
+    end
+    if Members.digest(others)~=receipt.before_members_digest
+        or Members.protected(snapshot,receipt.book_id)~=receipt.protected_digest then return 'changed' end
+    return found and 'confirmed' or 'not_found'
+end
+function M.review(client,settings,selected,journal,record,guard)
+    local function current()
+        return guard() and not selected.renewal_pending and Access.matches(settings,selected) and journal:owns(selected.scope,record)
+    end
+    if not record.receipt or not current() then return {kind='unavailable'} end
+    local ok,snapshot=pcall(Members.fetch,client,settings,selected)
+    if not ok or not current() then return {kind='unavailable'} end
+    local kind=M.observation(snapshot,record.receipt)
+    if kind=='confirmed' then return {kind=kind,book_id=record.receipt.book_id,snapshot=snapshot} end
+    return {kind=kind}
+end
 function M.run(client,settings,selected,input,journal,record,guard)
     local out={kind='unavailable',put_attempted=false,notify_attempted=false}
     local function current()
         return guard() and Access.matches(settings,selected) and not selected.renewal_pending
-            and journal:owns(selected.scope,record) and M.matches(input)
+            and journal:owns(selected.scope,record) and (out.notify_attempted or M.matches(input))
     end
     if not current() then return out end
     local auth=Auth:new(client,{expected_vid=selected.scope.vid,is_current=current})
@@ -103,22 +129,22 @@ function M.run(client,settings,selected,input,journal,record,guard)
         local id=Read.display_book_id(notify.bookId)
         if Members.contains(before,id)~=false then fail('target_exists') end
         local protected=Members.protected(before,id);if not protected then fail('preflight') end
-        local expected={};for _i,value in ipairs(members) do expected[#expected+1]=value end;expected[#expected+1]=id;table.sort(expected)
-        local expected_digest=Members.digest(expected)
+        local receipt={book_id=id,before_members_digest=before_digest,protected_digest=protected}
+        if not current() then fail('changed') end
+        record=assert(journal:record_receipt(selected.scope,record,receipt),'personal_upload/receipt_storage')
         -- Larger imports can take longer to appear after a successful notify.
         -- Poll only the shelf in the cancellable worker; never resend the upload.
         local max_attempts=input.size>=100*1024*1024 and 16 or 9
         for attempt=1,max_attempts do
             if attempt>1 then require('socket').sleep(.5*(attempt-1)) end
             if not current() then fail('changed') end
-            local after=Members.fetch(client,settings,selected);local observed=assert(Members.members(after))
-            if Members.contains(after,id) and Members.digest(observed)==expected_digest and Members.protected(after,id)==protected then
-                out.kind='confirmed';out.book_id=id;out.snapshot=after
-                out.before_members_digest=before_digest;out.protected_digest=protected;return
+            local after=Members.fetch(client,settings,selected)
+            if not current() then fail('changed') end
+            local observation=M.observation(after,receipt)
+            if observation=='confirmed' then
+                out.kind='confirmed';out.book_id=id;out.snapshot=after;return
             end
-            -- Any unrelated visible change is not evidence of this operation.
-            local without={};for _i,value in ipairs(observed) do if value~=id then without[#without+1]=value end end
-            if Members.digest(without)~=before_digest or Members.protected(after,id)~=protected then fail('changed') end
+            if observation~='not_found' then fail('changed') end
         end
         fail('readback_unconfirmed')
     end)

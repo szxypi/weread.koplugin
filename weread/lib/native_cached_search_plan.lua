@@ -1,14 +1,43 @@
 -- Shared plan and cursor for bounded searches over saved E-Ink chapters.
 local Cache=require('weread.lib.native_direct_cache')
+local Catalog=require('weread.lib.native_direct_catalog_store')
 local Coordinates=require('weread.lib.source_coordinates')
 local NativeProtocol=require('weread.lib.native_position_protocol')
 local Search=require('weread.lib.native_direct_search')
 local M={}
 
+-- Read the exact saved edition in the worker. Pass only one position per
+-- indexed copy across the pipe, even when the catalog has thousands of rows.
+function M.saved_catalog(library,settings,codec,scope,anchor,rows,current)
+    if not rows then return nil end
+    local snapshot=Catalog.read_saved_catalog(library,settings,codec,scope,anchor,current)
+    if not snapshot then return nil end
+    local saved=Catalog.saved_orders(snapshot,rows)
+    local orders={}
+    for index=1,#rows do orders[index]=saved and saved[index] or false end
+    return {total=#snapshot.chapters,orders=orders}
+end
+
+local function catalog_positions(rows,catalog)
+    if type(catalog)~='table' or not NativeProtocol.integer(catalog.total,1,Catalog.MAX_CHAPTERS)
+        or type(catalog.orders)~='table' or #catalog.orders~=#rows then return nil end
+    local by_uid,by_order={},{}
+    for index,row in ipairs(rows) do
+        local order=catalog.orders[index]
+        if order~=false then
+            if not NativeProtocol.integer(order,1,catalog.total)
+                or by_uid[row.chapter_uid] and by_uid[row.chapter_uid]~=order
+                or by_order[order] and by_order[order]~=row.chapter_uid then return nil end
+            by_uid[row.chapter_uid],by_order[order]=order,row.chapter_uid
+        end
+    end
+    return by_uid
+end
+
 -- Copies with identical source text only need one search. An optional
 -- originating chapter limits the search to its edition even if its catalog
 -- reference is missing. Prefer that exact copy for same-chapter hits.
-function M.group(rows,book_id,account,anchor)
+function M.group(rows,book_id,account,anchor,saved_catalog)
     if type(rows)~='table' or #rows>Cache.MAX_ENTRIES then return nil end
     local groups,by_key={},{}
     local count=0
@@ -35,7 +64,21 @@ function M.group(rows,book_id,account,anchor)
             end
         end
     end
-    return groups
+    local positions=saved_catalog and catalog_positions(rows,saved_catalog)
+    if not positions then return groups end
+    local sort_order,indexed={},{}
+    local available=0
+    for index,chapter in ipairs(groups) do
+        local order=positions[chapter.uid]
+        sort_order[chapter]=index
+        if order and not indexed[order] then indexed[order]=true;available=available+1 end
+    end
+    table.sort(groups,function(a,b)
+        local left,right=positions[a.uid] or math.huge,positions[b.uid] or math.huge
+        if left~=right then return left<right end
+        return sort_order[a]<sort_order[b]
+    end)
+    return groups,{total=saved_catalog.total,indexed=available}
 end
 
 function M.requests(state,limit)

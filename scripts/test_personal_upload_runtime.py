@@ -47,14 +47,23 @@ def main():
                     print(log.read_text())
                     raise SystemExit(result.returncode)
 
-            smoke='personal_upload_smoke.lua'
-            probe(smoke,120)
-            probe(smoke,60,WEREAD_REOPEN_PERSONAL_ORIGINAL='1')
-            probe('downloaded_originals_probe.lua',90)
-
             def requests():
                 return {key:total for key,total in server.request_totals.items() if key[0]!='/__state'}
 
+            smoke='personal_upload_smoke.lua'
+            probe(smoke,120)
+            upload_routes=('/cos/getcredential','/synthetic/object','/cos/notify')
+            assert all(server.request_totals[(route,'')]==4 for route in upload_routes)
+            verification='personal_upload_review_smoke.lua'
+            probe(verification,90)
+            pending=requests()
+            assert all(pending[(route,'')]==5 for route in upload_routes)
+            probe(verification,60,WEREAD_PERSONAL_UPLOAD_REVIEW_REOPEN='1')
+            confirmed=requests()
+            assert confirmed==pending|{('/shelf/sync',''):pending[('/shelf/sync','')]+1}, 'verification dispatched a request beyond the single shelf GET'
+
+            probe(smoke,60,WEREAD_REOPEN_PERSONAL_ORIGINAL='1')
+            probe('downloaded_originals_probe.lua',90)
             baseline=requests()
             for extension,body in formats.items():
                 probe(smoke,60,WEREAD_LINKED_ORIGINAL_FORMAT=extension)
@@ -77,9 +86,6 @@ def main():
                     assert hashlib.file_digest(stream,'sha256').digest()==original_hash
                 with a.original_epub.open('rb') as stream:
                     assert hashlib.file_digest(stream,'sha256').digest()==original_hash
-            assert server.request_totals[('/cos/getcredential','')]==4
-            assert server.request_totals[('/synthetic/object','')]==4
-            assert server.request_totals[('/cos/notify','')]==4
             assert server.request_totals[('/web/book/read','')]==0
             assert server.request_totals[('/login','native_renewal')]==0
             print(f'PASS: native personal upload, pending recovery and offline EPUB/TXT/MOBI/AZW3 reopen; {a.width}x{a.height}')

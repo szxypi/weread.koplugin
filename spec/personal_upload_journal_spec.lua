@@ -36,12 +36,26 @@ local first=assert(journal:begin(scope,'/synthetic/file.txt',100))
 expect(journal:owns(scope,first) and first.phase=='pending','intent not read back before dispatch')
 local reopened=Journal:new(settings,codec,deps)
 expect(not reopened:begin(scope,'/synthetic/other.txt',100) and reopened:owns(scope,first),'restart or other target bypassed pending intent')
-expect(reopened:finish(scope,first) and journal:read(scope).phase=='idle','confirmed intent not completed')
+local proof={book_id='CB_synthetic42',before_members_digest=string.rep('a',64),protected_digest=string.rep('b',64)}
+expect(not journal:record_receipt(scope,first,{book_id='/synthetic/file.txt'}),'unvalidated receipt reached the journal')
+fail_file=true
+expect(not journal:record_receipt(scope,first,proof) and reopened:owns(scope,first),'failed receipt write corrupted original intent')
+fail_file=false
+local recorded=assert(journal:record_receipt(scope,first,proof))
+local actual=assert(reopened:read(scope))
+expect(recorded.receipt.book_id==proof.book_id and actual.receipt.protected_digest==proof.protected_digest
+    and not read(reopened:path(scope)):find('/synthetic/file.txt',1,true),'the persisted receipt lost its scope or stored a file path')
+expect(reopened:current_intent(scope,first).revision==actual.revision and reopened:owns(scope,actual)
+    and not reopened:owns(scope,first),'the receipt did not advance the exact pending revision')
+expect(not reopened:finish(scope,first) and not reopened:record_receipt(scope,actual,proof),
+    'a stale worker cleared the receipt or a new one replaced it')
+expect(reopened:finish(scope,actual) and journal:read(scope).phase=='idle','confirmed intent not completed')
 local second=assert(journal:begin(scope,'/synthetic/file.txt',100))
 expect(not journal:finish(scope,first) and journal:owns(scope,second),'old receipt cleared a newer attempt')
 local old_scope={vid=scope.vid,epoch=scope.epoch};scope={vid='900000',epoch=2}
 expect(not journal:finish(old_scope,second),'old login cleared a pending change')
 expect(journal:read(scope).phase=='pending' and not journal:begin(scope,'/synthetic/other.txt',100),'fresh login replayed an older pending operation')
+expect(not journal:record_receipt(scope,second,proof),'new login accepted a receipt from an older upload session')
 expect(journal:finish(scope,second),'explicit current-login resolution could not finish older pending attempt')
 for _i,kind in ipairs({'create','file','sync'}) do
     fail_create=kind=='create';fail_file=kind=='file';fail_sync=kind=='sync'

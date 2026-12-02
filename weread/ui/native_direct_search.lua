@@ -75,9 +75,15 @@ render=function(host,owner)
             items[#items+1]={text=T(_('Downloaded search results: batch %1.'),owner.show_previous and owner.batch-1 or owner.batch),
                 select_enabled=false}
         end
-        items[#items+1]={text=T(_('Downloaded search: %1 of %2 chapters checked; %3 unavailable.'),
+        items[#items+1]={text=T(_('E-Ink downloads: %1 of %2 sources checked; %3 unavailable.'),
             owner.checked,#owner.queue,owner.unavailable),select_enabled=false}
-        items[#items+1]={text=_('Chapter list unavailable; only indexed downloads were searched.'),select_enabled=false}
+        if owner.coverage then
+            local total,indexed=owner.coverage.total,owner.coverage.indexed
+            items[#items+1]={text=T(_('Indexed downloads cover %1 of %2 chapters in the saved catalog, with %3 still unindexed.'),
+                indexed,total,total-indexed),select_enabled=false}
+        elseif owner.loaded then
+            items[#items+1]={text=_('Chapter list unavailable; only indexed downloads were searched.'),select_enabled=false}
+        end
         if owner.unresolved>0 then items[#items+1]={text=_('Some matches could not be located safely and were omitted.'),select_enabled=false} end
         local values=owner.show_previous and owner.previous or owner.value
         for _,value in ipairs(values) do
@@ -126,13 +132,18 @@ start=function(host,owner)
         if not current(host,owner) then M.cancel(host);return end
         if not owner.loaded then
             local called,started=pcall(worker.start,worker,function()
-                return {rows=Cache.list(host.settings,owner.scope.vid,owner.entry.book_id,auth_current)}
+                local rows=Cache.list(host.settings,owner.scope.vid,owner.entry.book_id,auth_current)
+                return {rows=rows,catalog=Plan.saved_catalog(host.library_db,host.settings,host.client,
+                    owner.scope,owner.entry,rows,auth_current)}
             end,function(result)
                 if owner.job~=job then return end
                 if not current(host,owner) then M.cancel(host);return end
-                local queue=type(result)=='table' and Plan.group(result.rows,owner.entry.book_id,owner.scope.vid,owner.entry)
+                local queue,coverage
+                if type(result)=='table' then
+                    queue,coverage=Plan.group(result.rows,owner.entry.book_id,owner.scope.vid,owner.entry,result.catalog)
+                end
                 if not queue then stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.'));return end
-                owner.queue,owner.loaded=queue,true;later()
+                owner.queue,owner.coverage,owner.loaded=queue,coverage,true;later()
             end)
             if not called or not started then stop(host,owner);render(host,owner);host:showInfo(_('Could not search downloaded chapters.')) end
             return

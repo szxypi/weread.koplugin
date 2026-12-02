@@ -250,7 +250,40 @@ for _,with_reference in ipairs({true,false}) do
     Search.cancel(host)
 end
 one.source_catalog_sha256=nil;copy.source_catalog_sha256=nil;two.source_catalog_sha256=nil;rows=normal_rows
-owner=start();worker=workers[#workers];local callback,task=worker.callback,worker.task;account='other';callback(task())
+local Catalog=require('weread.lib.native_direct_catalog_store')
+local read_saved_catalog=Catalog.read_saved_catalog
+local snapshot={schema=3,book_id='42',version=1,digest=digest,chapters={{uid='2'},{uid='9'},{uid='1'},{uid='8'}}}
+Catalog.read_saved_catalog=function(library,settings,client,captured,entry,current)
+    assert(library==host.library_db and settings==host.settings and client==host.client
+        and captured==scope and entry==one and current())
+    return snapshot
+end
+one.source_catalog_sha256=digest;copy.source_catalog_sha256=digest;two.source_catalog_sha256=digest
+local alternate=sibling('e','alternate');alternate.source_catalog_sha256=digest;alternate.source_sha256='different'
+local damaged={book_id='42',chapter_uid='9',book_version=1,title='Damaged',source_sha256='d',key='g',
+    source_catalog_sha256=digest}
+rows={copy,one,alternate,damaged,two,different}
+match_counts.e=1;scans={};damaged_key='g';owner=start();finish(workers[#workers]);damaged_key=nil
+local function has_item(label)
+    for _,item in ipairs(owner.menu.item_table) do if item.text==label then return true end end
+end
+expect(owner.finished and owner.checked==3 and owner.unavailable==1 and #owner.value==3
+    and table.concat(scans,',')=='c,g,a,b,e','verified catalog order lost a saved copy or included another edition')
+expect(owner.coverage.total==4 and owner.coverage.indexed==3
+    and has_item('Indexed downloads cover 3 of 4 chapters in the saved catalog, with 1 still unindexed.')
+    and has_item('E-Ink downloads: 3 of 4 sources checked; 1 unavailable.')
+    and not has_item('Chapter list unavailable; only indexed downloads were searched.'),
+    'catalog coverage confused distinct text sources, damaged files and missing indexes')
+Search.cancel(host)
+snapshot=nil;scans={};damaged_key='g';owner=start();finish(workers[#workers]);damaged_key=nil
+expect(owner.finished and owner.checked==3 and #owner.value==3
+    and table.concat(scans,',')=='a,b,e,g,c' and not owner.coverage
+    and has_item('Chapter list unavailable; only indexed downloads were searched.'),
+    'invalid catalog changed search order or prevented fallback to indexed downloads')
+Search.cancel(host)
+Catalog.read_saved_catalog=read_saved_catalog
+one.source_catalog_sha256=nil;copy.source_catalog_sha256=nil;two.source_catalog_sha256=nil;rows=normal_rows
+owner=start();worker=workers[#workers];local callback,old_result=worker.callback,worker.task();account='other';callback(old_result)
 expect(not host._native_direct_search and not owner.menu,'old account produced results');account='owner'
 owner=start();local menu=owner.menu;workers[#workers]:complete();page=2;Search.on_view_changed(host)
 expect(not host._native_direct_search and worker~=workers[#workers] and workers[#workers].cancelled

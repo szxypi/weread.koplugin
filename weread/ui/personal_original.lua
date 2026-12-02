@@ -61,7 +61,7 @@ function M.start(host,book,view)
             ctx.chooser=nil
             UI:nextTick(function()
                 if not current(host,ctx) then return end
-                local ok,input=pcall(Model.capture,path)
+                local ok,input=pcall(Model.capture_original,path)
                 if not ok or not input then
                     M.cancel(host);host:showInfo(_('Could not use this local file.'));return
                 end

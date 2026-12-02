@@ -1,5 +1,6 @@
 -- A source article list owns its selection, cache check and paced downloads.
 local CacheOpen=require('weread.ui.cached_chapter_open')
+local Content=require('weread.lib.content')
 local Download=require('weread.ui.mp_download')
 local Identity=require('weread.lib.mp_cache_identity')
 local Link=require('weread.lib.network_link')
@@ -11,22 +12,20 @@ local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
 local M={MAX_SELECTED=10}
 
-local function start(host,source,book,entries,current,updated)
-    if not current() or source._shelf_popup or host.busy_message or host._mp_batch_download then return false end
+local function start(host,source,picker,book,entries,current,updated,interrupted)
+    if not current() or picker._shelf_popup or host.busy_message or host._mp_batch_download then return false end
     if not Link.available(host) then host:showOffline(_('Save articles for offline reading'));return false end
     local settings,library=host.settings,host.library_db
     local scope,account=settings:get_auth_scope(),library:accountKey()
-    if not scope or not account or not settings:is_cookie_configured() or not settings:auth_scope_matches(scope) then
+    if not scope or not account or not settings:is_cookie_configured() then
         host:showInfo(Download.error_text('login'));return false
     end
     local total,ready=#entries,0
-    local dialog
+    local dialog,keep_picker
     local batch={source=source}
     local function title() return T(_('Saving articles: %1/%2'),ready,total) end
     function batch.current()
-        return host._mp_batch_download==batch and current() and Popup.current(source,dialog)
-            and not host._weread_suspended and host.settings==settings and host.library_db==library
-            and library:accountKey()==account and settings:auth_scope_matches(scope)
+        return host._mp_batch_download==batch and current() and Popup.current(picker,dialog)
     end
     function batch.cancel()
         if host._mp_batch_download~=batch then return end
@@ -34,14 +33,17 @@ local function start(host,source,book,entries,current,updated)
         if batch.next then UI:unschedule(batch.next) end
         CacheOpen.cancel(host,batch)
         if host.busy_message==dialog then host.busy_message=nil end
-        if Popup.current(source,dialog) then Popup.close(source) end
+        if Popup.current(picker,dialog) then Popup.close(picker) end
+        if not keep_picker and Popup.current(source,picker) then Popup.close(source) end
     end
     function batch.finish(reason)
         if host._mp_batch_download~=batch then return end
         local live=batch.current()
+        keep_picker=live and reason~=nil
         Download.cancel(host)
         if not live then return end
         updated()
+        if keep_picker and current() then interrupted() end
         local message=T(_(reason and 'Article saving stopped. Confirmed %1/%2 articles for offline reading.'
             or 'Articles available offline: %1/%2.'),ready,total)
         if reason and reason~='cancelled' and reason~='offline' then
@@ -64,7 +66,7 @@ local function start(host,source,book,entries,current,updated)
     end
     host._mp_batch_download=batch
     host.busy_message=dialog
-    if not Popup.show(source,dialog,function(widget) widget:show() end) then Download.cancel(host);return false end
+    if not Popup.show(picker,dialog,function(widget) widget:show() end) then Download.cancel(host);return false end
 
     local cached,launch
     function batch.saved()
@@ -79,6 +81,7 @@ local function start(host,source,book,entries,current,updated)
         if not batch.current() then Download.cancel(host);return end
         if not Link.available(host) then batch.finish('offline');return end
         local entry=entries[ready+1]
+        if Identity.key(book,entry.article)~=entry.key then batch.finish('failed');return end
         local proof=cached[ready+1]
         if proof then
             if CacheOpen.stamp(proof.path)~=proof.stamp then batch.finish('failed');return end
@@ -108,13 +111,45 @@ end
 
 function M.choose(host,source,book,articles,current,updated)
     if not current() or source._shelf_popup or host.busy_message then return false end
+    local settings,library=host.settings,host.library_db
+    local scope=settings:get_auth_scope()
+    local id=book.book_id or book.bookId
+    local root=Content.book_resolved_dir(settings,id,book)
     local items,seen,selected={{}}, {},0
     local first=items[1]
-    local function caption() first.text=T(_('Save selected articles (%1)'),selected);first.dim=selected==0 end
+    local continuing
+    local function caption()
+        first.text=T(_(continuing and 'Continue saving selected articles (%1)' or 'Save selected articles (%1)'),selected)
+        first.dim=selected==0
+    end
     local function limit() return T(_('Choose up to %1 articles.'),M.MAX_SELECTED) end
     local menu
+    local function picker_current()
+        return current() and Popup.current(source,menu) and not host._weread_suspended
+            and host.settings==settings and host.library_db==library
+    end
+    local function target_current()
+        if not picker_current() or (book.book_id or book.bookId)~=id then return false end
+        if scope and not settings:auth_scope_matches(scope) or not scope and settings:get_auth_scope() then return false end
+        local index=(settings:get_book_indexes() or {})[id]
+        return (type(index)~='table' or Content.book_resolved_dir(settings,id,index)==root)
+            and Content.book_resolved_dir(settings,id,book)==root
+    end
+    local function redraw(index)
+        menu.itemnumber=index
+        menu:updateItems(nil,true)
+        menu.itemnumber=nil
+    end
+    local function interrupted()
+        continuing=true
+        caption()
+        if menu.page==1 then
+            local focus=menu:getFocusItem()
+            redraw(focus and focus.entry and focus.idx)
+        end
+    end
     local function confirm()
-        if not current() or not Popup.current(source,menu) or menu._shelf_popup or selected==0 then return true end
+        if not picker_current() or menu._shelf_popup or host.busy_message or selected==0 then return true end
         local entries={}
         for _,item in ipairs(items) do
             if item.selected then entries[#entries+1]={article=item.article,key=item.key} end
@@ -124,10 +159,9 @@ function M.choose(host,source,book,articles,current,updated)
             text=T(_('Save %1 selected articles for offline reading?'),#entries),keep_dialog_open=true,
             ok_text=_('Save'),cancel_text=_('Cancel'),
             ok_callback=function()
-                if not current() or not Popup.current(source,menu) or not Popup.current(menu,dialog) then return end
+                if not picker_current() or not Popup.current(menu,dialog) then return end
                 Popup.close(menu)
-                Popup.close(source)
-                start(host,source,book,entries,current,updated)
+                start(host,source,menu,book,entries,target_current,updated,interrupted)
             end,
         }
         return Popup.show(menu,dialog)
@@ -142,17 +176,14 @@ function M.choose(host,source,book,articles,current,updated)
     if #items==1 then host:showInfo(_('No articles.'));return false end
     caption()
     menu=host:showList(_('Save articles for offline reading'),items,nil,{left_icon='check',subtitle=limit(),on_choice=function(item)
-        if not current() or not Popup.current(source,menu) or menu._shelf_popup or not item.idx or items[item.idx]~=item then return end
+        if not picker_current() or menu._shelf_popup or not item.idx or items[item.idx]~=item then return end
         if item==first then return confirm() end
         if not item.selected and selected==M.MAX_SELECTED then host:showInfo(limit());return end
         item.selected=not item.selected
         item.mandatory=item.selected and _('Selected') or ''
         selected=selected+(item.selected and 1 or -1)
         caption()
-        local index=item.idx-(menu.page-1)*menu.perpage
-        menu.itemnumber=item.idx
-        menu:updateItems(index,true)
-        menu.itemnumber=nil
+        redraw(item.idx)
     end})
     if not menu then return false end
     menu.onLeftButtonTap=confirm

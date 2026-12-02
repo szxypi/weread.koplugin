@@ -118,7 +118,7 @@ end
 local function resolve(host,id,expected,routing)
     local account=owner(host);local data=M.snapshot(host,id)
     if not account or not data or not M.local_only_path(routing or host.settings,data.path) then return nil end
-    local captured,current=pcall(Model.capture,data.path)
+    local captured,current=pcall(Model.capture_original,data.path)
     if not captured or not current or not same_original(data,current) or expected and not same_original(expected,current)
         or account~=owner(host) then return nil end
     return data.path
@@ -151,7 +151,7 @@ function M.current_reader_original(host,path,expected_id,expected)
     local id=hint.book_id
     local record=M.snapshot(host,id)
     if not record or record.path~=path then return end
-    local ok,file=pcall(Model.capture,path)
+    local ok,file=pcall(Model.capture_original,path)
     if not ok or not file or not same_original(record,file) or expected and not same_original(expected,file)
         or account~=owner(host) then return end
     return record,id,account
@@ -260,7 +260,7 @@ function M.list(host,account,after,query)
     local function verify(entry)
         local record=entry.record
         if not M.local_only_path(routing,record.path) then return end
-        local captured,file=pcall(Model.capture,record.path)
+        local captured,file=pcall(Model.capture_original,record.path)
         if not captured or not file or not same_original(record,file) then return end
         local identity=record.identity
         items[#items+1]={book_id=entry.book_id,name=file.name,title=entry.title,record={path=record.path,identity={
