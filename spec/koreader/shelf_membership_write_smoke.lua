@@ -272,6 +272,46 @@ return function(reader,plugin,pump,shot,clean_popups)
     offline_change(true);offline_change(false);plugin.isNetworkConnected=connected
     assert(paused_preflights==2,'both interrupted membership directions were not verified')
 
+    local Membership=require('weread.ui.membership_offline')
+    local function failed_preview(code,action)
+        status(id)
+        request('/__control',{match='/shelf/sync',times=1,status=code})
+        row(action or 'Change cloud membership').callback()
+        assert(plugin._shelf_membership_ui)
+        pump(function() return not plugin._shelf_membership_ui end)
+    end
+    local prior_writes=writes()
+    assert(plugin:isNetworkConnected())
+    for _,code in ipairs({403,429}) do
+        failed_preview(code)
+        assert(not plugin._membership_offline_dialog and not Membership.get(plugin,id) and writes()==prior_writes,
+            'access or rate-limit failure offered an offline change')
+    end
+    failed_preview(503)
+    local canceled=assert(plugin._membership_offline_dialog)
+    canceled.cancel_callback();canceled.ok_callback()
+    assert(not Membership.get(plugin,id) and writes()==prior_writes,'cancelled outage confirmation saved a change')
+    for _,previous in ipairs({true,false}) do
+        present(id,previous)
+        local prior_reads=count('/shelf/sync')
+        failed_preview(503)
+        local dialog=assert(plugin._membership_offline_dialog)
+        assert(dialog.ok_text==tr('Save offline change') and not Membership.get(plugin,id)
+            and not plugin.shelf_membership:pending() and count('/shelf/sync')==prior_reads+1)
+        dialog.ok_callback()
+        local entry=assert(Membership.get(plugin,id))
+        local retry=assert(plugin._membership_offline_retry)
+        assert(entry.before==previous and entry.desired~=previous and entry.phase=='queued' and retry.id==entry.id
+            and retry.attempts==1 and count('/shelf/sync')==prior_reads+1 and writes()==prior_writes,
+            'service outage did not save the requested state locally before retrying')
+        local timer=assert(retry.timer)
+        UI:unschedule(timer);UI:nextTick(timer)
+        pump(function() return not Membership.get(plugin,id) end)
+        prior_writes=prior_writes+1
+        assert(writes()==prior_writes and not plugin._membership_offline_retry and not plugin.shelf_membership:pending())
+        present(id,not previous)
+    end
+
     -- The shelf's direct hold shortcut must refresh the underlying shelf only
     -- after its owned status menu closes, while retaining normal write guards.
     local before=writes();clean_popups(reader);plugin:showBookshelf();UI:forceRePaint()
@@ -353,6 +393,10 @@ return function(reader,plugin,pump,shot,clean_popups)
     local accepted,why=plugin.shelf_membership:prepare(id,function() return true end,function() error('pending write replayed') end)
     assert(not accepted and why=='pending' and writes()==before+1,'new service replayed uncertain membership')
     request('/__control',{shelf_membership_mode='plain'})
+    failed_preview(503,'Check pending bookshelf change')
+    assert(not plugin._membership_offline_dialog and queue:get(id).phase=='dispatching' and writes()==before+1,
+        'outage during a pending check offered to save or resend the possible write')
+    clean_popups(reader)
     assert(require('weread.ui.offline_changes').show(plugin))
     local changes=assert(plugin._offline_changes_menu)
     pump(function() return not changes._offline_worker end)
@@ -433,7 +477,8 @@ return function(reader,plugin,pump,shot,clean_popups)
     plugin.client.request=original_request;clean_popups(reader)
     local output=assert(io.open(assert(os.getenv('WEREAD_EVIDENCE'))..'/shelf-membership-write-result.json','wb'))
     output:write(Json.encode{result='PASS',synthetic_only=true,native_confirmations=true,worker_http=true,durable_intent_before_http=true,
-        paused_preflights_resumed=paused_preflights,
+        paused_preflights_resumed=paused_preflights,connected_outage_changes_deferred_and_synced_once=true,
+        connected_outage_unconfirmed_rate_limited_and_forbidden_guarded=true,
         single_book_remove_add_readback=true,absent_book_add_remove=true,preview_cancel_no_post=true,lifecycle_late_confirmation_cancelled=true,
         status_window_close_cancels_confirmation=true,
         unknown_receipt_retained=true,fresh_service_no_replay=true,explicit_readonly_pending_resolution=true,

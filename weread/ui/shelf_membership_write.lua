@@ -114,6 +114,11 @@ function M.open(host,id,resolving,suggested_title,expected)
     local function prepared(plan,why,selected)
         if not current(host,ctx) then return end
         if not plan and why=='native_expired' then recover(selected);return end
+        if not plan and why=='temporary' and not resolving then
+            M.cancel(host)
+            membership_offline.open(host,id,suggested_title,true)
+            return
+        end
         if not plan then fail(why);return end
         if host.busy_message==ctx.busy then host:closeBusy() end;ctx.busy=nil
         local book=host.library_db:getBook(plan.book_id)

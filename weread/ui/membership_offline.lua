@@ -131,7 +131,7 @@ function M.pump(host,force)
     end
     return host._membership_offline_sync:pump()
 end
-function M.open(host,id,title)
+function M.open(host,id,title,service_unavailable)
     local owner=scope(host)
     if not current(host,owner) then return false end
     local pending,reason=queue(host):get(id)
@@ -150,6 +150,10 @@ function M.open(host,id,title)
             text=_('This offline change may have been sent. Remove its local record without retrying? Check the current cloud status separately; a delayed change may still appear.')
         else text=_('Cancel this saved offline bookshelf change? No request will be sent.') end
         label=_('Remove saved change')
+    elseif service_unavailable then
+        text=before and _('WeRead is temporarily unavailable. Save an offline request to remove this item from the cloud bookshelf? Downloaded files and local reading progress are kept.')
+            or _('WeRead is temporarily unavailable. Save an offline request to add this item to the cloud bookshelf?')
+        label=_('Save offline change')
     else
         text=before and _('Save an offline request to remove this item from the cloud bookshelf? Downloaded files and local reading progress are kept. It will sync after reconnecting.')
             or _('Save an offline request to add this item to the cloud bookshelf? It will sync after reconnecting.')
@@ -179,9 +183,14 @@ function M.open(host,id,title)
             Paused.wake(host)
             return
         end
+        if not pending and service_unavailable and host:isNetworkConnected() then
+            retry:schedule(host,owner.account,saved)
+        end
         require('weread.ui.shelf_state').show(host,id)
-        host:showInfo(pending and _('The saved offline change was removed.') or _('Offline bookshelf change saved. It will sync after reconnecting.'))
-        if not pending then M.pump(host) end
+        host:showInfo(pending and _('The saved offline change was removed.')
+            or service_unavailable and _('Offline bookshelf change saved. It will sync when WeRead is reachable again.')
+            or _('Offline bookshelf change saved. It will sync after reconnecting.'))
+        if not pending and not service_unavailable then M.pump(host) end
         Paused.wake(host)
     end,cancel_callback=function() if host._membership_offline_dialog==dialog then M.cancel_dialog(host) end end}
     local on_close=dialog.onCloseWidget
