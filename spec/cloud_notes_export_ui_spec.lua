@@ -33,6 +33,11 @@ local function fixture(view_thoughts,missing)
         function output:accept(bytes)
             if not state.accept_fail and bytes==#self.contents then return true,{modification=1,change=1} end
         end
+        function output:publish(path,_metadata_title,target_format,bytes)
+            local ok,identity=self:accept(bytes)
+            if ok then self.path=path..'/export.'..target_format end
+            return ok,identity
+        end
         function output:abort() self.aborted=true end
         state.outputs[#state.outputs+1]=output;return output
     end
@@ -131,4 +136,65 @@ state:deliver(1)
 expect(owner.export_job==newer and state.outputs[1].aborted,'old completion interfered with a newer export')
 state:deliver(2);expect(not owner.export_job and not state.outputs[2].aborted,'newer export did not complete')
 Model.write=original
+
+local array={}
+local function rows(value) return setmetatable(value or {},array) end
+local original_reader=Store.with_read_snapshot
+local function bulk_fixture(mark_status,thought_status)
+    local bulk_host,bulk_owner,bulk_state,bulk_current=fixture(false)
+    bulk_owner.account=bulk_state.account
+    bulk_owner.value={books={{bookId='41',title='Synthetic book'},{bookId='42',title='Damaged book'}}}
+    bulk_host.client.json_decode=function(_,value) return value=='[]' and rows() or {} end
+    local readable={schema=1,book_id='41',fetched_at=1000,reviews=rows{{reviewId='t',content='Readable private thought',isPrivate=1}}}
+    Store.with_read_snapshot=function(_library,_codec,task)
+        return task({
+            list_ids=function() return {'41','42'} end,
+            read=function(_,id) return nil,nil,id=='41' and mark_status or 'invalid' end,
+        },{
+            list_ids=function() return {'41','42'} end,
+            read=function(_,id)
+                if id=='41' and not thought_status then return readable end
+                return nil,nil,thought_status or 'invalid'
+            end,
+        })
+    end
+    assert(Export.show_notebooks(bulk_host,bulk_owner,bulk_current))
+    expect(UI.top.text:find('Unreadable snapshots are skipped and reported.',1,true),'confirmation hid the partial export policy')
+    UI.top.ok_callback()
+    return bulk_host,bulk_state
+end
+host,state=bulk_fixture('invalid')
+state:deliver()
+local notice='Partial export. Skipped 3 unreadable snapshots across 2 books.'
+local output=state.outputs[1]
+expect(host._notes_export_completion and host._notes_export_completion.text:find(notice,1,true)==1,
+    'partial completion omitted counts or left out the readable sibling snapshot')
+expect(output.path:match('%.txt$') and not output.aborted and output.contents:find('Readable private thought',1,true)
+    and output.contents:find('Cloud marks\n\nSaved snapshot unreadable',1,true)
+    and output.contents:find(notice,1,true) and not output.contents:find('Damaged book',1,true),
+    'partial TXT did not retain the verified thought and report the skipped data')
+host,state=bulk_fixture('invalid','invalid')
+state:deliver()
+expect(not host._notes_export_completion and state.outputs[1].aborted and state.outputs[1].contents==''
+    and state.notices[1]=='No readable saved notes to export. Skipped 4 unreadable snapshots across 2 books.',
+    'all invalid snapshots published an empty or mislabeled export')
+for _,failure in ipairs({'storage','missing','write','sync','accept','footer','too_large'}) do
+    host,state=bulk_fixture((failure=='storage' or failure=='missing') and failure or 'invalid')
+    local prior_limit=Model.MAX_OUTPUT_BYTES
+    if failure=='footer' then
+        local write_bytes=state.outputs[1].write
+        state.outputs[1].write=function(self,bytes)
+            if bytes:find(notice,1,true) then return false end
+            return write_bytes(self,bytes)
+        end
+    elseif failure=='too_large' then
+        Model.MAX_OUTPUT_BYTES=#output.contents-1
+    else state[failure..'_fail']=true end
+    state:deliver()
+    Model.MAX_OUTPUT_BYTES=prior_limit
+    expect(not host._notes_export_completion and state.outputs[1].aborted
+        and state.notices[1]=='Could not export all saved notes. Check storage and saved notes, then try again.',
+        failure..' published a misleading partial export')
+end
+Store.with_read_snapshot=original_reader
 print('cloud_notes_export_ui_spec: '..checks..' checks')

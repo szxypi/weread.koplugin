@@ -2592,7 +2592,7 @@ function M:showMPArticleList(book, articles, reader)
         end),
     }}
     local function build_items()
-        local items = {}
+        local items, active_index = {}, nil
         for index=1,#(matches or articles) do
             local article=articles[matches and matches[index] or index]
             local cached_path,cache_reason
@@ -2606,10 +2606,12 @@ function M:showMPArticleList(book, articles, reader)
                 local title=type(article.title)=="string" and article.title~="" and article.title or _("Article")
                 local date=tonumber(article.createTime)
                 local date_str=date and date>0 and date<=4102444800 and os.date("%Y-%m-%d",date) or ""
+                local active=reader and reader.active==article
                 local row = {
                     text = title,
                     post_text = date_str,
-                    mandatory = cached_path and (cache_reason=='legacy' and _("Legacy cache") or _("Cached"))
+                    mandatory = active and _("Currently reading")
+                        or cached_path and (cache_reason=='legacy' and _("Legacy cache") or _("Cached"))
                         or cache_reason=='ambiguous_legacy' and _("Legacy cache needs refresh") or "",
                     callback = self:safeCallback(title, function()
                         if not current() or menu.item_table~=items then return end
@@ -2631,6 +2633,7 @@ function M:showMPArticleList(book, articles, reader)
                     end
                 end
                 items[#items+1]=row
+                if active then active_index=#items end
             end
         end
         if #items==0 then
@@ -2642,13 +2645,19 @@ function M:showMPArticleList(book, articles, reader)
             items[#items+1]={text=_("Latest article and saved articles; earlier articles may be unavailable."),select_enabled=false}
         end
         for _,action in ipairs(actions) do items[#items+1]=action end
-        return items
+        return items,active_index
     end
-    menu=self:showList(book.title or _('Public Account'),build_items(),_('No articles.'),{
+    local items,active_index=build_items()
+    menu=self:showList(book.title or _('Public Account'),items,_('No articles.'),{
         left_icon='appbar.settings',subtitle=reader and _('Only downloaded articles') or nil,
     })
     self._mp_article_list_view=menu
     if menu then
+        if active_index then
+            menu.itemnumber=active_index
+            menu:switchItemTable(nil,nil,active_index)
+            menu.itemnumber=nil
+        end
         local book_id=book.book_id or book.bookId
         menu._mp_catalog_current=function(id) return id==book_id and current() end
         if reader and reader.export then

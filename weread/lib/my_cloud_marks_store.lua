@@ -95,7 +95,7 @@ function M:list_ids()
     return run(self,function(db) return list_ids(db,self.table_name) end,true,{})
 end
 
-local empty_reader={list_ids=function() return {} end,read=function() return nil end,has_entries=function() return false end}
+local empty_reader={list_ids=function() return {} end,read=function() return nil,nil,'missing' end,has_entries=function() return false end}
 local function payload_fingerprint(row)
     if row and type(row[1])=='string' then return Crypto.sha256_accelerated_hex(row[1]) end
 end
@@ -109,22 +109,27 @@ local function snapshot_reader(db,store,statements)
     local function payload(id)
         if not ok or not Data.display_id(id) then return nil end
         local valid,row=pcall(function() return stmt:reset():bind(M.MAX_PAYLOAD,id):step() end)
-        if valid then return row end
+        if valid then return row,true end
     end
     return {
         list_ids=function() return list_ids(db,store.table_name) end,
         has_entries=function() return statement(db,'SELECT 1 FROM '..store.table_name..' LIMIT 1')~=nil end,
         fingerprint=function(_,id) return payload_fingerprint(payload(id)) end,
         read=function(_,id,with_fingerprint)
-            local row=payload(id)
+            local row,read_ok=payload(id)
+            if not read_ok then return nil,nil,'storage' end
+            if not row then return nil,nil,'missing' end
             local valid,value=pcall(decode_snapshot,store,row,id)
-            return valid and value or nil,with_fingerprint and payload_fingerprint(row) or nil
+            local fingerprint=with_fingerprint and payload_fingerprint(row) or nil
+            if not valid or not value then return nil,fingerprint,'invalid' end
+            return value,fingerprint
         end,
     }
 end
 
 -- These readers live only for one search batch. Both note tables remain on
 -- the same read generation and payloads are fetched one at a time.
+-- A failed read returns its reason after the optional payload fingerprint.
 function M.with_read_snapshot(library,codec,task)
     local account=library:accountKey()
     if not account then return nil end

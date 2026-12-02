@@ -65,7 +65,7 @@ function M.open_and_remember(host, book, article, path)
     end)
 end
 
-local function verified_copies(host, id, file, owner, expected)
+local function verified_copies(host, id, file, owner, expected, active_stamp)
     local settings = host.settings
     local book, conflict = Access.load_cached_book(settings, id)
     if conflict then return end
@@ -82,6 +82,10 @@ local function verified_copies(host, id, file, owner, expected)
     local registered = saved and saved.articles or {}
     local result = {book={book_id=id, title=book.title or saved and saved.title, cache_dir=dir}, articles={}}
     local seen, registered_paths = {}, nil
+    local relative_file = file:sub(#dir + 2)
+    local active_key = relative_file:match('^mp%-articles/([a-f0-9]+)/[^/]+$')
+    local legacy_file = not relative_file:find('/', 1, true)
+    local checked_open_copy = false
     local function legacy_unambiguous(copy, key)
         if not registered_paths then
             registered_paths = {}
@@ -96,13 +100,35 @@ local function verified_copies(host, id, file, owner, expected)
         return registered_paths[path] == nil or registered_paths[path] == key
     end
 
+    local function check(article, index, key, allow_legacy, exact_path)
+        local ok, copy = pcall(M.cached_copy, settings, book, article, index, key, exact_path)
+        if ok and copy and (copy.reason ~= 'legacy' or allow_legacy and legacy_unambiguous(copy, key)) then
+            copy.exact = exact_path and true or nil
+            return copy
+        end
+    end
+
+    local function active_candidate(article, key, allow_legacy)
+        if key == active_key then return true end
+        if not legacy_file or not allow_legacy then return false end
+        local path = Content.mp_article_legacy_path(settings, book, article)
+        return file == path or file == path:gsub('%.html$', '.epub')
+    end
+
     local function append(articles, allow_legacy)
         for index, article in ipairs(articles or {}) do
             local key = Identity.key(book, article)
             if key and not seen[key] and (not expected or key == expected.key) then
-                local ok, copy = pcall(M.cached_copy, settings, book, article, index, key)
-                if ok and copy and (copy.reason ~= 'legacy' or allow_legacy and legacy_unambiguous(copy, key))
-                    and (not expected or copy.path == expected.path and copy.stamp == expected.stamp) then
+                local copy = check(article, index, key, allow_legacy, expected and expected.exact and expected.path)
+                if active_stamp and not checked_open_copy and (not copy or copy.path ~= file)
+                    and active_candidate(article, key, allow_legacy) then
+                    -- The reader may still be using a retained version or an exact legacy copy.
+                    -- One legacy check covers every identity sharing the old filename.
+                    checked_open_copy = true
+                    local exact = check(article, index, key, allow_legacy, file)
+                    if exact and exact.stamp == active_stamp then copy = exact end
+                end
+                if copy and (not expected or copy.path == expected.path and copy.stamp == expected.stamp) then
                     seen[key] = true
                     local selected = {title=type(article.title) == 'string' and article.title or nil,
                         createTime=tonumber(article.createTime)}
@@ -138,22 +164,26 @@ function M.open(host, id)
     if not current() then return false end
 
     local before = host._mp_article_list_view
+    local active_stamp = CacheOpen.stamp(file)
     local options = { message = _('Checking downloaded articles…\nTap or press a key to cancel.') }
     return CacheOpen.start(host, document, function()
         return current() and host._mp_article_list_view == before
     end, function()
-        return verified_copies(host, id, file, owner)
+        return verified_copies(host, id, file, owner, nil, active_stamp)
     end, function(result)
         if type(result) ~= 'table' or type(result.articles) ~= 'table' then return show_changed(host) end
-        local rows, saved = {}, {}
+        local rows, saved, active = {}, {}, nil
+        local unchanged = active_stamp and CacheOpen.stamp(file) == active_stamp
         for _, row in ipairs(result.articles) do
             rows[#rows + 1] = row.article
             saved[row.article] = row.copy
+            if unchanged and row.copy.path == file and row.copy.stamp == active_stamp then active = row.article end
         end
         if #rows == 0 then return host:showInfo(_('No downloaded articles.')) end
         host:showMPArticleList(result.book, rows, {
             current = current,
             saved = saved,
+            active = active,
             open = function(proof, menu)
                 local items = menu.item_table
                 local function selected()

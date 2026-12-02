@@ -11,8 +11,11 @@ local function markdown(value)
 end
 local function literal(value) return value end
 local function stamp(value) return {available=value~=nil,fetched_at=value and value.fetched_at or nil} end
-local function saved_at(value,labels,escape)
-    if not value then return escape(labels.missing)..'\n\n' end
+local function saved_at(value,labels,escape,unreadable)
+    if not value then
+        local message=unreadable and (labels.unreadable or 'Saved snapshot unreadable') or labels.missing
+        return escape(message)..'\n\n'
+    end
     if value.fetched_at<=4102444800 then
         local ok,date=pcall(os.date,'!%Y-%m-%dT%H:%M:%SZ',value.fetched_at)
         if ok and type(date)=='string' then return escape(labels.saved)..': '..date..'\n\n' end
@@ -59,7 +62,7 @@ function M.write(input,format,codec,sink,labels)
         emit((markdown_output and '# ' or '')..escape(book.title)..'\n\n')
         if book.author~='' then emit(escape(labels.author)..': '..escape(book.author)..'\n\n') end
         emit(escape(labels.date)..': '..book.exported_at..'\n\n'..section_prefix..escape(labels.marks)..'\n\n')
-        emit(saved_at(marks,labels,escape))
+        emit(saved_at(marks,labels,escape,input.unreadable_marks))
     end
     local function record(value,index,section)
         count=count+1;if count>M.MAX_ITEMS then fail('too_many') end
@@ -86,7 +89,7 @@ function M.write(input,format,codec,sink,labels)
     end
     if format=='json' then emit('],"thoughts":[') else
         emit(section_prefix..escape(labels.thoughts)..'\n\n')
-        emit(saved_at(thoughts,labels,escape))
+        emit(saved_at(thoughts,labels,escape,input.unreadable_thoughts))
     end
     for index,row in ipairs(thoughts and thoughts.reviews or {}) do
         local item={content=row.content,abstract=row.abstract,chapter=row.chapterName or titles[row.chapterUid],created_at=row.createTime,

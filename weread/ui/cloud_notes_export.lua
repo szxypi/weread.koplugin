@@ -12,6 +12,11 @@ local PluginUtil=require('weread.lib.plugin_util')
 local _,T=PluginUtil.tr,PluginUtil.T
 local M={}
 
+local function partial_notice(result)
+    return T(_('Partial export. Skipped %1 unreadable snapshots across %2 books.'),
+        result.skipped_snapshots,result.affected_books)
+end
+
 function M.cancel(host,owner)
     Completion.close(host,owner)
     local picker=owner.export_picker;owner.export_picker=nil
@@ -36,11 +41,17 @@ local function start(host,owner,current,export)
         if owner.export_job==job then M.cancel(host,owner) end
     end)
     job.busy=host.busy_message
-    local function fail(empty)
+    local function fail(result)
         M.cancel(host,owner)
         if current(host,owner) then
-            host:showInfo(_(empty and 'No saved cloud notes to export. Refresh the lists while online.'
-                or export.failure or 'Could not export cloud notes. Check storage and try again.'))
+            local message=_(export.failure or 'Could not export cloud notes. Check storage and try again.')
+            if result and result.empty==true then
+                if result.skipped_snapshots then
+                    message=T(_('No readable saved notes to export. Skipped %1 unreadable snapshots across %2 books.'),
+                        result.skipped_snapshots,result.affected_books)
+                else message=_('No saved cloud notes to export. Refresh the lists while online.') end
+            end
+            host:showInfo(message)
         end
     end
     if not owner.export_worker then
@@ -49,12 +60,14 @@ local function start(host,owner,current,export)
         owner.export_worker=worker
     end
     local labels={author=_('Author'),date=_('Exported at'),marks=_('Cloud marks'),thoughts=_('Thoughts'),
-        missing=_('Not saved on this device'),saved=_('Saved at'),time_unknown=_('Time unavailable'),chapter=_('Chapter'),quoted=_('Quoted text'),note=_('Thought'),
+        missing=_('Not saved on this device'),unreadable=_('Saved snapshot unreadable'),
+        saved=_('Saved at'),time_unknown=_('Time unavailable'),chapter=_('Chapter'),quoted=_('Quoted text'),note=_('Thought'),
         highlight=_('Highlight'),bookmark=_('Bookmark'),mark=_('Cloud mark'),private=_('Private'),public=_('Public'),unknown=_('Visibility unknown')}
     local launched,active=pcall(owner.export_worker.start,owner.export_worker,function()
         local valid,result=pcall(export.write,function(bytes) return output:write(bytes) end,labels)
         if valid and result and result.ok and output:sync() then return result end
-        return {ok=false,empty=valid and result and result.empty==true}
+        if valid and result and result.empty==true then return result end
+        return {ok=false}
     end,function(result)
         if owner.export_job~=job then return end
         local age=os.time()-job.started
@@ -63,13 +76,14 @@ local function start(host,owner,current,export)
         end
         if type(result)~='table' or result.ok~=true or type(result.count)~='number' or result.count<1
             or result.count%1~=0 or result.count>(export.max_items or Model.MAX_ITEMS) or type(result.bytes)~='number' or result.bytes<1
-            or result.bytes%1~=0 or result.bytes>Model.MAX_OUTPUT_BYTES then fail(type(result)=='table' and result.empty==true);return end
+            or result.bytes%1~=0 or result.bytes>Model.MAX_OUTPUT_BYTES then fail(type(result)=='table' and result or nil);return end
         local accepted,complete,identity
         if export.collection then accepted,complete,identity=pcall(output.publish,output,directory,metadata.title,export.format,result.bytes)
         else accepted,complete,identity=pcall(output.accept,output,result.bytes) end
         if not accepted or not complete then fail();return end
         local path=output.path;job.output=nil;M.cancel(host,owner)
         local text=T(_('Exported %1 saved cloud notes to:\n%2'),result.count,path)
+        if result.skipped_snapshots then text=partial_notice(result)..'\n\n'..text end
         if export.format=='txt' then
             Completion.show(host,owner,function() return current(host,owner) and owner.value==export.visible end,
                 output,result.bytes,identity,text)
@@ -77,6 +91,16 @@ local function start(host,owner,current,export)
     end)
     if not launched or not active then fail();return false end
     return true
+end
+
+local function read_indexed(reader,id,indexed)
+    if not indexed then return nil,false end
+    local value,_,status=reader:read(id)
+    if value then return value,false end
+    if status=='invalid' then return nil,true end
+    -- The index and payload use the same transaction. A missing row or
+    -- failed SQLite read means the export cannot verify this generation.
+    error('unreadable saved notebook',0)
 end
 
 local function write_notebooks(host,owner,catalog,sink,labels)
@@ -87,26 +111,40 @@ local function write_notebooks(host,owner,catalog,sink,labels)
         local lookup=host.settings.book_lookup and host.settings:book_lookup()
         local books=require('weread.lib.notebook_catalog').saved_books(catalog_books,marks:list_ids(),thoughts:list_ids(),function() end)
         local index,now=0,os.time()
+        local skipped_snapshots,affected_books=0,0
         local function next_book()
             index=index+1
             local row=books[index]
             if not row then return end
             local id=row.bookId
-            local marked=row.marks and marks:read(id) or nil
-            local reviewed=row.thoughts and thoughts:read(id) or nil
-            -- IDs and payloads came from one transaction, so a missing payload
-            -- for an indexed ID is an unreadable snapshot, not an absent one.
-            if row.marks and not marked or row.thoughts and not reviewed then error('unreadable saved notebook',0) end
+            local marked,unreadable_marks=read_indexed(marks,id,row.marks)
+            local reviewed,unreadable_thoughts=read_indexed(thoughts,id,row.thoughts)
+            if unreadable_marks or unreadable_thoughts then
+                skipped_snapshots=skipped_snapshots+(unreadable_marks and 1 or 0)+(unreadable_thoughts and 1 or 0)
+                affected_books=affected_books+1
+            end
             local book=known[id] or lookup and lookup(id)
             if type(book)~='table' or book._library_account_key and book._library_account_key~=owner.account then book={} end
             local title=Marks.valid_text(book.title,4096,false) and book.title or T(_('Book ID: %1'),id)
             local author=type(book.author)=='string' and book.author or type(book.authors)=='string' and book.authors or ''
             if not Marks.valid_text(author,4096,true) then author='' end
-            return {book_id=id,book={title=title,author=author},marks=marked,thoughts=reviewed,now=now}
+            return {book_id=id,book={title=title,author=author},marks=marked,thoughts=reviewed,now=now,
+                unreadable_marks=unreadable_marks,unreadable_thoughts=unreadable_thoughts}
         end
         local ok,result=pcall(Model.write_collection,next_book,host.client,sink,labels)
-        if ok then return result end
-        if result=='cloud_notes_export/empty' then return {empty=true} end
+        if not ok then
+            if result~='cloud_notes_export/empty' then return end
+            result={empty=true}
+        end
+        if skipped_snapshots==0 then return result end
+        result.skipped_snapshots=skipped_snapshots
+        result.affected_books=affected_books
+        if result.ok then
+            local footer='\n'..partial_notice(result)..'\n'
+            if result.bytes+#footer>Model.MAX_OUTPUT_BYTES or sink(footer)~=true then return end
+            result.bytes=result.bytes+#footer
+        end
+        return result
     end)
 end
 
@@ -116,7 +154,8 @@ function M.show_notebooks(host,owner,current)
     local dialog
     dialog=require('ui/widget/confirmbox'):new{
         keep_dialog_open=true,
-        text=_('Export saved notes from all books into one TXT file? Only notes saved on this device are included.'),
+        text=_('Export saved notes from all books into one TXT file? Only notes saved on this device are included.')
+            ..'\n\n'.._('Unreadable snapshots are skipped and reported.'),
         ok_text=_('Plain text (TXT)'),cancel_text=_('Cancel'),
         ok_callback=function()
             if not current(host,owner) or owner.value~=catalog or owner.export_picker~=dialog

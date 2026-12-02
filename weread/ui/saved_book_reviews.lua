@@ -4,6 +4,7 @@ local PageScope=require('weread.ui.page_scope')
 local Popup=require('weread.ui.shelf_popup')
 local Query=require('weread.lib.search_query')
 local Search=require('weread.lib.shelf_search')
+local Text=require('weread.lib.utf8_text')
 local UI=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
@@ -37,10 +38,11 @@ function M.cancel(host)
     UI:close(owner.menu)
 end
 
-local function render(owner)
+local function make_rows(owner,value)
     local rows={}
-    local query=Search.prepare(owner.query)
+    local query=Search.prepare(value)
     local terms=query and Search.terms(query)
+    -- The cache worker returns up to MAX_BOOKS short titles from each source.
     for _book_index,book in ipairs(owner.books) do
         if Search.matches(book,query,terms,owner.fold) then
             rows[#rows+1]={text=book.title or T(_('Book ID: %1'),book.book_id),
@@ -50,7 +52,7 @@ local function render(owner)
     if #rows==0 then
         rows[1]={text=_(query and 'No matching books.' or 'No books have saved reviews.'),select_enabled=false}
     end
-    owner.menu:switchItemTable(nil,rows,nil,nil,owner.query)
+    return rows
 end
 
 local function search(host,owner)
@@ -59,10 +61,22 @@ local function search(host,owner)
     local function submit(value)
         if not owner.current() or not Popup.current(owner.menu,dialog) then return end
         local query=Query.trim(value)
-        if #query>1024 then host:showInfo(_('Search text is too long.'));return end
-        Popup.close(owner.menu)
+        if not Text.valid(query,1024,true) then host:showInfo(_('Search text is too long or invalid.'));return end
+        local menu=owner.menu
+        if query==owner.query then Popup.close(menu);return end
+        local ok,rows=pcall(make_rows,owner,query)
+        if not ok then host:showInfo(_('Could not load saved book reviews.'));return end
+        if owner.query=='' then
+            local focus=menu:getFocusItem()
+            -- The unfiltered inventory stays in the same order for this menu.
+            owner.unfiltered={first=menu:getFirstVisibleItemIndex(),focus=focus and focus.entry and focus.idx}
+        end
+        local position=query=='' and owner.unfiltered or nil
+        if position then owner.unfiltered=nil end
+        Popup.close(menu)
         owner.query=query
-        render(owner)
+        menu.itemnumber=position and position.focus
+        menu:switchItemTable(nil,rows,position and (position.focus or position.first),nil,query)
     end
     dialog=require('ui/widget/inputdialog'):new{title=_('Find books with saved reviews'),input=owner.query,
         input_type='text',buttons={{
@@ -91,7 +105,8 @@ function M.show(host)
     local menu=host:showList(_('Saved book reviews'),{{text=_('Loading saved book reviews...'),select_enabled=false}},nil,{
         left_icon='appbar.search',subtitle='',on_choice=function(item)
             local index=item.saved_review_index
-            if not owner.current() or owner.menu._shelf_popup or not index or owner.menu.item_table[index]~=item then return end
+            if not owner.current() or owner.menu._shelf_popup or not index or owner.menu.item_table[index]~=item
+                or owner.menu:getPageNumber(index)~=owner.menu.page then return end
             close_reviews(host,owner)
             local entry=item.book
             local book={book_id=entry.book_id,title=item.text}
@@ -116,7 +131,7 @@ function M.show(host)
             return
         end
         owner.books=books
-        render(owner)
+        menu:switchItemTable(nil,make_rows(owner,''))
     end,{
         max_bytes=256*1024,message=_('Loading saved book reviews...'),
         on_cancel=function() if host._saved_reviews==owner then M.cancel(host) end end,

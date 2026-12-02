@@ -150,6 +150,8 @@ local function wait_list()
     assert(menu.subtitle==tr('Only downloaded articles') and #rows==3, 'unexpected offline rows or actions')
     assert(rows[1].text==a.title and rows[2].text==b.title and rows[3].mandatory==tr('Legacy cache'),
         'offline article identities or legacy label changed')
+    assert(rows[1].mandatory==tr('Currently reading') and rows[2].mandatory==tr('Cached'),
+        'the open article was not distinguished from its same-title neighbor')
     return menu
 end
 local function quick_list()
@@ -247,6 +249,8 @@ local registered_list=open_reader_picker(refreshed)
 assert(#registered_list.item_table==3 and registered_list.item_table[1].text==a.title
     and registered_list.item_table[2].text==b.title and registered_list.item_table[3].text==retained.title,
     'latest-only catalog lost a registered article or accepted an ambiguous title')
+assert(registered_list.item_table[2].mandatory==tr('Currently reading'),
+    'an open article found only in the download registry was not marked')
 registered_list:onMenuSelect(registered_list.item_table[3])
 assert(refreshed._cached_chapter_open, 'registered selection did not start a local recheck')
 pump(function() return not refreshed._cached_chapter_open end)
@@ -285,8 +289,95 @@ remove:bind(Identity.key(book,ambiguous)):step();remove:close()
 remove=assert(db:prepare('DELETE FROM imported_mp_articles WHERE review_id=?'))
 remove:bind(retained.reviewId):step();remove:close()
 db:close()
+
+local focus_catalog, focus_paths = {}, {}
+local target_index=32
+for index=1,34 do
+    local article={reviewId='chooser-position-'..index,title=('分页定位文章 %02d'):format(index)}
+    focus_catalog[index]=article
+    if index==target_index then article.title=focus_catalog[3].title end
+    if index==34 then article.title=focus_catalog[2].title end
+    focus_paths[index]=save(book,article,'SYNTHETIC ARTICLE POSITION '..index)
+end
+local focus_target=focus_catalog[target_index]
+local legacy_path=Content.mp_article_legacy_path(settings,book,focus_catalog[33])
+local ambiguous_path=Content.mp_article_legacy_path(settings,book,focus_catalog[34])
+for _,path in ipairs({legacy_path,ambiguous_path}) do
+    write(path,'<html><body>'..string.rep('<p>SYNTHETIC LEGACY COPY</p>',160)..'</body></html>')
+end
+selected.weread:cacheMPArticles(book.book_id,focus_catalog)
 selected:onClose(false)
 print('PASS: reader and end-of-article picker include verified registry and exact imported links after directory refresh')
+
+local function open_focus_reader(path)
+    local instance=Reader:new{dimen=Device.screen:getSize(),document=require('document/documentregistry'):openDocument(path)}
+    UI:show(instance)
+    assert(instance.document:getPageCount()>4)
+    while UI:getTopmostVisibleWidget()~=instance do UI:close(assert(UI:getTopmostVisibleWidget())) end
+    instance.rolling:onGotoPage(4)
+    return instance
+end
+local function assert_focus(chooser,index)
+    assert(chooser.page==chooser:getPageNumber(index) and chooser.page>1,
+        'the chooser did not open on the visible page of the current article')
+    assert(chooser:getFocusItem().idx==index and chooser.item_table[index].mandatory==tr('Currently reading'),
+        'the chooser did not focus and identify the exact open article')
+end
+local function choose_current(instance,chooser,index)
+    local current_path,current_page=instance.document.file,instance:getCurrentPage()
+    chooser:onMenuSelect(chooser.item_table[index])
+    pump(function() return not instance.weread._cached_chapter_open end)
+    assert(Reader.instance==instance and instance.document.file==current_path and instance:getCurrentPage()==current_page
+        and not instance.weread._mp_article_list_view,'choosing the current article reopened or changed the reading page')
+end
+
+local focus_reader=open_focus_reader(focus_paths[target_index])
+local chooser=open_reader_picker(focus_reader.weread)
+assert_focus(chooser,target_index)
+assert(chooser.item_table[3].text==focus_target.title and chooser.item_table[3].mandatory==tr('Cached'))
+chooser:onLeftButtonTap()
+chooser._shelf_popup.buttons[1][1].callback()
+local query=chooser._shelf_popup
+query:setInputText(focus_target.title)
+query.buttons[1][3].callback()
+assert(#chooser.item_table==2 and chooser.item_table[1].mandatory==tr('Cached')
+    and chooser.item_table[2].mandatory==tr('Currently reading'),'title search lost the open article identity')
+chooser:onLeftButtonTap()
+chooser._shelf_popup.buttons[2][1].callback()
+assert_focus(chooser,target_index)
+choose_current(focus_reader,chooser,target_index)
+
+-- Publishing a fresher version still leaves the exact open retained copy in focus.
+local FocusVersions=require('weread.lib.mp_cache_versions')
+local focus_key=assert(Identity.key(book,focus_target))
+local focus_head=assert(FocusVersions.capture(book.cache_dir,focus_key))
+local focus_nonce='0000000000000002'
+local focus_name='article-'..focus_nonce..'.html'
+write(focus_head.parent..'/'..focus_name,
+    Content.render_mp_article_html(focus_target,'<p>SYNTHETIC NEW VERSION</p>',focus_key,focus_nonce))
+assert(FocusVersions.publish(focus_head,focus_name))
+chooser=open_reader_picker(focus_reader.weread)
+assert_focus(chooser,target_index)
+choose_current(focus_reader,chooser,target_index)
+focus_reader:onClose(false)
+
+focus_reader=open_focus_reader(legacy_path)
+chooser=open_reader_picker(focus_reader.weread)
+assert_focus(chooser,33)
+choose_current(focus_reader,chooser,33)
+focus_reader:onClose(false)
+
+focus_reader=open_focus_reader(ambiguous_path)
+chooser=open_reader_picker(focus_reader.weread)
+assert(chooser.page==1 and #chooser.item_table>=34,'an ambiguous old copy changed the default chooser position')
+for _,item in ipairs(chooser.item_table) do
+    assert(item.mandatory~=tr('Currently reading'),'an ambiguous legacy title was marked as the open article')
+end
+UI:close(chooser)
+focus_reader.weread:cacheMPArticles(book.book_id,{a,legacy,conflict,conflict_two},{latest=true})
+focus_reader:onClose(false)
+assert(requests==0)
+print('PASS: offline article picker focuses exact current, retained and unambiguous legacy copies across pages and title filters')
 
 local FM=require('apps/filemanager/filemanager')
 FM:showFiles(home)

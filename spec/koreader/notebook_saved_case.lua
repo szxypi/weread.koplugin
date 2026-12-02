@@ -116,12 +116,6 @@ local function export_saved_notes(host,owner,mode,find,wait)
     local function read(path)
         local file=assert(io.open(path,'rb'));local bytes=file:read('*a');file:close();return bytes
     end
-    local function finished()
-        local dialog=assert(UI:getTopmostVisibleWidget())
-        assert(dialog~=owner.menu and dialog.text)
-        UI:close(dialog)
-        return dialog.text
-    end
     local function launch()
         local action=assert(find(owner.menu,'text',tr('Export all saved notebook notes')))
         owner.menu:onMenuSelect(action)
@@ -174,10 +168,18 @@ local function export_saved_notes(host,owner,mode,find,wait)
     end
     replace('unreadable synthetic cache')
     partial=launch();wait(function() return not owner.export_job end)
-    assert(finished()==tr('Could not export all saved notes. Check storage and saved notes, then try again.'))
-    assert(not lfs.attributes(partial) and read(exported)==bytes)
+    local partial_completion=assert(host._notes_export_completion,'a malformed row prevented all readable notes from being exported')
+    local partial_export=assert(partial_completion.text:match('\n([^\n]+%.txt)$'))
+    local notice=require('weread.lib.plugin_util').T(tr('Partial export. Skipped %1 unreadable snapshots across %2 books.'),1,1)
+    assert(partial_completion.text:find(notice,1,true) and partial_completion.ok_text==tr('Open exported notes'))
+    UI:close(partial_completion)
+    local partial_bytes=read(partial_export)
+    assert(partial_bytes:find(notice,1,true) and partial_bytes:find('Separate local thought',1,true)
+        and not partial_bytes:find('批量导出导入书摘录',1,true) and not partial_bytes:find('unreadable synthetic cache',1,true))
+    assert(partial_export~=exported and partial_export~=previous.path and not lfs.attributes(partial)
+        and read(exported)==bytes and read(previous.path)=='already exported')
     replace(payload);db:close()
-    assert(os.remove(previous.path) and os.remove(exported))
+    assert(os.remove(previous.path) and os.remove(exported) and os.remove(partial_export))
 end
 
 local function search_drafts(host,owner,id,counters,wait,tick)

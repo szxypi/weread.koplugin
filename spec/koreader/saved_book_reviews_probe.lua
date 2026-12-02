@@ -72,6 +72,11 @@ if mode=='seed' then
     save('42','recommended','RECOMMENDED',time+5)
     save('43','latest','LATEST WITHOUT METADATA',time+3)
     save('CB_TEST42',nil,'NATIVE CB',time+4)
+    for i=1,27 do
+        local id=tostring(100+i)
+        assert(library:putBook{book_id=id,title='离线测试书目 '..id})
+        save(id,nil,'CACHED REVIEW '..id,time-i)
+    end
     local owner=library:accountKey()
     assert(Replies:new(library,client,owner):write('42','review-RECOMMENDED',4,{items={{
         review_id='saved-reply',author='本地回复者',content='SAVED REPLY',rating=0,
@@ -119,10 +124,67 @@ local function open()
     return owner.menu
 end
 local menu=open()
-assert(#menu.item_table==3)
+assert(#menu.item_table==30)
 assert(menu.item_table[1].book.book_id=='42' and menu.item_table[1].text=='ＣＡＦÉ 合成书籍')
 assert(menu.item_table[2].book.book_id=='CB_TEST42')
 assert(menu.item_table[3].book.book_id=='43' and menu.item_table[3].text==tr('Book ID: %1'):gsub('%%1','43'))
+local function search_dialog()
+    menu:onLeftButtonTap()
+    return assert(menu._shelf_popup)
+end
+local function filter(query)
+    local dialog=search_dialog()
+    dialog:setInputText(query)
+    dialog.buttons[1][2].callback()
+end
+assert(menu.page_num>=2)
+menu:onGotoPage(2)
+local first=menu:getFirstVisibleItemIndex()
+menu.itemnumber=first+1
+menu:updateItems(1,true)
+local focused=assert(menu:getFocusItem())
+assert(focused.idx==first+1)
+local book_id=focused.entry.book.book_id
+filter('café')
+assert(menu.page==1 and #menu.item_table==1 and menu.item_table[1].book.book_id=='42')
+local results=menu.item_table
+filter('café')
+assert(menu.item_table==results,'unchanged search refreshed the results')
+local dialog=search_dialog()
+dialog:setInputText('未提交的搜索')
+dialog.buttons[1][3].callback()
+assert(menu.item_table==results,'cancelled search changed the results')
+local function dismiss_search_error(message)
+    local notice=UI:getTopmostVisibleWidget()
+    assert(notice.text==tr(message))
+    UI:close(notice)
+    assert(menu.item_table==results and menu.page==1)
+    assert(menu._shelf_popup).buttons[1][3].callback()
+end
+filter(string.rep('x',1025))
+dismiss_search_error('Search text is too long or invalid.')
+local Search=require('weread.lib.shelf_search')
+local matches=Search.matches
+Search.matches=function() error('synthetic matching failure') end
+filter('失败的搜索')
+Search.matches=matches
+dismiss_search_error('Could not load saved book reviews.')
+local filtered=menu.item_table[1]
+filter('不存在的离线书目')
+assert(#menu.item_table==1 and menu.item_table[1].select_enabled==false)
+search_dialog().buttons[1][1].callback()
+assert(menu.page==2 and menu:getFirstVisibleItemIndex()==first,'clearing search lost the original page')
+focused=assert(menu:getFocusItem())
+assert(focused.entry.book.book_id==book_id,'clearing search lost the focused book')
+menu:onMenuChoice(filtered)
+menu:onMenuChoice(menu.item_table[1])
+assert(not host._native_reviews_owner and not host._gateway_reviews_owner,'stale or hidden row opened')
+menu:onMenuSelect(focused.entry)
+local restored=assert(host._native_reviews_owner)
+wait(function() return restored.view end)
+assert(restored.view.result.items[1].content=='CACHED REVIEW '..book_id)
+restored.view:onClose()
+menu:onGotoPage(1)
 local stale=menu.item_table[2]
 menu:onLeftButtonTap()
 local input=assert(menu._shelf_popup)

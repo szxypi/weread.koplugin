@@ -51,7 +51,10 @@ for _,damaged in ipairs({'{}',invalid_utf8}) do
     replace130(damaged)
     expect(cache:valid_ids({'940130'})==nil and cache:writeIfMissing(other)==nil and cache:read('940130')==nil)
     expect(Cache.with_read_snapshot(library,codec,function(mark_reader,thought_reader)
-        return mark_reader:read('940130')==nil and thought_reader:read('940130')~=nil
+        local mark,digest,reason=mark_reader:read('940130',true)
+        local _,_,missing=mark_reader:read('999999')
+        return not mark and digest==mark_reader:fingerprint('940130') and reason=='invalid'
+            and missing=='missing' and thought_reader:read('940130')~=nil
     end))
 end
 replace130(raw130)
@@ -126,6 +129,10 @@ do
     db:exec('CREATE TABLE my_cloud_thoughts (book_id TEXT PRIMARY KEY, serial INTEGER)')
     db:exec("INSERT INTO my_cloud_thoughts VALUES ('940001', 1)")
     db:close()
+    expect(Cache.with_read_snapshot(library,codec,function(_marks,thought_reader)
+        local value,digest,reason=thought_reader:read('940001',true)
+        return #thought_reader:list_ids()==1 and not value and not digest and reason=='storage'
+    end))
     local partial=assert(page('not found'))
     expect(partial.checked==2 and partial.failed==1 and #partial.items==0)
 end
