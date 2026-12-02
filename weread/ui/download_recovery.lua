@@ -220,6 +220,18 @@ end
 -- an interrupted cleanup, including an interruption before the database write.
 function M.discard(host,entry,page_current)
     return with_workspace(host,entry,page_current,true,function(fs,path,mode,store,latest,current)
+        if mode and latest.version>0 then
+            local book=Access.load_cached_book(host.settings,latest.book_id)
+            if book and type(book.annotation_documents)=='table' and next(book.annotation_documents) then
+                local stamp=require('weread.ui.cached_chapter_open').stamp
+                local saved=M.cachedTargets(host,entry,current,true,stamp)
+                if saved and not require('weread.lib.retained_link_catalog').preserve(host,book,latest.version,
+                    saved.raw_catalog,function() return current() and stamp(saved.path)==saved.stamp end) then
+                    return false,'link_paths'
+                end
+            end
+        end
+        if not current() then return false end
         if mode and not Content.cleanup_download_workspace(path) then return false,'files' end
         local remaining,_,stat_error=fs.symlinkattributes(path,'mode')
         if remaining or stat_error~=ENOENT then return false,'files' end

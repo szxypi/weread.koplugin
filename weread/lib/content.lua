@@ -468,20 +468,25 @@ function Content.download_catalog_path(workspace)
     return workspace.path .. "/catalog.json"
 end
 
+local function save_catalog_file(path, catalog)
+    local fs = require("libs/libkoreader-lfs")
+    local mode = fs.symlinkattributes(path, "mode")
+    local temporary = fs.symlinkattributes(path .. ".part", "mode")
+    if mode and mode ~= "file" or temporary and temporary ~= "file" then return false end
+    local ok, encoded = pcall(require("json").encode, catalog)
+    return ok and type(encoded) == "string" and #encoded <= DOWNLOAD_CATALOG_LIMIT and atomic_write(path, encoded, true)
+end
+
 function Content.save_download_catalog(workspace, chapters, complete)
     local path = Content.download_catalog_path(workspace)
     if not complete then
         local _, saved_complete = Content.load_download_catalog(workspace)
         if saved_complete then return sync_file(path) and sync_directory(workspace.path) end
     end
-    local mode = require("libs/libkoreader-lfs").symlinkattributes(path .. ".part", "mode")
-    if mode and mode ~= "file" then return false end
-    local ok, encoded = pcall(require("json").encode, {chapters=chapters, complete=complete==true})
-    return ok and type(encoded) == "string" and #encoded <= DOWNLOAD_CATALOG_LIMIT and atomic_write(path, encoded, true)
+    return save_catalog_file(path, {chapters=chapters, complete=complete==true})
 end
 
-function Content.load_download_catalog(workspace)
-    local path = Content.download_catalog_path(workspace)
+local function load_catalog_file(path)
     if require("libs/libkoreader-lfs").symlinkattributes(path, "mode") ~= "file" then return end
     local file = io.open(path, "rb")
     if not file then return end
@@ -489,10 +494,18 @@ function Content.load_download_catalog(workspace)
     file:close()
     if not encoded or #encoded > DOWNLOAD_CATALOG_LIMIT then return end
     local ok, catalog = pcall(require("json").decode, encoded)
-    if not ok or type(catalog) ~= "table" then return end
+    if ok and type(catalog) == "table" then return catalog end
+end
+
+function Content.load_download_catalog(workspace)
+    local catalog = load_catalog_file(Content.download_catalog_path(workspace))
+    if not catalog then return end
     if type(catalog.chapters) == "table" then return catalog.chapters, catalog.complete == true end
     return catalog
 end
+
+Content.save_retained_link_catalog = save_catalog_file
+Content.load_retained_link_catalog = load_catalog_file
 
 local function workspace_chapter_name(chapter_index)
     return string.format("chapter-%03d.xhtml", tonumber(chapter_index) or 0)

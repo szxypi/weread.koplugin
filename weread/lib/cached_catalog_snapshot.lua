@@ -53,6 +53,9 @@ end
 
 function M.current(host,book,source,stamp,restored)
     if not source then return false end
+    if source.kind=='retained_links' then
+        return require('weread.lib.retained_link_catalog').current(host,book,source,stamp)
+    end
     if source.kind=='download' then
         return (source.previous_version or M.current(host,book,source.regular,stamp,restored))
             and require('weread.ui.checkpoint_reading').order_current(host,book,source,stamp)

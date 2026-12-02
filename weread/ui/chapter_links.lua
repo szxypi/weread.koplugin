@@ -403,7 +403,7 @@ local function find_saved_target(host,job,result,source_stamp,book,chapters,arch
     return result
 end
 
-local function find_earlier_target(host,job,result,book,archive,current)
+local function find_earlier_target(host,job,result,book,archive,current,allow_checkpoint)
     result.local_only=true
     if result.kind~='needs_download' then return end
     if result.source_version~=job.book_version then result.kind='unavailable';return end
@@ -425,7 +425,10 @@ local function find_earlier_target(host,job,result,book,archive,current)
         result.kind='ready'
         return
     end
-    result.checkpoints=require('weread.ui.checkpoint_reading').find(host,job.book_id,result.target_uid,job.auth,current,job.book_version)
+    if allow_checkpoint then
+        result.checkpoints=require('weread.ui.checkpoint_reading').find(host,job.book_id,result.target_uid,
+            job.auth,current,job.book_version)
+    end
     result.source_stamp=job.source_stamp
 end
 
@@ -547,7 +550,13 @@ local function prepare_local(host,job)
     elseif destination and book and Catalog.current(host,book,destination.snapshot,Open.stamp) then
         digest,snapshot=destination.catalog,destination.snapshot
     elseif earlier then
-        if not use_download_catalog() then return end
+        if not use_download_catalog() then
+            local checkpoint=require('weread.ui.checkpoint_reading')
+            if checkpoint.find(host,job.book_id,nil,job.auth,current,earlier) then return end
+            chapters,digest,snapshot=require('weread.lib.retained_link_catalog').snapshot(host,book,earlier,
+                Claims.retained_uid(book,job.path),Open.stamp)
+            if not chapters then return end
+        end
     else
         if book then catalog,snapshot=Catalog.read(host,book,Open.stamp,true) end
         if snapshot and dense(catalog,Task.MAX_CATALOG) and #catalog>0 then
@@ -633,7 +642,7 @@ local function prepare_local(host,job)
             result.uid,result.source_combined,result.source_sha256=viewport.uid,viewport.combined,viewport.sha256
         end
         if earlier then
-            find_earlier_target(host,job,result,book,archive,current)
+            find_earlier_target(host,job,result,book,archive,current,snapshot.kind=='download')
         elseif native_copies then
             if result.kind=='needs_download' then saved_target(host,job,result,current,native_copies(result.target_uid)) end
         else

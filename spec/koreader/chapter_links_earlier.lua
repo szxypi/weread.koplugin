@@ -26,6 +26,9 @@ local Content=require('weread.lib.content')
 local Identity=require('weread.lib.book_file_identity')
 local Claims=require('weread.lib.chapter_cache_claim')
 local Client=require('weread.lib.client')
+local Crypto=require('weread.lib.crypto')
+local Plan=require('weread.lib.native_direct_batch_plan')
+local Retained=require('weread.lib.retained_link_catalog')
 local fs=require('libs/libkoreader-lfs')
 local socket=require('socket')
 local Json=require('json')
@@ -71,7 +74,73 @@ local settings=host.settings
 local sync=settings:get('sync');sync.pull_on_open=false;sync.enabled=false;settings:set('sync',sync)
 local cache=settings:get('cache');cache.auto_prefetch_next_chapter=false;settings:set('cache',cache)
 local id='900001'
-local earlier={book_id=id,title='Synthetic edition links',bookVersion=7,cache_dir=evidence..'/cache'}
+local result_path=evidence..'/chapter-links-earlier-result.json'
+local input_path=evidence..'/chapter-links-earlier-reopen.json'
+local function showed_target(previous,uid)
+    local reader=Reader.instance
+    return reader and reader~=previous and reader.weread:isRetainedChapter()
+        and Identity.read_document(reader.document,id).book_version==7
+        and Claims.document_single(reader.document,id,uid) and reader
+end
+local function notice(reader)
+    local message
+    reader.weread.showTransientInfo=function(_,text) message=text end
+    return function() return message end
+end
+local function current() return true end
+if os.getenv('WEREAD_TEST_EARLIER_LINK_REOPEN')=='1' then
+    local expected=Json.decode(read(input_path))
+    local store=Plan:new(host.library_db,assert(settings:get_auth_scope()),kind)
+    assert(not store:read(id,current,expected.slot) and not fs.symlinkattributes(expected.workspace))
+    local path=assert(Retained.path(host,assert(settings:get_book(id)),7))
+    local saved=read(path)
+    local source
+    host:openFile(expected.source,function(reader) source=reader end)
+    wait_for(function() return source and source.weread._chapter_links end,'retained source did not reopen')
+    source.rolling:onGotoXPointer('#_doc_fragment_0_ ref')
+    tick()
+    local page=source:getCurrentPage()
+    local edited=Json.decode(saved)
+    edited.chapters[2].files[1]='Text/changed.xhtml'
+    write(path,Json.encode(edited))
+    local refused=notice(source)
+    tap(source,1)
+    wait_for(refused,'edited link paths did not report their invalid identity')
+    assert(Reader.instance==source and source:getCurrentPage()==page)
+    write(path,saved)
+    tap(source,1)
+    wait_for(function() return showed_target(source,'2') end,'discarding the download broke a link between retained EPUBs')
+    local note=Reader.instance
+    assert(note.document.file==expected.note and note.rolling.xpointer=='#_doc_fragment_0_ 中')
+    assert(note.link:onGoBackLink(true))
+    wait_for(function() return showed_target(note,'1') end,'link history after discarding did not return')
+    local returned=Reader.instance
+    assert(returned.document.file==expected.source and returned:getCurrentPage()==page)
+    assert(returned.link:onGoForwardLink())
+    wait_for(function() return showed_target(returned,'2') end,'forward history after discarding did not open')
+    note=Reader.instance
+    tap(note,1)
+    wait_for(function() return showed_target(note,'1') end,'in-text return after discarding did not locate its source')
+    returned=Reader.instance
+    assert(returned.rolling.xpointer=='#_doc_fragment_0_ ref')
+    online=true
+    refused=notice(returned)
+    tap(returned,2)
+    wait_for(refused,'missing earlier link was not reported after discarding')
+    assert(Reader.instance==returned and returned:getCurrentPage()==page and not fs.attributes(attempts))
+    returned:onClose(false)
+    local latest=assert(require('weread.lib.settings'):new():get_book(id))
+    assert(latest.bookVersion==8 and latest.last_local_position.chapter_offset==4321
+        and latest.pending_upload_position.chapter_offset==8765 and latest.home_recent_at==1730000000)
+    for uid,file in pairs(expected.current_chapters) do assert(latest.cached_chapters[uid]==file) end
+    assert(Crypto.sha256_hex(read(expected.current_catalog))==expected.catalog_hash and not fs.attributes(attempts))
+    local result=Json.decode(read(result_path))
+    result.retained_after_discard,result.fresh_offline_process,result.edited_paths_kept_page=true,true,true
+    write(result_path,Json.encode(result))
+    print('PASS: offline links after discarding and restarting')
+    return
+end
+local earlier={book_id=id,title='Synthetic edition links',bookVersion=7,cache_dir=evidence..'/cache/'..id}
 local latest={book_id=id,title=earlier.title,bookVersion=8,cache_dir=earlier.cache_dir,cached_chapters={}}
 local chapters={
     {chapterUid='1',chapterIdx=1,title='Earlier source',files={'Text/body.xhtml'}},
@@ -112,13 +181,11 @@ assert(Content.save_catalog_cache(host.client,settings,latest,current_chapters))
 assert(host.library_db:putChapters(id,current_chapters))
 local current_catalog=assert(Content.catalog_cache_path(settings,latest))
 local catalog_bytes=read(current_catalog)
-local Plan=require('weread.lib.native_direct_batch_plan')
 local store=Plan:new(host.library_db,assert(settings:get_auth_scope()),kind)
 local selected=kind=='selected'
 local available=selected and {chapters[2]} or chapters
 local catalog=assert(Plan.standard_catalog(id,7,available))
 local slot=assert(store:catalogSlot(catalog))
-local function current() return true end
 local lease=assert(require('weread.lib.book_operation').prepare(earlier.cache_dir))
 local plan=assert(store:begin(catalog,nil,nil,current,slot))
 local selection=selected and require('weread.lib.crypto').sha256_hex(store.account..':'..catalog.reading_digest)
@@ -136,17 +203,6 @@ assert(origin.weread:isRetainedChapter())
 origin.rolling:onGotoXPointer('#_doc_fragment_0_ ref')
 tick()
 local original_page=origin:getCurrentPage()
-local function showed_target(previous,uid)
-    local reader=Reader.instance
-    return reader and reader~=previous and reader.weread:isRetainedChapter()
-        and Identity.read_document(reader.document,id).book_version==7
-        and Claims.document_single(reader.document,id,uid) and reader
-end
-local function notice(reader)
-    local message
-    reader.weread.showTransientInfo=function(_,text) message=text end
-    return function() return message end
-end
 local refused=notice(origin)
 tap(origin,1)
 wait_for(function() return showed_target(origin,'2') or refused() end,'earlier chapter link did not return a result')
@@ -196,10 +252,27 @@ end
 preserved(assert(returned.weread.settings:get_book(id)))
 returned:onClose(false)
 preserved(assert(require('weread.lib.settings'):new():get_book(id)))
+assert(not Reader.instance)
+if not FM.instance then FM:showFiles(home) end
+wait_for(function() return FM.instance and FM.instance.weread and not Reader.instance end,'reader did not close')
+host=FM.instance.weread
+local Recovery=require('weread.ui.download_recovery')
+local entry={kind=kind,book={bookId=id},record=plan}
+local save=Content.save_retained_link_catalog
+Content.save_retained_link_catalog=function() return false end
+local discarded,reason=Recovery.discard(host,entry,current)
+Content.save_retained_link_catalog=save
+assert(not discarded and reason=='link_paths' and fs.symlinkattributes(workspace.path,'mode')=='directory'
+    and store:read(id,current,slot).revision==plan.revision,'failed link preservation discarded the task')
+assert(Recovery.discard(host,entry,current))
+assert(not fs.symlinkattributes(workspace.path) and not store:read(id,current,slot))
+write(input_path,Json.encode({source=source_path,note=note_path,workspace=workspace.path,slot=slot,
+    current_chapters=latest.cached_chapters,current_catalog=current_catalog,catalog_hash=Crypto.sha256_hex(catalog_bytes)}))
 assert(not fs.attributes(attempts))
-write(evidence..'/chapter-links-earlier-result.json',Json.encode({
+write(result_path,Json.encode({
     result='PASS',checkpoint=kind,earlier_anchor=true,back_and_forward=true,explicit_return=true,
     retained_without_body=true,missing_kept_page=true,current_edition_preserved=true,network_requests=0,
     restored_history_after_missing_file=true,unversioned_copy_rejected=true,
+    paths_write_error_kept_task=true,
 }))
 print('PASS: earlier chapter links, literal anchors and native history')

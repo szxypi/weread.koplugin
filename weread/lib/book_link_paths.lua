@@ -67,7 +67,7 @@ local function remember(paths,seen,value,uri)
         seen[candidate]=true;paths[#paths+1]=candidate
     end
 end
-local function explicit_paths(chapter)
+function M.explicit_paths(chapter)
     local paths,seen={},{}
     for _i,value in ipairs(chapter.files or {}) do remember(paths,seen,value) end
     if #paths==0 then
@@ -78,13 +78,13 @@ end
 
 function M.has_explicit_paths(chapters)
     for _,chapter in ipairs(chapters) do
-        if #explicit_paths(chapter)>0 then return true end
+        if #M.explicit_paths(chapter)>0 then return true end
     end
     return false
 end
 
 local function chapter_paths(chapter)
-    local paths=explicit_paths(chapter)
+    local paths=M.explicit_paths(chapter)
     if #paths>0 then return paths,true end
     local number=tonumber(chapter.chapterIdx or chapter.index)
     if number and number>0 and number%1==0 then

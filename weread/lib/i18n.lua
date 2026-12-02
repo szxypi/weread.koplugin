@@ -1950,6 +1950,7 @@ local zh = {
     ["Read saved chapters · Earlier version"] = "阅读已保存章节 · 旧版本",
     ["Earlier version"] = "旧版本",
     ["Earlier EPUB copies"] = "旧版 EPUB 副本",
+    ["Could not keep chapter links for the saved EPUBs. The download task is kept so you can retry."] = "无法保留已保存 EPUB 的章节链接。下载任务已保留，请重试。",
     ["Reading position is saved for this copy."] = "阅读位置保存在这份副本中。",
     ["Chapter files are checked when opened."] = "打开时会核对章节文件。",
     ["Saved partial downloads · %1"] = "已保留的未完成下载 · %1",

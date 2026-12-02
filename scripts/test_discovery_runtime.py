@@ -412,6 +412,15 @@ def main():
                 result = subprocess.run(["./luajit", str(REPO / "spec/koreader" / fixture), *fixture_args],
                                         cwd=runtime, env=environment, stdout=log, stderr=subprocess.STDOUT,
                                         timeout=240 if extended else 120)
+            if args.chapter_link_earlier and result.returncode==0:
+                before=server.request_totals.copy()
+                result=subprocess.run(['./luajit',str(REPO/'spec/koreader'/fixture),*fixture_args],cwd=runtime,
+                    env=dict(environment,WEREAD_TEST_EARLIER_LINK_REOPEN='1'),stdout=log,stderr=subprocess.STDOUT,timeout=120)
+                assert server.request_totals==before, 'retained chapter links contacted the mock service'
+                if result.returncode==0:
+                    report=json.loads((root/'evidence/chapter-links-earlier-result.json').read_text())
+                    assert report.get('result')=='PASS' and all(report.get(name) for name in (
+                        'retained_after_discard','fresh_offline_process','edited_paths_kept_page','paths_write_error_kept_task'))
             if args.prefetch_condition=='identity-conflict' and result.returncode==0:
                 observed=json.loads((root/'evidence/prefetch-condition.json').read_text())
                 assert observed==dict(result='PASS',scenario='identity-conflict',record_preserved=True,
