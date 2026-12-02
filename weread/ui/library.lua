@@ -1016,6 +1016,7 @@ function M:showShelfView(mode, keyword, old_view, options)
     options.skip_cover_fetch_once = nil
     local skip_progress_fetch_once = options.skip_progress_fetch_once == true
     options.skip_progress_fetch_once = nil
+    local local_refresh = options.local_refresh == true
     self:cancelShelfCovers()
     self.shelf_view_mode = mode
     self.shelf_search_keyword = keyword
@@ -1123,6 +1124,7 @@ function M:showShelfView(mode, keyword, old_view, options)
             return self:showShelfView(mode,keyword,old_view,options)
         end,{shelf_owner=owner,message=_('Checking downloaded books…\nTap or press a key to cancel.')})
     end
+    options.local_refresh = nil
     if not prepared then
         if filters.download then
             for _,book in ipairs(books) do book._cached=self:isBookDownloaded(book,saved_books,downloaded_cache) end
@@ -1191,8 +1193,10 @@ function M:showShelfView(mode, keyword, old_view, options)
         for _, book in ipairs(visible) do
             cover_paths[book] = cache:pathFor(book)
         end
-        cover_plan = plan_visible_covers(self, cache, visible, cover_paths)
-        for _, book in ipairs(cover_plan.missing) do cover_loading[book] = true end
+        if not local_refresh then
+            cover_plan = plan_visible_covers(self, cache, visible, cover_paths)
+            for _, book in ipairs(cover_plan.missing) do cover_loading[book] = true end
+        end
     end
     if old_view then UIManager:close(old_view) end
     local view, update_progress
@@ -1361,11 +1365,17 @@ function M:showShelfView(mode, keyword, old_view, options)
             self:showShelfSearchDialog(view, mode, keyword, options, current)
         end,
         on_refresh = function()
-            if not current() then return end
+            if not current() or self._weread_suspended then return end
             local refresh_options = {}
             for key, value in pairs(options) do refresh_options[key] = value end
             refresh_options.prepared_shelf = nil
             refresh_options.browse_position = view:getBrowsePosition()
+            if self.client and self.client.shelf_authentication and not require('weread.lib.network_link').available(self) then
+                if self.shelf_refreshing or not require('weread.ui.shelf_popup').canRedrawNow(self,view) then return end
+                cancel_shelf_open(self)
+                refresh_options.local_refresh = true
+                return self:showShelfView(mode,keyword,view,refresh_options)
+            end
             self:refreshBookshelf(view, refresh_options)
         end,
         on_sort = function()
@@ -1536,13 +1546,13 @@ function M:showShelfView(mode, keyword, old_view, options)
                 end,
             })
         end
-        if skip_progress_fetch_once then
+        if local_refresh or skip_progress_fetch_once then
             if self.cancelShelfProgress then self:cancelShelfProgress() end
         else update_progress(force) end
     elseif self.cancelShelfProgress then self:cancelShelfProgress() end
     local on_shown=options.on_shown
     options.on_shown=nil
-    if cover_mode and not skip_cover_fetch_once then
+    if cover_mode and not local_refresh and not skip_cover_fetch_once then
         local fetch_options = {}
         for key, value in pairs(options) do fetch_options[key] = value end
         fetch_options.prepared_books = books
@@ -2477,8 +2487,12 @@ function M:showMPArticleList(book, articles)
     local owner_document=self.ui and self.ui.document
     local owner_session=self._reader_session_gen
     local Popup=require('weread.ui.shelf_popup')
+    local title_filter=require('weread.ui.chapter_search').title_filter(articles)
+    local saved=ReadAccess.load_cached_book(self.settings,book.book_id or book.bookId)
+    local latest_only=saved and saved.mp_latest_only
     local menu
-    local downloaded_only,full_position=false,nil
+    local downloaded_only,query,matches=false,'',nil
+    local positions={[false]={},[true]={}}
     local function current()
         return menu and self._mp_article_list_view==menu and owner_account==(self.library_db and self.library_db:accountKey())
             and owner_epoch==(self.discovery_epoch or 0) and owner_document==(self.ui and self.ui.document)
@@ -2509,7 +2523,8 @@ function M:showMPArticleList(book, articles)
     }}
     local function build_items()
         local items = {}
-        for _index,article in ipairs(articles) do
+        for index=1,#(matches or articles) do
+            local article=articles[matches and matches[index] or index]
             local cached_path,cache_reason = Content.mp_article_cached_path(self.settings, book, article)
             if cached_path or not downloaded_only then
                 local title=type(article.title)=="string" and article.title~="" and article.title or _("Article")
@@ -2533,11 +2548,11 @@ function M:showMPArticleList(book, articles)
             end
         end
         if #items==0 then
-            items[1]={text=_(downloaded_only and 'No downloaded articles.' or 'No articles.'),select_enabled=false}
+            items[1]={text=_(query~='' and 'No matching articles.'
+                or downloaded_only and 'No downloaded articles.' or 'No articles.'),select_enabled=false}
         end
         if #articles==100 then items[#items+1]={text=_("First 100 articles loaded."),select_enabled=false} end
-        local record=self.settings:get('books',{})[book.book_id or book.bookId]
-        if type(record)=='table' and record.mp_latest_only then
+        if latest_only then
             items[#items+1]={text=_("Latest article and saved articles; earlier articles may be unavailable."),select_enabled=false}
         end
         for _,action in ipairs(actions) do items[#items+1]=action end
@@ -2546,30 +2561,68 @@ function M:showMPArticleList(book, articles)
     menu=self:showList(book.title or _('Public Account'),build_items(),_('No articles.'),{left_icon='appbar.settings'})
     self._mp_article_list_view=menu
     if menu then
+        local function apply_filters(downloads,text)
+            if downloads==downloaded_only and text==query then return end
+            local focus=menu:getFocusItem()
+            positions[downloaded_only][query=='' and 'all' or 'search']={
+                first=menu:getFirstVisibleItemIndex(),focus=focus and focus.entry and focus.idx,
+            }
+            if text~=query then
+                positions[false].search,positions[true].search=nil,nil
+                query=text
+                matches=title_filter(query)
+            end
+            downloaded_only=downloads
+            local position=positions[downloaded_only][query=='' and 'all' or 'search']
+            local subtitle={}
+            if downloaded_only then subtitle[#subtitle+1]=_('Only downloaded articles') end
+            if query~='' then subtitle[#subtitle+1]=T(_('Search: %1'),query) end
+            menu.subtitle=table.concat(subtitle,' · ')
+            menu.itemnumber=position and position.focus
+            menu:switchItemTable(nil,build_items(),position and (position.focus or position.first),nil,menu.subtitle)
+            menu.itemnumber=nil
+        end
+        local function find_titles()
+            local dialog
+            local function submit(value)
+                if not current() or not Popup.current(menu,dialog) then return end
+                local text=require('weread.lib.search_query').trim(value)
+                if #text>1024 then self:showInfo(_('Search text is too long.'));return end
+                Popup.close(menu)
+                apply_filters(downloaded_only,text)
+            end
+            dialog=require('ui/widget/inputdialog'):new{
+                title=_('Find article titles'),input=query,input_type='text',
+                buttons={{
+                    {text=_('Cancel'),id='close',callback=function()
+                        if Popup.current(menu,dialog) then Popup.close(menu) end
+                    end},
+                    {text=_('Clear'),enabled=query~='',callback=function() submit('') end},
+                    {text=_('Search'),is_enter_default=true,callback=function() submit(dialog:getInputText()) end},
+                }},
+            }
+            Popup.show(menu,dialog,function(widget) self:showInputDialog(widget) end)
+        end
         menu.onLeftButtonTap=function()
             if not current() or menu._shelf_popup or self.busy_message then return true end
             local dialog
-            local function choose(value)
-                if not current() or not Popup.current(menu,dialog) then return end
-                Popup.close(menu)
-                if value==downloaded_only then return end
-                if value then
-                    local focus=menu:getFocusItem()
-                    full_position={first=menu:getFirstVisibleItemIndex(),focus=focus and focus.entry and focus.idx}
+            local function choose(action)
+                return function()
+                    if not current() or not Popup.current(menu,dialog) then return end
+                    Popup.close(menu)
+                    if action then action() end
                 end
-                downloaded_only=value
-                local position=not value and full_position or nil
-                menu.subtitle=value and _('Only downloaded articles') or ''
-                menu.itemnumber=position and position.focus
-                menu:switchItemTable(nil,build_items(),position and (position.focus or position.first),nil,menu.subtitle)
-                menu.itemnumber=nil
             end
             dialog=require('ui/widget/buttondialog'):new{
                 title=_('Filter'),
                 buttons={
-                    {{text=_('All articles'),enabled=downloaded_only,callback=function() choose(false) end}},
-                    {{text=_('Only downloaded articles'),enabled=not downloaded_only,callback=function() choose(true) end}},
-                    {{text=_('Cancel'),callback=function() if Popup.current(menu,dialog) then Popup.close(menu) end end}},
+                    {{text=_('All articles'),enabled=downloaded_only,callback=choose(function() apply_filters(false,query) end)}},
+                    {{text=_('Only downloaded articles'),enabled=not downloaded_only,
+                        callback=choose(function() apply_filters(true,query) end)}},
+                    {{text=_('Find article titles'),enabled=#articles>0,callback=choose(find_titles)}},
+                    {{text=_('Clear title search'),enabled=query~='',
+                        callback=choose(function() apply_filters(downloaded_only,'') end)}},
+                    {{text=_('Cancel'),callback=choose()}},
                 },
             }
             Popup.show(menu,dialog)

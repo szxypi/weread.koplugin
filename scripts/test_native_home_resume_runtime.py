@@ -301,7 +301,7 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
 
 def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoint_retry_only=False,
         catalog_selection_only=False, mixed_navigation_only=False, paused_resume_only=False, archive=None,
-        duplicate_only=False, sidecar_only=False, read_entries=None):
+        duplicate_only=False, sidecar_only=False, read_entries=None, retained_resume_only=False):
     read_entries_only = read_entries_only or bool(read_entries)
     standard_modes = ('standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads')
     paused_cases = ('paused_home_standard', 'paused_home_selected', 'paused_home_damaged', 'paused_downloads_mixed',
@@ -319,6 +319,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                       'fallback_eink_catalog_online', 'fallback_eink_catalog_unavailable', 'fallback_eink_catalog_limited',
                       'fallback_eink_catalog_badges', 'fallback_eink_catalog_badges_invalid',
                       'fallback_eink_catalog_badges_standard', 'fallback_eink_reader', 'fallback_eink_checkpoint_adjacent')
+    retained_cases = ('retained_home', 'retained_detail', 'retained_menu', 'retained_missing')
+    retained_modes = ('record', 'retained_record', *retained_cases)
     server = ThreadingHTTPServer(('127.0.0.1', 0), ResumeHandler)
     server.cloud_chapter = None
     server.txt_chapter = False
@@ -335,7 +337,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                                check=True, capture_output=True)
             for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
                 if not (offline_fallback_only or checkpoint_retry_only or catalog_selection_only or mixed_navigation_only
-                        or paused_resume_only or duplicate_only or sidecar_only):
+                        or paused_resume_only or duplicate_only or sidecar_only or retained_resume_only):
                     for entry in read_entries or READ_ENTRIES:
                         check_read_entry(runtime, candidate, server, width, height, dpi, entry)
                 server.cloud_chapter = None
@@ -409,7 +411,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                         'record_standard', 'select_standard_detail', 'select_standard_downloads', 'select_native_downloads',
                         'select_removed_downloads', *standard_modes)
                     cases = ('record_retry', 'record_reconnect_retry', 'reopen_reconnect_retry', 'record_outage', 'reopen_outage') \
-                        if checkpoint_retry_only else (*modes, *fallback_modes, *paused_modes, 'switch')
+                        if checkpoint_retry_only else (*modes, *fallback_modes, *paused_modes, *retained_modes, 'switch')
                     if catalog_selection_only:
                         cases = ('record', 'record_standard', 'fallback_eink_catalog', 'fallback_eink_catalog_closed',
                                  'fallback_eink_catalog_online', 'fallback_eink_catalog_unavailable', 'fallback_eink_catalog_limited')
@@ -417,6 +419,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                         cases = ('record', 'fallback_eink_checkpoint_adjacent')
                     if paused_resume_only:
                         cases = paused_modes
+                    if retained_resume_only:
+                        cases = retained_modes
                     for mode in cases:
                         standard = mode.startswith('standard_')
                         fallback = mode in fallback_modes
@@ -427,7 +431,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                         invalid_badge = mode == 'fallback_eink_catalog_badges_invalid'
                         receipt = (alternative if invalid_badge else path).parent/'receipt.txt'
                         original = receipt.read_bytes() if standard or invalid_badge or mode in paused_cases or mode in (
-                            'damage', 'detail_damage', 'no_alternative') else None
+                            'damage', 'detail_damage', 'no_alternative', *retained_cases) else None
                         repair = mode in ('downloads_repair', 'downloads_repair_unwritable', 'downloads_missing_all')
                         missing = []
                         if mode == 'fallback_eink_web_unavailable':
@@ -435,6 +439,8 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                         if mode in ('shelf_damage', 'downloads_missing_all'):
                             missing.append(path)
                         if (standard and mode != 'standard_menu') or mode == 'no_alternative' or repair:
+                            missing.append(alternative)
+                        if mode in retained_cases and mode != 'retained_menu':
                             missing.append(alternative)
                         if mode in ('paused_home_standard', 'paused_home_damaged'):
                             missing.append(alternative)
@@ -497,6 +503,9 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
         if mixed_navigation_only:
             print('PASS: E-Ink reader opened adjacent chapters from paused full and selected downloads at both sizes')
             return
+        if retained_resume_only:
+            print('PASS: missing E-Ink continuation offered a verified earlier EPUB, with its page and note, at both sizes')
+            return
         if duplicate_only or sidecar_only:
             return
         if paused_resume_only:
@@ -552,9 +561,10 @@ if __name__ == '__main__':
     modes.add_argument('--catalog-selection-only', action='store_true')
     modes.add_argument('--mixed-navigation-only', action='store_true')
     modes.add_argument('--paused-resume-only', action='store_true')
+    modes.add_argument('--retained-resume-only', action='store_true')
     modes.add_argument('--duplicate-only', action='store_true')
     modes.add_argument('--sidecar-only', action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(), args.read_entries_only, args.offline_fallback_only, args.checkpoint_retry_only,
         args.catalog_selection_only, args.mixed_navigation_only, args.paused_resume_only, args.candidate,
-        args.duplicate_only, args.sidecar_only, args.read_entry)
+        args.duplicate_only, args.sidecar_only, args.read_entry, args.retained_resume_only)

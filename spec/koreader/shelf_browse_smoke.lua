@@ -156,6 +156,94 @@ else
     local all=assert(host.shelf_view)
     assert(not all.group_key and all.keyword==search_text and all.page==1,
         'removed group restored its old focus in the full shelf')
+
+    host:closeWeReadUI()
+    auth('900002');set_layout(true)
+    local shelf=settings:get('shelf');shelf.sort_order='name_asc';settings:set('shelf',shelf);settings:flush()
+    assert(db:putProfileState(filters_key,{download='downloaded'}))
+    local Content=require('weread.lib.content')
+    local Identity=require('weread.lib.book_file_identity')
+    local refresh_rows,refresh_members,paths={},{},{}
+    local query='合成刷新书'
+    local function add(index,title,in_group)
+        local id=tostring(930000+index)
+        local book={book_id=id,title=title,bookVersion=index==1 and 7 or 8}
+        local chapter={chapterUid='1',title='Synthetic chapter'}
+        paths[index]=assert(Content.save_chapter_epub(settings,book,chapter,
+            '<html><body><p>Synthetic content.</p></body></html>',{},nil,Identity.capture(book)))
+        book.bookVersion=8
+        local change=index==1 and {} or {cached_chapters={['1']=paths[index]}}
+        assert(settings:record_download(id,book,change))
+        refresh_rows[#refresh_rows+1]={bookId=id,title=title}
+        if in_group then refresh_members[#refresh_members+1]=id end
+    end
+    for index=24,1,-1 do add(index,query..string.format(' %02d',index),true) end
+    add(25,query..' outside group',false)
+    add(26,'Outside search',true)
+    assert(db:cacheShelf(refresh_rows,{{archiveId=9,name='Synthetic refresh group',bookIds=refresh_members}}))
+    host:showBookshelf()
+    view=changed(nil)
+    view.on_select_group('archive:9');view=changed(view)
+    view=search(view,query)
+    assert(#view.books==24 and view.books[1].bookId=='930001','missing verified download fixture')
+    view:turnShelfPage(1);view=changed(view)
+    local kept=assert(view._item_rows[1])
+    focus(view,kept)
+
+    local function refresh(before)
+        before.on_refresh()
+        assert(host.shelf_view~=before or host._cached_chapter_open,'offline refresh did not recheck downloads')
+        local after=changed(before)
+        assert(after.group_key=='archive:9' and after.keyword==query and host.shelf_filters.download=='downloaded',
+            'offline refresh reset the group, search, or filter')
+        assert(UI:getTopmostVisibleWidget()==after,'offline refresh left an overlay over the refreshed shelf')
+        return after
+    end
+    for _,index in ipairs({1,2}) do
+        local path=paths[index]
+        assert(os.rename(path,path..'.hidden'))
+        view=refresh(view)
+        assert(#view.books==23 and view.page==1 and view:getFocusedBookId()==kept.book.bookId
+            and view.books[1].bookId==(index==1 and '930002' or '930001'),
+            'offline refresh did not follow the surviving focus after removing a local file')
+        assert(os.rename(path..'.hidden',path))
+        view=refresh(view)
+        assert(#view.books==24 and view.page==2 and view:getFocusedBookId()==kept.book.bookId
+            and view.books[1].bookId=='930001',
+            'offline refresh did not restore the local file or keep the sorted focus')
+    end
+    view.on_filter()
+    assert(view._shelf_popup)
+    view.on_refresh()
+    assert(host.shelf_view==view and not host._cached_chapter_open,'offline refresh replaced an active popup')
+    require('weread.ui.shelf_popup').close(view)
+
+    view.on_display_change('paginated',false);view=changed(view)
+    UI:forceRePaint();view.scroll:_scrollBy(0,620);UI:forceRePaint()
+    local anchor=view:getBrowsePosition()
+    assert(anchor.book_id~='930001' and anchor.scroll_offset.y>0)
+    assert(os.rename(paths[1],paths[1]..'.hidden'))
+    view=refresh(view)
+    local position=view:getBrowsePosition()
+    assert(position.book_id==anchor.book_id and position.inset==anchor.inset,
+        'offline refresh lost the first visible book in a scrolled list')
+    assert(os.rename(paths[1]..'.hidden',paths[1]))
+    view.on_display_change('view_mode','cover');view=changed(view)
+    local connected,fetch_covers,fetch_progress=host.isNetworkLinkAvailable,host.fetchVisibleShelfCovers,host.refreshVisibleShelfProgress
+    local fetches=0
+    local function fetch() fetches=fetches+1 end
+    host.fetchVisibleShelfCovers,host.refreshVisibleShelfProgress=fetch,fetch
+    view.on_refresh()
+    assert(host._cached_chapter_open,'restored EPUB was not rechecked in the background')
+    host.isNetworkLinkAvailable=function() return true end
+    view=changed(view)
+    assert(fetches==0,'a completed offline refresh tried to fetch covers or progress after reconnecting')
+    host.isNetworkLinkAvailable,host.fetchVisibleShelfCovers,host.refreshVisibleShelfProgress=connected,fetch_covers,fetch_progress
+    view.on_refresh()
+    assert(host._cached_chapter_open)
+    view:onClose()
+    view.on_refresh()
+    assert(not host.shelf_view and not host._cached_chapter_open,'closed shelf left an offline refresh running')
 end
 assert(requests==0)
 print('\nWEREAD_SHELF_BROWSE='..require('json').encode({result='PASS',phase=phase,network_requests=requests}))

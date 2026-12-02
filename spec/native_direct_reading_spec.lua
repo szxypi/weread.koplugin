@@ -16,6 +16,7 @@ package.preload['weread.lib.plugin_util']=function() return {tr=function(text) r
     T=function(text,...) local args={...};return (text:gsub('%%(%d)',function(i) return args[tonumber(i)] or '' end)) end} end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_,value) return value end} end
 package.preload['ui/widget/multiconfirmbox']=package.preload['ui/widget/confirmbox']
+package.preload['ui/widget/buttondialog']=package.preload['ui/widget/confirmbox']
 package.preload['ui/widget/inputdialog']=function()
     return {new=function(_,value) value.getInputText=function(self) return self.input end;return value end}
 end
@@ -713,6 +714,70 @@ for _,mode in ipairs({'open','shelf','stale_shelf','cancel','account','missing',
         host.shelf_view={}
         expect(not chosen_origin.current(),'queued standard fallback survived replacement of its shelf')
     end
+end
+do
+    local Retained=require('weread.ui.retained_chapters')
+    local Checkpoint=require('weread.ui.checkpoint_reading')
+    local offer,present,list=Retained.offer,Retained.present,cache.list
+    local book_has_saved_text=Checkpoint.book_has_saved_text
+    local no_copies='No usable saved E-Ink chapters for this book and account. Existing files are kept.'
+    for _,mode in ipairs({'detail','shelf','unverified','stale','cached_epub','paused','eink'}) do
+        host,s=fixture()
+        local record={book_id='456',bookVersion=7,_library_account_key='owner',
+            annotation_documents={['/tmp/earlier.epub']={}}}
+        host.settings.get_book=function() return record end
+        host.bookRecordHasDownload=function() return mode=='cached_epub' end
+        Checkpoint.book_has_saved_text=function() return mode=='paused' end
+        host.isNetworkConnected=function() error('checking earlier editions queried the network') end
+        cache.list=function() return mode=='eink' and {other_copy} or {} end
+        Retained.present=function(book,id,account,current)
+            expect(book==record and id=='456' and account=='owner' and current(),
+                'earlier edition inspection lost its book or account')
+            return true
+        end
+        local offered
+        Retained.offer=function(plugin,book,view,current,on_empty)
+            expect(plugin==host and book==record and view==s.view and current()
+                and not host._native_direct_reading and not host.busy_message,
+                'earlier edition picker lost its active page or kept the native loading state')
+            offered=current
+            if mode=='unverified' then on_empty() end
+            return true
+        end
+        local options={cached=true,failed_copy=saved_entry}
+        if mode=='shelf' then
+            host._book_detail_view=nil;host.shelf_view=s.view
+            options.shelf_current=function() return host.shelf_view==s.view end
+        end
+        expect(UI.start(host,{book_id='456'},s.view,options),'earlier edition fallback did not start')
+        local job=s.jobs[1];local result=job.task()
+        if mode=='stale' then account_valid=false end
+        job.callback(result)
+        if mode=='cached_epub' or mode=='paused' then
+            expect(not offered and host._native_direct_reading.confirm.ok_text
+                ==(mode=='paused' and 'Downloaded chapters' or 'Read cached copy'),
+                'an earlier edition took precedence over the current or paused standard download')
+            UI.cancel(host)
+        elseif mode=='stale' then
+            expect(not offered and s.info==0,'an obsolete account received an earlier edition picker')
+        else
+            if mode=='eink' then
+                local chooser=assert(host._native_direct_reading.menu)
+                expect(not offered and #chooser.item_table==1,'an earlier edition replaced usable E-Ink chapters')
+                chooser:onLeftButtonTap()
+                for _,row in ipairs(chooser._shelf_popup.buttons) do
+                    if row[1].text=='Earlier EPUB copies' then row[1].callback();break end
+                end
+                assert(next_tick)();next_tick=nil
+            end
+            expect(offered and s.opened==0,'the resume did not offer an explicit earlier edition choice: '..mode)
+            expect((s.message==no_copies)==(mode=='unverified'),'invalid earlier copies lost the original notice')
+            host._book_detail_view,host.shelf_view=nil,nil
+            expect(not offered(),'earlier edition choices survived closing their page')
+        end
+    end
+    Retained.offer,Retained.present,cache.list=offer,present,list
+    Checkpoint.book_has_saved_text=book_has_saved_text
 end
 cache.list=function() return {saved_entry,other_copy} end
 host,s=fixture();UI.start(host,{book_id='456'},s.view,{cached=true,anchor=other_copy});s.finish(1)

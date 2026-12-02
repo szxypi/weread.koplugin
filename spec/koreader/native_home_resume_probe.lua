@@ -62,7 +62,11 @@ local function pump(fn)
         UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
     end
 end
-if record then
+if input.mode:match('^retained_') then
+    dofile(arg[1]..'/spec/koreader/native_home_retained_case.lua')(input.mode,id,home,pump)
+    print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
+    return
+elseif record then
     local delay_record=suspend_record
     if suspend_record then
         local cache=require('weread.lib.native_direct_cache')

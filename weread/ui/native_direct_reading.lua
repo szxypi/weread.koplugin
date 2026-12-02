@@ -473,7 +473,22 @@ function M.start(host,book,view,options)
         local origin=from_shelf and {owner=view,current=origin_current} or nil
         return host:readCachedCopy(record,not from_shelf and view or nil,origin)
     end
-    local function fail(message,close_catalog,try_standard)
+    local function open_retained_standard(notice)
+        local record=cached_standard_record()
+        if not record then return false end
+        local Retained=require('weread.ui.retained_chapters')
+        if not Retained.may_have_copies(host,record) then return false end
+        M.cancel(host)
+        local function fallback_current()
+            return origin_current() and not host._native_direct_reading and not host._native_home_resume
+        end
+        local function unavailable()
+            if fallback_current() then host:showInfo(notice) end
+        end
+        if fallback_current() and not Retained.offer(host,record,view,fallback_current,unavailable) then unavailable() end
+        return true
+    end
+    local function fail(message,close_catalog,try_standard,try_retained)
         if host._native_direct_reading~=ctx then return end
         local notice=_(message or 'Could not prepare the E-Ink chapter. Please try again.')
         if try_standard and can_read_standard() then
@@ -481,6 +496,7 @@ function M.start(host,book,view,options)
                 can_read_standard,standard_read)
             return
         end
+        if try_retained and open_retained_standard(notice) then return end
         local live=view_current()
         if live and not close_catalog and ctx.busy and phase_guard(ctx.phase)() then
             if ctx.auto_open then show_resume_catalog()
@@ -616,7 +632,7 @@ function M.start(host,book,view,options)
                 end
                 fail('This chapter is not saved on this device. Connect to download it.');return
             end
-            if standard_copy then
+            if standard_copy=='epub' or standard_copy=='paused' then
                 local paused=standard_copy=='paused'
                 confirm_alternative(_('The last E-Ink chapter is unavailable.'),
                     _(paused and 'Open chapters saved by the paused standard download?'
@@ -626,7 +642,7 @@ function M.start(host,book,view,options)
                 return
             end
             fail(from_reader and offline_notice or fallback_reason or 'No usable saved E-Ink chapters for this book and account. Existing files are kept.',
-                nil,offer_standard);return
+                nil,offer_standard,true);return
         end
         close_busy()
         local sections,depths,headings
@@ -805,7 +821,13 @@ function M.start(host,book,view,options)
             end
             local buttons={{{text=_('Find chapter'),callback=action(search_titles)}}}
             if sections then buttons[#buttons+1]={{text=_('Go to section'),callback=action(select_section)}} end
-            if standard_copy then
+            if standard_copy=='retained' then
+                buttons[#buttons+1]={{text=_('Earlier EPUB copies'),callback=action(function()
+                    if not open_retained_standard(_('No verified chapters are available to read offline.')) then
+                        host:showInfo(_('No cached file.'))
+                    end
+                end)}}
+            elseif standard_copy then
                 buttons[#buttons+1]={{text=_(standard_copy=='paused' and 'Downloaded chapters' or 'Read standard download'),callback=action(function()
                     local record=cached_standard_copy(standard_copy)
                     if not record then host:showInfo(_('No cached file.'));return end
@@ -1063,6 +1085,8 @@ function M.start(host,book,view,options)
             if host:bookRecordHasDownload(record) then standard_copy='epub'
             elseif require('weread.ui.checkpoint_reading').book_has_saved_text(host,record,scope,task_current) then
                 standard_copy='paused'
+            elseif #rows>0 and require('weread.ui.retained_chapters').present(record,id,ctx.account,task_current) then
+                standard_copy='retained'
             end
         end
         return {rows=rows,saved_outline=saved_outline,standard_copy=standard_copy,recovered_orders=recovered}
@@ -1261,7 +1285,7 @@ function M.start(host,book,view,options)
                 end
                 local standard_copy=result.standard_copy
                 show_chapter_menu(rows,nil,result.saved_outline,nil,
-                    (standard_copy=='epub' or standard_copy=='paused') and standard_copy or nil);return
+                    (standard_copy=='epub' or standard_copy=='paused' or standard_copy=='retained') and standard_copy or nil);return
             end
             if phase=='catalog' then
                 local checked=type(result)=='table' and project({book_id=result.book_id,version=result.version,

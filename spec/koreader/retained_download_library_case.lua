@@ -193,20 +193,27 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         pump(function() return host.shelf_view and host.shelf_view~=previous end)
         shelf=host.shelf_view
     end
+    local function refresh_shelf()
+        local previous=shelf
+        previous.on_refresh()
+        pump(function() return host.shelf_view and host.shelf_view~=previous end)
+        shelf=host.shelf_view
+        assert(host.shelf_filters.download=='downloaded','offline refresh cleared the download filter')
+    end
     local downloaded='Only show downloaded books'
     if not reopen then
         set_filter(downloaded)
         assert(row_for(shelf) and row_for(shelf)._cached,'the downloaded filter hid a verified earlier EPUB')
         set_filter('Only show not-downloaded books')
         assert(not row_for(shelf),'the not-downloaded filter included an earlier EPUB')
+        set_filter(downloaded)
         for _,path in ipairs(retained_paths) do assert(os.rename(path,path..'.filter-hidden')) end
         write(fixture.old_path,read(fixture.current_path..'.hidden'))
-        set_filter(downloaded)
+        refresh_shelf()
         assert(not row_for(shelf),'missing files or a replaced edition counted as a download')
         assert(os.remove(fixture.old_path))
         for _,path in ipairs(retained_paths) do assert(os.rename(path..'.filter-hidden',path)) end
-        set_filter('All')
-        set_filter(downloaded)
+        refresh_shelf()
     end
     assert(host.shelf_filters.download=='downloaded','the saved download filter was not restored')
     local book_row=assert(row_for(shelf))
@@ -357,7 +364,7 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         current_edition_preserved=true,offline_reader_chapter_switch=true,other_version_filtered=true,
         replaced_reader_target_kept_page=true,original_chapter_order=true,offline_advance_at_end=true,
         missing_chapter_does_not_skip=fixture.kind=='selected' or nil,retained_home_shelf_and_details=true,
-        retained_download_shelf_filter=true}
+        retained_download_shelf_filter=true,retained_download_offline_refresh=true}
     if reopen then result.fresh_offline_process=true end
     write(report_path,Json.encode(result))
 end

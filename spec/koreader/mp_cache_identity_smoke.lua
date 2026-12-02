@@ -43,7 +43,7 @@ return function(plugin,count,flush,home,pump,assert_snapshot)
     assert(path_a~=path_b and data_a:find('合成公众号正文甲',1,true) and data_b:find('合成公众号正文乙',1,true),'same-title articles overwrote or read one another')
     assert(read(path_a)==data_a,'second article replaced first body')
     assert(Identity.valid(book.cache_dir,Identity.key(book,a)) and Identity.valid(book.cache_dir,Identity.key(book,b)),'cache identity header not valid')
-    a.title='文章已更名'
+    a.title='文章已更名 ＡＬＰＨＡ'
     assert(Content.mp_article_cached_path(settings,book,a)==path_a,'title change orphaned cache')
     local parent_a=path_a:match('^(.*)/[^/]+$');local parent_b=path_b:match('^(.*)/[^/]+$')
     write(parent_a..'/.weread-mp-cache-fixture-a_b-assets/img-0001.png','first image')
@@ -84,8 +84,10 @@ return function(plugin,count,flush,home,pump,assert_snapshot)
     local connected=plugin.isNetworkConnected
     plugin.isNetworkConnected=function() return false end
     local filter_reads=count('/web/mp/content')
+    local catalog_reads=count('/web/mp/articles')
     local rows={a,b,c,d,e}
     for index=6,50 do rows[index]={reviewId='filter-fixture-'..index,title='未下载的合成文章 '..index} end
+    rows[6].title='alpha 合成更名'
     plugin:showMPArticleList(book,rows)
     menu=assert(plugin._mp_article_list_view)
     menu.itemnumber=menu.perpage+3
@@ -125,9 +127,71 @@ return function(plugin,count,flush,home,pump,assert_snapshot)
     select_filter(1)
     assert(menu.page==old_page and menu:getFocusItem().idx==old_focus and #menu.item_table==54,
         'clearing downloaded filter did not restore the complete list and focus')
+
+    local lookup=Content.mp_article_cached_path
+    local probes={}
+    Content.mp_article_cached_path=function(scoped_settings,scoped_book,article)
+        probes[#probes+1]=article.reviewId
+        return lookup(scoped_settings,scoped_book,article)
+    end
+    select_filter(3)
+    local find=assert(menu._shelf_popup)
+    find:setInputText('　aLpHa　更名　')
+    assert(#probes==0 and #menu.item_table==54,'typing rebuilt the article list')
+    find.buttons[1][3].callback()
+    assert(#menu.item_table==6 and menu.item_table[1].text==a.title and menu.item_table[2].text==rows[6].title
+        and #probes==2 and probes[1]==a.reviewId and probes[2]==rows[6].reviewId,
+        'folded title search changed the article order or checked unrelated caches')
+    menu.itemnumber=2;menu:onGotoPage(1);menu.itemnumber=nil
+    select_filter(2)
+    assert(#menu.item_table==5 and menu.item_table[1].text==a.title
+        and menu.subtitle:find(tr('Only downloaded articles'),1,true)
+        and menu.subtitle:find('aLpHa',1,true),'title search did not combine with the downloaded filter')
+    opened=nil
+    menu:onMenuSelect(menu.item_table[1])
+    pump(function() return not plugin.mp_records_job end)
+    assert(opened==path_a,'title search opened a different article identity')
+    select_filter(1)
+    assert(#menu.item_table==6 and menu:getFocusItem().idx==2,'switching filters lost the title results and focus')
+    select_filter(4)
+    assert(#menu.item_table==54 and menu.page==old_page and menu:getFocusItem().idx==old_focus and menu.subtitle=='',
+        'clearing title search did not restore the complete list and focus')
+
+    select_filter(2)
+    menu.itemnumber=3;menu:onGotoPage(1);menu.itemnumber=nil
+    local downloaded_focus=menu:getFocusItem().idx
+    probes={}
+    select_filter(3)
+    find=assert(menu._shelf_popup)
+    find:setInputText('未载入的文章标题');find.buttons[1][3].callback()
+    assert(#menu.item_table==5 and menu.item_table[1].text==tr('No matching articles.')
+        and not menu.item_table[1].select_enabled and #probes==0,'empty search touched caches or hid article actions')
+    select_filter(3)
+    find=assert(menu._shelf_popup)
+    find:setInputText('cancelled')
+    find.buttons[1][1].callback()
+    assert(#probes==0 and menu.subtitle:find('未载入的文章标题',1,true),'cancelling changed the previous query')
+    select_filter(3)
+    find=assert(menu._shelf_popup)
+    find.buttons[1][2].callback()
+    assert(#menu.item_table==8 and menu.subtitle==tr('Only downloaded articles')
+        and menu:getFocusItem().idx==downloaded_focus,'clearing title search lost the downloaded list and focus')
+    select_filter(1)
+    Content.mp_article_cached_path=lookup
+
+    select_filter(3)
+    find=assert(menu._shelf_popup)
+    find:setInputText('更名')
+    local delayed_search=find.buttons[1][3].callback
+    local account_key=plugin.library_db.accountKey
+    plugin.library_db.accountKey=function() return 'other-test-account' end
+    delayed_search()
+    plugin.library_db.accountKey=account_key
+    assert(menu._shelf_popup==find and #menu.item_table==54 and menu.page==old_page,
+        'a title search callback changed a different account’s view')
+    find.buttons[1][1].callback()
     assert(menu:onLeftButtonTap())
     local delayed=assert(menu._shelf_popup).buttons[2][1].callback
-    local account_key=plugin.library_db.accountKey
     plugin.library_db.accountKey=function() return 'other-test-account' end
     delayed()
     plugin.library_db.accountKey=account_key
@@ -136,11 +200,12 @@ return function(plugin,count,flush,home,pump,assert_snapshot)
     local old_menu=menu
     menu=assert(plugin._mp_article_list_view)
     delayed()
+    delayed_search()
     assert(not UIManager:isWidgetShown(old_menu) and not old_menu._shelf_popup and #menu.item_table==6,
         'a filter callback survived replacement of its menu')
     select_filter(2)
     assert(menu.item_table[1].text==tr('No downloaded articles.') and menu.item_table[1].select_enabled==false
-        and #menu.item_table==5 and count('/web/mp/content')==filter_reads,
+        and #menu.item_table==5 and count('/web/mp/content')==filter_reads and count('/web/mp/articles')==catalog_reads,
         'an empty downloaded filter discarded its actions or fetched content')
     plugin.isNetworkConnected=connected
     plugin:closeWeReadUI()
@@ -181,6 +246,7 @@ return function(plugin,count,flush,home,pump,assert_snapshot)
         wrong_identity_rejected=true,cache_symlink_not_followed=true,local_progress_pending_unchanged=true}
     report.managed_parent_symlink_rejected=true
     report.offline_downloaded_filter_verified=true
+    report.offline_title_search_verified=true
     write(home..'/../evidence/mp-cache-identity.json',client:json_encode(report))
     print('PASS: native HTTP MP cache -> same-title distinct identities, rename/CRE/menus/export; legacy ambiguity/redownload/read-only preservation, failed atomic save and symlink guard')
 end
