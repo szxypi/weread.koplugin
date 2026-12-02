@@ -53,7 +53,8 @@ function M:prepare(input,guard,callback,resolve,expected)
         if resolve then ok,value=pcall(Task.observe,self.client,self.settings,access,request.book_id)
         else ok,value=pcall(Task.preview,self.client,self.settings,access,request) end
         return ok and {value=value} or {reason=Task.expired(value) and 'native_expired'
-            or Task.source_login and Task.source_login(value) and 'source_login' or 'changed'}
+            or Task.source_login and Task.source_login(value) and 'source_login'
+            or not resolve and Task.temporary and Task.temporary(value) and 'temporary' or 'changed'}
     end,function(result)
         if self.job~=job then return end
         if not self:current(job) then self:cancel();callback(nil,'session_changed');return end

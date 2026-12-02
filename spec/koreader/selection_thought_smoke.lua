@@ -223,6 +223,48 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
     pump(function() return owner.editor and owner.editor.input end)
     assert(owner.editor.input:getInputText()==content,'selection draft lost text or source')
     plugin.isNetworkOnline=original_online
+    local link=plugin.isNetworkLinkAvailable
+    local function editable_after_check()
+        assert(owner.editor and owner.editor.input and owner.editor.input:getInputText()==content
+            and not plugin._cloud_note_requests,'interrupted check did not return to the saved draft editor')
+        local drafts=journal:drafts()
+        assert(#drafts==1 and drafts[1].content==content and journal:read().phase=='idle'
+            and request('/__state').selection_posts==0,'read-only interruption lost the draft or dispatched it')
+    end
+    for _,path in ipairs({'/review/list','/web/book/chapter/e_0'}) do
+        request('/__control',{match=path,times=1,status=503})
+        tap(owner,'submit_thought');pump(function() return not owner.editor or owner.editor.input end)
+        editable_after_check()
+    end
+    request('/__control',{match='/review/list',times=0,delay=2})
+    tap(owner,'submit_thought')
+    local read_pid=assert(owner.editor.service.worker.job).pid
+    pump(function()
+        for target,count in pairs(request('/__state').active_requests) do
+            if count>0 and target:find('/review/list',1,true) then return true end
+        end
+        return false
+    end)
+    plugin.isNetworkLinkAvailable=function() return false end
+    plugin:onNetworkDisconnected()
+    editable_after_check()
+    pump(function() return require('ffi/util').isSubProcessDone(read_pid) end)
+    local offline_edit=owner.editor.input
+    content=content..'\n断网后继续编辑。'
+    offline_edit:setInputText(content);tap(owner,'submit_thought')
+    assert(owner.editor.input==offline_edit,'editing the draft offline closed the input')
+    editable_after_check()
+    plugin.isNetworkLinkAvailable=link;plugin:onNetworkConnected()
+    request('/__control',{match='',times=0,delay=0})
+    tap(owner,'submit_thought')
+    pump(function() return owner.editor and owner.editor.service.preview end)
+    local stale=assert(owner.editor.dialog.button_table:getButtonById('confirm_thought_change'))
+    plugin.isNetworkLinkAvailable=function() return false end
+    plugin:onNetworkDisconnected()
+    stale:onTapSelectButton()
+    editable_after_check()
+    plugin.isNetworkLinkAvailable=link;plugin:onNetworkConnected()
+    assert(not owner.editor.service.preview,'reconnect reused the interrupted preview')
     tap(owner,'submit_thought');pump(function() return not owner.editor or owner.editor.service.preview end)
     assert(owner.editor and owner.editor.service.preview,'selection source preflight failed')
     assert(TextSmoke.emoji(owner.editor.dialog.box_widget,{['😀']=true,['🙂']=true})>=2)
@@ -230,7 +272,6 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
     hold_create=true;tap(owner,'confirm_thought_change')
     local in_flight=assert(owner.editor.service.worker.job).pid
     pump(function() return request('/__state').selection_posts==1 end)
-    local link=plugin.isNetworkLinkAvailable
     plugin.isNetworkLinkAvailable=function() return false end
     plugin:onNetworkDisconnected()
     assert(plugin._selection_thought_owner==owner and not owner.editor and not plugin._cloud_note_requests)
@@ -355,6 +396,7 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
         lost_receipt_independent_readback=true,unknown_result_pending_no_resend=true,unicode_entities_and_cross_paragraph=true,
         cancelled_preparation_keeps_draft=true,cancelled_source_preflight_prevents_dispatch=true,web_401_keeps_draft_without_renewal=true,
         durable_pending_before_post=true,optional_native_index_omitted=true,offline_input_survives_disconnect=true,
+        interrupted_readonly_check_returns_to_input=true,expired_preview_cannot_submit_after_disconnect=true,
         disconnected_before_send_keeps_draft=true,disconnected_after_send_readonly_recovery=true,
         offline_changes_recheck_survives_disconnect=true,mock_data_posts=6,real_account_data_posts=0});file:close()
 end

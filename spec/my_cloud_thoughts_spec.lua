@@ -108,6 +108,10 @@ for _,code in ipairs({403,404,429,503}) do
     calls={};status=code;ok,err=pcall(Data.fetch,client,'900001',selected(),{recover_auth=true})
     expect(not ok and err=='my_thoughts/unavailable' and #calls==1,'non401 failure retried or exposed raw response')
 end
+for _,test in ipairs({{503,Data.TEMPORARY},{429,'my_thoughts/unavailable'}}) do
+    calls={};status=test[1];ok,err=pcall(Data.fetch,client,'900001',selected(),{report_temporary=true})
+    expect(not ok and err==test[2] and #calls==1,'thought preparation lost the classified read failure')
+end
 calls={};status=200;responses={cb}
 snapshot=Data.fetch(client,'CB_Synthetic',selected(),{now=1000})
 expect(snapshot.book_id=='CB_Synthetic' and #snapshot.reviews==3 and #calls==1,'imported-book native thoughts read failed')

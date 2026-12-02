@@ -2,7 +2,9 @@
 -- Reference: weread_to_notion aa828ac9f2b6ffc6e62872340bef11fed796b873.
 -- A false hasMore flag is insufficient: actual count=1/2 replies were prefixes.
 local Marks=require('weread.lib.my_cloud_marks')
-local M={MAX_ROWS=5000,id=Marks.id,display_id=Marks.display_id,capture=Marks.capture,matches=Marks.matches,EXPIRED='my_thoughts/native_expired'}
+local Auth=require('weread.lib.native_authorization')
+local M={MAX_ROWS=5000,id=Marks.id,display_id=Marks.display_id,capture=Marks.capture,matches=Marks.matches,
+    EXPIRED='my_thoughts/native_expired',TEMPORARY='my_thoughts/temporary'}
 local function fail(reason) error('my_thoughts/'..reason,0) end
 local function integer(value,max) return type(value)=='number' and value>=0 and value%1==0 and value<=max end
 local text=Marks.valid_text
@@ -100,7 +102,7 @@ function M.fetch(client,id,selected,options)
     options=options or {};if not M.display_id(id) then fail('scope') end
     local function current() return M.matches(client.settings,selected) end
     if not current() then fail('session_changed') end
-    local auth=require('weread.lib.native_authorization'):new(client,{expected_vid=selected.native.scope.vid,is_current=current})
+    local auth=Auth:new(client,{expected_vid=selected.native.scope.vid,is_current=current})
     local previous,count=nil,20
     for _attempt=1,9 do
         local ok,source=pcall(auth.read_my_cloud_thoughts,auth,selected.native.credentials,id,count)
@@ -108,6 +110,7 @@ function M.fetch(client,id,selected,options)
         if not ok then
             auth:cancel()
             if source=='native_auth/my_thoughts/http_401' and options.recover_auth and not selected.native.renewal_pending then fail('native_expired') end
+            if options.report_temporary and Auth.read_error(source,'my_thoughts')=='temporary' then fail('temporary') end
             fail('unavailable')
         end
         local valid,page=pcall(M.page,client,source,id,selected.native.scope.vid)

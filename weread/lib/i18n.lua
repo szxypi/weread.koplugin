@@ -84,6 +84,7 @@ local zh = {
     ["The original thought or highlight is unavailable. Refresh its notes and try again."] = "原想法或划线不可用，请刷新对应笔记后重试。",
     ["Could not open the original notes. Your local draft is kept."] = "无法打开原笔记，本机草稿仍保留。",
     ["Thought draft saved on this device. Connect to Wi-Fi to continue."] = "想法草稿已保存在本机。连接 Wi-Fi 后可继续提交。",
+    ["Could not reach WeRead. You can continue editing the local draft."] = "暂时无法访问微信读书，可以继续编辑本机草稿。",
     ["Loading local thought drafts…"] = "正在读取本机想法草稿…",
     ["Open book and resume draft"] = "打开对应书籍并继续草稿",
     ["Add to shelf"] = "加入书架",

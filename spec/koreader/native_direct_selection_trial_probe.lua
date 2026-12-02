@@ -141,6 +141,7 @@ local function perform(kind,content,reference)
     else
         local editor=require('weread.ui.thought_editor')
         assert(editor.start(host,owner,kind,reference,function(h,o) return h._selection_thought_owner==o end))
+        if kind=='edit' then wait(function() return owner.editor and owner.editor.input or host.checked_message end) end
     end
     if kind~='delete' then
         assert(owner.editor and owner.editor.input)

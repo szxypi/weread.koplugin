@@ -208,6 +208,18 @@ local function reload(ctx)
     if not ctx.operation or ctx.reference.selection then drafts_changed(ctx.host,ctx.owner.id) end
     if ctx.redraw then ctx.redraw(ctx.host,ctx.owner) end
 end
+local function editor_title(operation)
+    return operation=='create' and 'Write private thought' or 'Edit this thought'
+end
+local show_input
+local function return_to_draft(ctx)
+    if ctx.operation=='delete' or not ctx.draft or not alive(ctx) or not local_current(ctx) then return false end
+    CloudRequest.clear(ctx)
+    ctx.service:cancel()
+    show_input(ctx,editor_title(ctx.operation),ctx.text)
+    ctx.host:showTransientInfo(_('Could not reach WeRead. You can continue editing the local draft.'))
+    return true
+end
 local function submit(ctx)
     if not alive(ctx) then return end
     if ctx.operation~='delete' then
@@ -225,12 +237,17 @@ local function submit(ctx)
         else ctx.host:showInfo(_('Thought draft saved on this device. Connect to Wi-Fi to continue.')) end
         return
     end
-    CloudRequest.track(ctx,interrupted)
+    CloudRequest.track(ctx,function(active)
+        if not return_to_draft(active) then interrupted(active) end
+    end)
     busy(ctx,'Checking this thought…')
     local input={book_id=ctx.owner.id,operation=ctx.operation,reference=ctx.reference,content=ctx.text,draft=ctx.draft,source_file=ctx.source_file}
     local started,reason=ctx.service:prepare(input,function() return connected(ctx) end,function(plan,why)
         if not alive(ctx) then return end
-        if not plan then failure(ctx,why);return end
+        if not plan then
+            if why~='temporary' or not return_to_draft(ctx) then failure(ctx,why) end
+            return
+        end
         local title=ctx.operation=='create' and 'Create private thought?' or ctx.operation=='edit' and 'Save changes to this thought?' or 'Delete this thought?'
         local privacy=ctx.operation=='create' or ctx.reference.isPrivate==1
         local text=ctx.operation=='delete' and _(ctx.reference.attachment_state
@@ -246,7 +263,11 @@ local function submit(ctx)
         dialog=require('weread.ui.thought_text').viewer{title=_(title),text=text,add_default_buttons=true,
             buttons_table={{{id='confirm_thought_change',text=_(ctx.operation=='delete' and 'Delete this thought' or 'Save thought'),callback=function()
                 if not alive(ctx) or not Popup.current(ctx.owner.menu,dialog) then return end
-                if not NetworkLink.available(ctx.host) then ctx.host:showOffline(_('Thought'));return end
+                if not NetworkLink.available(ctx.host) then
+                    if not return_to_draft(ctx) then ctx.host:showOffline(_('Thought')) end
+                    return
+                end
+                CloudRequest.track(ctx,interrupted)
                 busy(ctx,'Saving this thought…')
                 local sent,err=ctx.service:commit(plan,function(result,finished)
                     if not alive(ctx) then return end
@@ -262,12 +283,15 @@ local function submit(ctx)
     end)
     if not started then failure(ctx,reason) end
 end
-local function show_input(ctx,title,input,recovery)
-    if not recovery and #recovery_slots>=Store.MAX_DRAFTS then
-        message(ctx,'Recover or discard unsaved thoughts in Local thought drafts before opening another editor.');return
+show_input=function(ctx,title,input,recovery)
+    local slot=recovery or ctx.recovery_slot
+    if not slot then
+        if #recovery_slots>=Store.MAX_DRAFTS then
+            message(ctx,'Recover or discard unsaved thoughts in Local thought drafts before opening another editor.');return
+        end
+        slot={account=ctx.owner.account,data_dir=ctx.host.settings.data_dir}
+        recovery_slots[#recovery_slots+1]=slot
     end
-    local slot=recovery or {account=ctx.owner.account,data_dir=ctx.host.settings.data_dir}
-    if not recovery then recovery_slots[#recovery_slots+1]=slot end
     slot.active=true;ctx.recovery_slot=slot
     ctx.saved_input=not recovery and input or nil
     local dialog
@@ -413,7 +437,7 @@ local function start_editor(host,owner,operation,reference,current,redraw,restor
         end
         ctx.draft=draft
         local input=draft and draft.content or operation=='edit' and reference.content or ''
-        show_input(ctx,operation=='create' and 'Write private thought' or 'Edit this thought',input)
+        show_input(ctx,editor_title(operation),input)
     end
     local expected_file=source and source.file_id or not source and owner.direct_entry and owner.direct_entry.file_id
     local expected_entry=source and source.entry

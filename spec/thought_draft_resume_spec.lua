@@ -48,7 +48,10 @@ package.preload['weread.lib.thought_recovery_store']=function() return {new=func
     exists=function() return false end,put=function() return nil end,
 } end} end
 package.preload['weread.lib.thought_edit_service']=function() return {new=function() return {
-    cancel=function() end,prepare=function() error('local action started cloud work') end,
+    cancel=function() end,prepare=function(...)
+        if state.prepare then return state.prepare(...) end
+        error('local action started cloud work')
+    end,
 } end} end
 package.preload['weread.ui.mark_editor']=function() return {cancel=function() end} end
 package.preload['weread.lib.my_cloud_marks']=function() return {id=function(id) return id end} end
@@ -83,6 +86,7 @@ local function fixture()
     function host.settings:auth_scope_matches() return true end
     function host.settings:get_book() return {book_id='42'} end
     function host:showInfo(message) state.message=message end
+    function host:showTransientInfo(message) state.message=message end
     function host:showOffline(label) state.offline_label=label end
     function host:isNetworkLinkAvailable() return false end
     function host:isNetworkOnline() error('local action probed Internet reachability') end
@@ -660,6 +664,18 @@ package.loaded['weread.ui.thought_editor']=nil
 local journal_module=require('weread.lib.thought_edit_store')
 journal_module.MAX_DRAFTS=2
 Editor=require('weread.ui.thought_editor')
+host,owner,current=fixture();assert(resume_loaded(host,owner,current))
+host.isNetworkLinkAvailable=function() return true end
+function state.prepare(_,_,guard,callback)
+    assert(guard());state.finish_preview=callback;return true
+end
+for _=1,3 do
+    owner.editor.input.buttons[1][2].callback()
+    state.finish_preview(nil,'temporary')
+    expect(owner.editor.input.input=='Saved draft' and not host._cloud_note_requests,
+        'returning to the saved editor lost text or consumed a second recovery slot')
+end
+Editor.cancel(host,owner)
 for _,body in ipairs({'First interrupted edit','Second interrupted edit'}) do
     host,owner,current=fixture();assert(resume_loaded(host,owner,current))
     owner.editor.input.input=body;state.save_failed=true

@@ -10,7 +10,7 @@ local function current(settings,selected)
 end
 function M.observe(client,settings,selected,book)
     if not current(settings,selected) then error('thought_edit/login',0) end
-    return Thoughts.fetch(client,book,{native=selected},{recover_auth=true})
+    return Thoughts.fetch(client,book,{native=selected},{recover_auth=true,report_temporary=true})
 end
 function M.preview(client,settings,selected,input,library)
     local snapshot=M.observe(client,settings,selected,input.book_id)
@@ -24,7 +24,8 @@ function M.preview(client,settings,selected,input,library)
                     local checked,why,version,format=require('weread.lib.native_direct_reference').verify(client,settings,selected,reference,
                         input.source_file,function() return current(settings,selected) end,nil,input.draft~=nil,library)
                     if not checked then error(why=='auth_expired' and 'native_direct/auth_expired'
-                        or why=='web_expired' and 'source_currentness/web_expired' or 'thought_edit/source',0) end
+                        or why=='web_expired' and 'source_currentness/web_expired'
+                        or why=='transport' and 'thought_edit/source_transport' or 'thought_edit/source',0) end
                     if not require('weread.lib.native_position_protocol').integer(version,0,2147483647) then error('thought_edit/source',0) end
                     reference=checked
                     direct_version,source_format=version,format
@@ -66,6 +67,10 @@ function M.expired(reason)
 end
 function M.source_login(reason)
     return reason=='thought_edit/source_access' or reason=='source_currentness/web_expired'
+end
+function M.temporary(reason)
+    return reason==Thoughts.TEMPORARY or reason=='source_currentness/transport' or reason=='thought_edit/source_transport'
+        or Auth.read_error(reason,'my_marks','metadata')=='temporary'
 end
 function M.same(a,b)
     if not Contract.validate_metadata(a) or not Contract.validate_metadata(b) then return false end

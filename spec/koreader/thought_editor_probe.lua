@@ -4,7 +4,7 @@ require('setupkoenv')
 local ffi,json=require('ffi'),require('json');require('ffi/posix_h')
 local mode=arg[1];local report={result='UNVERIFIED',mode=mode,phase='init',checks=0,screenshots=0,requests=0,posts=0,forbidden=0}
 local plugin
-local function expect(value) report.checks=report.checks+1;assert(value) end
+local function expect(value) report.checks=report.checks+1;if not value then error('assertion failed',2) end end
 local ok,reason=pcall(function()
     local home=assert(os.getenv('KO_HOME'));assert(home:match('^/dev/shm/weread%-thought%-[%w_]+/profile$'))
     assert(mode=='live' or mode=='reopen');local source=home..'/plugins/weread.koplugin';package.path=source..'/?.lua;'..package.path
@@ -396,8 +396,11 @@ local ok,reason=pcall(function()
         expect(owner.editor~=nil)
         wait(function() return owner.editor.service.preview end)
         online=false;local request_count=state().requests;confirm(owner)
-        expect(owner.editor.service.preview and journal:read().phase=='idle' and state().requests==request_count)
-        UI:close(UI:getTopmostVisibleWidget());online=true;confirm(owner);notice(owner)
+        expect(owner.editor and owner.editor.input and not owner.editor.service.preview
+            and owner.editor.input:getInputText()==journal:drafts()[1].content
+            and journal:read().phase=='idle' and state().requests==request_count)
+        UI:close(UI:getTopmostVisibleWidget());online=true;tap(owner,'submit_thought')
+        wait(function() return owner.editor.service.preview end);confirm(owner);notice(owner)
         expect(state().posts==1 and #state().snapshot.reviews==2 and journal:read().phase=='idle' and #journal:drafts()==0)
         report.phase='edit'
         owner=open(true);select(owner,'synthetic-created');tap(owner,'thought_edit')
