@@ -5,9 +5,9 @@ package.loaded['weread.lib.plugin_util']={tr=function(value) return value end,
 package.loaded['weread.lib.crypto']={sha256_hex=function(value)
     assert(value=='weread-library:900001');return string.rep('a',64)
 end}
-local access_ok=true
+local access_ok,grant_available=true,true
 local selected={scope={vid='900001',epoch=1},credentials={accessToken='private'},revision=4,store={}}
-package.loaded['weread.lib.native_read_access']={capture=function() return selected end,
+package.loaded['weread.lib.native_read_access']={capture=function() return grant_available and selected or nil end,
     matches=function() return access_ok end}
 local reads,last_recover=0,nil
 package.loaded['weread.lib.reading_state_cache']={new=function(_self,library,account)
@@ -63,6 +63,14 @@ host,state=fixture();job=open(host);job.done({kind='temporary'})
 assert(state.notices[1]=='Could not check started-reading status.' and not state.saved)
 host,state=fixture();state.cache={started=true,checked_at=1234};job=open(host);job.done({kind='unavailable'})
 assert(state.notices[1]=='Could not check started-reading status.' and not state.saved,'invalid response used the cached status')
+host,state=fixture();state.cache={started=true,checked_at=1234};grant_available=false
+local previous_jobs=#jobs
+assert(Reading.open(host,'42',host._shelf_state_menu) and #jobs==previous_jobs and not state.saved
+    and #state.notices==1 and state.notices[1]:find('out of date',1,true),'missing authorization hid the saved status')
+grant_available=true
+host,state=fixture();state.cache={started=false,checked_at=1234};job=open(host);job.done({kind='login'})
+assert(#state.notices==1 and state.notices[1]:find('not marked as started',1,true) and not state.saved,
+    'an expired grant hid the saved status')
 for _,change in ipairs({'account','epoch','session','document','file','parent','menu','access','suspend'}) do
     host,state=fixture();access_ok=true;job=open(host)
     if change=='account' then state.account='foreign'
@@ -122,6 +130,10 @@ local function renewal_fixture()
     return h,s,service
 end
 local service
+host,state,service=renewal_fixture();state.cache={started=false,checked_at=1234};job=open(host)
+state.online=false;job.done({kind='native_expired'})
+assert(not service.count and #state.notices==1 and state.notices[1]:find('not marked as started',1,true) and not state.saved,
+    'a late expiry after silent link loss tried to renew the grant')
 host,state,service=renewal_fixture();job=open(host)
 job.task();assert(last_recover==true)
 local first_done=job.done;first_done({kind='native_expired'})
@@ -134,6 +146,11 @@ first_done({kind='known',started=true});assert(#state.notices==0,'old result sup
 job.done({kind='known',started=false});assert(state.saved==false and #state.notices==1 and not host._reading_state_ui)
 host,state,service=renewal_fixture();job=open(host);job.done({kind='native_expired'});service.callback(false)
 assert(service.count==1 and #state.notices==1 and state.notices[1]:find('Authorize',1,true) and not state.saved)
+host,state,service=renewal_fixture();state.cache={started=false,checked_at=1234}
+job=open(host);job.done({kind='native_expired'})
+state.cache={started=true,checked_at=5678};service.callback(false)
+assert(service.count==1 and #state.notices==1 and state.notices[1]:find('was marked as started',1,true)
+    and state.notices[1]:find('out of date',1,true) and not state.saved,'failed renewal hid the latest saved status')
 host,state,service=renewal_fixture();job=open(host);job.done({kind='native_expired'})
 selected={scope=selected.scope,credentials={accessToken='renewed',refreshToken='new',deviceId='device'},revision=6,store=selected.store}
 service.callback(true);job.done({kind='native_expired'})

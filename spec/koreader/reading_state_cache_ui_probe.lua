@@ -51,6 +51,7 @@ local ok,reason=pcall(function()
             if id=='CB_abc' then return '',503 end
             return '{"book":{"bookId":"55","isStartReading":1}}',200
         end
+        if phase=='authorization' then return '',401 end
         if id=='55' then return json.encode({book={bookId=id}}),200 end
         return json.encode({book={bookId=id,isStartReading=id=='41' and 0 or 1}}),200
     end
@@ -84,12 +85,28 @@ local ok,reason=pcall(function()
         if top and top~=plugin._shelf_state_menu and top~=plugin.ui then UI:close(top) end
         require('weread.ui.shelf_state').cancel(plugin)
     end
+    local renewals=0
+    if phase=='authorization' then
+        plugin.native_renewal={start=function(_self,_options,done)
+            renewals=renewals+1
+            UI:nextTick(function() done(false) end)
+            return true,{}
+        end,cancel=function() end}
+    end
     if phase=='online' then expect(cache:write('55',true,nil)) end
     for _,item in ipairs({{'41',false},{'CB_abc',true},{'55','missing'}}) do
         local id=item[1]
         local prior=phase~='online' and assert(cache:read(id))
+        if phase=='authorization' then
+            if id=='CB_abc' then
+                expect(renewals==1);plugin.native_renewal=nil
+            elseif id=='55' then
+                local grant=assert(require('weread.lib.native_read_access').capture(plugin.settings))
+                expect(grant.store:clear(grant.scope,grant.revision))
+            end
+        end
         local menu=select_book(id)
-        if phase=='offline' then expect(not plugin._reading_state_ui) end
+        if phase=='offline' or phase=='authorization' and id=='55' then expect(not plugin._reading_state_ui) end
         if phase=='unstable' then
             expect(plugin._reading_state_ui~=nil)
             local beat=false
@@ -116,8 +133,17 @@ local ok,reason=pcall(function()
         close()
     end
     if phase=='offline' then select_book('77');expect(offline==1 and #notices==0);close() end
+    if phase=='authorization' then
+        select_book('77')
+        expect(#notices==1 and notices[1]==tr('Authorize or renew E-Ink login in settings, then try again.'))
+        close()
+        expect(renewals==1 and offline==0)
+        report.renewal_attempts=renewals
+        report.cached_after_unavailable_authorization=true
+    end
     report.requests=request_count()-before
-    expect(report.requests==(phase=='offline' and 0 or 3))
+    local expected=({online=3,unstable=3,offline=0,authorization=2})[phase]
+    expect(report.requests==expected)
     report.result='PASS'
 end)
 if not ok then report.reason=tostring(reason):gsub('[\r\n]',' '):sub(1,150) end

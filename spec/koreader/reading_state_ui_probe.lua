@@ -68,7 +68,8 @@ local ok,reason=pcall(function()
     plugin.isNetworkLinkAvailable=plugin.isNetworkOnline
     local notices={};local old_info=plugin.showInfo
     function plugin:showInfo(text) notices[#notices+1]=text;return old_info(self,text) end
-    local tr=require('weread.lib.plugin_util').tr
+    local util=require('weread.lib.plugin_util');local tr=util.tr
+    local cache=require('weread.lib.reading_state_cache'):new(plugin.library_db,plugin.library_db:accountKey())
     local function tick() UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01) end
     local function wait(test)
         local deadline=socket.gettime()+40
@@ -82,15 +83,21 @@ local ok,reason=pcall(function()
         local top=UI:getTopmostVisibleWidget()
         if top and top~=plugin._shelf_state_menu and top~=plugin.ui then UI:close(top) end
     end
-    local function read(id,selected_mode,expected)
+    local function read(id,selected_mode,expected,from_cache)
         mode=selected_mode;notices={}
+        local saved=from_cache and assert(cache:read(id))
         assert(plugin:showShelfState(id));local menu=assert(plugin._shelf_state_menu)
         menu:onMenuSelect(row(menu))
         expect(plugin._reading_state_ui~=nil)
         local beat=false;UI:scheduleIn(.1,function() beat=true end);wait(function() return beat end)
         expect(plugin._reading_state_ui~=nil)
         wait(function() return plugin._reading_state_ui==nil end)
-        expect(#notices==1 and notices[1]==tr(expected))
+        expected=tr(expected)
+        if saved then
+            expected=util.T(expected,os.date('%Y-%m-%d %H:%M',saved.checked_at))
+            expect(assert(cache:read(id)).revision==saved.revision)
+        end
+        expect(#notices==1 and notices[1]==expected)
         expect(plugin._shelf_state_menu==menu)
         UI:forceRePaint();Device.screen:shot(assert(os.getenv('WEREAD_READING_SHOTS'))..'/'..selected_mode..'.png')
         report.screenshots=report.screenshots+1
@@ -101,7 +108,7 @@ local ok,reason=pcall(function()
     read('CB_abc','one','WeRead records this book as started.')
     read('41','missing','WeRead did not provide a started-reading status for this book.')
     read('41','foreign','Could not check started-reading status.')
-    read('41','unauthorized','Authorize or renew E-Ink login in settings, then try again.')
+    read('41','unauthorized','Saved on %1: WeRead did not provide a started-reading status. This saved status may be out of date.',true)
     report.phase='recovery';plugin.native_renewal=assert(renewal)
     local _,before_revision=require('weread.lib.native_credentials'):new(plugin.settings):read()
     read('41','recovery','WeRead records this book as started.')

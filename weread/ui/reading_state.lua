@@ -21,6 +21,12 @@ local function show_cached(host,observation)
     return true
 end
 
+local function show_cached_or_authorize(host,observation)
+    if show_cached(host,observation) then return true end
+    host:showInfo(_('Authorize or renew E-Ink login in settings, then try again.'))
+    return false
+end
+
 function M.cancel(host)
     local ctx=host._reading_state_ui
     host._reading_state_ui=nil
@@ -55,7 +61,7 @@ function M.open(host,id,menu)
     local selected=Access.capture(host.settings)
     if not selected or selected.renewal_pending or not account
         or Crypto.sha256_hex('weread-library:'..selected.scope.vid):sub(1,20)~=account then
-        host:showInfo(_('Authorize or renew E-Ink login in settings, then try again.'));return false
+        return show_cached_or_authorize(host,previous)
     end
     local function capture(settings,store)
         local native=Access.capture(settings,store)
@@ -100,11 +106,15 @@ function M.open(host,id,menu)
             local active=current()
             if not active then if host._reading_state_ui==ctx then M.cancel(host) end;return end
             if type(result)=='table' and result.kind=='native_expired' then
+                if not Network.available(host) then M.network_disconnected(host);return end
                 local recovering=Recovery.start(host,ctx,selected,{capture=capture,is_current=current_view,
                     stale=function() if host._reading_state_ui==ctx then M.cancel(host) end end,
                     complete=function(success,renewed)
                         selected=renewed;ctx.selected=renewed
-                        if success then launch() else M.cancel(host);host:showInfo(_('Authorize or renew E-Ink login in settings, then try again.')) end
+                        if not Network.available(host) then M.network_disconnected(host);return end
+                        if success then launch();return end
+                        M.cancel(host)
+                        show_cached_or_authorize(host,cache:read(id))
                     end})
                 if recovering then return end
             end
@@ -117,7 +127,7 @@ function M.open(host,id,menu)
                 pcall(cache.write,cache,id,'missing',previous)
                 host:showInfo(_('WeRead did not provide a started-reading status for this book.'))
             elseif type(result)=='table' and (result.kind=='login' or result.kind=='native_expired') then
-                host:showInfo(_('Authorize or renew E-Ink login in settings, then try again.'))
+                show_cached_or_authorize(host,cache:read(id))
             elseif type(result)=='table' and result.kind=='temporary' then
                 if not show_cached(host,cache:read(id)) then host:showInfo(_('Could not check started-reading status.')) end
             elseif type(result)~='table' or result.kind~='stale' then
