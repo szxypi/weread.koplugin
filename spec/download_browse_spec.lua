@@ -34,6 +34,13 @@ assert(#matches==3 and matches[1]==inventory[1] and matches[2]==inventory[2] and
 assert(Browse.filter(matches,'all')==matches and #Browse.filter(matches,'eink')==2)
 local both=Browse.filter(matches,'both')
 assert(#both==1 and both[1]==inventory[2] and #Browse.filter(matches,'standard')==2)
+local retained={bookId='905',_retained_epub=true}
+local retained_and_eink={bookId='906',_retained_epub=true,_download_eink=true}
+local earlier={retained,retained_and_eink}
+local standard=Browse.filter(earlier,'standard')
+assert(#standard==2 and standard[1]==retained and standard[2]==retained_and_eink)
+local mixed=Browse.filter(earlier,'both')
+assert(#mixed==1 and mixed[1]==retained_and_eink and #Browse.filter(earlier,'saved_text')==0)
 assert(Browse.matching(inventory,'',Browse.match(inventory,''))==inventory)
 for _,invalid in ipairs({'110','11010','1x01',''}) do assert(not Browse.matching(inventory,'query',invalid)) end
 assert(not Browse.matching(inventory,'','0000'))

@@ -7,6 +7,7 @@ local Query = require('weread.lib.search_query')
 local Plan = require('weread.lib.native_direct_batch_plan')
 local ShelfSnapshot = require('weread.lib.shelf_snapshot')
 local Popup = require('weread.ui.shelf_popup')
+local Retained = require('weread.ui.retained_chapters')
 local Scope = require('weread.ui.page_scope')
 local Util = require('weread.lib.plugin_util')
 local UI = require('ui/uimanager')
@@ -61,17 +62,19 @@ local function collect(host, current)
         local record, conflict = ReadAccess.cached_book(saved, id)
         if conflict then return end
         local downloaded = host:bookRecordHasDownload(record)
+        local retained = Retained.present(record,id,account,current)
         local native_cached = saved_native or native_downloads[id]
             or cache and not native_complete and host:nativeChapterCachePresent(id, current)
-        if not (downloaded or native_cached or books[id]~=nil) then return end
+        if not (downloaded or retained or native_cached or books[id]~=nil) then return end
         row.bookId = id
         if row.title == '' then row.title = id end
         if row.author == '' and type(source.authors)=='string' then row.author = source.authors end
         if books[id]~=nil then books[id]=row end
-        if downloaded or native_cached then
+        if downloaded or retained or native_cached then
             row._cached = true
             row._download_standard = downloaded or nil
             row._download_eink = native_cached or nil
+            row._retained_epub = retained or nil
             rows[#rows + 1] = row
             listed[id] = row
         end
@@ -154,7 +157,7 @@ end
 
 local function show_detail(host, book, choose_native)
     local downloaded,native_cached,record=downloaded_copies(host,book)
-    if not native_cached and (choose_native or not downloaded and not book._saved_text) then
+    if not native_cached and (choose_native or not downloaded and not book._saved_text and not book._retained_epub) then
         host:showInfo(_('No cached file.'))
         return
     end
@@ -164,7 +167,8 @@ local function show_detail(host, book, choose_native)
     end
     for key,value in pairs(Data.book(book)) do detail[key] = value end
     local owner = host.shelf_view
-    local menu = host:showBookMenu(detail,{read_saved_native=native_cached and (choose_native or not downloaded)})
+    local menu = host:showBookMenu(detail,{read_saved_native=native_cached and (choose_native or not downloaded),
+        retained_epub=book._retained_epub})
     if menu and owner then owner._download_detail_book_id=book.bookId end
     return menu
 end
@@ -216,6 +220,10 @@ local function only_saved_text(book)
     return book._saved_text and not book._download_standard and not book._download_eink
 end
 
+local function only_retained(book)
+    return book._retained_epub and not book._download_standard and not book._download_eink and not book._saved_text
+end
+
 local function show_actions(host, book, view, current, reload, previous)
     if view._shelf_popup then return end
     local dialog
@@ -230,8 +238,12 @@ local function show_actions(host, book, view, current, reload, previous)
     end
     local standard,native=downloaded_copies(host,book)
     local both=standard and native
+    local retained_only=book._retained_epub and not standard and not native and not book._saved_text
+    local function open_retained() Retained.show(host,book.bookId,view,current) end
     local buttons
-    if only_saved_text(book) then
+    if retained_only then
+        buttons={{{text=_('Earlier EPUB copies'),callback=action(open_retained)}}}
+    elseif only_saved_text(book) then
         buttons={{{text=_('Downloaded chapters'),callback=action(function()
             open_saved_text(host,book,previous,view,current)
         end)}}}
@@ -255,6 +267,9 @@ local function show_actions(host, book, view, current, reload, previous)
     if book._saved_text and not only_saved_text(book) then
         buttons[#buttons+1]={{text=_(book._saved_text_plan and 'Read saved chapters · Earlier version' or 'Downloaded chapters'),
             callback=action(function() open_saved_text(host,book,previous,view,current) end)}}
+    end
+    if book._retained_epub and not retained_only then
+        buttons[#buttons+1]={{text=_('Earlier EPUB copies'),callback=action(open_retained)}}
     end
     buttons[#buttons+1]={{text=_('Book details'),callback=action(function() show_detail(host,book) end)}}
     if standard then
@@ -802,7 +817,9 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
         end,
         on_select = function(book, view, current)
             cancel_search(host)
-            if book._saved_text and (key=='saved_text' or only_saved_text(book)) then
+            if only_retained(book) or key=='standard' and book._retained_epub and not book._download_standard then
+                Retained.show(host,book.bookId,view,current)
+            elseif book._saved_text and (key=='saved_text' or only_saved_text(book)) then
                 open_saved_text(host,book,by_revision[book._saved_text_plan],view,current)
             else show_detail(host,book) end
         end,

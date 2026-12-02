@@ -1817,6 +1817,7 @@ function M:showBookMenu(book, options)
     end
     local direct_cached=options and options.read_saved_native
         or self.nativeChapterCachePresent and self:nativeChapterCachePresent(book_id)
+    local retained_epub=options and options.retained_epub
     local native_book=require('weread.lib.native_position_protocol').id(book_id)~=nil
     local native_resume=native_book and saved.native_home_resume and require('weread.ui.native_home_resume')
     local can_resume_eink=native_resume and native_resume.can_resume(self,saved,book_id)
@@ -1828,12 +1829,13 @@ function M:showBookMenu(book, options)
         if book.progress and book.progress>0 then statuses[#statuses+1]=T(_('Progress %1%'),tostring(book.progress)) end
         if checking then
             statuses[#statuses+1]=_('Checking cached chapters…')
-        elseif summary and (not direct_cached or summary.any_chapter or summary.full_path) then
+        elseif summary and (not (direct_cached or retained_epub) or summary.any_chapter or summary.full_path) then
             statuses[#statuses+1]=summary.full_path and _('Full book cached')
                 or summary.catalog_total and T(_('Cached %1/%2 chapters'),tostring(summary.count),tostring(summary.catalog_total))
                 or T(_('%1 chapters cached'),tostring(summary.count))
         end
         if direct_cached then statuses[#statuses+1]=_('E-Ink chapters saved') end
+        if retained_epub then statuses[#statuses+1]=_('Earlier EPUB copies') end
         return table.concat(statuses,'  ·  ')
     end
 
@@ -2061,6 +2063,13 @@ function M:showBookMenu(book, options)
             self:showSavedChapters(book_id,view)
         end
     end)}
+    local retained_action
+    if retained_epub then
+        local label=_('Earlier EPUB copies')
+        retained_action={text=label,callback=self:safeCallback(label,function()
+            if footer_current() then require('weread.ui.retained_chapters').show(self,book_id,view,footer_current) end
+        end)}
+    end
     local function cache_actions(summary)
         local list={}
         for index=1,before_native do list[#list+1]=actions[index] end
@@ -2081,6 +2090,7 @@ function M:showBookMenu(book, options)
         if has_chapters or full or summary and summary.has_checkpoints then
             list[#list+1]=downloaded_action
         end
+        if retained_action then list[#list+1]=retained_action end
         for index=before_native+1,#actions do list[#list+1]=actions[index] end
         if summary and summary.has_cache then
             local function clear_cache(full_path)
@@ -2137,6 +2147,10 @@ function M:showBookMenu(book, options)
             self:refreshBookRecord(book, view)
         end),
         on_close = function()
+            if retained_action then
+                require('weread.ui.shelf_popup').close(view)
+                require('weread.ui.cached_chapter_open').cancel(self,view)
+            end
             CacheStatus.cancel(self,view)
             local chapter_open=package.loaded['weread.ui.cached_chapter_open']
             if chapter_open then chapter_open.cancel(self,view) end

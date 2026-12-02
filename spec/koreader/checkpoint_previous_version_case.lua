@@ -23,6 +23,11 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
     end
     local input=evidence..'/checkpoint-previous-version-input.json'
     local fixture=setup or Json.decode(read(input))
+    local function retained_inventory(reopen)
+        local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+        return dofile(fixtures..'retained_download_library_case.lua')(host,book,pump,tick,close_reader,evidence,fixture,reopen)
+    end
+    if not setup and os.getenv('WEREAD_TEST_RETAINED_LIBRARY_REOPEN')=='1' then return retained_inventory(true) end
     local id,uid=fixture.id,fixture.uid
     local function current() return true end
     local function task()
@@ -212,7 +217,9 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
     if setup then
         local catalog=read(fixture.catalog_backup)
         write(fixture.catalog_backup,'damaged catalog')
-        assert(not book_row(inventory()),'the inventory offered an earlier task with a damaged catalog')
+        local remaining=assert(book_row(inventory()),'a damaged task hid the independently retained EPUB')
+        assert(not remaining._saved_text and remaining._retained_epub,
+            'the inventory offered an earlier task with a damaged catalog')
         write(fixture.catalog_backup,catalog)
     end
     local view=inventory()
@@ -355,7 +362,9 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         fixture.check_offline,fixture.reconnect,fixture.disconnect=nil,nil,nil
         write(input,Json.encode(fixture))
     else
-        if os.getenv('WEREAD_TEST_RETAINED_DOWNLOAD_SEARCH')=='1' then
+        local search_retained=os.getenv('WEREAD_TEST_RETAINED_DOWNLOAD_SEARCH')=='1'
+        local browse_retained=os.getenv('WEREAD_TEST_RETAINED_DOWNLOAD_LIBRARY')=='1'
+        if search_retained or browse_retained then
             local discard='Delete unfinished download'
             local discard_menu,actions=task_action(discard)
             pump(function() return discard_menu._shelf_popup and discard_menu._shelf_popup~=actions end)
@@ -367,7 +376,8 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
             local scope=assert(host.settings:get_auth_scope())
             assert(not Plan:new(host.library_db,scope,fixture.kind):read(id,current,fixture.slot))
             assert(not fs.symlinkattributes(fixture.catalog_backup) and Crypto.sha256_hex(read(fixture.old_path))==fixture.old_hash)
-
+        end
+        if search_retained then
             host:openFile(fixture.current_path)
             pump(function() return Reader.instance and Reader.instance.document.file==fixture.current_path end)
             local current_reader=Reader.instance
@@ -416,6 +426,7 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
             assert(target.document.file==fixture.old_path and target.weread:isRetainedChapter()
                 and Identity.read_document(target.document,id).book_version==7)
             assert(target.annotation.annotations[1] and target.annotation.annotations[1].note=='Historical EPUB local note')
+            if browse_retained then target.rolling:onGotoPage(3);tick() end
             close_reader(true)
             host=assert(require('apps/filemanager/filemanager').instance.weread)
             local latest=book(host)
@@ -431,6 +442,7 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
                 discarded_task=true,earlier_source_search=true,exact_epub_and_note=true,current_edition_preserved=true,
                 replaced_target_kept_current_page=true}))
         end
+        if browse_retained then retained_inventory() end
         write(evidence..'/checkpoint-previous-version-result.json',Json.encode({
             result='PASS',earlier_epub=true,current_edition_preserved=true,native_page_and_note_restored=true,
             offline_download_search=true,download_hold_action=true,offline_earlier_source_search=true,

@@ -90,8 +90,8 @@ function M.earlier_chapters(book,id,checkpoints)
     local fs=require('libs/libkoreader-lfs')
     local paths,claims={},{}
     for path in pairs(documents) do
-        local uid=M.valid_path(path) and Claims.retained_single(book,path)
-        if uid and Claims.retained_copy(book,path,uid,claims) and fs.symlinkattributes(path,'mode')=='file' then
+        local uid=M.valid_path(path) and Claims.retained_uid(book,path,claims)
+        if uid and fs.symlinkattributes(path,'mode')=='file' then
             if #paths==Catalog.MAX_CHAPTERS then earlier.incomplete=true;break end
             paths[#paths+1]={uid=uid,path=path}
         end

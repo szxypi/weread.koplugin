@@ -534,8 +534,11 @@ expect(not next(BookStore.home_books(scoped,indexes,owner_a)) and not next(BookS
 
 active=owner_a
 local chapter_path=current_home.cache_dir..'/saved.epub'
+local earlier_path=current_home.cache_dir..'/earlier.epub'
 local download_check=BookStore.load(scoped,'52',current_home)
 download_check.cached_chapters={['7']=chapter_path}
+download_check.bookVersion=8
+download_check.annotation_documents={[earlier_path]={clean=true,chapters={{chapterUid='7'}}}}
 expect(BookStore.save(scoped,'52',download_check),'could not prepare cached chapter projection')
 indexes['book/42']=index
 indexes['54']={book_id='55',title='Conflicting inline record',cached_file='legacy.epub',_library_account_key=owner_a}
@@ -550,6 +553,7 @@ local downloaded=BookStore.download_books(scoped,indexes)
 rawset(io,'open',original_open)
 expect(account_reads==1 and downloaded['51'].home_recent_account==owner_a and downloaded['52'].home_recent_account==owner_a
     and downloaded['52'].author=='Reader' and downloaded['52'].cached_chapters['7']==chapter_path
+    and downloaded['52'].bookVersion==8 and downloaded['52'].annotation_documents[earlier_path].chapters[1].chapterUid=='7'
     and not downloaded['52'].pending_upload_position and not downloaded['52'].mp_articles,
     'download listing lost a legacy owner, cached chapter or display field')
 local read_access=require('weread.lib.read_access')

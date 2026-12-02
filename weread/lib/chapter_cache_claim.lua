@@ -94,11 +94,15 @@ function M.retained_single(book,path)
     if type(replacement)=='string' and replacement~='' and replacement~=path then return uid end
 end
 
-function M.retained_copy(book,path,uid,cache)
+function M.retained_uid(book,path,cache)
     local registered=M.retained_single(book,path)
-    if not registered or registered~=uid or path==book.cached_file then return false end
+    if not registered or path==book.cached_file then return end
     local _,mapped=M.shared(book,path,cache)
-    return not mapped
+    if not mapped then return registered end
+end
+
+function M.retained_copy(book,path,uid,cache)
+    return uid~=nil and M.retained_uid(book,path,cache)==uid
 end
 
 local function spine_claim(opf,identity)
@@ -179,7 +183,10 @@ local function inspect(book,path,viewport_path,cache)
                 end
             end
         end
-        if matching then return {kind='single',uid=matching,opf_hash=Crypto.sha256_hex(opf),rendered_paths=rendered_paths(opf)} end
+        if matching then
+            return {kind='single',uid=matching,opf_hash=Crypto.sha256_hex(opf),rendered_paths=rendered_paths(opf),
+                file_id=identity and identity.file_id,book_version=identity and identity.book_version}
+        end
         return {kind='unknown'}
     end)
     return ok and result or {kind='unknown'}

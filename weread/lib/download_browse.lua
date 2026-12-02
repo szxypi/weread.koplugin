@@ -92,8 +92,9 @@ function M.filter(rows,kind)
     if kind=='all' then return rows end
     local books={}
     for _,row in ipairs(rows) do
-        if kind=='standard' and row._download_standard or kind=='eink' and row._download_eink
-            or kind=='both' and row._download_standard and row._download_eink
+        local standard=row._download_standard or row._retained_epub
+        if kind=='standard' and standard or kind=='eink' and row._download_eink
+            or kind=='both' and standard and row._download_eink
             or kind=='saved_text' and row._saved_text then
             books[#books+1]=row
         end

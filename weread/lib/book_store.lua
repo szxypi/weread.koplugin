@@ -355,7 +355,7 @@ end
 
 local download_fields = {
     'book_id', 'bookId', 'bookInfo', 'book', 'title', 'author', 'authors', 'cover', 'category',
-    'reason', 'searchIdx', 'idx', 'cached_full_book', 'cached_file', 'cached_chapters',
+    'reason', 'searchIdx', 'idx', 'bookVersion', 'cached_full_book', 'cached_file', 'cached_chapters', 'annotation_documents',
     '_library_account_key', 'recent_read_account', 'home_recent_account',
 }
 
