@@ -55,7 +55,8 @@ end
 local function persist(store,codec,book,operation,value,expected)
     local ok,content=pcall(codec.json_encode,codec,value)
     if not ok or type(content)~='string' or #content>32768 then return nil end
-    return store:save_draft(book,operation,value.reference.bookmarkId,Crypto.sha256_hex(content),content,expected)
+    local saved=store:save_draft(book,operation,value.reference.bookmarkId,Crypto.sha256_hex(content),content,expected)
+    return saved
 end
 
 local function persist_appearance(store,codec,book,value,existing)

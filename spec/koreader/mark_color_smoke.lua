@@ -99,14 +99,24 @@ return function(reader,plugin,pump,shot,clean_popups,tap,request,same,created)
     assert(owner.menu._shelf_popup.buttontable:getButtonById('highlight_color_'..color).enabled==false,
         'the picker did not show the pending color')
     require('weread.ui.shelf_popup').close(owner.menu)
-    local listed
-    for _,item in ipairs(owner.menu.item_table) do
-        if item.text==tr('Local highlight drafts') then item.callback();listed=true;break end
+    local function open_appearance()
+        local listed
+        for _,item in ipairs(owner.menu.item_table) do
+            if item.text==tr('Local highlight drafts') then item.callback();listed=true;break end
+        end
+        assert(listed)
+        pump(function() return owner.mark_editor and owner.mark_editor.dialog and owner.mark_editor.dialog.item_table end)
+        local list=owner.mark_editor.dialog.item_table
+        assert(#list==1 and list[1].text:find(tr('Highlight appearance draft'),1,true));list[1].callback()
     end
-    assert(listed)
-    pump(function() return owner.mark_editor and owner.mark_editor.dialog and owner.mark_editor.dialog.item_table end)
-    local list=owner.mark_editor.dialog.item_table
-    assert(#list==1 and list[1].text:find(tr('Highlight appearance draft'),1,true));list[1].callback()
+    open_appearance()
+    owner.mark_editor.journal.save_draft=function() return nil,'storage' end
+    tap(owner,'draft_highlight_style');UI:forceRePaint()
+    owner.menu._shelf_popup.buttontable:getButtonById('draft_highlight_style_'..((style+1)%3)):onTapSelectButton()
+    assert(UI:getTopmostVisibleWidget().text==tr('Could not update this highlight draft. Reopen it or check any pending cloud mark change first.'))
+    notice()
+    staged=saved_appearance();assert(staged.style==style and staged.color==color,'failed edit changed the saved draft')
+    open_appearance()
     plugin.isNetworkLinkAvailable=link
     tap(owner,'submit_highlight_appearance');preview()
     assert(owner.mark_editor.service.preview.operation=='appearance')

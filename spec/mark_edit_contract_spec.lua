@@ -90,7 +90,7 @@ expect(#long_reference.markText<=640 and C.check(snapshot,C.make(codec,long_targ
 long_target.marks.updated[2].markText=long_target.marks.updated[2].markText..'Changed beyond the preview'
 expect(not pcall(C.make,codec,long_target,'delete',long_reference),'the deletion only checked its shortened preview')
 local styling=C.make(codec,created,'style',created.marks.updated[2],nil,2)
-local appearance_ref={bookmarkId=created.marks.updated[2].bookmarkId,appearance_hash=C.row_hash(created.marks.updated[2])}
+local appearance_ref=assert(Draft.appearance_reference(created.marks.updated[2]))
 local appearance=C.make(codec,created,'appearance',appearance_ref,nil,2,4)
 expect(C.validate_metadata(appearance.metadata) and appearance.body.style==2 and appearance.body.colorStyle==4,
     'saved appearance lost part of the chosen style and color')
@@ -104,6 +104,14 @@ expect(not pcall(C.make,codec,created,'appearance',appearance_ref,nil,1,0),'unch
 local imported_appearance=F.clone(imported_created);imported_appearance.marks.updated[2].style=2;imported_appearance.marks.updated[2].colorStyle=4
 expect(C.check(imported_appearance,C.make(codec,imported_created,'appearance',appearance_ref,nil,2,4).metadata),
     'the saved appearance could not be verified for an imported mark')
+local staged_value=codec:json_encode({reference=appearance_ref,direct=false,style=2,color=4})
+local staged={book_id='900001',operation='appearance',content=staged_value,reference_id=appearance_ref.bookmarkId,
+    base_hash=require('weread.lib.crypto').sha256_hex(staged_value),token=string.rep('a',32)}
+local locked={save_draft=function() return nil,'storage' end,delete_draft=function() return false,'storage' end}
+local updated,cleared=Draft.update_appearance(locked,codec,staged,0,4)
+expect(not updated and not cleared,'saving to a locked journal reported that the appearance was discarded')
+updated,cleared=Draft.update_appearance(locked,codec,staged,appearance_ref.style,appearance_ref.colorStyle)
+expect(not updated and not cleared,'restoring the original values discarded a locked appearance draft')
 for color=0,5 do
     local initial=C.make(codec,snapshot,'create',ref,{bookId='900001',version=77},2,color)
     local observed=F.clone(created);observed.marks.updated[2].style=2;observed.marks.updated[2].colorStyle=color
