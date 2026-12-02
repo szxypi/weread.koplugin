@@ -425,26 +425,57 @@ function M:refreshHome()
     end })
 end
 
-local function show_saved_book_results(host,owner,scope,account,result)
-    local books=type(result)=='table' and result.account==account and type(result.limited)=='boolean'
-        and require('weread.lib.discovery_cache').search_cards(result.books)
-    if not books then host:showInfo(_('Could not search saved bookstore books.'));return end
-    if #books==0 then host:showInfo(_('No matching books in saved bookstore lists.'));return end
+local function show_saved_book_results(host,owner,scope,books,limited,input,selected)
     local menu
+    local function active()
+        return not host._weread_suspended and scope() and host._discovery_menu==menu and Popup.current(owner,menu)
+    end
+    local function edit_search()
+        if active() then host:showDiscoverySearch(input,true) end
+        return true
+    end
     local rows={}
-    for _,book in ipairs(books) do
+    for index,book in ipairs(books) do
         rows[#rows+1]={text=book.title~='' and book.title or book.bookId,mandatory=book.author,callback=function()
-            if host._weread_suspended or not scope() or host._discovery_menu~=menu or not Popup.current(owner,menu) then return end
+            if not active() then return end
             Popup.close(owner)
             host:showBookRecord(book,{cached_only=true})
+            local detail=host._book_detail_view
+            if not detail then return end
+            local detail_scope=Scope.capture(host,owner)
+            local close_detail=detail.onClose
+            -- Restore the list on interactive Back only. Native navigation
+            -- also closes details during refresh, reading, and account changes.
+            detail.onClose=function(widget)
+                if widget._detail_closed then return true end
+                local resume=not host._weread_suspended and detail_scope()
+                local closed=close_detail(widget)
+                local parent=host.shelf_view
+                if resume and parent and not parent._shelf_closed and not parent._shelf_popup and not host._book_detail_view then
+                    show_saved_book_results(host,parent,Scope.capture(host,parent),books,limited,input,index)
+                end
+                return closed
+            end
         end}
     end
     menu=host:showList(_('Saved bookstore books'),rows,nil,{
-        subtitle=result.limited and PluginUtil.T(_('Showing the first %1 matches. Refine the search to narrow the results.'),#books)
+        left_icon='appbar.search',
+        subtitle=limited and PluginUtil.T(_('Showing the first %1 matches. Refine the search to narrow the results.'),#books)
             or _('Results cover saved bookstore lists only.'),
     })
     if not menu then return end
+    if selected then
+        menu.itemnumber=selected
+        menu:switchItemTable(nil,nil,selected)
+    end
     host._discovery_menu=menu
+    menu.onLeftButtonTap=edit_search
+    local close_menu=menu.onClose
+    menu.onClose=function(widget)
+        if active() then return edit_search() end
+        if host._discovery_menu==widget then return close_menu(widget) end
+        return true
+    end
     local on_close=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
         if host._discovery_menu==widget then host._discovery_menu=nil end
@@ -453,7 +484,7 @@ local function show_saved_book_results(host,owner,scope,account,result)
     Popup.show(owner,menu,function() end)
 end
 
-function M:showDiscoverySearch(initial_keyword)
+function M:showDiscoverySearch(initial_keyword, refine_saved)
     local InputDialog = require("ui/widget/inputdialog")
     local owner = self.shelf_view
     if not owner or owner._shelf_closed then return end
@@ -475,7 +506,7 @@ function M:showDiscoverySearch(initial_keyword)
         title = _("Search WeRead"), input = initial_keyword, input_type = "text",
         buttons = {{
             { text = _("Cancel"), id = "close", callback = function() if valid() then Popup.close(owner) end end },
-            { text = _("Search"), is_enter_default = true, callback = function()
+            { text = _("Search"), is_enter_default = not refine_saved, callback = function()
                 if not valid() then return end
                 local keyword = require("weread.lib.search_query").trim(dialog:getInputText())
                 if keyword == "" then return end
@@ -503,14 +534,21 @@ function M:showDiscoverySearch(initial_keyword)
             { text = _("Recent searches"), callback = function()
                 if valid() then require("weread.ui.recent_searches").open(self, dialog) end
             end },
-            { text = _("Search saved books"), callback = function()
+            { text = _("Search saved books"), is_enter_default = refine_saved == true, callback = function()
                 if not valid() then return end
-                local keyword=require('weread.lib.search_query').trim(dialog:getInputText())
+                local input=dialog:getInputText()
+                local keyword=require('weread.lib.search_query').trim(input)
                 if keyword=='' then return end
                 if #keyword>4096 then self:showInfo(_('Search text is too long.'));return end
                 require('weread.ui.discovery_request').search_saved_books(self,dialog,keyword,function()
                     return not self._weread_suspended and valid()
-                end,function(result) show_saved_book_results(self,owner,current,account,result) end)
+                end,function(result)
+                    local books=type(result)=='table' and result.account==account and type(result.limited)=='boolean'
+                        and require('weread.lib.discovery_cache').search_cards(result.books)
+                    if not books then self:showInfo(_('Could not search saved bookstore books.'));return end
+                    if #books==0 then self:showInfo(_('No matching books in saved bookstore lists.'));return end
+                    show_saved_book_results(self,owner,current,books,result.limited,#input<=4096 and input or keyword)
+                end)
             end },
         }},
     }

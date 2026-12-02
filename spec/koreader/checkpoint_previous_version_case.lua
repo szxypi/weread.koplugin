@@ -303,6 +303,7 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         quick_button(reader,'previous_chapter').callback()
         local first=wait_earlier(reader,'1')
         local first_path=first.document.file
+        fixture.first_path=first_path
         plugin.openReaderChapter=open_regular
         local end_action=G_reader_settings:readSetting('end_document_action')
         G_reader_settings:saveSetting('end_document_action','next_file')
@@ -479,13 +480,14 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
                 and current_reader.doc_settings:readSetting('last_xpointer')==current_pointer)
             -- A catalog update can leave the older EPUB in both cache mappings.
             local before=book(host)
-            local function map_copy(path,cached_file)
+            local function map_copy(path,cached_file,first_copy)
                 local records=host.settings:get('books',{})
                 local selected=assert(records[id])
                 selected.cached_chapters[uid],selected.cached_file=path,cached_file
+                selected.cached_chapters['1']=first_copy
                 host.settings:set('books',records);host.settings:flush()
             end
-            map_copy(fixture.old_path,fixture.old_path)
+            map_copy(fixture.old_path,fixture.old_path,fixture.first_path)
             local mapped_reader
             host:openFile(fixture.old_path,function(opened) mapped_reader=opened end)
             pump(function() return mapped_reader and Reader.instance==mapped_reader end)
@@ -524,6 +526,22 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
                     and position.chapter_uid==uid and position.chapter_offset==mapped_hit.offset
             end)
             Reader.instance.rolling:onGotoPage(page);tick()
+
+            quick_button(mapped_reader,'chapter_list').callback()
+            pump(function() return mapped._saved_chapter_menu end)
+            local mapped_choices=assert(mapped._saved_chapter_menu)
+            local mapped_first
+            for _,item in ipairs(mapped_choices.item_table) do
+                if item.chapter_id=='1' then mapped_first=item end
+            end
+            assert(mapped_first and mapped_first.chapter.cached_path==fixture.first_path,
+                'the old edition picker omitted an available chapter still in the cache mapping')
+            mapped_choices:onMenuSelect(mapped_first)
+            pump(function() return Reader.instance and Reader.instance.document.file==fixture.first_path end)
+            local mapped_first_reader=Reader.instance
+            assert(mapped_first_reader.weread:isRetainedChapter())
+            quick_button(mapped_first_reader,'next_chapter').callback()
+            pump(function() return Reader.instance and Reader.instance.document.file==fixture.old_path end)
             close_reader(true)
             host=assert(require('apps/filemanager/filemanager').instance.weread)
             local after_mapped=book(host)
@@ -531,11 +549,11 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
                 and same(after_mapped.pending_upload_position,before.pending_upload_position)
                 and after_mapped.home_recent_at==before.home_recent_at,
                 'reading a still-mapped older EPUB changed the current edition position or recency')
-            map_copy(fixture.current_path,before.cached_file)
+            map_copy(fixture.current_path,before.cached_file,before.cached_chapters['1'])
             write(evidence..'/retained-download-search-result.json',Json.encode({result='PASS',
                 discarded_task=true,earlier_source_search=true,exact_epub_and_note=true,current_edition_preserved=true,
                 replaced_target_kept_current_page=true,search_limited_to_open_edition=true,
-                mapped_earlier_page_and_search_isolated=true}))
+                mapped_earlier_page_and_search_isolated=true,mapped_earlier_picker_and_adjacent=true}))
         end
         if browse_retained then retained_inventory() end
         write(evidence..'/checkpoint-previous-version-result.json',Json.encode({

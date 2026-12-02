@@ -15,7 +15,7 @@ end
 local function hash(value) return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil end
 local function uid(chapter) return type(chapter)=='table' and tostring(chapter.chapterUid or chapter.uid or '') or '' end
 local function failure(reason) return {kind='unavailable',reason=reason} end
-local function read(path,book_id,chapter_uid,expected,reader)
+local function read(path,book_id,chapter_uid,expected,reader,earlier_version)
     if not text(path,4096) then return nil,'file_unavailable' end
     local members=(reader or Archive.read)(path,{[Identity.PATH]=Identity.MAX_BYTES,
         ['OEBPS/content.opf']=1024*1024,[M.RENDER_PATH]=Archive.MAX_MEMBER_BYTES})
@@ -23,6 +23,12 @@ local function read(path,book_id,chapter_uid,expected,reader)
     local identity=Identity.decode(members[Identity.PATH])
     if not identity or identity.book_id~=book_id or identity.chapter_count~=1
         or expected and identity.file_id~=expected then return nil,'file_changed' end
+    if earlier_version then
+        if identity.book_version~=earlier_version then return nil,'version_mismatch' end
+        -- Apply the same source and single-chapter spine check as ReaderUI.
+        local document={getDocumentFileContent=function(_,member) return members[member] end}
+        if not Claims.document_single(document,book_id,chapter_uid,identity) then return nil,'chapter_mismatch' end
+    end
     local count,identifier=0,nil
     for _i,value in ipairs(Footnotes.element_texts(members['OEBPS/content.opf'],'dc:identifier')) do
         count=count+1;identifier=Links.attribute(value.text)
@@ -79,7 +85,7 @@ end
 -- A target produced from a paused download must pass the same archive and
 -- literal anchor checks as one that was already mapped to the book.
 function M.bind_target(link,path,reader)
-    local target,reason=read(path,link.book_id,link.target_uid,nil,reader)
+    local target,reason=read(path,link.book_id,link.target_uid,nil,reader,link.exact_version and link.source_version)
     if not target then return nil,reason end
     return bind(link,path,target)
 end
@@ -120,7 +126,7 @@ function M.prepare(input,reader,read_saved_source)
         if not Access.is_cached_chapter(input.cached_chapters,input.chapter_uid,input.file) then
             return failure('source_unavailable')
         end
-        source,reason=read(input.file,input.book_id,input.chapter_uid,input.file_id,reader)
+        source,reason=read(input.file,input.book_id,input.chapter_uid,input.file_id,reader,input.earlier_version)
     end
     if not source then return failure(reason or 'source_unavailable') end
     local render_path=source.combined and source.combined.render_path or M.RENDER_PATH
@@ -144,7 +150,7 @@ function M.prepare(input,reader,read_saved_source)
     local preferred,alternate=Access.cached_chapter_candidates(input.cached_chapters,planned.uid)
     for _,path in ipairs({preferred or false,alternate or false}) do
         if text(path,4096) then
-            local target,target_reason=read(path,input.book_id,planned.uid,nil,reader)
+            local target,target_reason=read(path,input.book_id,planned.uid,nil,reader,input.earlier_version)
             if target then
                 local bound,bind_reason=bind(result,path,target)
                 if bound then

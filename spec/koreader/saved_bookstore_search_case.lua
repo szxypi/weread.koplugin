@@ -36,10 +36,21 @@ return function(host,stage,switch_account,wait_until,flush_actions)
         local recommend=batch('recommend',0,{first,card('MP_WXS_965001','Café 公众号容器')})
         assert(Cache.save(host,recommend))
         assert(Cache.save(host,batch('recommend',20,{first,second}),recommend,true))
+        local many={}
+        for i=1,100 do many[i]=card(tostring(966000+i),('Overflow fixture %03d'):format(i)) end
+        local overflow=batch('search',0,many)
+        overflow.keyword='Another saved query'
+        assert(Cache.save(host,overflow))
+        local last=batch('search',20,{card('966101','Overflow fixture 101')})
+        last.keyword=overflow.keyword
+        assert(Cache.save(host,last,overflow,true))
         local historical=batch('search',0,{card('965020','Past result')})
         historical.keyword='Past remote query'
         assert(Cache.save(host,historical))
-        assert(Cache.remember(host,assert(Cache.read(host,historical,0)),{anchor=1,focus='965020'}))
+        local later=batch('search',20,{card('965021','Past result on another batch')})
+        later.keyword=historical.keyword
+        assert(Cache.save(host,later,historical,true))
+        assert(Cache.remember(host,assert(Cache.read(host,historical,20)),{anchor=1,focus='965021'}))
     end
 
     local keyword='　CAFÉ　编者　'
@@ -49,22 +60,22 @@ return function(host,stage,switch_account,wait_until,flush_actions)
         local dialog=assert(view._shelf_popup)
         dialog:setInputText(input)
         local button=assert(dialog.buttons[3][2])
-        assert(button.text==tr('Search saved books'))
+        assert(button.text==tr('Search saved books') and dialog.buttons[1][2].is_enter_default)
         button.callback()
         return view,dialog
     end
-    local function query(input)
+    local function query(input,subtitle)
         local view=prepare(input)
         wait_until(function() return not host.discovery_loading end)
         local menu=assert(host._discovery_menu,'saved bookstore search did not show results')
         assert(view._shelf_popup==menu and menu.title==tr('Saved bookstore books'))
-        assert(menu.subtitle==tr('Results cover saved bookstore lists only.'))
+        assert(menu.subtitle==(subtitle or tr('Results cover saved bookstore lists only.')))
         return menu
     end
 
     open_store('965210')
     local state=assert(host.discovery_state)
-    assert(state.keyword=='Past remote query')
+    assert(state.keyword=='Past remote query' and state.cursor==20)
     local history=host._bookstore_history
     if stage=='write' then
         local search=Cache.search_books
@@ -100,11 +111,48 @@ return function(host,stage,switch_account,wait_until,flush_actions)
     detail:onClose()
     flush_actions()
     assert(host.discovery_state==state and host._bookstore_history==history and host.shelf_view:getFocusedBookId()==focus)
+    local restored=assert(host._discovery_menu,'closing cached details lost the saved search results')
+    assert(host.shelf_view._shelf_popup==restored and restored.item_table[1].text==first.title
+        and restored:getFocusItem().idx==1)
+    restored:onClose()
+    local input=assert(host.shelf_view._shelf_popup,'back from saved results did not reopen search')
+    assert(input:getInputText()==keyword and not host._discovery_menu)
     assert(#require('weread.lib.recent_searches').list(host).entries==0,'offline lookup polluted recent searches')
-    menu=query('９６５００２')
+    input:setInputText('９６５００２')
+    input.buttons[3][2].callback()
+    wait_until(function() return not host.discovery_loading end)
+    menu=assert(host._discovery_menu)
     assert(#menu.item_table==1 and menu.item_table[1].text==second.title,'full-width book number did not match')
+    menu:onLeftButtonTap()
+    local edited=assert(host.shelf_view._shelf_popup)
+    assert(edited:getInputText()=='９６５００２' and host.discovery_state==state and not host._discovery_menu)
+    Popup.close(host.shelf_view)
 
+    local wide=query('Overflow fixture',require('ffi/util').template(
+        tr('Showing the first %1 matches. Refine the search to narrow the results.'),100))
+    assert(#wide.item_table==100 and wide.title_bar_left_icon=='appbar.search')
+    wide:onGotoPage(2)
+    local index=wide:getFirstVisibleItemIndex()+1
+    wide:onMenuSelect(wide.item_table[index])
+    assert(host._book_detail_view):onClose()
+    flush_actions()
+    local back=assert(host._discovery_menu)
+    assert(back.page==2 and back:getFocusItem().idx==index,'the selected page and focus were lost')
+    back:onLeftButtonTap()
+    local refinement=assert(host.shelf_view._shelf_popup)
+    assert(refinement:getInputText()=='Overflow fixture')
+    refinement:setInputText('Overflow fixture 101')
+    refinement.enter_callback()
+    wait_until(function() return not host.discovery_loading end)
+    local narrowed=assert(host._discovery_menu)
+    assert(#narrowed.item_table==1 and narrowed.item_table[1].text=='Overflow fixture 101')
+    narrowed:onMenuSelect(narrowed.item_table[1])
+    local stale_detail=assert(host._book_detail_view)
     open_store(nil)
+    stale_detail:onClose()
+    back:onLeftButtonTap()
+    assert(not host._discovery_menu and not host.shelf_view._shelf_popup and not host._book_detail_view,
+        'an old result or detail reopened the signed-in search after account change')
     local guest=query(keyword)
     assert(#guest.item_table==2 and guest.item_table[1].text=='Café 公开重复条目'
         and guest.item_table[2].text==public.title,'guest search saw account-only books')

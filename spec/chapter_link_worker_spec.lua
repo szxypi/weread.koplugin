@@ -41,6 +41,33 @@ expect(result.source_file_id==input.file_id and result.source_sha256==Crypto.sha
 expect(#reads==2 and result.target_file_id==Identity.decode(archives['/target.epub'][Identity.PATH]).file_id,'independent target identity checked')
 expect(result.html==nil and result.upload_verified~=true,'no body or cloud upload grant returned')
 do
+    local old,members,read_archive=setup()
+    local function sealed(uid,html,version,source_uid)
+        local epub=package_for(uid,html,version)
+        local source=require('weread.lib.protocol').reader_url(old.book_id,source_uid or uid)
+        epub['OEBPS/content.opf']=epub['OEBPS/content.opf']:gsub('</package>',
+            '<dc:source>'..source..'</dc:source><spine><itemref idref="chapter"/></spine></package>')
+        return epub
+    end
+    old.earlier_version=7
+    old.cached_chapters['192']=nil
+    members['/source.epub']=sealed('191',body,7)
+    local link=Worker.prepare(old,read_archive)
+    expect(link.kind=='needs_download' and link.source_version==7,'earlier source still resolves its original link')
+    link.exact_version=true
+    members['/target.epub']=sealed('192','<p id="note">Original note</p>',7)
+    expect(Worker.bind_target(link,'/target.epub',read_archive).anchor_verified,'exact older single-chapter target is verified')
+    for _,version in ipairs({0,8}) do
+        members['/target.epub']=sealed('192','<p id="note">Wrong edition</p>',version)
+        local target,reason=Worker.bind_target(link,'/target.epub',read_archive)
+        expect(not target and reason=='version_mismatch','newer and unknown copies cannot satisfy an earlier link')
+    end
+    members['/target.epub']=sealed('192','<p id="note">Conflicting chapter</p>',7,'191')
+    expect(not Worker.bind_target(link,'/target.epub',read_archive),'conflicting target spine identity cannot transfer the reader')
+    members['/source.epub']=sealed('191',body,7,'192')
+    expect(Worker.prepare(old,read_archive).reason=='chapter_mismatch','conflicting older source cannot establish link history')
+end
+do
     local legacy,members,read_archive,visited=setup()
     legacy.cached_chapters[191]=legacy.file
     legacy.cached_chapters['191']='/stale-source.epub'

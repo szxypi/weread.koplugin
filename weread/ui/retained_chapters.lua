@@ -42,22 +42,38 @@ end
 
 local function scan(book,id,current,first,version,chapter_uid)
     local rows={}
-    if not book or Identity.version(book.bookVersion)==0 or type(book.annotation_documents)~='table' then return rows end
-    local cache={}
-    for path,registered in pairs(book.annotation_documents) do
+    if not book or Identity.version(book.bookVersion)==0 then return rows end
+    local cache,seen={},{}
+    local documents=type(book.annotation_documents)=='table' and book.annotation_documents or {}
+    local function candidate(path,uid)
+        if not uid or (chapter_uid and uid~=chapter_uid) or seen[path] then return end
+        seen[path]=true
+        local row=verify(book,id,uid,path,version)
+        if not row or first then return row end
+        local registered=documents[path]
+        local chapter=type(registered)=='table' and type(registered.chapters)=='table' and registered.chapters[1]
+        if type(chapter)~='table' or Access.book_id(chapter.chapterUid or chapter.chapterId)~=uid then chapter=nil end
+        local title=chapter and chapter.title
+        row.title=type(title)=='string' and title~='' and #title<=2048 and not title:find('[%z%c]') and title
+            or T(_('Chapter ID %1'),uid)
+        local order=chapter and tonumber(chapter.chapterIdx)
+        row.order=order and order>=0 and order<=1000000 and order%1==0 and order or nil
+        rows[#rows+1]=row
+    end
+    for path in pairs(documents) do
+        if not current() then return {} end
         local uid=Access.book_id(Claims.retained_uid(book,path,cache))
-        if uid and (not chapter_uid or uid==chapter_uid) then
+        if candidate(path,uid) and first then return true end
+    end
+    -- The exact edition comes from the reader. A metadata refresh may
+    -- already know a newer version while the saved paths still point here.
+    if version and type(book.cached_chapters)=='table' then
+        for key,path in pairs(book.cached_chapters) do
             if not current() then return {} end
-            local row=verify(book,id,uid,path,version)
-            if row then
-                if first then return true end
-                local chapter=registered.chapters[1]
-                local title=chapter.title
-                row.title=type(title)=='string' and title~='' and #title<=2048 and not title:find('[%z%c]') and title
-                    or T(_('Chapter ID %1'),uid)
-                local order=tonumber(chapter.chapterIdx)
-                row.order=order and order>=0 and order<=1000000 and order%1==0 and order or nil
-                rows[#rows+1]=row
+            local uid=Access.book_id(key)
+            if uid and (not chapter_uid or uid==chapter_uid) and type(path)=='string'
+                and path~=book.cached_full_book and not Claims.shared(book,path,cache) then
+                candidate(path,uid)
             end
         end
     end
@@ -92,7 +108,7 @@ function M.open(host,id,copy,current,options)
         if account_matches(book,account) and copy.version<Identity.version(book.bookVersion) then return book end
     end
     local function registered(book,target)
-        return book and Claims.retained_copy(book,target.path,copy.uid) and stamp(target.path)==target.stamp
+        return book and Claims.earlier_single(book,target.path,copy.version)==copy.uid and stamp(target.path)==target.stamp
     end
     return Open.start(host,options.owner,current,function()
         local book=load_book()

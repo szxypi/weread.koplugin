@@ -429,7 +429,8 @@ def main():
                 if result.returncode==0:
                     report=json.loads((root/'evidence/chapter-links-earlier-result.json').read_text())
                     assert report.get('result')=='PASS' and all(report.get(name) for name in (
-                        'retained_after_discard','fresh_offline_process','edited_paths_kept_page','paths_write_error_kept_task'))
+                        'retained_after_discard','fresh_offline_process','edited_paths_kept_page','paths_write_error_kept_task',
+                        'mapped_earlier_links_and_history'))
             if args.prefetch_condition=='identity-conflict' and result.returncode==0:
                 observed=json.loads((root/'evidence/prefetch-condition.json').read_text())
                 assert observed==dict(result='PASS',scenario='identity-conflict',record_preserved=True,
@@ -476,7 +477,7 @@ def main():
                     retained=json.loads((root/'evidence/retained-download-search-result.json').read_text())
                     assert retained.get('result')=='PASS' and all(retained.get(name) for name in (
                         'replaced_target_kept_current_page', 'search_limited_to_open_edition',
-                        'mapped_earlier_page_and_search_isolated'))
+                        'mapped_earlier_page_and_search_isolated', 'mapped_earlier_picker_and_adjacent'))
                     retained['offline_http_requests']=0
                     (root/'evidence/retained-download-search-result.json').write_text(
                         json.dumps(retained,indent=2)+'\n')

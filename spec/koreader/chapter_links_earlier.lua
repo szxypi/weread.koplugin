@@ -134,8 +134,67 @@ if os.getenv('WEREAD_TEST_EARLIER_LINK_REOPEN')=='1' then
         and latest.pending_upload_position.chapter_offset==8765 and latest.home_recent_at==1730000000)
     for uid,file in pairs(expected.current_chapters) do assert(latest.cached_chapters[uid]==file) end
     assert(Crypto.sha256_hex(read(expected.current_catalog))==expected.catalog_hash and not fs.attributes(attempts))
+    if not FM.instance then FM:showFiles(home) end
+    wait_for(function() return FM.instance and FM.instance.weread and not Reader.instance end,'reader did not close')
+    online=false
+    local reopened_host=FM.instance.weread
+    local function map_copies(owner,target,other)
+        local books=owner.settings:get('books',{})
+        local book=assert(books[id])
+        book.cached_chapters['1'],book.cached_file=expected.source,expected.source
+        book.cached_chapters['2'],book.cached_chapters['3']=target,other
+        owner.settings:set('books',books);owner.settings:flush()
+    end
+    map_copies(reopened_host,expected.note,expected.note)
+    local mapped
+    reopened_host:openFile(expected.source,function(reader) mapped=reader end)
+    wait_for(function() return mapped and mapped.weread._chapter_links end,'mapped earlier source did not open')
+    assert(mapped.weread:isRetainedChapter())
+    mapped.rolling:onGotoXPointer('#_doc_fragment_0_ ref')
+    tick()
+    local mapped_page=mapped:getCurrentPage()
+    refused=notice(mapped)
+    tap(mapped,1)
+    wait_for(refused,'shared chapter mapping did not reject the link')
+    assert(Reader.instance==mapped and mapped:getCurrentPage()==mapped_page)
+    map_copies(mapped.weread,expected.note,expected.current_chapters['3'])
+    refused=notice(mapped)
+    tap(mapped,1)
+    wait_for(function() return showed_target(mapped,'2') or refused() end,'mapped earlier link did not return')
+    local mapped_note=assert(showed_target(mapped,'2'),'mapped earlier link did not open its saved version')
+    assert(mapped_note.document.file==expected.note and mapped_note.rolling.xpointer=='#_doc_fragment_0_ 中')
+    assert(mapped_note.link:onGoBackLink(true))
+    wait_for(function() return showed_target(mapped_note,'1') end,'mapped earlier history could not return')
+    local mapped_source=Reader.instance
+    assert(mapped_source.document.file==expected.source and mapped_source:getCurrentPage()==mapped_page)
+    assert(mapped_source.link:onGoForwardLink())
+    wait_for(function() return showed_target(mapped_source,'2') end,'mapped earlier forward history could not open')
+    mapped_note=Reader.instance
+    tap(mapped_note,1)
+    wait_for(function() return showed_target(mapped_note,'1') end,'mapped earlier note link could not return')
+    mapped_source=Reader.instance
+    assert(mapped_source.rolling.xpointer=='#_doc_fragment_0_ ref')
+    online=true
+    map_copies(mapped_source.weread,expected.note,expected.source)
+    refused=notice(mapped_source)
+    tap(mapped_source,1)
+    wait_for(refused,'shared earlier source did not reject the link')
+    assert(Reader.instance==mapped_source and mapped_source:getCurrentPage()==mapped_page)
+    map_copies(mapped_source.weread,expected.note,expected.current_chapters['3'])
+    refused=notice(mapped_source)
+    tap(mapped_source,2)
+    wait_for(refused,'current version of the missing chapter was not rejected')
+    assert(Reader.instance==mapped_source and mapped_source:getCurrentPage()==mapped_page)
+    mapped_source:onClose(false)
+    local mapped_book=assert(require('weread.lib.settings'):new():get_book(id))
+    assert(mapped_book.bookVersion==8 and mapped_book.last_local_position.chapter_offset==4321
+        and mapped_book.pending_upload_position.chapter_offset==8765 and mapped_book.home_recent_at==1730000000
+        and mapped_book.cached_chapters['1']==expected.source and mapped_book.cached_chapters['2']==expected.note
+        and mapped_book.cached_chapters['3']==expected.current_chapters['3'])
+    assert(Crypto.sha256_hex(read(expected.current_catalog))==expected.catalog_hash and not fs.attributes(attempts))
     local result=Json.decode(read(result_path))
     result.retained_after_discard,result.fresh_offline_process,result.edited_paths_kept_page=true,true,true
+    result.mapped_earlier_links_and_history=true
     write(result_path,Json.encode(result))
     print('PASS: offline links after discarding and restarting')
     return

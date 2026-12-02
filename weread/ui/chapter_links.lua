@@ -9,7 +9,6 @@ local BookLinks=require('weread.lib.book_link_paths')
 local ReadAccess=require('weread.lib.read_access')
 local Catalog=require('weread.lib.cached_catalog_snapshot')
 local Claims=require('weread.lib.chapter_cache_claim')
-local Chapters=require('weread.lib.reader_progress_chapter')
 local Crypto=require('weread.lib.crypto')
 local Open=require('weread.ui.cached_chapter_open')
 local Dom=require('weread.lib.source_dom')
@@ -113,8 +112,10 @@ local function checked_book(host,job,target,cache_committed)
         return
     end
     if job.snapshot.previous_version then
-        if current.book_version==job.snapshot.version and not current.native and not current.combined
-            and host:isRetainedChapter() and Claims.retained_copy(book,path,uid)
+        if current.book_version~=job.snapshot.version or current.native or current.combined
+            or not host:isRetainedChapter() then return end
+        local version,chapter=Claims.document_earlier_single(book,host.ui.document,job.book_id)
+        if version==job.snapshot.version and chapter==uid
             and Catalog.current(host,book,job.snapshot,Open.stamp) then return book end
         return
     end
@@ -207,7 +208,8 @@ local function open(host,job,result,book)
     local standalone=not result.native and not result.combined
     if type(result.target_path)~='string' or result.target_path==''
         or result.combined and not combined_claimed(book,result.target_path)
-        or earlier and (not standalone or not Claims.retained_copy(book,result.target_path,result.target_uid))
+        or earlier and (not standalone
+            or Claims.earlier_single(book,result.target_path,job.snapshot.version)~=result.target_uid)
         or not earlier and standalone
             and not ReadAccess.is_cached_chapter(book.cached_chapters,result.target_uid,result.target_path)
         or not result.target_stamp or Open.stamp(result.target_path)~=result.target_stamp then
@@ -409,17 +411,26 @@ local function find_earlier_target(host,job,result,book,archive,current,allow_ch
     if result.source_version~=job.book_version then result.kind='unavailable';return end
     result.exact_version=true
     local paths=type(book.annotation_documents)=='table' and book.annotation_documents or {}
-    local cache,target={}
-    for path in pairs(paths) do
-        if Claims.retained_copy(book,path,result.target_uid,cache) then
-            if not current() then return end
-            local bound=Task.bind_target(result,path,archive)
-            if bound then
-                if target and target.target_sha256~=bound.target_sha256 then target=nil;break end
-                if not target or path<target.target_path then target=bound end
-            end
+    local cache,target,ambiguous={}
+    local function examine(path)
+        if not current() then return false end
+        local bound=Task.bind_target(result,path,archive)
+        if bound then
+            if target and target.target_sha256~=bound.target_sha256 then target=nil;ambiguous=true;return false end
+            if not target or path<target.target_path then target=bound end
+        end
+        return true
+    end
+    local preferred,alternate=ReadAccess.cached_chapter_candidates(book.cached_chapters,result.target_uid)
+    for _,path in ipairs({preferred or false,alternate or false}) do
+        if Claims.earlier_single(book,path,job.book_version)==result.target_uid and not examine(path) then break end
+    end
+    if not ambiguous then
+        for path in pairs(paths) do
+            if Claims.retained_copy(book,path,result.target_uid,cache) and not examine(path) then break end
         end
     end
+    if not current() then return end
     if target then
         for key,value in pairs(target) do result[key]=value end
         result.kind='ready'
@@ -486,19 +497,20 @@ local function follow(host,job,result,book)
     return started
 end
 
-local function link_input(job,book,chapters,uid)
+local function link_input(job,book,chapters,uid,earlier)
     return {book_id=job.book_id,chapter_uid=uid,file=job.path,file_id=job.file_id,
-        native_uri=job.native_uri,fragment_number=job.fragment_number,chapters=chapters,cached_chapters=book.cached_chapters or {}}
+        native_uri=job.native_uri,fragment_number=job.fragment_number,chapters=chapters,
+        cached_chapters=book.cached_chapters or {},earlier_version=earlier}
 end
 local function prepare_history(job,uid,archive,read_saved,read_combined,earlier)
     local target=job.destination
     local source,destination
     if job.native then source=read_saved(job.native,job.path,job.file_id)
     elseif job.combined then source=read_combined(job.path,nil,job.file_id,job.render_path,job.combined)
-    else source=Task.read(job.path,job.book_id,uid,job.file_id,archive) end
+    else source=Task.read(job.path,job.book_id,uid,job.file_id,archive,earlier) end
     if target.native then destination=read_saved(target.native,target.path,target.file_id)
     elseif target.combined then destination=read_combined(target.path,target.uid,target.file_id,target.combined.render_path,target.combined)
-    else destination=Task.read(target.path,target.book_id,target.uid,target.file_id,archive) end
+    else destination=Task.read(target.path,target.book_id,target.uid,target.file_id,archive,earlier) end
     if not source or not destination or destination.sha256~=target.sha256
         or earlier and (source.identity.book_version~=earlier or destination.identity.book_version~=earlier) then
         return {kind='unavailable'}
@@ -510,7 +522,13 @@ end
 local function prepare_local(host,job)
     local book=ReadAccess.load_cached_book(host.settings,job.book_id)
     local destination=job.destination
-    local earlier=not job.native and not job.combined and Chapters.earlier_version(book,job.book_version,job.path) or nil
+    local earlier,older_uid
+    if not job.native and not job.combined and book and job.book_version and job.book_version>0
+        and job.book_version<Identity.version(book.bookVersion) then
+        earlier=job.book_version
+        older_uid=Claims.earlier_single(book,job.path,earlier)
+        if not older_uid then return end
+    end
     if destination and ((destination.snapshot and destination.snapshot.previous_version)==true)~=(earlier~=nil) then
         return {changed_catalog=true}
     end
@@ -553,8 +571,7 @@ local function prepare_local(host,job)
         if not use_download_catalog() then
             local checkpoint=require('weread.ui.checkpoint_reading')
             if checkpoint.find(host,job.book_id,nil,job.auth,current,earlier) then return end
-            chapters,digest,snapshot=require('weread.lib.retained_link_catalog').snapshot(host,book,earlier,
-                Claims.retained_uid(book,job.path),Open.stamp)
+            chapters,digest,snapshot=require('weread.lib.retained_link_catalog').snapshot(host,book,earlier,older_uid,Open.stamp)
             if not chapters then return end
         end
     else
@@ -573,9 +590,8 @@ local function prepare_local(host,job)
     if expected_catalog and digest~=expected_catalog then return {changed_catalog=true} end
     local uid=job.native and job.native.chapter_uid
     if earlier then
-        uid=Claims.retained_single(book,job.path)
-        if not Claims.retained_copy(book,job.path,uid)
-            or destination and not Claims.retained_copy(book,destination.path,destination.uid) then return end
+        uid=older_uid
+        if destination and Claims.earlier_single(book,destination.path,earlier)~=destination.uid then return end
     elseif not uid and not job.combined then
         local evidence=host:getChapterFileEvidence(book,job.path)
         uid=evidence.uid and tostring(evidence.uid)
@@ -628,12 +644,12 @@ local function prepare_local(host,job)
             end
         end
         local copies=earlier and {cached_chapters={[uid]=job.path}} or native_copies and {} or book
-        result=Task.prepare(link_input(job,copies,chapters,uid),archive,read_source)
+        result=Task.prepare(link_input(job,copies,chapters,uid,earlier),archive,read_source)
         -- A legacy order-only catalog can be supplemented by a matching
         -- paused catalog after its ordinal aliases fail to resolve the link.
         if snapshot.kind~='download' and not native_copies and result.reason=='link_unavailable'
             and not BookLinks.has_explicit_paths(chapters) and use_download_catalog() then
-            result=Task.prepare(link_input(job,book,chapters,uid),archive,read_source)
+            result=Task.prepare(link_input(job,copies,chapters,uid,earlier),archive,read_source)
         end
         if not native_copies and (result.reason=='source_unavailable' or result.reason=='link_unavailable') and use_native_catalog() then
             result=Task.prepare(link_input(job,{},chapters,uid),archive,read_source)
