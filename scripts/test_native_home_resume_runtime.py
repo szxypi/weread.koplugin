@@ -140,7 +140,8 @@ READ_ENTRIES = ('details_txt_start', 'shelf_txt_start', 'details_txt_exact', 'sh
                 'shelf_preferred', 'details', 'details_exact', 'details_new', 'catalog', 'catalog_pending',
                 'shelf', 'shelf_new', 'shelf_partial', 'shelf_partial_offline',
                 'shelf_partial_outage', 'details_partial_outage', 'shelf_disconnect_catalog', 'shelf_disconnect_chapter',
-                'details_disconnect_catalog', 'details_disconnect_chapter', 'shelf_legacy', 'shelf_missing_catalog',
+                'details_disconnect_catalog', 'details_disconnect_chapter', 'details_batch_disconnect_catalog',
+                'reader_batch_disconnect_catalog', 'shelf_legacy', 'shelf_missing_catalog',
                 'shelf_txt_missing_catalog')
 
 
@@ -162,6 +163,7 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
         server.image_requests = server.tar_requests = 0
         outage = entry.endswith('_partial_outage')
         disconnect_phase = entry.rsplit('_', 1)[-1] if '_disconnect_' in entry else None
+        batch_disconnect = '_batch_disconnect_' in entry
         use_saved = outage or disconnect_phase is not None
         server.chapter_outage = None
         server.read_hold = None
@@ -182,7 +184,8 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
             'details', 'details_exact', 'shelf', 'shelf_partial', 'shelf_legacy', 'shelf_missing_catalog') else None
         if unread:
             server.cloud_chapter = '0'
-        server.exact_resume = exact_txt or prefer_eink or cached_target or use_saved or entry in ('details_exact', 'shelf_partial')
+        server.exact_resume = exact_txt or prefer_eink or cached_target or (use_saved and not batch_disconnect) or entry in (
+            'details_exact', 'shelf_partial')
         server.progress_requests = server.search_requests = 0
         uid = '37' if unread else server.cloud_chapter or '37'
         payload = dict(credentials=dict(vid='12345678', accessToken='synthetic-access',
@@ -237,6 +240,8 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
             server.read_hold_marker = root/'held-read-request'
             server.read_release, server.read_done = threading.Event(), threading.Event()
             payload['disconnect_phase'] = disconnect_phase
+        if batch_disconnect:
+            payload['batch_disconnect'] = True
         try:
             child = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_direct_home_full_owner_probe.lua')],
                                    input=json.dumps(payload), text=True, env=env, cwd=runtime, capture_output=True, timeout=90)

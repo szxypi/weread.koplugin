@@ -222,6 +222,7 @@ function M.network_disconnected(host)
     if not ctx then return end
     if ctx.phase=='batch' and ctx.on_batch_interrupted then ctx.on_batch_interrupted()
     elseif ctx.phase=='catalog' and ctx.on_resume_interrupted then ctx.on_resume_interrupted(ctx.batch_started)
+    elseif ctx.phase=='catalog' and ctx.busy and ctx.on_batch_catalog_disconnected then ctx.on_batch_catalog_disconnected()
     elseif ctx.busy and ctx.on_read_disconnected and (ctx.phase=='catalog' or ctx.phase=='chapter') then
         ctx.on_read_disconnected()
     end
@@ -368,6 +369,12 @@ function M.start(host,book,view,options)
         if ctx.busy and host.busy_message==ctx.busy then host:closeBusy() end
         ctx.busy=nil
     end
+    local function cancel_request()
+        ctx.generation=ctx.generation+1
+        host._native_direct_worker:cancel()
+        Recovery.cancel(host,ctx)
+        ctx.renewing=nil
+    end
     local function stop_chapter_open()
         ctx.generation=ctx.generation+1
         ctx.entry=nil
@@ -403,8 +410,9 @@ function M.start(host,book,view,options)
         UIManager:show(dialog)
     end
     local function open_batch_saved()
-        if origin_current() and not host._native_direct_reading and not host.busy_message then
-            M.start(host,ctx.book,view,{cached=true,shelf_current=from_shelf and shelf_current or nil})
+        if origin_current() and (not reader_current or reader_current()) and not host._native_direct_reading and not host.busy_message then
+            M.start(host,ctx.book,view,{cached=true,from_reader=from_reader,anchor=anchor,reader_current=reader_current,
+                shelf_current=from_shelf and shelf_current or nil})
         end
     end
     if batch then
@@ -537,10 +545,7 @@ function M.start(host,book,view,options)
     if not offline and (from_reader or not batch) then
         ctx.on_read_disconnected=function()
             if not view_current() then M.cancel(host);return end
-            ctx.generation=ctx.generation+1
-            host._native_direct_worker:cancel()
-            Recovery.cancel(host,ctx)
-            ctx.renewing=nil
+            cancel_request()
             if ctx.phase=='chapter' then
                 begin_open('saved_matches',nil,true,true)
             else
@@ -862,7 +867,7 @@ function M.start(host,book,view,options)
         show_confirmation(dialog)
     end
     local function show_batch_retry(reason)
-        ctx.generation=ctx.generation+1
+        cancel_request()
         close_busy()
         host._native_direct_worker.timeout=180
         local message,prompt
@@ -899,6 +904,11 @@ function M.start(host,book,view,options)
             cancel_callback=function() if take_confirmation(dialog) then leave(false) end end,
         }
         show_confirmation(dialog,function() leave(false) end)
+    end
+    if batch then
+        ctx.on_batch_catalog_disconnected=function()
+            if view_current() then show_batch_retry('transport') else M.cancel(host) end
+        end
     end
     local function show_batch_options(chapters)
         local function count_readable(first,last)

@@ -399,6 +399,24 @@ catalog_error='native_auth/native_catalog_info/timeout';s.finish(1)
 local catalog_retry=assert(host._native_direct_reading.confirm)
 account_valid=false;catalog_retry.choice2_callback()
 expect(not host._native_direct_reading and #s.jobs==1,'old account restarted the batch catalog')
+host,s=fixture();UI.start(host,{book_id='456'},s.view,{batch=true})
+local waiting_catalog=s.jobs[1];local late_catalog=waiting_catalog.task()
+host.isNetworkConnected=function() return false end
+UI.network_disconnected(host);UI.network_disconnected(host)
+local after_disconnect=host._native_direct_reading.confirm
+expect(s.cancelled and after_disconnect and not host.busy_message and #s.jobs==1
+    and after_disconnect.text:find('Retry loading the chapter list?',1,true),
+    'disconnect left the initial batch catalog waiting for the network')
+waiting_catalog.callback(late_catalog)
+expect(host._native_direct_reading.confirm==after_disconnect and #s.jobs==1,
+    'the cancelled catalog replaced the offline download options')
+after_disconnect.choice2_callback()
+expect(#s.jobs==1 and not host.busy_message,'retrying offline made a catalog request')
+host.isNetworkConnected=function() return true end
+assert(host._native_direct_reading.confirm).choice2_callback();s.finish(2)
+expect(#s.jobs==2 and host._native_direct_reading.confirm and not host.busy_message,
+    'retrying the catalog after reconnect skipped download confirmation')
+UI.cancel(host)
 host,s=fixture();UI.start(host,{book_id='456'},s.view,{batch=true});s.finish(1)
 confirm=assert(host._native_direct_reading.confirm);require('ui/uimanager'):close(confirm);confirm.choice2_callback()
 expect(not host._native_direct_reading and #s.jobs==1,'dismissed download options retained a valid action')
@@ -568,6 +586,19 @@ cache.list=old_list
 local saved_entry={key=string.rep('d',64),copy=0,title='Saved',book_version=7,chapter_uid='1',missing_images=0,source_sha256=digest}
 cache.list=function() return {saved_entry} end;cache.valid_entry=function() return true end
 pending.mark=function(_,_,_,_,rows) rows[1].pending_offline=true;return true end
+host,s=fixture();host.ui.document={file=reader_path}
+expect(UI.start(host,{book_id='456'},host.ui,{from_reader=true,batch=true}),'reader download did not start')
+host.isNetworkConnected=function() return false end
+UI.network_disconnected(host)
+local interrupted=assert(host._native_direct_reading.confirm)
+interrupted.choice1_callback()
+local open_saved=assert(next_tick);next_tick=nil;open_saved()
+expect(host._native_direct_reading and host._native_direct_reading.phase=='offline_list' and #s.jobs==2,
+    'reading saved chapters from an interrupted reader download lost its reader')
+s.finish(2)
+expect(s.title=='Saved E-Ink chapters' and #s.items==1 and host.ui.document.file==reader_path and s.opened==0,
+    'the interrupted download did not open the reader’s local chapter list')
+UI.cancel(host)
 host,s=fixture();selected=nil
 expect(UI.start(host,{book_id='456'},s.view),'saved chapters should be available when E-Ink access is missing')
 expect(host._native_direct_reading.phase=='offline_list','missing E-Ink access started an online request')

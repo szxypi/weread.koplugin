@@ -10,11 +10,14 @@ local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
 local live_cloud=input.live_cloud_resume==true
 local saved_fallback=input.saved_fallback
 local disconnect_phase=input.disconnect_phase
+local batch_disconnect=input.batch_disconnect
 if saved_fallback then
-    assert(input.mock_endpoint and input.exact_resume and os.getenv('WEREAD_SYNTHETIC')=='1'
-        and (input.read_entry=='shelf' or input.read_entry=='details') and saved_fallback.uid~=input.uid)
+    assert(input.mock_endpoint and (input.exact_resume or batch_disconnect) and os.getenv('WEREAD_SYNTHETIC')=='1'
+        and (input.read_entry=='shelf' or input.read_entry=='details' or batch_disconnect and input.read_entry=='reader')
+        and saved_fallback.uid~=input.uid)
 end
 if disconnect_phase then assert(saved_fallback and (disconnect_phase=='catalog' or disconnect_phase=='chapter')) end
+if batch_disconnect then assert(disconnect_phase=='catalog') end
 if input.close_pending then
     assert(input.mock_endpoint and input.read_entry=='catalog' and os.getenv('WEREAD_SYNTHETIC')=='1')
     require('weread.ui.native_home_resume').record=function() return false end
@@ -194,14 +197,33 @@ if input.exact_resume then
         return goto_xpointer(reader,point)
     end
 end
-local shelf_owner
+local shelf_owner,reader_origin,reader_pointer
 if input.read_entry then
     assert(live_cloud or os.getenv('WEREAD_SYNTHETIC')=='1')
     if not input.prefer_eink_chapters then assert(not next(host.settings:get('cookies',{}))) end
     host.qr_login.start=function() error('native-only reading tried to start Web login') end
     if input.cloud_chapter_uid then G_reader_settings:saveSetting('items_per_page',1) end
 end
-if input.read_entry=='shelf' then
+if input.read_entry=='reader' then
+    assert(batch_disconnect)
+    host.settings:set('books',{[input.book_id]={book_id=input.book_id,title='Synthetic book',author='Fixture'}})
+    host.settings:flush()
+    Reader:showReader(saved_fallback.path)
+    stage='reader before download'
+    pump(function() return Reader.instance and Reader.instance.document and Reader.instance.weread end)
+    reader_origin=Reader.instance;host=reader_origin.weread
+    host.settings.mock_endpoint=input.mock_endpoint
+    reader_origin.rolling:onGotoPage(2);UI:forceRePaint()
+    reader_pointer=assert(reader_origin.document:getXPointer())
+    assert(host:onShowWeReadQuickMenu())
+    stage='download button in reader';local button
+    pump(function()
+        local dialog=UI:getTopmostVisibleWidget()
+        button=dialog and type(dialog.getButtonById)=='function' and dialog:getButtonById('download_chapters')
+        return button
+    end)
+    UI:forceRePaint();button:onTapSelectButton()
+elseif input.read_entry=='shelf' then
     local shelf_settings=host.settings:get('shelf')
     shelf_settings.tap_to_read=true;host.settings:set('shelf',shelf_settings);host.settings:flush()
     host:applyShelfSnapshot({{bookId=input.book_id,title='Synthetic book',author='Fixture'}},{})
@@ -248,10 +270,11 @@ elseif input.store_search_keyword then
 else
     host:showBookRecord({book_id=input.book_id,title='Synthetic book',author='Fixture'},{verified_metadata=true})
 end
-if not shelf_owner then
+if not shelf_owner and not reader_origin then
     local view=assert(host._book_detail_view);local button
     local actions=input.read_entry and view._footer_actions or view._action_buttons
-    local text=require('weread.lib.plugin_util').tr(input.read_entry=='catalog' and '☷ Chapter list'
+    local text=require('weread.lib.plugin_util').tr(batch_disconnect and '⇩ E-Ink download'
+        or input.read_entry=='catalog' and '☷ Chapter list'
         or input.read_entry=='details' and '▤ Read' or 'Read E-Ink chapter')
     for _,item in ipairs(actions) do if item.text==text then button=item end end
     assert(button and button.enabled~=false)
@@ -310,12 +333,24 @@ if saved_fallback then
         assert(ctx.phase==disconnect_phase and host:isNetworkConnected())
         requests_at_disconnect=count_reads('request-count')
         offline=true;host:onNetworkDisconnected()
-        assert(host._native_direct_reading==ctx and worker.job and worker.job~=old_job
-            and ctx.phase==(disconnect_phase=='catalog' and 'offline_list' or 'saved_matches'),
-            'disconnect left the held read request active')
-        local local_job=worker.job
-        host:onNetworkDisconnected()
-        assert(worker.job==local_job,'duplicate disconnect replaced the local job')
+        if batch_disconnect then
+            assert(host._native_direct_reading==ctx and not worker.job and not ctx.busy and ctx.confirm,
+                'disconnect left the held download catalog active')
+            local dialog=ctx.confirm;local tr=require('weread.lib.plugin_util').tr
+            assert(dialog.choice1_text==tr('Saved E-Ink chapters') and dialog.choice2_text==tr('Retry'))
+            host:onNetworkDisconnected()
+            assert(ctx.confirm==dialog and not worker.job,'duplicate disconnect replaced the download retry dialog')
+            dialog.choice2_callback()
+            assert(ctx.confirm and ctx.confirm~=dialog and not worker.job,'offline Retry started the catalog request')
+            ctx.confirm.choice1_callback()
+        else
+            assert(host._native_direct_reading==ctx and worker.job and worker.job~=old_job
+                and ctx.phase==(disconnect_phase=='catalog' and 'offline_list' or 'saved_matches'),
+                'disconnect left the held read request active')
+            local local_job=worker.job
+            host:onNetworkDisconnected()
+            assert(worker.job==local_job,'duplicate disconnect replaced the local job')
+        end
     end
     stage='saved chapter after interrupted request'
     pump(function()
@@ -323,15 +358,20 @@ if saved_fallback then
         return ui_failed or ctx and ctx.offline and ctx.menu
     end)
     local ctx=assert(host._native_direct_reading)
-    assert(not ui_failed and not Reader.instance and ctx.offline and not ctx.cloud_target
+    assert(not ui_failed and Reader.instance==reader_origin and ctx.offline and not ctx.cloud_target
         and host:isNetworkConnected()==(not disconnect_phase) and (not shelf_owner or ctx.shelf_owner==shelf_owner))
     assert(ctx.menu.title==require('weread.lib.plugin_util').tr('Saved E-Ink chapters')
         and #ctx.menu.item_table==1 and ctx.menu.item_table[1].select_enabled)
     requests_before_saved=count_reads('request-count')
     assert(not disconnect_phase or requests_before_saved==requests_at_disconnect,'local recovery requested the service')
+    if reader_origin then
+        assert(reader_origin.document:getXPointer()==reader_pointer,'saved picker moved the original reader page')
+    end
     ctx.menu:onMenuSelect(ctx.menu.item_table[1])
 elseif not direct then choose_chapter() end
-stage='reader';pump(function() return ui_failed or Reader.instance and Reader.instance.weread and Reader.instance.document end)
+stage='reader';pump(function()
+    return ui_failed or Reader.instance and Reader.instance~=reader_origin and Reader.instance.weread and Reader.instance.document
+end)
 if ui_failed then print('WEREAD_DIRECT_HOME_REASON='..(failure or 'unavailable'));error('chapter preparation failed') end
 local reader=Reader.instance;local path=reader.document.file
 assert(require('weread.lib.native_direct_path').contains(reader.weread.settings,path))
@@ -355,6 +395,7 @@ end
 if saved_fallback then
     assert(path==saved_fallback.path and not reader.weread._native_direct_cloud_open,
         'the saved chapter acquired the failed cloud position')
+    if reader_origin then assert(reader.document:isXPointerInCurrentPage(reader_pointer),'saved chapter lost the original page') end
 elseif input.exact_resume then
     stage='cloud_position';pump(function()
         return resume_message~=nil or cloud_xpointer and not reader.weread._native_direct_cloud_open
@@ -401,7 +442,8 @@ assert(entry.book_id==input.book_id and entry.chapter_uid==(saved_fallback and s
     and entry.book_version==input.book_version
     and entry.source_sha256==input.source_sha256 and not reader.weread:detectWeReadBook())
 local anchor
-if live_cloud or input.preserve_cloud_position or input.plain_text and input.exact_resume and not input.wrong_cloud_offset then
+if reader_origin or live_cloud or input.preserve_cloud_position
+    or input.plain_text and input.exact_resume and not input.wrong_cloud_offset then
     anchor=assert(reader.document:getXPointer())
 else
     if reader.document:getPageCount()<2 then assert(reader.font:onSetFontSize(48));UI:forceRePaint() end
