@@ -140,7 +140,7 @@ assert(os.rename(saved_path,path))
 UI:close(detail)
 
 -- The Web-authorized detail uses the same local list when disconnected.
-settings:set('cookies',{wr_vid=scope.vid,wr_skey='synthetic-web-session'});settings:flush()
+settings:set('cookies',{wr_vid='900000',wr_skey='XXXofflineCookie',wr_rt='XXXofflineRefresh'});settings:flush()
 assert(Source.web_access(settings))
 detail,select=footer()
 select()
