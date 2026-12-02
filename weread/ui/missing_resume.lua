@@ -32,6 +32,11 @@ function M.show(host,book_id,view,expected_uid,origin,original)
         return host._missing_resume_confirmation==state and current_page()
             and (not owner or Popup.current(owner,dialog))
     end
+    local function load_book()
+        local load_saved=view and view._download_book_record or origin and origin.load_book
+        if load_saved then return load_saved() end
+        return ReadAccess.load_cached_book(host.settings,book_id)
+    end
     local text=_('Your last reading chapter is unavailable offline. Opening another cached chapter may change your local reading position, even without turning a page. Continue?')
     local original_owner=view or origin and origin.owner
     local other_buttons
@@ -40,7 +45,7 @@ function M.show(host,book_id,view,expected_uid,origin,original)
         other_buttons={{{text=_('Read original file'),callback=function()
             if not current() then return end
             M.cancel(host)
-            local latest=ReadAccess.load_cached_book(host.settings,book_id)
+            local latest=load_book()
             local account=host.library_db and host.library_db:accountKey()
             if not latest or not account or latest._library_account_key and latest._library_account_key~=account then
                 host:showInfo(_('Reading position or cache changed. Please try again.'));return
@@ -54,7 +59,7 @@ function M.show(host,book_id,view,expected_uid,origin,original)
         ok_callback=function()
             if not current() then return end
             M.cancel(host)
-            local latest=ReadAccess.load_cached_book(host.settings,book_id)
+            local latest=load_book()
             if not latest then return end
             host:openCachedReading(latest,view,origin,{prefer_exact=true,confirmed_missing_uid=expected_uid},function()
                 host:showInfo(_('Reading position or cache changed. Please try again.'))

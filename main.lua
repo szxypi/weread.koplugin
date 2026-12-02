@@ -63,6 +63,7 @@ function WeReadPlugin:init()
     self.external_annotations_db = ExternalAnnotationsDB:new(self.settings)
     self.library_db = LibraryDB:new(self.settings)
     if initial_document then
+        LocalExport.claim_resume(self)
         self._personal_original_local_only=PersonalOriginal.reader_path(self,initial_document)
     end
     self.readtime_coverage = ReadtimeCoverage:new(self.settings.data_dir)
@@ -80,7 +81,7 @@ function WeReadPlugin:init()
                 document = document, stats = self.ui.statistics,
                 visible = visible }
         end,
-        is_online = function() return self:isNetworkConnected() end,
+        is_online = function() return not LocalExport.in_local_resume(self) and self:isNetworkConnected() end,
     }
     local updater = Updater:new{
         settings = self.settings,
@@ -149,6 +150,7 @@ function WeReadPlugin:init()
         is_local_original = function(current)
             return self._personal_original_local_only==current.file
         end,
+        is_local_resume = function() return LocalExport.in_local_resume(self) end,
         detect_book = function()
             return self:detectWeReadBook()
         end,
@@ -343,6 +345,7 @@ function WeReadPlugin:init()
         is_online = function()
             return self:isNetworkConnected()
         end,
+        is_local_resume = function() return LocalExport.in_local_resume(self) end,
         on_choice = function(context)
             return ProgressSyncDialog.show_choice(context)
         end,
@@ -385,7 +388,8 @@ function WeReadPlugin:init()
         self.read_report:maybe_start("plugin_start")
     end
     self._reader_session_gen = 0
-    if not initial_document or not self._personal_original_local_only and not LocalExport.kind(self.settings,initial_document.file) then
+    if not initial_document or not self._personal_original_local_only and not LocalExport.in_local_resume(self)
+        and not LocalExport.kind(self.settings,initial_document.file) then
         self:scheduleStartupShelfSync()
         self.updater:schedule_auto_check()
     end

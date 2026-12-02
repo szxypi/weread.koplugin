@@ -70,4 +70,24 @@ mismatched.callback(result)
 assert(not service.active and service.state=='native_time_unavailable','different open EPUB identity was accepted')
 Direct.cancel(host);service:start();local disabled=jobs[#jobs];result=disabled.task();enabled=false
 disabled.callback(result);assert(not service.active and host._native_offline_time==nil,'disabled capture accepted a late result')
+
+enabled=true
+local function opened_proof()
+    return {reader=host.ui,document=document,path=file,scope=settings:get_auth_scope(),owner=account(),
+        session=host._reader_session_gen,entry=entry}
+end
+host._native_home_verified_open=opened_proof()
+local job_count=#jobs
+assert(service:start() and service.active and #jobs==job_count,'verified reader started a duplicate archive check')
+local before=service:status().pending
+now=now+6
+assert(service:stop('paused') and service:status().pending==before+6,'quick close lost the verified reader time')
+for key,value in pairs({session=host._reader_session_gen-1,owner='stale-account',scope={vid=vid,epoch=epoch-1},
+    entry={book_id='42',book_version=7,file_id=string.rep('d',64)}}) do
+    Direct.cancel(host)
+    local proof=opened_proof();proof[key]=value
+    host._native_home_verified_open=proof
+    job_count=#jobs
+    assert(service:start() and not service.active and #jobs==job_count+1,'an obsolete proof started collection: '..key)
+end
 print('PASS: native offline time is local, account-bound and excluded from ordinary transfer')

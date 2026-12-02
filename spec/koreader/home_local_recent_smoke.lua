@@ -539,22 +539,25 @@ require('weread.ui.download_library').show(plugin)
 replace_download_view()
 assert(#downloads.books==1 and downloads.books[1].bookId==id and downloads:getFocusedBookId()==id,
     'reopening after offline reading lost the downloaded search or focus')
-do
+local function publish_native(owner,book_id)
     local Cache=require('weread.lib.native_direct_cache')
     local Crypto=require('weread.lib.crypto')
-    local scope=assert(plugin.settings:get_auth_scope())
-    local function live() return plugin.settings:auth_scope_matches(scope) end
+    local scope=assert(owner.settings:get_auth_scope())
+    local function live() return owner.settings:auth_scope_matches(scope) end
+    local book={book_id=book_id,title='Synthetic E-Ink '..book_id,author='Fixture'}
+    local chapter={chapterUid='1',chapterIdx=1,title='Synthetic E-Ink chapter',catalog_order=1,catalog_count=1}
+    local xhtml='<html><body><p>Synthetic offline download inventory.</p></body></html>'
+    local digest=Crypto.sha256_hex('synthetic download catalog '..book_id)
+    local prepared={book_id=book_id,chapter_uid='1',book_version=1,catalog_sha256=digest,
+        reading_catalog_sha256=digest,source_sha256=Crypto.sha256_hex(xhtml),source_channel='eink',
+        coordinate_source_authoritative=false,missing_images=0,xhtml=xhtml,css='',assets={}}
+    return assert(Cache.publish(owner.settings,scope.vid,book,chapter,prepared,live)).path
+end
+do
     local native_id='900096'
     local native_paths={}
     for _,book_id in ipairs({id,native_id}) do
-        local book={book_id=book_id,title='Synthetic E-Ink '..book_id,author='Fixture'}
-        local row={chapterUid='1',chapterIdx=1,title='Synthetic E-Ink chapter',catalog_order=1,catalog_count=1}
-        local xhtml='<html><body><p>Synthetic offline download inventory.</p></body></html>'
-        local digest=Crypto.sha256_hex('synthetic download catalog '..book_id)
-        local prepared={book_id=book_id,chapter_uid='1',book_version=1,catalog_sha256=digest,
-            reading_catalog_sha256=digest,source_sha256=Crypto.sha256_hex(xhtml),source_channel='eink',
-            coordinate_source_authoritative=false,missing_images=0,xhtml=xhtml,css='',assets={}}
-        native_paths[book_id]=assert(Cache.publish(plugin.settings,scope.vid,book,row,prepared,live)).path
+        native_paths[book_id]=publish_native(plugin,book_id)
     end
     local function expect(expected)
         assert(#downloads.books==#expected,'unexpected number of filtered downloads')
@@ -602,6 +605,7 @@ do
     downloads.on_refresh();replace_download_view();expect({})
     assert(downloads.empty_text==tr('No downloads match this filter.'),'empty filter lost its explanation')
 end
+local first_native_path=publish_native(plugin,id)
 plugin:onFlushSettings()
 downloads.on_refresh()
 local previous_job=assert(plugin._download_library_job)
@@ -609,13 +613,86 @@ plugin.settings:update_auth({account={user_vid='900002',name='Other synthetic'},
     cookies={wr_vid='900002',wr_skey='synthetic-other-session'}},{replace_cookies=true})
 plugin:onWeReadAccountChanged()
 assert(not previous_job.worker.job and not plugin._download_library_job,'account change did not stop the old download scan')
+assert(plugin.library_db:cacheShelf({{bookId=id,title='另一个账号的同书号'}},{}))
 require('weread.ui.download_library').show(plugin)
-pump(function() return plugin.shelf_view and plugin.shelf_view._discovery_tab=='downloads' end)
-assert(#plugin.shelf_view.books==0,'another account saw a private off-shelf download')
-assert(plugin.shelf_view.title==tr('Downloaded books'),'another account inherited the download search')
+replace_download_view()
+assert(#downloads.books==0,'a shelf row made a different account’s EPUB appear in the download list')
+assert(downloads.title==tr('Downloaded books'),'another account inherited the download search')
+local native_path=publish_native(plugin,id)
+assert(native_path~=first_native_path,'two accounts share the same native download path')
+downloads.on_refresh();replace_download_view()
+local native_row=assert(downloads.books[1])
+assert(#downloads.books==1 and native_row.bookId==id and native_row._download_eink and not native_row._download_standard,
+    'native download was marked as having a foreign standard copy')
+downloads.on_select(native_row)
+local detail=assert(plugin._book_detail_view)
+assert(not detail.data.status_line:find(tr('Full book cached'),1,true),'detail showed the foreign standard copy')
+for _,item in ipairs(detail.data.actions) do
+    assert(item.text~=tr('Read standard download') and item.text~=tr('Clear book cache')
+        and item.text~=tr('Remove only the full-book copy'),'detail offered an action on a foreign standard copy')
+end
+local confirm_download=plugin.confirmDownloadAllChapters
+local download_target
+plugin.confirmDownloadAllChapters=function(_,book) download_target=book.bookId end
+press(detail,'⇩ Download full book')
+plugin.confirmDownloadAllChapters=confirm_download
+assert(download_target==id,'native-only detail lost the standard EPUB download action')
+local refreshed_title='账号 B 更新后的书籍资料'
+do
+    local Metadata=require('weread.lib.book_metadata')
+    local Crypto=require('weread.lib.crypto')
+    local function read_file(filename)
+        local file=assert(io.open(filename,'rb'))
+        local data=assert(file:read('*a'));file:close()
+        return data
+    end
+    local ordinary=assert(plugin.settings:get_book(id,true))
+    local filename=ordinary.cache_dir..'/metadata.json'
+    local saved_metadata=read_file(filename)
+    local checksum=Crypto.sha256_hex(read_file(path))
+    local capture,fetch,network=Metadata.capture,Metadata.fetch,plugin.isNetworkLinkAvailable
+    Metadata.capture=function() return {display={web={kind='web'}},revision='synthetic'} end
+    Metadata.fetch=function(_,requested) return {metadata={bookId=requested,title=refreshed_title},source='web'} end
+    plugin.isNetworkLinkAvailable=function() return true end
+    local old_detail=detail
+    assert(detail._refresh_button).callback()
+    pump(function() return plugin._book_detail_view and plugin._book_detail_view~=old_detail end)
+    Metadata.capture,Metadata.fetch,plugin.isNetworkLinkAvailable=capture,fetch,network
+    detail=plugin._book_detail_view
+    assert(detail.data.title==refreshed_title and plugin.library_db:getBook(id).title==refreshed_title,
+        'refreshed details were not saved for the active account')
+    assert(detail._download_book_options.read_saved_native and not detail.data.status_line:find(tr('Full book cached'),1,true),
+        'refresh changed a native-only detail to use a foreign standard copy')
+    local after=assert(plugin.settings:get_book(id,true))
+    assert(after._library_account_key==ordinary._library_account_key and after.cached_full_book==path
+        and read_file(filename)==saved_metadata and Crypto.sha256_hex(read_file(path))==checksum,
+        'refresh changed another account’s ordinary EPUB record or file')
+end
+detail:onClose();replace_download_view()
+downloads.on_select(downloads.books[1])
+detail=assert(plugin._book_detail_view)
+assert(detail.data.title==refreshed_title,'reopening offline lost the active account’s refreshed details')
+detail:onClose();replace_download_view()
+local read_native=download_action()
+for _,row in ipairs(assert(downloads._shelf_popup).buttons) do
+    assert(row[1].text~=tr('Read standard download') and row[1].text~=tr('Clear standard download cache'),
+        'download shortcut offered an action on a foreign standard copy')
+end
+read_native()
+pump(function() return Reader.instance or plugin._native_direct_reading and plugin._native_direct_reading.menu end)
+assert(not Reader.instance,'shortcut opened a foreign EPUB')
+local native_menu=assert(plugin._native_direct_reading.menu)
+native_menu:onMenuSelect(native_menu.item_table[1])
+pump(function() return Reader.instance and Reader.instance.document.file==native_path end)
+close_reader();plugin=host()
+assert(os.remove(native_path))
 plugin.settings:update_auth({account={user_vid='900000',name='Synthetic'},
     cookies={wr_vid='900000',wr_skey='synthetic-home-session'}},{replace_cookies=true})
 plugin:onWeReadAccountChanged()
+assert(require('weread.ui.download_library').load_book(plugin,id).cached_full_book==path
+    and require('libs/libkoreader-lfs').attributes(path,'mode')=='file','switching back lost the owner’s ordinary copy')
+assert(os.remove(first_native_path))
+print('PASS: same-book downloads use the active account for EPUB and native cache actions')
 assert(#assert(plugin.library_db:getShelf())==1 and plugin.library_db:getShelf()[1].bookId=='900001',
     'downloaded list altered cloud shelf membership')
 local legacy=assert(plugin.settings:get_book('1',true))

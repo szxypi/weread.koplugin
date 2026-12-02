@@ -78,6 +78,21 @@ eq(store:finish(b, rows, "accepted", "confirmed"), 10, "matching receipt confirm
 eq(store:finish(b, rows, "accepted", "confirmed"), 0, "repeated receipt deduplicated")
 eq(store:summary(b).confirmed, 10, "confirmed total survives row cleanup")
 eq(store:summary(b).rows, 0, "confirmed rows do not accumulate")
+db = helper.connect(store:path(a))
+db:exec("BEGIN IMMEDIATE; UPDATE segments SET state='covered'")
+eq(assert(store:summary(a)).unknown, 175, "summary reads the committed ledger while another process writes")
+local review = assert(store:review_page(a, 'review'))
+expect(#review.rows > 0 and review.rows[1].state == 'unknown', "review exposed an uncommitted state or waited for a writer")
+db:exec("ROLLBACK")
+db:close()
+eq(store:summary(e).rows, 0, "unused account has an empty ledger summary")
+eq(#assert(store:review_page(e, 'pending')).rows, 0, "unused ledger opens an empty list")
+eq(io.open(store:path(e), 'rb'), nil, "review did not create an unused ledger")
+assert(io.open(store:path(e) .. '-wal', 'wb')):close()
+local missing, read_error = store:summary(e)
+eq(missing, nil, "an orphaned journal cannot look like an empty ledger")
+eq(read_error, 'storage_error', "orphaned journal is reported as a storage failure")
+assert(os.remove(store:path(e) .. '-wal'))
 
 local stats = { id_curr_book = 99, curr_page = 3, settings = { min_sec = 5, max_sec = 120 },
     page_stat = { [3] = { { 2000, 0 } } }, isEnabledAndNotFrozen = function() return true end }
@@ -250,6 +265,21 @@ db:exec([[CREATE TABLE windows(id INTEGER PRIMARY KEY,book_id TEXT,stats_book IN
     CREATE TABLE segments(id INTEGER PRIMARY KEY,window_id INTEGER,start_time INTEGER,duration INTEGER,state TEXT,attempt TEXT);
     INSERT INTO windows VALUES(1,'old-book',1,1000,1010,'+08:00',99,1);
     INSERT INTO segments VALUES(1,1,1000,10,'pending','');]])
+db:close()
+eq(assert(store:summary(f)).pending, 10, "old ledger summary opens without upgrading it")
+local legacy_review = assert(store:review_page(f, 'pending')).rows[1].source
+eq(legacy_review.version_source, 'legacy_unverified', "old ledger view reports the missing source explicitly")
+eq(legacy_review.file_id, '', "old ledger view cannot invent a file identity")
+local found = assert(store:search_review_page(f, 'pending', 0, nil, 20, function() return {['old-book']='old title'} end))
+eq(found.rows[1].title, 'old title', "old ledger remains searchable")
+db = helper.connect(store:path(f))
+local columns = db:prepare('PRAGMA table_info(windows)')
+while true do
+    local column = columns:step()
+    if not column then break end
+    expect(column[2] ~= 'file_id' and column[2] ~= 'version_source', 'reading upgraded the old schema')
+end
+columns:close()
 db:close()
 local migrated = store:pending(f)[1]
 eq(migrated.book_version, 99, "migration preserves old data without rewriting its version")

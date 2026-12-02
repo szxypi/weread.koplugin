@@ -1,4 +1,5 @@
 local M={}
+local resume_openers=setmetatable({},{__mode='k'})
 
 local function root(settings)
     local directory=settings.data_dir
@@ -24,6 +25,31 @@ function M.open(host,path,after_open)
     local ok,err=pcall(host.openFile,host,path,after_open)
     host._local_export_departing_document=nil
     if not ok then error(err,0) end
+end
+
+function M.in_local_resume(host)
+    local document=host and host.ui and host.ui.document
+    return document~=nil and host._local_resume_document==document
+end
+
+function M.claim_resume(host)
+    local reader=host.ui
+    local opener=reader and reader.after_open_callback
+    local path=opener and resume_openers[opener]
+    if not path or not reader.document or reader.document.file~=path then return false end
+    resume_openers[opener]=nil
+    host._local_resume_document=reader.document
+    return true
+end
+
+function M.open_resume(host,path,after_open)
+    -- ReaderReady runs before this callback. Bind the local session to this
+    -- exact ReaderUI opener so a later ordinary open of the same file is unaffected.
+    local function landed(reader)
+        if M.in_local_resume(reader and reader.weread) then return after_open(reader) end
+    end
+    resume_openers[landed]=path
+    return M.open(host,path,landed)
 end
 
 return M

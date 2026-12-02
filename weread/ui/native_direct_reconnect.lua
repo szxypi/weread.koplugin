@@ -2,6 +2,7 @@
 -- authority to send a cloud position.
 local UI=require('ui/uimanager')
 local Context=require('weread.lib.source_context')
+local LocalExport=require('weread.lib.local_export')
 local Path=require('weread.lib.native_direct_path')
 local Contract=require('weread.lib.native_position_contract')
 local _=require('weread.lib.plugin_util').tr
@@ -313,7 +314,7 @@ function M.ready(host)
     if not Path.contains(host.settings,file) or type(scope)~='table' or not db or not db:accountKey()
         or db:accountKey()~=Contract.account_key(scope.vid) or not host.settings:auth_scope_matches(scope) then return false end
     local ctx={reader=reader,document=doc,file=file,scope=scope,account=db:accountKey(),
-        session=host._reader_session_gen or 0,offline=not online(host)}
+        session=host._reader_session_gen or 0,offline=LocalExport.in_local_resume(host) or not online(host)}
     ctx.baseline=location(ctx)
     if not ctx.baseline then return false end
     ctx.saved_page=ctx.baseline
@@ -399,7 +400,8 @@ function M.connected(host,manual)
     local ctx=host._native_direct_reconnect
     if not ctx then return end
     if not current(host,ctx) then M.cancel(host);return end
-    if host._weread_suspended or not manual and (ctx.service_unavailable or not online(host)) then return end
+    if host._weread_suspended or not manual
+        and (LocalExport.in_local_resume(host) or ctx.service_unavailable or not online(host)) then return end
     local now=location(ctx)
     if not now then M.cancel(host);return end
     local settings=host.settings:get('sync',{})

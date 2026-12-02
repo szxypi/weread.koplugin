@@ -1857,9 +1857,15 @@ end
 function M:showBookMenu(book, options)
     local book_id = ShelfSnapshot.persisted_id(book)
     if not book_id then self:showInfo(_("Saved book information does not match. Check the local cache before opening."));return end
-    local saved,conflict=ReadAccess.load_cached_book(self.settings,book_id)
+    local downloads=self.shelf_view and self.shelf_view._discovery_tab=='downloads' and require('weread.ui.download_library')
+    local function load_saved()
+        if downloads then return downloads.load_book(self,book_id) end
+        return ReadAccess.load_cached_book(self.settings,book_id)
+    end
+    local saved,conflict=load_saved()
     if conflict then self:showInfo(_("Saved book information does not match. Check the local cache before opening."));return end
-    saved=saved or book
+    local fallback=downloads and (DiscoveryData.book(book) or {book_id=book_id}) or book
+    saved=saved or fallback
     local BookDetailView = require("weread.ui.book_detail_view")
     local CacheStatus=require('weread.ui.book_detail_cache_status')
     local chapters=type(book.chapters)=='table' and book.chapters or nil
@@ -1964,7 +1970,7 @@ function M:showBookMenu(book, options)
         if not footer_current() then return end
         local function show_downloads(message,allow_eink)
             if not footer_current() or self._weread_suspended then return true end
-            local record,identity_conflict=ReadAccess.load_cached_book(self.settings,book_id)
+            local record,identity_conflict=load_saved()
             if identity_conflict then return false end
             local function show_eink()
                 local scope=allow_eink and native_book and self.settings.get_auth_scope and self.settings:get_auth_scope()
@@ -1973,7 +1979,7 @@ function M:showBookMenu(book, options)
                     cached=true,offline_notice='The online catalog is unavailable. Showing saved chapters.',
                 })
             end
-            local local_book=record or book
+            local local_book=record or fallback
             local owner=local_book._library_account_key
             if (not owner or self.library_db and self.library_db:accountKey()==owner)
                 and (local_book.cached_full_book or local_book.cached_file
@@ -1995,7 +2001,7 @@ function M:showBookMenu(book, options)
         end
         self:showChapterList(book, function()
             if not footer_current() then return end
-            local latest = ReadAccess.load_cached_book(self.settings,book_id) or book
+            local latest = load_saved() or fallback
             if view then UIManager:close(view) end
             self:showBookMenu(latest)
         end,function(message) return show_downloads(message,true) end)
@@ -2172,11 +2178,11 @@ function M:showBookMenu(book, options)
             local label=_(native_primary and 'Read standard download' or 'Read cached copy')
             list[#list+1]={text=label,callback=self:safeCallback(label,function()
                 if not cache_scope or not cache_scope() or self._book_detail_view~=view then return end
-                local latest,identity_error=ReadAccess.load_cached_book(self.settings,book_id)
+                local latest,identity_error=load_saved()
                 if identity_error then
                     self:showInfo(_('Saved book information does not match. Check the local cache before opening.'));return
                 end
-                if native_primary and not latest then self:showInfo(_('No cached file.'));return end
+                if (downloads or native_primary) and not latest then self:showInfo(_('No cached file.'));return end
                 self:readCachedCopy(latest or book,view)
             end)}
         end
@@ -2189,8 +2195,9 @@ function M:showBookMenu(book, options)
         if summary and summary.has_cache then
             local function clear_cache(full_path)
                 if self._book_detail_view~=view or not cache_scope or not cache_scope() then return end
+                if downloads and not load_saved() then self:showInfo(_('No cached file.'));return end
                 self:confirmClearBookCache(book_id,book.title or book_id,function()
-                    local latest=ReadAccess.load_cached_book(self.settings,book_id) or book
+                    local latest=load_saved() or fallback
                     UIManager:close(view)
                     self:showBookMenu(latest)
                 end,full_path)
@@ -2220,7 +2227,12 @@ function M:showBookMenu(book, options)
         {
             text = native_resume_action and _('▤ Continue reading') or _("▤ Read"),
             callback = native_resume_action or download_native_action or self:safeCallback(_("Read"), function()
-                if footer_current() then self:startBookReading(book, view) end
+                if not footer_current() then return end
+                if downloads then
+                    local latest=load_saved()
+                    if latest then self:startBookReading(book,view,nil,{record=latest})
+                    else self:showInfo(_('No cached file.')) end
+                else self:startBookReading(book,view) end
             end),
         },
     }
@@ -2270,6 +2282,7 @@ function M:showBookMenu(book, options)
                 local snapshot_current=parent and parent._shelf_snapshot_detail==view
                     and parent._shelf_snapshot_current and parent._shelf_snapshot_current()
                 self._book_detail_view = nil
+                if view._replacing_download_detail then return end
                 local resume = parent and parent._prepare_detail_return and parent._prepare_detail_return(snapshot_current)
                 self.discovery_epoch = (self.discovery_epoch or 0) + 1
                 -- Rebuild the retained parent with fresh callbacks after the
@@ -2278,6 +2291,11 @@ function M:showBookMenu(book, options)
             end
         end,
     })
+    if downloads then
+        view._download_book_record=load_saved
+        view._download_book_options=options
+        self.shelf_view._download_detail_book_id=book_id
+    end
     view._excerpt_book={book_id=book_id,title=book.title,author=book.author or book.authors}
     self._book_detail_view = view
     cache_scope=require('weread.ui.page_scope').capture(self,self.shelf_view)
@@ -3258,7 +3276,10 @@ function M:showSavedChapters(book_id, detail, reader, on_empty)
     local source = {book_id=book_id,detail=detail,reader=reader,
         current=function() return not self._weread_suspended and page_current() end,
         load_book=reader and reader.load_book or function()
-            local book,conflict=ReadAccess.load_cached_book(self.settings,book_id)
+            local load_saved=detail and detail._download_book_record
+            local book,conflict
+            if load_saved then book,conflict=load_saved()
+            else book,conflict=ReadAccess.load_cached_book(self.settings,book_id) end
             if not book and not conflict then
                 local fallback={book_id=book_id}
                 if require('weread.ui.checkpoint_reading').has_plan(self,fallback) then return fallback end
@@ -4184,7 +4205,13 @@ function M:readFromBookList(book, view, current, cached_only, native_cached)
     if self.shelf_view ~= view or not current() then return false end
     local id = ShelfSnapshot.persisted_id(book)
     if not id then return false end
-    local record, conflict = ReadAccess.load_cached_book(self.settings, id)
+    local function load_book()
+        if cached_only and view._discovery_tab=='downloads' then
+            return require('weread.ui.download_library').load_book(self,id)
+        end
+        return ReadAccess.load_cached_book(self.settings,id)
+    end
+    local record, conflict = load_book()
     if conflict then
         self:showInfo(_('Saved book information does not match. Check the local cache before opening.'))
         return false
@@ -4201,7 +4228,7 @@ function M:readFromBookList(book, view, current, cached_only, native_cached)
         return detail and require('weread.ui.native_direct_reading').start(self, book, detail, {cached=true}) or false
     end
     if record then return self:readCachedCopy(record,nil,{
-        owner=view,current=current,saved_eink_fallback=true,native_cached=native_cached,
+        owner=view,current=current,saved_eink_fallback=true,native_cached=native_cached,load_book=load_book,
     }) end
     self:showInfo(_('No cached file.'))
     return false

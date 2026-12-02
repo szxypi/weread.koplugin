@@ -1,5 +1,4 @@
--- Resolve an open native chapter in a subprocess before recording offline
--- statistics. A reader session and account own the result; no cloud calls.
+-- Bind offline statistics to the verified copy in the active reader session.
 local UI=require('ui/uimanager')
 local Path=require('weread.lib.native_direct_path')
 local Identity=require('weread.lib.book_file_identity')
@@ -18,6 +17,52 @@ local function owns(host,ctx)
         and host.library_db:accountKey()==ctx.account and host.settings:auth_scope_matches(ctx.scope)
 end
 
+local function bind(ctx,value)
+    local identity=type(value)=='table' and C.id(value.book_id)
+        and Identity.read_document(ctx.document,value.book_id) or nil
+    if not identity or not C.hash(value.file_id) or not C.integer(value.book_version,0,2147483647)
+        or identity.book_id~=value.book_id or identity.file_id~=value.file_id
+        or identity.book_version~=value.book_version then return false end
+    ctx.book_id,ctx.file_id,ctx.book_version=value.book_id,value.file_id,value.book_version
+    ctx.state='ready'
+    return true
+end
+
+local function reuse_verified_open(host,ctx)
+    -- A chapter opened through the plugin already has a verified archive.
+    -- KOReader delivers that proof before the collector's deferred resume.
+    local opened=host._native_home_verified_open
+    return opened and opened.reader==ctx.reader and opened.document==ctx.document
+        and opened.path==ctx.file and opened.session==ctx.session and opened.owner==ctx.account
+        and type(opened.scope)=='table' and host.settings:auth_scope_matches(opened.scope)
+        and bind(ctx,opened.entry)
+end
+
+local function identify(host,ctx)
+    if not host._native_offline_time_worker then
+        local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{
+            scheduler=UI,codec=host.client,timeout=180} end)
+        if ok then host._native_offline_time_worker=worker end
+    end
+    local worker=host._native_offline_time_worker
+    if not worker then return false end
+    local ok,value=pcall(worker.start,worker,function()
+        local entry=require('weread.lib.native_direct_cache').identify(host.settings,ctx.scope.vid,ctx.file,function()
+            return owns(host,ctx)
+        end)
+        if not entry then return {error='unavailable'} end
+        return {book_id=entry.book_id,file_id=entry.file_id,book_version=entry.book_version}
+    end,function(result)
+        if not owns(host,ctx) or not host.offline_time:enabled() then
+            if host._native_offline_time==ctx then M.cancel(host) end
+            return
+        end
+        if not bind(ctx,result) then ctx.state='unavailable' end
+        host.offline_time:update('source_ready')
+    end)
+    return ok and value==true
+end
+
 function M.context(host,visible)
     local reader=host.ui;local document=reader and reader.document;local file=document and document.file
     if not Path.contains(host.settings,file) then M.cancel(host);return nil end
@@ -30,38 +75,7 @@ function M.context(host,visible)
             ctx={reader=reader,document=document,file=file,scope=scope,account=account,
                 session=host._reader_session_gen or 0,state='checking'}
             host._native_offline_time=ctx
-            if not host._native_offline_time_worker then
-                local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{
-                    scheduler=UI,codec=host.client,timeout=180} end)
-                if ok then host._native_offline_time_worker=worker end
-            end
-            local worker=host._native_offline_time_worker
-            local started=false
-            if worker then
-                local ok,value=pcall(worker.start,worker,function()
-                    local entry=require('weread.lib.native_direct_cache').identify(host.settings,scope.vid,file,function()
-                        return owns(host,ctx)
-                    end)
-                    if not entry then return {error='unavailable'} end
-                    return {book_id=entry.book_id,file_id=entry.file_id,book_version=entry.book_version}
-                end,function(value)
-                    if not owns(host,ctx) or not host.offline_time:enabled() then
-                        if host._native_offline_time==ctx then M.cancel(host) end
-                        return
-                    end
-                    local identity=type(value)=='table' and C.id(value.book_id)
-                        and Identity.read_document(document,value.book_id) or nil
-                    if identity and C.hash(value.file_id) and C.integer(value.book_version,0,2147483647)
-                        and identity.book_id==value.book_id and identity.file_id==value.file_id
-                        and identity.book_version==value.book_version then
-                        ctx.book_id,ctx.file_id,ctx.book_version=value.book_id,value.file_id,value.book_version
-                        ctx.state='ready'
-                    else ctx.state='unavailable' end
-                    host.offline_time:update('source_ready')
-                end)
-                started=ok and value==true
-            end
-            if not started then ctx.state='unavailable' end
+            if not reuse_verified_open(host,ctx) and not identify(host,ctx) then ctx.state='unavailable' end
         end
     end
     local ready=ctx and ctx.state=='ready' and owns(host,ctx)

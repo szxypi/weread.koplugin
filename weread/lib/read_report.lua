@@ -203,6 +203,7 @@ function ReadReport:new(options)
         scheduler = options.scheduler,
         get_document = options.get_document,
         is_local_original = options.is_local_original,
+        is_local_resume = options.is_local_resume,
         detect_book = options.detect_book,
         position_provider = options.position_provider,
         position_preparer = options.position_preparer,
@@ -255,6 +256,9 @@ function ReadReport:resolve_target()
     local document = self.get_document()
     if document and self.is_local_original and self.is_local_original(document) then
         return nil,nil,'original_file_local_only'
+    end
+    if document and self.is_local_resume and self.is_local_resume() then
+        return nil,nil,'saved_position_local_only'
     end
     local export_kind = document and require('weread.lib.local_export').kind(self.settings,document.file)
     if export_kind then

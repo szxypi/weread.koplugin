@@ -318,7 +318,7 @@ function M.show(host)
                     if not row.resume_stamp then host:showInfo(details);return end
                     local prompt
                     prompt=require('ui/widget/confirmbox'):new{keep_dialog_open=true,text=details,
-                        ok_text=_('Continue reading offline'),cancel_text=_('Back'),ok_callback=function()
+                        ok_text=_('Continue on this device'),cancel_text=_('Back'),ok_callback=function()
                             if not selected() or not Popup.current(child,prompt) then return end
                             Popup.close(child)
                             return require('weread.ui.pending_position_open').open(host,child,owner.account,row,

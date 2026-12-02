@@ -29,6 +29,11 @@ local ok,reason=pcall(function()
         db:exec('BEGIN IMMEDIATE');local value=load(db);task(value);save(db,value);db:exec('COMMIT')
     end) end
     local function state() return remote(load) end
+    local function no_requests(requests)
+        local actual=state()
+        if actual.requests~=requests then report.unexpected_path=actual.unexpected_path end
+        expect(actual.requests==requests)
+    end
     local function read_failure(kind,status)
         change(function(value) value.read_failure=kind and {kind=kind,status=status} or nil end)
     end
@@ -74,7 +79,11 @@ local ok,reason=pcall(function()
         end
         local result=remote(function(db)
             db:exec('BEGIN IMMEDIATE');local value=load(db);value.requests=value.requests+1
-            if not allowed then value.forbidden=value.forbidden+1;save(db,value);db:exec('COMMIT');return {reject=true} end
+            if not allowed then
+                value.forbidden=value.forbidden+1
+                value.unexpected_path=options.url:match('^https?://[^/]+([^?]*)')
+                save(db,value);db:exec('COMMIT');return {reject=true}
+            end
             if writing then
                 value.posts=value.posts+1
                 if value.fault~='no_change' then value.books[id]=data.isCancel==0 and 1 or 0 end
@@ -395,7 +404,7 @@ local ok,reason=pcall(function()
         expect(#list.item_table==1 and list.item_table[1].position.book_id=='42')
         selected=list.item_table[1]
         list:onMenuSelect(assert(selected))
-        expect(list._shelf_popup.ok_text==tr('Continue reading offline')
+        expect(list._shelf_popup.ok_text==tr('Continue on this device')
             and list._shelf_popup.text:find(tr('This E-Ink reading position is saved as a local reminder.'),1,true)~=nil)
         require('weread.ui.shelf_popup').close(list);UI:close(list)
         expect(not changes._shelf_popup and plugin._offline_changes_menu==changes)
@@ -426,19 +435,14 @@ local ok,reason=pcall(function()
                 if item.position and item.position.kind=='pending' and item.position.book_id==id then
                     list:onMenuSelect(item)
                     local note=assert(list._shelf_popup)
-                    expect(note.ok_text==tr('Continue reading offline'))
+                    expect(note.ok_text==tr('Continue on this device'))
                     return list,note
                 end
             end
             error('pending position did not have a resume action')
         end
-        local _,note=prompt()
-        connected=true;note.ok_callback()
-        expect(not Reader.instance and notices[#notices]==tr('Disconnect from the network to open the saved position offline.'))
-        UI:close(UI:getTopmostVisibleWidget())
-        connected=false
-        local list
-        list,note=prompt()
+        connected=true
+        local list,note=prompt()
         assert(os.rename(path,path..'.missing'))
         note.ok_callback()
         wait(function() return not plugin._cached_chapter_open end)
@@ -455,19 +459,17 @@ local ok,reason=pcall(function()
         UI:close(UI:getTopmostVisibleWidget())
         expect(settings:patch_reading_state(id,{pending_upload_position=pending}))
         list,note=prompt()
-        note.ok_callback()
-        connected=true
-        wait(function() return not plugin._cached_chapter_open end)
-        expect(not Reader.instance and not list._shelf_popup and notices[#notices]==tr('Disconnect from the network to open the saved position offline.'))
-        expect(state().requests==requests)
-        UI:close(UI:getTopmostVisibleWidget())
-        connected=false
-        list,note=prompt()
         Popup.close(list)
         note.ok_callback()
         expect(not plugin._cached_chapter_open and not Reader.instance)
-        _,note=prompt()
+        list,note=prompt()
+        expect(list._shelf_popup==note)
+        connected=id=='41'
         note.ok_callback()
+        local opening=assert(plugin._cached_chapter_open)
+        note.ok_callback()
+        expect(plugin._cached_chapter_open==opening)
+        connected=true
         local function at_pending()
             local active=Reader.instance
             local sync=active and active.weread and active.weread.progress_sync
@@ -478,11 +480,18 @@ local ok,reason=pcall(function()
         end
         wait(at_pending)
         local reader=assert(Reader.instance)
-        expect(state().requests==requests)
+        no_requests(requests)
         expect(reader.document.file==path)
         local active=assert(reader.weread)
         local sync=active.progress_sync
+        local LocalExport=require('weread.lib.local_export')
         local readback=require('weread.lib.progress_readback')
+        expect(LocalExport.in_local_resume(active) and not active._startup_shelf_sync
+            and not active.read_report.task and not sync.pull_job)
+        local _,_,report_target=active.read_report:resolve_target()
+        expect(report_target=='saved_position_local_only')
+        active:onNetworkConnected();tick()
+        expect(not active.read_report.task and not sync.pull_job and state().requests==requests)
         expect(readback.same_intent(active.settings:get_book(id).pending_upload_position,pending))
         local page=reader:getCurrentPage()
         reader.rolling:onGotoPage(page==1 and 2 or 1)
@@ -490,12 +499,28 @@ local ok,reason=pcall(function()
         expect(reader:getCurrentPage()~=page and not sync.file_resume)
         expect(sync:checkpoint_local('fixture_offline_followup') and not readback.same_intent(
             active.settings:get_book(id).pending_upload_position,pending))
+        connected=id=='CB_resume'
+        if not connected then active:onNetworkDisconnected() end
         expect(active.settings:patch_reading_state(id,{pending_upload_reason='offline',pending_upload_position=pending}))
-        _,note=prompt(active)
+        list,note=prompt(active)
+        expect(list._shelf_popup==note)
         note.ok_callback()
         wait(at_pending)
         expect(Reader.instance==reader and readback.same_intent(active.settings:get_book(id).pending_upload_position,pending))
+        connected=true;active:onNetworkConnected();tick()
         expect(state().requests==requests)
+        if id=='CB_resume' then
+            -- Stop before the progress transport to check that the explicit action
+            -- leaves the local guard in place and enters the normal manual pull.
+            local pull=sync._pull
+            local manual=false
+            sync._pull=function(_,options)
+                if options.manual then manual=true end
+                return true
+            end
+            expect(sync:sync_now() and manual and LocalExport.in_local_resume(active))
+            sync._pull=pull
+        end
         reader:onClose()
         wait(function() return not Reader.instance end)
         expect(require('weread.lib.progress_readback').same_intent(plugin.settings:get_book(id).pending_upload_position,pending))
@@ -527,7 +552,7 @@ local ok,reason=pcall(function()
                 and not item.position.xpointer and not item.position.file_id)
             list:onMenuSelect(item)
             local dialog=assert(list._shelf_popup)
-            expect(dialog.ok_text==tr('Continue reading offline'))
+            expect(dialog.ok_text==tr('Continue on this device'))
             return dialog,item.position
         end
         local dialog,projected=prompt(plugin)
@@ -565,6 +590,13 @@ local ok,reason=pcall(function()
         plugin:openFile(original_path)
         wait(function() return Reader.instance and Reader.instance.document.file==original_path end)
         local original_reader=assert(Reader.instance)
+        expect(not require('weread.lib.local_export').in_local_resume(original_reader.weread))
+        local prepare=original_reader.weread.progress_sync.prepare_close
+        local protected_departure=false
+        original_reader.weread.progress_sync.prepare_close=function(self,source_position,local_only)
+            protected_departure=local_only
+            return prepare(self,source_position,local_only)
+        end
         original_reader.rolling:onGotoPage(2);tick()
         local original_page=original_reader:getCurrentPage()
         expect(Store.save(plugin.library_db,settings,scope,entry,'/body/not_a_valid_pointer.0',live,record,23.5))
@@ -575,7 +607,8 @@ local ok,reason=pcall(function()
         close_notice()
         expect(Store.save(plugin.library_db,settings,scope,entry,record.xpointer,live,invalid,23.5))
         dialog=prompt(original_reader.weread)
-        dialog.ok_callback()
+        connected=true
+        dialog.ok_callback();dialog.ok_callback()
         local function at_reminder()
             local current=Reader.instance
             return current and current.document.file==path and current.document:isXPointerInCurrentPage(record.xpointer)
@@ -583,7 +616,13 @@ local ok,reason=pcall(function()
         wait(at_reminder)
         local opened=assert(Reader.instance)
         local active=assert(opened.weread)
-        expect(opened:getCurrentPage()>1 and state().requests==requests)
+        expect(opened:getCurrentPage()>1 and state().requests==requests and protected_departure)
+        expect(require('weread.lib.local_export').in_local_resume(active))
+        local reconnect=assert(active._native_direct_reconnect)
+        expect(reconnect.offline and not reconnect.dialog and not active._native_auto_time and not active.read_report.task)
+        active:onNetworkDisconnected();active:onNetworkConnected();tick()
+        expect(reconnect.offline and not reconnect.dialog and not reconnect.task and not active._native_auto_time
+            and state().requests==requests)
         opened.rolling:onGotoPage(1);tick()
         expect(not at_reminder())
         local first_page=opened:getCurrentPage()
@@ -597,6 +636,10 @@ local ok,reason=pcall(function()
         dialog=prompt(active)
         dialog.ok_callback();wait(at_reminder)
         expect(Reader.instance==opened and state().requests==requests)
+        local reconnect_ui=require('weread.ui.native_direct_reconnect')
+        expect(reconnect_ui.open_manual(active,entry,assert(Store.read(active.library_db,active.settings,scope,entry,live))))
+        wait(function() return reconnect.dialog end)
+        expect(reconnect.dialog and state().requests==requests)
         opened:onClose();wait(function() return not Reader.instance end)
         expect(assert(Store.read(plugin.library_db,settings,scope,entry,live)).xpointer==record.xpointer)
         local after=assert(intent_store:read())
@@ -680,6 +723,14 @@ local ok,reason=pcall(function()
         expect(dialog.ok_text==tr('Remove saved change'));dialog.ok_callback()
         wait(function() return not plugin._reading_state_change_ui end)
         expect(not reading_queue:get('CB_abc') and journal:read().phase=='idle')
+        plugin.settings:set('sync',{pull_on_open=true,upload_on_close=true,upload_interval_minutes=1})
+        plugin.settings:set('read_report',{enabled=true,mode='manual',book_id='41',report_on_open=true,interval_seconds=5})
+        plugin.settings:set('offline_time',{enabled=true,auto_native=true})
+        local cache_options=plugin.settings:get('cache')
+        cache_options.auto_prefetch_next_chapter=true
+        cache_options.prefetch_annotations=true
+        plugin.settings:set('cache',cache_options)
+        plugin.settings:flush()
         verify_resume('41','7','resumed_pending_position')
         verify_resume('CB_resume','10','resumed_imported_pending_position')
         verify_native_resume()

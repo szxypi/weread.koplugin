@@ -45,6 +45,7 @@ function M.refresh(host, book, old_view, options)
     M.cancel(host)
     local id = Access.display_book_id(ShelfSnapshot.persisted_id(book))
     if not id then return false end
+    local load_download=old_view and old_view._download_book_record
     local known,initial,initial_error=pcall(function()
         return Access.cached_book_for_update(host.settings:get('books',{}),id)
     end)
@@ -59,7 +60,7 @@ function M.refresh(host, book, old_view, options)
     local access = Metadata.capture(host.settings)
     local guest=not access and not (host.library_db and host.library_db:accountKey()) and Access.book_id(id)~=nil
     local public_fallback = access and access.native and not access.display and Access.book_id(id) ~= nil
-        and not has_authenticated_details(initial)
+        and (load_download and not load_download() or not has_authenticated_details(initial))
     if not access and not guest then
         if options.automatic then
             host:showBookMenu(book)
@@ -110,7 +111,7 @@ function M.refresh(host, book, old_view, options)
         end
     end
     local function show_details(value)
-        host:showBookMenu(value)
+        host:showBookMenu(value,old_view and old_view._download_book_options)
         local owner=context.shelf_snapshot_owner
         if owner and host.shelf_view==owner and not owner._shelf_closed and host._book_detail_view then
             owner._shelf_snapshot_detail=host._book_detail_view
@@ -217,16 +218,19 @@ function M.refresh(host, book, old_view, options)
             local original,conflict,legacy_key=Access.cached_book_for_update(books,id)
             if conflict then error('book_metadata/identity_conflict',0) end
             if context.had_saved_record and not original then error('book_metadata/record_removed',0) end
-            if public_fallback and result.source == 'public' and has_authenticated_details(original) then
+            local metadata_only=original and load_download and not load_download()
+            if not metadata_only and public_fallback and result.source == 'public' and has_authenticated_details(original) then
                 return original, true
             end
             -- Never mutate a stale in-memory record before identity validation
             -- or while a storage failure may still reject this refresh.
-            local saved={};for key,value in pairs(original or {}) do saved[key]=value end
+            local saved={};for key,value in pairs(not metadata_only and original or {}) do saved[key]=value end
             for key, value in pairs(metadata) do saved[key] = value end
             saved.book_id, saved._library_account_key = id, context.account
             saved.detail_updated_at, saved.detail_source = os.time(), result.source
             if not guest and host.library_db and not host.library_db:putBook(saved) then error("metadata_save_failed", 0) end
+            -- Refreshing a native download's details must not claim a different account's EPUB.
+            if metadata_only then return saved end
             if legacy_key then books[legacy_key]=nil end
             books[id] = saved
             host.settings:set("books", books)
@@ -244,7 +248,10 @@ function M.refresh(host, book, old_view, options)
             end
             return
         end
-        if old_view then UIManager:close(old_view) end
+        if old_view then
+            old_view._replacing_download_detail=load_download~=nil
+            UIManager:close(old_view)
+        end
         show_details(latest)
         if not preserved then host:showTransientInfo(_("Book information updated."), 2) end
     end

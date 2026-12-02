@@ -81,11 +81,14 @@ return function(reader,request_count,flush_tasks)
         pump(function() return plugin._offline_time_menu and plugin._offline_time_menu~=old_menu end)
         return plugin._offline_time_menu
     end
+    local active_write=assert(require('lua-ljsqlite3/init').open(ledger:path(account)))
+    active_write:exec("BEGIN IMMEDIATE; UPDATE segments SET state='covered' WHERE id=1")
     show();shot('summary');choose('Pending local records');wait_menu();shot('pending')
     assert(#plugin._offline_time_menu.item_table==22,'native page did not bound pending rows')
     local long_title=plugin._offline_time_menu.item_table[2].text
     assert(long_title:match('^%d%d%d%d%-%d%d%-%d%d') and long_title:find('…',1,true),'capture time must precede a long title')
     assert(plugin._offline_time_menu.item_table[1].text:find('只保存在本机的书',1,true),'offline title was not recovered from local metadata')
+    active_write:exec('ROLLBACK');active_write:close()
     local first=plugin._offline_time_menu.item_table[1].callback
     choose('Next batch');wait_menu();shot('next')
     local requests=request_count()
@@ -183,7 +186,7 @@ return function(reader,request_count,flush_tasks)
         stale_callback_rejected=true,busy_dismiss_cancelled=true,suspend_closed_views=true,late_result_no_reopen=true,detail_dismiss_guard=true,
         native_title_reads_in_child=true,local_only_title_restored=true,production_collected_ledger_preserved=true,reading_writes=0,
         search_all_batches=true,search_in_each_category=true,search_clear_restores_focus=true,search_cancel_keeps_list=true,
-        search_network_requests=0}
+        search_network_requests=0,review_read_committed_during_capture=true}
     local file=assert(io.open(home..'/../evidence/offline-time-review.json','w'));file:write(plugin.client:json_encode(report));file:close()
     print('PASS: native offline ledger summary/pagination/detail/overlap/source/selection -> real workers/SQLite; cancel/suspend/stale guards, no writes, collected source unchanged')
 end

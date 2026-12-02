@@ -58,8 +58,34 @@ started=collector.active.last_seen;socket.sleep(6);assert(collector:update('time
 assert(collector:status().pending-paused==collector.active.last_seen-started,'resume replayed old time')
 assert(collector:stop('paused'))
 local first_total=collector:status().pending
-host:openFile(input.second)
+local Cache=require('weread.lib.native_direct_cache')
+local identify=Cache.identify
+Cache.identify=function(settings_now,vid,path,current,with_snapshot,...)
+    -- Simulate a slow duplicate archive check while allowing the normal
+    -- verified adjacent-chapter open and its other background services.
+    if path==input.second and not with_snapshot then socket.sleep(15) end
+    return identify(settings_now,vid,path,current,with_snapshot,...)
+end
+assert(host:onShowWeReadQuickMenu())
+pump(function()
+    local widget=UI:getTopmostVisibleWidget()
+    return widget and widget.getButtonById and widget:getButtonById('next_chapter')
+end)
+UI:forceRePaint()
+assert(UI:getTopmostVisibleWidget():getButtonById('next_chapter')):onTapSelectButton()
 pump(function() return Reader.instance and Reader.instance~=reader and Reader.instance.document.file==input.second end)
+reader=Reader.instance;host=assert(reader.weread);host.isNetworkConnected=function() return false end
+collector=host.offline_time
+assert(host._native_home_verified_open,'the adjacent open did not hand off verified chapter identity')
+pump(function() return collector.active or collector.state=='native_time_checking' end)
+local quick_reader=reader
+socket.sleep(6)
+reader:onClose(false)
+assert(collector:status().pending>=first_total+5,'a short reading session was lost while checking an already verified chapter')
+assert(not host._native_offline_time_worker,'verified adjacent open dispatched a duplicate time identity check')
+Cache.identify=identify
+Reader:showReader(input.second)
+pump(function() return Reader.instance and Reader.instance~=quick_reader and Reader.instance.document.file==input.second end)
 reader=Reader.instance;host=assert(reader.weread);host.isNetworkConnected=function() return true end
 collector=host.offline_time;assert(collector:start());pump(function() return collector.active~=nil end)
 started=collector.active.last_seen;local before_second=collector:status().pending
@@ -210,5 +236,5 @@ assert(not collector.active and collector:status().pending==0,'foreign account r
 assert(collector.store:summary(account).pending==previous,'old account records changed')
 print('WEREAD_DIRECT_OFFLINE_TIME='..json.encode{ok=true,network_blocked=true,real_statistics=true,
     pause_resume=true,deduplicated=true,chapter_change=true,online_capture=true,source_discovery=true,source_ui=true,current_day_ui=true,
-    automatic_dry_run=true,auto_toggle=true,auto_retry_ui=true,
+    automatic_dry_run=true,auto_toggle=true,auto_retry_ui=true,verified_quick_close=true,
     account_isolated=true,ordinary_path_isolated=true})

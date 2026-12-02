@@ -467,8 +467,13 @@ function M.start(host,book,view,options)
         }
         show_confirmation(dialog)
     end
+    local load_download=view._download_book_record
+    if from_shelf and view._discovery_tab=='downloads' then
+        load_download=function() return require('weread.ui.download_library').load_book(host,id) end
+    end
     local function cached_standard_record()
         if not resume_fallback or not view_current() then return end
+        if load_download then return load_download() end
         local record=require('weread.lib.read_access').load_cached_book(host.settings,id)
         if record and (not record._library_account_key or record._library_account_key==ctx.account) then return record end
     end
@@ -478,7 +483,7 @@ function M.start(host,book,view,options)
             and require('weread.ui.checkpoint_reading').has_workspace(host,record)) then return record end
     end
     local function open_cached_standard(record)
-        local origin=from_shelf and {owner=view,current=origin_current} or nil
+        local origin=from_shelf and {owner=view,current=origin_current,load_book=load_download} or nil
         return host:readCachedCopy(record,not from_shelf and view or nil,origin)
     end
     local function open_retained_standard(notice)

@@ -96,6 +96,7 @@ function ProgressSync:new(options)
         refresh_catalog = options.refresh_catalog,
         get_file_context = options.get_file_context,
         is_retained_chapter = options.is_retained_chapter,
+        is_local_resume = options.is_local_resume,
         run_online = options.run_online,
         upload_position = options.upload_position,
         dispatch_web_position = options.dispatch_web_position,
@@ -1171,6 +1172,7 @@ function ProgressSync:_apply_remote(remote, context, options)
 end
 
 function ProgressSync:_upload_snapshot(position, reason, show_result, close_token, interval_cycle, initial_remote, local_resume)
+    if not show_result and self.is_local_resume and self.is_local_resume() then return false end
     if self.file_resume and self.file_resume.local_only and not local_resume then return false end
     if self.offline_time_transfer then return false end
     if type(position) ~= "table" then return false end
@@ -1877,6 +1879,7 @@ end
 
 function ProgressSync:_pull(options)
     options = options or {}
+    if not options.manual and self.is_local_resume and self.is_local_resume() then return false end
     local resume=options.local_resume
     if resume and (not options.manual or not self:_file_resume_current(resume)) then return false end
     if self.is_retained_chapter and self.is_retained_chapter() then
@@ -2155,6 +2158,12 @@ function ProgressSync:on_reader_ready()
     self.verified = false
     self.dirty = false
     self.state = "waiting"
+
+    if self.is_local_resume and self.is_local_resume() then
+        self.current_book_id = self.detect_book()
+        self.state = "unverified"
+        return
+    end
 
     local function ready()
         if generation ~= self.generation then return end
@@ -2443,6 +2452,7 @@ function ProgressSync:on_network_connected(force_choice)
     if self.pull_retry_task and self.state=='unverified' then return false end
     local checkpoint_retry=self.lifecycle_checkpoint_pending
     if checkpoint_retry and not self:checkpoint_for_lifecycle("network_connected") then return false end
+    if self.is_local_resume and self.is_local_resume() then return false end
     if self:_config().pull_on_open ~= true or self.pulling or self.state == "awaiting_choice"
         or self.pending_jump or self:current_source_target() then return false end
     if self.verified and not self.network_disconnected then return false end

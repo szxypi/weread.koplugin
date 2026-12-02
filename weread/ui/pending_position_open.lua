@@ -2,7 +2,8 @@
 local Access=require('weread.lib.read_access')
 local Open=require('weread.ui.cached_chapter_open')
 local Pending=require('weread.lib.pending_reading_positions')
-local Link=require('weread.lib.network_link')
+local LocalExport=require('weread.lib.local_export')
+local Context=require('weread.lib.source_context')
 local Resume=require('weread.ui.read_resume')
 local _=require('weread.lib.plugin_util').tr
 local M={}
@@ -22,28 +23,54 @@ local function preflight_pointer(path,xpointer)
     return probe:loadDocument(path,false) and exact_pointer(probe,xpointer)
 end
 
-local function open_reminder(host,owner,account,row,scope,active,changed,interrupted)
+local function keep_current_reader_local(host)
+    host._local_resume_document=host.ui.document
+    host:cancelOfflineShelfChecks()
+    host:cancelCloudSourcePosition()
+    host.downloader:cancelPrefetch('saved_position_local_only')
+    host:cancelAnnotationPrefetch()
+    local personal=package.loaded['weread.ui.personal_marks']
+    if personal then personal.network_disconnected(host) end
+    if host.read_report then host.read_report:stop('saved_position_local_only') end
+    local auto_time=package.loaded['weread.lib.native_direct_time_auto']
+    if auto_time then auto_time.cancel(host) end
+    local interval=package.loaded['weread.lib.native_direct_interval']
+    if interval then interval.cancel(host) end
+    local reconnect=package.loaded['weread.ui.native_direct_reconnect']
+    if reconnect then reconnect.disconnected(host) end
+    host:closeWeReadUI()
+    if host.offline_time then host.offline_time:resume() end
+end
+
+local function reopen(host,path,landed,book_id)
+    local sync=host.progress_sync
+    if sync and host.ui.document then
+        if tostring(host:detectWeReadBook() or '')==book_id then
+            -- Do not save this copy over the pending point being reopened.
+            local frame=sync:begin_file_resume({preserve_pending=true})
+            if frame then sync:finish_file_resume(frame,false) end
+        else
+            local position=host.source_position and host.source_position:current()
+            sync:checkpoint_for_lifecycle('saved_position_departure',position)
+            sync:begin_file_resume_departure()
+        end
+    elseif host.read_report then host.read_report:stop('saved_position_local_only') end
+    LocalExport.open_resume(host,path,landed)
+    return true
+end
+
+local function open_reminder(host,owner,row,scope,active,scope_current,changed)
     local Store=require('weread.lib.native_direct_pending')
     local Cache=require('weread.lib.native_direct_cache')
-    local Context=require('weread.lib.source_context')
     local Position=require('weread.lib.reader_position')
     local Identity=require('weread.lib.book_file_identity')
     local reader=host.ui
     local document=reader and reader.document
     local old_path=document and document.file
-    local origin=document and Context.location(document,reader.view and reader.view.view_mode)
-    local function scope_current(next_host)
-        return not next_host._weread_suspended and next_host.settings:auth_scope_matches(scope)
-            and next_host.library_db and next_host.library_db:accountKey()==account and not Link.available(next_host)
-    end
     local function reminder(next_host)
         return Store.resume_position(next_host.library_db,next_host.settings,scope,row,function() return scope_current(next_host) end)
     end
-    local function still_here()
-        return active() and scope_current(host) and host.ui==reader and reader.document==document
-            and (not origin or Context.same_location(origin,Context.location(document,reader.view and reader.view.view_mode)))
-    end
-    return Open.start(host,owner,still_here,function()
+    return Open.start(host,owner,active,function()
         local record=reminder(host)
         if not record then return end
         local entry,file=Cache.open_reminder(host.settings,scope.vid,record,function() return scope_current(host) end)
@@ -70,6 +97,7 @@ local function open_reminder(host,owner,account,row,scope,active,changed,interru
                 or ctx and ctx.pending_dirty then
                 next_host:showInfo(_('The saved offline position changed. Please open it again.'));return
             end
+            if next_host==host then keep_current_reader_local(host) end
             local mode=next_reader.view and next_reader.view.view_mode
             local height=next_host.progress_sync and next_host.progress_sync.get_viewport_height
             local previous=Context.location(doc,mode)
@@ -82,13 +110,11 @@ local function open_reminder(host,owner,account,row,scope,active,changed,interru
             next_host:showInfo(_('Could not confirm the saved offline position. Please check the current page.'))
         end
         if document and document.file==path then
-            if not valid_document(document) then return changed() end
-            host:closeWeReadUI()
             return landed(reader)
         end
-        host:openFile(path,require('weread.ui.native_home_resume').for_verified_open(path,value.entry,scope,landed))
-        return true
-    end,{max_bytes=65536,on_stale=interrupted,on_cancel=interrupted})
+        return reopen(host,path,require('weread.ui.native_home_resume').for_verified_open(path,value.entry,scope,landed),
+            record.book_id)
+    end,{max_bytes=65536})
 end
 
 local function resolve(host,account,row)
@@ -126,31 +152,33 @@ function M.open(host,owner,account,row,current)
         host:showInfo(_('The saved offline position changed. Please open it again.'))
         return false
     end
-    local function disconnect()
-        host:showInfo(_('Disconnect from the network to open the saved position offline.'))
-        return false
-    end
-    local function active() return current() and not Link.available(host) end
-    local function interrupted()
-        if current() and Link.available(host) then return disconnect() end
-    end
     if not current() then return false end
-    if Link.available(host) then return disconnect() end
     local scope=host.settings:get_auth_scope()
+    local function scope_current(next_host)
+        return not next_host._weread_suspended and next_host.settings:auth_scope_matches(scope)
+            and next_host.library_db and next_host.library_db:accountKey()==account
+    end
+    if not scope or not scope_current(host) then return changed() end
+    local reader=host.ui
+    local document=reader and reader.document
+    local origin=document and Context.location(document,reader.view and reader.view.view_mode)
+    local function active()
+        return current() and scope_current(host) and host.ui==reader and reader.document==document
+            and (not origin or Context.same_location(origin,Context.location(document,reader.view and reader.view.view_mode)))
+    end
     if type(row)=='table' and row.kind=='reminder' then
-        if not scope then return changed() end
-        return open_reminder(host,owner,account,row,scope,active,changed,interrupted)
+        return open_reminder(host,owner,row,scope,active,scope_current,changed)
     end
     return Open.start(host,owner,active,function()
         return resolve(host,account,row)
     end,function(value)
         if type(value)~='table' or type(value.stamp)~='string' or Open.stamp(value.path)~=value.stamp
             or not Resume.same_position(Pending.resume_position(host,account,row),value.position) then return changed() end
-        local function landed(reader)
-            local next_host=reader and reader.weread
-            local document=reader and reader.document
-            if not next_host or next_host.ui~=reader or not document or document.file~=value.path
-                or not next_host.settings:auth_scope_matches(scope) or Link.available(next_host) then return end
+        local function landed(next_reader)
+            local next_host=next_reader and next_reader.weread
+            local opened_document=next_reader and next_reader.document
+            if not next_host or next_host.ui~=next_reader or not opened_document or opened_document.file~=value.path
+                or not scope_current(next_host) then return end
             if not Open.matches_opened_file(value.path,value.stamp)
                 or not Resume.same_position(Pending.resume_position(next_host,account,row),value.position) then
                 next_host:showInfo(_('The saved offline position changed. Please open it again.'))
@@ -158,23 +186,13 @@ function M.open(host,owner,account,row,current)
             end
             local sync=next_host.progress_sync
             if not sync then return end
+            if next_host==host then keep_current_reader_local(host) end
             local frame=sync:begin_file_resume({preserve_pending=true})
             if frame then Resume.jump(next_host,value.position,frame) end
         end
-        if host.ui.document and host.ui.document.file==value.path then
-            host:closeWeReadUI()
-            return landed(host.ui)
-        end
-        local sync=host.progress_sync
-        if sync and host.ui.document and tostring(host:detectWeReadBook() or '')==row.book_id then
-            -- A different cached file for the same book must not checkpoint
-            -- this file's page over the selected pending point when leaving.
-            local frame=sync:begin_file_resume({preserve_pending=true})
-            if frame then sync:finish_file_resume(frame,false) end
-        end
-        host:openFile(value.path,landed)
-        return true
-    end,{max_bytes=65536,on_stale=interrupted,on_cancel=interrupted})
+        if document and document.file==value.path then return landed(reader) end
+        return reopen(host,value.path,landed,row.book_id)
+    end,{max_bytes=65536})
 end
 
 return M

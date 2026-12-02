@@ -3,6 +3,7 @@
 local UI=require('ui/uimanager')
 local Context=require('weread.lib.source_context')
 local Identity=require('weread.lib.book_file_identity')
+local LocalExport=require('weread.lib.local_export')
 local Access=require('weread.lib.native_read_access')
 local Currentness=require('weread.lib.source_currentness')
 local Contract=require('weread.lib.native_position_contract')
@@ -23,6 +24,7 @@ end
 function M:current()
     local c=self.context;local h=self.host
     return c and h._native_direct_interval==self and not h._weread_suspended and h.ui==c.reader
+        and not LocalExport.in_local_resume(h)
         and c.reader.document==c.document and c.document.file==c.file and (h._reader_session_gen or 0)==c.session
         and h.settings:auth_scope_matches(c.scope) and h.library_db and h.library_db:accountKey()==c.account
 end

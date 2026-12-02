@@ -399,7 +399,8 @@ end
 
 function M:onCloseDocument()
     local departure=self._local_export_departing_document
-    local local_export=departure~=nil and departure==(self.ui and self.ui.document)
+    local local_export=LocalExport.in_local_resume(self)
+        or departure~=nil and departure==(self.ui and self.ui.document)
     self._local_export_departing_document=nil
     if self._unindexed_resume_job then require('weread.ui.unindexed_resume').cancel(self) end
     local chapter_search=package.loaded['weread.ui.chapter_search'];if chapter_search then chapter_search.cancel(self) end
@@ -528,6 +529,7 @@ function M:onCloseDocument()
         local started=pcall(direct_close.start,self,direct_close_token)
         if not started then pcall(direct_close.cancel,self) end
     end
+    self._local_resume_document=nil
 end
 
 function M:onShowingReader()
@@ -540,6 +542,7 @@ function M:onShowingReader()
 end
 
 local function pump_offline_shelf_changes(host)
+    if LocalExport.in_local_resume(host) then return end
     require('weread.ui.offline_paused').check_queues(host)
 end
 
@@ -625,7 +628,7 @@ end
 
 function M:maybePrefetchNextChapter(book_id, recovered)
     local cache = self.settings:get("cache")
-    if cache.auto_prefetch_next_chapter ~= true or not book_id then
+    if cache.auto_prefetch_next_chapter ~= true or not book_id or LocalExport.in_local_resume(self) then
         self.downloader:cancelPrefetch("prefetch_not_applicable")
         return false
     end
@@ -962,7 +965,7 @@ function M:onNetworkConnected()
     personal_action(self,'network_connected')
     if self.progress_sync then self.progress_sync:on_network_connected() end
     if self.read_report then self.read_report:on_network_connected() end
-    if self.offline_time then self.offline_time:update("network_connected", true) end
+    if self.offline_time then self.offline_time:update("network_connected", not LocalExport.in_local_resume(self)) end
     local auto_time=package.loaded['weread.lib.native_direct_time_auto'];if auto_time then auto_time.start(self) end
     pump_offline_shelf_changes(self)
 end

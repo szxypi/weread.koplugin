@@ -141,6 +141,47 @@ function Store:_access(account, change)
     return nil, tostring(result):find("ledger_full", 1, true) and "ledger_full" or "storage_error"
 end
 
+local function file_error(path)
+    local file, _, code = io.open(path, 'rb')
+    if not file then return code or -1 end
+    file:close()
+end
+
+-- Review reads the last committed snapshot without competing with capture or
+-- settlement for a write transaction. Schema upgrades belong to writers.
+function Store:_read(account, read, empty)
+    local path = self:path(account)
+    if not path then return nil, 'account_unavailable' end
+    local code = file_error(path)
+    if code then
+        if code ~= 2 or file_error(self.data_dir) then return nil, 'storage_error' end
+        for _, suffix in ipairs({'-wal', '-shm', '-journal'}) do
+            if file_error(path .. suffix) ~= 2 then return nil, 'storage_error' end
+        end
+        return empty()
+    end
+    local loaded, SQ3 = pcall(require, 'lua-ljsqlite3/init')
+    if not loaded then return nil, 'storage_unavailable' end
+    local opened, db = pcall(SQ3.open, path, 'ro')
+    if not opened or not db then return nil, 'storage_error' end
+    local ok, result = pcall(function()
+        db:exec('PRAGMA busy_timeout=200; PRAGMA query_only=ON; BEGIN')
+        return read(db)
+    end)
+    pcall(db.close, db)
+    if ok then return result end
+    return nil, tostring(result):find('ledger_full', 1, true) and 'ledger_full' or 'storage_error'
+end
+
+local function source_columns(db)
+    local file_id, version_source
+    for _, column in ipairs(query(db, 'PRAGMA table_info(windows)')) do
+        if column[2] == 'file_id' then file_id = 'w.file_id' end
+        if column[2] == 'version_source' then version_source = 'w.version_source' end
+    end
+    return file_id or "''", version_source or "'legacy_unverified'", not file_id or not version_source
+end
+
 -- The indexed overlap checks rely on these bounds, including other books and
 -- unverified sources. Corrupt/orphan rows must never be silently overlooked.
 local function check_segments(db)
@@ -236,21 +277,36 @@ function Store:collect(account, window_id, spans, now, close)
     end)
 end
 
+local function empty_summary()
+    return {pending=0,in_flight=0,unknown=0,covered=0,confirmed=0,rows=0}
+end
+
 function Store:summary(account)
-    return self:_access(account, function(db)
+    return self:_read(account, function(db)
         check_segments(db)
-        local result = { pending = 0, in_flight = 0, unknown = 0, covered = 0, confirmed = 0, rows = 0 }
+        local result = empty_summary()
         for _, row in ipairs(query(db, "SELECT state,SUM(duration),COUNT(*) FROM segments GROUP BY state")) do
             result[row[1]], result.rows = tonumber(row[2]), result.rows + tonumber(row[3])
         end
-        local confirmed = query(db, "SELECT seconds FROM totals WHERE name='confirmed'")[1]
-        result.confirmed = confirmed and tonumber(confirmed[1]) or 0
+        if #query(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='totals'") > 0 then
+            local confirmed = query(db, "SELECT seconds FROM totals WHERE name='confirmed'")[1]
+            result.confirmed = confirmed and tonumber(confirmed[1]) or 0
+        else
+            local _, _, legacy = source_columns(db)
+            assert(legacy, 'corrupt')
+        end
         return result
-    end)
+    end, empty_summary)
 end
 
 local CATEGORIES={pending="s.state='pending'",review="s.state IN ('in_flight','unknown')",covered="s.state='covered'",all="1=1"}
-local REVIEW_COLUMNS='s.id,w.book_id,s.start_time,s.duration,w.time_zone,w.book_version,w.file_id,w.version_source,s.state'
+local function review_columns(db)
+    local file, source = source_columns(db)
+    return 's.id,w.book_id,s.start_time,s.duration,w.time_zone,w.book_version,'..file..','..source..',s.state'
+end
+local function empty_page(after_id, upper_id)
+    return {rows={},upper_id=upper_id or 0,after_id=after_id,last_id=after_id,has_more=false}
+end
 local function review_source(row,contract)
     local source={id=tonumber(row[1]),book_id=row[2],start_time=tonumber(row[3]),duration=tonumber(row[4]),time_zone=row[5],
         book_version=tonumber(row[6]),file_id=row[7],version_source=row[8]}
@@ -263,10 +319,10 @@ function Store:review_page(account,category,after_id,upper_id,limit)
     after_id,limit=after_id or 0,limit or 20
     if not CATEGORIES[category] or not C.integer(after_id,0,2^53-1) or not C.integer(limit,1,100)
         or upper_id~=nil and not C.integer(upper_id,after_id,2^53-1) then return nil,'invalid_page' end
-    return self:_access(account,function(db)
+    return self:_read(account,function(db)
         check_segments(db)
         local ceiling=upper_id or tonumber(query(db,'SELECT COALESCE(MAX(id),0) FROM segments')[1][1])
-        local found=query(db,'SELECT '..REVIEW_COLUMNS..[[,
+        local found=query(db,'SELECT '..review_columns(db)..[[,
             EXISTS(SELECT 1 FROM segments other WHERE other.id<>s.id AND other.state IN ('pending','in_flight','unknown')
                 AND other.start_time>=s.start_time-59 AND other.start_time<s.start_time+s.duration
                 AND other.start_time+other.duration>s.start_time)
@@ -293,7 +349,7 @@ function Store:review_page(account,category,after_id,upper_id,limit)
         end
         page.last_id=#page.rows>0 and page.rows[#page.rows].source.id or after_id
         return page
-    end)
+    end,function() return empty_page(after_id,upper_id) end)
 end
 
 -- Resolve local book names in bounded batches inside one read snapshot. A
@@ -303,22 +359,18 @@ function Store:search_review_page(account,category,after_id,upper_id,limit,match
     local path=self:path(account)
     if not path or not CATEGORIES[category] or not C.integer(after_id,0,2^53-1) or not C.integer(limit,1,100)
         or upper_id~=nil and not C.integer(upper_id,after_id,2^53-1) then return nil,'invalid_page' end
-    local loaded,SQ3=pcall(require,'lua-ljsqlite3/init')
-    if not loaded then return nil,'storage_unavailable' end
-    local opened,db=pcall(SQ3.open,path,'ro')
-    if not opened or not db then return nil,'storage_error' end
-    local ok,result=pcall(function()
-        db:exec('PRAGMA busy_timeout=200; PRAGMA query_only=ON; BEGIN')
+    return self:_read(account,function(db)
         check_segments(db)
         local ceiling=upper_id or tonumber(query(db,'SELECT COALESCE(MAX(id),0) FROM segments')[1][1])
-        local page={rows={},upper_id=ceiling,after_id=after_id,last_id=after_id,has_more=false}
+        local page=empty_page(after_id,ceiling)
+        local columns=review_columns(db)
         local cursor,labels=after_id,{}
         local batch_size=128
         -- The combined review category can advance in row order without
         -- repeatedly sorting the two state-index ranges.
         local from=category=='review' and 'segments s NOT INDEXED' or 'segments s'
         while cursor<ceiling do
-            local rows=query(db,'SELECT '..REVIEW_COLUMNS..' FROM '..from..' JOIN windows w ON w.id=s.window_id WHERE '
+            local rows=query(db,'SELECT '..columns..' FROM '..from..' JOIN windows w ON w.id=s.window_id WHERE '
                 ..CATEGORIES[category]..' AND s.id>? AND s.id<=? ORDER BY s.id LIMIT ?',cursor,ceiling,batch_size)
             local ids={}
             for _,row in ipairs(rows) do
@@ -344,9 +396,7 @@ function Store:search_review_page(account,category,after_id,upper_id,limit,match
             cursor=tonumber(rows[#rows][1])
         end
         return page
-    end)
-    pcall(db.close,db)
-    return ok and result or nil,not ok and 'storage_error' or nil
+    end,function() return empty_page(after_id,upper_id) end)
 end
 
 -- Local queue transitions for the future transport adapter. An interrupted

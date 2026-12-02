@@ -2,6 +2,7 @@
 -- existing transfer journal remains the only authority to claim/send time.
 local UI=require('ui/uimanager')
 local C=require('weread.lib.readtime_transfer_contract')
+local LocalExport=require('weread.lib.local_export')
 local Path=require('weread.lib.native_direct_path')
 local Account=require('weread.lib.native_position_contract').account_key
 local _=require('weread.lib.plugin_util').tr
@@ -23,7 +24,7 @@ end
 
 function M:current()
     local h,c=self.host,self.context
-    if not c or h._native_auto_time~=self or not self:enabled() or h._weread_suspended
+    if not c or h._native_auto_time~=self or not self:enabled() or h._weread_suspended or LocalExport.in_local_resume(h)
         or h.ui~=c.reader or c.reader.document~=c.document or c.document.file~=c.file
         or (h._reader_session_gen or 0)~=c.session or not h.settings:auth_scope_matches(c.scope)
         or h.library_db:accountKey()~=c.account then return false end
@@ -169,6 +170,7 @@ function M:send(selection,ref)
 end
 
 function M.start(host,reset,options)
+    if LocalExport.in_local_resume(host) then return false end
     if reset then host._native_auto_time_blocked=nil end
     if host._native_auto_time then return host._native_auto_time:schedule() end
     if not host.settings or type(host.settings.get_auth_scope)~='function' then return false end

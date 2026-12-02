@@ -2,6 +2,7 @@
 -- mutations, document rewriting, reader movement or progress uploads.
 local UI=require('ui/uimanager')
 local Marks=require('weread.lib.my_cloud_marks')
+local LocalExport=require('weread.lib.local_export')
 local Cache=require('weread.lib.my_cloud_marks_store')
 local Source=require('weread.lib.position_source')
 local Dom=require('weread.lib.source_dom')
@@ -148,7 +149,7 @@ batch=function(host,s,job)
         return
     end
     local rows={};for i=job.cursor,math.min(#job.rows,job.cursor+Task.BATCH-1) do rows[#rows+1]=job.rows[i] end
-    local fetch_source=s.direct and not job.drafts and not s.disconnected
+    local fetch_source=s.direct and not job.drafts and not s.disconnected and not LocalExport.in_local_resume(host)
     if fetch_source then job.source_cursor=job.cursor end
     job.cursor=job.cursor+#rows
     local started=worker(host,s,function()
@@ -271,7 +272,8 @@ end
 -- worker, without cancelling the currently visible notes or their preparation.
 local function probe_network(host,s)
     local now=os.time()
-    if s.disconnected or s.probing or now<(s.next_network_probe or 0) or not host.isNetworkOnline then return end
+    if s.disconnected or s.probing or now<(s.next_network_probe or 0) or not host.isNetworkOnline
+        or LocalExport.in_local_resume(host) then return end
     s.next_network_probe=now+NETWORK_RECHECK_SECONDS
     s.probe_worker=s.probe_worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client}
     local generation=s.generation
@@ -417,7 +419,7 @@ function M.update(host)
     schedule(host,s,function() batch(host,s,job) end)
 end
 load=function(host,s,online)
-    if s.disconnected then online=false end
+    if s.disconnected or LocalExport.in_local_resume(host) then online=false end
     s.loading=true
     s.loading_remote=online and 'marks' or nil
     if online==true then s.remote_attempted=true end
@@ -599,7 +601,7 @@ function M.wake(host)
 end
 function M.network_connected(host)
     local s=host._personal_marks
-    if not s then return end
+    if not s or LocalExport.in_local_resume(host) then return end
     local retry=s.direct or s.disconnected and not s.remote_attempted
     s.disconnected=false
     if not retry or not enabled(host,s) or s.editing then return end

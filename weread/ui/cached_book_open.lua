@@ -65,7 +65,10 @@ function M.start(host,book,view,origin,resolve,open,on_miss)
             host:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
             return false
         end
-        local latest=Access.load_cached_book(host.settings,book.book_id or book.bookId)
+        local load_book=view and view._download_book_record or origin and origin.load_book
+        local latest
+        if load_book then latest=load_book()
+        else latest=Access.load_cached_book(host.settings,book.book_id or book.bookId) end
         if not latest or not same_resume(book,latest,account) then return changed() end
         local function catalog_current()
             return not result.resume_catalog or require('weread.lib.cached_catalog_snapshot').current(

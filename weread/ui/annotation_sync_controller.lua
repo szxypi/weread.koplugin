@@ -6,6 +6,7 @@ local PluginUtil = require("weread.lib.plugin_util")
 local AnnotationAccess = require("weread.lib.annotation_access")
 local NativeRecovery = require("weread.lib.native_read_recovery")
 local ReadAccess = require("weread.lib.read_access")
+local LocalExport = require("weread.lib.local_export")
 local logger = require("weread.lib.logger")
 local _ = PluginUtil.tr
 local T = PluginUtil.T
@@ -802,7 +803,7 @@ function M:isAnnotationPrefetchEnabled()
 end
 
 function M:canPrefetchAnnotations()
-    return self.settings:get("cache").auto_prefetch_next_chapter == true
+    return not LocalExport.in_local_resume(self) and self.settings:get("cache").auto_prefetch_next_chapter == true
         and self:isAnnotationPrefetchEnabled() and self:isNetworkConnected()
         and (not self.client.capture_annotation_access or self.client:capture_annotation_access() ~= nil)
 end

@@ -19,9 +19,19 @@ local remembered
 local copy_labels = {all='All',standard='Standard downloads',eink='Saved E-Ink chapters',
     both='Both download types',saved_text='Partial saved text'}
 
-local function owned(record, account)
-    return record and account and (record._library_account_key == account
-        or record._library_account_key == nil and (record.home_recent_account or record.recent_read_account) == account)
+local function book_owner(record)
+    if not record then return end
+    if record._library_account_key ~= nil then return record._library_account_key end
+    return record.home_recent_account or record.recent_read_account
+end
+
+function M.load_book(host, id)
+    local record, conflict = ReadAccess.load_cached_book(host.settings, id)
+    local account = host.library_db and host.library_db:accountKey()
+    if not record or not account then return nil, conflict end
+    local owner = book_owner(record)
+    -- A shelf match can recover an old download without any owner metadata.
+    if owner == account or owner == nil and host.library_db:getShelfEntry(id) then return record end
 end
 
 local function collect(host, current)
@@ -55,13 +65,15 @@ local function collect(host, current)
     end
     local rows, seen, books, listed = {}, {}, {}, {}
     for _,entry in ipairs(records) do books[entry.record.book_id]=false end
-    local function append(id, source, saved_native)
+    local function append(id, source, saved_native, on_shelf)
         if not id or seen[id] then return end
         local row = Data.book(source)
         if not row then return end
         seen[id] = true
         local record, conflict = ReadAccess.cached_book(saved, id)
         if conflict then return end
+        local owner = book_owner(record)
+        if owner ~= account and (owner ~= nil or not on_shelf) then record = nil end
         local downloaded = host:bookRecordHasDownload(record)
         local retained = Retained.present(record,id,account,current)
         local native_cached = saved_native or native_downloads[id]
@@ -81,12 +93,12 @@ local function collect(host, current)
         end
     end
     for _, book in ipairs(shelf) do
-        append(ReadAccess.display_book_id(ShelfSnapshot.persisted_id(book)), book)
+        append(ReadAccess.display_book_id(ShelfSnapshot.persisted_id(book)), book, nil, true)
     end
     for key in pairs(saved) do
         local id = ReadAccess.display_book_id(key)
         local record = id and ReadAccess.cached_book(saved, id)
-        if owned(record, account) then append(id, record) end
+        if book_owner(record) == account then append(id, record) end
     end
     if cache then
         if not native_complete then native_entries=cache.list_books(host.settings,scope.vid,seen,native_current) end
@@ -156,7 +168,7 @@ local function collect(host, current)
 end
 
 local function downloaded_copies(host,book)
-    local record, conflict = ReadAccess.load_cached_book(host.settings, book.bookId)
+    local record, conflict = M.load_book(host, book.bookId)
     if conflict then return false,false end
     return host:bookRecordHasDownload(record),book._download_eink or host:nativeChapterCachePresent(book.bookId),record
 end
@@ -168,15 +180,22 @@ local function show_detail(host, book, choose_native)
         return
     end
     local detail = {}
-    if owned(record, host.library_db:accountKey()) then
+    if record then
         for key,value in pairs(record) do detail[key] = value end
     end
     for key,value in pairs(Data.book(book)) do detail[key] = value end
-    local owner = host.shelf_view
-    local menu = host:showBookMenu(detail,{read_saved_native=native_cached and (choose_native or not downloaded),
+    if not record then
+        local cached=host.library_db:getBook(book.bookId)
+        if cached and cached.detail_updated_at then
+            local valid,metadata=pcall(require('weread.lib.book_metadata').normalize,cached,book.bookId)
+            if valid then
+                for key,value in pairs(metadata) do detail[key]=value end
+                detail.detail_updated_at=cached.detail_updated_at
+            end
+        end
+    end
+    return host:showBookMenu(detail,{read_saved_native=native_cached and (choose_native or not downloaded),
         retained_epub=book._retained_epub})
-    if menu and owner then owner._download_detail_book_id=book.bookId end
-    return menu
 end
 
 local function show_plan_chapters(host,entry,owner,current,previous_only)
@@ -260,9 +279,10 @@ local function show_actions(host, book, view, current, reload, previous)
     end
     if both then
         buttons[#buttons+1]={{text=_('Read standard download'),callback=action(function()
-            local latest,conflict=ReadAccess.load_cached_book(host.settings,book.bookId)
+            local function load_book() return M.load_book(host,book.bookId) end
+            local latest,conflict=load_book()
             if not conflict and host:bookRecordHasDownload(latest) then
-                host:readCachedCopy(latest,nil,{owner=view,current=current})
+                host:readCachedCopy(latest,nil,{owner=view,current=current,load_book=load_book})
             else host:showInfo(_('No cached file.')) end
         end)}}
         buttons[#buttons+1]={{text=_('Read saved E-Ink chapter'),callback=action(function()
@@ -280,7 +300,7 @@ local function show_actions(host, book, view, current, reload, previous)
     buttons[#buttons+1]={{text=_('Book details'),callback=action(function() show_detail(host,book) end)}}
     if standard then
         buttons[#buttons+1]={{text=_('Clear standard download cache'),callback=action(function()
-            local latest,conflict=ReadAccess.load_cached_book(host.settings,book.bookId)
+            local latest,conflict=M.load_book(host,book.bookId)
             if not conflict and host:bookRecordHasDownload(latest) then
                 host:confirmClearBookCache(book.bookId,book.title,function()
                     if current() then reload(view:getBrowsePosition()) end
