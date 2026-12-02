@@ -261,16 +261,22 @@ host.settings:set('sync',{pull_on_open=true})
 local online=true
 host.isNetworkConnected=function() return online end
 host.isNetworkOnline=function() return online end
-local reconnect=require('weread.ui.native_direct_reconnect')
-assert(reconnect.ready(host),'native reconnect tracking did not start')
+pump(function()
+    local ctx=host._native_direct_reconnect
+    return ctx and ctx.entry and ctx.reminder_loaded
+end,'verified cached chapter')
+local reconnect=assert(host._native_direct_reconnect)
 local position=require('weread.ui.native_direct_position');local old_start=position.start;local selected
 position.start=function(_,entry,options) selected={entry=entry,options=options};return true end
 for index,action in ipairs({'cloud','upload'}) do
     online=false;host:onNetworkDisconnected()
     first.rolling:onGotoPage(index==1 and 3 or 2);host:onPageUpdate()
     online=true;host:onNetworkConnected()
-    pump(function() return host._native_direct_reconnect and host._native_direct_reconnect.dialog end)
-    local dialog=host._native_direct_reconnect.dialog
+    pump(function() return reconnect.dialog end,'saved reconnect choice')
+    local saved=assert(require('weread.lib.native_direct_pending').read(host.library_db,host.settings,
+        reconnect.scope,reconnect.entry,function() return host._native_direct_reconnect==reconnect end))
+    assert(first.document:isXPointerInCurrentPage(saved.xpointer),'reconnect offered a choice before saving the current page')
+    local dialog=reconnect.dialog
     UI:forceRePaint();assert(dialog:getContentSize().h<=Device.screen:getHeight(),'reconnect prompt exceeded screen')
     local button=assert(dialog:getButtonById('reconnect_'..action));button:onTapSelectButton()
     pump(function() return selected~=nil end)

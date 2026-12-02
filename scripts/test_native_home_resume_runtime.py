@@ -420,7 +420,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
             return
         if checkpoint_retry_only:
             print('PASS: installed E-Ink reader recovered offline positions after SQLite contention during reading and sleep at both sizes')
-            print('PASS: E-Ink reconnect retried the local checkpoint without turning pages and reopened offline at both sizes')
+            print('PASS: E-Ink reconnect saved the latest page after a turn during SQLite contention and reopened offline at both sizes')
             print('PASS: installed E-Ink reader saved the page and reminder after a connected progress outage and reopened offline at both sizes')
             return
         if catalog_selection_only:
