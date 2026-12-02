@@ -1,6 +1,7 @@
 -- Stream catalogs and scan plans in bounded batches. Archive discovery can
 -- refer back to the previous plan for titles, paths and checkpoint metadata.
 local MAX_ROWS=require('weread.lib.chapter_catalog').MAX_CHAPTERS
+local Access=require('weread.lib.read_access')
 local Search=require('weread.lib.cached_book_search')
 local MAX_LINE=128*1024
 local MAX_BATCH_LINE=16*1024
@@ -50,6 +51,7 @@ function M.write(codec,result,send,previous_queue)
         full=result.full,alternate_full=result.alternate_full,
         shared_paths=shared_paths and true or nil,
         full_stamp=result.full_stamp,alternate_stamp=result.alternate_stamp,missing=result.missing,total=result.total,
+        missing_catalog=result.missing_catalog~=result.missing and result.missing_catalog or nil,
         catalog_from_download=result.catalog_from_download,discovered=result.discovered,
         discovery_incomplete=result.discovery_incomplete}) then return false end
     local index_by_uid={}
@@ -63,7 +65,7 @@ function M.write(codec,result,send,previous_queue)
     for _,entry in ipairs(entries or {}) do
         -- A known catalog has already sent the chapter UID and title.
         local index=index_by_uid[entry.uid]
-        local row={index=index,uid=not index and entry.uid or nil,title=not chapters and entry.title or nil}
+        local row={index=index,uid=not index and entry.uid or nil,title=not index and entry.title or nil}
         if previous_queue then
             row.prior,row.archive=previous_by_uid[entry.uid],entry.archive
             row.skip_full,row.skip_alternate=entry.skip_full,entry.skip_alternate
@@ -87,7 +89,7 @@ end
 
 function M.reader(codec,previous_queue,validate_chapter)
     local tail,result,complete,failed='',nil,false,false
-    local chapters,entries,full_paths,shared_paths
+    local chapters,entries,full_paths,shared_paths,catalog_uids
     local function accept_row(tag,value)
         if not result or type(value)~='table' then return false end
         if tag=='c' and chapters and #result.chapters<chapters then
@@ -97,10 +99,21 @@ function M.reader(codec,previous_queue,validate_chapter)
             result.chapters[#result.chapters+1]=value
         elseif tag=='q' and entries and #result.queue<entries and (not chapters or #result.chapters==chapters) then
             local uid,title=value.uid,value.title
+            local outside_catalog
             if chapters then
-                local chapter=result.chapters[value.index]
-                if not chapter or uid~=nil and uid~=chapter.chapterUid then return false end
-                uid,title=chapter.chapterUid,chapter.title
+                if value.index~=nil then
+                    local chapter=result.chapters[value.index]
+                    if not chapter or uid~=nil and uid~=chapter.chapterUid then return false end
+                    uid,title=chapter.chapterUid,chapter.title
+                else
+                    if type(uid)~='string' or not Access.book_id(uid) then return false end
+                    if not catalog_uids then
+                        catalog_uids={}
+                        for _,chapter in ipairs(result.chapters) do catalog_uids[chapter.chapterUid]=true end
+                    end
+                    if catalog_uids[uid] then return false end
+                    outside_catalog=true
+                end
             end
             if type(uid)~='string' or result.titles[uid]~=nil then return false end
             local paths,checkpoint=value.paths,value.checkpoint
@@ -119,6 +132,7 @@ function M.reader(codec,previous_queue,validate_chapter)
                 title=title or previous and previous.title
                 paths=previous and previous.paths or full_paths
                 checkpoint=previous and previous.checkpoint
+                outside_catalog=previous and previous.outside_catalog or not previous or nil
                 if move_alternate or value.skip_full or value.skip_alternate then
                     -- Keep mapped copies. Prefer an indexed alternate and skip
                     -- copies whose complete index did not contain the chapter.
@@ -148,7 +162,8 @@ function M.reader(codec,previous_queue,validate_chapter)
                 end
             end
             if type(title)~='string' then return false end
-            result.queue[#result.queue+1]={uid=uid,title=title,paths=paths,checkpoint=checkpoint,archive=value.archive}
+            result.queue[#result.queue+1]={uid=uid,title=title,paths=paths,checkpoint=checkpoint,archive=value.archive,
+                outside_catalog=outside_catalog}
             result.titles[uid]=title
         else return false end
         return true
@@ -195,10 +210,13 @@ function M.reader(codec,previous_queue,validate_chapter)
         if previous_queue or shared_paths then full_paths={value.full,value.alternate_full} end
         if entries and (not count(value.missing) or not count(value.total) or value.missing+entries~=value.total
             or value.full~=nil and not Search.valid_path(value.full)) then return nil end
+        if value.missing_catalog~=nil and (not entries or not count(value.missing_catalog)
+            or value.missing_catalog>value.missing) then return nil end
         result={chapters=chapters and {},queue=entries and {},titles=entries and {},
             full=value.full,alternate_full=value.alternate_full,
             full_stamp=value.full_stamp,alternate_stamp=value.alternate_stamp,
-            missing=value.missing,total=value.total,catalog_from_download=value.catalog_from_download,
+            missing=value.missing,missing_catalog=value.missing_catalog or value.missing,
+            total=value.total,catalog_from_download=value.catalog_from_download,
             discovered=value.discovered,discovery_incomplete=value.discovery_incomplete}
         return 1
     end

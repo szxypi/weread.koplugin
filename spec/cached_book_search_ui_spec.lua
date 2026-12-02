@@ -171,6 +171,27 @@ hit_item(owner,2).callback()
 expect(navigations==1 and owner.navigation.row.chapterUid==2,'cached result did not start guarded navigation')
 Cached.cancel(host)
 
+do
+    local archived=open({chapters[1]})
+    expect(#archived.queue==2 and archived.queue[2].uid=='2' and archived.queue[2].paths[1]=='/two.epub'
+        and archived.queue[2].outside_catalog and #archived.catalog==1,
+        'a downloaded chapter disappeared from search after the catalog omitted it')
+    Cached.cancel(host)
+    local search=require('weread.lib.cached_book_search')
+    local scan=search.scan
+    search.scan=function(request)
+        if request.chapter=='2' then return {missing=true,hits={}} end
+        return scan(request)
+    end
+    archived=open({chapters[1]})
+    worker:complete();task=scheduled;scheduled=nil;task()
+    worker:complete();task=scheduled;scheduled=nil;task()
+    expect(archived.finished and #archived.value==1 and archived.missing==1 and archived.missing_catalog==0
+        and not find_item(archived.menu,'Download full book and search again'),
+        'a missing archived copy was reported as a chapter the current catalog could redownload')
+    Cached.cancel(host);search.scan=scan
+end
+
 host.getFullBookCachePath=function() return '/full.epub' end
 owner=open({chapters[1]})
 expect(table.concat(owner.queue[1].paths,',')=='/one.epub,/full.epub',
@@ -201,7 +222,8 @@ Cached.cancel(host)
 book.cached_chapters['1'],book.cached_chapters[1],book.cached_chapters['3']='/one.epub',nil,nil
 
 -- The queue must retain the exact string rather than rounding a large UID.
-book.cached_chapters['9007199254740993']='/large.epub'
+local other_chapters=book.cached_chapters
+book.cached_chapters={['9007199254740993']='/large.epub'}
 local large_chapters={{chapterUid='9007199254740993',title='Large identifier'}}
 owner=open(large_chapters);worker:complete();task=scheduled;scheduled=nil;task()
 expect(owner.finished and #owner.value==1 and owner.value[1].chapter_uid=='9007199254740993',
@@ -209,7 +231,7 @@ expect(owner.finished and #owner.value==1 and owner.value[1].chapter_uid=='90071
 hit_item(owner,1).callback()
 expect(owner.navigation and owner.navigation.row.chapterUid=='9007199254740993',
     'large chapter identity was lost before navigation')
-Cached.cancel(host);book.cached_chapters['9007199254740993']=nil
+Cached.cancel(host);book.cached_chapters=other_chapters
 
 owner=open(chapters,true);worker:complete()
 expect(last_case==true and owner.ignore_ascii_case and #owner.value==1,'case-insensitive mode was not sent to the worker')
@@ -244,6 +266,8 @@ Cached.cancel(host);Cached.MAX_RESULTS=1000
 -- must remain reachable without rescanning, including the final short batch.
 local search_module=require('weread.lib.cached_book_search')
 local original_scan=search_module.scan
+local all_chapter_paths=book.cached_chapters
+book.cached_chapters={['1']='/one.epub'}
 local batch_scans=0
 search_module.scan=function(input)
     batch_scans=batch_scans+1
@@ -284,6 +308,7 @@ owner=open({chapters[1]});worker:complete()
 expect(owner.finished and not owner.limit and not find_item(owner.menu,'Search next batch (keeps only the previous batch)'),
     'exact final batch falsely offered more results')
 Cached.cancel(host)
+book.cached_chapters=all_chapter_paths
 local tail_hits={{chapter_uid='2',context='later',offset=3}}
 search_module.scan=function(input)
     if input.chapter=='1' then return {complete=true,hits={
@@ -583,12 +608,15 @@ search_module.scan=function(request)
     assert(not request.capture_id)
     return original_scan(request)
 end
+local many_chapter_paths=book.cached_chapters
+book.cached_chapters={['1']=many_chapter_paths['1'],['2']=many_chapter_paths['2']}
 owner=open({many[1],many[2]});worker:complete();next_task();worker:complete();next_task()
 expect(owner.finished and owner.missing==1 and owner.source_changed and not owner.capture_id and #owner.value==2
     and owner.value[1].chapter_uid=='1' and owner.value[2].chapter_uid=='2'
     and find_item(owner.menu,'Some chapter text changed during this search. Search again to include the updated text.'),
     'changed source lost earlier hits or the next chapter')
 Cached.cancel(host)
+book.cached_chapters=many_chapter_paths
 
 search_module.scan=function(request) now=now+360;return original_scan(request) end
 owner=open(many)

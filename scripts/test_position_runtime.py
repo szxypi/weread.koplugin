@@ -165,6 +165,7 @@ def main():
     parser.add_argument('--search-local-restart', action='store_true')
     parser.add_argument('--cached-signed-out', action='store_true')
     parser.add_argument('--cached-no-catalog', action='store_true')
+    parser.add_argument('--cached-newer-catalog', action='store_true', help='Search a chapter saved before a catalog update')
     parser.add_argument('--cached-full', action='store_true')
     parser.add_argument('--cached-alternate-full', action='store_true', help='Search complementary EPUBs with one damaged member')
     parser.add_argument('--cached-long-full', action='store_true', help='Discover and search 20,000 chapters in one EPUB')
@@ -228,7 +229,7 @@ def main():
         parser.error('local interruption fixture requires local download')
     if args.search_local_restart and not args.search_local_interrupt:
         parser.error('local restart fixture requires local interruption')
-    if (args.cached_signed_out or args.cached_no_catalog or args.cached_full or args.cached_incomplete
+    if (args.cached_signed_out or args.cached_no_catalog or args.cached_newer_catalog or args.cached_full or args.cached_incomplete
             or args.cached_alternate_full or args.cached_sparse_full or args.cached_dense_chapter
             or args.cached_damaged or args.cached_legacy_copies or args.cached_dual or args.cached_ignore_case or args.cached_restore_catalog
             or args.cached_limit or args.cached_large_uid) and args.probe!='cached-search':
@@ -241,7 +242,8 @@ def main():
             or args.search_large_uid or args.cached_large_uid or args.cached_full or args.cached_limit
             or args.search_current_fallback or args.search_select_chapter or args.search_local_download):
         parser.error('--search-long-catalog uses the ordinary book-search or cached-search fixture')
-    if args.cached_full and not (args.cached_no_catalog or args.cached_long_full or args.cached_alternate_full or args.cached_sparse_full):
+    if args.cached_full and not (args.cached_no_catalog or args.cached_newer_catalog or args.cached_long_full
+                                 or args.cached_alternate_full or args.cached_sparse_full):
         parser.error('--cached-full requires a whole-archive search fixture')
     if args.cached_sparse_full and (not args.cached_full or args.cached_no_catalog or args.cached_long_full
                                     or args.cached_alternate_full or args.cached_damaged or args.cached_incomplete
@@ -372,6 +374,7 @@ def main():
                                         WEREAD_TEST_SEARCH_LOCAL_RESTART='1' if args.search_local_restart else '0',
                                         WEREAD_TEST_CACHED_SIGNED_OUT='1' if args.cached_signed_out else '0',
                                         WEREAD_TEST_CACHED_NO_CATALOG='1' if args.cached_no_catalog else '0',
+                                        WEREAD_TEST_CACHED_NEWER_CATALOG='1' if args.cached_newer_catalog else '0',
                                         WEREAD_TEST_CACHED_FULL='1' if args.cached_full else '0',
                                         WEREAD_TEST_CACHED_ALTERNATE_FULL='1' if args.cached_alternate_full else '0',
                                         WEREAD_TEST_CACHED_LONG_FULL=str(CACHED_ARCHIVE_BUDGET_SIZE if args.cached_archive_budget else LONG_CATALOG_SIZE)
@@ -455,13 +458,14 @@ def main():
                         checked=subprocess.run(['./luajit',str(REPO/'spec/koreader'/probe)],cwd=runtime,
                             env=environment | {flag:'1'},stdout=out,stderr=subprocess.STDOUT,timeout=120)
                     assert checked.returncode==0, 'offline account ownership check failed; inspect isolated runtime log'
-            if result.returncode == 0 and args.probe == 'cached-search' and args.cached_no_catalog and not args.cached_restore_catalog:
+            if result.returncode == 0 and args.probe == 'cached-search' and (
+                    args.cached_no_catalog or args.cached_newer_catalog) and not args.cached_restore_catalog:
                 server.shutdown();thread.join()
                 with (root / 'evidence/reopen.log').open('w') as out:
                     reopened=subprocess.run(['./luajit',str(REPO/'spec/koreader'/probe)],cwd=runtime,
                         env=environment | {'WEREAD_TEST_CACHED_REOPEN':'1'},stdout=out,stderr=subprocess.STDOUT,timeout=120)
                 assert reopened.returncode==0, 'offline downloaded chapter reopen failed; inspect isolated runtime log'
-                if not (args.cached_long_full or args.cached_damaged or args.cached_alternate_full):
+                if not (args.cached_long_full or args.cached_damaged or args.cached_alternate_full or args.cached_newer_catalog):
                     with (root / 'evidence/stale.log').open('w') as out:
                         stale=subprocess.run(['./luajit',str(REPO/'spec/koreader'/probe)],cwd=runtime,
                             env=environment | {'WEREAD_TEST_CACHED_STALE':'1'},stdout=out,stderr=subprocess.STDOUT,timeout=120)
@@ -574,7 +578,7 @@ def main():
                 marker=b'\nWEREAD_CACHED_SEARCH_UI='
                 assert raw.count(marker)==1, 'missing cached search result'
                 value=json.loads(raw.split(marker,1)[1].splitlines()[0])
-                unavailable = 0 if args.cached_no_catalog or args.cached_long_full else (
+                unavailable = 0 if args.cached_no_catalog or args.cached_long_full or args.cached_newer_catalog else (
                     LONG_CATALOG_SIZE-2 if args.search_long_catalog or args.cached_sparse_full else 1)
                 if args.cached_damaged == 'body' or args.cached_legacy_copies:
                     unavailable = 1
@@ -603,14 +607,14 @@ def main():
                     assert metrics['chapters']==LONG_CATALOG_SIZE and metrics['scans']==2
                     assert metrics['path_frames']==1 and 0<metrics['plan_bytes']<3_000_000, 'search plan retransmitted the EPUB paths'
                     print(json.dumps(metrics))
-                if args.cached_no_catalog:
+                if args.cached_no_catalog or args.cached_newer_catalog:
                     reopened=(root/'evidence/reopen.log').read_bytes()
                     marker=b'\nWEREAD_CACHED_SEARCH_REOPEN='
                     assert reopened.count(marker)==1 and b'[WeRead] forceRePaint failed:' not in reopened
                     value=json.loads(reopened.split(marker,1)[1].splitlines()[0])
                     assert value==dict(result='PASS',file_position=True,pending_preserved=True,
                                        legacy_copy=args.cached_legacy_copies), 'offline reopen result mismatch'
-                    if not (args.cached_long_full or args.cached_damaged or args.cached_alternate_full):
+                    if not (args.cached_long_full or args.cached_damaged or args.cached_alternate_full or args.cached_newer_catalog):
                         stale=(root/'evidence/stale.log').read_bytes();marker=b'\nWEREAD_CACHED_SEARCH_STALE='
                         assert stale.count(marker)==1 and b'[WeRead] forceRePaint failed:' not in stale
                         value=json.loads(stale.split(marker,1)[1].splitlines()[0])

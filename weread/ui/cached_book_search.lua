@@ -129,44 +129,41 @@ end
 
 local function queue(book,chapters,file,full,checkpoints,alternate_full)
     checkpoints=checkpoints or {}
-    if not chapters then
-        local keys,seen={},{}
-        for _,source in ipairs({type(book.cached_chapters)=='table' and book.cached_chapters or {},checkpoints}) do
-            for uid in pairs(source) do
-                uid=Access.book_id(uid)
-                if uid and not seen[uid] then
-                    keys[#keys+1]=uid;seen[uid]=true
-                    if #keys>Catalog.MAX_CHAPTERS then return nil end
-                end
+    local catalog=chapters or {}
+    local cached=type(book.cached_chapters)=='table' and book.cached_chapters or {}
+    local saved_keys,known={},{}
+    for _,chapter in ipairs(catalog) do known[chapter.chapterUid]=true end
+    local capacity=Catalog.MAX_CHAPTERS-#catalog
+    local incomplete
+    for _,source in ipairs({cached,checkpoints}) do
+        for key in pairs(source) do
+            local uid=Access.book_id(key)
+            if uid and not known[uid] then
+                if #saved_keys>=capacity then incomplete=true;break end
+                saved_keys[#saved_keys+1]=uid;known[uid]=true
             end
         end
-        table.sort(keys,function(a,b) return #a==#b and a<b or #a<#b end)
-        chapters={}
-        for _i,uid in ipairs(keys) do
-            local checkpoint=checkpoints[uid]
-            chapters[#chapters+1]={chapterUid=uid,title=checkpoint and checkpoint.title or _('Chapter')..' '..uid}
-        end
+        if incomplete then break end
     end
+    table.sort(saved_keys,function(a,b) return #a==#b and a<b or #a<#b end)
     local full_first=file==full
     full=nonempty_path(full)
     alternate_full=nonempty_path(alternate_full)
     if alternate_full==full then alternate_full=nil end
-    local current_only=#chapters==1 and nonempty_path(file) or nil
+    local current_only=(chapters and #catalog==1 or not chapters and #saved_keys==1) and nonempty_path(file) or nil
     local book_paths=full and {full} or {}
     if alternate_full then book_paths[#book_paths+1]=alternate_full end
     local result,missing={},0
-    local cached=book.cached_chapters
-    for _i,chapter in ipairs(chapters) do
-        local uid=chapter.chapterUid
+    local function add(uid,title,current_path,outside_catalog)
         local mapped,alternate=Access.cached_chapter_candidates(cached,uid)
         -- These lists are immutable. Most chapters only need the registered book copies.
         local paths=book_paths
-        if mapped or alternate or current_only and current_only~=full and current_only~=alternate_full then
+        if mapped or alternate or current_path and current_path~=full and current_path~=alternate_full then
             local first,second=mapped,full
             if full_first then first,second=full,mapped end
             local seen={}
             paths={}
-            for _,candidate in ipairs({first or false,second or false,current_only or false,alternate or false,alternate_full or false}) do
+            for _,candidate in ipairs({first or false,second or false,current_path or false,alternate or false,alternate_full or false}) do
                 if Search.valid_path(candidate) and not seen[candidate] then
                     paths[#paths+1]=candidate;seen[candidate]=true
                 end
@@ -176,12 +173,20 @@ local function queue(book,chapters,file,full,checkpoints,alternate_full)
         local saved=checkpoints[uid]
         if #paths>0 or saved then
             local checkpoint=saved and {kind=saved.kind,revision=saved.revision,index=saved.index,slot=saved.slot}
-            result[#result+1]={uid=uid,title=chapter.title,paths=paths,checkpoint=checkpoint}
+            result[#result+1]={uid=uid,title=title,paths=paths,checkpoint=checkpoint,outside_catalog=outside_catalog}
         else
             missing=missing+1
         end
     end
-    return result,missing,#chapters,full and book_paths
+    for _,chapter in ipairs(catalog) do add(chapter.chapterUid,chapter.title,current_only) end
+    local missing_catalog=missing
+    for _i,uid in ipairs(saved_keys) do
+        local checkpoint=checkpoints[uid]
+        add(uid,checkpoint and type(checkpoint.title)=='string' and checkpoint.title or _('Chapter')..' '..uid,
+            not chapters and current_only or nil,chapters and true or nil)
+    end
+    return {queue=result,missing=missing,missing_catalog=missing_catalog,total=#catalog+#saved_keys,
+        shared_paths=full and book_paths,discovery_incomplete=incomplete}
 end
 
 local render,start,download_missing,fetch_catalog
@@ -231,7 +236,7 @@ local function discovered_plan(owner,primary,alternate,full_stamp,alternate_stam
     local plan,known={},{}
     for _,entry in ipairs(owner.queue) do known[entry.uid]=entry end
     local title=_('Downloaded chapter %1')
-    local missing=owner.missing
+    local missing,missing_catalog=owner.missing,owner.missing_catalog
     local function append(entry,archive)
         local uid=entry and entry.uid or archive.uid
         local label=entry and entry.title
@@ -245,25 +250,25 @@ local function discovered_plan(owner,primary,alternate,full_stamp,alternate_stam
                     available=true;break
                 end
             end
-            if not available then missing=missing+1;return end
+            if not available then
+                missing=missing+1
+                if not entry.outside_catalog and owner.catalog then missing_catalog=missing_catalog+1 end
+                return
+            end
         end
         plan[#plan+1]={uid=uid,title=label,archive=archive,skip_full=skip_full,skip_alternate=skip_alternate}
     end
     local discovered=false
-    local incomplete=owner.discovery_incomplete==true
+    local incomplete=owner.discovery_incomplete==true or archive_incomplete==true
     if owner.catalog then
         for _,entry in ipairs(owner.queue) do append(entry,indexed[entry.uid]) end
-        if owner.catalog_from_download or owner.alternate_full then
-            incomplete=archive_incomplete
-            for _,row in ipairs(entries) do
-                if not known[row.uid] then
-                    if #plan+missing==Catalog.MAX_CHAPTERS then incomplete=true;break end
-                    append(nil,row)
-                end
+        for _,row in ipairs(entries) do
+            if not known[row.uid] then
+                if #plan+missing==Catalog.MAX_CHAPTERS then incomplete=true;break end
+                append(nil,row)
             end
         end
     else
-        incomplete=archive_incomplete
         local capacity=Catalog.MAX_CHAPTERS-#owner.queue
         for _,row in ipairs(entries) do
             local entry=known[row.uid]
@@ -276,7 +281,7 @@ local function discovered_plan(owner,primary,alternate,full_stamp,alternate_stam
         for _,entry in ipairs(owner.queue) do if not indexed[entry.uid] then append(entry) end end
     end
     return {queue=plan,full=owner.full,alternate_full=owner.alternate_full,
-        full_stamp=full_stamp,alternate_stamp=alternate_stamp,missing=missing,total=missing+#plan,
+        full_stamp=full_stamp,alternate_stamp=alternate_stamp,missing=missing,missing_catalog=missing_catalog,total=missing+#plan,
         discovered=discovered,discovery_incomplete=incomplete}
 end
 
@@ -367,7 +372,7 @@ render=function(host,owner)
         elseif native and native.unreadable then
             items[#items+1]={text=_('Could not check the saved E-Ink chapters.'),select_enabled=false}
         end
-        if (owner.finished or owner.limit) and owner.missing>0 and owner.catalog
+        if (owner.finished or owner.limit) and owner.missing_catalog>0 and owner.catalog
             and not owner.catalog_from_download and not owner.download then
             items[#items+1]={text=_('Download full book and search again'),callback=function()
                 if current(host,owner) and not owner.job and not owner.navigation and not owner.download then
@@ -375,7 +380,7 @@ render=function(host,owner)
                 end
             end}
         end
-        if (owner.finished or owner.limit) and (owner.catalog_missing or owner.catalog_from_download and owner.missing>0)
+        if (owner.finished or owner.limit) and (owner.catalog_missing or owner.catalog_from_download and owner.missing_catalog>0)
             and not owner.job and not owner.download then
             items[#items+1]={text=_('Fetch chapter list for this search'),callback=function()
                 if current(host,owner) and not owner.job and not owner.navigation and not owner.download then
@@ -542,7 +547,10 @@ local function accept_scan(owner,result,request)
     append_hits(owner,result.hits)
     if result.missing or result.complete then
         owner.checked=owner.checked+1
-        if result.missing then owner.missing=owner.missing+1 end
+        if result.missing then
+            owner.missing=owner.missing+1
+            if owner.catalog and not chapter.outside_catalog then owner.missing_catalog=owner.missing_catalog+1 end
+        end
         owner.index=owner.index+1;owner.from=1;owner.capture_id=nil
     else owner.from=result.next_byte;owner.capture_id=result.capture_id end
     return true
@@ -564,7 +572,7 @@ local function prepare_plan(host,owner,job)
         local result=finish(success)
         if not result and owner.native then
             owner.queue,owner.catalog_missing,owner.regular_unreadable={},true,true
-            owner.missing,owner.total=0,0
+            owner.missing,owner.missing_catalog,owner.total=0,0,0
             start(host,owner,job)
             return
         elseif not result or not result.queue then
@@ -572,11 +580,11 @@ local function prepare_plan(host,owner,job)
         end
         owner.queue,owner.titles,owner.catalog=result.queue,result.titles,result.chapters
         owner.full,owner.alternate_full=result.full,result.alternate_full
-        owner.missing,owner.total=result.missing,result.total
+        owner.missing,owner.missing_catalog,owner.total=result.missing,result.missing_catalog,result.total
         owner.catalog_missing=not owner.catalog
         owner.catalog_from_download=result.catalog_from_download
-        owner.discovery_pending=owner.full~=nil and (owner.alternate_full~=nil or owner.catalog_missing or owner.catalog_from_download
-            or #owner.queue>M.MAX_SCANS_PER_WORKER)
+        owner.discovery_pending=owner.full~=nil
+        owner.discovery_incomplete=result.discovery_incomplete
         owner.initial_catalog=nil
         start(host,owner,job)
     end
@@ -612,12 +620,10 @@ local function prepare_plan(host,owner,job)
         local file=owner.file
         if owner.native_entry then file=nil end
         if alternate_full and file==alternate_full then full,alternate_full=alternate_full,full end
-        local entries,missing,total,shared_paths=queue(book,chapters,file,full,checkpoints,alternate_full)
-        if entries then
-            Transfer.write(host.client,{chapters=chapters,queue=entries,full=full,alternate_full=alternate_full,
-                missing=missing,total=total,shared_paths=shared_paths,
-                catalog_from_download=from_download or nil},send)
-        end
+        local plan=queue(book,chapters,file,full,checkpoints,alternate_full)
+        plan.chapters,plan.full,plan.alternate_full=chapters,full,alternate_full
+        plan.catalog_from_download=from_download or nil
+        Transfer.write(host.client,plan,send)
     end,receive,complete)
     if not called or not started then complete(false);return false end
     return true
@@ -678,14 +684,15 @@ start=function(host,owner,job)
                 if not current(host,owner) then M.cancel(host);return end
                 local plan=finish(success)
                 if plan and plan.full==owner.full and plan.alternate_full==owner.alternate_full
-                    and plan.missing>=owner.missing and plan.missing<=owner.missing+#previous and plan.total>=owner.total then
+                    and plan.missing>=owner.missing and plan.missing<=owner.missing+#previous and plan.total>=owner.total
+                    and plan.missing_catalog>=owner.missing_catalog then
                     if (not plan.full_stamp or stamp(plan.full)==plan.full_stamp)
                         and (not plan.alternate_stamp or stamp(plan.alternate_full)==plan.alternate_stamp) then
                         owner.queue,owner.titles,owner.total=plan.queue,plan.titles,plan.total
-                        owner.missing=plan.missing
+                        owner.missing,owner.missing_catalog=plan.missing,plan.missing_catalog
                         owner.discovered,owner.discovery_incomplete=plan.discovered,plan.discovery_incomplete
                     else owner.source_changed=true end
-                elseif owner.catalog_missing or owner.catalog_from_download or owner.alternate_full then
+                else
                     owner.discovery_incomplete=true
                 end
                 owner.discovery_pending=false
@@ -815,13 +822,13 @@ fetch_catalog=function(host,owner)
         end
         if not current(host,owner) then M.cancel(host);return end
         local book=host.settings:get_book(owner.id)
-        local entries,missing,total
+        local plan
         if type(book)=='table' then
             local checkpoints={}
             for _,entry in ipairs(owner.queue or {}) do checkpoints[entry.uid]=entry.checkpoint end
-            entries,missing,total=queue(book,chapters,owner.file,owner.full,checkpoints,owner.alternate_full)
+            plan=queue(book,chapters,owner.file,owner.full,checkpoints,owner.alternate_full)
         end
-        local saved=entries and pcall(function()
+        local saved=plan and pcall(function()
             local Content=require('weread.lib.content')
             local encoded=assert(Content.encode_catalog_cache(host.client,chapters))
             assert(host.library_db:putChapters(owner.id,chapters,encoded))
@@ -833,9 +840,9 @@ fetch_catalog=function(host,owner)
         end
         stop(host,owner)
         owner.catalog,owner.catalog_missing,owner.catalog_from_download=chapters,false,nil
-        owner.discovery_pending=owner.full~=nil and (owner.alternate_full~=nil or #entries>M.MAX_SCANS_PER_WORKER)
-        owner.discovery_incomplete,owner.discovered=false,false
-        owner.queue,owner.missing,owner.total=entries,missing,total
+        owner.discovery_pending=owner.full~=nil
+        owner.discovery_incomplete,owner.discovered=plan.discovery_incomplete,false
+        owner.queue,owner.missing,owner.missing_catalog,owner.total=plan.queue,plan.missing,plan.missing_catalog,plan.total
         owner.index,owner.from,owner.checked,owner.unresolved=1,1,0,0
         owner.capture_id,owner.source_changed=nil,nil
         owner.finished,owner.limit,owner.value,owner.titles=false,false,{},{}
@@ -843,7 +850,7 @@ fetch_catalog=function(host,owner)
         owner.next_batch=nil
         owner.regular_unreadable=nil
         reset_native(owner)
-        for _i,entry in ipairs(entries) do owner.titles[entry.uid]=entry.title end
+        for _,entry in ipairs(plan.queue) do owner.titles[entry.uid]=entry.title end
         render(host,owner);start(host,owner)
     end)
     if not called or not started then stop(host,owner);render(host,owner);host:showInfo(_("Could not load this book's chapter list.")) end
@@ -867,7 +874,8 @@ local function safe_destination(path,opened)
 end
 
 download_missing=function(host,owner)
-    if not current(host,owner) or not owner.catalog or owner.catalog_from_download or owner.download then return end
+    if not current(host,owner) or not owner.catalog or owner.catalog_from_download or owner.download
+        or owner.missing_catalog==0 then return end
     if not NetworkLink.available(host) then host:showOffline(_('Download full book'));return end
     local download={};owner.download=download
     local confirm
@@ -901,15 +909,18 @@ download_missing=function(host,owner)
                     if owner.download~=download or not current(host,owner) then return end
                     owner.download=nil
                     local latest=host.settings:get_book(owner.id)
-                    local entries,missing,total,alternate_full
+                    local plan,alternate_full
                     if type(latest)=='table' then
                         local legacy=latest.cached_file
                         if legacy~=path and (legacy==owner.alternate_full or legacy==owner.full) then alternate_full=legacy end
-                        entries,missing,total=queue(latest,owner.catalog,path,path,nil,alternate_full)
+                        local checkpoints={}
+                        for _,entry in ipairs(owner.queue) do checkpoints[entry.uid]=entry.checkpoint end
+                        plan=queue(latest,owner.catalog,path,path,checkpoints,alternate_full)
                     end
-                    if not entries then host:showInfo(_('Could not search downloaded chapters.'));return end
-                    owner.queue,owner.missing,owner.total=entries,missing,total
-                    owner.discovery_pending=alternate_full~=nil or #entries>M.MAX_SCANS_PER_WORKER
+                    if not plan then host:showInfo(_('Could not search downloaded chapters.'));return end
+                    owner.queue,owner.missing,owner.missing_catalog,owner.total=plan.queue,plan.missing,plan.missing_catalog,plan.total
+                    owner.discovery_pending=alternate_full~=nil or #plan.queue>M.MAX_SCANS_PER_WORKER
+                    owner.discovery_incomplete,owner.discovered=plan.discovery_incomplete,false
                     owner.full,owner.alternate_full=path,alternate_full
                     owner.index,owner.from,owner.checked,owner.unresolved=1,1,0,0
                     owner.capture_id,owner.source_changed=nil,nil
@@ -918,7 +929,7 @@ download_missing=function(host,owner)
                     owner.next_batch=nil
                     owner.regular_unreadable=nil
                     reset_native(owner)
-                    for _i,entry in ipairs(entries) do owner.titles[entry.uid]=entry.title end
+                    for _,entry in ipairs(plan.queue) do owner.titles[entry.uid]=entry.title end
                     render(host,owner);start(host,owner)
                 end
                 owner.task=task;UI:scheduleIn(.1,task)

@@ -77,6 +77,14 @@ assert(table.concat(shared_plan.queue[3].paths,',')=='/book.epub,/backup.epub')
 assert(table.concat(shared_plan.queue[2].paths,',')=='/local.epub,/book.epub,/backup.epub')
 assert(shared_plan.queue[3].checkpoint==entries[1].checkpoint)
 
+local archived_payload={chapters={{chapterUid='1',title='Current'}},missing=1,missing_catalog=0,total=3,
+    queue={{uid='1',title='Current',paths={'/one.epub'}},
+        {uid='2',title='Saved old chapter',paths={'/previous.epub'}}}}
+local archived=read(write(archived_payload),7)
+assert(archived.missing==1 and archived.missing_catalog==0 and #archived.chapters==1
+    and not archived.queue[1].outside_catalog and archived.queue[2].outside_catalog
+    and archived.queue[2].title=='Saved old chapter' and archived.queue[2].paths[1]=='/previous.epub')
+
 local previous={{uid='1',title='Old chapter',paths={'/legacy.epub'},checkpoint=entries[1].checkpoint}}
 local discovered={queue={{uid='1',title='Old chapter',archive={uid='1'}},
     {uid='2',title='New chapter',archive={uid='2'}}},
@@ -84,6 +92,7 @@ local discovered={queue={{uid='1',title='Old chapter',archive={uid='1'}},
 local restored=read(write(discovered,previous),3,previous)
 assert(restored.discovered and restored.queue[1].archive.uid=='1' and restored.queue[1].paths==previous[1].paths)
 assert(restored.queue[2].title=='New chapter' and restored.queue[2].paths[1]=='/book.epub')
+assert(not restored.queue[1].outside_catalog and restored.queue[2].outside_catalog)
 
 local copies={{uid='1',title='Mapped',paths={'/chapter.epub','/book.epub','/backup.epub'}}}
 local alternate={queue={{uid='1',title='Mapped',archive={uid='1',copy=2}},

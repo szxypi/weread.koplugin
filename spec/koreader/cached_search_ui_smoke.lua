@@ -4,6 +4,7 @@ io.stdout:setvbuf('no')
 local home,evidence=assert(os.getenv('KO_HOME')),assert(os.getenv('WEREAD_EVIDENCE'))
 local signed_out=os.getenv('WEREAD_TEST_CACHED_SIGNED_OUT')=='1'
 local no_catalog=os.getenv('WEREAD_TEST_CACHED_NO_CATALOG')=='1'
+local newer_catalog=os.getenv('WEREAD_TEST_CACHED_NEWER_CATALOG')=='1'
 local full=os.getenv('WEREAD_TEST_CACHED_FULL')=='1'
 local alternate_full=os.getenv('WEREAD_TEST_CACHED_ALTERNATE_FULL')=='1'
 local incomplete=os.getenv('WEREAD_TEST_CACHED_INCOMPLETE')=='1'
@@ -360,8 +361,13 @@ if full then
     end
     if not dual then book.cached_chapters={} end
 end
-if no_catalog then
-    book.chapters=nil
+if newer_catalog then
+    chapters={chapters[1]}
+    book.chapters=chapters
+    book.bookVersion=8
+end
+if no_catalog or newer_catalog then
+    if no_catalog then book.chapters=nil end
     book.last_local_position={book_id=book_id,chapter_uid='1',chapter_offset=19,percent=12}
     book.pending_upload_position={book_id=book_id,chapter_uid='1',chapter_offset=19,percent=12}
     book.pending_upload_reason='synthetic_pending'
@@ -574,7 +580,7 @@ local search_ms=math.floor((socket.gettime()-search_start)*1000+.5)
 Client.json_decode=decode
 owner.menu.switchItemTable=switch_items
 local count=dense_chapters and 92 or incomplete and 1 or 2
-local unavailable=(no_catalog or long_full) and 0 or #chapters-2
+local unavailable=(no_catalog or long_full or newer_catalog) and 0 or #chapters-2
 local checked=long_full or dense_chapters or (limit_test and 1 or count)
 if legacy_copies then unavailable=1 end
 if damage=='body' then unavailable,checked=1,3 end
@@ -719,7 +725,11 @@ if restore_catalog then
         missing=total-2,pending_preserved=true}))
     os.exit(0)
 end
-if alternate_full then
+if newer_catalog then
+    assert(owner.catalog and #owner.catalog==1 and owner.catalog[1].chapterUid=='1'
+        and owner.queue[2].uid==second_uid and owner.queue[2].outside_catalog
+        and owner.value[2].chapter_uid==second_uid,'updated catalog hid a chapter with a local source')
+elseif alternate_full then
     local ids={}
     for _,hit in ipairs(owner.value) do
         assert(not ids[hit.chapter_uid],'overlapping copies yielded duplicate search hits')
@@ -768,7 +778,7 @@ if signed_out then
 end
 assert(reader.document:isXPointerInCurrentPage(assert(plugin.progress_sync.source_anchor).xpointer))
 assert(not plugin.progress_sync.verified and not plugin.read_report.job)
-if no_catalog then
+if no_catalog or newer_catalog then
     assert(plugin.progress_sync.file_resume and plugin.progress_sync.file_resume.local_only)
     local saved=assert(plugin.settings:get_book(book_id))
     assert(saved.pending_upload_position.chapter_uid=='1' and saved.pending_upload_position.chapter_offset==19
