@@ -3068,7 +3068,7 @@ function M:showChapterList(book, on_close, on_unavailable)
                 catalog_index = index,
             }
         end
-        return {rows = rows, filter = ChapterSearch.title_filter(rows), layout = {}, recovered = saved_text~=nil,
+        return {rows = rows, filter = ChapterSearch.title_filter(rows), layout = {fixed_width=true}, recovered = saved_text~=nil,
             scan_standard=scan_chapter_downloads(self,book,chapters)}
     end
     local function showCatalog(chapters, old_view, catalog, position)

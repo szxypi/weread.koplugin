@@ -199,8 +199,8 @@ local original_view=host._chapter_list_view
 original_view:onCloseWidget()
 expect(cancelled_view==original_view,'closing chapter view immediately cancels its pending refresh')
 original_view._catalog_closed=nil
-expect(catalog_view_data.title == "Book" and #catalog_view_data.chapters == 7,
-    "chapter catalog view receives the title and all chapters")
+expect(catalog_view_data.title == "Book" and #catalog_view_data.chapters == 7 and catalog_view_data.chapter_layout.fixed_width,
+    "chapter catalog view receives the title and all chapters with a fixed row width")
 expect(catalog_view_data.chapters[1].status == "100 words",
     "chapter catalog preserves the right-side word-count status")
 expect(type(catalog_view_callbacks.on_refresh) == "function"

@@ -50,7 +50,11 @@ local function chapter_frame(self)
     local padding = Size.padding.large
     local inner_width = self.width - 2 * padding
     local face = Font:getFace("cfont", 20)
-    local right = TextWidget:new{ text = self.status, face = face }
+    local layout = self.show_parent and self.show_parent.chapter_layout
+    local right = TextWidget:new{
+        text = self.status, face = face,
+        max_width = layout and layout.fixed_width and math.max(1, math.floor(inner_width / 2)) or nil,
+    }
     local right_width = right:getSize().w
     local gap = Size.padding.large
     local left = TextWidget:new{
@@ -229,6 +233,7 @@ function ChapterListView:content()
     end
     local title_meter, status_meter
     local status_widths = {}
+    local fixed_width = layout and layout.fixed_width
     -- The divider has no per-row state. The group's offsets position each copy.
     local divider = HorizontalGroup:new{
         HorizontalSpan:new{ width = padding },
@@ -241,8 +246,8 @@ function ChapterListView:content()
     local row_stride = height + divider:getSize().h
     for _i, chapter in ipairs(self.chapters or {}) do
         local index = chapter.catalog_index
-        local widths = layout and index and (chapter.numbered and layout.numbered_widths or layout.widths)
-        local width = widths and widths[index]
+        local widths = not fixed_width and layout and index and (chapter.numbered and layout.numbered_widths or layout.widths)
+        local width = fixed_width and self.list_width or widths and widths[index]
         if not width then
             title_meter = title_meter or TextWidget:new{ text = "", face = face }
             status_meter = status_meter or TextWidget:new{ text = "", face = face }
@@ -321,7 +326,7 @@ function ChapterListView:cancelChapterStatusUpdate()
     if not check then return end
     self._chapter_status_update=nil
     UIManager:unschedule(check.advance)
-    check.meter:free()
+    if check.meter then check.meter:free() end
 end
 
 function ChapterListView:updateChapterStatuses(changed,on_complete)
@@ -339,15 +344,21 @@ function ChapterListView:updateChapterStatuses(changed,on_complete)
     end
     if #indices==0 then return true end
 
-    local face=Font:getFace('cfont',20)
-    local check={changed=changed,face=face,widths={},meter=TextWidget:new{text='',face=face}}
+    local check={changed=changed}
+    if not (self.chapter_layout and self.chapter_layout.fixed_width) then
+        check.face=Font:getFace('cfont',20)
+        check.widths={}
+        check.meter=TextWidget:new{text='',face=check.face}
+    end
     -- A width change requires a new layout. Check every affected row before
     -- applying any status so the directory needs at most one redraw.
     if not on_complete or #indices<=64 then
-        for _,index in ipairs(indices) do
-            if not status_width_matches(self,check,index) then check.meter:free();return false end
+        if check.meter then
+            for _,index in ipairs(indices) do
+                if not status_width_matches(self,check,index) then check.meter:free();return false end
+            end
+            check.meter:free()
         end
-        check.meter:free()
         apply_statuses(self,changed,indices)
         return true
     end
@@ -361,6 +372,7 @@ function ChapterListView:updateChapterStatuses(changed,on_complete)
     end
     check.advance=function()
         if self._chapter_status_update~=check then return end
+        if not check.meter then finish(true);return end
         local deadline=Time.to_s(Time.monotonic())+.012
         local last=math.min(#indices,cursor+127)
         for step=cursor,last do

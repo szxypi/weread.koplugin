@@ -10,6 +10,7 @@ local function check_filter_yield(chapter_count)
     local Search=require('weread.ui.chapter_search')
     local UI=require('ui/uimanager')
     local socket=require('socket')
+    local TextWidget=require('ui/widget/textwidget')
     local chapters={}
     for index=1,chapter_count do
         chapters[index]={chapterUid=tostring(index),title=string.rep('离线目录验证 ÉLAN ',8)..index,wordCount=index*17}
@@ -24,9 +25,21 @@ local function check_filter_yield(chapter_count)
         openChapter=function(_,_,chapter,_,options)
             assert(options.background and options.owner);selected=chapter
         end}
+    local set_text=TextWidget.setText
+    local opening_measurements=0
+    TextWidget.setText=function(widget,...)
+        opening_measurements=opening_measurements+1
+        return set_text(widget,...)
+    end
+    local opening_started=os.clock()
     Library.showChapterList(host,{book_id='123',title='Synthetic offline catalog'})
     local original=assert(host._chapter_list_view)
     UI:forceRePaint()
+    local opening_cpu=(os.clock()-opening_started)*1000
+    TextWidget.setText=set_text
+    local screenshots=os.getenv('WEREAD_CHAPTER_SHOTS')
+    local screen=require('device').screen
+    if screenshots then screen:shot(screenshots..'/catalog-opened.png') end
     local middle=math.floor(chapter_count/2)
     original:moveFocusTo(1,1,require('ui/widget/focusmanager').FORCED_FOCUS)
     original:moveFocusTo(1,middle+1,require('ui/widget/focusmanager').FORCED_FOCUS)
@@ -72,8 +85,7 @@ local function check_filter_yield(chapter_count)
     assert(#restored.chapters==chapter_count and restored:browsingPosition().offset.y==position.offset.y
         and restored:getFocusItem()==restored._chapter_rows[middle] and reads==1)
     local Factory=require('weread.ui.chapter_list_view')
-    local TextWidget=require('ui/widget/textwidget')
-    local set_text,show=TextWidget.setText,Factory.show
+    local show=Factory.show
     local measurements,layout_measurements,layout_cpu=0,0,0
     TextWidget.setText=function(self,...)
         measurements=measurements+1
@@ -91,8 +103,6 @@ local function check_filter_yield(chapter_count)
     local broad=assert(host._chapter_list_view)
     assert(#broad.chapters==chapter_count-2 and broad.chapters[#broad.chapters].source==chapters[chapter_count-2])
     UI:forceRePaint()
-    local screenshots=os.getenv('WEREAD_CHAPTER_SHOTS')
-    local screen=require('device').screen
     if screenshots then screen:shot(screenshots..'/filter-results.png') end
     local broad_measurements,broad_cpu=layout_measurements,layout_cpu
     submit(broad,'')
@@ -102,8 +112,22 @@ local function check_filter_yield(chapter_count)
     if screenshots then screen:shot(screenshots..'/filter-cleared.png') end
     local clear_measurements,clear_cpu=layout_measurements,layout_cpu
     TextWidget.setText,Factory.show=set_text,show
-    if restored.chapter_layout then
-        local layout=restored.chapter_layout
+    local layout=restored.chapter_layout
+    if layout and layout.fixed_width then
+        assert(opening_measurements<64 and not next(layout.widths) and not next(layout.numbered_widths),
+            'opening the fixed catalog measured offscreen text')
+        assert(restored:updateChapterStatuses({[chapters[chapter_count]]=require('weread.lib.i18n').tr('Cached')}))
+        submit(restored,'EXACT duplicate');wait_filter()
+        filtered=assert(host._chapter_list_view)
+        local last=filtered._chapter_rows[2]
+        assert(last.dimen.w==filtered.list_width and last.status==require('weread.lib.i18n').tr('Cached'))
+        assert(filtered:updateChapterStatuses({[chapters[chapter_count]]=string.rep('宽',255)}))
+        UI:forceRePaint()
+        local status=assert(last.frame)[1][3]
+        assert(status:isTruncated() and status:getWidth()<=filtered.list_width/2
+            and last.frame:getSize().w==filtered.list_width,'an oversized status exceeded the fixed row')
+        UI:close(filtered)
+    elseif layout then
         assert(layout.widths[middle] and layout.widths[1] and layout.numbered_widths[chapter_count],
             'catalog did not retain both numbered and unnumbered widths')
         assert(restored:updateChapterStatuses({[chapters[chapter_count]]=require('weread.lib.i18n').tr('Cached')}))
@@ -116,6 +140,7 @@ local function check_filter_yield(chapter_count)
         UI:close(filtered)
     else UI:close(restored) end
     return {heartbeat=true,cancelled=true,duplicate_order=true,focus_restored=true,catalog_reads=reads,
+        opening_cpu_ms=opening_cpu,opening_measurements=opening_measurements,
         first_submit_cpu_ms=first_cpu,next_submit_cpu_ms=query_cpu,broad_layout_cpu_ms=broad_cpu,clear_layout_cpu_ms=clear_cpu,
         broad_measurements=broad_measurements,clear_measurements=clear_measurements}
 end
