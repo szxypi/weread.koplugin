@@ -2,6 +2,10 @@
 local Model=require('weread.lib.mp_download_recovery')
 local Content=require('weread.lib.content')
 local Identity=require('weread.lib.mp_cache_identity')
+local ChapterSearch=require('weread.ui.chapter_search')
+local Popup=require('weread.ui.shelf_popup')
+local Query=require('weread.lib.search_query')
+local Text=require('weread.lib.utf8_text')
 local UIManager=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
@@ -35,10 +39,13 @@ local function scope(host,book)
         session=host._reader_session_gen or false,cache=host.settings.cache_dir or false,record=record and record.cache_dir or false,
         root=Content.book_resolved_dir(host.settings,book.book_id or book.bookId,book)}
 end
+local function scope_matches(host,book,owner)
+    local now=scope(host,book)
+    for key,value in pairs(owner) do if now[key]~=value then return false end end
+    return true
+end
 local function same_scope(host,job)
-    local now=scope(host,job.book)
-    for key,value in pairs(job.owner) do if now[key]~=value then return false end end
-    return Identity.key(job.book,job.article)==job.key
+    return scope_matches(host,job.book,job.owner) and Identity.key(job.book,job.article)==job.key
 end
 local function current(host,job) return host.mp_recovery_job==job and same_scope(host,job) end
 function M.cancel(host)
@@ -163,18 +170,94 @@ function M.show(host,book,article)
 end
 function M.list(host,book,articles)
     host:closeWeReadUI()
-    local owner={book=book,article={},owner=scope(host,book)};local rows,menu,seen={},nil,{}
+    local owner=scope(host,book)
+    local settings,library=host.settings,host.library_db
+    local auth_epoch=settings:get('auth_epoch',0)
+    local entries,seen={},{}
     for index,article in ipairs(articles or {}) do
         if index>1000 then break end
         local key=Identity.key(book,article)
         if key and not seen[key] then
-            seen[key]=true;rows[#rows+1]={text=article.title or _('Article'),callback=function()
-                if host._mp_recovery_picker~=menu then return end
-                local now=scope(host,book);for k,v in pairs(owner.owner) do if now[k]~=v then return end end
-                M.show(host,book,article)
-            end}
+            seen[key]=true
+            local title=type(article.title)=='string' and article.title~='' and article.title or _('Article')
+            entries[#entries+1]={title=title,article=article,key=key}
         end
     end
-    menu=host:showList(_('Choose an article to inspect'),rows,_('No articles.'));own(host,'_mp_recovery_picker',menu)
+    local menu,unfiltered
+    local query=''
+    local filter=ChapterSearch.title_filter(entries)
+    local function picker_current()
+        return menu and host._mp_recovery_picker==menu and not menu._shelf_closed and not host._weread_suspended
+            and host.settings==settings and host.library_db==library and settings:get('auth_epoch',0)==auth_epoch
+            and scope_matches(host,book,owner)
+    end
+    local function rows(matches)
+        local items={}
+        for index=1,#(matches or entries) do
+            local entry=entries[matches and matches[index] or index]
+            items[index]={text=entry.title,recovery_article=entry,recovery_index=index}
+        end
+        if matches and #items==0 then items[1]={text=_('No matching articles.'),select_enabled=false} end
+        return items
+    end
+    menu=host:showList(_('Choose an article to inspect'),rows(),_('No articles.'),{
+        left_icon='appbar.search',subtitle='',on_choice=function(item)
+            local index=item.recovery_index
+            if not picker_current() or menu._shelf_popup or host.busy_message or not index
+                or menu.item_table[index]~=item or menu:getPageNumber(index)~=menu.page then return end
+            local entry=item.recovery_article
+            if Identity.key(book,entry.article)==entry.key then M.show(host,book,entry.article) end
+        end,
+    })
+    if not menu then return end
+    own(host,'_mp_recovery_picker',menu)
+    local function apply_search(value,matches)
+        if query=='' then
+            local focus=menu:getFocusItem()
+            unfiltered={first=menu:getFirstVisibleItemIndex(),focus=focus and focus.entry and focus.idx}
+        end
+        query=value
+        local position=query=='' and unfiltered or nil
+        if position then unfiltered=nil end
+        menu.subtitle=query~='' and T(_('Search: %1'),query) or ''
+        menu.itemnumber=position and position.focus
+        menu:switchItemTable(nil,rows(matches),position and (position.focus or position.first),nil,menu.subtitle)
+        menu.itemnumber=nil
+    end
+    local function prompt()
+        if not picker_current() or menu._shelf_popup or host.busy_message then return true end
+        local dialog
+        local function submit(value)
+            if not picker_current() or not Popup.current(menu,dialog) then return end
+            local text=Query.trim(value)
+            if not Text.valid(text,1024,true) then host:showInfo(_('Search text is too long or invalid.'));return end
+            Popup.close(menu)
+            if text==query then ChapterSearch.cancel(host,menu);return end
+            ChapterSearch.submit(host,menu,text,picker_current,filter,apply_search,
+                _('Finding article titles…\nTap or press a key to cancel.'))
+        end
+        dialog=require('ui/widget/inputdialog'):new{title=_('Find article titles'),input=query,input_type='text',buttons={{
+            {text=_('Clear'),enabled=query~='',callback=function() submit('') end},
+            {text=_('Search'),is_enter_default=true,callback=function() submit(dialog:getInputText()) end},
+            {text=_('Cancel'),id='close',callback=function()
+                if Popup.current(menu,dialog) then Popup.close(menu) end
+            end},
+        }}}
+        Popup.show(menu,dialog,function(widget) host:showInputDialog(widget) end)
+        return true
+    end
+    menu.onLeftButtonTap=prompt
+    menu.onRepairArticleSearch=prompt
+    if menu.key_events then
+        menu.key_events.LeftButtonTap=nil
+        menu.key_events.RepairArticleSearch={{'Menu'}}
+    end
+    local on_close=menu.onCloseWidget
+    menu.onCloseWidget=function(instance,...)
+        instance._shelf_closed=true
+        ChapterSearch.cancel(host,instance)
+        Popup.close(instance)
+        return on_close(instance,...)
+    end
 end
 return M

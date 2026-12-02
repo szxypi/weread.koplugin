@@ -55,6 +55,35 @@ return function(host,mode,pump,evidence)
         menu=assert(host._discovery_menu);assert(#menu.item_table==2 and #H.list(host).entries==1,'removal failed')
         menu:onMenuSelect(menu.item_table[2]);confirm=assert(UI:getTopmostVisibleWidget());confirm.ok_callback()
         assert(#H.list(host).entries==0,'clear failed')
+
+        local per_page=G_reader_settings:readSetting('items_per_page')
+        G_reader_settings:saveSetting('items_per_page',7)
+        for index=H.LIMIT,1,-1 do assert(H.record(host,'分页合成查询 '..index,false)) end
+        _,menu=open_recent();menu:onGotoPage(2)
+        local index=menu:getFirstVisibleItemIndex()+1
+        local removed,successor=menu.item_table[index],menu.item_table[index+1]
+        menu:onMenuHold(removed);confirm=assert(UI:getTopmostVisibleWidget());confirm.ok_callback()
+        local focus=assert(menu:getFocusItem())
+        assert(host._discovery_menu==menu and menu.page==2 and focus.idx==index
+            and focus.entry.text==successor.text and #H.list(host).entries==H.LIMIT-1,
+            'deep history deletion lost the current page or neighboring term')
+        menu:onMenuSelect(removed);removed.callback();menu:onMenuHold(menu.item_table[1])
+        menu:onMenuSelect(menu.item_table[#menu.item_table])
+        assert(host._discovery_menu==menu and not menu._shelf_popup,
+            'hidden or stale history action triggered a search or confirmation')
+        menu:onMenuHold(focus.entry);confirm=assert(UI:getTopmostVisibleWidget())
+        assert(H.record(host,successor.text,true),'could not seed a concurrent public search')
+        confirm.ok_callback()
+        focus=assert(menu:getFocusItem())
+        assert(menu.page==2 and focus.idx==index+1 and focus.entry.text==successor.text
+            and not H.list(host).entries[focus.idx].public and #H.list(host).entries==H.LIMIT,
+            'concurrent refresh focused the wrong search mode or lost an entry')
+        menu:onMenuHold(focus.entry);confirm=assert(UI:getTopmostVisibleWidget())
+        Popup.close(host.shelf_view);confirm.ok_callback()
+        assert(not host._discovery_menu and not menu._shelf_popup and #H.list(host).entries==H.LIMIT,
+            'closed history confirmation changed stored terms')
+        if per_page==nil then G_reader_settings:delSetting('items_per_page')
+        else G_reader_settings:saveSetting('items_per_page',per_page) end
     end
     host:closeWeReadUI();host.discovery_state=nil;host.showInfo=show_info
     if keyboard_setting==nil then G_reader_settings:delSetting('virtual_keyboard_enabled')

@@ -63,7 +63,7 @@ function M.cancel(host, view)
     if job.busy and host.busy_message == job.busy then host:closeBusy() end
 end
 
-function M.submit(host, view, query, current, filter, apply)
+function M.submit(host, view, query, current, filter, apply, progress_text)
     if host._weread_suspended or not current() then return end
     M.cancel(host)
     local scan = filter(query, true)
@@ -98,7 +98,7 @@ function M.submit(host, view, query, current, filter, apply)
     end
     job.notice = function()
         if not live() or host.busy_message or view._shelf_popup then return end
-        host:showBusy(_("Finding chapters…\nTap or press a key to cancel."), function()
+        host:showBusy(progress_text or _("Finding chapters…\nTap or press a key to cancel."), function()
             if host._chapter_title_search == job then M.cancel(host, view) end
         end)
         job.busy = host.busy_message

@@ -2223,6 +2223,7 @@ local zh = {
     ["Could not check downloaded articles. Try again."] = "无法检查已下载文章，请重试。",
     ["Checking downloaded articles…\nTap or press a key to cancel."] = "正在检查已下载文章…\n轻触屏幕或按键取消。",
     ["Find article titles"] = "查找文章标题",
+    ["Finding article titles…\nTap or press a key to cancel."] = "正在查找文章标题…\n轻触屏幕或按键取消。",
     ["Clear title search"] = "清除标题搜索",
     ["No matching articles."] = "没有匹配的文章。",
     ["No downloaded articles."] = "没有已下载的文章。",

@@ -8,7 +8,7 @@ return function(plugin,count,flush,home,pump)
     local Versions=require('weread.lib.mp_cache_versions');local tr=require('weread.lib.i18n').tr
     local settings,client=plugin.settings,plugin.client;local parent_pid=tonumber(ffi.C.getpid())
     local book={book_id='MP_WXS_900086',title='合成暂存修复',cache_dir=settings.data_dir..'/mp-recovery',progress=.35,pending_upload_position={offset=19}}
-    local article={reviewId='recovery-fixture',title='暂存修复测试文章'};book.mp_articles={article}
+    local article={reviewId='recovery-fixture',title='暂存修复测试文章 CAFÉ'};book.mp_articles={article}
     local books=settings:get('books',{});books[book.book_id]=book;settings:set('books',books);settings:flush()
     local key=assert(Identity.key(book,article));local base=assert(Identity.prepare(book.cache_dir,key));local parent=base:match('^(.*)/[^/]+$')
     local function read(path) local file=assert(io.open(path,'rb'));local raw=file:read('*a');file:close();return raw end
@@ -63,8 +63,81 @@ return function(plugin,count,flush,home,pump)
     UIManager:forceRePaint();Screen:shot(home..'/../evidence/mp-recovery-active.png')
     assert(lfs.attributes(pending,'mode')=='directory' and read(receipt):find(key,1,true),'active inspection touched temporary data')
     writer:cancel();pump(function() return writer.runner.done(pid) end)
-    inspect();assert(row('Interrupted download'),'reaped writer did not become an owned interrupted download')
-    row('Interrupted download').callback();local dialog=assert(plugin._mp_recovery_confirmation)
+    local catalog={}
+    for index=1,1001 do catalog[index]={reviewId='repair-picker-'..index,title='合成文章 '..index} end
+    catalog[2]={reviewId=catalog[1].reviewId,title='重复身份文章'}
+    catalog[3]={title='没有身份的文章'}
+    catalog[95]=article
+    catalog[1001].title='超出范围文章'
+    Recovery.list(plugin,book,catalog)
+    local picker=assert(plugin._mp_recovery_picker)
+    local original=picker.item_table
+    assert(#original==998 and original[93].text==article.title,'repair picker lost its identity and size limits')
+    picker.itemnumber=93;picker:switchItemTable(nil,nil,93);picker.itemnumber=nil
+    local original_page,original_focus=picker.page,picker:getFocusItem().idx
+    assert(original_page>1 and original_focus==93)
+    picker:onMenuSelect(original[1])
+    assert(not plugin.mp_recovery_job,'hidden original row started inspection')
+    local function prompt()
+        assert(picker:onLeftButtonTap(),'repair picker has no title search')
+        return assert(picker._shelf_popup)
+    end
+    local function press(dialog,label)
+        for _,line in ipairs(dialog.buttons) do
+            for _,button in ipairs(line) do
+                if button.text==tr(label) then button.callback();return end
+            end
+        end
+        error('missing repair search control')
+    end
+    local function search(value)
+        local dialog=prompt()
+        dialog:setInputText(value)
+        press(dialog,'Search')
+        pump(function() return not plugin._chapter_title_search end)
+        return dialog
+    end
+    local first_dialog=search('　caFÉ　暂存　')
+    assert(#picker.item_table==1 and picker.item_table[1].text==article.title and picker.page==1,
+        'Unicode title search missed the article or included unrelated identities')
+    local match=picker.item_table[1]
+    picker:onMenuSelect(original[93])
+    press(first_dialog,'Clear')
+    assert(not plugin.mp_recovery_job and picker.item_table[1]==match,'stale repair row or search dialog was used')
+    local dialog=prompt()
+    picker:onMenuSelect(match)
+    assert(not plugin.mp_recovery_job,'picker selected a row beneath its search popup')
+    dialog:setInputText('不应应用')
+    press(dialog,'Cancel')
+    assert(not picker._shelf_popup and picker.item_table[1]==match,'cancel changed the displayed search')
+    search('caFÉ　暂存')
+    assert(picker.item_table[1]==match,'the same title query rebuilt the picker')
+    search('超出范围文章')
+    assert(#picker.item_table==1 and picker.item_table[1].text==tr('No matching articles.')
+        and picker.item_table[1].select_enabled==false,'empty search exceeded the existing picker limit')
+    press(prompt(),'Clear')
+    assert(#picker.item_table==#original and picker.page==original_page and picker:getFocusItem().idx==original_focus
+        and picker.item_table[original_focus].text==article.title,'clearing title search lost the original repair page or focus')
+    search('暂存修复')
+    local found=assert(picker.item_table[1])
+    dialog=prompt()
+    local library=plugin.library_db
+    local account_key=rawget(library,'accountKey')
+    library.accountKey=function() return 'different-synthetic-account' end
+    press(dialog,'Clear')
+    assert(picker._shelf_popup==dialog and picker.item_table[1]==found,'a different account submitted the search prompt')
+    press(dialog,'Cancel')
+    picker:onMenuSelect(found)
+    library.accountKey=account_key
+    assert(not plugin.mp_recovery_job,'a different account inspected a search result')
+    picker:onMenuSelect(found)
+    pump(function() return plugin._mp_recovery_view or not plugin.mp_recovery_job end)
+    assert(plugin.mp_recovery_job and plugin.mp_recovery_job.article==article and row('Interrupted download'),
+        'selected search result did not open the exact local inspection')
+    assert(not plugin._mp_recovery_picker and not picker._shelf_popup and lfs.attributes(pending,'mode')=='directory',
+        'search selection left the picker open or changed the interrupted download')
+    print('PASS: offline repair picker -> capped title search, page and focus restore, cancel, stale rows and account scope')
+    row('Interrupted download').callback();dialog=assert(plugin._mp_recovery_confirmation)
     UIManager:forceRePaint();Screen:shot(home..'/../evidence/mp-recovery-clean-confirm.png')
     dialog.cancel_callback();UIManager:close(dialog);assert(lfs.attributes(pending,'mode')=='directory','cancelled confirmation deleted temporary data')
     row('Interrupted download').callback();plugin._mp_recovery_confirmation.ok_callback();finish()
