@@ -94,6 +94,13 @@ function M.retained_single(book,path)
     if type(replacement)=='string' and replacement~='' and replacement~=path then return uid end
 end
 
+function M.retained_copy(book,path,uid,cache)
+    local registered=M.retained_single(book,path)
+    if not registered or registered~=uid or path==book.cached_file then return false end
+    local _,mapped=M.shared(book,path,cache)
+    return not mapped
+end
+
 local function spine_claim(opf,identity)
     if type(opf)~='string' or #opf>Catalog.MAX_PACKAGE_BYTES then return end
     local source,count=opf:match('<dc:source>([^<]+)</dc:source>'),0

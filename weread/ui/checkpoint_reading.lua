@@ -131,12 +131,6 @@ local function existing_copy(book,path,uid,version,xhtml,assets,css,source)
         and (not source or source_file_id==identity.file_id) and file_stamp(path)==stamp then return path,stamp end
 end
 
-local function retained_copy(book,path,uid,claims)
-    if not path or path==book.cached_file or Claims.retained_single(book,path)~=uid then return false end
-    local _,mapped=Claims.shared(book,path,claims)
-    return not mapped
-end
-
 -- Look up plan revisions alongside the ordinary cached-file check. The
 -- selected plan can only supply chapters explicitly included in that download.
 function M.find(host,id,uid,scope,current,version)
@@ -483,7 +477,7 @@ function M.open(host,metadata,uid,candidates,current,options)
                 if target.previous_version then
                     local claims={}
                     for path in pairs(type(book.annotation_documents)=='table' and book.annotation_documents or {}) do
-                        if retained_copy(book,path,uid,claims) then
+                        if Claims.retained_copy(book,path,uid,claims) then
                             if not live() then return end
                             existing,stamp=existing_copy(target.book,path,uid,version,rendered,assets,css,resolved)
                             if existing then break end
@@ -530,7 +524,7 @@ function M.open(host,metadata,uid,candidates,current,options)
         if previous_version~=(result.previous_version==true) then return fail() end
         local path,stamp=result.path,result.stamp
         if path and (not stamp or file_stamp(path)~=stamp
-            or previous_version and not retained_copy(saved,path,uid)
+            or previous_version and not Claims.retained_copy(saved,path,uid)
             or not previous_version and path~=previous and path~=alternate) then return fail() end
         if result.copy and result.chapter then
             copy=result.copy

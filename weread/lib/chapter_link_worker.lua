@@ -32,7 +32,7 @@ local function read(path,book_id,chapter_uid,expected,reader)
 end
 
 local function bind(link,path,target)
-    if link.source_version>0 and target.identity.book_version>0
+    if link.source_version>0 and (link.exact_version or target.identity.book_version>0)
         and link.source_version~=target.identity.book_version then return nil,'version_mismatch' end
     if link.anchor and link.anchor~='' then
         local count=Footnotes.count_link_anchor(target.html,link.anchor)

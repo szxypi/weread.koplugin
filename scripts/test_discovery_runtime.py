@@ -79,6 +79,8 @@ def main():
                               help='Resolve a link while a path-free catalog shadows the paused download catalog')
     link_catalog.add_argument('--chapter-link-checkpoint-illustrations', action='store_true',
                               help='Repair a mapped link target with a missing illustration')
+    link_catalog.add_argument('--chapter-link-earlier', action='store_true',
+                              help='Follow links and history within an earlier retained edition')
     parser.add_argument('--chapter-link-preflight', action='store_true', help='Exercise standalone archive link workers without navigation')
     parser.add_argument('--chapter-link-unweighted-combined', action='store_true',
                         help='Exercise link history and offline reopening with mixed chapter word counts')
@@ -132,8 +134,11 @@ def main():
     if args.chapter_links and (args.chapter_link_preflight or args.footnotes or args.rich_footnotes or args.reading_flow or args.cached_resume):
         parser.error('--chapter-links uses a separate fixture')
     if (args.chapter_link_checkpoint or args.chapter_link_checkpoint_catalog_only or args.chapter_link_unweighted_combined
-            or args.chapter_link_legacy_catalog or args.chapter_link_checkpoint_illustrations) and not args.chapter_links:
+            or args.chapter_link_legacy_catalog or args.chapter_link_checkpoint_illustrations
+            or args.chapter_link_earlier) and not args.chapter_links:
         parser.error('chapter link checkpoint options require --chapter-links')
+    if args.chapter_link_earlier and args.chapter_link_unweighted_combined:
+        parser.error('earlier edition links use a separate fixture')
     if args.chapter_link_preflight and (args.footnotes or args.rich_footnotes or args.reading_flow or args.cached_resume):
         parser.error('--chapter-link-preflight uses a separate fixture')
     if args.quick_read and not args.reading_flow:
@@ -377,7 +382,7 @@ def main():
                 fixture='chapter_links_scroll.lua'
                 fixture_args=[str(root / 'profile/plugins/weread.koplugin'),str(root / 'evidence')]
             if args.chapter_links:
-                fixture='chapter_links_navigation.lua'
+                fixture='chapter_links_earlier.lua' if args.chapter_link_earlier else 'chapter_links_navigation.lua'
                 fixture_args=[str(root / 'profile/plugins/weread.koplugin'),str(root / 'evidence')]
             if args.chapter_link_preflight:
                 fixture='chapter_link_preflight.lua'

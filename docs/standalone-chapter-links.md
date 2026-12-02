@@ -101,6 +101,9 @@ KO2 尺寸追加 `--width 1264 --height 1680 --dpi 300`。
 也会尝试暂停任务中的章节。两条路径均可在断网时使用前进和后退。
 旧目录只有章名和序号，且无法解析链接时，插件可用同版本、同章节顺序的暂停任务目录补足原文件路径。
 旧目录会保留，章节顺序冲突时会停在当前页。
+
+打开暂停下载保留的旧版单章后，可以用同版本目录中的原文件路径离线跟随脚注和其他跨章链接。插件会核对目标的版本和锚点，再打开已保留的独立副本，或从暂停任务生成新副本。后退、前进和正文里的返回链接可恢复到原文位置。
+
 目标缺失或无法核对时，断网会保留当前页。跳转保留原下载记录，仍可从未完成下载继续。
 慢任务可以取消。常规本机进度记录使用只读目录查询。
 
@@ -123,6 +126,7 @@ xvfb-run -a python3 scripts/test_discovery_runtime.py --chapter-links \
 复验选章断点追加 `--chapter-link-checkpoint selected --width 1264 --height 1680 --dpi 300`。
 复验只剩暂停任务目录时，再追加 `--chapter-link-checkpoint-catalog-only`。
 复验缺少文件路径的旧目录时，追加 `--chapter-link-legacy-catalog file`、`sqlite` 或 `inline`。
+复验保留的旧版本链接时，追加 `--chapter-link-earlier`，可搭配 `--chapter-link-checkpoint selected` 验证选章任务。
 
 ## 滚动视口与会话恢复
 
