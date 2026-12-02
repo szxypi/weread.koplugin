@@ -769,6 +769,7 @@ else
             for _,item in ipairs(detail.data.actions) do actions[item.text]=true end
             assert(actions[tr('Downloaded chapters')] and actions[tr('Clear book cache')] and actions[tr('Read cached copy')])
         end
+        local release_catalog_read
         if ordinary_badges then
             local parent=tonumber(require('ffi').C.getpid())
             claims=require('weread.lib.chapter_cache_claim');usable=claims.usable
@@ -776,10 +777,38 @@ else
                 await_scan_release(parent)
                 return usable(...)
             end
+            release_catalog_read=home..'/allow-local-catalog-read'
+            local lfs=require('libs/libkoreader-lfs')
+            host.library_db.getChapters=function(...)
+                assert(tonumber(require('ffi').C.getpid())~=parent,'chapter picker read the catalog on the UI')
+                local deadline=socket.gettime()+30
+                while not lfs.attributes(release_catalog_read) do
+                    assert(socket.gettime()<deadline,'local catalog read was never released')
+                    socket.sleep(.01)
+                end
+                return read_detail_catalog(...)
+            end
         end
         local action
         for _,button in ipairs(detail._footer_actions) do if button.text==tr('☷ Chapter list') then action=button end end
         UI:forceRePaint();assert(action):onTapFooterAction()
+        if release_catalog_read then
+            local request=assert(host._catalog_request)
+            local responsive=false
+            UI:scheduleIn(.1,function() responsive=true end)
+            pump(function() return responsive end)
+            assert(host._book_detail_view==detail and host._catalog_request==request and not host._chapter_list_view)
+            host:onSuspend()
+            assert(not host._catalog_request and not request.worker.job and not host._chapter_list_view)
+            host:onResume()
+            assert(not host._catalog_request and not host._chapter_list_view)
+            action:onTapFooterAction()
+            assert(io.open(release_catalog_read,'wb')):close()
+            pump(function() return host._chapter_list_view~=nil end)
+            assert(os.remove(release_catalog_read))
+            host.library_db.getChapters=read_detail_catalog
+            assert(not host._catalog_request and #book.chapters==2200)
+        end
         local catalog=assert(host._chapter_list_view)
         if catalog_badges then
             assert(#catalog.chapters==2200)

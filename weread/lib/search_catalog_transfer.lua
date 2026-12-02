@@ -85,13 +85,15 @@ local function stamp(value)
     return type(value)=='string' and #value<=128 and value:match('^%-?%d+:%-?%d+:%-?%d+:%-?%d+:%-?%d+$')~=nil
 end
 
-function M.reader(codec,previous_queue)
+function M.reader(codec,previous_queue,validate_chapter)
     local tail,result,complete,failed='',nil,false,false
     local chapters,entries,full_paths,shared_paths
     local function accept_row(tag,value)
         if not result or type(value)~='table' then return false end
         if tag=='c' and chapters and #result.chapters<chapters then
-            if type(value.chapterUid)~='string' or type(value.title)~='string' then return false end
+            if validate_chapter then
+                if not validate_chapter(value) then return false end
+            elseif type(value.chapterUid)~='string' or type(value.title)~='string' then return false end
             result.chapters[#result.chapters+1]=value
         elseif tag=='q' and entries and #result.queue<entries and (not chapters or #result.chapters==chapters) then
             local uid,title=value.uid,value.title

@@ -2584,6 +2584,24 @@ function M:loadChapters(book, callback, force_refresh, read_only_cache, request_
     if not force_refresh then
         local book_id = book.book_id or book.bookId
         local cached, source = book.chapters, "inline"
+        local on_missing
+        if read_only_cache and (type(cached)~="table" or #cached==0) then
+            local in_scope=require('weread.ui.page_scope').capture(self,self.shelf_view)
+            local previous=self._chapter_list_view
+            local function current()
+                return not self._weread_suspended and in_scope() and self._chapter_list_view==previous
+                    and (not request_current or request_current())
+            end
+            on_missing=function()
+                if not current() then return end
+                if require('weread.lib.network_link').available(self) then
+                    return fetch_chapter_list(self,book,callback,false,current,on_unavailable)
+                end
+                local message=_('No saved chapter list. Connect to load it.')
+                if not on_unavailable or not on_unavailable(message) then self:showInfo(message) end
+            end
+            if require('weread.ui.catalog_request').start_saved(self,book,current,callback,on_missing) then return end
+        end
         if type(cached) ~= "table" or #cached == 0 then
             cached = self.library_db and self.library_db:getChapters(book_id)
             source = "database"
@@ -2609,24 +2627,7 @@ function M:loadChapters(book, callback, force_refresh, read_only_cache, request_
             callback(cached)
             return
         end
-        if read_only_cache then
-            local in_scope=require('weread.ui.page_scope').capture(self,self.shelf_view)
-            local previous=self._chapter_list_view
-            local function current()
-                return not self._weread_suspended and in_scope() and self._chapter_list_view==previous
-                    and (not request_current or request_current())
-            end
-            local function on_missing()
-                if not current() then return end
-                if require('weread.lib.network_link').available(self) then
-                    return fetch_chapter_list(self,book,callback,false,current,on_unavailable)
-                end
-                local message=_('No saved chapter list. Connect to load it.')
-                if not on_unavailable or not on_unavailable(message) then self:showInfo(message) end
-            end
-            if require('weread.ui.catalog_request').start_saved(self,book,current,callback,on_missing) then return end
-            return on_missing()
-        end
+        if on_missing then return on_missing() end
     end
     fetch_chapter_list(self,book,callback,force_refresh,request_current,on_unavailable)
 end

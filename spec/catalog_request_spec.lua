@@ -140,4 +140,85 @@ for _,invalid in ipairs({{{chapterUid='1'},{chapterUid='1'}},{{chapterUid='../1'
 end
 fixture();state.catalog={};run()
 assert(state.callbacks==1 and #state.result==0,'empty catalog was rejected')
+
+do
+    local UI=require('ui/uimanager')
+    UI.scheduleIn=function() end
+    UI.unschedule=function() end
+    local memory_worker=require('weread.lib.memory_worker')
+    local content=require('weread.lib.content')
+    local db_rows,file_rows,plan_rows
+    local reads,frames,work={},{},nil
+    content.load_catalog_cache=function(_,_,source)
+        reads[#reads+1]='file'
+        source.chapters=file_rows
+        return file_rows
+    end
+    package.loaded['weread.ui.checkpoint_reading']={
+        has_workspace=function() return plan_rows~=nil end,
+        available=function() reads[#reads+1]='plan';return {['12']=true},plan_rows end,
+    }
+    memory_worker.new=function()
+        work={cancel=function() end}
+        function work.start_stream(worker,produce,receive,complete)
+            function worker.deliver()
+                produce(function(bytes)
+                    local accepted=receive(bytes)
+                    while type(accepted)=='function' do accepted=accepted() end
+                    return accepted==true
+                end)
+                return function() complete(true) end
+            end
+            return true
+        end
+        return work
+    end
+    local scope,opened,saved_text,missing
+    local function start()
+        reads,frames,opened,saved_text,missing={},{},nil,nil,0
+        book={book_id='900001'}
+        host={client={
+            json_encode=function(_,value) frames[#frames+1]=value;return tostring(#frames) end,
+            json_decode=function(_,value) return frames[tonumber(value)] end,
+        },settings={
+            get_auth_scope=function() return scope end,
+            auth_scope_matches=function(_,value) return value==scope end,
+            get_book=function() return {book_id='900001'} end,
+        },library_db={
+            getChapters=function() reads[#reads+1]='db';return db_rows end,
+            getProfileState=function() end,
+            putChapters=function() error('browsing wrote the chapter database') end,
+        }}
+        assert(Catalog.start_saved(host,book,function() return true end,function(rows,_,saved)
+            opened,saved_text=rows,saved
+        end,function() missing=missing+1 end))
+        assert(#reads==0 and not book.chapters and not opened,'catalog read ran before the worker')
+        return work
+    end
+    db_rows={{chapterUid=37,title='Number'},{chapterId='9007199254740993',tar='https://example.invalid/legacy',extra='legacy'}}
+    local stream=start()
+    Catalog.network_disconnected(host)
+    stream:deliver()()
+    assert(#opened==2 and opened==book.chapters and opened[1].chapterUid==37
+        and opened[2].chapterId=='9007199254740993' and opened[2].extra=='legacy' and not opened[2].title
+        and not saved_text and table.concat(reads,',')=='db','legacy SQLite catalog changed or required login')
+    db_rows={{chapterUid='37'},{chapterId=37}}
+    file_rows={{chapterId='10',title='Saved file'}}
+    stream=start();local finish=stream:deliver()
+    assert(not opened and not book.chapters)
+    finish()
+    assert(book.chapters==opened and opened[1].chapterId=='10' and table.concat(reads,',')=='db,file')
+    scope={vid='900000',epoch=1}
+    db_rows,file_rows=nil,nil
+    plan_rows={{chapterUid='12',title='Paused chapter'}}
+    stream=start();stream:deliver()()
+    assert(opened and saved_text['12'] and not book.chapters and table.concat(reads,',')=='db,file,plan')
+    stream=start();finish=stream:deliver();scope={vid='900000',epoch=2};finish()
+    assert(not opened and not book.chapters and missing==0,'changed account accepted a queued catalog')
+    stream=start();finish=stream:deliver();Catalog.cancel(host);finish()
+    assert(not opened and missing==0,'cancelled local catalog fell back or published results')
+    plan_rows=nil
+    stream=start();stream:deliver()()
+    assert(not opened and missing==1,'empty local catalog did not fall back')
+end
 print('catalog_request_spec: background catalog and scoped renewal passed')

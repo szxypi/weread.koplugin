@@ -8,6 +8,15 @@ local WorkerSettings=require('weread.lib.worker_settings')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
+local function chapter_id(chapter)
+    if type(chapter)~='table' then return end
+    local ok,id=pcall(ReaderContext.identifier,chapter.chapterUid or chapter.chapterId,true)
+    if not ok then return end
+    if chapter.title~=nil and (type(chapter.title)~='string' or #chapter.title>8192 or chapter.title:find('[%z%c]')) then return end
+    if chapter.tar~=nil and (type(chapter.tar)~='string' or #chapter.tar>8192 or chapter.tar:find('[%z%c]')) then return end
+    return id
+end
+
 local function valid_catalog(chapters)
     if type(chapters)~='table' or #chapters>Catalog.MAX_CHAPTERS then return false end
     local count,seen=0,{}
@@ -17,12 +26,9 @@ local function valid_catalog(chapters)
     end
     if count~=#chapters then return false end
     for _,chapter in ipairs(chapters) do
-        if type(chapter)~='table' then return false end
-        local ok,id=pcall(ReaderContext.identifier,chapter.chapterUid or chapter.chapterId,true)
-        if not ok or seen[id] then return false end
+        local id=chapter_id(chapter)
+        if not id or seen[id] then return false end
         seen[id]=true
-        if chapter.title~=nil and (type(chapter.title)~='string' or #chapter.title>8192 or chapter.title:find('[%z%c]')) then return false end
-        if chapter.tar~=nil and (type(chapter.tar)~='string' or #chapter.tar>8192 or chapter.tar:find('[%z%c]')) then return false end
     end
     return true
 end
@@ -48,25 +54,24 @@ function M.network_disconnected(host)
     if ctx and ctx.on_network_disconnected then ctx.on_network_disconnected() end
 end
 
--- Recover the catalog without installing it as the book's current edition.
+-- The read-only catalog can belong to an ordinary download or a paused plan.
 function M.start_saved(host,book,current,callback,on_missing)
     local Access=require('weread.lib.read_access')
-    local id=Access.display_book_id(book.book_id or book.bookId)
+    local valid,id=pcall(ReaderContext.book_id,book)
+    local codec=host.client
+    if not valid or not codec or type(codec.json_encode)~='function' or type(codec.json_decode)~='function' then return false end
     local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
-    if not id or not scope or not host.client or not host.library_db or not host.library_db.getProfileState then return false end
-    local saved,conflict=Access.load_cached_book(host.settings,id)
-    local Checkpoint=require('weread.ui.checkpoint_reading')
-    if conflict or not Checkpoint.has_workspace(host,saved or book) then return false end
     M.cancel(host)
     local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{
         scheduler=UIManager,fast_start=true,
     } end)
-    if not ok or not worker then return false end
+    if not ok or not worker then on_missing();return true end
     local ctx={worker=worker}
     host._catalog_request=ctx
     local function live()
+        local same,book_id=pcall(ReaderContext.book_id,book)
         return host._catalog_request==ctx and not host._weread_suspended and current()
-            and host.settings:auth_scope_matches(scope)
+            and same and book_id==id and (not scope or host.settings:auth_scope_matches(scope))
     end
     ctx.notice=function()
         if not live() then
@@ -81,7 +86,13 @@ function M.start_saved(host,book,current,callback,on_missing)
     end
     UIManager:scheduleIn(.35,ctx.notice)
     local transfer=require('weread.lib.search_catalog_transfer')
-    local receive,finish=transfer.reader(host.client)
+    local seen={}
+    local receive,finish=transfer.reader(codec,nil,function(chapter)
+        local uid=chapter_id(chapter)
+        if not uid or seen[uid] then return false end
+        seen[uid]=true
+        return true
+    end)
     local function complete(success)
         if host._catalog_request~=ctx then return end
         local owned=live()
@@ -90,6 +101,11 @@ function M.start_saved(host,book,current,callback,on_missing)
         local result=finish(success)
         local chapters=result and result.chapters
         if not chapters or #chapters==0 then on_missing();return end
+        if not result.catalog_from_download then
+            book.chapters=chapters
+            callback(chapters)
+            return
+        end
         local saved_text={}
         for _,chapter in ipairs(chapters) do
             if chapter.saved_text then
@@ -99,14 +115,38 @@ function M.start_saved(host,book,current,callback,on_missing)
         end
         callback(chapters,nil,saved_text)
     end
+    local function usable(chapters)
+        return type(chapters)=='table' and #chapters>0 and valid_catalog(chapters)
+    end
+    local function read_local(source,db)
+        local rows=db and db.getChapters and db:getChapters(id)
+        if usable(rows) then return rows end
+        if not live() then return end
+        rows=Content.load_catalog_cache(codec,host.settings,source)
+        if usable(rows) then return rows end
+    end
     local function scan(send)
-        local checkpoints,chapters=Checkpoint.available(host,id,saved or book,live,nil,{include_catalog=true})
-        if chapters and live() then
-            for _,chapter in ipairs(chapters) do
-                chapter.saved_text=checkpoints[chapter.chapterUid] and true or nil
+        if not live() then return end
+        local saved,conflict=Access.load_cached_book(host.settings,id)
+        if conflict then return end
+        local source=saved or book
+        local db=host.library_db
+        local chapters=read_local(source,db)
+        local recovered
+        if not chapters then
+            local Checkpoint=require('weread.ui.checkpoint_reading')
+            if scope and db and db.getProfileState and live() and Checkpoint.has_workspace(host,source) then
+                local checkpoints
+                checkpoints,chapters=Checkpoint.available(host,id,source,live,nil,{include_catalog=true})
+                if usable(chapters) then
+                    recovered=true
+                    for _,chapter in ipairs(chapters) do
+                        chapter.saved_text=checkpoints[chapter.chapterUid] and true or nil
+                    end
+                else chapters=nil end
             end
         end
-        if live() then transfer.write(host.client,{chapters=chapters},send) end
+        if live() then transfer.write(codec,{chapters=chapters,catalog_from_download=recovered},send) end
     end
     local called,started=pcall(worker.start_stream,worker,scan,receive,complete)
     if not called or not started then complete(false) end
