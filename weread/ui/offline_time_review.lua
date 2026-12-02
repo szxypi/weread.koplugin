@@ -2,6 +2,8 @@
 local C=require('weread.lib.readtime_transfer_contract')
 local Queue=require('weread.lib.readtime_transfer_queue')
 local Coverage=require('weread.lib.readtime_coverage')
+local Popup=require('weread.ui.shelf_popup')
+local Query=require('weread.lib.search_query')
 local UI=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
@@ -22,7 +24,10 @@ local STATUS={recording='Recording offline reading',recording_native='Recording 
 local STATES={pending='Pending local records',in_flight='Checking saved time',unknown='Uncertain time records',covered='Covered time records'}
 local function close_field(host,key)
     local widget=host[key];host[key]=nil
-    if widget then UI:close(widget) end
+    if widget then
+        if key=='_offline_time_menu' then Popup.close(widget) end
+        UI:close(widget)
+    end
 end
 function M.close(host)
     local context=host._offline_time_review
@@ -46,20 +51,42 @@ local function format_title(text)
     end
     return #chars>0 and table.concat(chars) or nil
 end
-local function titles(host,ids)
+local function titles(host,ids,matches)
     local stored=host.library_db:getBookTitles(ids)
-    local result,lookup={}
+    local result,seen,lookup={},{},nil
     for _id_index,id in ipairs(ids) do
-        if not result[id] then
-            local caption=format_title(stored[id])
+        if not seen[id] then
+            seen[id]=true
+            local name=stored[id]
+            local caption=format_title(name)
             if not caption and host.settings.book_title_lookup then
                 lookup=lookup or host.settings:book_title_lookup()
-                caption=format_title(lookup(id))
+                name=lookup(id)
+                caption=format_title(name)
             end
-            result[id]=caption or _('Unknown book')
+            if not matches then result[id]=caption or _('Unknown book')
+            elseif matches(id,name) then result[id]=caption or T(_('Book ID: %1'),id) end
         end
     end
     return result
+end
+local function matching_titles(host,query)
+    local search=require('weread.lib.shelf_search')
+    local needle=search.prepare(query)
+    local terms,fold=search.terms(needle),search.cached_fold()
+    local function matches(id,name)
+        return search.matches({book_id=id,title=name},needle,terms,fold)
+    end
+    return function(ids)
+        local found={}
+        -- The library title projection accepts at most 20 distinct book IDs.
+        for first=1,#ids,20 do
+            for id,name in pairs(titles(host,{unpack(ids,first,math.min(first+19,#ids))},matches)) do
+                found[id]=name
+            end
+        end
+        return found
+    end
 end
 local function title(host,id)
     return titles(host,{id})[id]
@@ -133,24 +160,86 @@ local function dialog(host,context,text,back,actions)
     end}
     host._offline_time_detail=widget;UI:show(widget)
 end
-local function menu(host,context,name,items)
+local function menu_position(widget)
+    local focus=widget.getFocusItem and widget:getFocusItem()
+    for index,row in ipairs(widget.item_group or {}) do
+        if row==focus then return {page=widget.page,focus=index} end
+    end
+    return {page=widget.page}
+end
+local function search_menu(host,context,widget,args)
+    local function current()
+        return owns(host,context) and host._offline_time_menu==widget and not context.busy
+    end
+    widget.onLeftButtonTap=function()
+        if not current() or widget._shelf_popup then return true end
+        local input
+        local function submit(value)
+            if not current() or not Popup.current(widget,input) then return end
+            local keyword=Query.trim(value)
+            if not require('weread.lib.utf8_text').valid(keyword,1024,true) then
+                host:showInfo(_('Search text is too long or invalid.'));return
+            end
+            Popup.close(widget)
+            if keyword==(args.query or '') then return end
+            local original=args.original or args
+            if not args.query then original.position=menu_position(widget) end
+            local next_page=original
+            if keyword~='' then
+                next_page={category=args.category,cursors={0},index=1,upper_id=args.upper_id,original=original,query=keyword}
+            end
+            load(host,context,'page',next_page,widget)
+        end
+        input=require('ui/widget/inputdialog'):new{
+            title=_('Search saved reading time'),input=args.query or '',input_type='text',buttons={{
+                {text=_('Clear'),callback=function() submit('') end},
+                {text=_('Search'),is_enter_default=true,callback=function() submit(input:getInputText()) end},
+                {text=_('Cancel'),id='close',callback=function()
+                    if Popup.current(widget,input) then Popup.close(widget) end
+                end},
+            }},
+        }
+        Popup.show(widget,input,function(prompt) host:showInputDialog(prompt) end)
+        return true
+    end
+end
+local function menu(host,context,name,items,page)
     close_field(host,'_offline_time_menu')
     local widget
     for _i,item in ipairs(items) do
         if item.callback then
             local callback=item.callback
             item.callback=function()
-                if host._offline_time_menu~=widget then return end
+                if host._offline_time_menu~=widget or context.busy or widget._shelf_popup then return end
                 if not owns(host,context) then M.close(host);return end
-                close_field(host,'_offline_time_menu');callback()
+                callback(widget)
             end
         else item.select_enabled=false end
     end
-    widget=host:showList(name,items,nil,{items_per_page=8})
+    widget=host:showList(name,items,nil,{items_per_page=8,left_icon=page and 'appbar.search',subtitle=page and page.query})
     host._offline_time_menu=widget
-    if widget then widget.close_callback=function()
+    if not widget then return end
+    widget.close_callback=function()
+        Popup.close(widget)
         if host._offline_time_menu==widget then host._offline_time_menu=nil;M.close(host) end
-    end end
+    end
+    if page then
+        -- Page actions own their transitions. The stock menu calls its close
+        -- callback after a tap, which would cancel a search's next batch.
+        widget.onMenuSelect=function(instance,item)
+            if item.select_enabled~=false then return instance:onMenuChoice(item) end
+            return true
+        end
+        search_menu(host,context,widget,page)
+        local position=page.position
+        if position and position.page and widget.updateItems then
+            widget.page=math.min(position.page,widget.page_num)
+            local first=widget.items_max_lines and widget.page_items[widget.page][1] or (widget.page-1)*widget.perpage+1
+            local focus=position.focus and math.min(position.focus,#items-first+1)
+            widget.itemnumber=focus and first+focus-1
+            widget:updateItems(focus,true)
+        end
+    end
 end
 local function render(host,context,kind,value,args)
     if kind=='summary' then
@@ -193,19 +282,27 @@ local function render(host,context,kind,value,args)
     elseif kind=='page' then
         local page=value.page;local items={}
         args.upper_id=page.upper_id
+        local function goto_batch(widget,index)
+            load(host,context,'page',{category=args.category,cursors=args.cursors,index=index,upper_id=args.upper_id,
+                query=args.query,original=args.original},args.query and widget or nil)
+        end
         for _i,entry in ipairs(page.rows) do
             items[#items+1]={text=time_label(entry.source)..'\n'..entry.title,mandatory=seconds(entry.source.duration),
-                callback=function() load(host,context,'detail',{entry=entry,back=args}) end}
+                callback=function(widget)
+                    args.position=menu_position(widget)
+                    load(host,context,'detail',{entry=entry,back=args})
+                end}
         end
-        if #items==0 then items[1]={text=_('No saved time in this category.')} end
-        if args.index>1 then items[#items+1]={text=_('Previous batch'),callback=function()
-            args.index=args.index-1;load(host,context,'page',args)
+        if #items==0 then items[1]={text=_(args.query and 'No matching saved time records.' or 'No saved time in this category.')} end
+        if args.index>1 then items[#items+1]={text=_('Previous batch'),callback=function(widget)
+            goto_batch(widget,args.index-1)
         end} end
-        if page.has_more then items[#items+1]={text=_('Next batch'),callback=function()
-            args.cursors[args.index+1]=page.last_id;args.index=args.index+1;load(host,context,'page',args)
+        if page.has_more then items[#items+1]={text=_('Next batch'),callback=function(widget)
+            args.cursors[args.index+1]=page.last_id
+            goto_batch(widget,args.index+1)
         end} end
         items[#items+1]={text=_('Local reading time'),callback=function() load(host,context,'summary',{}) end}
-        menu(host,context,_(args.category=='review' and 'Uncertain time records' or args.category=='covered' and 'Covered time records' or 'Pending local records'),items)
+        menu(host,context,_(args.category=='review' and 'Uncertain time records' or args.category=='covered' and 'Covered time records' or 'Pending local records'),items,args)
     elseif kind=='detail' then
         local entry=value.entry;local row=entry.source
         local verified=C.verified(row,os.time(),true,true)
@@ -395,16 +492,32 @@ transfer=function(host,context,mode,input)
         host:showInfo(_('Download source needs verification'));load(host,context,'summary',{})
     end
 end
-load=function(host,context,kind,args)
+load=function(host,context,kind,args,source_menu)
     if not owns(host,context) then M.close(host);return end
-    close_field(host,'_offline_time_detail');close_field(host,'_offline_time_menu')
+    close_field(host,'_offline_time_detail')
+    if not source_menu then close_field(host,'_offline_time_menu') end
     if host.offline_time_review_worker then host.offline_time_review_worker:cancel() end
     local operation={};context.operation=operation
+    local function active()
+        return owns(host,context) and context.operation==operation
+            and (not source_menu or host._offline_time_menu==source_menu)
+    end
     if kind=='summary' then context.state,context.error=host.offline_time.state,host.offline_time.error end
-    host:showBusy(_('Reading saved time...'),function() if owns(host,context) then M.close(host) end end)
+    local message=args.query and 'Searching saved reading time…\nTap or press a key to cancel.' or 'Reading saved time...'
+    host:showBusy(_(message),function()
+        if not active() then return end
+        if not source_menu then M.close(host);return end
+        context.operation=nil
+        if host.offline_time_review_worker then host.offline_time_review_worker:cancel() end
+        clear_busy(host,context)
+    end)
     context.busy=host.busy_message
     local function fail()
-        M.close(host);host:showInfo(_('Could not read saved time. The records are kept.'))
+        if source_menu and host._offline_time_menu==source_menu then
+            context.operation=nil
+            clear_busy(host,context)
+        else M.close(host) end
+        host:showInfo(_('Could not read saved time. The records are kept.'))
     end
     if not host.offline_time_review_worker then
         local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=M.REVIEW_WORKER_MAX_BYTES} end)
@@ -419,6 +532,10 @@ load=function(host,context,kind,args)
             return {record=saved.record,title=saved.record and title(host,saved.record.metadata.book_id)}
         end
         if kind=='page' then
+            if args.query then
+                return {page=assert(ledger:search_review_page(context.account,args.category,args.cursors[args.index],
+                    args.upper_id,20,matching_titles(host,args.query)))}
+            end
             local page=assert(ledger:review_page(context.account,args.category,args.cursors[args.index],args.upper_id,20))
             local ids={}
             for _,entry in ipairs(page.rows) do ids[#ids+1]=entry.source.book_id end
@@ -436,11 +553,12 @@ load=function(host,context,kind,args)
             {historical=not args.current_day,current_day=args.current_day==true,allow_cb=true,allow_native=true,exclude_book_ids=context.excluded}))
         result.title=result.selection and title(host,result.selection.book_id) or nil;return result
     end,function(value)
-        if not owns(host,context) or context.operation~=operation then
+        if not active() then
             if host._offline_time_review==context and context.operation==operation then M.close(host) end
             return
         end
-        if context.busy and host.busy_message==context.busy then host:closeBusy() end;context.busy=nil
+        context.operation=nil
+        clear_busy(host,context)
         if type(value)~='table' or value.error then fail();return end
         local ok=pcall(render,host,context,kind,value,args)
         if not ok then fail() end

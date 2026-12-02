@@ -224,6 +224,54 @@ local ok,reason=pcall(function()
         wait(function() return not changes._offline_worker end)
         return changes
     end
+    local function focus(list,page)
+        list:onGotoPage(page)
+        local widget=assert(list.item_group[1])
+        for y,row_widgets in ipairs(list.layout) do
+            if row_widgets[1]==widget then
+                list:moveFocusTo(1,y,require('ui/widget/focusmanager').FORCED_FOCUS)
+                break
+            end
+        end
+        expect(list:getFocusItem()==widget)
+        return widget.entry
+    end
+    local function submit_search(input,value)
+        input:setInputText(value)
+        input.buttons[1][value=='' and 1 or 2].callback()
+    end
+    local function search_key(list)
+        list:onKeyPress(require('device/key'):new('Menu',{}))
+        return assert(list._shelf_popup)
+    end
+    local function find_changes(changes)
+        local old=state()
+        changes.items_per_page=1
+        changes.items_font_size=20
+        changes.is_enable_shortcut=false
+        changes:updateItems()
+        local excluded=focus(changes,2)
+        changes.title_bar.left_button.callback()
+        local controls=assert(changes._shelf_popup)
+        expect(controls.buttons[1][1].text==tr('Search offline changes'))
+        controls.buttons[1][1].callback()
+        local input=assert(changes._shelf_popup)
+        expect(input.title==tr('Search offline changes'))
+        submit_search(input,'　普通书 ４１　')
+        expect(#changes.item_table==1 and changes.item_table[1].offline_record.value.book_id=='41' and changes.page==1)
+        changes:onMenuSelect(excluded)
+        expect(not changes._offline_worker and not changes._shelf_popup)
+        submit_search(search_key(changes),'不存在的图书')
+        expect(#changes.item_table==1 and not changes.item_table[1].select_enabled
+            and changes.item_table[1].text==tr('No matching books.'))
+        submit_search(search_key(changes),'')
+        expect(#changes.item_table==2 and changes.page==2
+            and changes:getFocusItem().entry.offline_record.value.book_id==excluded.offline_record.value.book_id)
+        changes:onMenuSelect(excluded)
+        expect(not changes._offline_worker and not changes._shelf_popup and state().requests==old.requests and state().posts==old.posts)
+        submit_search(search_key(changes),'４１')
+        report.filtered_offline_changes=true
+    end
     local function position(id,uid,percent)
         return {book_id=id,chapter_uid=uid,chapter_idx=2,chapter_offset=123,percent=percent,summary='fixture-private-summary'}
     end
@@ -286,6 +334,9 @@ local ok,reason=pcall(function()
     end
     local function verify_positions(changes)
         assert(changes.title_bar.left_button).callback()
+        local controls=assert(changes._shelf_popup)
+        expect(controls.buttons[2][1].text==tr('Pending reading positions'))
+        controls.buttons[2][1].callback()
         wait(function() return not changes._offline_worker end)
         local list=assert(changes._shelf_popup)
         expect(list.title==tr('Pending reading positions') and #list.item_table==6)
@@ -313,14 +364,34 @@ local ok,reason=pcall(function()
         end
         local restored=assert(require('weread.lib.native_position_store'):new(plugin.library_db,plugin.client):read())
         expect(restored.phase=='prepared' and restored.metadata.desired.chapter_uid=='3')
+        list.items_per_page=2
+        list.items_font_size=20
+        list.is_enable_shortcut=false
+        list:updateItems()
+        local excluded=focus(list,2)
+        local count=#notices
+        list.title_bar.left_button.callback()
+        local input=assert(list._shelf_popup)
+        expect(input.title==tr('Search pending reading positions'))
+        submit_search(input,'　本机导入书 ＣＢ＿ＡＢＣ　')
+        expect(#list.item_table==1 and list.item_table[1].position.book_id=='CB_abc' and list.page==1)
+        list:onMenuSelect(selected)
+        expect(not list._shelf_popup and #notices==count)
+        submit_search(search_key(list),'')
+        expect(#list.item_table==6 and list.page==2
+            and list:getFocusItem().entry.position.chapter_uid==excluded.position.chapter_uid)
+        submit_search(search_key(list),'４２')
+        expect(#list.item_table==1 and list.item_table[1].position.book_id=='42')
+        selected=list.item_table[1]
         list:onMenuSelect(assert(selected))
         expect(notices[#notices]:find(tr('This E-Ink reading position is saved as a local reminder.'),1,true)~=nil)
         close_notice();UI:close(list)
         expect(not changes._shelf_popup and plugin._offline_changes_menu==changes)
-        local count=#notices
+        count=#notices
         list:onMenuSelect(selected)
         expect(#notices==count and state().requests==before.requests and state().posts==before.posts)
         report.saved_positions=true
+        report.filtered_saved_positions=true
     end
     local function verify_resume(id,uid,report_field)
         report.phase='resuming_pending_position'
@@ -335,9 +406,10 @@ local ok,reason=pcall(function()
             expect(Changes.show(active))
             local changes=assert(active._offline_changes_menu)
             wait(function() return not changes._offline_worker end)
-            changes.title_bar.left_button.callback()
+            changes:onLeftButtonHold()
             wait(function() return not changes._offline_worker end)
             local list=assert(changes._shelf_popup)
+            submit_search(search_key(list),id)
             for _,item in ipairs(list.item_table) do
                 if item.position and item.position.kind=='pending' and item.position.book_id==id then
                     list:onMenuSelect(item)
@@ -448,6 +520,7 @@ local ok,reason=pcall(function()
         report.phase='reviewing_saved'
         local changes=offline_menu()
         expect(#changes.item_table==2 and journal:read().phase=='idle')
+        find_changes(changes)
         verify_positions(changes)
         local function select(id)
             for _,item in ipairs(changes.item_table) do

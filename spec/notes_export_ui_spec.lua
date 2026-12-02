@@ -19,7 +19,7 @@ local function fixture()
         closeBusy=function(self) self.busy_message=nil end,
         closeWeReadUI=function(self) Export.cancel(self) end,
         openFile=function(self,path)
-            assert(self._notes_export_departing_document==self.ui.document)
+            assert(self._local_export_departing_document==self.ui.document)
             state.opened[#state.opened+1]=path
         end,
         create_notes_output=function(directory,title,format)
@@ -61,7 +61,7 @@ local path=state.outputs[1].path
 expect(completed.ok_text=='Open exported notes' and completed.text:find(path,1,true) and #state.opened==0,
     'TXT path and explicit native action were not offered')
 completed.ok_callback();completed.ok_callback()
-expect(#state.opened==1 and state.opened[1]==path and not host._notes_export_departing_document and not host._notes_export_completion,
+expect(#state.opened==1 and state.opened[1]==path and not host._local_export_departing_document and not host._notes_export_completion,
     'TXT did not open exactly once in the native reader')
 for _,change in ipairs({'account','auth','suspend','session','document','cancel','changed','missing','error'}) do
     host,state,deliver=fixture()

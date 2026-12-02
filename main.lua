@@ -9,6 +9,7 @@ local Downloader = require("weread.lib.downloader")
 local ExternalAnnotationsDB = require("weread.lib.external_annotations_db")
 local Integrations = require("integrations.init")
 local LibraryDB = require("weread.lib.library_db")
+local LocalExport = require("weread.lib.local_export")
 local Mixin = require("weread.lib.mixin")
 local Migrations = require("weread.lib.migrations")
 local NativeAuthorization = require("weread.ui.native_authorization")
@@ -376,7 +377,7 @@ function WeReadPlugin:init()
     end
     self._reader_session_gen = 0
     local document=self.ui.document
-    if not document or not require('weread.lib.notes_export').is_export_path(self.settings,document.file) then
+    if not document or not LocalExport.kind(self.settings,document.file) then
         self:scheduleStartupShelfSync()
         self.updater:schedule_auto_check()
     end

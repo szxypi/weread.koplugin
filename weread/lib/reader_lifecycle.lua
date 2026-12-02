@@ -1,6 +1,7 @@
 -- KOReader event lifecycle and reader-state orchestration.
 local Content = require("weread.lib.content")
 local FileIdentity = require("weread.lib.book_file_identity")
+local LocalExport = require("weread.lib.local_export")
 local logger = require("weread.lib.logger").scoped("Prefetch")
 local UIManager = require("ui/uimanager")
 local PluginUtil = require("weread.lib.plugin_util")
@@ -394,9 +395,9 @@ function M:onPosUpdate()
 end
 
 function M:onCloseDocument()
-    local departure=self._notes_export_departing_document
+    local departure=self._local_export_departing_document
     local local_export=departure~=nil and departure==(self.ui and self.ui.document)
-    self._notes_export_departing_document=nil
+    self._local_export_departing_document=nil
     if self._unindexed_resume_job then require('weread.ui.unindexed_resume').cancel(self) end
     local chapter_search=package.loaded['weread.ui.chapter_search'];if chapter_search then chapter_search.cancel(self) end
     if self.cancelSavedChapterLoad then self:cancelSavedChapterLoad() end
@@ -1045,8 +1046,7 @@ function M:detectWeReadBook()
     end
     if require('weread.lib.native_direct_path').contains(self.settings,file) then return nil end
     if self._personal_original_local_only==file then return nil end
-    if require("weread.lib.notes_export").is_export_path(self.settings,file) then return nil end
-    if require("weread.lib.mp_export").is_export_path(self.settings,file) then return nil end
+    if LocalExport.kind(self.settings,file) then return nil end
     local settings = self.settings
     local indexes = type(settings.get_book_indexes) == "function" and settings:get_book_indexes()
     if type(indexes) ~= "table" then indexes = nil end

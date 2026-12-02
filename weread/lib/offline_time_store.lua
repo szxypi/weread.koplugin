@@ -250,6 +250,14 @@ function Store:summary(account)
 end
 
 local CATEGORIES={pending="s.state='pending'",review="s.state IN ('in_flight','unknown')",covered="s.state='covered'",all="1=1"}
+local REVIEW_COLUMNS='s.id,w.book_id,s.start_time,s.duration,w.time_zone,w.book_version,w.file_id,w.version_source,s.state'
+local function review_source(row,contract)
+    local source={id=tonumber(row[1]),book_id=row[2],start_time=tonumber(row[3]),duration=tonumber(row[4]),time_zone=row[5],
+        book_version=tonumber(row[6]),file_id=row[7],version_source=row[8]}
+    assert(contract.row(source),'corrupt')
+    return source
+end
+
 function Store:review_page(account,category,after_id,upper_id,limit)
     local C=require('weread.lib.readtime_transfer_contract')
     after_id,limit=after_id or 0,limit or 20
@@ -258,7 +266,7 @@ function Store:review_page(account,category,after_id,upper_id,limit)
     return self:_access(account,function(db)
         check_segments(db)
         local ceiling=upper_id or tonumber(query(db,'SELECT COALESCE(MAX(id),0) FROM segments')[1][1])
-        local found=query(db,[[SELECT s.id,w.book_id,s.start_time,s.duration,w.time_zone,w.book_version,w.file_id,w.version_source,s.state,
+        local found=query(db,'SELECT '..REVIEW_COLUMNS..[[,
             EXISTS(SELECT 1 FROM segments other WHERE other.id<>s.id AND other.state IN ('pending','in_flight','unknown')
                 AND other.start_time>=s.start_time-59 AND other.start_time<s.start_time+s.duration
                 AND other.start_time+other.duration>s.start_time)
@@ -267,9 +275,7 @@ function Store:review_page(account,category,after_id,upper_id,limit)
         local page={rows={},upper_id=ceiling,after_id=after_id,has_more=#found>limit}
         for index=1,math.min(limit,#found) do
             local row=found[index]
-            local source={id=tonumber(row[1]),book_id=row[2],start_time=tonumber(row[3]),duration=tonumber(row[4]),time_zone=row[5],
-                book_version=tonumber(row[6]),file_id=row[7],version_source=row[8]}
-            assert(C.row(source),'corrupt')
+            local source=review_source(row,C)
             local blocked={}
             if tonumber(row[10])==1 then
                 local stamps=query(db,[[WITH RECURSIVE seconds(stamp,n) AS
@@ -288,6 +294,59 @@ function Store:review_page(account,category,after_id,upper_id,limit)
         page.last_id=#page.rows>0 and page.rows[#page.rows].source.id or after_id
         return page
     end)
+end
+
+-- Resolve local book names in bounded batches inside one read snapshot. A
+-- search result needs no overlap calculation until the existing detail action.
+function Store:search_review_page(account,category,after_id,upper_id,limit,matching_titles)
+    local C=require('weread.lib.readtime_transfer_contract')
+    local path=self:path(account)
+    if not path or not CATEGORIES[category] or not C.integer(after_id,0,2^53-1) or not C.integer(limit,1,100)
+        or upper_id~=nil and not C.integer(upper_id,after_id,2^53-1) then return nil,'invalid_page' end
+    local loaded,SQ3=pcall(require,'lua-ljsqlite3/init')
+    if not loaded then return nil,'storage_unavailable' end
+    local opened,db=pcall(SQ3.open,path,'ro')
+    if not opened or not db then return nil,'storage_error' end
+    local ok,result=pcall(function()
+        db:exec('PRAGMA busy_timeout=200; PRAGMA query_only=ON; BEGIN')
+        check_segments(db)
+        local ceiling=upper_id or tonumber(query(db,'SELECT COALESCE(MAX(id),0) FROM segments')[1][1])
+        local page={rows={},upper_id=ceiling,after_id=after_id,last_id=after_id,has_more=false}
+        local cursor,labels=after_id,{}
+        local batch_size=128
+        -- The combined review category can advance in row order without
+        -- repeatedly sorting the two state-index ranges.
+        local from=category=='review' and 'segments s NOT INDEXED' or 'segments s'
+        while cursor<ceiling do
+            local rows=query(db,'SELECT '..REVIEW_COLUMNS..' FROM '..from..' JOIN windows w ON w.id=s.window_id WHERE '
+                ..CATEGORIES[category]..' AND s.id>? AND s.id<=? ORDER BY s.id LIMIT ?',cursor,ceiling,batch_size)
+            local ids={}
+            for _,row in ipairs(rows) do
+                local id=row[2]
+                if labels[id]==nil then
+                    ids[#ids+1]=id
+                    labels[id]=false
+                end
+            end
+            if #ids>0 then
+                local matched=matching_titles(ids)
+                for _,id in ipairs(ids) do labels[id]=matched[id] or false end
+            end
+            for _,row in ipairs(rows) do
+                if labels[row[2]] then
+                    if #page.rows==limit then page.has_more=true;return page end
+                    local source=review_source(row,C)
+                    page.rows[#page.rows+1]={source=source,title=labels[source.book_id]}
+                    page.last_id=source.id
+                end
+            end
+            if #rows<batch_size then break end
+            cursor=tonumber(rows[#rows][1])
+        end
+        return page
+    end)
+    pcall(db.close,db)
+    return ok and result or nil,not ok and 'storage_error' or nil
 end
 
 -- Local queue transitions for the future transport adapter. An interrupted

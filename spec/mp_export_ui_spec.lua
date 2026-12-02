@@ -34,14 +34,21 @@ local function fixture()
         closeBusy=function(self) self.busy_message=nil end,
         closeWeReadUI=function(self) Export.cancel(self);self.discovery_epoch=self.discovery_epoch+1 end,
         showList=function(_self,title,rows) return {title=title,item_table=rows} end,
-        openFile=function(_self,path) state.opened=path end,
+        openFile=function(self,path)
+            assert(self._local_export_departing_document==self.ui.document)
+            state.opened=path
+        end,
         detectWeReadBook=function() return 'MP_WXS_1' end,
         create_mp_output=function(directory,title,format)
             state.created={directory=directory,title=title,format=format}
             if state.create_failed then return nil end
             local file={path='/local/exports/articles/Test.epub'}
-            function file:accept(bytes) if state.accept_error then error('private file') end;return not state.accept_failed and bytes==self.bytes end
-            function file:owns() return not state.replaced end
+            function file:accept(bytes)
+                if state.accept_error then error('private file') end
+                if not state.accept_failed and not state.replaced and bytes==self.bytes then
+                    return true,{modification=1,change=state.edited and 2 or 1}
+                end
+            end
             function file:abort() state.aborts=state.aborts+1;self.path=nil end
             state.outputs[#state.outputs+1]=file;return file
         end,
@@ -63,7 +70,8 @@ book.title='Changed';article.title='Changed';deliver()
 expect(state.input.book.title=='Channel' and state.input.article.title=='Test' and not state.input.article.private,'metadata snapshot leaked or mutated')
 expect(not host.mp_export_job and not host.busy_message and state.aborts==0 and host._mp_export_result,'successful output discarded')
 expect(host._mp_export_result.text:find('Included images: 2',1,true) and host._mp_export_result.text:find('Images unavailable: 1',1,true),'missing image count not shown')
-host._mp_export_result.ok_callback();expect(state.opened==state.outputs[1].path,'accepted export did not open')
+host._mp_export_result.ok_callback();expect(state.opened==state.outputs[1].path and not host._local_export_departing_document,
+    'accepted export did not open locally')
 for _,change in ipairs({'account','epoch','session','document','file','timeout','clock'}) do
     host,book,article,deliver=fixture();Export.start(host,book,article)
     if change=='account' then state.account='two'
@@ -108,8 +116,11 @@ menu.item_table[1].callback();host._mp_export_picker.ok_callback();deliver()
 expect(state.input.path=='/moved/Test.html','custom cache root was lost by export list')
 Export.list(host,book,{article});menu=host._mp_export_menu;menu:onCloseWidget();menu.item_table[1].callback()
 expect(not host._mp_export_picker,'closed list callback opened picker')
-host,book,article,deliver=fixture();Export.start(host,book,article);deliver();state.replaced=true;host._mp_export_result.ok_callback()
-expect(not state.opened and #state.notices==1,'replaced exported file opened')
+for _,change in ipairs({'replaced','edited','accept_error'}) do
+    host,book,article,deliver=fixture();Export.start(host,book,article);deliver();state[change]=true;host._mp_export_result.ok_callback()
+    expect(not state.opened and state.notices[1]=='The exported article file is unavailable or has changed.'
+        and state.aborts==0,change..' opened or aborted a completed article export')
+end
 host,book,article=fixture();book.cache_dir='/cache';book.mp_articles={article};state.books={MP_WXS_1=book}
 expect(Export.current(host) and host._mp_export_picker,'current saved article not found')
 book.mp_articles={article,{title=article.title,reviewId='different'}};Export.cancel(host)

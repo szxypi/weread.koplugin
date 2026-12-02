@@ -122,7 +122,7 @@ test("unverified position blocks reading-time reporting", function()
     eq(report:status().state, "waiting_for_progress", "waiting state")
 end)
 
-test("reading an exported TXT cannot start a manual reading report",function()
+test("reading a local export cannot start a manual reading report",function()
     local report=fixture()
     local document={file='/local/ordinary.epub'}
     report.get_document=function() return document end
@@ -133,10 +133,13 @@ test("reading an exported TXT cannot start a manual reading report",function()
     eq(report:on_reader_ready(),true,'ordinary document did not start manual reporting')
     report:on_close_document(true)
     eq(report.task,nil,'opening the local export restarted background reporting during close')
-    document.file='/local/exports/notes/book-export.txt'
-    local started,_,reason=report:on_reader_ready()
-    eq(started,false,'exported document started manual reporting')
-    eq(reason,'notes_export_local_only','reporting did not identify the exported document')
+    for _,case in ipairs({{'notes/book-export.txt','notes_export_local_only'},
+        {'articles/article-export.epub','article_export_local_only'}}) do
+        document.file='/local/exports/'..case[1]
+        local started,_,reason=report:on_reader_ready()
+        eq(started,false,'exported document started manual reporting')
+        eq(reason,case[2],'reporting did not identify the exported document')
+    end
     document.file='/local/ordinary.epub'
     eq(report:on_reader_ready(),true,'manual reporting did not resume for the next ordinary document')
 end)

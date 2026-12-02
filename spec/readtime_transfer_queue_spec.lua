@@ -73,6 +73,16 @@ local last=assert(ledger:review_page(account,'pending',page.last_id,page.upper_i
 eq(#assert(ledger:review_page(account,'pending',0,nil,100)).rows,4)
 eq(ledger:review_page(account,'arbitrary',0,nil,20),nil);eq(ledger:review_page(account,'pending',true,nil,20),nil)
 eq(ledger:review_page(account,'pending',3,2,20),nil)
+local function matching_books(ids)
+    eq(#ids,1);eq(ids[1],'42');return {['42']='Local title'}
+end
+local original=C.digest(ledger:review_page(account,'all',0,nil,100))
+local started=assert(ledger:search_review_page(account,'pending',0,page.upper_id,2,matching_books))
+eq(started.has_more,true);eq(started.rows[1].title,'Local title');eq(started.last_id,2)
+local remaining=assert(ledger:search_review_page(account,'pending',started.last_id,started.upper_id,2,matching_books))
+eq(#remaining.rows,1);eq(remaining.rows[1].source.id,3);eq(remaining.has_more,false)
+eq(C.digest(ledger:review_page(account,'all',0,nil,100)),original)
+eq(ledger:search_review_page(account,"pending' OR 1=1",0,nil,20,matching_books),nil)
 -- Unknown/in-flight records stay separate from covered and pending lists.
 local categories={fixture({{start_time=100,duration=5,state='unknown'},{start_time=110,duration=6,state='in_flight'},
     {start_time=120,duration=7,state='covered'},{start_time=130,duration=8}})}

@@ -54,6 +54,8 @@ def main():
                 if code or repaint or stage['result'] != 'PASS' or stage['phase'] != phase:
                     raise ValueError('native_acceptance')
                 if reopening == '4' and not (stage.get('saved_positions') is True and
+                                               stage.get('filtered_offline_changes') is True and
+                                               stage.get('filtered_saved_positions') is True and
                                                stage.get('resumed_pending_position') is True and
                                                stage.get('resumed_imported_pending_position') is True):
                     raise ValueError('saved_positions')

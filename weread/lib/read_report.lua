@@ -252,8 +252,9 @@ end
 function ReadReport:resolve_target()
     local config = self:_config()
     local document = self.get_document()
-    if document and require('weread.lib.notes_export').is_export_path(self.settings,document.file) then
-        return nil,nil,'notes_export_local_only'
+    local export_kind = document and require('weread.lib.local_export').kind(self.settings,document.file)
+    if export_kind then
+        return nil,nil,export_kind=='notes' and 'notes_export_local_only' or 'article_export_local_only'
     end
     if document and require('weread.lib.native_direct_path').contains(self.settings,document.file) then
         return nil,nil,'native_direct_local_only'

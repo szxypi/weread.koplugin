@@ -1,6 +1,7 @@
 -- Network-free conversion of a saved MP article to a standalone EPUB.
 -- A fresh child owns every input handle; the native reader is never inherited.
 local Protocol=require('weread.lib.protocol')
+local LocalExport=require('weread.lib.local_export')
 local M={MAX_HTML=4*1024*1024,MAX_OUTPUT=72*1024*1024,MAX_IMAGE=32*1024*1024,
     MAX_ASSETS=512,MAX_ASSET_BYTES=64*1024*1024,MAX_NODES=100000}
 local function fail(reason) error('mp_export/'..reason,0) end
@@ -18,13 +19,10 @@ local function metadata(value,fallback)
     return value:gsub('[\n\r\t]+',' ')
 end
 function M.directory(settings)
-    local root=settings.data_dir
-    if type(root)~='string' or root=='' or root:find('[%z%c]') then return nil end
-    return root:gsub('/+$','')..'/exports/articles'
+    return LocalExport.directory(settings,'articles')
 end
 function M.is_export_path(settings,path)
-    local root=M.directory(settings)
-    return root and type(path)=='string' and path:sub(1,#root+1)==root..'/' or false
+    return LocalExport.kind(settings,path)=='articles'
 end
 function M.same(a,b)
     return a and b and a.mode=='file' and b.mode=='file' and a.dev==b.dev and a.ino==b.ino

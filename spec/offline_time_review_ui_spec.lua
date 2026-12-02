@@ -6,6 +6,10 @@ package.preload['ui/uimanager']=function() return UI end
 package.preload['weread.lib.plugin_util']=function() return {tr=function(x) return x end,T=function(pattern,...)
     local args={...};return (pattern:gsub('%%(%d+)',function(n) return tostring(args[tonumber(n)]) end)) end} end
 package.preload['ui/widget/buttondialog']=function() return {new=function(_self,x) return x end} end
+package.preload['ui/widget/inputdialog']=function() return {new=function(_self,x)
+    x.getInputText=function(self) return self.input end
+    return x
+end} end
 local Ledger=require('weread.lib.offline_time_store')
 local Coverage=require('weread.lib.readtime_coverage')
 local Review=require('weread.ui.offline_time_review')
@@ -37,6 +41,7 @@ function host:closeWeReadUI() Review.close(self);self.discovery_epoch=self.disco
 function host:showBusy(text,cancel) self.busy_message={text=text,cancel=cancel} end
 function host:closeBusy() self.busy_message=nil end
 function host:showInfo(text) self.info=text end
+function host:showInputDialog(input) UI:show(input) end
 function host:showList(title,items) return {title=title,item_table=items} end
 local jobs={};host.offline_time_review_worker={start=function(self,task,callback)
     local job={task=task,callback=callback};jobs[#jobs+1]=job;self.job=job;return true
@@ -95,6 +100,20 @@ end
 choose('Previous batch');deliver()
 eq(profile_reads,1);eq(host._offline_time_menu.item_table[20].text:find('标题来自本机',1,true)~=nil,true)
 host.settings.book_title_lookup=nil;missing_titles=false
+-- The old prompt and cancelled search cannot replace a newer view.
+local source_list=host._offline_time_menu;source_list:onLeftButtonTap()
+local dismissed_search=source_list._shelf_popup
+dismissed_search.input='标题';dismissed_search.buttons[1][3].callback()
+source_list:onLeftButtonTap();local fresh_search=source_list._shelf_popup
+dismissed_search.buttons[1][2].callback();eq(source_list._shelf_popup,fresh_search)
+fresh_search.input='书籍';fresh_search.buttons[1][2].callback()
+local search_job=#jobs;eq(host._offline_time_menu,source_list)
+host.busy_message.cancel();deliver(search_job);eq(host._offline_time_menu,source_list);eq(host.busy_message,nil)
+source_list:onLeftButtonTap();fresh_search=source_list._shelf_popup
+fresh_search.input='42';fresh_search.buttons[1][2].callback();search_job=#jobs
+owner=string.rep('b',20);deliver(search_job);owner=account
+eq(host._offline_time_menu,nil);eq(host._offline_time_review,nil);eq(host.busy_message,nil)
+Review.show(host);deliver();choose('Pending local records');deliver()
 choose('Local reading time');deliver();choose('Check saved time');deliver()
 eq(host._offline_time_detail.title:find('Local duplicate check: 600 s',1,true)~=nil,true)
 eq(C.digest(ledger:pending(account)),original)

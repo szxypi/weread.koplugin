@@ -55,6 +55,11 @@ function M:accept(bytes)
     if owns and info.size==bytes then return true,info end
     return false
 end
+function M.still_matches(output,path,bytes,accepted)
+    if output.path~=path or not accepted then return false end
+    local checked,owns,info=pcall(output.accept,output,bytes)
+    return checked and owns and info and info.modification==accepted.modification and info.change==accepted.change
+end
 function M:publish(directory,title,format,bytes)
     if not self:accept(bytes) then return false end
     local reserved=M.create(directory,title,format)

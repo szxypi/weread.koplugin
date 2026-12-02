@@ -92,7 +92,7 @@ return function(plugin,count,flush,home,pump)
     local open_file=plugin.openFile
     local dispatched
     plugin.openFile=function(self,path)
-        assert(self._notes_export_departing_document==self.ui.document,'local-only close marker is missing')
+        assert(self._local_export_departing_document==self.ui.document,'local-only close marker is missing')
         assert(not dispatched and path==txt_path,'TXT action opened an unexpected file')
         dispatched=path
     end

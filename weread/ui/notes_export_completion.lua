@@ -1,4 +1,6 @@
+local LocalExport=require('weread.lib.local_export')
 local Notes=require('weread.lib.notes_export')
+local Output=require('weread.lib.notes_export_file')
 local UI=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
 local M={}
@@ -39,17 +41,11 @@ function M.show(host,owner,current,output,bytes,accepted,text)
             if auth then
                 if not settings:auth_scope_matches(auth) then return end
             elseif settings.get_auth_scope and settings:get_auth_scope() then return end
-            local checked,owns,info=pcall(output.accept,output,bytes)
-            if not checked or not owns or not info or output.path~=path or not Notes.is_export_path(settings,path)
-                or info.modification~=accepted.modification or info.change~=accepted.change then
+            if not Notes.is_export_path(settings,path) or not Output.still_matches(output,path,bytes,accepted) then
                 host:showInfo(_('The exported notes file is unavailable or has changed.'))
                 return
             end
-            -- ReaderUI closes the outgoing document synchronously in switchDocument.
-            host._notes_export_departing_document=document
-            local opened,err=pcall(host.openFile,host,path)
-            host._notes_export_departing_document=nil
-            if not opened then error(err,0) end
+            LocalExport.open(host,path)
         end,
     }
     local on_close=dialog.onCloseWidget

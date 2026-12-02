@@ -25,7 +25,7 @@ end
 package.preload['weread.ui.shelf_popup']=function() return {
     current=function(owner,view) return owner._shelf_popup==view end,
     close=function(owner) local view=owner._shelf_popup;owner._shelf_popup=nil;if view then UI:close(view) end end,
-    show=function(owner,view) owner._shelf_popup=view end,
+    show=function(owner,view,show) owner._shelf_popup=view;if show then show(view) end end,
 } end
 local state
 package.preload['weread.lib.plugin_util']=function() return {tr=function(v) return v end,
@@ -60,6 +60,8 @@ function Store:peek()
     return state[kind] or {phase='idle',account=state.account}
 end
 package.loaded['ui/widget/confirmbox']={new=function(_,options) return options end}
+package.loaded['ui/widget/buttondialog']=package.loaded['ui/widget/confirmbox']
+package.loaded['ui/widget/inputdialog']=package.loaded['ui/widget/confirmbox']
 for _,kind in ipairs({'mark','thought'}) do
     package.loaded['weread.ui.'..kind..'_editor']={check=function(host,owner,current,redraw,intent)
         assert(not in_worker and current() and owner.id==intent.book_id and owner.account==state.account)
@@ -97,12 +99,16 @@ local function fixture()
     function host.settings:get_auth_scope() return state.account end
     function host.settings:auth_scope_matches(scope) return state.account==scope end
     function host:showInfo(message) state.info=message end
+    function host:showInputDialog() end
     function host:showBusy(_,cancel) self.busy_message={cancel=cancel} end
     function host:closeBusy() self.busy_message=nil end
     function host:showList(title,items,_,options)
         state.items=items
         return {title=title,item_table=items,onMenuChoice=function(_,item) options.on_choice(item) end,
-            switchItemTable=function(menu,_,rows) menu.item_table=rows;state.items=rows end}
+            getFocusItem=function() return {entry={},idx=2} end,getFirstVisibleItemIndex=function() return 1 end,
+            switchItemTable=function(menu,_,rows,index,_,query)
+                menu.item_table=rows;state.items=rows;menu.subtitle=query;menu.restored_index=index;menu.restored_focus=menu.itemnumber
+            end}
     end
     function host:isNetworkConnected() error('local list must not use network') end
     return host
@@ -290,7 +296,11 @@ end}
 host=fixture()
 expect(show(host),'could not open offline changes for the position inventory')
 menu=host._offline_changes_menu
-menu:onLeftButtonTap();menu:onLeftButtonTap()
+menu:onLeftButtonTap()
+local controls=assert(menu._shelf_popup)
+expect(controls.buttons[1][1].text=='Search offline changes' and controls.buttons[2][1].text=='Pending reading positions',
+    'the offline menu lost either search or positions')
+controls.buttons[2][1].callback();controls.buttons[2][1].callback();menu:onLeftButtonHold()
 expect(#pending==1 and position_reads==0 and not menu._shelf_popup,'position scan blocked or repeated')
 drain()
 local positions=assert(menu._shelf_popup)
@@ -300,7 +310,46 @@ expect(positions.title=='Pending reading positions' and #positions.item_table==2
 positions:onMenuChoice(positions.item_table[1])
 expect(state.info:find('Chapter ID 7',1,true) and not state.selected,'opening a saved position invoked a write or navigation')
 require('weread.ui.shelf_popup').close(menu)
-menu:onPendingReadingPositions();state.account='switched';drain()
+menu:onLeftButtonHold();state.account='switched';drain()
 expect(not menu._shelf_popup and position_reads==1,'changed account received a delayed position scan')
+Changes.cancel(host)
+
+local function search(list,keyword)
+    list:onOfflineBookSearch()
+    local input=assert(list._shelf_popup)
+    function input:getInputText() return keyword end
+    input.buttons[1][keyword=='' and 1 or 2].callback()
+end
+host=fixture();state.thought=note('thought','prepared');state.note_error='mark'
+function host.library_db:getBookTitles() return {['44']='Cached notes title'} end
+expect(show(host),'could not open changes for offline search')
+menu=host._offline_changes_menu
+local unfiltered_row=state.items[1]
+search(menu,'\227\128\128shelf 41 ')
+expect(#state.items==2 and state.items[1].text=='Shelf title' and menu.subtitle=='shelf 41' and not state.items[2].select_enabled,
+    'offline search did not combine title and identifier or lost partial state')
+menu:onMenuChoice(unfiltered_row);drain()
+expect(not state.selected and not state.info,'a filtered-away change could still be selected')
+search(menu,'cached 44')
+expect(#state.items==2 and state.items[1].mandatory=='Thought change · Unsent','search did not locate saved note metadata')
+menu:onMenuChoice(state.items[1])
+expect(menu._shelf_popup and menu._shelf_popup.ok_text=='Cancel unsent change' and not state.review_intent,
+    'a filtered unsent note skipped confirmation or lost its action')
+require('weread.ui.shelf_popup').close(menu)
+search(menu,'no matching book')
+expect(state.items[1].text=='No matching books.' and not state.items[1].select_enabled,'search did not distinguish no matches')
+search(menu,'')
+expect(#state.items==4 and menu.subtitle=='' and menu.restored_index==2 and menu.restored_focus==2,
+    'clearing did not restore the unfiltered menu selection')
+menu:onMenuChoice(unfiltered_row);drain()
+expect(not state.selected,'restored display reactivated a retired callback')
+menu:onLeftButtonHold();drain();positions=assert(menu._shelf_popup)
+local position_item=positions.item_table[1]
+search(positions,'saved 41')
+expect(positions.item_table[1].text=='Saved position' and positions.subtitle=='saved 41','position lookup missed a title and ID match')
+positions:onMenuChoice(position_item)
+expect(not state.info,'a position removed by repaint could act on old rows')
+positions:onMenuChoice(positions.item_table[1])
+expect(state.info:find('Chapter ID 7',1,true),'a filtered reading position did not preserve its details')
 Changes.cancel(host)
 print('offline_changes_ui_spec: '..checks..' checks')

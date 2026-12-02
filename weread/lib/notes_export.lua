@@ -1,5 +1,6 @@
 -- Local KOReader text highlights and attached notes. No network or reader API.
 local Protocol=require('weread.lib.protocol')
+local LocalExport=require('weread.lib.local_export')
 local M={MAX_ITEMS=100000,MAX_TEXT_BYTES=65536,MAX_OUTPUT_BYTES=32*1024*1024}
 local function fail(reason) error('notes_export/'..reason,0) end
 local function text(value,limit)
@@ -12,13 +13,10 @@ local function metadata(value)
     return text(value,4096):gsub('[\n\t]+',' '):match('^%s*(.-)%s*$')
 end
 function M.directory(settings)
-    local root=settings.data_dir
-    if type(root)~='string' or root=='' or root:find('[%z%c]') then return nil end
-    return root:gsub('/+$','')..'/exports/notes'
+    return LocalExport.directory(settings,'notes')
 end
 function M.is_export_path(settings,path)
-    local directory=M.directory(settings)
-    return directory and type(path)=='string' and path:sub(1,#directory+1)==directory..'/' or false
+    return LocalExport.kind(settings,path)=='notes'
 end
 function M.book(props,fallback,now)
     props=type(props)=='table' and props or {}

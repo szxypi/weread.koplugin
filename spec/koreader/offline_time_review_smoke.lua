@@ -10,6 +10,7 @@ return function(reader,request_count,flush_tasks)
     local original_summary=C.digest(assert(original_store:summary(account)))
     assert(plugin.library_db:putBook({bookId='904201',title='山谷中的离线阅读记录 · '..string.rep('这是一段很长的中文书名，用于检查原生排版与截断。',8)}))
     assert(plugin.settings:remember_catalog_book('904202',{bookId='904202',title='只保存在本机的书'}))
+    assert(plugin.library_db:putBook({bookId='904203',title='游标末尾的记录 · '..string.rep('很长的标题',14)..'深处唯一词'}))
     assert(not plugin.library_db:getBook('904202'))
     local read_titles=plugin.library_db.getBookTitles
     local ffi=require('ffi');local parent=tonumber(ffi.C.getpid())
@@ -21,9 +22,10 @@ return function(reader,request_count,flush_tasks)
     plugin.isNetworkConnected=function() return false end
     plugin.isNetworkOnline=plugin.isNetworkConnected
     local ledger=Store:new(root);local now=os.time();local start=require('weread.lib.readtime_accounting').day(now)-86400+3600
-    for index=1,146 do
-        local known=index>121;local duration=known and 60 or 1;local at=start+index*61
-        local window=assert(ledger:begin(account,{book_id=index==1 and '904202' or '904201',
+    for index=1,148 do
+        local known=index>121 and index<=146;local duration=known and 60 or 1;local at=start+index*61
+        local book=index==1 and '904202' or index==147 and '904203' or index==148 and '904204' or '904201'
+        local window=assert(ledger:begin(account,{book_id=book,
             stats_book=index==1 and 2 or 1,start_time=at,time_zone='+08:00',
             book_version=known and 7 or 0,file_id=known and string.rep('f',64) or '',version_source=known and 'epub_snapshot' or 'unavailable'}))
         assert(ledger:collect(account,window,{{page=tostring(index),start_time=at,duration=duration}},at+duration,true))
@@ -66,6 +68,19 @@ return function(reader,request_count,flush_tasks)
     end
     local function wait_menu() pump(function() return plugin._offline_time_menu~=nil end) end
     local function wait_detail() pump(function() return plugin._offline_time_detail~=nil end) end
+    local function query(value)
+        local menu=assert(plugin._offline_time_menu)
+        menu:onLeftButtonTap()
+        local dialog=assert(menu._shelf_popup)
+        assert(dialog.title==tr('Search saved reading time'))
+        dialog:setInputText(value or '')
+        dialog.buttons[1][value and 2 or 1].callback()
+        return menu
+    end
+    local function changed(old_menu)
+        pump(function() return plugin._offline_time_menu and plugin._offline_time_menu~=old_menu end)
+        return plugin._offline_time_menu
+    end
     show();shot('summary');choose('Pending local records');wait_menu();shot('pending')
     assert(#plugin._offline_time_menu.item_table==22,'native page did not bound pending rows')
     local long_title=plugin._offline_time_menu.item_table[2].text
@@ -73,16 +88,53 @@ return function(reader,request_count,flush_tasks)
     assert(plugin._offline_time_menu.item_table[1].text:find('只保存在本机的书',1,true),'offline title was not recovered from local metadata')
     local first=plugin._offline_time_menu.item_table[1].callback
     choose('Next batch');wait_menu();shot('next')
+    local requests=request_count()
+    local baseline=plugin._offline_time_menu
+    baseline:onGotoPage(2);baseline.itemnumber=10;baseline:updateItems(2,true)
+    local original_focus=baseline:getFocusItem()
+    assert(original_focus==baseline.item_group[2],'could not set search fixture focus')
+    local unfiltered_label=baseline.item_table[1].text
+    changed(query('　904203 深处唯一词　'));shot('search')
+    assert(#plugin._offline_time_menu.item_table==2
+        and plugin._offline_time_menu.item_table[1].text:find('游标末尾的记录',1,true),
+        'matched time was not found beyond the first candidate scan')
+    plugin._offline_time_menu:onMenuSelect(plugin._offline_time_menu.item_table[1]);wait_detail()
+    assert(plugin._offline_time_detail.title:find('游标末尾的记录',1,true),'filtered action did not open its record')
+    plugin._offline_time_detail.buttons[1][1].callback();wait_menu()
+    assert(plugin._offline_time_menu.subtitle=='904203 深处唯一词','detail return lost search query')
+    changed(query('山谷中的离线阅读记录'))
+    local search_first=plugin._offline_time_menu
+    local search_label=search_first.item_table[1].text
+    choose('Next batch');local search_second=changed(search_first)
+    assert(search_second.item_table[1].text~=search_label,'next batch repeated search results')
+    choose('Previous batch');assert(changed(search_second).item_table[1].text==search_label,'previous batch lost search ordering')
+    changed(query('９０４２０４'))
+    assert(plugin._offline_time_menu.item_table[1].text:find('904204',1,true),'untitled record could not be found by normalized ID')
+    changed(query('只保存在本机的书'))
+    assert(plugin._offline_time_menu.item_table[1].text:find('只保存在本机的书',1,true),'search missed the locally indexed title')
+    changed(query('未保存的测试词'))
+    assert(plugin._offline_time_menu.item_table[1].text==tr('No matching saved time records.'))
+    local unfiltered=changed(query(nil))
+    assert(unfiltered.page==2 and unfiltered.item_table[1].text==unfiltered_label
+        and unfiltered:getFocusItem()==unfiltered.item_group[2],'clear did not restore original batch, page, and focus')
+    local before_cancel=query('山谷')
+    assert(plugin.busy_message and plugin._offline_time_menu==before_cancel)
+    plugin.busy_message:onTapClose()
+    assert(not plugin.busy_message and plugin._offline_time_menu==before_cancel,'cancel did not preserve the source list')
+    assert(request_count()==requests,'offline time search used the network')
     choose('Previous batch');wait_menu()
     plugin._offline_time_menu:onMenuSelect(plugin._offline_time_menu.item_table[1]);wait_detail();shot('source')
     assert(plugin._offline_time_detail.title:find(tr('Download source needs verification'),1,true),'legacy source was shown as verified')
     plugin._offline_time_detail.buttons[1][1].callback();wait_menu()
     choose('Local reading time');wait_menu();choose('Uncertain time records');wait_menu();shot('uncertain')
+    assert(#changed(query('904201')).item_table==3,'uncertain search mixed record categories')
     plugin._offline_time_menu:onMenuSelect(plugin._offline_time_menu.item_table[2]);wait_detail();shot('unknown-detail')
     assert(plugin._offline_time_detail.title:find(tr('Uncertain records are kept and will not be sent again automatically.'),1,true))
     assert(plugin._offline_time_detail.title:find(tr('Overlapping local time is kept for review.'),1,true))
     plugin._offline_time_detail.buttons[1][1].callback();wait_menu();choose('Local reading time');wait_menu()
-    choose('Covered time records');wait_menu();shot('covered');choose('Local reading time');wait_menu()
+    choose('Covered time records');wait_menu();shot('covered')
+    assert(#changed(query('904201')).item_table==2,'covered search mixed record categories')
+    choose('Local reading time');wait_menu()
     choose('Check saved time');wait_detail();shot('selection')
     assert(plugin._offline_time_detail.title:find('600',1,true),'native scan did not reach valid rows after page one')
     local function button(label)
@@ -92,7 +144,7 @@ return function(reader,request_count,flush_tasks)
         error('offline ledger action missing: '..label)
     end
     button('Why some time was not selected');wait_detail();shot('selection-reasons')
-    assert(plugin._offline_time_detail.title:find(tr('Source or time needs verification: %1'):gsub('%%1','121 秒'),1,true),
+    assert(plugin._offline_time_detail.title:find(tr('Source or time needs verification: %1'):gsub('%%1','123 秒'),1,true),
         'native diagnostic missed source-ineligible time')
     assert(plugin._offline_time_detail.title:find(tr('Overlapping local records: %1'):gsub('%%1','60 秒'),1,true),
         'native diagnostic missed overlapping time')
@@ -125,11 +177,13 @@ return function(reader,request_count,flush_tasks)
     plugin.library_db.getBookTitles=read_titles
     plugin.isNetworkConnected,plugin.isNetworkOnline=connected,online
     assert(C.digest(original_store:summary(account))==original_summary,'fixture affected collected native seconds')
-    local report={result='PASS',synthetic_only=true,source_rows=146,screen_width=require('device').screen:getWidth(),
+    local report={result='PASS',synthetic_only=true,source_rows=148,screen_width=require('device').screen:getWidth(),
         native_worker=true,sqlite=true,pending_cursor_pagination=true,capture_time_first=true,legacy_source_explained=true,unknown_no_replay_explained=true,
         covered_separate=true,scan_past_first_100=true,selected_seconds=600,original_rows_and_states_exact=true,
         stale_callback_rejected=true,busy_dismiss_cancelled=true,suspend_closed_views=true,late_result_no_reopen=true,detail_dismiss_guard=true,
-        native_title_reads_in_child=true,local_only_title_restored=true,production_collected_ledger_preserved=true,reading_writes=0}
+        native_title_reads_in_child=true,local_only_title_restored=true,production_collected_ledger_preserved=true,reading_writes=0,
+        search_all_batches=true,search_in_each_category=true,search_clear_restores_focus=true,search_cancel_keeps_list=true,
+        search_network_requests=0}
     local file=assert(io.open(home..'/../evidence/offline-time-review.json','w'));file:write(plugin.client:json_encode(report));file:close()
     print('PASS: native offline ledger summary/pagination/detail/overlap/source/selection -> real workers/SQLite; cancel/suspend/stale guards, no writes, collected source unchanged')
 end

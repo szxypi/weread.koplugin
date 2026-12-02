@@ -5,6 +5,9 @@ local Isolation=require('weread.lib.translation_record_isolation')
 local Open=require('weread.ui.cached_chapter_open')
 local Popup=require('weread.ui.shelf_popup')
 local Protocol=require('weread.lib.protocol')
+local Query=require('weread.lib.search_query')
+local Search=require('weread.lib.shelf_search')
+local Text=require('weread.lib.utf8_text')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
 local M={}
@@ -34,9 +37,22 @@ local function verify(value,deep)
         title=value.title,chapters=chapters}
 end
 
-local function scan(host,account,before)
+local function matches(value,terms,fold)
+    local filename=value.path:match('[^/]+$')
+    for _,term in ipairs(terms) do
+        if not (Search.find(value.title,term,fold) or Search.find(filename,term,fold)
+            or Search.find(value.book_id,term,fold)) then return false end
+    end
+    return true
+end
+
+local function scan(host,account,before,query)
     local items={}
+    local needle=Search.prepare(query)
+    local terms=needle and Search.terms(needle)
+    local fold=terms and Search.cached_fold()
     if Store.visit(host.library_db,account,before,nil,function(value)
+        if terms and not matches(value,terms,fold) then return end
         local ok,copy=pcall(verify,value)
         if ok and copy then items[#items+1]=copy end
         return #items<=PAGE_SIZE
@@ -105,48 +121,107 @@ function M.open(host,view,current)
     local function work(owner,valid,task,done)
         return Open.start(host,owner,valid,task,done,{shelf_owner=view,message=_('Checking saved translation…')})
     end
-    local load
-    local cursors={}
-    local function render(result,page)
-        if type(result)~='table' or type(result.copies)~='table' then unavailable(host);return end
-        local menu
-        local function ready() return active() and Popup.current(view,menu) and not menu._shelf_popup end
+    local menu,shown,load
+    local browse={query='',cursors={},positions={}}
+    local function ready()
+        return active() and Popup.current(view,menu) and (not menu or not menu._shelf_popup)
+    end
+    local function idle()
+        return ready() and not host.busy_message and not host._cached_chapter_open
+    end
+    local function render(result,state,batch)
         local items={}
-        if page>1 then items[1]={text=_('Previous results'),callback=function() load(menu,page-1) end} end
+        if batch>1 then items[1]={text=_('Previous results'),key='previous',batch=batch-1} end
         for _index,copy in ipairs(result.copies) do
             local name=copy.path:match('[^/]+$')
             local text=copy.title~='' and copy.title or name
             items[#items+1]={text=text,mandatory=T(_('%1 chapters'),copy.chapters),post_text=Protocol.utf8_substr(name,60),
-                callback=function()
-                    if not ready() or host.busy_message then return end
-                    work(menu,ready,function() return selection(host,account,copy) end,function(found)
-                        if type(found)~='table' or type(found.path)~='string' or type(found.stamp)~='string'
-                            or Open.stamp(found.path)~=found.stamp then unavailable(host);return end
-                        open_verified(host,account,found,ready)
-                    end)
-                end}
+                key=copy.row,copy=copy}
         end
+        state.cursors[batch+1]=result.after
         if result.after then
-            cursors[page+1]=result.after
-            items[#items+1]={text=_('More results'),callback=function() load(menu,page+1) end}
+            items[#items+1]={text=_('More results'),key='next',batch=batch+1}
         end
-        menu=host:showList(_('Downloaded translations'),items,_('No saved translated copies.'))
+        local empty=_(state.query=='' and 'No saved translated copies.' or 'No matching books.')
+        if #items==0 then
+            if not menu then host:showInfo(empty);return end
+            items[1]={text=empty,select_enabled=false}
+        end
+        shown,state.batch=state,batch
+        if menu then
+            local position=state.positions[batch]
+            menu.page=position and position.page or 1
+            if position and position.key then
+                for index,item in ipairs(items) do
+                    if item.key==position.key then
+                        menu.page=math.ceil(index/menu.perpage)
+                        menu.itemnumber=index
+                        break
+                    end
+                end
+            end
+            menu:switchItemTable(nil,items,-1,nil,state.query)
+            return
+        end
+        menu=host:showList(_('Downloaded translations'),items,nil,{left_icon='appbar.search',subtitle=state.query,
+            on_choice=function(item)
+                if not idle() or not item.idx or menu.item_table[item.idx]~=item then return end
+                if item.batch then load(shown,item.batch);return end
+                local copy=item.copy
+                if not copy then return end
+                work(menu,ready,function() return selection(host,account,copy) end,function(found)
+                    if type(found)~='table' or type(found.path)~='string' or type(found.stamp)~='string'
+                        or Open.stamp(found.path)~=found.stamp then unavailable(host);return end
+                    open_verified(host,account,found,ready)
+                end)
+            end,
+        })
         if not menu then return end
         local closed=menu.onCloseWidget
         menu.onCloseWidget=function(widget,...)
             widget._shelf_closed=true
             Open.cancel(host,widget)
+            Popup.close(widget)
             if closed then return closed(widget,...) end
+        end
+        menu.onLeftButtonTap=function()
+            if not idle() then return true end
+            local dialog
+            local function submit(value)
+                if not active() or not Popup.current(view,menu) or not Popup.current(menu,dialog) then return end
+                local query=Query.trim(value)
+                if not Text.valid(query,1024,true) then host:showInfo(_('Search text is too long or invalid.'));return end
+                Popup.close(menu)
+                if query==shown.query then return end
+                local next_state=query=='' and browse or {query=query,cursors={},positions={}}
+                load(next_state,next_state.batch or 1)
+            end
+            dialog=require('ui/widget/inputdialog'):new{
+                title=_('Find downloaded translations'),input=shown.query,input_type='text',buttons={{
+                    {text=_('Clear'),callback=function() submit('') end},
+                    {text=_('Search'),is_enter_default=true,callback=function() submit(dialog:getInputText()) end},
+                    {text=_('Cancel'),id='close',callback=function()
+                        if Popup.current(menu,dialog) then Popup.close(menu) end
+                    end},
+                }},
+            }
+            return Popup.show(menu,dialog,function(widget) host:showInputDialog(widget) end)
         end
         Popup.show(view,menu,function() end)
     end
-    load=function(menu,page)
-        local function ready() return active() and Popup.current(view,menu) end
-        if not ready() or host.busy_message then return end
-        local before=cursors[page]
-        return work(menu or view,ready,function() return scan(host,account,before) end,function(result) render(result,page) end)
+    load=function(state,batch)
+        if not idle() then return end
+        if shown then
+            local focus=menu:getFocusItem()
+            shown.positions[shown.batch]={page=menu.page,key=focus and focus.entry and focus.entry.key}
+        end
+        local before,query=state.cursors[batch],state.query
+        return work(menu or view,ready,function() return scan(host,account,before,query) end,function(result)
+            if type(result)~='table' or type(result.copies)~='table' then unavailable(host);return end
+            render(result,state,batch)
+        end)
     end
-    return load(nil,1)
+    return load(browse,1)
 end
 
 return M

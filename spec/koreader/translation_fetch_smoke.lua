@@ -156,8 +156,92 @@ if offline_process then
         UIManager:close(assert(UIManager:getTopmostVisibleWidget()))
     end
     shelf.library_db.accountKey=active_account
+    local store=require('weread.lib.translation_saved_copies')
+    local account=shelf.library_db:accountKey()
+    local registered
+    assert(store.visit(shelf.library_db,account,nil,copy,function(saved_entry) registered=saved_entry end))
+    assert(registered)
+    local archive=bytes(copy)
+    local function register(name,title,contents)
+        local fixture={}
+        for key,value in pairs(registered) do fixture[key]=value end
+        fixture.path=copy:match('^.+/')..name..'.epub'
+        fixture.title=title
+        if contents then
+            local file=assert(io.open(fixture.path,'wb'));assert(file:write(contents));assert(file:close())
+        end
+        assert(store.record(shelf.library_db,account,fixture))
+    end
+    for n=1,80 do register(('find-translation-%03d'):format(n),'资料 ＡＲＣＨ '..n,archive) end
+    register('find-translation-missing','资料 ＡＲＣＨ 缺失')
+    register('find-translation-corrupt','资料 ＡＲＣＨ 损坏',('x'):rep(#archive))
     chooser,view=saved_translations()
+    local function choose(index)
+        local target_page=chooser:getPageNumber(index)
+        if chooser.page~=target_page then chooser:onGotoPage(target_page) end
+        chooser:onMenuSelect(assert(chooser.item_table[index]))
+        pump(function() return not shelf._cached_chapter_open end)
+    end
+    local function prompt()
+        chooser.title_bar.left_button.callback()
+        return assert(chooser._shelf_popup,'downloaded translation search did not open')
+    end
+    local function search(value)
+        local dialog=prompt()
+        dialog:setInputText(value)
+        dialog.buttons[1][2].callback()
+    end
+    local function focus(widget)
+        chooser.itemnumber=assert(widget.entry.idx)
+        chooser:updateItems(1,true)
+        return assert(chooser:getFocusItem().entry.key)
+    end
+    assert(#chooser.item_table==61 and chooser.item_table[61].text==tr('More results'))
+    choose(61)
+    assert(#chooser.item_table==22 and chooser.item_table[1].text==tr('Previous results'),
+        'unfiltered inventory did not span two batches')
+    chooser:onGotoPage(2)
+    local original_focus=focus(chooser.item_group[2])
+    local original_list=chooser.item_table
+    local visit=store.visit
+    store.visit=function() while true do socket.sleep(.1) end end
+    search('取消测试')
+    store.visit=visit
+    local waiting=assert(shelf._cached_chapter_open)
+    pump(function() return shelf.busy_message end)
+    shelf.busy_message:onTapClose()
+    assert(not shelf._cached_chapter_open and not waiting.worker.job and chooser.item_table==original_list
+        and chooser.page==2 and chooser:getFocusItem().entry.key==original_focus,'cancellation replaced the list or focus')
+
+    search('　ａｒｃｈ FIND-TRANSLATION ９００００１　')
+    pump(function() return not shelf._cached_chapter_open end)
+    assert(popup.current(view,chooser) and chooser.page==1 and #chooser.item_table==61
+        and chooser.item_table[61].text==tr('More results'),'title, filename and book ID did not combine')
+    chooser:onGotoPage(chooser:getPageNumber(61))
+    local search_page=chooser.page
+    local search_focus=focus(chooser.item_group[2])
+    choose(61)
+    assert(#chooser.item_table==21 and chooser.item_table[1].text==tr('Previous results'),
+        'filtered pagination included missing/corrupt copies or missed matching copies')
+    choose(1)
+    assert(chooser.page==search_page and chooser:getFocusItem().entry.key==search_focus,'returning lost search focus')
+    search('不存在的译文副本')
+    pump(function() return not shelf._cached_chapter_open end)
+    assert(#chooser.item_table==1 and chooser.item_table[1].text==tr('No matching books.')
+        and chooser.item_table[1].select_enabled==false,'search did not keep the empty list')
+    prompt().buttons[1][1].callback()
+    pump(function() return not shelf._cached_chapter_open end)
+    assert(#chooser.item_table==22 and chooser.page==2 and chooser:getFocusItem().entry.key==original_focus,
+        'clearing did not restore the unfiltered batch, page and focus')
+    local stale=chooser:getFocusItem().entry
+    local filename=copy:match('[^/]+$')
+    search(filename..' 900001')
+    pump(function() return not shelf._cached_chapter_open end)
     choice=assert(chooser.item_table[1])
+    assert(popup.current(view,chooser) and #chooser.item_table==1 and choice.copy.path==copy,
+        'search failed to discover an older copy past the first unfiltered batch')
+    chooser:onMenuSelect(stale)
+    assert(not shelf._cached_chapter_open,'filtered-out copy remained selectable')
     local moved_copy=copy..'.fixture-copy'
     assert(os.rename(copy,moved_copy))
     chooser:onMenuSelect(choice)
@@ -169,6 +253,8 @@ if offline_process then
     popup.close(view)
     assert(os.rename(path,moved))
     chooser=saved_translations()
+    search(filename..' 900001')
+    pump(function() return not shelf._cached_chapter_open end)
     chooser:onMenuSelect(assert(chooser.item_table[1]))
     pump(function() return Reader.instance and Reader.instance.document.file==copy end)
     adopt(Reader.instance)
@@ -179,7 +265,7 @@ if offline_process then
     local out=assert(io.open(evidence..'/translation-fetch-offline.json','w'));out:write(require('json').encode{result='PASS',new_process=true,
         original_bookmark_preserved=true,translated_copy_opened=true,bilingual_mode_retained=true,network_requests=0,
         return_from_copy=true,missing_or_changed_original_preserved_page=true,foreign_account_excluded=true,
-        downloaded_translation_selection=true,copy_read_without_original=true});out:close()
+        downloaded_translation_selection=true,downloaded_translation_search=true,copy_read_without_original=true});out:close()
     reader:onClose(false);print('PASS: new-process offline translation return, position, bookmark, and account guard');return
 end
 open(path)

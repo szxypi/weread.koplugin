@@ -3,7 +3,10 @@
 -- account-scoped shelf or note journals.
 local UI=require('ui/uimanager')
 local Popup=require('weread.ui.shelf_popup')
+local Query=require('weread.lib.search_query')
+local Search=require('weread.lib.shelf_search')
 local ShelfSnapshot=require('weread.lib.shelf_snapshot')
+local Text=require('weread.lib.utf8_text')
 local Util=require('weread.lib.plugin_util')
 local Store=require('weread.lib.thought_edit_store')
 local _,T=Util.tr,Util.T
@@ -141,6 +144,56 @@ local function status_row(label)
     return {{text=_(label),select_enabled=false}}
 end
 
+local function searchable(host,menu,label,ready,build)
+    local query,unfiltered='',nil
+    local normalize
+    local function render(position)
+        local needle=Search.prepare(query)
+        local matches
+        if needle then
+            normalize=normalize or Search.cached_fold()
+            local terms=Search.terms(needle)
+            matches=function(book) return Search.matches(book,needle,terms,normalize) end
+        end
+        menu.itemnumber=position and position.focus
+        menu:switchItemTable(nil,build(matches),position and (position.focus or position.first),nil,query)
+        menu.itemnumber=nil
+    end
+    local function prompt()
+        if not ready() or menu._shelf_popup then return true end
+        local dialog
+        local function submit(value)
+            if not ready() or not Popup.current(menu,dialog) then return end
+            local next_query=Query.trim(value)
+            if not Text.valid(next_query,1024,true) then host:showInfo(_('Search text is too long or invalid.'));return end
+            Popup.close(menu)
+            if query==next_query then return end
+            if query=='' then
+                local focus=menu:getFocusItem()
+                unfiltered={first=menu:getFirstVisibleItemIndex(),focus=focus and focus.entry and focus.idx}
+            end
+            query=next_query
+            render(query=='' and unfiltered or nil)
+        end
+        dialog=require('ui/widget/inputdialog'):new{title=_(label),input=query,input_type='text',buttons={{
+            {text=_('Clear'),callback=function() submit('') end},
+            {text=_('Search'),is_enter_default=true,callback=function() submit(dialog:getInputText()) end},
+            {text=_('Cancel'),id='close',callback=function() if Popup.current(menu,dialog) then Popup.close(menu) end end},
+        }}}
+        Popup.show(menu,dialog,function(widget) host:showInputDialog(widget) end)
+        return true
+    end
+    if menu.key_events then
+        menu.key_events.LeftButtonTap=nil
+        menu.key_events.OfflineBookSearch={{'Menu'}}
+    end
+    menu.onOfflineBookSearch=prompt
+    return function()
+        unfiltered=nil
+        render()
+    end,prompt
+end
+
 local function note_action(record)
     if record.kind=='thought' then return 'Thought change' end
     if record.kind=='mark' then
@@ -164,7 +217,7 @@ function M.show(host)
         finish=require('weread.ui.finish_offline'),membership=require('weread.ui.membership_offline'),
         pinned=flag_module('pinned'),private=flag_module('private'),reading=flag_module('reading'),
     }
-    local menu,load,note_owner
+    local menu,load,note_owner,list_result
     local function active()
         return menu and host._offline_changes_menu==menu and current(host,owner)
             and (not owner.owner or Popup.current(owner.owner,menu))
@@ -238,19 +291,29 @@ function M.show(host)
                     return percent and T(_('%1 · %2'),status,percent) or status
                 end
             end}
-            local items={}
-            for _,row in ipairs(rows) do
-                items[#items+1]=setmetatable({position=row},layout)
-            end
-            if result.partial then
-                items[#items+1]={text=_('Could not read some saved reading positions.'),select_enabled=false}
+            local function build(matches)
+                local items={}
+                for _,row in ipairs(rows) do
+                    if not matches or matches(row) then
+                        items[#items+1]=setmetatable({position=row,position_index=#items+1},layout)
+                    end
+                end
+                if matches and #items==0 then items=status_row('No matching books.') end
+                if result.partial then
+                    items[#items+1]={text=_('Could not read some saved reading positions.'),select_enabled=false}
+                end
+                return items
             end
             local child
-            child=host:showList(_('Pending reading positions'),items,_('No saved reading positions need attention.'),{
+            local function child_current() return child and scoped() and Popup.current(menu,child) and not child._shelf_closed end
+            child=host:showList(_('Pending reading positions'),build(),_('No saved reading positions need attention.'),{
+                left_icon='appbar.search',subtitle='',
                 on_choice=function(item)
                     local row=item.position
-                    local function selected() return scoped() and Popup.current(menu,child) end
-                    if not selected() or not row or child._shelf_popup then return end
+                    local function selected()
+                        return child_current() and row and child.item_table[item.position_index]==item
+                    end
+                    if not selected() or child._shelf_popup then return end
                     local details=item.text..'\n'..format_position(row)..'\n\n'.._(descriptions[row.kind])
                     if not row.resume_stamp then host:showInfo(details);return end
                     local prompt
@@ -265,8 +328,11 @@ function M.show(host)
                 end,
             })
             if child then
+                local _,find=searchable(host,child,'Search pending reading positions',child_current,build)
+                child.onLeftButtonTap=find
                 local close=child.onCloseWidget
                 child.onCloseWidget=function(widget,...)
+                    widget._shelf_closed=true
                     require('weread.ui.cached_chapter_open').cancel(host,widget)
                     Popup.close(widget)
                     if close then return close(widget,...) end
@@ -368,7 +434,7 @@ function M.show(host)
         end
     end}
     menu=host:showList(_('Offline changes'),status_row('Loading offline changes…'),nil,{
-        left_icon='appbar.settings',on_choice=select_item,
+        left_icon='appbar.settings',subtitle='',on_choice=select_item,
     })
     if not menu then return false end
     host._offline_changes_menu=menu;menu._offline_owner=owner.owner
@@ -384,28 +450,48 @@ function M.show(host)
         end
         if close then return close(widget,...) end
     end
-    menu.onLeftButtonTap=show_positions
-    if menu.key_events then menu.key_events.PendingReadingPositions={{'Menu'}} end
-    menu.onPendingReadingPositions=show_positions
     if owner.owner then Popup.show(owner.owner,menu,function() end) end
-    local function rows(records,result)
+    local function build(matches)
         local items={}
-        for index,record in ipairs(records) do
-            items[index]=setmetatable({offline_record=record,offline_index=index},row_layout)
+        for _,record in ipairs(list_result.records) do
+            if not matches or matches({title=record.title,book_id=record.value.book_id}) then
+                items[#items+1]=setmetatable({offline_record=record,offline_index=#items+1},row_layout)
+            end
         end
-        if result.shelf_error then items[#items+1]={text=_('Could not read saved shelf changes.'),select_enabled=false} end
-        if result.note_error then items[#items+1]={text=_('Could not read saved note changes.'),select_enabled=false} end
+        if matches and #items==0 then items=status_row('No matching books.') end
+        if list_result.shelf_error then items[#items+1]={text=_('Could not read saved shelf changes.'),select_enabled=false} end
+        if list_result.note_error then items[#items+1]={text=_('Could not read saved note changes.'),select_enabled=false} end
+        if #items==0 then return status_row('No offline changes.') end
         return items
     end
+    local refresh_list,find=searchable(host,menu,'Search offline changes',function()
+        return scoped() and list_result~=nil and not menu._offline_worker
+    end,build)
+    menu.onLeftButtonHold=show_positions
+    menu.onLeftButtonTap=function()
+        if not scoped() or menu._offline_worker or menu._shelf_popup then return true end
+        local controls
+        local function choose(action)
+            if not scoped() or not Popup.current(menu,controls) then return end
+            Popup.close(menu)
+            return action()
+        end
+        controls=require('ui/widget/buttondialog'):new{buttons={
+            {{text=_('Search offline changes'),enabled=list_result~=nil,callback=function() return choose(find) end}},
+            {{text=_('Pending reading positions'),callback=function() return choose(show_positions) end}},
+        }}
+        return Popup.show(menu,controls)
+    end
     load=function(refresh)
+        list_result=nil
         if refresh then menu:switchItemTable(nil,status_row('Loading offline changes…')) end
         start_worker(4*1024*1024,function() return read(host,owner,modules) end,function(result)
             local records=type(result)=='table' and result.records
             if type(records)~='table' then
                 menu:switchItemTable(nil,status_row('Could not read offline changes.'));return
             end
-            menu:switchItemTable(nil,#records==0 and not result.note_error and not result.shelf_error
-                and status_row('No offline changes.') or rows(records,result))
+            list_result=result
+            refresh_list()
             if refresh then host:showInfo(_('Offline changes have changed. The list was refreshed.')) end
         end)
     end

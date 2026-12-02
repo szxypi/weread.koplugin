@@ -3,6 +3,8 @@
 在公众号文章列表选择「导出缓存文章」，再选择一篇已经缓存的文章并确认导出。
 阅读已识别的公众号文章时，也可从「工具 → 微信读书 → 导出文章为 EPUB」进入。
 成功后可直接打开导出的 EPUB，或到插件数据目录的 `exports/articles/` 复制文件。
+打开前会重新核对导出文件，发现文件已变化时会提示并保留当前阅读页。
+切换到导出的 EPUB 时，原书的阅读位置保存在本机，留待之后同步。
 导出不要求联网或重新登录，不新增公众号目录、订阅或账号数据写入。
 从「已保存版本」阅读旧文章时，当前文章导出保持正在阅读的旧版来源，不切换到最新缓存。
 单篇刷新及旧阅读记录保留见[版本说明](mp-cache-versions.md)。
@@ -60,7 +62,7 @@ python3 scripts/verify_mp_export.py --saved-session --lua-command \
   ./luajit /source/spec/koreader/mp_export_probe.lua /source
 ```
 
-模型 40 项与操作协调 46 项检查覆盖文字／格式、未知与主动标记、图片引用、UTF-8、容量、
+模型 40 项与操作协调 50 项检查覆盖文字／格式、未知与主动标记、图片引用、UTF-8、容量、
 文件身份、缓存歧义、弹窗生命周期、取消／旧回调、账号／文档／会话／路径及存储失败。
 另有 5 组默认离线 Python 检查验证读取边界、独立文本投影和子进程私有输出。
 
@@ -77,6 +79,8 @@ WEREAD_TEST_OFFLINE_TIME=1 xvfb-run -a python3 scripts/mock_weread.py \
   --width 1264 --height 1680 --dpi 300
 python3 scripts/check_mp_export_package.py /path/to/new-directory
 ```
+
+改用 `WEREAD_MOCK_OPEN_ARTICLE_EXPORT=1` 运行同一冒烟命令，可复验从一册已启用关书同步和手动时长上报的书切换到合成文章 EPUB。600×800 与 1264×1680 的实际 ReaderUI 都能搜索中文正文，原书待同步位置仍在本机。打开期间没有上报、书架或更新请求。
 
 [原生与包检查记录](validation-assets/2026-11-09/mp-export-runtime.json)、
 [600 确认](validation-assets/2026-11-09/mp-export-confirm-600.png)与

@@ -1,6 +1,7 @@
 -- Native MP export picker and cancellable local worker. No network dependency.
 local Model=require('weread.lib.mp_export')
 local Content=require('weread.lib.content')
+local LocalExport=require('weread.lib.local_export')
 local Output=require('weread.lib.notes_export_file')
 local Protocol=require('weread.lib.protocol')
 local CacheIdentity=require('weread.lib.mp_cache_identity')
@@ -9,12 +10,13 @@ local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
 local M={}
 local function scope(host)
-    return {account=host.library_db and host.library_db:accountKey(),epoch=host.discovery_epoch or 0,
+    return {account=host.library_db and host.library_db:accountKey(),epoch=host.discovery_epoch or 0,settings=host.settings,
         document=host.ui and host.ui.document,file=host.ui and host.ui.document and host.ui.document.file,
         session=host._reader_session_gen}
 end
 local function current(host,owner)
-    return owner.account==(host.library_db and host.library_db:accountKey()) and owner.epoch==(host.discovery_epoch or 0)
+    return not host._weread_suspended and owner.settings==host.settings
+        and owner.account==(host.library_db and host.library_db:accountKey()) and owner.epoch==(host.discovery_epoch or 0)
         and owner.document==(host.ui and host.ui.document) and owner.file==(host.ui and host.ui.document and host.ui.document.file)
         and owner.session==host._reader_session_gen
 end
@@ -65,10 +67,10 @@ local function input(host,book,article,selected_path)
         article={title=article.title,reviewId=article.reviewId,originalId=article.originalId,bookId=article.bookId}}
 end
 local function failed(host) host:showInfo(_('Could not export this article. Check its cache and available storage.')) end
-local function success(host,owner,output,result)
+local function success(host,owner,output,result,accepted)
     local path=output.path
     local dialog
-    dialog=require('ui/widget/confirmbox'):new{keep_dialog_open=true,
+    dialog=require('ui/widget/confirmbox'):new{keep_dialog_open=true,flush_events_on_show=true,
         text=result.copied and T(_('Exported the saved EPUB to:\n%1'),path)
             or T(_('Article exported to:\n%1\n\nIncluded images: %2\nImages unavailable: %3'),path,result.images,result.missing),
         ok_text=_('Open exported article'),cancel_text=_('Close'),
@@ -77,9 +79,10 @@ local function success(host,owner,output,result)
             if host._mp_export_result~=dialog then return end
             close(host,'_mp_export_result')
             if not current(host,owner) then return end
-            if output:owns() and require('libs/libkoreader-lfs').attributes(path,'size')==result.bytes then
-                host:openFile(path)
-            else failed(host) end
+            if not Model.is_export_path(host.settings,path) or not Output.still_matches(output,path,result.bytes,accepted) then
+                host:showInfo(_('The exported article file is unavailable or has changed.'));return
+            end
+            LocalExport.open(host,path)
         end}
     own_widget(host,'_mp_export_result',dialog);UIManager:show(dialog)
 end
@@ -111,9 +114,9 @@ function M.start(host,book,article,prepared)
             or type(result.bytes)~='number' or result.bytes%1~=0 or result.bytes<1 or result.bytes>Model.MAX_OUTPUT
             or type(result.images)~='number' or result.images%1~=0 or result.images<0 or result.images>Model.MAX_ASSETS
             or type(result.missing)~='number' or result.missing%1~=0 or result.missing<0 or result.missing>Model.MAX_NODES then stop();return end
-        local accepted,complete=pcall(output.accept,output,result.bytes)
-        if not accepted or not complete then stop();return end
-        job.output=nil;M.cancel(host);success(host,owner,output,result)
+        local accepted,complete,identity=pcall(output.accept,output,result.bytes)
+        if not accepted or not complete or not identity then stop();return end
+        job.output=nil;M.cancel(host);success(host,owner,output,result,identity)
     end)
     if not ok or not started then stop();return false end
     return true
