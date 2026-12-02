@@ -715,12 +715,19 @@ else
                 return scan(...)
             end
         end
-        local detail_cache,scan_detail,release_detail
+        local detail_cache,scan_detail,read_detail_catalog,release_detail
         if ordinary_badges then
+            assert(host.library_db:putChapters(id,book.chapters))
+            book.chapters=nil
             detail_cache=require('weread.ui.book_detail_cache_status');scan_detail=detail_cache.inspect
             release_detail=home..'/allow-detail-cache-scan'
             local parent=tonumber(require('ffi').C.getpid())
             local lfs=require('libs/libkoreader-lfs')
+            read_detail_catalog=host.library_db.getChapters
+            host.library_db.getChapters=function(...)
+                assert(tonumber(require('ffi').C.getpid())~=parent,'book detail read the chapter database on the UI')
+                return read_detail_catalog(...)
+            end
             detail_cache.inspect=function(...)
                 assert(tonumber(require('ffi').C.getpid())~=parent,'the book detail scanned chapter files on the UI')
                 local deadline=socket.gettime()+30
@@ -753,8 +760,9 @@ else
             assert(io.open(release_detail,'wb')):close()
             pump(function() return not host._book_detail_cache_status end)
             assert(os.remove(release_detail));detail_cache.inspect=scan_detail
+            host.library_db.getChapters=read_detail_catalog
             local expected=require('ffi/util').template(tr('Cached %1/%2 chapters'),'301','2200')
-            assert(host._book_detail_view==detail and detail.data.status_line:find(expected,1,true),
+            assert(host._book_detail_view==detail and detail.data.status_line:find(expected,1,true) and not book.chapters,
                 'book detail reported the wrong number of saved files')
             assert(detail:getFocusItem()._detail_action==focused,'adding download actions changed the focused action')
             local actions={}

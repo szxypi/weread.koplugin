@@ -1,17 +1,20 @@
 local UI=require('ui/uimanager')
 local file_exists=require('weread.lib.plugin_util').file_exists
 local M={}
+local WORKER_THRESHOLD=64
 
-function M.needs_worker(book)
+function M.needs_worker(book,chapters)
+    if chapters and #chapters>=WORKER_THRESHOLD then return true end
     local count=0
     for _ in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do
         count=count+1
-        if count>=64 then return true end
+        if count>=WORKER_THRESHOLD then return true end
     end
-    return false
+    local claims=require('weread.lib.chapter_cache_claim')
+    return claims.shared(book,book.cached_full_book) or claims.shared(book,book.cached_file)
 end
 
-function M.inspect(host,book,chapters,current)
+function M.inspect(host,book,current)
     local probes={}
     local function exists(path)
         if type(path)~='string' or path=='' then return false end
@@ -22,13 +25,7 @@ function M.inspect(host,book,chapters,current)
     local has_cache=exists(book.cached_full_book) or exists(book.cached_file)
     local result={full_path=exists(full) and full or nil,has_cache=has_cache,any_chapter=false,count=0}
     if result.full_path and has_cache then return result end
-    local catalog_uids,seen_paths={},{}
-    if not result.full_path then
-        for _,chapter in ipairs(chapters or {}) do
-            local uid=chapter.chapterUid or chapter.chapterId
-            if uid~=nil then catalog_uids[tostring(uid)]=true end
-        end
-    end
+    local cached={}
     local checked=0
     for uid,path in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do
         checked=checked+1
@@ -36,12 +33,28 @@ function M.inspect(host,book,chapters,current)
         if exists(path) then
             result.any_chapter,result.has_cache=true,true
             if result.full_path then break end
-            if (not chapters or catalog_uids[tostring(uid)]) and not seen_paths[path] then
-                result.count=result.count+1;seen_paths[path]=true
-            end
+            cached[uid]=path
         end
     end
-    return result
+    return result,cached
+end
+
+function M.update_count(summary,cached,chapters)
+    if summary.full_path then return end
+    summary.count,summary.catalog_total=0,chapters and #chapters
+    if not next(cached) then return end
+    local catalog_uids,seen_paths={},{}
+    for _,chapter in ipairs(chapters or {}) do
+        local uid=chapter.chapterUid or chapter.chapterId
+        if uid~=nil then catalog_uids[tostring(uid)]=true end
+    end
+    local count=0
+    for uid,path in pairs(cached) do
+        if (not chapters or catalog_uids[tostring(uid)]) and not seen_paths[path] then
+            count=count+1;seen_paths[path]=true
+        end
+    end
+    summary.count=count
 end
 
 function M.cancel(host,view)
@@ -52,11 +65,11 @@ function M.cancel(host,view)
 end
 
 function M.start(host,view,owned,inspect,complete)
+    M.cancel(host)
     local ok,worker=pcall(function()
         return require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,fast_start=true}
     end)
     if not ok or not worker then return false end
-    M.cancel(host)
     local job={worker=worker,view=view}
     host._book_detail_cache_status=job
     local function current()

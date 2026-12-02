@@ -1781,30 +1781,34 @@ function M:showBookMenu(book, options)
     if conflict then self:showInfo(_("Saved book information does not match. Check the local cache before opening."));return end
     saved=saved or book
     local BookDetailView = require("weread.ui.book_detail_view")
-    if type(book.chapters) ~= "table" then
-        book.chapters = self.library_db and self.library_db:getChapters(book_id) or nil
-        if type(book.chapters) ~= "table" then
-            local legacy_catalog = Content.load_catalog_cache(self.client, self.settings, book)
-            if legacy_catalog and self.library_db then
-                self.library_db:putChapters(book_id, legacy_catalog)
-            end
-        end
-    end
     local CacheStatus=require('weread.ui.book_detail_cache_status')
     local chapters=type(book.chapters)=='table' and book.chapters or nil
+    -- Use a private record for the legacy loader, which attaches its rows.
+    local catalog_source=not chapters and {book_id=book_id,cache_dir=saved.cache_dir,cached_full_book=saved.cached_full_book,
+        cached_file=saved.cached_file,cached_chapters=saved.cached_chapters}
+    local function read_catalog()
+        if chapters then return chapters end
+        local rows=self.library_db and self.library_db:getChapters(book_id)
+        if type(rows)=='table' then return rows end
+        if self.client then return Content.load_catalog_cache(self.client,self.settings,catalog_source) end
+    end
     local function scan_cache(current)
-        local summary=CacheStatus.inspect(self,saved,chapters,current)
+        local summary,paths=CacheStatus.inspect(self,saved,current)
         if summary and not summary.full_path and not summary.any_chapter then
             summary.has_checkpoints=require('weread.ui.checkpoint_reading').has_plan(self,saved)
         end
-        return summary
+        return summary,paths
     end
-    local pending_cache=self.client and CacheStatus.needs_worker(saved)
-    local cache
-    if not pending_cache then
-        cache=scan_cache()
+    local cache,cache_paths
+    if not self.client or not CacheStatus.needs_worker(saved,chapters) then
+        CacheStatus.cancel(self)
+        cache,cache_paths=scan_cache()
+        if not cache.full_path then
+            CacheStatus.update_count(cache,cache_paths,chapters or not self.client and read_catalog() or nil)
+        end
         book.cached_full_book=cache.full_path
     end
+    local pending_cache=self.client and (not cache or not cache.full_path and not chapters)
 
     local author_parts = {}
     if book.author and book.author ~= "" then author_parts[#author_parts + 1] = book.author end
@@ -1826,7 +1830,7 @@ function M:showBookMenu(book, options)
             statuses[#statuses+1]=_('Checking cached chapters…')
         elseif summary and (not direct_cached or summary.any_chapter or summary.full_path) then
             statuses[#statuses+1]=summary.full_path and _('Full book cached')
-                or chapters and T(_('Cached %1/%2 chapters'),tostring(summary.count),tostring(#chapters))
+                or summary.catalog_total and T(_('Cached %1/%2 chapters'),tostring(summary.count),tostring(summary.catalog_total))
                 or T(_('%1 chapters cached'),tostring(summary.count))
         end
         if direct_cached then statuses[#statuses+1]=_('E-Ink chapters saved') end
@@ -2116,6 +2120,7 @@ function M:showBookMenu(book, options)
             end),
         },
     }
+    local initial_actions=cache_actions(cache)
     view = BookDetailView.show({
         title = book.title or _("Book details"),
         author_line = table.concat(author_parts, "  ·  "),
@@ -2125,7 +2130,7 @@ function M:showBookMenu(book, options)
         metadata = metadata,
         intro = book.intro,
         review_action = review_action,
-        actions = cache_actions(cache),
+        actions = initial_actions,
         bottom_actions = bottom_actions,
     }, {
         on_refresh = self:safeCallback(_("Get latest information"), function()
@@ -2172,20 +2177,26 @@ function M:showBookMenu(book, options)
     self._book_detail_view = view
     cache_scope=require('weread.ui.page_scope').capture(self,self.shelf_view)
     if pending_cache then
+        local function inspect_catalog(current)
+            local summary,paths=cache,cache_paths
+            if not summary then summary,paths=scan_cache(current) end
+            if not summary or not current() then return end
+            if not summary.full_path then CacheStatus.update_count(summary,paths,read_catalog()) end
+            return summary
+        end
         local function complete(result)
             pending_cache=false
             if type(result)~='table' or type(result.count)~='number' then
-                local ok,value=pcall(scan_cache)
-                result=ok and value or nil
+                result=cache
             end
             if result then book.cached_full_book=result.full_path end
-            view:updateCacheStatus(status_line(result),cache_actions(result))
+            view:updateCacheStatus(status_line(result),cache and initial_actions or cache_actions(result))
         end
         view._refresh_book_cache_status=function()
             if not pending_cache or self._weread_suspended or not footer_current() then return end
             local job=self._book_detail_cache_status
             if job and job.view==view then return end
-            if not CacheStatus.start(self,view,footer_current,scan_cache,complete) then complete() end
+            if not CacheStatus.start(self,view,footer_current,inspect_catalog,complete) then complete() end
         end
         view._refresh_book_cache_status()
     end

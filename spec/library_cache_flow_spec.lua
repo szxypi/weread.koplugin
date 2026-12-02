@@ -820,7 +820,20 @@ do
     source.web_access=old_web_access;host.isNetworkConnected=nil
 end
 local detail_data
-package.preload['weread.ui.book_detail_view']=function() return {show=function(data) detail_data=data;return {} end} end
+package.preload['weread.ui.book_detail_view']=function() return {show=function(data)
+    detail_data=data
+    return {updateCacheStatus=function(_,status,actions) data.status_line,data.actions=status,actions end}
+end} end
+local CacheStatus=require('weread.ui.book_detail_cache_status')
+local start_detail_cache=CacheStatus.start
+local defer_detail_scan,finish_detail_scan
+CacheStatus.start=function(_,_,current,inspect,complete)
+    local function finish()
+        if current() then complete(inspect(current)) end
+    end
+    if defer_detail_scan then finish_detail_scan=finish else finish() end
+    return true
+end
 local detail_book={book_id='42',title='Synthetic book',chapters={{chapterUid=1},{chapterUid=2},{chapterUid=3}},
     cached_chapters={['1']='/cache/1.epub',['2']='/cache/2.epub',['unknown']='/cache/unknown.epub'}}
 existing_paths['/cache/1.epub']=true;existing_paths['/cache/2.epub']=true;existing_paths['/cache/unknown.epub']=true
@@ -861,8 +874,45 @@ do
     host.settings.get_auth_scope,host.settings.auth_scope_matches=old_scope,old_matches
     package.loaded[module]=previous
 end
-detail_book.chapters=nil;Library.showBookMenu(host,detail_book)
-expect(detail_data.status_line=='Full book cached','full download without a catalog displayed a partial count')
+do
+    local db_reads,file_reads=0,0
+    local load_db,load_catalog=host.library_db.getChapters,require('weread.lib.content').load_catalog_cache
+    local put_chapters=host.library_db.putChapters
+    local rows={{chapterUid=1},{chapterUid=2},{chapterUid=3}}
+    host.library_db.getChapters=function() db_reads=db_reads+1 end
+    host.library_db.putChapters=function() error('detail tried to migrate a saved catalog') end
+    require('weread.lib.content').load_catalog_cache=function(_,_,source)
+        assert(source~=detail_book and source.book_id==detail_book.book_id)
+        file_reads=file_reads+1
+        source.chapters=rows
+        return rows
+    end
+    detail_book.chapters=nil;Library.showBookMenu(host,detail_book)
+    expect(detail_data.status_line=='Full book cached' and db_reads==0 and file_reads==0,
+        'a verified full download read an unused catalog')
+    detail_book.full_path=nil;detail_book.cached_full_book=nil;defer_detail_scan=true
+    path_probes={}
+    Library.showBookMenu(host,detail_book)
+    local initial_actions=detail_data.actions
+    local available_actions={}
+    for _,action in ipairs(detail_data.actions) do available_actions[action.text]=true end
+    expect(detail_data.status_line=='Checking cached chapters…' and db_reads==0 and file_reads==0
+        and available_actions['Downloaded chapters'] and available_actions['Read cached copy'],
+        'detail waited for the legacy catalog before showing the cached reading actions')
+    finish_detail_scan()
+    expect(detail_data.status_line=='Cached 2/3 chapters' and db_reads==1 and file_reads==1 and not detail_book.chapters
+        and detail_data.actions==initial_actions and path_probes['/cache/1.epub']==1 and path_probes['/cache/2.epub']==1,
+        'the legacy chapter count did not reach the view independently of catalog migration')
+    defer_detail_scan=nil
+    local run_detail_cache=CacheStatus.start
+    CacheStatus.start=function() return false end
+    Library.showBookMenu(host,detail_book)
+    expect(detail_data.status_line=='3 chapters cached' and db_reads==1 and file_reads==1,
+        'detail retried an unavailable cache worker on the foreground')
+    CacheStatus.start=run_detail_cache
+    host.library_db.getChapters,host.library_db.putChapters=load_db,put_chapters
+    require('weread.lib.content').load_catalog_cache=load_catalog
+end
 detail_book.full_path=nil;detail_book.cached_full_book=nil;detail_book.chapters={{chapterUid=1},{chapterUid=2},{chapterUid=3}}
 detail_book.cached_file='/cache/1.epub';detail_book.cached_chapters['3']='/cache/1.epub'
 detail_book.cached_chapters.missing='/cache/missing.epub';detail_book.cached_chapters.missing_alias='/cache/missing.epub'
@@ -927,6 +977,7 @@ do
     source.web_access,access.capture,native.start=old_web_access,old_capture,old_start
     host.showChapterList,host.confirmDownloadAllChapters=old_catalog,old_download
 end
+CacheStatus.start=start_detail_cache
 local recovery_calls=0
 local previous_recovery=package.loaded['weread.ui.download_recovery']
 package.loaded['weread.ui.download_recovery']={start=function() recovery_calls=recovery_calls+1 end}
