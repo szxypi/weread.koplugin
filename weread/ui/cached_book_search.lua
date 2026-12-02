@@ -148,6 +148,11 @@ local function queue(book,chapters,file,full,checkpoints,alternate_full,previous
     end
     table.sort(saved_keys,function(a,b) return #a==#b and a<b or #a<#b end)
     local full_first=file==full
+    for _,entry in ipairs(previous) do
+        for _,path in ipairs(entry.paths) do
+            if file==path then file=nil end
+        end
+    end
     full=nonempty_path(full)
     alternate_full=nonempty_path(alternate_full)
     if alternate_full==full then alternate_full=nil end
@@ -189,7 +194,7 @@ local function queue(book,chapters,file,full,checkpoints,alternate_full,previous
     local total=#catalog+#saved_keys
     for _,entry in ipairs(previous) do
         if total==Catalog.MAX_CHAPTERS then incomplete=true;break end
-        result[#result+1]={uid=entry.uid,title=entry.title,checkpoint=entry.checkpoint,paths={},outside_catalog=true}
+        result[#result+1]=entry
         total=total+1
     end
     return {queue=result,missing=missing,missing_catalog=missing_catalog,total=total,
@@ -199,10 +204,8 @@ end
 local function plan_checkpoints(entries)
     local checkpoints,previous={},{}
     for _,entry in ipairs(entries or {}) do
-        if entry.checkpoint then
-            if entry.checkpoint.previous_version then previous[#previous+1]=entry
-            else checkpoints[entry.uid]=entry.checkpoint end
-        end
+        if entry.previous_version then previous[#previous+1]=entry
+        elseif entry.checkpoint then checkpoints[entry.uid]=entry.checkpoint end
     end
     return checkpoints,previous
 end
@@ -253,7 +256,7 @@ local function discovered_plan(owner,primary,alternate,full_stamp,alternate_stam
         or owner.alternate_full~=nil and (not second or alternate.incomplete)
     local plan,known,previous={},{},{}
     for _,entry in ipairs(owner.queue) do
-        if entry.checkpoint and entry.checkpoint.previous_version then previous[#previous+1]=entry
+        if entry.previous_version then previous[#previous+1]=entry
         else known[entry.uid]=entry end
     end
     local title=_('Downloaded chapter %1')
@@ -567,8 +570,14 @@ local function accept_scan(owner,result,request)
         -- The scan can choose a different scoped plan. Opening the hit still
         -- rechecks that exact receipt, file identity and source digest.
         if hit.checkpoint and (not request.checkpoint or not Search.valid_checkpoint(hit.checkpoint)) then return false end
-        local earlier=request.checkpoint and request.checkpoint.previous_version
-        if earlier~=(hit.checkpoint and hit.checkpoint.previous_version) then return false end
+        local earlier=request.previous_version
+        local retained=hit.retained
+        if earlier~=(retained and retained.version or hit.checkpoint and hit.checkpoint.previous_version) then return false end
+        if retained then
+            local expected
+            for _,path in ipairs(request.paths) do if path==retained.path then expected=true;break end end
+            if not expected then return false end
+        end
         if earlier then hit.title=chapter.title..' · '.._('Earlier version') end
     end
     owner.unresolved=owner.unresolved+(result.unresolved or 0)
@@ -650,6 +659,7 @@ local function prepare_plan(host,owner,job)
         local file=owner.file
         if owner.native_entry then file=nil end
         if alternate_full and file==alternate_full then full,alternate_full=alternate_full,full end
+        previous=Search.earlier_chapters(book,owner.id,previous)
         local plan=queue(book,chapters,file,full,checkpoints,alternate_full,previous)
         plan.chapters,plan.full,plan.alternate_full=chapters,full,alternate_full
         plan.catalog_from_download=from_download or nil
@@ -762,7 +772,7 @@ start=function(host,owner,job)
             end
             has_checkpoint=has_checkpoint or chapter.checkpoint~=nil
             requests[#requests+1]={book=owner.id,chapter=chapter.uid,paths=chapter.paths,keyword=owner.keyword,
-                checkpoint=chapter.checkpoint,
+                checkpoint=chapter.checkpoint,previous_version=chapter.previous_version,
                 from=index==owner.index and owner.from or 1,capture_id=index==owner.index and owner.capture_id or nil,
                 ignore_ascii_case=owner.ignore_ascii_case,archive=chapter.archive}
         end
@@ -880,7 +890,7 @@ fetch_catalog=function(host,owner)
         owner.regular_unreadable=nil
         reset_native(owner)
         for _,entry in ipairs(plan.queue) do
-            if not (entry.checkpoint and entry.checkpoint.previous_version) then owner.titles[entry.uid]=entry.title end
+            if not entry.previous_version then owner.titles[entry.uid]=entry.title end
         end
         render(host,owner);start(host,owner)
     end)
@@ -960,7 +970,7 @@ download_missing=function(host,owner)
                     owner.regular_unreadable=nil
                     reset_native(owner)
                     for _,entry in ipairs(plan.queue) do
-                        if not (entry.checkpoint and entry.checkpoint.previous_version) then owner.titles[entry.uid]=entry.title end
+                        if not entry.previous_version then owner.titles[entry.uid]=entry.title end
                     end
                     render(host,owner);start(host,owner)
                 end

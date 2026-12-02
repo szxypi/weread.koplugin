@@ -88,7 +88,7 @@ assert(archived.missing==1 and archived.missing_catalog==0 and #archived.chapter
 local older_checkpoint={kind='standard',revision=('b'):rep(32),slot=('c'):rep(64),index=2,previous_version=7}
 local editions={chapters={{chapterUid='1',title='Current'}},full='/book.epub',missing=0,total=2,
     queue={{uid='1',title='Current',paths={'/one.epub'}},
-        {uid='1',title='Earlier',paths={},checkpoint=older_checkpoint}}}
+        {uid='1',title='Earlier',paths={},checkpoint=older_checkpoint,previous_version=7}}}
 local edition_plan=read(write(editions),7)
 assert(edition_plan.queue[2].outside_catalog and edition_plan.titles['1']=='Current'
     and edition_plan.queue[2].title=='Earlier' and edition_plan.queue[2].checkpoint==older_checkpoint)
@@ -96,6 +96,17 @@ local edition_scan={full=editions.full,queue=edition_plan.queue,discovered=true,
 local scanned=read(write(edition_scan,edition_plan.queue),7,edition_plan.queue)
 assert(scanned.queue[1].paths[1]=='/one.epub' and #scanned.queue[2].paths==0
     and scanned.queue[2].checkpoint.previous_version==7)
+editions.queue[2].paths={'/earlier.epub'}
+editions.queue[3]={uid='1',title='Oldest',paths={'/oldest.epub'},previous_version=6}
+editions.total=3
+local retained=read(write(editions),7)
+assert(retained.queue[2].paths[1]=='/earlier.epub' and retained.queue[2].checkpoint==older_checkpoint
+    and retained.queue[3].previous_version==6 and retained.queue[3].outside_catalog
+    and not retained.queue[3].checkpoint and retained.titles['1']=='Current')
+edition_scan.queue,edition_scan.total=retained.queue,3
+local retained_after_index=read(write(edition_scan,retained.queue),7,retained.queue)
+assert(retained_after_index.queue[2].paths[1]=='/earlier.epub'
+    and retained_after_index.queue[3].paths[1]=='/oldest.epub' and retained_after_index.queue[3].previous_version==6)
 assert(not require('weread.lib.cached_book_search').valid_checkpoint({
     kind=older_checkpoint.kind,revision=older_checkpoint.revision,index=2,previous_version=7,
 }))

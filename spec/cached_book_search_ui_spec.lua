@@ -51,6 +51,7 @@ package.preload['weread.lib.cached_book_search']=function() return {MAX_HITS=30,
     valid_path=function(value) return type(value)=='string' and value~='' and #value<=4096 and not value:find('[%z%c]') end,
     valid_capture_id=function(value) return value==capture_id end,
     valid_checkpoint=function(value) return value.kind=='standard' and value.index==3 end,
+    earlier_chapters=function(_book,_id,checkpoints) return checkpoints or {} end,
     unicode_casefold_available=function() return unicode_available end,
     discover=function() return {error='unavailable'} end,
     scan=function(input)
@@ -200,12 +201,13 @@ do
     local previous={kind='standard',revision=('e'):rep(32),slot=('f'):rep(64),index=3,previous_version=7}
     Checkpoint.available=function(_,_,_,_,_,options)
         assert(options.include_previous_versions)
-        return {},nil,{{uid='1',title='Earlier chapter',checkpoint=previous}}
+        return {},nil,{{uid='1',title='Earlier chapter',checkpoint=previous,previous_version=7,paths={}}}
     end
     Checkpoint.search_reader=function() return function() end,function() end end
     search.scan=function(request)
         if not request.checkpoint then return scan(request) end
-        assert(request.chapter=='1' and #request.paths==0 and request.checkpoint.previous_version==7)
+        assert(request.chapter=='1' and #request.paths==0 and request.checkpoint.previous_version==7
+            and request.previous_version==7)
         return {complete=true,hits={{chapter_uid='1',context='previous edition hit',offset=1,checkpoint=previous}}}
     end
     local both_editions=open({chapters[1],chapters[2]})

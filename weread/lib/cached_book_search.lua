@@ -29,6 +29,11 @@ function M.valid_capture_id(value)
     return type(value)=='string' and #value==64 and value:match('^[0-9a-f]+$')~=nil
 end
 
+function M.valid_retained(value)
+    return type(value)=='table' and M.valid_path(value.path) and type(value.version)=='number'
+        and Identity.version(value.version)>0
+end
+
 function M.valid_checkpoint(value)
     return type(value)=='table' and (value.kind=='standard' or value.kind=='selected')
         and type(value.revision)=='string' and #value.revision==32 and value.revision:match('^[0-9a-f]+$')~=nil
@@ -66,6 +71,59 @@ end
 
 function M.snapshot(file,book,uid,read_archive)
     return read_snapshot(file,book,uid,read_archive,true)
+end
+
+-- Keep published single chapters discoverable after their temporary download
+-- has been discarded. An edition can have both published and staged text.
+function M.earlier_chapters(book,id,checkpoints)
+    local earlier,by_uid=checkpoints or {},{}
+    for _,entry in ipairs(earlier) do
+        entry.previous_version,entry.paths=entry.checkpoint.previous_version,{}
+        local uid=entry.uid
+        by_uid[uid]=by_uid[uid] or {}
+        by_uid[uid][entry.previous_version]=entry
+    end
+    local version=Identity.version(book.bookVersion)
+    local documents=book.annotation_documents
+    if version==0 or type(documents)~='table' then return earlier end
+    local Claims=require('weread.lib.chapter_cache_claim')
+    local fs=require('libs/libkoreader-lfs')
+    local paths,claims={},{}
+    for path in pairs(documents) do
+        local uid=M.valid_path(path) and Claims.retained_single(book,path)
+        if uid and Claims.retained_copy(book,path,uid,claims) and fs.symlinkattributes(path,'mode')=='file' then
+            if #paths==Catalog.MAX_CHAPTERS then earlier.incomplete=true;break end
+            paths[#paths+1]={uid=uid,path=path}
+        end
+    end
+    table.sort(paths,function(a,b) return a.path<b.path end)
+    for _,copy in ipairs(paths) do
+        local uid,path=copy.uid,copy.path
+        local meta=Source.meta_path(uid)
+        local head=Archive.read(path,{[Identity.PATH]=Identity.MAX_BYTES,[meta]=Source.MAX_META_BYTES})
+        local identity=head and Identity.decode(head[Identity.PATH])
+        local record=identity and Source.decode_metadata(head[meta])
+        local old=identity and identity.book_version
+        if old and old>0 and old<version and identity.book_id==id and identity.chapter_count==1
+            and record and record.book_id==id and record.chapter_uid==uid and record.book_version==old
+            and record.file_id==identity.file_id and record.render_path=='OEBPS/text/chapter.xhtml' then
+            by_uid[uid]=by_uid[uid] or {}
+            local entry=by_uid[uid][old]
+            if not entry then
+                if #earlier==Catalog.MAX_CHAPTERS then earlier.incomplete=true;break end
+                local title=documents[path].chapters[1].title
+                if type(title)~='string' or title=='' or #title>2048 or title:find('[%z%c]') then
+                    title=require('weread.lib.plugin_util').tr('Chapter')..' '..uid
+                end
+                entry={uid=uid,title=title,previous_version=old,paths={}}
+                by_uid[uid][old]=entry
+                earlier[#earlier+1]=entry
+            end
+            if #entry.paths<M.MAX_PATHS then entry.paths[#entry.paths+1]=path
+            else earlier.incomplete=true end
+        end
+    end
+    return earlier
 end
 
 -- A full EPUB retains sealed UID-to-render-path metadata even when the
@@ -191,6 +249,9 @@ function M.scan(input,read_archive,read_checkpoint)
             or type(input.chapter)~='string' or not Access.book_id(input.chapter)
             or type(input.paths)~='table' or #input.paths>M.MAX_PATHS or #input.paths<1 and not input.checkpoint
             or input.checkpoint~=nil and not M.valid_checkpoint(input.checkpoint)
+            or input.previous_version~=nil and (type(input.previous_version)~='number'
+                or Identity.version(input.previous_version)==0)
+            or input.checkpoint and input.checkpoint.previous_version~=input.previous_version
             or type(input.keyword)~='string' or #input.keyword<1 or #input.keyword>160
             or input.ignore_ascii_case~=nil and type(input.ignore_ascii_case)~='boolean'
             or type(input.from)~='number' or input.from%1~=0 or input.from<1 or input.from>Source.MAX_BYTES*4+1
@@ -200,11 +261,12 @@ function M.scan(input,read_archive,read_checkpoint)
         end
         local keyword=Dom.normalize(input.keyword)
         if not keyword or keyword=='' then return {error='invalid'} end
-        local snapshot,map,checkpoint
+        local snapshot,map,checkpoint,retained
         local seen={}
         local source_changed=false
         local function use(candidate)
-            if not candidate then return false end
+            if not candidate or input.previous_version and (candidate.identity.book_version~=input.previous_version
+                or candidate.identity.chapter_count~=1 or candidate.record.render_path~='OEBPS/text/chapter.xhtml') then return false end
             if input.capture_id and candidate.record.capture_id~=input.capture_id then
                 source_changed=true
                 return false
@@ -225,7 +287,10 @@ function M.scan(input,read_archive,read_checkpoint)
                     candidate=read_snapshot(file,input.book,input.chapter)
                 end
                 -- Captures identify the raw bytes and format across EPUB copies.
-                if use(candidate) then break end
+                if use(candidate) then
+                    if input.previous_version then retained={path=file,version=input.previous_version} end
+                    break
+                end
             end
         end
         if not snapshot and input.checkpoint and read_checkpoint then
@@ -269,7 +334,7 @@ function M.scan(input,read_archive,read_checkpoint)
                 if anchor then
                     metadata_hash=metadata_hash or Crypto.sha256_hex(snapshot.metadata)
                     hits[#hits+1]={chapter_uid=input.chapter,offset=co,source_hash=record.raw_sha256,
-                        file_id=record.file_id,metadata_hash=metadata_hash,checkpoint=checkpoint,
+                        file_id=record.file_id,metadata_hash=metadata_hash,checkpoint=checkpoint,retained=retained,
                         context=map:snippet(source_first,80) or Protocol.utf8_substr(map.flat:sub(source_first),80)}
                 else unresolved=unresolved+1 end
             end

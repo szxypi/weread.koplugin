@@ -9,8 +9,8 @@ local Identity=require('weread.lib.book_file_identity')
 local Crypto=require('weread.lib.crypto')
 local checks=0
 local function expect(value,label) checks=checks+1;if not value then error(label) end end
-local function fixture(book,uid,raw,rendered)
-    local b={book_id=book,bookVersion=7};local chapter={chapterUid=uid}
+local function fixture(book,uid,raw,rendered,version)
+    local b={book_id=book,bookVersion=version or 7};local chapter={chapterUid=uid}
     local capture=assert(Source.capture(b,chapter,raw,'web_xhtml'))
     rendered=rendered or raw
     local root=Identity.encode(b,{chapter},Identity.capture(b),Crypto.sha256_hex(rendered))
@@ -72,6 +72,35 @@ local paused_result=Search.scan(paused,nil,read_paused)
 expect(paused_result.complete and #paused_result.hits==7 and paused_result.capture_id==first.capture_id
     and paused_result.hits[1].offset==second.hits[1].offset and paused_result.hits[1].checkpoint==alternate_checkpoint,
     'paused search did not resume the same original text and bind hits to the alternate checkpoint')
+do
+    local fs_module='libs/libkoreader-lfs'
+    local original_fs=package.loaded[fs_module]
+    package.loaded[fs_module]={symlinkattributes=function(path) return files[path] and 'file' end}
+    Archive.read=archive
+    files['/unknown.epub']=fixture(input.book,'2',raw,nil,0)
+    files['/current.epub']=fixture(input.book,'2',raw,nil,8)
+    local earlier={kind='standard',revision=string.rep('a',32),slot=string.rep('b',64),index=2,previous_version=7}
+    local chapter={clean=true,chapters={{chapterUid='2',title='Earlier Chapter'}}}
+    local book={book_id=input.book,bookVersion=8,cached_chapters={['2']='/current.epub'},
+        annotation_documents={['/cached.epub']=chapter,['/unknown.epub']=chapter,['/current.epub']=chapter}}
+    local entries=Search.earlier_chapters(book,input.book,{{uid='2',title='Earlier Chapter',checkpoint=earlier}})
+    expect(#entries==1 and #entries[1].paths==1 and entries[1].paths[1]=='/cached.epub'
+        and entries[1].checkpoint==earlier and entries[1].previous_version==7,
+        'the retained and staged copies were indexed twice or included another edition')
+    local request={book=input.book,chapter='2',paths=entries[1].paths,previous_version=7,from=1,keyword='needle'}
+    local found=Search.scan(request,archive)
+    local hit=assert(found.hits[1])
+    local row=assert(Target.row(input.book,'needle',hit))
+    local bound=Target.resolve(book,nil,row,4,archive)
+    expect(bound.retained and bound.position and not bound.position.upload_verified
+        and bound.file=='/cached.epub' and bound.identity.book_version==7,
+        'earlier match did not resolve to its registered offline copy')
+    book.annotation_documents['/cached.epub']=nil
+    expect(not Target.resolve(book,nil,row,5,archive).position,'an unregistered copy could still be opened')
+    request.paths={'/current.epub'}
+    expect(Search.scan(request,archive).missing,'a different edition was scanned for a retained chapter')
+    package.loaded[fs_module],Archive.read=original_fs,original_read
+end
 continued.from,continued.capture_id=1,nil
 expect(#Search.scan(continued,archive).hits==30,'a new search excluded the changed source')
 files['/exact.epub']=fixture(input.book,'2','<html><body>'..table.concat(paragraphs,'',1,30)..'</body></html>')

@@ -49,11 +49,11 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
     local function book_row(view)
         for _,row in ipairs(view.books) do if row.bookId==id then return row end end
     end
-    local function open_task_picker()
+    local function task_action(label)
         local view=inventory()
-        local label=T(tr(plan.saved_only and 'Saved partial downloads · %1' or 'Unfinished downloads · %1'),1)
+        local count_label=T(tr(plan.saved_only and 'Saved partial downloads · %1' or 'Unfinished downloads · %1'),1)
         local action
-        for _,button in ipairs(view._action_buttons) do if button.text==label then action=button;break end end
+        for _,button in ipairs(view._action_buttons) do if button.text==count_label then action=button;break end end
         UI:forceRePaint();assert(action):onTapSelectButton()
         pump(function() return view._shelf_popup and view._shelf_popup.item_table end)
         local menu=view._shelf_popup
@@ -61,9 +61,13 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         menu:onMenuSelect(menu.item_table[1])
         local dialog=assert(menu._shelf_popup)
         for _,row in ipairs(dialog.buttons) do
-            if row[1].text==tr('Read saved chapters') then row[1].callback();return menu end
+            if row[1].text==tr(label) then row[1].callback();return menu,dialog end
         end
-        error('download task lacked its saved chapter action')
+        error('download task lacked '..label)
+    end
+    local function open_task_picker()
+        local menu=task_action('Read saved chapters')
+        return menu
     end
     if setup then
         local latest=book(host)
@@ -351,6 +355,82 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         fixture.check_offline,fixture.reconnect,fixture.disconnect=nil,nil,nil
         write(input,Json.encode(fixture))
     else
+        if os.getenv('WEREAD_TEST_RETAINED_DOWNLOAD_SEARCH')=='1' then
+            local discard='Delete unfinished download'
+            local discard_menu,actions=task_action(discard)
+            pump(function() return discard_menu._shelf_popup and discard_menu._shelf_popup~=actions end)
+            local confirmation=discard_menu._shelf_popup
+            assert(confirmation.ok_text==tr(discard))
+            local discard_view=host.shelf_view
+            confirmation.ok_callback()
+            pump(function() return host.shelf_view~=discard_view and host.shelf_view._discovery_tab=='downloads' end)
+            local scope=assert(host.settings:get_auth_scope())
+            assert(not Plan:new(host.library_db,scope,fixture.kind):read(id,current,fixture.slot))
+            assert(not fs.symlinkattributes(fixture.catalog_backup) and Crypto.sha256_hex(read(fixture.old_path))==fixture.old_hash)
+
+            host:openFile(fixture.current_path)
+            pump(function() return Reader.instance and Reader.instance.document.file==fixture.current_path end)
+            local current_reader=Reader.instance
+            local current_plugin=current_reader.weread
+            current_reader:saveSettings()
+            current_plugin:onFlushSettings()
+            local before_search=book(current_plugin)
+            local current_pointer=assert(current_reader.doc_settings:readSetting('last_xpointer'))
+            quick_button(current_reader,'search_cached').callback()
+            pump(function() return current_plugin._cached_book_search_owner and current_plugin._cached_book_search_owner.input end)
+            local owner=current_plugin._cached_book_search_owner
+            owner.input:setInputText('这是第'..uid..'章的第12段')
+            owner.input.buttons[1][2].callback()
+            pump(function() return owner.finished and not owner.job end)
+            local hit=assert(owner.value[1],'search lost the retained chapter after its task was discarded')
+            assert(#owner.value==1 and hit.chapter_uid==uid and not hit.checkpoint
+                and hit.retained.path==fixture.old_path and hit.retained.version==7)
+            local result
+            for _,item in ipairs(owner.menu.item_table) do
+                if item.text:find(hit.context,1,true) then result=item;break end
+            end
+            assert(result and result.text:find(tr('Earlier version'),1,true))
+
+            local message
+            local show_info=current_plugin.showInfo
+            current_plugin.showInfo=function(_,text) message=text end
+            local backup=fixture.old_path..'.backup'
+            assert(os.rename(fixture.old_path,backup))
+            write(fixture.old_path,read(fixture.current_path))
+            owner.menu:onMenuSelect(result)
+            pump(function() return message~=nil end)
+            assert(message==tr('Could not locate this downloaded search result. The cached chapter may have changed.')
+                and Reader.instance==current_reader and current_reader.document:isXPointerInCurrentPage(current_pointer),
+                'replacing the retained EPUB moved the reader')
+            current_plugin.showInfo=show_info
+            assert(os.rename(backup,fixture.old_path))
+
+            owner.menu:onMenuSelect(result)
+            pump(function()
+                local target=Reader.instance
+                local sync=target and target.weread.progress_sync
+                local position=sync and sync:current_source_target()
+                return target~=current_reader and position and position.chapter_uid==uid and position.chapter_offset==hit.offset
+            end)
+            local target=Reader.instance
+            assert(target.document.file==fixture.old_path and target.weread:isRetainedChapter()
+                and Identity.read_document(target.document,id).book_version==7)
+            assert(target.annotation.annotations[1] and target.annotation.annotations[1].note=='Historical EPUB local note')
+            close_reader(true)
+            host=assert(require('apps/filemanager/filemanager').instance.weread)
+            local latest=book(host)
+            assert(latest.bookVersion==8 and latest.cached_chapters[uid]==fixture.current_path
+                and same(latest.pending_upload_position,fixture.pending)
+                and Crypto.sha256_hex(read(fixture.catalog))==fixture.catalog_hash
+                and Crypto.sha256_hex(read(fixture.current_path))==fixture.current_hash
+                and latest.home_recent_at==before_search.home_recent_at
+                and require('weread.lib.progress_readback').same_wire_position(
+                    before_search.last_local_position,latest.last_local_position)
+                and current_reader.doc_settings:readSetting('last_xpointer')==current_pointer)
+            write(evidence..'/retained-download-search-result.json',Json.encode({result='PASS',
+                discarded_task=true,earlier_source_search=true,exact_epub_and_note=true,current_edition_preserved=true,
+                replaced_target_kept_current_page=true}))
+        end
         write(evidence..'/checkpoint-previous-version-result.json',Json.encode({
             result='PASS',earlier_epub=true,current_edition_preserved=true,native_page_and_note_restored=true,
             offline_download_search=true,download_hold_action=true,offline_earlier_source_search=true,

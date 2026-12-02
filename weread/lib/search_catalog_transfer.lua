@@ -2,6 +2,7 @@
 -- refer back to the previous plan for titles, paths and checkpoint metadata.
 local MAX_ROWS=require('weread.lib.chapter_catalog').MAX_CHAPTERS
 local Access=require('weread.lib.read_access')
+local Identity=require('weread.lib.book_file_identity')
 local Search=require('weread.lib.cached_book_search')
 local MAX_LINE=128*1024
 local MAX_BATCH_LINE=16*1024
@@ -9,8 +10,7 @@ local MAX_BATCH_ROWS=32
 local ROWS_PER_STEP=64
 local M={MAX_BATCH_LINE=MAX_BATCH_LINE,MAX_BATCH_ROWS=MAX_BATCH_ROWS}
 
-local function queue_key(uid,checkpoint)
-    local version=checkpoint and checkpoint.previous_version
+local function queue_key(uid,version)
     return version and uid..':'..version or uid
 end
 
@@ -67,20 +67,20 @@ function M.write(codec,result,send,previous_queue)
     if not flush('c','C') then return false end
     local previous_by_uid={}
     for index,entry in ipairs(previous_queue or {}) do
-        previous_by_uid[queue_key(entry.uid,entry.checkpoint)]=index
+        previous_by_uid[queue_key(entry.uid,entry.previous_version)]=index
     end
     for _,entry in ipairs(entries or {}) do
         -- A known catalog has already sent the chapter UID and title.
-        local earlier=entry.checkpoint and entry.checkpoint.previous_version
+        local earlier=entry.previous_version
         local index=not earlier and index_by_uid[entry.uid] or nil
         local row={index=index,uid=not index and entry.uid or nil,title=not index and entry.title or nil}
         if previous_queue then
-            row.prior,row.archive=previous_by_uid[queue_key(entry.uid,entry.checkpoint)],entry.archive
+            row.prior,row.archive=previous_by_uid[queue_key(entry.uid,earlier)],entry.archive
             row.skip_full,row.skip_alternate=entry.skip_full,entry.skip_alternate
             if row.prior and previous_queue[row.prior].title==row.title then row.title=nil end
         else
             if not shared_paths or entry.paths~=shared_paths then row.paths=entry.paths end
-            row.checkpoint=entry.checkpoint
+            row.checkpoint,row.previous_version=entry.checkpoint,earlier
         end
         if not add('q','Q',row) then return false end
     end
@@ -120,17 +120,17 @@ function M.reader(codec,previous_queue,validate_chapter)
                         catalog_uids={}
                         for _,chapter in ipairs(result.chapters) do catalog_uids[chapter.chapterUid]=true end
                     end
-                    if catalog_uids[uid] and not (type(value.checkpoint)=='table' and value.checkpoint.previous_version) then
+                    if catalog_uids[uid] and value.previous_version==nil then
                         return false
                     end
                     outside_catalog=true
                 end
             end
             if type(uid)~='string' then return false end
-            local paths,checkpoint=value.paths,value.checkpoint
+            local paths,checkpoint,earlier=value.paths,value.checkpoint,value.previous_version
             if previous_queue then
                 local previous=previous_queue[value.prior]
-                if value.prior~=nil and (not previous or previous.uid~=uid)
+                if earlier~=nil or value.prior~=nil and (not previous or previous.uid~=uid)
                     or value.archive~=nil and (type(value.archive)~='table' or value.archive.uid~=uid)
                     or value.archive and value.archive.copy~=nil
                         and (value.archive.copy~=2 or not result.alternate_full)
@@ -143,6 +143,7 @@ function M.reader(codec,previous_queue,validate_chapter)
                 title=title or previous and previous.title
                 paths=previous and previous.paths or full_paths
                 checkpoint=previous and previous.checkpoint
+                earlier=previous and previous.previous_version
                 outside_catalog=previous and previous.outside_catalog or not previous or nil
                 if move_alternate or value.skip_full or value.skip_alternate then
                     -- Keep mapped copies. Prefer an indexed alternate and skip
@@ -173,16 +174,23 @@ function M.reader(codec,previous_queue,validate_chapter)
                 end
             end
             if type(title)~='string' then return false end
-            if checkpoint and checkpoint.previous_version then
-                local key=queue_key(uid,checkpoint)
-                if previous_editions[key] or value.index~=nil or value.archive~=nil or #paths~=0 then return false end
+            if checkpoint and checkpoint.previous_version~=earlier then return false end
+            if earlier~=nil then
+                if type(earlier)~='number' or Identity.version(earlier)==0 then return false end
+                local key=queue_key(uid,earlier)
+                if previous_editions[key] or value.index~=nil or value.archive~=nil
+                    or value.skip_full~=nil or value.skip_alternate~=nil then return false end
+                for _,path in ipairs(paths) do
+                    if path==result.full or path==result.alternate_full then return false end
+                end
                 previous_editions[key]=true
+                outside_catalog=true
             else
                 if result.titles[uid]~=nil then return false end
                 result.titles[uid]=title
             end
             result.queue[#result.queue+1]={uid=uid,title=title,paths=paths,checkpoint=checkpoint,archive=value.archive,
-                outside_catalog=outside_catalog}
+                outside_catalog=outside_catalog,previous_version=earlier}
         else return false end
         return true
     end

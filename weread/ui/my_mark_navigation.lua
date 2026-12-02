@@ -97,7 +97,11 @@ local function cancel_reading_report(host,book_id)
 end
 local function open_bound(host,owner,job,result,current,from_checkpoint)
     if not current() then return end
-    if not same_file(result) then
+    local function retained_current(next_host)
+        return not job.row.retained or require('weread.lib.cached_search_target').retained_current(
+            ReadAccess.load_cached_book(next_host.settings,owner.id),job.row)
+    end
+    if not same_file(result) or not retained_current(host) then
         M.cancel(host,owner);host:showInfo(_(cache_changed));return
     end
     local account=owner.account
@@ -123,7 +127,7 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
                     and (not old_sync or old_sync.navigation_generation==departure_navigation
                         and (departure_generation==nil or old_sync.generation==departure_generation+(document and 1 or 0))
                         and old_sync.account_generation==departure_account)) then return false end
-        if not Open.matches_opened_file(result.file,result.file_stamp) then
+        if not Open.matches_opened_file(result.file,result.file_stamp) or not retained_current(next_host) then
             next_host:showInfo(_(cache_changed));return false
         end
         local sync=next_host.progress_sync
@@ -271,6 +275,10 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
     local original=owner.value
     local frozen={}
     for _i,key in ipairs({'type','chapterUid','markText','range','reviewId','bookmarkId','abstract','bookId'}) do frozen[key]=row[key] end
+    local retained_reference=owner.local_search and row.retained
+    if retained_reference then
+        frozen.retained={path=retained_reference.path,version=retained_reference.version}
+    end
     local function native_mark()
         if owner.thoughts then
             return {bookmarkId='\1'..frozen.reviewId,type=1,chapterUid=frozen.chapterUid,markText=frozen.abstract,range=frozen.range}
@@ -293,6 +301,9 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         local age=os.time()-job.started
         local at=reader_location(host)
         for _i,key in ipairs({'type','chapterUid','markText','range','reviewId','bookmarkId','abstract','bookId'}) do if row[key]~=frozen[key] then return false end end
+        if retained_reference and (row.retained~=retained_reference
+            or retained_reference.path~=frozen.retained.path
+            or retained_reference.version~=frozen.retained.version) then return false end
         return owner.navigation==job and is_current(host,owner) and owner.value==original and age>=0
             and age<=(job.downloading and 1800 or 120)
             and (not host.ui.document and not job.location or Context.same_location(job.location,at))

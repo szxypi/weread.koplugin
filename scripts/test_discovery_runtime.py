@@ -99,6 +99,8 @@ def main():
         'discard-selection','discard-archived-selection','offline-build','offline-build-selection','offline-build-storage',
         'offline-build-crash'),
                         help='Exercise an interrupted standard EPUB batch and saved checkpoints')
+    parser.add_argument('--retained-download-search',action='store_true',
+                        help='Search materialized earlier EPUBs after discarding their download task')
     parser.add_argument('--download-auth-expiry',action='store_true',help='Pause an expired full-book download and resume completed chapters')
     parser.add_argument('--download-auth-renewal',choices=('reader','chapter','repeat401','unknown-version'),
                         help='Renew an expired full-book download once')
@@ -206,6 +208,8 @@ def main():
     if args.download_interruption and (not args.cached_resume or any((args.download_rate_limit,args.download_auth_expiry,
             args.download_auth_renewal,args.catalog_auth_recovery,args.manual_auth_recovery,args.prefetch_condition))):
         parser.error('--download-interruption requires --cached-resume and excludes other download failure fixtures')
+    if args.retained_download_search and args.download_interruption not in ('previous-version','previous-version-selection'):
+        parser.error('--retained-download-search requires an earlier edition interruption fixture')
     if args.download_auth_expiry and (not args.cached_resume or args.download_rate_limit):parser.error('--download-auth-expiry requires --cached-resume and excludes --download-rate-limit')
     if args.download_auth_renewal and (not args.cached_resume or args.download_auth_expiry or args.download_rate_limit):
         parser.error('--download-auth-renewal requires --cached-resume and excludes other download failure fixtures')
@@ -302,6 +306,7 @@ def main():
     if args.download_pacing:environment['WEREAD_TEST_DOWNLOAD_PACING']='1'
     if args.download_rate_limit:environment['WEREAD_TEST_DOWNLOAD_RATE_LIMIT']='1'
     if args.download_interruption:environment['WEREAD_TEST_DOWNLOAD_INTERRUPTION']=args.download_interruption
+    if args.retained_download_search:environment['WEREAD_TEST_RETAINED_DOWNLOAD_SEARCH']='1'
     if args.download_auth_expiry:environment['WEREAD_TEST_DOWNLOAD_AUTH_EXPIRY']='1'
     if args.download_auth_renewal:environment['WEREAD_TEST_DOWNLOAD_AUTH_RENEWAL']=args.download_auth_renewal
     if args.catalog_auth_recovery:environment['WEREAD_TEST_CATALOG_AUTH_RECOVERY']=args.catalog_auth_recovery
@@ -445,6 +450,12 @@ def main():
                                         cwd=runtime, env=dict(environment, WEREAD_READING_REOPEN="1"),
                                         stdout=log, stderr=subprocess.STDOUT, timeout=120)
                 assert server.request_totals == before, "offline reopen contacted the mock service"
+                if args.retained_download_search and result.returncode==0:
+                    retained=json.loads((root/'evidence/retained-download-search-result.json').read_text())
+                    assert retained.get('result')=='PASS' and retained.get('replaced_target_kept_current_page')
+                    retained['offline_http_requests']=0
+                    (root/'evidence/retained-download-search-result.json').write_text(
+                        json.dumps(retained,indent=2)+'\n')
                 if args.cached_resume and result.returncode==0:
                     (root/'evidence/cached-resume-offline.json').write_text(json.dumps(dict(
                         result='PASS',fresh_process=True,offline_http_requests=0,progress_or_time_posts=0),indent=2)+'\n')
