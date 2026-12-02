@@ -106,14 +106,22 @@ for index=1,UI.SAVED_BOOK_LIMIT do
 end
 public_books={result_book('1','Saved public duplicate')}
 local results=UI.search_books(host,'saved author')
-expect(results and #results.books==UI.SAVED_BOOK_LIMIT and not results.limited
+expect(results and #results.books==UI.SAVED_BOOK_LIMIT and not results.next_cursor
     and results.books[1].title=='Saved match','a duplicate caused truncation or displaced the account result')
 public_books[2]=result_book('public','Saved public result')
 results=UI.search_books(host,'saved')
-expect(results and #results.books==UI.SAVED_BOOK_LIMIT and results.limited,'cap hid additional matches without an indication')
+expect(results and #results.books==UI.SAVED_BOOK_LIMIT and results.next_cursor,'first batch hid additional matches')
+local cursor=results.next_cursor
+local next_page=UI.search_books(host,'saved',cursor)
+expect(next_page and #next_page.books==1 and next_page.books[1].bookId=='public' and not next_page.next_cursor,
+    'continuation lost a shared result or returned a duplicate')
+local original=table.remove(personal_books,2)
+local changed=UI.search_books(host,'saved',cursor)
+expect(changed and changed.changed and #changed.books==0,'an old cursor skipped a result after the cache changed')
+table.insert(personal_books,2,original)
 account=nil
 results=UI.search_books(host,'saved')
-expect(results and #results.books==2 and not results.account and not results.limited,'guest searched the account cache')
+expect(results and #results.books==2 and not results.account and not results.next_cursor,'guest searched the account cache')
 change=true
 expect(UI.search_books(host,'saved')==nil,'cache lookup accepted a result across a login change')
 print('discovery_guest_cache_spec: '..checks..' checks')

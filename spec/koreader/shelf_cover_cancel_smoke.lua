@@ -33,6 +33,8 @@ return function(plugin,flush,evidence)
         local trace=file:read('*a');file:close();return trace
     end
     local prunes_checked=0
+    local connected=true
+    host.isNetworkConnected=function() return connected end
     host.isNetworkOnline=function() return true end
     host.prepareShelfProgress=function() end;host.refreshVisibleShelfProgress=function() end
     local client,endpoint=host.client,settings.mock_endpoint
@@ -50,11 +52,12 @@ return function(plugin,flush,evidence)
         local deadline=socket.gettime()+(seconds or 15)
         while not predicate() do assert(socket.gettime()<deadline,'cover cancellation deadline');flush();socket.sleep(.01) end
     end
-    local function check_cover_paint(view)
+    local function check_cover_paint(view,index)
+        index=index or 1
         UIManager:forceRePaint()
         local screen=require('device').screen
         local BB=require('ffi/blitbuffer')
-        local frame=view._item_rows[1].frame
+        local frame=view._item_rows[index].frame
         local repaint,dirty=UIManager.widgetRepaint,UIManager.setDirty
         local cells,regions=0,{}
         UIManager.widgetRepaint=function(ui,widget,...)
@@ -71,7 +74,7 @@ return function(plugin,flush,evidence)
         local traced=prune_trace()
         assert(#traced>prunes_checked and not traced:find('P',1,true),'cover batch did not prune in its last child')
         prunes_checked=#traced
-        assert(host.shelf_view==view and view._item_rows[1].frame==frame and view._item_rows[1]._has_cover,
+        assert(host.shelf_view==view and view._item_rows[index].frame==frame and view._item_rows[index]._has_cover,
             'cover completion replaced the page or did not fill this cell')
         assert(cells==1 and #regions==1 and regions[1].x==frame.dimen.x and regions[1].y==frame.dimen.y
             and regions[1].w==frame.dimen.w and regions[1].h==frame.dimen.h
@@ -272,6 +275,53 @@ return function(plugin,flush,evidence)
         assert(host.shelf_view._item_rows[1]._has_cover)
         report.cases.cover_paint_popup=true
         host:closeWeReadUI()
+        for _,tab in ipairs({'shelf','home','store'}) do
+            report.phase='network_reconnect_'..tab
+            connected=false
+            local target=book(tab..'-reconnect',1)
+            local hidden=book(tab..'-reconnect',2)
+            local prefs=tab=='home' and host:homePreferences() or nil
+            if prefs then prefs.view_mode='cover' end
+            local books={next_book,target}
+            for i=3,59 do books[i]={bookId=tostring(992000+i),title='合成书籍'} end
+            books[60]=hidden
+            if tab=='shelf' then
+                host:applyShelfSnapshot(books,{})
+                host:showShelfView('books')
+            else
+                host:showDiscoveryPage(tab,books,{title='合成封面 '..tab,home=prefs})
+            end
+            if prefs then host:stopHomeStatusTimer() end
+            local view=host.shelf_view
+            local saved_cell=assert(view._item_rows[1])
+            assert(view.page==1 and view.page_size>=2 and view.page_size<#books
+                and saved_cell._has_cover and not view._item_rows[2]._has_cover,'offline page did not show the saved cover and missing placeholder')
+            assert(not host.shelf_cover_job and not cache:pathFor(hidden),'offline page started an HTTP cover request')
+            connected=true;host:onNetworkConnected()
+            local current=assert(host.shelf_cover_job,'network recovery did not fetch the visible missing cover')
+            host:onNetworkConnected()
+            assert(host.shelf_cover_job==current and not host.shelf_cover_pending,'duplicate connect queued an extra child')
+            report.cover_regions['reconnect_'..tab]=check_cover_paint(view,2)
+            assert(saved_cell==view._item_rows[1] and saved_cell._has_cover and cache:pathFor(target) and not cache:pathFor(hidden),
+                'reconnection disturbed the saved cover or reached a hidden page')
+            host:onNetworkConnected();assert(not host.shelf_cover_job)
+            host:closeWeReadUI()
+            report.cases['network_reconnect_'..tab]=true
+        end
+        job,first,tail=begin('disconnect')
+        report.phase='disconnect_live_batch'
+        connected=false;host:onNetworkDisconnected();host:onNetworkDisconnected()
+        assert(job.cancelled,'disconnect left a live cover request')
+        pump(function() return not host.shelf_cover_job end,2)
+        assert(terminated[job.pid]>=1 and reaped[job.pid] and closed[job.pid]==1)
+        assert(not cache:pathFor(first) and not cache:pathFor(tail),'old batch proceeded offline')
+        control(0);connected=true;host:onNetworkConnected()
+        pump(function() return not host.shelf_cover_job end)
+        UIManager:forceRePaint()
+        assert(cache:pathFor(first) and cache:pathFor(tail) and host.shelf_view._item_rows[1]._has_cover,
+            'the interrupted visible batch was not restored on reconnect')
+        report.cases.disconnect_live_batch=true
+        host:closeWeReadUI()
         report.started_children,report.terminated_children,report.reaped_children,report.drained_pipes=0,0,0,0
         for pid in pairs(started) do
             assert(reaped[pid] and closed[pid]==1,'cover child or pipe ownership was not released once')
@@ -280,7 +330,7 @@ return function(plugin,flush,evidence)
             report.drained_pipes=report.drained_pipes+1
             if terminated[pid] then report.terminated_children=report.terminated_children+1 end
         end
-        assert(report.started_children==12 and report.terminated_children==6)
+        assert(report.started_children==18 and report.terminated_children==7)
         report.result='PASS';report.phase='complete'
     end)
     control(0);host:closeWeReadUI()

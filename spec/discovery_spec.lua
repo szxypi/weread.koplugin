@@ -70,6 +70,20 @@ expect(recent_local[1].title=='Local book' and recent_local[1].author=='Local au
     'local recent reading exposed internal state or modified its source')
 expect(#Data.recent(books,off_shelf,nil)==2,'signed-out home displayed another account\'s local records')
 expect(#Data.recent(books,off_shelf,'b')==3,'home showed other-account local reading')
+local original={path='/local/original.epub'}
+local original_events={
+    ['CB_LocalBook']={at=60,record=original,book={title='Local original'}},
+    ['CB_OnlyOriginal']={at=45,record=original,book={title='Only the local original'}},
+}
+local with_original=Data.recent({{bookId='CB_LocalBook',title='Shelf title',readUpdateTime=30}},off_shelf,'a',nil,original_events)
+expect(#with_original==3 and with_original[1].title=='Shelf title' and with_original[1]._recent_time==60
+    and with_original[1]._personal_original_record==original,'recent linked original displaced shelf metadata or duplicated a row')
+expect(with_original[3].title=='Only the local original' and with_original[3]._personal_original_record==original,
+    'an off-shelf linked original did not enter the recent list')
+local newer_cloud=Data.recent({{bookId='CB_LocalBook',readUpdateTime=70}},off_shelf,'a',nil,original_events)
+expect(newer_cloud[1]._recent_time==70 and not newer_cloud[1]._personal_original_record,
+    'an older original displaced normal newer reading')
+expect(#Data.recent({},off_shelf,nil,nil,original_events)==0,'a signed-out home received a local original')
 local edge_shelf={{bookId='900001',title='Cloud title',readUpdateTime=1},
     {bookId='900001',title='Duplicate',readUpdateTime=2}}
 local edge_saved={

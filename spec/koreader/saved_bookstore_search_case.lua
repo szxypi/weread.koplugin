@@ -64,12 +64,12 @@ return function(host,stage,switch_account,wait_until,flush_actions)
         button.callback()
         return view,dialog
     end
-    local function query(input,subtitle)
+    local function query(input)
         local view=prepare(input)
         wait_until(function() return not host.discovery_loading end)
         local menu=assert(host._discovery_menu,'saved bookstore search did not show results')
         assert(view._shelf_popup==menu and menu.title==tr('Saved bookstore books'))
-        assert(menu.subtitle==(subtitle or tr('Results cover saved bookstore lists only.')))
+        assert(menu.subtitle==tr('Results cover saved bookstore lists only.'))
         return menu
     end
 
@@ -128,9 +128,9 @@ return function(host,stage,switch_account,wait_until,flush_actions)
     assert(edited:getInputText()=='９６５００２' and host.discovery_state==state and not host._discovery_menu)
     Popup.close(host.shelf_view)
 
-    local wide=query('Overflow fixture',require('ffi/util').template(
-        tr('Showing the first %1 matches. Refine the search to narrow the results.'),100))
-    assert(#wide.item_table==100 and wide.title_bar_left_icon=='appbar.search')
+    local wide=query('Overflow fixture')
+    local more=wide.item_table[101]
+    assert(#wide.item_table==101 and wide.title_bar_left_icon=='appbar.search' and more.text==tr('More results'))
     wide:onGotoPage(2)
     local index=wide:getFirstVisibleItemIndex()+1
     wide:onMenuSelect(wide.item_table[index])
@@ -138,6 +138,38 @@ return function(host,stage,switch_account,wait_until,flush_actions)
     flush_actions()
     local back=assert(host._discovery_menu)
     assert(back.page==2 and back:getFocusItem().idx==index,'the selected page and focus were lost')
+    back.item_table[101].callback()
+    wait_until(function() return not host.discovery_loading end)
+    local next_batch=assert(host._discovery_menu)
+    assert(#next_batch.item_table==2 and next_batch.item_table[1].text==tr('Previous results')
+        and next_batch.item_table[2].text=='Overflow fixture 101','could not reach the first match after the batch limit')
+    more.callback()
+    assert(host._discovery_menu==next_batch and not host.discovery_loading,'stale result reopened a previous batch')
+    next_batch.item_table[2].callback()
+    local overflow_detail=assert(host._book_detail_view)
+    assert(overflow_detail.data.title=='Overflow fixture 101')
+    overflow_detail:onClose();flush_actions()
+    next_batch=assert(host._discovery_menu)
+    assert(next_batch:getFocusItem().idx==2,'closing details returned to a different result batch')
+    next_batch.item_table[1].callback()
+    wait_until(function() return not host.discovery_loading end)
+    back=assert(host._discovery_menu)
+    assert(back.page==2 and back:getFocusItem().idx==index,'previous result batch lost the browse position')
+    if stage=='write' then
+        local entry=batch('search',0,{card('966200','Overflow fixture inserted')})
+        entry.keyword='Synthetic changed cache'
+        entry.has_more=false
+        assert(Cache.save(host,entry))
+        local next_info,info=nil,host.showInfo
+        host.showInfo=function(_,message) next_info=message end
+        back.item_table[101].callback()
+        wait_until(function() return not host.discovery_loading end)
+        host.showInfo=info
+        assert(next_info==tr('Saved bookstore lists changed. Search again.') and host._discovery_menu==back
+            and back.page==2,'cache change lost the existing result list or silently skipped a book')
+        assert(require('weread.lib.discovery_cache'):new(host.library_db,host.client)
+            :remove_search(entry.keyword,entry._cache_generation,entry.source_kind)=='deleted')
+    end
     back:onLeftButtonTap()
     local refinement=assert(host.shelf_view._shelf_popup)
     assert(refinement:getInputText()=='Overflow fixture')

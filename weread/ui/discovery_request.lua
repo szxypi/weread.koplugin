@@ -95,10 +95,10 @@ function M.cancel_restore(host)
     if operation and operation.restore then M.cancel(host) end
 end
 
-function M.search_saved_books(host,source,keyword,current,done)
+function M.search_saved_books(host,source,keyword,current,done,cursor)
     if not current() then return false end
     M.cancel(host)
-    return load_saved(host,current,function() return Cache.search_books(host,keyword) end,done,false,source)
+    return load_saved(host,current,function() return Cache.search_books(host,keyword,cursor) end,done,false,source)
 end
 
 function M.cancel_search_source(host,source)

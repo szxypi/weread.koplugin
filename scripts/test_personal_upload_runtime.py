@@ -62,6 +62,8 @@ def main():
                 stored=(root/f'profile/LocalOriginal.{extension}').read_bytes()
                 assert hashlib.sha256(stored).digest()==hashlib.sha256(body).digest(),extension
             probe('linked_originals_search_smoke.lua',60)
+            probe('linked_original_home_smoke.lua',60)
+            probe('linked_original_home_smoke.lua',60,WEREAD_REOPEN_LINKED_HOME='1')
             assert requests()==baseline,'linked local originals made network requests'
             with original.open('rb') as stream:
                 assert hashlib.file_digest(stream,'sha256').digest()==original_hash

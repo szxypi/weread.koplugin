@@ -788,10 +788,10 @@ function M:getShelfCoverCache()
     return self.shelf_cover_cache
 end
 
-function M:cancelShelfCovers(resume_on_wake)
+function M:cancelShelfCovers(keep_visible)
     local job = self.shelf_cover_job
-    local request = self.shelf_cover_pending or (job and job.request)
-    self.shelf_cover_resume = resume_on_wake and request
+    local request = self.shelf_cover_pending or self.shelf_cover_resume or (job and job.request)
+    self.shelf_cover_resume = keep_visible and request
         and request.view == self.shelf_view and request or nil
     self.shelf_cover_generation = (self.shelf_cover_generation or 0) + 1
     self.shelf_cover_pending = nil
@@ -804,11 +804,18 @@ function M:cancelShelfCovers(resume_on_wake)
 end
 
 function M:resumeShelfCovers()
+    if self._weread_suspended or self._book_detail_view then return end
     local request = self.shelf_cover_resume
     self.shelf_cover_resume = nil
-    if request and request.view == self.shelf_view then
-        self:fetchVisibleShelfCovers(request.view, request.items, request.options)
+    if request and request.view == self.shelf_view
+        and (not request.view._finish_current or request.view._finish_current()) then
+        self:fetchVisibleShelfCovers(request.view, request.items, request.options, nil, true)
     end
+end
+
+function M:onShelfCoversDisconnected()
+    local job = self.shelf_cover_job
+    if job and job.online and not job.cancelled then self:cancelShelfCovers(true) end
 end
 
 local function plan_visible_covers(host, cache, visible, paths)
@@ -827,8 +834,31 @@ local function plan_visible_covers(host, cache, visible, paths)
     return { missing = missing, online = online }
 end
 
-function M:fetchVisibleShelfCovers(view, items, options, prepared)
-    if not view or self.shelf_view ~= view or view._shelf_closed or not items or #items == 0 then return end
+local function redraw_shelf_covers(host, view, cache, options, generation)
+    local popup = require('weread.ui.shelf_popup')
+    if view.refreshVisibleCovers and popup.canRedrawNow(host,view) and view._finish_current and view._finish_current()
+        and not view._finish_dirty and not view._shelf_progress_filter_dirty and view:refreshVisibleCovers(cache) then return end
+    popup.redrawForMetadata(host,view,function()
+        if generation~=host.shelf_cover_generation or host.shelf_view~=view then return end
+        -- A detail view redraws its parent after it closes.
+        if host._book_detail_view then return end
+        if options.on_redraw then options.on_redraw(view.page);return end
+        local next_options = {}
+        for key, value in pairs(options) do next_options[key] = value end
+        next_options.prepared_shelf = {
+            books = options.prepared_books or host.shelf_regular or {},
+            accounts = options.prepared_accounts or host.shelf_mp or {},
+            filters = options.prepared_filters,
+        }
+        next_options.page = view.page
+        next_options.skip_cover_fetch_once = true
+        host:showShelfView(options.mode or "books", options.keyword, view, next_options)
+    end)
+end
+
+function M:fetchVisibleShelfCovers(view, items, options, prepared, reconcile)
+    if not view or self.shelf_view ~= view or view._shelf_closed or self._weread_suspended
+        or not items or #items == 0 then return end
     options = options or {}
     local cache = self:getShelfCoverCache()
     if prepared and (prepared.page ~= view.page or prepared.page_size ~= view.page_size) then prepared = nil end
@@ -838,11 +868,19 @@ function M:fetchVisibleShelfCovers(view, items, options, prepared)
         plan = plan_visible_covers(self, cache, visible, prepared and prepared.paths)
     end
     local missing, online = plan.missing, plan.online
-    if #missing == 0 then return end
+    local generation = self.shelf_cover_generation
+    local request = { view = view, items = items, options = options, reconcile = reconcile }
+    -- An offline page can have no runnable jobs while still needing covers.
+    self.shelf_cover_resume = online == false and request or nil
+    if #missing == 0 then
+        -- The retiring child may have committed its file before cancellation.
+        if reconcile then redraw_shelf_covers(self, view, cache, options, generation) end
+        return
+    end
 
     if self.shelf_cover_job then
         -- Keep only the newest visible page while the current child exits.
-        self.shelf_cover_pending = { view = view, items = items, options = options }
+        self.shelf_cover_pending = request
         if self.shelf_cover_job.request.view ~= view then
             self.shelf_cover_job.cancelled = true
             terminate_cover_job(self.shelf_cover_job)
@@ -860,44 +898,21 @@ function M:fetchVisibleShelfCovers(view, items, options, prepared)
         return
     end
 
-    local generation = self.shelf_cover_generation
     local index, changed, prune_attempted = 1, false, false
     local function prune_covers()
         local ok, _, reason = pcall(cache.prune, cache)
         if not ok or reason and reason ~= "busy" then logger.warn("bookshelf cover cache pruning failed") end
     end
-    local function redraw_covers()
-        local popup = require('weread.ui.shelf_popup')
-        if view.refreshVisibleCovers and popup.canRedrawNow(self,view) and view._finish_current and view._finish_current()
-            and not view._finish_dirty and not view._shelf_progress_filter_dirty and view:refreshVisibleCovers(cache) then return end
-        popup.redrawForMetadata(self,view,function()
-            if generation~=self.shelf_cover_generation or self.shelf_view~=view then return end
-            -- Closing book details rebuilds the parent from its cached
-            -- data. Replacing it now would cancel that detail's actions.
-            if self._book_detail_view then return end
-            if options.on_redraw then options.on_redraw(view.page);return end
-            local next_options = {}
-            for key, value in pairs(options) do next_options[key] = value end
-            next_options.prepared_shelf = {
-                books = options.prepared_books or self.shelf_regular or {},
-                accounts = options.prepared_accounts or self.shelf_mp or {},
-                filters = options.prepared_filters,
-            }
-            next_options.page = view.page
-            next_options.skip_cover_fetch_once = true
-            self:showShelfView(options.mode or "books", options.keyword, view, next_options)
-        end)
-    end
     local function finish_batch()
         self.shelf_cover_job = nil
-        if changed and generation == self.shelf_cover_generation and self.shelf_view == view then
-            if not prune_attempted then prune_covers() end
-            redraw_covers()
+        if (changed or reconcile) and generation == self.shelf_cover_generation and self.shelf_view == view then
+            if changed and not prune_attempted then prune_covers() end
+            redraw_shelf_covers(self, view, cache, options, generation)
         end
         local pending = self.shelf_cover_pending
         self.shelf_cover_pending = nil
         if pending then
-            self:fetchVisibleShelfCovers(pending.view, pending.items, pending.options)
+            self:fetchVisibleShelfCovers(pending.view, pending.items, pending.options, nil, pending.reconcile)
         end
     end
 
@@ -946,8 +961,7 @@ function M:fetchVisibleShelfCovers(view, items, options, prepared)
             return
         end
 
-        local job = { pid = pid, read_fd = read_fd, started_at = os.time(), runner = runner,
-            request = { view = view, items = items, options = options } }
+        local job = { pid = pid, read_fd = read_fd, started_at = os.time(), runner = runner, request = request, online = online }
         self.shelf_cover_job = job
         local poll
         poll = function()
@@ -1554,13 +1568,17 @@ function M:showShelfView(mode, keyword, old_view, options)
     elseif self.cancelShelfProgress then self:cancelShelfProgress() end
     local on_shown=options.on_shown
     options.on_shown=nil
-    if cover_mode and not local_refresh and not skip_cover_fetch_once then
+    if cover_mode and not local_refresh and (not skip_cover_fetch_once or cover_plan.online == false) then
         local fetch_options = {}
         for key, value in pairs(options) do fetch_options[key] = value end
         fetch_options.prepared_books = books
         fetch_options.prepared_accounts = accounts
         fetch_options.prepared_filters = filters
-        self:fetchVisibleShelfCovers(view, source, fetch_options, { page = page, page_size = page_size, plan = cover_plan })
+        if skip_cover_fetch_once then
+            self.shelf_cover_resume = { view = view, items = source, options = fetch_options }
+        else
+            self:fetchVisibleShelfCovers(view, source, fetch_options, { page = page, page_size = page_size, plan = cover_plan })
+        end
     end
     if on_shown then on_shown(view) end
 end
@@ -1944,25 +1962,23 @@ function M:showBookMenu(book, options)
     local view,cache_scope,footer_current
     local open_chapter_list = self:safeCallback(_("Chapter list"), function()
         if not footer_current() then return end
-        local saved_native=options and options.read_saved_native==true
-        if native_book and (native_only or saved_native) then
-            return require('weread.ui.native_direct_reading').start(self,book,view,{cached=saved_native or not native_only})
-        end
-        local function show_downloads(message)
+        local function show_downloads(message,allow_eink)
             if not footer_current() or self._weread_suspended then return true end
             local record,identity_conflict=ReadAccess.load_cached_book(self.settings,book_id)
             if identity_conflict then return false end
             local function show_eink()
-                local scope=native_book and self.settings.get_auth_scope and self.settings:get_auth_scope()
+                local scope=allow_eink and native_book and self.settings.get_auth_scope and self.settings:get_auth_scope()
                 if not scope or not require('weread.lib.native_direct_cache').book_directory(self.settings,scope.vid,book_id) then return false end
                 return require('weread.ui.native_direct_reading').start(self,book,view,{
                     cached=true,offline_notice='The online catalog is unavailable. Showing saved chapters.',
                 })
             end
             local local_book=record or book
-            if local_book.cached_full_book or local_book.cached_file
+            local owner=local_book._library_account_key
+            if (not owner or self.library_db and self.library_db:accountKey()==owner)
+                and (local_book.cached_full_book or local_book.cached_file
                 or type(local_book.cached_chapters)=='table' and next(local_book.cached_chapters)
-                or require('weread.ui.checkpoint_reading').has_plan(self,local_book) then
+                or require('weread.ui.checkpoint_reading').has_plan(self,local_book)) then
                 self:showSavedChapters(book_id,view,nil,function()
                     if not show_eink() then self:showInfo(message) end
                 end)
@@ -1970,12 +1986,19 @@ function M:showBookMenu(book, options)
             end
             return show_eink()
         end
+        local saved_native=options and options.read_saved_native==true
+        if native_book and (native_only or saved_native) then
+            return require('weread.ui.native_direct_reading').start(self,book,view,{
+                cached=saved_native or not native_only,
+                on_catalog_unavailable=not saved_native and show_downloads or nil,
+            })
+        end
         self:showChapterList(book, function()
             if not footer_current() then return end
             local latest = ReadAccess.load_cached_book(self.settings,book_id) or book
             if view then UIManager:close(view) end
             self:showBookMenu(latest)
-        end,show_downloads)
+        end,function(message) return show_downloads(message,true) end)
     end)
     local imported = type(book_id) == "string" and book_id:sub(1, 3) == "CB_"
     local review_action = {

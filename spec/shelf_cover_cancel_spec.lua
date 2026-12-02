@@ -18,6 +18,7 @@ package.preload['weread.lib.logger']=function() return {
     scoped=function() return {} end,
 } end
 local Library=require('weread.ui.library')
+local Lifecycle=require('weread.lib.reader_lifecycle')
 local function tick() local callback=table.remove(queue,1);assert(callback,'missing poll');callback() end
 local function fixture()
     queue,warnings={},{}
@@ -189,7 +190,64 @@ expect(f.workers[job.pid].kills==2 and host.shelf_cover_job==job,'timeout stoppe
 f.finish(job)
 expect(not host.shelf_cover_job and f.stats().reads==1,'timed-out worker did not drain once')
 
-local Lifecycle=require('weread.lib.reader_lifecycle')
+f=fixture();host=f.host;f.set_link(false)
+f.files[f.first]='/cache/already-drawn'
+local offline_page=f.view()
+expect(not f.start(offline_page) and f.stats().runs==0,'offline page started a network worker')
+f.set_link(true);Lifecycle.onNetworkConnected(host)
+job=host.shelf_cover_job
+expect(job,'network recovery did not schedule the visible missing cover')
+Lifecycle.onNetworkConnected(host)
+expect(host.shelf_cover_job==job and not host.shelf_cover_pending,'duplicate connection started or queued cover work')
+f.finish(job,true)
+expect(f.stats().downloads==1 and f.stats().redraws==1 and f.files[f.first]=='/cache/already-drawn',
+    'connected page did not fill the missing cover while keeping saved artwork')
+
+f=fixture();host=f.host;job=f.start(f.view())
+f.set_link(false);Lifecycle.onNetworkDisconnected(host)
+expect(job.cancelled and f.workers[job.pid].kills==1,'disconnect left an online cover worker active')
+Lifecycle.onNetworkDisconnected(host)
+f.finish(job)
+expect(f.stats().runs==1 and f.stats().downloads==0,'disconnection continued the old batch')
+local next_page=f.view();f.start(next_page,{f.tail})
+f.set_link(true);Lifecycle.onNetworkConnected(host)
+f.finish(assert(host.shelf_cover_job),true)
+expect(f.files[f.tail] and not f.files[f.first] and f.stats().downloads==1,
+    'reconnection requested covers for the replaced page')
+
+f=fixture();host=f.host;job=f.start(f.view(),{f.first})
+f.set_link(false);Lifecycle.onNetworkDisconnected(host)
+f.set_link(true);Lifecycle.onNetworkConnected(host)
+expect(host.shelf_cover_job==job and host.shelf_cover_pending and f.stats().runs==1,
+    'fast reconnect overlapped the retiring cover writer')
+f.finish(job);f.finish(assert(host.shelf_cover_job),true)
+expect(f.stats().runs==2 and f.stats().downloads==1 and f.stats().redraws==1,'queued reconnect did not finish once')
+
+f=fixture();host=f.host;job=f.start(f.view(),{f.first})
+f.set_link(false);Lifecycle.onNetworkDisconnected(host)
+f.files[f.first]='/cache/committed-before-disconnect'
+f.finish(job)
+f.set_link(true);Lifecycle.onNetworkConnected(host)
+expect(f.stats().runs==1 and f.stats().downloads==0 and f.stats().redraws==1,
+    'a cover committed just before disconnection was requested again or left undrawn')
+
+f=fixture();host=f.host;f.set_link(false);f.start(f.view())
+host:closeWeReadUI();f.set_link(true);Lifecycle.onNetworkConnected(host)
+expect(f.stats().runs==0 and not host.shelf_cover_job,'closed offline shelf requested covers on reconnect')
+
+f=fixture();host=f.host;f.set_link(false)
+local stale=f.view();f.start(stale)
+stale._finish_current=function() return false end
+f.set_link(true);Lifecycle.onNetworkConnected(host)
+expect(f.stats().runs==0 and not host.shelf_cover_resume,'outdated account view started cover work after reconnect')
+
+f=fixture();host=f.host;f.set_link(false);f.sources[f.first]='/cache/local-source'
+job=f.start(f.view(),{f.first})
+Lifecycle.onNetworkDisconnected(host)
+expect(not job.cancelled and f.workers[job.pid].kills==0,'disconnection cancelled an offline thumbnail conversion')
+f.finish(job,true)
+expect(f.stats().downloads==0 and f.files[f.first],'offline conversion did not finish after link loss')
+
 local account_cancelled
 local account_ok,account_reason=pcall(Library.onWeReadAccountChanged,{downloader={cancelPrefetch=function(_,reason)
     account_cancelled=reason;error('prefetch-account-reached',0)

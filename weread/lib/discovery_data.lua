@@ -161,17 +161,22 @@ function M.recent_floor(books, limit)
     end
 end
 
-function M.recent(books, saved, account, limit)
+function M.recent(books, saved, account, limit, originals)
     local candidates, seen = {}, {}
     saved=type(saved)=='table' and saved or {}
+    originals=type(account)=='string' and account~='' and originals or {}
+    local function add(id,time,book,on_shelf)
+        local original=originals[id]
+        if original and original.at>=(time or 0) then time=original.at else original=nil end
+        if time then
+            candidates[#candidates+1]={id=id,time=time,book=book,on_shelf=on_shelf,original=original}
+        end
+    end
     for _, book in ipairs(books or {}) do
         local id=type(book)=='table' and text(book.bookId or book.book_id) or ''
         if id~='' and not seen[id] then
             seen[id]=true
-            local recent_time=M.recent_time(book,saved,account)
-            if recent_time then
-                candidates[#candidates+1]={id=id,time=recent_time,book=book,on_shelf=true}
-            end
+            add(id,M.recent_time(book,saved,account),book,true)
         end
     end
     -- Books opened from the store may never have been added to the cloud
@@ -188,10 +193,13 @@ function M.recent(books, saved, account, limit)
                 and not seen[id] and time and time>0 and event_account==account
                 and (book._library_account_key==nil or book._library_account_key==account)
                 and (book.book_id==nil or text(book.book_id)==id) and (book.bookId==nil or text(book.bookId)==id) then
-                candidates[#candidates+1]={id=id,time=time,book=book}
+                add(id,time,book)
                 seen[id]=true
             end
         end
+    end
+    for id,original in pairs(originals) do
+        if not seen[id] then add(id,nil,original.book) end
     end
     table.sort(candidates, function(a, b)
         if a.time==b.time then return a.id<b.id end
@@ -219,6 +227,7 @@ function M.recent(books, saved, account, limit)
                 author=field(book.author,2048),cover=field(book.cover,4096),category=field(book.category,2048)}
         end
         row._recent_time=candidate.time
+        row._personal_original_record=candidate.original and candidate.original.record
         result[i]=row
     end
     return result

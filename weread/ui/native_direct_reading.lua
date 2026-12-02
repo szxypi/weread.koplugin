@@ -641,8 +641,15 @@ function M.start(host,book,view,options)
                     function() return cached_standard_copy(standard_copy) end,open_cached_standard)
                 return
             end
-            fail(from_reader and offline_notice or fallback_reason or 'No usable saved E-Ink chapters for this book and account. Existing files are kept.',
-                nil,offer_standard,true);return
+            local message=from_reader and offline_notice or fallback_reason
+                or 'No usable saved E-Ink chapters for this book and account. Existing files are kept.'
+            if offline and type(options)=='table' and type(options.on_catalog_unavailable)=='function' then
+                local notice=_(message)
+                M.cancel(host)
+                if origin_current() and not options.on_catalog_unavailable(notice) then host:showInfo(notice) end
+                return
+            end
+            fail(message,nil,offer_standard,true);return
         end
         close_busy()
         local sections,depths,headings

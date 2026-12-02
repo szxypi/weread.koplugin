@@ -88,7 +88,7 @@ function M.start(host,book,view)
     ctx.chooser=chooser;UI:show(chooser);return true
 end
 
-function M.offer_read(host,id,owner,origin_current,record,on_empty)
+local function verify_read(host,id,owner,origin_current,record,on_empty,ready)
     if not owner or owner._shelf_popup or not record then return false end
     local detail=host._book_detail_view==owner
     local scope=require('weread.ui.page_scope').capture(host,owner,detail and '_book_detail_view')
@@ -102,10 +102,19 @@ function M.offer_read(host,id,owner,origin_current,record,on_empty)
         if path then return {path=path,stamp=CachedOpen.stamp(path)} end
     end,function(proof)
         if owner._shelf_popup then return end
-        if type(proof)~='table' or not proof.stamp or CachedOpen.stamp(proof.path)~=proof.stamp then
+        if type(proof)~='table' or not proof.stamp or CachedOpen.stamp(proof.path)~=proof.stamp
+            or not Original.matches_record(host,id,record) then
             if on_empty then return on_empty() end
             return
         end
+        return ready(proof,can_open)
+    end,{max_bytes=65536,shelf_owner=not detail and owner or nil,
+        message=_('Checking linked local original…')})
+    return true
+end
+
+function M.offer_read(host,id,owner,origin_current,record,on_empty)
+    return verify_read(host,id,owner,origin_current,record,on_empty,function(proof,can_open)
         local dialog
         dialog=Confirm:new{keep_dialog_open=true,flush_events_on_show=true,
             text=T(_('Read the linked original file on this device?\n\n%1\n\nIts reading position is saved locally.'),
@@ -120,8 +129,14 @@ function M.offer_read(host,id,owner,origin_current,record,on_empty)
                 return Original.open(host,proof.path,id)
             end}
         Popup.show(owner,dialog)
-    end,{max_bytes=65536,shelf_owner=not detail and owner or nil,
-        message=_('Checking linked local original…')})
-    return true
+    end)
+end
+
+function M.resume(host,id,owner,origin_current,record)
+    return verify_read(host,id,owner,origin_current,record,function()
+        host:showInfo(_('The local original file is unavailable or has changed.'))
+    end,function(proof)
+        return Original.open(host,proof.path,id)
+    end)
 end
 return M

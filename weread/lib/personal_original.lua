@@ -5,6 +5,8 @@ local Read=require('weread.lib.read_access')
 local Content=require('weread.lib.content')
 local M={}
 local reader_setting='weread_local_original'
+local recent_key='personal_original_home_recent'
+local recent_limit=24
 local pending
 function M.register_reader_formats()
     local ok,registry=pcall(require,'document/documentregistry')
@@ -108,14 +110,92 @@ local function same_original(record,file)
         and saved.dev==current.dev and saved.ino==current.ino and saved.size==current.size
         and saved.modification==current.modification
 end
-function M.resolve(host,id,expected)
+function M.matches_record(host,id,expected)
+    if type(expected)~='table' or type(expected.identity)~='table' then return false end
+    local current=M.snapshot(host,id)
+    return current~=nil and same_original(expected,current)
+end
+local function resolve(host,id,expected,routing)
     local account=owner(host);local data=M.snapshot(host,id)
-    if not account or not data or not M.local_only_path(host.settings,data.path) then return nil end
+    if not account or not data or not M.local_only_path(routing or host.settings,data.path) then return nil end
     local captured,current=pcall(Model.capture,data.path)
     if not captured or not current or not same_original(data,current) or expected and not same_original(expected,current)
         or account~=owner(host) then return nil end
     return data.path
 end
+M.resolve=resolve
+
+local function recent_events(library)
+    local ok,events=pcall(library.getProfileState,library,recent_key)
+    if ok and (events==nil or type(events)=='table' and #events<=recent_limit) then
+        return true,events
+    end
+end
+
+local function recent_event(event)
+    return type(event)=='table' and type(event.book_id)=='string' and event.book_id:match('^CB_[A-Za-z0-9]+$')
+        and key(event.book_id) and type(event.at)=='number' and require('weread.lib.shelf_time').value(event.at)
+        and type(event.record)=='table' and type(event.record.identity)=='table'
+end
+
+function M.record_home_recent(host,path)
+    local account=owner(host)
+    local prefs=host.ui and host.ui.doc_settings
+    local hint=prefs and prefs:readSetting(reader_setting)
+    if not account or type(hint)~='table' or hint.account~=account or type(hint.book_id)~='string'
+        or not hint.book_id:match('^CB_[A-Za-z0-9]+$') then return end
+    local id=hint.book_id
+    local record=M.snapshot(host,id)
+    if not record or record.path~=path then return end
+    local ok,file=pcall(Model.capture,path)
+    if not ok or not file or not same_original(record,file) then return end
+    local at=os.time()
+    local library=host.library_db
+    for _attempt=1,2 do
+        local read,events=recent_events(library)
+        if not read or account~=owner(host) then return end
+        local updated={{book_id=id,at=at,record=record}}
+        for _,event in ipairs(events or {}) do
+            if recent_event(event) then
+                if event.book_id==id then
+                    if event.at==at and same_original(event.record,file) then return end
+                elseif #updated<recent_limit then
+                    updated[#updated+1]=event
+                end
+            end
+        end
+        local saved,written=pcall(library.compareProfileState,library,recent_key,events,updated)
+        if not saved or written then return end
+    end
+end
+
+function M.home_recent(host,account,minimum_time)
+    local result={}
+    if not account or account~=owner(host) then return result end
+    local library,settings=host.library_db,host.settings
+    local _,events=recent_events(library)
+    local routing
+    for _,event in ipairs(events or {}) do
+        if recent_event(event) and (not minimum_time or event.at>=minimum_time) then
+            if not routing then
+                local books=settings:get('books',{})
+                routing={cache_dir=settings.cache_dir,get=function() return books end}
+            end
+            local path=resolve(host,event.book_id,event.record,routing)
+            if path then
+                local book=library:getBook(event.book_id)
+                local name=path:match('[^/]+$')
+                local title=book and book.title
+                result[event.book_id]={at=event.at,record=event.record,book={
+                    title=type(title)=='string' and title:match('%S') and title or name,author=book and book.author,
+                    cover=book and book.cover,category=book and book.category,
+                }}
+            end
+        end
+    end
+    return account==owner(host) and result or {}
+end
+
 function M.reader_path(host,document)
     local path=document and document.file
     if type(path)~='string' or path=='' then return end

@@ -45,24 +45,43 @@ function M.open(host,query,cursor,origin,continuation,batch_direction)
     return true
 end
 
-function M.search_books(host,keyword)
+function M.search_books(host,keyword,cursor)
     local Search=require('weread.lib.shelf_search')
     local needle=Search.prepare(keyword)
     if not needle then return end
+    local limit=M.SAVED_BOOK_LIMIT
+    if cursor and type(cursor)~='table' then return end
+    local offset=cursor and cursor.offset or 0
+    if cursor and (type(offset)~='number' or offset<limit or offset%limit~=0
+        or type(cursor.prefix)~='string' or #cursor.prefix~=64) then return end
     local terms,fold=Search.terms(needle),Search.cached_fold()
     local account=host.library_db:accountKey()
-    local result={account=account,books={},limited=false}
-    local seen={}
+    local result={account=account,books={}}
+    local seen,prefix={},{}
     local Protocol=require('weread.lib.protocol')
+    -- Keep the cache's original ordering and reject a continuation if an
+    -- intervening refresh changed the already visited matching IDs.
+    local function seal()
+        return require('weread.lib.crypto').sha256_hex(needle..'\0'..table.concat(prefix,'\0'))
+    end
     local function collect(book)
         local id=book.bookId
         if seen[id] or Protocol.is_mp_book(id) or not Search.matches(book,needle,terms,fold) then return end
-        if #result.books==M.SAVED_BOOK_LIMIT then result.limited=true;return false end
+        if #result.books==limit then
+            result.next_cursor={offset=#prefix,prefix=seal()}
+            return false
+        end
         seen[id]=true
-        result.books[#result.books+1]=book
+        prefix[#prefix+1]=id
+        if #prefix==offset and seal()~=cursor.prefix then
+            result.changed=true
+            return false
+        end
+        if #prefix>offset then result.books[#result.books+1]=book end
     end
     if account and not store(host,account):visit_saved_books(collect) then return end
-    if not result.limited and not store(host):visit_saved_books(collect) then return end
+    if not result.changed and not result.next_cursor and not store(host):visit_saved_books(collect) then return end
+    if offset>0 and #result.books==0 then result.changed=true end
     if account==host.library_db:accountKey() then return result end
 end
 function M.save(host,state,previous,continuation)

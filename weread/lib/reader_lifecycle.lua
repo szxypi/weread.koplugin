@@ -241,6 +241,9 @@ function M:onReaderReady()
         require('weread.lib.native_account_location').ready(self,weread_book_id)
     end
     if weread_book_id and self.recordRecentReading and not self:isRetainedChapter() then self:recordRecentReading(weread_book_id) end
+    if local_file and self._personal_original_local_only==local_file then
+        require('weread.lib.personal_original').record_home_recent(self,local_file)
+    end
     if not weread_book_id and require('weread.lib.native_direct_path').contains(self.settings,local_file) then
         require('weread.ui.native_direct_reconnect').ready(self)
         require('weread.ui.native_home_resume').record(self)
@@ -953,6 +956,7 @@ end
 
 function M:onNetworkConnected()
     M.cancelStartupShelfSync(self)
+    if self.resumeShelfCovers then self:resumeShelfCovers() end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.connected(self) end
     local selection=package.loaded['weread.ui.selection_thought'];if selection then selection.network_connected(self) end
     personal_action(self,'network_connected')
@@ -964,6 +968,7 @@ function M:onNetworkConnected()
 end
 
 function M:onNetworkDisconnected()
+    if self.onShelfCoversDisconnected then self:onShelfCoversDisconnected() end
     personal_action(self,'network_disconnected')
     local note_request=package.loaded['weread.ui.cloud_note_request'];if note_request then note_request.network_disconnected(self) end
     local selection=package.loaded['weread.ui.selection_thought'];if selection then selection.network_disconnected(self) end

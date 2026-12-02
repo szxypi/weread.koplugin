@@ -56,10 +56,13 @@ local function restore_home(host, account, preferences)
     return position
 end
 
-local function home_recent(settings,shelf,account,limit)
-    local books=settings.home_recent_books and settings:home_recent_books(account,Data.recent_floor(shelf,limit))
+local function home_recent(host,shelf,account,limit)
+    local settings=host.settings
+    local floor=Data.recent_floor(shelf,limit)
+    local books=settings.home_recent_books and settings:home_recent_books(account,floor)
         or settings:get('books',{})
-    return Data.recent(shelf,books,account,limit)
+    local originals=require('weread.lib.personal_original').home_recent(host,account,floor)
+    return Data.recent(shelf,books,account,limit,originals)
 end
 
 function M:discoveryNavigation(active, current, on_leave)
@@ -176,6 +179,9 @@ function M:showDiscoveryPage(tab, books, options)
             if options.on_select then options.on_select(book, view, current)
             elseif tab == "home" then
                 local id=ShelfSnapshot.persisted_id(book)
+                if id and book._personal_original_record then
+                    return require('weread.ui.personal_original').resume(self,id,view,current,book._personal_original_record)
+                end
                 local stored=id and ReadAccess.cached_book(ReadAccess.book_lookup(self.settings),id)
                 local resume=stored and stored.native_home_resume and require('weread.ui.native_home_resume')
                 if resume then
@@ -288,7 +294,7 @@ function M:showDiscoveryPage(tab, books, options)
         local updated=books
         if home then
             local prefs=self:homePreferences()
-            updated=home_recent(self.settings,self.shelf_regular,self.library_db and self.library_db:accountKey(),prefs.recent_limit)
+            updated=home_recent(self,self.shelf_regular,self.library_db and self.library_db:accountKey(),prefs.recent_limit)
         end
         return_to_page(updated)
     end
@@ -363,7 +369,7 @@ function M:openCachedHome(before_open)
             for _,book in ipairs(snapshot.books or {}) do
                 if not Protocol.is_mp_book(book.book_id or book.bookId) then regular[#regular+1]=book end
             end
-            snapshot.recent=home_recent(self.settings,regular,account,limit)
+            snapshot.recent=home_recent(self,regular,account,limit)
             snapshot.recent_limit=limit
         end,
     })
@@ -398,7 +404,7 @@ function M:showHome(refresh_progress, refreshed_shelf, saved_snapshot)
     local recent
     if not refreshed_shelf and not volatile and saved_snapshot and saved_snapshot.account==account
         and saved_snapshot.recent_limit==preferences.recent_limit then recent=saved_snapshot.recent end
-    recent=recent or home_recent(self.settings,self.shelf_regular,account,preferences.recent_limit)
+    recent=recent or home_recent(self,self.shelf_regular,account,preferences.recent_limit)
     local anchor = position and position.anchor
     if position and position.book_id then
         anchor = require('weread.ui.library_view').bookIndex(recent, position.book_id) or anchor
@@ -425,18 +431,36 @@ function M:refreshHome()
     end })
 end
 
-local function show_saved_book_results(host,owner,scope,books,limited,input,selected)
+local function show_saved_book_results(host,owner,scope,search,result,batch,position)
+    if type(result)~='table' or result.account~=search.account then
+        host:showInfo(_('Could not search saved bookstore books.'));return
+    end
+    local books=require('weread.lib.discovery_cache').search_cards(result.books)
+    if not books then host:showInfo(_('Could not search saved bookstore books.'));return end
+    if result.changed then host:showInfo(_('Saved bookstore lists changed. Search again.'));return end
+    if #books==0 then host:showInfo(_('No matching books in saved bookstore lists.'));return end
+    search.cursors[batch+1]=result.next_cursor
     local menu
     local function active()
         return not host._weread_suspended and scope() and host._discovery_menu==menu and Popup.current(owner,menu)
     end
     local function edit_search()
-        if active() then host:showDiscoverySearch(input,true) end
+        if active() then host:showDiscoverySearch(search.input,true) end
         return true
     end
+    local function turn(target)
+        if not active() or host.discovery_loading then return end
+        local focus=menu:getFocusItem()
+        search.positions[batch]={first=menu:getFirstVisibleItemIndex(),focus=focus and focus.idx}
+        return require('weread.ui.discovery_request').search_saved_books(host,menu,search.keyword,active,function(value)
+            show_saved_book_results(host,owner,scope,search,value,target,search.positions[target])
+        end,search.cursors[target])
+    end
     local rows={}
-    for index,book in ipairs(books) do
-        rows[#rows+1]={text=book.title~='' and book.title or book.bookId,mandatory=book.author,callback=function()
+    if batch>1 then rows[1]={text=_('Previous results'),callback=function() return turn(batch-1) end} end
+    for _,book in ipairs(books) do
+        local index=#rows+1
+        rows[index]={text=book.title~='' and book.title or book.bookId,mandatory=book.author,callback=function()
             if not active() then return end
             Popup.close(owner)
             host:showBookRecord(book,{cached_only=true})
@@ -452,19 +476,20 @@ local function show_saved_book_results(host,owner,scope,books,limited,input,sele
                 local closed=close_detail(widget)
                 local parent=host.shelf_view
                 if resume and parent and not parent._shelf_closed and not parent._shelf_popup and not host._book_detail_view then
-                    show_saved_book_results(host,parent,Scope.capture(host,parent),books,limited,input,index)
+                    show_saved_book_results(host,parent,Scope.capture(host,parent),search,result,batch,{focus=index})
                 end
                 return closed
             end
         end}
     end
+    if result.next_cursor then rows[#rows+1]={text=_('More results'),callback=function() return turn(batch+1) end} end
     menu=host:showList(_('Saved bookstore books'),rows,nil,{
         left_icon='appbar.search',
-        subtitle=limited and PluginUtil.T(_('Showing the first %1 matches. Refine the search to narrow the results.'),#books)
-            or _('Results cover saved bookstore lists only.'),
+        subtitle=_('Results cover saved bookstore lists only.'),
     })
     if not menu then return end
-    if selected then
+    if position then
+        local selected=math.min(position.focus or position.first,#rows)
         menu.itemnumber=selected
         menu:switchItemTable(nil,nil,selected)
     end
@@ -479,6 +504,7 @@ local function show_saved_book_results(host,owner,scope,books,limited,input,sele
     local on_close=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
         if host._discovery_menu==widget then host._discovery_menu=nil end
+        require('weread.ui.discovery_request').cancel_search_source(host,widget)
         if on_close then return on_close(widget,...) end
     end
     Popup.show(owner,menu,function() end)
@@ -543,11 +569,9 @@ function M:showDiscoverySearch(initial_keyword, refine_saved)
                 require('weread.ui.discovery_request').search_saved_books(self,dialog,keyword,function()
                     return not self._weread_suspended and valid()
                 end,function(result)
-                    local books=type(result)=='table' and result.account==account and type(result.limited)=='boolean'
-                        and require('weread.lib.discovery_cache').search_cards(result.books)
-                    if not books then self:showInfo(_('Could not search saved bookstore books.'));return end
-                    if #books==0 then self:showInfo(_('No matching books in saved bookstore lists.'));return end
-                    show_saved_book_results(self,owner,current,books,result.limited,#input<=4096 and input or keyword)
+                    show_saved_book_results(self,owner,current,{
+                        account=account,keyword=keyword,input=#input<=4096 and input or keyword,cursors={},positions={},
+                    },result,1)
                 end)
             end },
         }},
