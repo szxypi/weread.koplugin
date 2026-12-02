@@ -132,6 +132,9 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     local search = reader_ui and reader_ui.search
     local file_path = document and document.file
     if not file_path then return false end
+    local toc = not book_id and type(file_path) == "string" and file_path:lower():match("%.epub$") and reader_ui.toc
+    local show_local_toc = type(toc) == "table" and toc.onShowToc
+    local has_local_toc = type(show_local_toc) == "function"
     local reader_session = self._reader_session_gen or 0
     -- A suspend and resume can leave the viewport unchanged.
     local progress_sync = self.progress_sync
@@ -368,7 +371,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         show_previous_chapter = is_regular_weread_book,
         show_next_chapter = true,
         chapter_list_downloaded = downloaded_only,
-        enable_chapter_list = has_catalog or has_saved_chapters,
+        enable_chapter_list = has_catalog or has_saved_chapters or has_local_toc,
         enable_previous_chapter = previous_chapter ~= nil or native_previous ~= nil,
         enable_next_chapter = has_next or still_at_end ~= nil or native_next ~= nil,
         enable_book_details = book ~= nil,
@@ -438,6 +441,10 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
                 if fresh then self:showChapterList(fresh) end
             elseif downloaded_only then
                 show_menu_saved_chapters()
+            elseif has_local_toc then
+                if chapter_action_current() and reader_ui.toc == toc and toc.onShowToc == show_local_toc then
+                    show_local_toc(toc)
+                end
             else
                 show_context_required()
             end

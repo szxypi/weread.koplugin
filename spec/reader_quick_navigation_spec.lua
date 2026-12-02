@@ -239,6 +239,33 @@ c=menu();assert(options.close_to_home);c.on_close_book()
 assert(home_opens==1 and reader_closes==1 and browser_opens==0,'WeRead book closed to the file browser')
 host.ui.document=doc;fm.instance=nil;after_scope='two';c=menu();c.on_close_book()
 assert(home_opens==1 and reader_closes==2,'a different account opened the old book home')
+do
+    local native_opens=0
+    local toc={onShowToc=function(self)
+        assert(self==host.ui.toc)
+        native_opens=native_opens+1
+    end}
+    host.ui.document,host.ui.toc=doc,toc
+    doc.file='/synthetic/Local.EPUB'
+    network=false
+    assert(host:showEndOfBookDialog(nil) and options.enable_chapter_list and not options.chapter_list_downloaded)
+    local open_toc=callbacks.on_chapter_list
+    open_toc()
+    assert(native_opens==1,'offline local EPUB did not open the native table of contents')
+    host._weread_suspended=true;open_toc();host._weread_suspended=false
+    host._reader_session_gen=8;open_toc();host._reader_session_gen=7
+    host.ui.document=nil;open_toc();host.ui.document=doc
+    doc.file='/synthetic/Other.epub';open_toc();doc.file='/synthetic/Local.EPUB'
+    host.ui.toc={};open_toc()
+    assert(native_opens==1,'a deferred table of contents action survived a reader change')
+    assert(host:showEndOfBookDialog(nil) and not options.enable_chapter_list,'missing native support enabled the directory')
+    host.ui.toc=toc;doc.file='/synthetic/Local.pdf'
+    assert(host:showEndOfBookDialog(nil) and not options.enable_chapter_list,'non-EPUB document enabled the new action')
+    doc.file='/synthetic/2.epub'
+    c=menu();c.on_chapter_list()
+    assert(listing==fresh and native_opens==1,'WeRead book bypassed its catalog')
+    host.ui.toc=nil
+end
 local earlier_lookups=lookups
 host.ui.document=doc;assert(host:showEndOfBookDialog(nil));assert(not options.close_to_home);callbacks.on_close_book()
 assert(lookups==earlier_lookups,'ordinary local document looked up a WeRead book')

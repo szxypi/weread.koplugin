@@ -2,7 +2,12 @@
 require('setupkoenv')
 local home,evidence=assert(os.getenv('KO_HOME')),assert(os.getenv('WEREAD_EVIDENCE'))
 local scope=assert(os.getenv('WEREAD_TEST_SEARCH_SCOPE'))
-assert(scope=='full' or scope=='chapter')
+local local_epub=scope=='local'
+assert(scope=='full' or scope=='chapter' or local_epub)
+if local_epub then
+    local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+    assert(dofile(fixtures..'offline_network_guard.lua')())
+end
 G_defaults=require('luadefaults'):open()
 G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
 G_reader_settings:saveSetting('language','zh_CN')
@@ -25,10 +30,16 @@ local paragraphs={}
 for i=1,240 do paragraphs[#paragraphs+1]='<p>合成段落'..i..'：这是用于测试原生正文搜索的普通文字。</p>' end
 local body=table.concat(paragraphs)
 local target=body..'<p>这行包含唯一目标 quartzneedle，供搜索定位。</p>'
-local selected=scope=='full' and chapters or {chapters[1]}
-local bodies=scope=='full' and {['1']=body,['2']=target} or {['1']=target}
+local selected=scope~='chapter' and chapters or {chapters[1]}
+local bodies=scope~='chapter' and {['1']=body,['2']=target} or {['1']=target}
 local book,path
-if reopen then
+if local_epub then
+    path=home..'/local-book.epub'
+    if not reopen then
+        local fixture={book_id='900001',title='本机 EPUB 目录测试',author='合成作者'}
+        assert(os.rename(Content.save_book_epub(settings,fixture,selected,bodies,'full'),path))
+    end
+elseif reopen then
     book=assert(settings:get('books')['900001']);path=assert(book.cached_file)
 else
     book={book_id='900001',bookId='900001',title='合成搜索测试',author='合成作者',chapters=chapters}
@@ -50,6 +61,10 @@ end
 flush()
 local plugin=assert(reader.weread)
 local function open_quick_menu()
+    if local_epub then
+        assert(not plugin:detectWeReadBook() and plugin:onShowWeReadQuickMenu())
+        return
+    end
     local socket=require('socket')
     local deadline=socket.gettime()+20
     assert(plugin:showEndOfBookDialog('900001'))
@@ -63,6 +78,19 @@ local requests=0
 plugin.client.request=function() requests=requests+1;error('search attempted network',0) end
 reader.rolling:onGotoPercent(0);flush()
 local before=reader.document:getCurrentPage()
+if local_epub then
+    open_quick_menu()
+    local chapter_list=assert(UI:getTopmostVisibleWidget():getButtonById('chapter_list'))
+    assert(chapter_list.enabled,'the local EPUB directory action is disabled')
+    chapter_list.callback();flush()
+    local toc=assert(reader.toc.toc_menu)
+    assert(UI:getTopmostVisibleWidget()==toc.show_parent)
+    local destination=assert(toc.item_table[2])
+    assert(destination.title==chapters[2].title and destination.page>before)
+    toc:onMenuSelect(destination);flush()
+    assert(reader.document:isXPointerInCurrentPage(assert(destination.xpointer)))
+    reader.rolling:onGotoPercent(0);flush()
+end
 open_quick_menu()
 local quick=assert(UI:getTopmostVisibleWidget())
 local I18n=require('weread.lib.i18n')
@@ -110,5 +138,5 @@ assert(reader.document:isXPointerInCurrentPage(anchor),'bookstore search changed
 assert(requests==0,'native search attempted a network request')
 print('\nWEREAD_QUICK_SEARCH_RESULT='..require('json').encode({result='PASS',scope=scope,
     reopen=reopen,quick_menu=true,native_search=true,target_page_after_start=true,store_search=true,
-    reader_page_preserved=true,requests=requests}))
+    reader_page_preserved=true,requests=requests,native_toc=local_epub or nil}))
 os.exit(0)

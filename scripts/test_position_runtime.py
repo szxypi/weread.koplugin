@@ -132,7 +132,7 @@ def main():
     parser.add_argument("--height", type=int, default=800)
     parser.add_argument("--dpi", type=int, default=167)
     parser.add_argument('--source-format', choices=('web_xhtml','web_txt'), default='web_xhtml')
-    parser.add_argument('--search-scope', choices=('full','chapter'), default='full')
+    parser.add_argument('--search-scope', choices=('full','chapter','local'), default='full')
     parser.add_argument('--search-missing', action='store_true')
     parser.add_argument('--search-checkpoint', choices=('standard','selected'),
                         help='Open a displayed search result from a paused download after disconnecting')
@@ -214,7 +214,7 @@ def main():
     if args.source_format != 'web_xhtml' and args.probe != 'source-state':
         parser.error('--source-format web_txt requires --probe source-state')
     if args.search_scope != 'full' and args.probe != 'quick-search':
-        parser.error('--search-scope chapter requires --probe quick-search')
+        parser.error('non-default --search-scope requires --probe quick-search')
     if (args.search_missing or args.search_catalog_missing or args.search_renewal or args.search_current_fallback
             or args.search_offline_fallback or args.search_no_login_fallback or args.search_empty_local) and args.probe!='book-search' or args.search_cb and args.probe not in ('book-search','cached-search'):
         parser.error('search fixture options require --probe book-search')
@@ -637,8 +637,10 @@ def main():
                 for reopened,content in ((False,raw),(True,(root/'evidence/reopen.log').read_bytes())):
                     assert content.count(marker)==1 and b'[WeRead] forceRePaint failed:' not in content, 'missing native search result'
                     value=json.loads(content.split(marker,1)[1].splitlines()[0])
-                    assert value==dict(result='PASS',scope=args.search_scope,reopen=reopened,quick_menu=True,native_search=True,
-                                       target_page_after_start=True,store_search=True,reader_page_preserved=True,requests=0), 'native search result mismatch'
+                    expected=dict(result='PASS',scope=args.search_scope,reopen=reopened,quick_menu=True,native_search=True,
+                                  target_page_after_start=True,store_search=True,reader_page_preserved=True,requests=0)
+                    if args.search_scope=='local':expected['native_toc']=True
+                    assert value==expected, 'native search result mismatch'
                 request_log=root/'evidence/requests.jsonl'
                 assert not request_log.exists() or not request_log.read_bytes(), 'native search made a mock request'
             if args.probe == 'book-search':
