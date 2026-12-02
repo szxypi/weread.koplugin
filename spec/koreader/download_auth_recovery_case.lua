@@ -19,11 +19,21 @@ return function(host,view,book,pump,tick,press)
     local before=count(shard)
     local before_renewal=count('/web/login/renewal')
     local path=kind=='reader' and '/web/reader/' or shard
+    local unknown_version=kind=='unknown-version'
     request('/__control',{match=path,times=kind=='repeat401' and -1 or 1,
-        skip=kind=='reader' and 0 or 1,status=401,web_renewal_mode='rotate'})
+        skip=kind=='reader' and 0 or 1,status=401,web_renewal_mode='rotate',
+        catalog_source_version=unknown_version and 0 or 7})
     local old_info,notice=host.showInfo,nil
     host.showInfo=function(self,text,...) notice=text;print('DOWNLOAD_AUTH_NOTICE: '..tostring(text));return old_info(self,text,...) end
     press(view,'⇩ Download full book')
+    local previous
+    if unknown_version then
+        pump(function()
+            previous=host.downloader._active_job
+            return previous and previous.completed_count==1
+        end)
+        assert(previous.workspace and previous.source_identity.book_version==7)
+    end
     if kind=='repeat401' then
         pump(function() return notice~=nil end)
         assert(notice==require('weread.lib.i18n').tr('WeRead login expired. Download paused; completed chapters are kept. Sign in again and choose Download full book to resume.'))
@@ -41,7 +51,12 @@ return function(host,view,book,pump,tick,press)
         assert(count(shard)-before==expected,'download repeated a completed chapter or skipped a source')
         local access=assert(require('weread.lib.web_authorization').capture(host.settings))
         assert(access.scope.vid==host.settings:get_auth_scope().vid)
-        return {stage=kind,renewals=1,completed_chapters_reused=kind~='reader',
+        if previous then
+            local completed=require('weread.lib.content').full_download_completed_chapters(previous.workspace,previous.chapters,7)
+            assert(completed[1],'renewal with an unknown version discarded the old checkpoint')
+        end
+        return {stage=kind,renewals=1,completed_chapters_reused=kind~='reader' and not unknown_version,
+            earlier_checkpoint_preserved=unknown_version or nil,
             complete_book_only=true,same_account=true,offline_reopen=true}
     end
 end

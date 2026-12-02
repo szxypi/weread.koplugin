@@ -380,12 +380,19 @@ function M.start(host,book,chapters,suffix,options)
         if reading_fallback then finish(false,'reading_unavailable')
         else finish(false,value,message) end
     end
-    if reading_fallback then
+    local function pause_offline()
+        if reading_fallback then unavailable();return end
+        if options.resume_plan and type(options.on_complete)=='function' then finish(false,'offline');return end
+        finish(false,'offline',ctx.plan
+            and 'Connection interrupted. Download paused. Reconnect and continue from Unfinished downloads.'
+            or 'Could not connect to WeRead. Reconnect and try the download again.')
+    end
+    if not local_only then
         ctx.on_network_disconnected=function()
             -- The downloader owns connection loss during the transfer itself.
             if not (ctx.schedule or ctx.busy) then return end
             if current() and WorkerSettings.fingerprint(host.settings)==ctx.fingerprint then
-                unavailable()
+                pause_offline()
             else cancel_download(host) end
             return true
         end
@@ -428,6 +435,7 @@ function M.start(host,book,chapters,suffix,options)
         end,function(result,reason)
             if host._full_download_recovery~=ctx then return end
             if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then cancel_download(host);return end
+            if not Link.available(host) then pause_offline();return end
             if reading_fallback and (reason=='worker_timeout' or type(result)=='table' and result.error=='reading_unavailable') then
                 unavailable();return
             end
@@ -480,7 +488,7 @@ function M.start(host,book,chapters,suffix,options)
     recover=function()
         ctx.schedule=nil
         if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then cancel_download(host);return end
-        if reading_fallback and not Link.available(host) then unavailable();return end
+        if not Link.available(host) then pause_offline();return end
         if ctx.attempted then
             unavailable('web_expired',expired_message);return
         end
@@ -491,19 +499,18 @@ function M.start(host,book,chapters,suffix,options)
         local disconnected
         local called,started,request=pcall(Renewal.run,host,{is_current=function()
             if not current() then return false end
-            if reading_fallback then
-                disconnected=not Link.available(host)
-                return not disconnected
-            end
-            return not host.isNetworkOnline or host:isNetworkOnline()
+            disconnected=not Link.available(host)
+            return not disconnected
         end},function(ok,receipt)
             if host._full_download_recovery~=ctx then return end
             ctx.request=nil
             if not current() then cancel_download(host);return end
+            if not ok and reading_fallback and WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then
+                cancel_download(host);return
+            end
+            if disconnected or not Link.available(host) then pause_offline();return end
             if not ok then
-                if reading_fallback and WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint
-                    or receipt=='session_changed' and not disconnected then
-                    cancel_download(host)
+                if receipt=='session_changed' then cancel_download(host)
                 else unavailable(receipt,Renewal.error_text(receipt)) end
                 return
             end

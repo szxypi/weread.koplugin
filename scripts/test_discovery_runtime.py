@@ -91,13 +91,15 @@ def main():
     parser.add_argument('--cache-cleanup',action='store_true',help='Verify native cache cleanup keeps local reading records')
     parser.add_argument('--download-pacing',action='store_true',help='Cancel a paced source worker and preserve the existing full book')
     parser.add_argument('--download-rate-limit',action='store_true',help='Pause a limited full-book download and resume completed chapters')
-    parser.add_argument('--download-interruption',choices=('service','disconnect','selection','search','search-selection',
+    parser.add_argument('--download-interruption',choices=('service','disconnect','renewal-disconnect',
+        'renewed-selection-disconnect','selection','search','search-selection',
         'restart','restart-selection','resume-no-chapters','selection-isolation','previous-version','previous-version-selection',
         'discard-selection','discard-archived-selection','offline-build','offline-build-selection','offline-build-storage',
         'offline-build-crash'),
                         help='Exercise an interrupted standard EPUB batch and saved checkpoints')
     parser.add_argument('--download-auth-expiry',action='store_true',help='Pause an expired full-book download and resume completed chapters')
-    parser.add_argument('--download-auth-renewal',choices=('reader','chapter','repeat401'),help='Renew an expired full-book download once')
+    parser.add_argument('--download-auth-renewal',choices=('reader','chapter','repeat401','unknown-version'),
+                        help='Renew an expired full-book download once')
     parser.add_argument('--catalog-auth-recovery',choices=('reader','catalog','repeat401','limited','refresh'),help='Renew an expired catalog before full download')
     parser.add_argument('--manual-auth-recovery',choices=('single','single-reader','single-repeat','selected'),help='Renew an expired selected chapter download')
     parser.add_argument('--prefetch-condition',choices=('expired','promoted-expired','promoted-recovery','promoted-success','large-id','identity-conflict','identity-change','rate','stale','account','auth-race','before-commit','suspend','auto-renew','auto-reader','auto-style','auto-txt','auto-repeat','auto-cancel','auto-manual','auto-changed','auto-catalog-cancel','saved-copies'),help='Check background chapter failure and selection ownership')

@@ -20,6 +20,9 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     local renewal_before=count('/web/login/renewal')
     local expired=os.getenv('WEREAD_TEST_DOWNLOAD_AUTH_EXPIRY')=='1'
     local interruption=os.getenv('WEREAD_TEST_DOWNLOAD_INTERRUPTION')
+    local renewed_selection=interruption=='renewed-selection-disconnect'
+    local renewal_target=interruption=='renewal-disconnect' and '/web/login/renewal'
+        or renewed_selection and '/web/book/chapterInfos'
     local search_test=interruption=='search' or interruption=='search-selection'
     local discard=interruption=='discard-selection' or interruption=='discard-archived-selection'
     local isolation=interruption=='selection-isolation' or discard
@@ -32,7 +35,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     local failed_resume_requests=0
     local restart=interruption=='restart' or interruption=='restart-selection' or isolation
     local selected=interruption=='selection' or interruption=='search-selection' or interruption=='restart-selection'
-        or interruption=='previous-version-selection' or isolation or build_selection
+        or interruption=='previous-version-selection' or isolation or build_selection or renewed_selection
     local disconnect=interruption=='disconnect'
     local committed=offline_build and (build_selection and 4 or 6)
         or (selected or interruption=='service' or search_test or restart or historical) and 3 or 1
@@ -43,10 +46,15 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         host.settings:set('cache',cache)
         host.settings:flush()
     end
-    request('/__control',{match=path,times=disconnect and 0 or -1,skip=committed,
-        status=interruption and 503 or expired and 401 or 429,delay=disconnect and 1.25 or 0})
+    local failure_count=disconnect and 0 or renewal_target and 1 or -1
+    local status=(expired or renewal_target) and 401 or interruption and 503 or 429
+    request('/__control',{match=path,times=failure_count,skip=committed,status=status,delay=disconnect and 1.25 or 0})
     local notice, old_info = nil, host.downloader.show_info
     host.downloader.show_info=function(text) notice=text;return old_info(text) end
+    local old_notice=host.showInfo
+    if renewal_target then
+        host.showInfo=function(self,text,...) notice=text;return old_notice(self,text,...) end
+    end
     local recovery=require('weread.ui.download_recovery')
     local old_start=recovery.start
     if expired then recovery.start=function(target,...)
@@ -67,7 +75,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     if selected then
         local saved=book(host)
         saved.bookVersion=7
-        request('/__control',{catalog_source_version=7,match=path,times=-1,skip=committed,status=503})
+        request('/__control',{catalog_source_version=7,match=path,times=failure_count,skip=committed,status=status})
         host:showChapterDownloadSelection(saved,assert(host:ensureChaptersLoaded(saved,true)))
         local selection=assert(UI:getTopmostVisibleWidget())
         for _,item in ipairs(selection.item_table) do
@@ -82,9 +90,31 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     if disconnect then
         pump(function() return job.completed_count==1 and count(path)-before==2 end)
         set_offline(true);host:onNetworkDisconnected()
+    elseif renewal_target then
+        pump(function()
+            local recovery_context=host._full_download_recovery
+            return recovery_context and recovery_context.schedule
+        end)
+        request('/__control',{match=renewal_target,times=1,skip=0,status=503,delay=4,web_renewal_mode='rotate'})
+        local function request_pending()
+            for target,total in pairs(request('/__state').active_requests) do
+                if total>0 and target:find(renewal_target,1,true) then return true end
+            end
+            return false
+        end
+        pump(request_pending)
+        local recovery_context=assert(host._full_download_recovery)
+        local worker=host._full_download_recovery_worker
+        assert(renewed_selection and recovery_context.paused_selection==job and worker.job or recovery_context.request)
+        set_offline(true);host:onNetworkDisconnected()
+        assert(not host._full_download_recovery and not host._web_renewal_request
+            and (not worker or not worker.job) and not host.busy_message and not host.downloader._active_job,
+            'disconnect left download recovery waiting for the held request')
+        pump(function() return not request_pending() end)
     end
     pump(function() return not host.downloader._active_job end)
     host.downloader.show_info=old_info
+    if renewal_target then host.showInfo=old_notice end
     local expected=interruption and 'Connection interrupted. Download paused. Reconnect and continue from Unfinished downloads.'
         or expired and 'WeRead login expired. Download paused; completed chapters are kept. Sign in again and choose Download full book to resume.'
         or 'WeRead is limiting requests. Download paused; completed chapters are kept. Try Download full book again later.'
@@ -95,7 +125,8 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
     for index=1,committed do assert(saved[index],'completed chapter was not retained') end
     assert(not saved[committed+1],'failed chapter has a completion checkpoint')
     assert(not book(host).cached_full_book, 'partial book was published')
-    assert(count('/web/login/renewal')==renewal_before,'request interruption triggered an authorization renewal')
+    local expected_renewals=renewal_before+(renewal_target and 1 or 0)
+    assert(count('/web/login/renewal')==expected_renewals,'interruption caused an unexpected renewal')
     request('/__control',{match='',times=0,skip=0,delay=0,catalog_source_version=selected and 7 or 0})
     local store=require('weread.lib.native_direct_batch_plan'):new(host.library_db,host.settings:get_auth_scope(),
         selected and 'selected' or 'standard')
@@ -932,7 +963,7 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             end
             assert(server_requests()==original_requests,'offline reading contacted the server')
             set_offline(false)
-            if disconnect then host:onNetworkConnected() end
+            if disconnect or renewal_target then host:onNetworkConnected() end
             assert(not host.downloader._active_job,'reconnect automatically resumed the paused download')
         end
         local action=actions()
@@ -955,7 +986,10 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
         local next_host,next_view=detail()
         press(next_view,'⇩ Download full book')
         return function()
-            return {reason='service_unavailable',selected=true,checkpoint_reused=true,read_saved_offline=true,offline_adjacent=offline_adjacent,list_jump=list_jump,checkpoint_search=checkpoint_search,requests=5}
+            assert(not renewal_target or count('/web/login/renewal')==expected_renewals,'resume repeated the renewal')
+            return {reason=renewal_target and 'recovery_disconnected' or 'service_unavailable',selected=true,
+                checkpoint_reused=true,read_saved_offline=true,offline_adjacent=offline_adjacent,list_jump=list_jump,
+                checkpoint_search=checkpoint_search,requests=5}
         end,next_host
     end
     return function()
@@ -965,7 +999,8 @@ return function(host, view, book, pump, tick, press, set_offline, close_reader, 
             assert(read(opened_copy)==copy_bytes,'full resume replaced the offline reading copy')
             assert(book(host).annotation_documents[opened_copy],'offline reading copy lost its notes registration')
         end
-        return {reason=interruption=='disconnect' and 'link_disconnected' or interruption and 'service_unavailable'
+        assert(not renewal_target or count('/web/login/renewal')==expected_renewals,'resume repeated the renewal')
+        return {reason=renewal_target and 'recovery_disconnected' or disconnect and 'link_disconnected' or interruption and 'service_unavailable'
             or expired and 'login_expired' or 'rate_limited',
             limited_after_one=true,no_automatic_retry=true,checkpoint_reused=true,complete_book_only=true,
             read_saved_offline=opened_copy~=nil,offline_adjacent=offline_adjacent,adjacent_cancelled=adjacent_cancelled,checkpoint_search=checkpoint_search,

@@ -191,6 +191,48 @@ for _,failure in ipairs({'renewal','repeated_401','catalog_503','catalog_timeout
     end
 end
 
+for _,kind in ipairs({'full','selected'}) do
+    for _,phase in ipairs({'scheduled','renewing','catalog'}) do
+        local selected=kind=='selected'
+        host,_,cookies=fixture(7,kind)
+        host.isNetworkConnected=function() return state.connected~=false end
+        host.isNetworkOnline=function() error('download recovery probed the Internet on the UI thread') end
+        if phase=='scheduled' then
+            if selected then assert(state.job.options.on_selected_expired(state.job))
+            else state.job.options.on_complete(false,'web_expired') end
+            assert(#tasks==1)
+        else
+            expire(selected)
+            if phase=='catalog' then verify(cookies) end
+        end
+        local late_request,catalog_job=request,state.worker
+        state.connected=false
+        assert(Recovery.network_disconnected(host),kind..' download ignored disconnect during '..phase)
+        assert(not Recovery.network_disconnected(host),'duplicate disconnect reported another interruption')
+        if late_request then late_request.callback(false,'renewal_unconfirmed') end
+        if catalog_job then catalog_job.complete({book_id='900001',chapters=chapters,version=7}) end
+        assert(#tasks==0 and not request and not host._full_download_recovery and not host.busy_message)
+        assert(state.starts==1 and state.completed==1 and state.result[1]==false and state.result[2]=='offline')
+        assert(state.stops==(selected and 1 or 0),'disconnect did not release just the paused selection')
+        assert(not catalog_job or state.workers_cancelled==1,'catalog recheck was left running')
+    end
+end
+
+host=fixture(7)
+state.job.options.on_complete(false,'web_expired')
+state.connected=false
+table.remove(tasks,1)()
+assert(renewals==0 and state.completed==1 and state.result[2]=='offline' and not host._full_download_recovery,
+    'scheduled recovery renewed before seeing that the link was down')
+
+host,_,cookies=fixture(7,'selected')
+expire(true);verify(cookies)
+state.connected=false
+state.worker.complete({book_id='900001',chapters=chapters,version=7})
+assert(state.starts==1 and not state.resume_checks and state.completed==1 and state.result[2]=='offline'
+    and not host._full_download_recovery,
+    'completed catalog check restarted a paused selection after the link was lost')
+
 for _,version in ipairs({7,0,8}) do
     host,_,cookies=fixture(7,'selected')
     expire(true);verify(cookies)
@@ -282,6 +324,8 @@ assert(not Recovery.start(host,local_job.book,local_job.chapters,'full',{resume_
 assert(offline_reason=='offline' and state.starts==launch_count and not host._full_download_recovery,
     'confirming a resume after disconnect started an online download')
 assert(Recovery.start(host,local_job.book,local_job.chapters,'full',{local_only=true,resume_plan=local_job.plan}))
+assert(not Recovery.network_disconnected(host) and host._full_download_recovery,
+    'disconnect cancelled offline EPUB generation')
 local options=state.job.options
 assert(options.local_only and not options.full_auth_recovery and not options.manual_auth_recovery)
 assert(options.on_start()==Plan:new(host.library_db,scope,'standard'):checkpointScope(saved))
