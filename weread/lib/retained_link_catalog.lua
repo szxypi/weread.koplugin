@@ -1,5 +1,5 @@
--- Preserve only original paths and chapter IDs from a verified older catalog.
--- The complete set is needed to detect paths shared by more than one chapter.
+-- Preserve paths and order from a verified catalog before its task is removed.
+-- Link paths keep every chapter to detect ambiguous paths, independently of order.
 local Access=require('weread.lib.read_access')
 local BookLinks=require('weread.lib.book_link_paths')
 local Content=require('weread.lib.content')
@@ -18,7 +18,7 @@ local function dense(value,maximum)
     return count==#value
 end
 
-local function project(chapters)
+local function project_links(chapters)
     if not dense(chapters,MAX_CHAPTERS) or #chapters==0 then return end
     local rows,seen={},{}
     local known_paths=0
@@ -39,6 +39,22 @@ local function project(chapters)
     return rows,Crypto.sha256_hex(table.concat(segments,'\n'))
 end
 
+local function project_order(chapters)
+    if not dense(chapters,MAX_CHAPTERS) or #chapters==0 then return end
+    local rows,segments,seen={},{},{}
+    for index,chapter in ipairs(chapters) do
+        if type(chapter)~='table' then return end
+        local uid=Access.book_id(chapter.chapterUid)
+        local ordinal=chapter.chapterIdx
+        if not uid or seen[uid] or ordinal~=nil and (type(ordinal)~='number' or ordinal<0
+            or ordinal>1000000 or ordinal%1~=0) then return end
+        seen[uid]=true
+        rows[index]={chapterUid=uid,chapterIdx=ordinal}
+        segments[index]=uid..':'..(ordinal~=nil and string.format('%d',ordinal) or '')
+    end
+    return rows,Crypto.sha256_hex(table.concat(segments,'\n')),seen
+end
+
 function M.path(host,book,version)
     local account=host.library_db and host.library_db:accountKey()
     local id=book and Access.display_book_id(book.book_id or book.bookId)
@@ -53,37 +69,79 @@ end
 local function read(path,id,account,version)
     local value=Content.load_retained_link_catalog(path)
     if not value or value.schema~=1 or value.book_id~=id or value.account~=account or value.version~=version then return end
-    if value.conflict==true then return nil,nil,true end
-    local rows,digest=project(value.chapters)
+    return value
+end
+
+local function links(value)
+    if value.conflict==true then return end
+    local rows,digest=project_links(value.chapters)
     if digest and digest==value.sha256 then return rows,digest end
 end
 
-function M.preserve(host,book,version,chapters,current)
+local function order(value)
+    if value.order_conflict==true then return end
+    local rows,digest,ids=project_order(value.order)
+    if digest and digest==value.order_sha256 then return rows,digest,ids end
+end
+
+local function different_chapters(link_rows,order_rows,ids)
+    if not link_rows or not order_rows then return false end
+    if #link_rows~=#order_rows then return true end
+    for _,row in ipairs(link_rows) do
+        if not ids[row.chapterUid] then return true end
+    end
+    return false
+end
+
+function M.preserve(host,book,version,chapters,position_catalog,current)
     local path,id,account=M.path(host,book,version)
     if not path then return true end
-    local rows,digest=project(chapters)
-    if not rows then return true end
-    local _,saved,conflict=read(path,id,account,version)
-    if not current() then return false end
+    local link_rows,link_digest=project_links(chapters)
+    local order_rows,order_digest,ids=project_order(position_catalog)
+    if not link_rows and not order_rows then return true end
+    local saved=read(path,id,account,version) or {}
+    local old_links,old_link_digest=links(saved)
+    local old_order,old_order_digest,old_ids=order(saved)
+    local membership_conflict=different_chapters(old_links,order_rows,ids) or different_chapters(link_rows,old_order,old_ids)
     local value={schema=1,book_id=id,account=account,version=version}
-    if conflict or saved and saved~=digest then value.conflict=true
-    else value.chapters,value.sha256=rows,digest end
+    if saved.conflict==true or membership_conflict or link_digest and old_link_digest and link_digest~=old_link_digest then
+        value.conflict=true
+    else
+        value.chapters,value.sha256=link_rows or old_links,link_digest or old_link_digest
+    end
+    if saved.order_conflict==true or membership_conflict or order_digest and old_order_digest and order_digest~=old_order_digest then
+        value.order_conflict=true
+    else
+        value.order,value.order_sha256=order_rows or old_order,order_digest or old_order_digest
+    end
+    if not current() then return false end
     return Content.save_retained_link_catalog(path,value)
 end
 
-function M.snapshot(host,book,version,source_uid,stamp)
+local function load_snapshot(host,book,version,stamp,kind)
     local path,id,account=M.path(host,book,version)
     if not path or version>=Identity.version(book.bookVersion) then return end
     local before=stamp(path)
-    if not before then return end
-    local rows,digest=read(path,id,account,version)
-    if not rows or stamp(path)~=before then return end
+    local value=before and read(path,id,account,version)
+    if not value then return end
+    return value,{kind=kind,path=path,stamp=before,version=version,previous_version=true,account=account}
+end
+
+function M.snapshot(host,book,version,source_uid,stamp)
+    local value,source=load_snapshot(host,book,version,stamp,'retained_links')
+    if not value then return end
+    local rows,digest=links(value)
+    if not rows or stamp(source.path)~=source.stamp then return end
     for _,row in ipairs(rows) do
-        if row.chapterUid==source_uid and #row.files>0 then
-            return rows,digest,{kind='retained_links',path=path,stamp=before,version=version,
-                previous_version=true,account=account}
-        end
+        if row.chapterUid==source_uid and #row.files>0 then return rows,digest,source end
     end
+end
+
+function M.order(host,book,version,stamp)
+    local value,source=load_snapshot(host,book,version,stamp,'retained_order')
+    if not value then return end
+    local rows=order(value)
+    if rows and stamp(source.path)==source.stamp then return rows,source end
 end
 
 function M.current(host,book,snapshot,stamp)

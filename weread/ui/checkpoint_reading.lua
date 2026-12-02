@@ -248,8 +248,9 @@ function M.order_catalog(host,book,stamp,raw_digest,previous_version)
     local function live()
         return not host._weread_suspended and host.settings:auth_scope_matches(scope)
     end
+    local plans=M.find(host,id,nil,scope,live,previous_version)
     local latest,reference,conflict,digest
-    for _,plan in ipairs(M.find(host,id,nil,scope,live,previous_version) or {}) do
+    for _,plan in ipairs(plans or {}) do
         if plan.slot then
             local target=Recovery.cachedTargets(host,entry_for(book,id,plan),live,previous_version~=nil,stamp)
             if previous_version and target and (not target.previous_version or target.plan.version~=previous_version) then
@@ -270,6 +271,8 @@ function M.order_catalog(host,book,stamp,raw_digest,previous_version)
         return raw_digest and latest.raw_catalog or latest.position_catalog,{kind='download',scope=scope,record=reference,path=latest.path,
             stamp=latest.stamp,version=latest.plan.version,previous_version=latest.previous_version}
     end
+    -- A retained catalog is a fallback once the earlier task is gone.
+    if plans then return nil,nil,true end
 end
 
 function M.order_current(host,book,snapshot,stamp)

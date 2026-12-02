@@ -367,7 +367,7 @@ local function confirm_discard(host,entry,view,menu,current,changed,bytes)
                 local reason=result and result.reason
                 host:showInfo(_(reason=='busy' and 'This download is in use. Try again after the other task finishes.'
                     or reason=='files' and 'Some temporary files could not be removed. The task is kept so you can retry.'
-                    or reason=='link_paths' and 'Could not keep chapter links for the saved EPUBs. The download task is kept so you can retry.'
+                    or reason=='saved_catalog' and 'Could not keep the chapter order and links for the saved EPUBs. The download task is kept so you can retry.'
                     or 'Could not delete this download. Refresh the list and try again.'))
             end)
         end,

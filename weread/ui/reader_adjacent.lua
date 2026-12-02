@@ -58,7 +58,9 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
         end
         if not catalog_current() then return on_unavailable('changed') end
         local from_download=result.catalog.kind=='download'
-        if from_download and not Catalog.matches_document(viewport.document,request.book_id,result.catalog.version) then
+        local from_retained=result.catalog.kind=='retained_order'
+        if (from_download or from_retained) and not Catalog.matches_document(
+            viewport.document,request.book_id,result.catalog.version) then
             return order_unavailable()
         end
         if result.proof and not combined_current()
@@ -78,10 +80,10 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
         local chapter=result.chapter
         if type(chapter)~='table' or type(chapter.chapterUid)~='string' then return on_unavailable('changed') end
         if earlier then
-            if not from_download or not result.catalog.previous_version or result.catalog.version~=earlier then
+            if not (from_download or from_retained) or not result.catalog.previous_version or result.catalog.version~=earlier then
                 return on_unavailable('changed')
             end
-            local function retained_fallback()
+            local function open_retained()
                 local function verified_order() return current() and catalog_current() end
                 local function load_book()
                     local latest=ReadAccess.load_cached_book(host.settings,request.book_id)
@@ -95,9 +97,10 @@ function M.start(host,book_id,expected,direction,still_current,on_unavailable)
                         current_chapter=result.file_uid,unavailable_chapter=chapter.chapterUid,is_current=current})
                 end})
             end
+            if from_retained then return open_retained() end
             return require('weread.ui.checkpoint_reading').open_earlier(host,book,chapter.chapterUid,earlier,current,{
                 owner=viewport.ui,check_catalog=catalog_current,expected_idx=chapter.chapterIdx,
-                on_unavailable=retained_fallback,
+                on_unavailable=open_retained,
             })
         end
         return host:openReaderChapter(book,chapter,{cached_only=cached_only or from_download or expected and expected.from_download,

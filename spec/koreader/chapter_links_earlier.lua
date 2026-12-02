@@ -262,7 +262,7 @@ local save=Content.save_retained_link_catalog
 Content.save_retained_link_catalog=function() return false end
 local discarded,reason=Recovery.discard(host,entry,current)
 Content.save_retained_link_catalog=save
-assert(not discarded and reason=='link_paths' and fs.symlinkattributes(workspace.path,'mode')=='directory'
+assert(not discarded and reason=='saved_catalog' and fs.symlinkattributes(workspace.path,'mode')=='directory'
     and store:read(id,current,slot).revision==plan.revision,'failed link preservation discarded the task')
 assert(Recovery.discard(host,entry,current))
 assert(not fs.symlinkattributes(workspace.path) and not store:read(id,current,slot))

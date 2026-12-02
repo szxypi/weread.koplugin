@@ -226,8 +226,8 @@ function M.discard(host,entry,page_current)
                 local stamp=require('weread.ui.cached_chapter_open').stamp
                 local saved=M.cachedTargets(host,entry,current,true,stamp)
                 if saved and not require('weread.lib.retained_link_catalog').preserve(host,book,latest.version,
-                    saved.raw_catalog,function() return current() and stamp(saved.path)==saved.stamp end) then
-                    return false,'link_paths'
+                    saved.raw_catalog,saved.position_catalog,function() return current() and stamp(saved.path)==saved.stamp end) then
+                    return false,'saved_catalog'
                 end
             end
         end

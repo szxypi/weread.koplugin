@@ -37,7 +37,9 @@ end
 
 function M.navigation(host,book,stamp,previous_version)
     if previous_version then
-        return require('weread.ui.checkpoint_reading').order_catalog(host,book,stamp,nil,previous_version)
+        local catalog,source,has_plan=require('weread.ui.checkpoint_reading').order_catalog(host,book,stamp,nil,previous_version)
+        if catalog or has_plan or not stamp then return catalog,source end
+        return require('weread.lib.retained_link_catalog').order(host,book,previous_version,stamp)
     end
     local catalog,source=M.read(host,book,stamp)
     if catalog then return catalog,source end
@@ -53,7 +55,7 @@ end
 
 function M.current(host,book,source,stamp,restored)
     if not source then return false end
-    if source.kind=='retained_links' then
+    if source.kind=='retained_links' or source.kind=='retained_order' then
         return require('weread.lib.retained_link_catalog').current(host,book,source,stamp)
     end
     if source.kind=='download' then

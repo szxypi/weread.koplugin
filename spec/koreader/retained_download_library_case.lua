@@ -54,15 +54,20 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
     local saved=book(host)
     if not reopen then
         local Content=require('weread.lib.content')
-        local older={book_id=id,bookVersion=6,title=saved.title,cache_dir=saved.cache_dir}
-        local chapter={chapterUid='99',chapterIdx=99,title='Chapter from a separate retained edition'}
-        local raw='<html><body><p>Only in edition six.</p></body></html>'
-        local source=assert(require('weread.lib.position_source').capture(older,chapter,raw,'web_xhtml'))
-        local _,reserved=Content.save_chapter_epub(host.settings,older,chapter,raw,{},nil,
-            Identity.capture(older),source,nil,nil,true)
-        assert(require('weread.lib.chapter_cache_path').publish_copy(reserved))
         local change={}
-        Content.register_annotation_document(change,reserved.target,{chapter})
+        local function add_earlier(version,chapter)
+            local older={book_id=id,bookVersion=version,title=saved.title,cache_dir=saved.cache_dir}
+            local raw='<html><body><p>'..chapter.title..'</p></body></html>'
+            local source=assert(require('weread.lib.position_source').capture(older,chapter,raw,'web_xhtml'))
+            local _,reserved=Content.save_chapter_epub(host.settings,older,chapter,raw,{},nil,
+                Identity.capture(older),source,nil,nil,true)
+            assert(require('weread.lib.chapter_cache_path').publish_copy(reserved))
+            Content.register_annotation_document(change,reserved.target,{chapter})
+        end
+        add_earlier(6,{chapterUid='99',chapterIdx=99,title='Chapter from a separate retained edition'})
+        if fixture.kind=='selected' then
+            add_earlier(7,{chapterUid='5',chapterIdx=5,title='A later retained chapter across a gap'})
+        end
         assert(host.settings:record_download(id,saved,change))
 
         local view=inventory()
@@ -146,36 +151,43 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         and Identity.read_document(opened.document,id).book_version==7)
     assert(opened.annotation.annotations[1] and opened.annotation.annotations[1].note=='Historical EPUB local note')
     for _,path in ipairs(hidden) do assert(os.rename(path..'.hidden',path)) end
-    local function reader_picker(reader)
+    local chapter_ids=fixture.kind=='selected' and {'1','2','5'} or {'1','2','3'}
+    local function quick_button(reader,name)
         local top=UI:getTopmostVisibleWidget()
         while top and top~=reader do UI:close(top);top=UI:getTopmostVisibleWidget() end
         local plugin=reader.weread
         assert(plugin:onShowWeReadQuickMenu())
         pump(function() return not plugin._cached_chapter_open end)
         local quick=assert(UI:getTopmostVisibleWidget())
-        local chapters=assert(quick:getButtonById('chapter_list'))
-        assert(chapters.enabled~=false)
+        local button=assert(quick:getButtonById(name))
+        assert(button.enabled~=false,'saved chapter order is missing from the quick menu: '..name)
+        return button
+    end
+    local function saved_chapter_menu(reader)
+        local choices=assert(reader.weread._saved_chapter_menu,'reader lost its retained chapters after deleting the task')
+        assert(choices.title==tr('Read saved chapters · Earlier version') and Reader.instance==reader)
+        assert(#choices.item_table==#chapter_ids,'picker included a different edition or omitted a retained chapter')
+        for index,item in ipairs(choices.item_table) do
+            assert(item.chapter_id==chapter_ids[index] and item.chapter.retained_stamp and not item.chapter.checkpoint)
+        end
+        return choices
+    end
+    local function reader_picker(reader)
+        local chapters=quick_button(reader,'chapter_list')
+        local plugin=reader.weread
         local original_info=plugin.showInfo
         local message
         plugin.showInfo=function(_,text) message=text end
         chapters.callback()
         pump(function() return plugin._saved_chapter_menu or message end)
         plugin.showInfo=original_info
-        local choices=assert(plugin._saved_chapter_menu,'reader lost its retained chapters after deleting the task')
-        assert(choices.title==tr('Read saved chapters · Earlier version') and Reader.instance==reader)
-        local expected=fixture.kind=='selected' and {'1','2'} or {'1','2','3'}
-        assert(#choices.item_table==#expected,'picker included a different edition or omitted a retained chapter')
-        for index,item in ipairs(choices.item_table) do
-            assert(item.chapter_id==expected[index] and item.chapter.retained_stamp and not item.chapter.checkpoint)
-        end
-        return choices
+        return saved_chapter_menu(reader)
     end
     local function chapter_item(choices,target)
         for _,item in ipairs(choices.item_table) do if item.chapter_id==target then return item end end
         error('the reader chapter picker omitted an available copy')
     end
-    local function select_chapter(choices,target)
-        choices:onMenuSelect(chapter_item(choices,target))
+    local function wait_for_chapter(target)
         pump(function()
             local active=Reader.instance
             return active and active.weread:isRetainedChapter()
@@ -183,6 +195,10 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
                 and require('weread.lib.chapter_cache_claim').document_single(active.document,id,target)
         end)
         return Reader.instance
+    end
+    local function select_chapter(choices,target)
+        choices:onMenuSelect(chapter_item(choices,target))
+        return wait_for_chapter(target)
     end
     local choices=reader_picker(opened)
     if not reopen then
@@ -205,10 +221,31 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         choices=reader_picker(opened)
     end
     local first=select_chapter(choices,'1')
+    local first_path=first.document.file
     local returned=select_chapter(reader_picker(first),uid)
+    quick_button(returned,'previous_chapter').callback()
+    local previous=wait_for_chapter('1')
+    assert(previous.document.file==first_path,'previous chapter did not reuse its retained EPUB')
+    local end_action=G_reader_settings:readSetting('end_document_action')
+    G_reader_settings:saveSetting('end_document_action','next_file')
+    assert(previous.weread:handleEndOfBook())
+    returned=wait_for_chapter(uid)
+    G_reader_settings:saveSetting('end_document_action',end_action)
     assert(returned.document.file==fixture.old_path and returned.document:getCurrentPage()==3
         and returned.document:isXPointerInCurrentPage(fixture.pointer))
     assert(returned.annotation.annotations[1] and returned.annotation.annotations[1].note=='Historical EPUB local note')
+    quick_button(returned,'next_chapter').callback()
+    if fixture.kind=='selected' then
+        pump(function() return returned.weread._saved_chapter_menu end)
+        choices=saved_chapter_menu(returned)
+        assert(choices.subtitle==tr('Chapter unavailable offline') and returned.document:isXPointerInCurrentPage(fixture.pointer),
+            'a missing adjacent chapter skipped to a later copy')
+    else
+        choices=reader_picker(wait_for_chapter('3'))
+    end
+    for _,item in ipairs(choices.item_table) do
+        assert(item.chapter.position==tonumber(item.chapter_id),'saved chapter picker lost its original position')
+    end
     close_reader(true)
     host=assert(require('apps/filemanager/filemanager').instance.weread)
     assert(host.library_db:getProfileState(Browse.KEY).copy_type=='standard')
@@ -222,7 +259,8 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
     local result=reopen and Json.decode(read(report_path)) or {result='PASS',only_retained_library_entry=true,
         exact_old_page_and_note=true,standard_filter=true,mixed_hold_and_details=true,changed_copy_rejected=true,
         current_edition_preserved=true,offline_reader_chapter_switch=true,other_version_filtered=true,
-        replaced_reader_target_kept_page=true}
+        replaced_reader_target_kept_page=true,original_chapter_order=true,offline_advance_at_end=true,
+        missing_chapter_does_not_skip=fixture.kind=='selected' or nil}
     if reopen then result.fresh_offline_process=true end
     write(report_path,Json.encode(result))
 end

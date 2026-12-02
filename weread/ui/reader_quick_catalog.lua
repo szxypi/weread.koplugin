@@ -29,7 +29,8 @@ function M.start(host, book, viewport, at_end, current, done, earlier_version)
     local trailing_path=Chapters.combined_trailing_path(viewport)
     return Open.start(host,viewport.ui,current,function()
         local chapters,source=Catalog.navigation(host,book,Open.stamp,earlier_version)
-        local result={has_catalog=chapters~=nil,download_version=source and source.kind=='download' and source.version or nil}
+        local result={has_catalog=chapters~=nil,catalog_version=source and source.version,
+            from_download=source and source.kind=='download' or false}
         local evidence=host:getChapterFileEvidence(book,file,viewport_path)
         result.combined=evidence.combined
         result.file_uid=Chapters.file_chapter_uid(evidence)
@@ -55,11 +56,10 @@ function M.start(host, book, viewport, at_end, current, done, earlier_version)
     end,function(result)
         if Open.stamp(file)~=stamp then return false end
         if type(result)~='table' or type(result.has_catalog)~='boolean' then return done(nil) end
-        if result.download_version and not Catalog.matches_document(viewport.document,book.book_id or book.bookId,
-            result.download_version) then
+        if result.catalog_version and not Catalog.matches_document(viewport.document,book.book_id or book.bookId,
+            result.catalog_version) then
             result={has_catalog=false,combined=result.combined,proof=result.proof,file_uid=result.file_uid}
         end
-        result.from_download=result.download_version~=nil
         result.file_stamp=stamp
         return done(result)
     end,{max_bytes=65536,message=_('Loading chapter shortcuts…\nTap or press a key to cancel.')})
