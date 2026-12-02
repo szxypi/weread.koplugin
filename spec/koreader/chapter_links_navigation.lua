@@ -954,9 +954,12 @@ end,function()
     if not link or not link.download_callback then return false end
     orphaned_link=link.download_callback
     assert(delayed_prefetch.cancelled and downloader:hasRequest(orphaned_link),'the link never queued behind the prefetch')
+    assert(not downloader:start(book,{chapters[3]},'chapter',{prefetch=true,single_chapter=true})
+        and downloader:hasRequest(orphaned_link),'speculative prefetch replaced a requested chapter')
     assert(downloader:start(book,{chapters[3]},'chapter',{single_chapter=true,reading_cached_fallback=true,
         on_complete=function(ok,reason) queued_result=not ok and reason end}))
-    assert(not downloader:hasRequest(orphaned_link),'the test did not replace the queued link')
+    assert(not downloader:hasRequest(orphaned_link) and not link.download_callback,
+        'replacement did not deliver the queued link completion')
     offline=true;host:onNetworkDisconnected()
     -- Release the deliberately delayed prefetch without waiting for its timer.
     downloader:_applyPrefetchResult(delayed_prefetch)

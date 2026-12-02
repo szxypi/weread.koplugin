@@ -17,6 +17,22 @@ local function nonce()
     return (raw:gsub('.',function(c) return string.format('%02x',c:byte()) end))
 end
 local function text(v,n) return type(v)=='string' and #v>0 and #v<=n and not v:find('[%z%c]') end
+local function hex(v,n) return type(v)=='string' and #v==n and v:match('^[a-f0-9]+$')~=nil end
+function M.range_id(book_id,source_id,start_uid)
+    if not text(book_id,20) or not book_id:match('^[1-9]%d*$') or not hex(source_id,64)
+        or not text(start_uid,20) or not start_uid:match('^[1-9]%d*$') then return nil end
+    -- Stored in the existing primary key column so old full-book checkpoints
+    -- stay valid and both kinds of download share the same storage quota.
+    return 'range:'..book_id..':'..start_uid..':'..source_id
+end
+local function owning_book(id)
+    local book,uid,source=id:match('^range:([^:]+):([^:]+):([^:]+)$')
+    if book and M.range_id(book,source,uid)==id then return book end
+    return id
+end
+local function valid_token(token)
+    return type(token)=='table' and text(token.book_id,256) and hex(token.generation,32)
+end
 -- KOReader's JSON null is a function. Type tags keep it distinct from real
 -- arrays and objects, and make fingerprints independent of table iteration.
 local function canonical(value,null,depth)
@@ -94,11 +110,18 @@ function M:tokens()
     return access(self,function(db)
         local rows=query(db,'SELECT book_id,generation FROM translation_pending LIMIT ?',M.MAX_BOOKS+1)
         if #rows>M.MAX_BOOKS then error('translation_resume/invalid',0) end
-        local result={}
+        local result,seen={},{}
         for _,row in ipairs(rows) do
-            if not text(row[1],256) or type(row[2])~='string' or #row[2]~=32
-                or not row[2]:match('^[a-f0-9]+$') or result[row[1]] then error('translation_resume/invalid',0) end
-            result[row[1]]={book_id=row[1],generation=row[2]}
+            local token={book_id=row[1],generation=row[2]}
+            if not valid_token(token) or seen[token.book_id] then error('translation_resume/invalid',0) end
+            seen[token.book_id]=true
+            local book=owning_book(token.book_id)
+            local previous=result[book]
+            if not previous and book==token.book_id then result[book]=token
+            elseif previous and previous.entries then previous.entries[#previous.entries+1]=token
+            else
+                result[book]={book_id=book,generation=token.generation,entries=previous and {previous,token} or {token}}
+            end
         end
         return result
     end)
@@ -167,13 +190,27 @@ function M:put(token,uid,raw)
     end) or false
 end
 function M:clear(token)
-    if type(token)~='table' or not text(token.book_id,256) or not text(token.generation,32) then return false end
+    if not valid_token(token) then return false end
+    local entries=token.entries or {token}
+    if type(entries)~='table' or #entries<1 or #entries>M.MAX_BOOKS then return false end
+    local seen,count={},0
+    for key,entry in pairs(entries) do
+        if type(key)~='number' or key%1~=0 or key<1 or key>#entries
+            or not valid_token(entry) or seen[entry.book_id]
+            or token.entries and owning_book(entry.book_id)~=token.book_id then return false end
+        seen[entry.book_id]=true;count=count+1
+    end
+    if count~=#entries then return false end
     return access(self,function(db)
         db:exec('BEGIN IMMEDIATE')
-        local row=query(db,'SELECT generation FROM translation_pending WHERE book_id=?',token.book_id)[1]
-        if row and row[1]~=token.generation then db:exec('COMMIT');return false end
-        query(db,'DELETE FROM translation_pending_chapters WHERE book_id=? AND generation=?',token.book_id,token.generation)
-        query(db,'DELETE FROM translation_pending WHERE book_id=? AND generation=?',token.book_id,token.generation)
+        for _,entry in ipairs(entries) do
+            local row=query(db,'SELECT generation FROM translation_pending WHERE book_id=?',entry.book_id)[1]
+            if row and row[1]~=entry.generation then db:exec('COMMIT');return false end
+        end
+        for _,entry in ipairs(entries) do
+            query(db,'DELETE FROM translation_pending_chapters WHERE book_id=? AND generation=?',entry.book_id,entry.generation)
+            query(db,'DELETE FROM translation_pending WHERE book_id=? AND generation=?',entry.book_id,entry.generation)
+        end
         db:exec('COMMIT');return true
     end) or false
 end

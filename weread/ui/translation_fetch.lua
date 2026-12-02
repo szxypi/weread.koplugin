@@ -308,7 +308,7 @@ local function success(host,o,output,result,full,cleanup_failed,range)
     host._translation_fetch_result=dialog;host._translation_fetch_owner=o;UIManager:show(dialog)
 end
 local function checkpoint_for(book_id,token)
-    return type(token)=='table' and token.book_id==book_id and type(token.generation)=='string'
+    return type(book_id)=='string' and type(token)=='table' and token.book_id==book_id and type(token.generation)=='string'
         and #token.generation==32 and token.generation:match('^[a-f0-9]+$')~=nil
 end
 function M.start(host,full,resume)
@@ -324,10 +324,13 @@ function M.start(host,full,resume)
             or full and 'Download existing translations for full book' or 'Download existing translation'));return false
     end
     if not host:requireLogin(true,false) then return false end
-    local resume_store
-    if full and type(host.library_db.open)=='function' then
-        resume_store=require('weread.lib.translation_resume'):new(host.library_db,host.client,o.scope)
-        local saved=resume==nil and resume_store:summary(o.book_id,o.source.identity.file_id)
+    local resume_store,resume_id
+    if multiple and type(host.library_db.open)=='function' then
+        local Store=require('weread.lib.translation_resume')
+        local file_id=o.source.identity.file_id
+        if range then resume_id=Store.range_id(o.book_id,file_id,o.source.chapter_uid) else resume_id=o.book_id end
+        if resume_id then resume_store=Store:new(host.library_db,host.client,o.scope) end
+        local saved=resume_store and resume==nil and resume_store:summary(resume_id,file_id)
         if saved then
             local dialog
             local dated,when=pcall(os.date,'%Y-%m-%d %H:%M',saved.started)
@@ -335,17 +338,19 @@ function M.start(host,full,resume)
             local function choose(value)
                 if host._translation_resume_prompt~=dialog or not current(host,o) then return end
                 host._translation_resume_prompt,host._translation_resume_owner=nil,nil
-                UIManager:close(dialog);M.start(host,true,value)
+                UIManager:close(dialog);M.start(host,range and 'range' or true,value)
             end
+            local token={book_id=resume_id,generation=saved.generation}
             dialog=require('ui/widget/buttondialog'):new{
-                title=T(_('An interrupted download started at %1 has %2 saved chapters. Translations may have changed since then. Continue with these chapters, or download the whole book again?'),when,saved.count),
-                buttons={{{text=_('Continue download'),callback=function() choose(true) end}},
+                title=T(_(range and 'An interrupted download started at %1 has %2 saved chapters. Translations may have changed since then. Continue with these chapters, or download the selected chapters again?'
+                    or 'An interrupted download started at %1 has %2 saved chapters. Translations may have changed since then. Continue with these chapters, or download the whole book again?'),when,saved.count),
+                buttons={{{text=_('Continue download'),callback=function() choose(range and token or true) end}},
                     {{text=_('Download again'),callback=function() choose(false) end}},
                     {{text=_('Delete saved chapters'),callback=function()
                         if host._translation_resume_prompt~=dialog or not current(host,o) then return end
                         host._translation_resume_prompt,host._translation_resume_owner=nil,nil
                         UIManager:close(dialog)
-                        if resume_store:clear{book_id=o.book_id,generation=saved.generation} then
+                        if resume_store:clear(token) then
                             host:showInfo(_('The interrupted download was removed.'))
                         else host:showInfo(_('Could not remove the interrupted download. Check storage and try again.')) end
                     end}},
@@ -415,7 +420,7 @@ function M.start(host,full,resume)
     end
     local launch
     local function renew(checkpoint)
-        if job.renewal_attempted or checkpoint and not (resume_store and checkpoint_for(input.book_id,checkpoint)) then
+        if job.renewal_attempted or checkpoint and not (resume_store and checkpoint_for(resume_id,checkpoint)) then
             fail_download();return
         end
         local Auth=require('weread.lib.web_authorization')
@@ -460,7 +465,7 @@ function M.start(host,full,resume)
             end
             o.auth=WorkerSettings.fingerprint(settings)
             if not Link.available(host) then M.network_disconnected(host);return end
-            launch(checkpoint or resume==true)
+            launch(checkpoint or resume or false)
         end)
         if host.translation_fetch_job==job and job.renewal==recovery then
             if called and started and request then recovery.request=request
@@ -497,6 +502,9 @@ function M.start(host,full,resume)
             or target~=nil and (not ordinal or ordinal<1 or ordinal>(multiple and result.chapters or 1) or #target>4096
                 or tail~='/body' and tail:sub(1,6)~='/body/' and tail:sub(1,6)~='/body.') then
             local missing=type(result)=='table' and result.reason=='missing'
+            if missing and range and resume_store and checkpoint_for(resume_id,result.resume_token) then
+                resume_store:clear(result.resume_token)
+            end
             local limit=type(result)=='table' and result.reason=='limit';fail_download(missing,limit);return
         end
         if result.auth and not WorkerSettings.merge(host.settings,o.auth,result.auth) then fail_download();return end
@@ -504,8 +512,11 @@ function M.start(host,full,resume)
         local committed,published=pcall(publish,output,directory,title,result.bytes)
         if not committed or not published then fail_download();return end
         local cleanup_failed=false
-        if resume_store and checkpoint_for(input.book_id,result.resume_token) then
-            cleanup_failed=not resume_store:clear(result.resume_token)
+        -- A changed catalog can require a fresh fetch after an explicit
+        -- continue. Retire the original generation only after publication.
+        local finished_checkpoint=result.resume_token or range and resume
+        if resume_store and checkpoint_for(resume_id,finished_checkpoint) then
+            cleanup_failed=not resume_store:clear(finished_checkpoint)
         end
         job.output=nil;M.cancel(host)
         -- Keep an offline entry on the original document's existing sidecar;
@@ -556,6 +567,6 @@ function M.start(host,full,resume)
         if (not called or not started) and active() then fail_download();return false end
         return called and started==true
     end
-    return launch(resume==true)
+    return launch(resume or false)
 end
 return M

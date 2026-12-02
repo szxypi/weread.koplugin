@@ -928,6 +928,7 @@ local zh = {
     ["Downloading chapters and checking the completed copy."] = "正在下载章节并核对完整副本。",
     ["Downloading chapters and checking the completed copy. Completed chapters are saved when storage is available."] = "正在下载章节并核对完整副本。存储可用时会保存已完成的章节。",
     ["An interrupted download started at %1 has %2 saved chapters. Translations may have changed since then. Continue with these chapters, or download the whole book again?"] = "中断的下载开始于 %1，已保存 %2 章。此后译文可能已发生变化。继续使用已保存章节，还是重新下载整本书？",
+    ["An interrupted download started at %1 has %2 saved chapters. Translations may have changed since then. Continue with these chapters, or download the selected chapters again?"] = "上次选章下载开始于 %1，已暂存 %2 章。此后译文可能有变化。要继续使用这些章节，还是重新下载所选章节？",
     ["Continue download"] = "继续下载",
     ["Download again"] = "重新下载",
     ["Delete saved chapters"] = "删除已保存章节",

@@ -232,19 +232,19 @@ function M.run_book(client,settings,input,output,progress,resume_store,resume,ra
         if uid==input.chapter_uid then current=index end
     end
     if not current then fail('catalog') end
-    local chapters=catalog
+    local chapters,resume_id=catalog,input.book_id
     if range_count~=nil then
         if type(range_count)~='number' or range_count%1~=0 or range_count<1 or range_count>3 then fail('chapter_limit') end
         chapters={}
         for index=current,math.min(#catalog,current+range_count-1) do chapters[#chapters+1]=catalog[index] end
         current=1
-        -- A short-range copy never claims or clears a full-book checkpoint.
-        resume_store=nil
+        resume_id=resume_store and require('weread.lib.translation_resume').range_id(input.book_id,
+            original.file_id,input.chapter_uid)
     end
     -- A legacy identity without its sealed content digest cannot bind a
     -- checkpoint to the original file. The download still works normally.
-    local token=resume_store and Identity.has_text_digest(identity_record)
-        and resume_store:begin(input.book_id,original.file_id,chapters,version,resume)
+    local token=resume_store and resume_id and Identity.has_text_digest(identity_record)
+        and resume_store:begin(resume_id,original.file_id,catalog,version,resume)
     if token and on_checkpoint then on_checkpoint(token) end
     report(0)
     book.bookVersion=version
@@ -290,7 +290,7 @@ function M.run_book(client,settings,input,output,progress,resume_store,resume,ra
         bodies[uid],sources[uid]=xhtml,source
         report(math.floor(index*90/#chapters))
     end
-    if blocks<1 then return {ok=false,reason='missing'} end
+    if blocks<1 then return {ok=false,reason='missing',resume_token=range_count and token or nil} end
     local again,later=Content.fetch_catalog(M.client(client,book,input.chapter_uid),book)
     if version~=later or not equal(catalog,again) then fail('catalog_changed') end
     report(94)

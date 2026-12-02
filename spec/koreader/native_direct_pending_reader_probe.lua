@@ -29,11 +29,15 @@ if crash_checkpoint and backup_mode then
 end
 local manual=input.stage=='manual_offline' or input.stage=='manual_restore' or input.stage=='manual_discard' or crash_reopen
     or input.stage=='manual_conflict' or input.stage=='conflict_cancel_close' or input.stage=='reopen_replace' or keep_older_on_close
+local reconnect_busy=input.stage=='reconnect_busy'
+assert(not owner_test or not reconnect_busy)
 local sync=settings:get('sync',{});sync.pull_on_open=not manual;sync.upload_on_close=false;sync.upload_interval_minutes=0
 settings:set('sync',sync);settings:flush()
 local Common=require('weread.ui.common')
 local link_available=false
-Common.isNetworkConnected=function() return link_available or input.stage~='save' and not manual and not crash_checkpoint end
+Common.isNetworkConnected=function()
+    return link_available or input.stage~='save' and not manual and not crash_checkpoint and not reconnect_busy
+end
 Common.isNetworkOnline=Common.isNetworkConnected
 local loader=require('pluginloader');loader.enabled_plugins,loader.disabled_plugins,loader.loaded_plugins={},{},{}
 for _,entry in ipairs(loader:_discover()) do if entry.name=='weread' then loader:_load{entry} end end
@@ -177,6 +181,52 @@ if crash_checkpoint then
     -- Remain alive with the document open. The supervisor ends this session
     -- abruptly so neither KOReader nor the plugin can save during close.
     pump(function() return false end)
+elseif reconnect_busy then
+    local function wait(seconds)
+        local elapsed=false
+        UI:scheduleIn(seconds,function() elapsed=true end)
+        pump(function() return elapsed end)
+    end
+    local function turn(page)
+        reader.rolling:onGotoPage(page);host:onPageUpdate()
+        assert(reader:getCurrentPage()==page,'reader did not move to the expected page')
+    end
+    local function hold_reconnect(page)
+        link_available=false;host:onNetworkDisconnected();turn(page)
+        assert(owner.dirty,'offline turn did not create a local change')
+        host:showBusy('Synthetic navigation check',function() end)
+        local busy=assert(host.busy_message)
+        link_available=true;host:onNetworkConnected();host:onNetworkConnected()
+        local queued=assert(owner.task)
+        local record=assert(read())
+        wait(.35)
+        assert(owner.task==queued and not owner.dialog and host.busy_message==busy
+            and UI:getTopmostVisibleWidget()==busy,'the reconnect prompt was lost or displaced the busy window')
+        return record
+    end
+    pump(function() return owner.reminder_loaded end)
+    assert(not read())
+    for _,size in ipairs({48,72,96}) do
+        if reader.document:getPageCount()>=4 then break end
+        assert(reader.font:onSetFontSize(size));UI:forceRePaint()
+    end
+    assert(reader.document:getPageCount()>=4)
+    turn(1)
+    local saved=hold_reconnect(2)
+    host:closeBusy()
+    pump(function() return owner.dialog~=nil end)
+    local dialog=owner.dialog
+    assert(not host.busy_message and dialog:getButtonById('reconnect_cloud') and dialog:getButtonById('reconnect_upload')
+        and reader.document:isXPointerInCurrentPage(saved.xpointer),'the saved page was not offered after the busy window closed')
+    UI:forceRePaint();assert(dialog:getContentSize().h<=Device.screen:getHeight(),'reconnect reminder exceeded the screen')
+    dialog:getButtonById('reconnect_later'):onTapSelectButton();host:onNetworkConnected()
+    assert(not owner.task and not owner.dialog and read().xpointer==saved.xpointer)
+
+    saved=hold_reconnect(3)
+    turn(4);host:closeBusy();wait(.65)
+    assert(not owner.task and not owner.dialog and read().xpointer==saved.xpointer,
+        'leaving the waiting page reopened or rewrote its reminder')
+    reader:onClose(false)
 elseif input.stage=='save' then
     for _,size in ipairs({48,72,96}) do
         if reader.document:getPageCount()>=3 then break end

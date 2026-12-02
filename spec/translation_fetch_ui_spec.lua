@@ -191,13 +191,32 @@ state.result={ok=true,chapter_uid='1',bytes=100,blocks=2,chapters=6,translated_c
 UI.start(host,true);deliver()
 expect(state.copies.__full and not state.copies.__range_1 and not state.copies.__range_2 and state.copies.unrelated.kept,
     'new full-book copy did not replace range shortcuts safely')
-package.loaded['weread.lib.translation_resume']={new=function() return {summary=function() return {count=2,generation=string.rep('a',32)} end,
+local range_id=require('weread.lib.translation_resume').range_id
+local range_checkpoint_id=assert(range_id('900001',string.rep('a',64),'1'))
+package.loaded['weread.lib.translation_resume']={range_id=range_id,new=function() return {summary=function(_,id)
+    if id=='900001' or state.saved_range and id==range_checkpoint_id then return {count=2,generation=string.rep('a',32)} end
+end,
     clear=function(_self,token) state.cleared=token;return not state.clear_failed end} end}
 host=fixture();host.library_db.open=function() end
 expect(UI.start(host,'range') and host.translation_fetch_job and not host._translation_resume_prompt,
     'range download disturbed a pending full-book checkpoint')
 state.jobs[1].task();expect(state.range_count==3 and not state.resume_choice and not state.cleared,
     'range download attempted to resume or clear the full-book checkpoint')
+host=fixture();host.library_db.open=function() end;state.saved_range=true
+expect(UI.start(host,'range') and host._translation_resume_prompt and not host.translation_fetch_job,
+    'saved range did not wait for an explicit choice')
+local range_prompt=host._translation_resume_prompt
+range_prompt.buttons[1][1].callback();state.jobs[1].task()
+expect(range_prompt.closed and state.resume_choice.book_id==range_checkpoint_id
+    and state.resume_choice.generation==string.rep('a',32) and state.range_count==3,
+    'range did not bind the previously confirmed generation')
+host=fixture();host.library_db.open=function() end;state.saved_range=true;UI.start(host,'range')
+host._translation_resume_prompt.buttons[2][1].callback();state.jobs[1].task()
+expect(state.resume_choice==false and state.range_count==3,'restarting a range reused saved chapters')
+host=fixture();host.library_db.open=function() end;state.saved_range=true;UI.start(host,'range')
+host._translation_resume_prompt.buttons[3][1].callback()
+expect(state.cleared.book_id==range_checkpoint_id and not host.translation_fetch_job,
+    'deleting a partial checkpoint targeted a different download')
 host=fixture();host.library_db.open=function() end
 expect(UI.start(host,true) and host._translation_resume_prompt and not host.translation_fetch_job,'saved download did not offer a choice')
 local prompt=host._translation_resume_prompt
@@ -278,6 +297,18 @@ expect(state.resume_choice==checkpoint,'retry did not bind to the checkpoint act
 deliver(2,outcome)
 expect(state.copies.__full and state.cleared==checkpoint and state.released==1 and state.aborted==0,
     'renewed download did not finish its existing checkpoint')
+host=fixture();host.library_db.open=function() end
+local selected_checkpoint={book_id=range_checkpoint_id,generation=string.rep('a',32)}
+expired(host,'range',selected_checkpoint);finish_renewal();state.jobs[2].task()
+expect(state.range_count==3 and state.resume_choice==selected_checkpoint,
+    'renewal lost the generation already used by a range')
+host,deliver=fixture();host.library_db.open=function() end;state.saved_range=true
+assert(UI.start(host,'range'));host._translation_resume_prompt.buttons[1][1].callback()
+state.result={ok=true,chapter_uid='1',bytes=100,blocks=2,chapters=3,translated_chapters=2,chapter_ids={'1','2','3'},
+    matched=true,target='/body/DocFragment[1]/body/p[1]',file_id=string.rep('b',64)}
+deliver()
+expect(state.copies.__range_1 and state.cleared.book_id==range_checkpoint_id,
+    'fresh successful download did not retire a mismatching manifest offered by this range')
 
 for _,mode in ipairs({false,'range',true}) do
     host,deliver=fixture();host.library_db.open=function() end

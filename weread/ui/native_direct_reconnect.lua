@@ -298,6 +298,12 @@ function M.cancel(host)
     if not ctx then return end
     host._native_direct_reconnect=nil;cancel_autosave(ctx);dismiss(ctx)
 end
+function M.position_check_started(host)
+    local ctx=host._native_direct_reconnect
+    if ctx and same_reader(host,ctx) and (ctx.task or ctx.dialog) then
+        dismiss(ctx);ctx.pending=nil;ctx.dismissed=true
+    end
+end
 function M.settings_saving(host)
     local ctx=host._native_direct_reconnect
     if ctx and ctx.flushed_page and same_reader(host,ctx)
@@ -423,20 +429,51 @@ function M.connected(host,manual)
     if not ctx.pending or not Context.same_location(ctx.pending,now) then ctx.pending=nil;return end
     if not manual and ctx.pending_dirty then return end
     if ctx.dialog or ctx.task then return end
-    local snapshot=ctx.pending
-    local function valid()
-        local config=host.settings:get('sync',{})
-        return current(host,ctx) and not host._weread_suspended
-            and (manual or not ctx.pending_dirty and online(host) and type(config)=='table' and config.pull_on_open==true)
-            and Context.same_location(snapshot,location(ctx))
+    local snapshot,expected_entry,expected_record=ctx.pending,ctx.entry,ctx.record
+    local function same_record(record)
+        return record==expected_record or expected_record and same_entry(expected_entry,record)
+            and record.xpointer==expected_record.xpointer
     end
-    ctx.task=function()
+    local function same_prompt()
+        if not same_reader(host,ctx) or host._weread_suspended or host._native_direct_position
+            or ctx.entry~=expected_entry and not same_entry(ctx.entry,expected_record) or not same_record(ctx.record)
+            or not Context.same_location(snapshot,location(ctx)) then return false end
+        if manual then return true end
+        local config=host.settings:get('sync',{})
+        return not ctx.pending_dirty and not ctx.service_unavailable and not LocalExport.in_local_resume(host)
+            and online(host) and type(config)=='table' and config.pull_on_open==true
+    end
+    local function valid() return same_prompt() and current(host,ctx) end
+    local delay,waited=.5,false
+    local function matching_reminder()
+        if not waited or not expected_record then return true end
+        local saved=require('weread.lib.native_direct_pending').read(host.library_db,host.settings,ctx.scope,expected_entry,valid)
+        return same_record(saved)
+    end
+    local function abandon()
+        if Context.same_location(snapshot,ctx.pending) then ctx.pending=nil;ctx.dismissed=true end
+    end
+    local function show()
+        if ctx.task~=show then return end
         ctx.task=nil
-        if not valid() or host.busy_message or host._native_direct_position then return end
+        if not Context.same_location(snapshot,ctx.pending) or not same_prompt() then abandon();return end
+        if host.busy_message then
+            -- Avoid rereading settings from disk while another operation owns
+            -- the screen. Verify the durable reminder once the window closes.
+            local scope=host.settings:get_auth_scope()
+            if not scope or scope.vid~=ctx.scope.vid or scope.epoch~=ctx.scope.epoch or not host.library_db
+                or host.library_db:accountKey()~=ctx.account then abandon();return end
+            waited=true;ctx.task=show
+            UI:scheduleIn(delay,show)
+            delay=math.min(delay*2,2)
+            return
+        end
+        if not current(host,ctx) or not matching_reminder() then abandon();return end
         local dialog
         local function choose(action)
             if ctx.dialog~=dialog then return end
-            local allowed=valid();ctx.dialog=nil;ctx.pending=nil;ctx.dismissed=true;UI:close(dialog)
+            local allowed=valid() and (not action or matching_reminder())
+            ctx.dialog=nil;ctx.pending=nil;ctx.dismissed=true;UI:close(dialog)
             if allowed and action=='replace' and ctx.record and ctx.entry and not ctx.pending_dirty then
                 offer_replace(host,ctx,ctx.entry,snapshot)
             elseif allowed and action=='discard' and ctx.record and ctx.entry and not ctx.pending_dirty then
@@ -515,7 +552,7 @@ function M.connected(host,manual)
         }
         ctx.dialog=dialog;UI:show(dialog)
     end
-    UI:scheduleIn(.2,ctx.task)
+    ctx.task=show;UI:scheduleIn(.2,show)
     return true
 end
 return M

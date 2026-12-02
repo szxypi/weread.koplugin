@@ -203,10 +203,13 @@ expect(upload_started==0 and s.message=='The cloud position changed during the c
     'changed cloud baseline was uploaded')
 host,s=fixture();Position.start(host,entry,{upload=true});s.capture();s.result(1);page=2;shown.ok_callback()
 expect(upload_started==0 and not host._native_direct_position,'changed page dispatched upload')
-local synced=0
+local synced,started=0,0
 package.loaded['weread.ui.native_direct_reconnect']={synced=function(_,target,point)
-    assert(target==entry and point and point.xpointer);synced=synced+1 end}
-host,s=fixture();Position.start(host,entry,{upload=true});s.capture();s.result(1);shown.ok_callback();s.result(2)
+    assert(target==entry and point and point.xpointer);synced=synced+1 end,
+    position_check_started=function(h) assert(h._native_direct_position);started=started+1 end}
+host,s=fixture();Position.start(host,entry,{upload=true})
+expect(started==1,'accepted position check did not retire the queued reconnect prompt')
+s.capture();s.result(1);shown.ok_callback();s.result(2)
 upload_callback({kind='unconfirmed',attempted=true},nil)
 expect(not upload_accepted and s.message=='The sync result could not be confirmed. Choose sync again to review it.',
     'unconfirmed write was reported successful')

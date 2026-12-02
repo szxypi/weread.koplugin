@@ -74,5 +74,30 @@ local null_changed=assert(store:begin('6',source,nullable,7,true))
 assert(null_changed.generation~=after_restart.generation and not store:get(null_changed,'1'),
     'JSON null was confused with an empty object')
 assert(store:clear(null_changed));codec.json_decode=decode
+local range=assert(Store.range_id('42',source,'1'))
+local next_range=assert(Store.range_id('42',source,'2'))
+local other_copy=assert(Store.range_id('42',string.rep('b',64),'1'))
+assert(range~='42' and range~=next_range and range~=other_copy)
+assert(not Store.range_id('42:1',source,'1') and not Store.range_id('42',source,'0'))
+local full=assert(make(false))
+local selected=assert(store:begin(range,source,chapters,7,false))
+local neighbor=assert(store:begin(next_range,source,chapters,7,false))
+assert(store:put(full,'1','full') and store:put(selected,'1','selected') and store:put(neighbor,'2','neighbor'))
+local preview=assert(store:tokens()['42'])
+local restarted=Store:new(library,codec,{account='account-a'})
+assert(restarted:summary(range,source).generation==selected.generation
+    and restarted:begin(range,source,chapters,7,selected).generation==selected.generation)
+assert(not restarted:begin(next_range,source,chapters,7,selected) and not restarted:summary(other_copy,source))
+assert(not restarted:begin(range,source,chapters,8,selected) and restarted:get(selected,'1')=='selected',
+    'an updated catalog reused or removed the original checkpoint')
+local replacement=assert(restarted:begin(range,source,chapters,7,false))
+assert(restarted:put(replacement,'1','replacement') and not restarted:clear(preview),
+    'old cleanup preview deleted a replaced range')
+assert(restarted:get(full,'1')=='full' and restarted:get(neighbor,'2')=='neighbor'
+    and restarted:get(replacement,'1')=='replacement')
+assert(restarted:clear(replacement) and restarted:get(full,'1')=='full' and restarted:get(neighbor,'2')=='neighbor',
+    'completing a range touched a separate checkpoint')
+local group=assert(restarted:tokens()['42'])
+assert(restarted:clear(group) and not restarted:summary('42',source) and not restarted:summary(next_range,source))
 for _,path in ipairs({path_a,path_b}) do os.remove(path);os.remove(path..'-wal');os.remove(path..'-shm') end
 print('translation_resume_spec: SQLite resume, identity, scope, integrity and replacement passed')

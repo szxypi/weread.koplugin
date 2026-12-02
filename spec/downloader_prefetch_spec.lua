@@ -432,6 +432,43 @@ queued._pending_start={book=book_a,chapters={chapter_2},options={prefetch=true}}
 expect(queued:cancelPrefetch('suspended') and not queued._pending_start,
     'suspend failed to report a cancelled queued prefetch')
 
+scheduled = {}
+local priority = Downloader:new{settings=fake_settings(),require_login=function() return true end}
+local active = {prefetch=true,cancelled=true}
+priority._active_job = active
+local notifications = {}
+local function old_complete(ok, reason)
+    notifications[#notifications + 1] = {ok=ok,reason=reason}
+end
+local function new_complete() end
+expect(priority:start(book_a,{chapter_2},'chapter',{on_complete=old_complete}),
+    'foreground chapter was not queued')
+expect(not priority:start(book_a,{chapter_3},'chapter',{prefetch=true}) and priority:hasRequest(old_complete),
+    'speculative prefetch displaced a queued foreground chapter')
+expect(priority:start(book_a,{chapter_3},'chapter',{on_complete=new_complete}),
+    'new foreground chapter was not queued')
+expect(#notifications==1 and notifications[1].ok==false and notifications[1].reason=='download_replaced'
+    and not priority:hasRequest(old_complete) and priority:hasRequest(new_complete),
+    'replaced foreground callback was not completed exactly once')
+priority:_finishJob(active)
+expect(#scheduled==1 and priority:hasRequest(new_complete) and not priority._pending_start,
+    'only replacement should be scheduled after the background job finishes')
+expect(not priority:cancelRequest(old_complete,'navigation_changed') and #notifications==1,
+    'old owner could still change the replacement')
+
+scheduled = {}
+local immediate_worker = {}
+local immediate = Downloader:new{settings=fake_settings(),require_login=function() return true end,
+    background_worker=immediate_worker}
+function immediate_worker:cancel()
+    immediate:_finishJob(immediate._active_job)
+    return true
+end
+immediate._active_job={prefetch=true,worker_handle={},book=book_a,chapters={chapter_3}}
+expect(immediate:start(book_a,{chapter_2},'chapter',{on_complete=new_complete}) and #scheduled==1
+    and not immediate._pending_start and immediate:hasRequest(new_complete),
+    'synchronous cancellation stranded the foreground request')
+
 print(string.format(
     "downloader_prefetch_spec: %d checks, %d failure(s)", checks, failures))
 os.exit(failures == 0 and 0 or 1)

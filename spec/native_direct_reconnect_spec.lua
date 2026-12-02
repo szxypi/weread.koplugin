@@ -82,6 +82,66 @@ page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);Reco
 expect(#tasks==1 and not shown,'duplicate connection did not deduplicate');pump()
 expect(shown and #shown.buttons==4 and saved.xpointer=='xp2' and not invoked,'offline change did not show the choice after saving')
 shown.buttons[1][1].callback();expect(invoked=='cloud' and not shown,'cloud comparison was not selected')
+local function busy_reconnect()
+    local h,state=verified_reader(false,true)
+    page=2;Reconnect.view_changed(h)
+    h.busy_message={};state.online=true;Reconnect.connected(h)
+    expect(#tasks==1 and saved and saved.xpointer=='xp2' and not shown,'reconnect did not save the page before waiting')
+    return h,state
+end
+host,s=busy_reconnect()
+local busy=host.busy_message
+local checks_while_waiting=s.account_checks
+for _=1,4 do
+    pump()
+    expect(#tasks==1 and delays[tasks[1]]>=.5 and not invoked and not shown and host.busy_message==busy,
+        'a busy window swallowed or was replaced by the reconnect reminder')
+end
+expect(s.account_checks==checks_while_waiting,'waiting reread the settings file')
+local waiting=tasks[1];Reconnect.connected(host);expect(#tasks==1 and tasks[1]==waiting,'another connection duplicated the waiting reminder')
+local same_copy={};for key,value in pairs(entry) do same_copy[key]=value end
+Reconnect.bind(host,same_copy,saved,nil,true)
+host.busy_message=nil;pump()
+expect(shown and shown.buttons[1][1].id=='reconnect_cloud' and not invoked and #tasks==0 and save_calls==1,
+    'closing the busy window did not offer the saved page exactly once')
+shown.buttons[#shown.buttons][1].callback();Reconnect.connected(host)
+expect(not invoked and not shown and #tasks==0 and saved and saved.xpointer=='xp2','later reopened the deferred reminder')
+Reconnect.cancel(host)
+for _,scenario in ipairs({
+    {name='page',change=function(h) page=3;Reconnect.view_changed(h) end},
+    {name='account',change=function(_,state) state.account='other' end},
+    {name='same-account login',change=function(_,state) state.scope={vid='123',epoch=2} end},
+    {name='reader session',change=function(h) h._reader_session_gen=2 end},
+    {name='automatic pull',change=function(_,state) state.enabled=false end},
+    {name='disconnect',change=function(h,state) state.online=false;Reconnect.disconnected(h) end},
+    {name='suspend',change=function(h) Reconnect.suspend(h);h._weread_suspended=true end},
+    {name='cancellation',change=function(h) Reconnect.cancel(h) end},
+    {name='native position check',change=function(h) h._native_direct_position={} end},
+    {name='completed native check',change=function(h) Reconnect.position_check_started(h) end},
+    {name='changed reminder',change=function()
+        local recent={};for key,value in pairs(saved) do recent[key]=value end
+        recent.xpointer='xp3';saved=recent
+    end},
+}) do
+    host,s=busy_reconnect();pump()
+    local stale=assert(tasks[1]);scenario.change(host,s);host.busy_message=nil
+    if #tasks>0 then pump() else stale() end
+    expect(not shown and not invoked and #tasks==0 and saved,'deferred prompt survived '..scenario.name)
+    Reconnect.cancel(host)
+end
+host,s=busy_reconnect();pump()
+local stale_task=tasks[1];s.online=false;Reconnect.disconnected(host)
+s.online=true;host.busy_message=nil;Reconnect.connected(host)
+local fresh_task=assert(tasks[1]);expect(fresh_task~=stale_task,'a new reconnect reused an invalid timer')
+stale_task();expect(#tasks==1 and tasks[1]==fresh_task and not shown,'an old timer interfered with a new reconnect')
+pump();expect(shown and not invoked,'a fresh reconnect lost its own valid reminder')
+Reconnect.cancel(host)
+host=busy_reconnect();pump();host.busy_message=nil;pump()
+local changed_after_show={};for key,value in pairs(saved) do changed_after_show[key]=value end
+changed_after_show.xpointer='xp3';saved=changed_after_show;shown.buttons[1][1].callback()
+expect(not invoked and not shown and page==2 and saved==changed_after_show,
+    'a changed reminder still allowed its deferred dialog to begin a cloud check')
+Reconnect.cancel(host)
 host,s=verified_reader(false,true);page=3;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()
 shown.buttons[2][1].callback();expect(invoked=='upload','manual position upload was not selected')
 host,s=verified_reader(false,true);page=2;Reconnect.view_changed(host);s.online=true;Reconnect.connected(host);pump()

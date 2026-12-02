@@ -847,30 +847,31 @@ function Downloader:start(book, chapters, suffix, options)
 
     local active = self._active_job
     if active then
-        if options.prefetch then
-            if active.prefetch then
-                self:cancelPrefetch("replaced")
-                self._pending_start = {
-                    book = book,
-                    chapters = chapters,
-                    suffix = suffix,
-                    options = options,
-                }
-                return true
-            end
-            return false
-        end
         if active.prefetch then
-            self:cancelPrefetch("manual_download")
-            self._pending_start = {
+            local pending = self._pending_start
+            if options.prefetch and pending and not pending.options.prefetch then return false end
+            local replacement = {
                 book = book,
                 chapters = chapters,
                 suffix = suffix,
                 options = options,
             }
+            if options.prefetch then
+                self:cancelPrefetch("replaced")
+                if not self._active_job then return self:start(book, chapters, suffix, options) end
+                self._pending_start = replacement
+            else
+                -- A background cancellation may finish synchronously and schedule the queue.
+                self._pending_start = replacement
+                self:cancelPrefetch("manual_download")
+                local previous = pending and not pending.options.prefetch and pending.options.on_complete
+                if previous and previous ~= options.on_complete then
+                    self:_notifyCompletion({on_complete=previous}, false, "download_replaced")
+                end
+            end
             return true
         end
-        self.show_transient(_("Another download is already in progress."), 1)
+        if not options.prefetch then self.show_transient(_("Another download is already in progress."), 1) end
         return false
     end
 

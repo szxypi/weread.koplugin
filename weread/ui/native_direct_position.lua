@@ -71,6 +71,8 @@ function M.start(host,entry,options)
         compare=options and options.cloud==true or false,upload=options and options.upload==true or false,automatic=automatic,
         session=host._reader_session_gen or 0,account=host.library_db and host.library_db:accountKey(),native=native,web=web}
     host._native_direct_position=ctx
+    local reminder=package.loaded['weread.ui.native_direct_reconnect']
+    if reminder then reminder.position_check_started(host) end
     local function page_current()
         if host._native_direct_position~=ctx or host.ui~=reader or reader.document~=doc or doc.file~=ctx.file
             or (host._reader_session_gen or 0)~=ctx.session or not host.settings:auth_scope_matches(scope)

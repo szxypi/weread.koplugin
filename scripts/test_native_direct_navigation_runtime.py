@@ -153,7 +153,7 @@ def run(runtime, selected=None):
 
 def run_cases(runtime,server,candidate,selected):
         modes = selected or ('disconnect_catalog','disconnect_chapter','gap_online','legacy','two','gap','online',
-                             'full','copies','adjacent_resume','catalog_recovery_epub','catalog_recovery_txt',
+                             'full','copies','adjacent_resume','reconnect_busy','catalog_recovery_epub','catalog_recovery_txt',
                              'search_recovery_epub','search_recovery_txt',*CATALOG_CHOICE_MODES)
         for width,height,dpi in ((600,800,167),(1264,1680,300)):
             for mode in modes:
@@ -183,7 +183,7 @@ def run_cases(runtime,server,candidate,selected):
                                        or (recover_draft or catalog_choice) and mode.endswith('_txt'))
                     server.catalog_without_weights=mode=='catalog_recovery_txt'
                     drafts=mode in ('bookmark_drafts','bookmark_drafts_txt','highlight_drafts_epub','highlight_drafts_txt') or recover_draft
-                    installed = mode in ('full','adjacent_resume') or mode.startswith('checkpoint') or drafts or recover_catalog or recover_search
+                    installed = mode in ('full','adjacent_resume','reconnect_busy') or mode.startswith('checkpoint') or drafts or recover_catalog or recover_search
                     payload=dict(credentials=credentials,mock_endpoint=endpoint,mode='full' if installed else mode,plugin_profile=installed)
                     if recover_search:
                         payload['search_recovery']=True
@@ -234,6 +234,13 @@ def run_cases(runtime,server,candidate,selected):
                         continue
                     payload.update(first=saved['37'],second=saved.get('38'),missing_copy=saved.get('missing_copy'),last=saved.get('39'))
                     if not disconnected and not catalog_choice and mode not in ('online','legacy','gap_online'):payload.pop('credentials')
+                    if mode=='reconnect_busy':
+                        child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_pending_reader_probe.lua'),str(REPO)],
+                            input=json.dumps(dict(payload,stage=mode)),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
+                        assert frame(child,'WEREAD_DIRECT_PENDING_READER=')==dict(ok=True,stage=mode,network_blocked=True)
+                        assert server.chapters==['37','38'] and server.valid and not server.leaked
+                        print(f'PASS: busy reconnect kept the local reminder and cancelled a stale page at {width}x{height}',flush=True)
+                        continue
                     if mode.startswith('checkpoint'):
                         backup_modes={'checkpoint_backup':'timed','checkpoint_suspend':'suspend',
                                       'checkpoint_wake':'wake','checkpoint_reconnect':'reconnect'}
@@ -319,6 +326,7 @@ if __name__=='__main__':
     group.add_argument('--catalog-recovery-only',action='store_true')
     group.add_argument('--catalog-choice-only',action='store_true')
     group.add_argument('--search-recovery-only',action='store_true')
+    group.add_argument('--reconnect-busy-only',action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(),('full',) if args.full_only else ('adjacent_resume',) if args.adjacent_resume_only
         else ('checkpoint','checkpoint_return') if args.checkpoint_only
@@ -329,4 +337,5 @@ if __name__=='__main__':
         else ('disconnect_catalog','disconnect_chapter') if args.disconnect_only
         else ('catalog_recovery_epub','catalog_recovery_txt') if args.catalog_recovery_only
         else CATALOG_CHOICE_MODES if args.catalog_choice_only
+        else ('reconnect_busy',) if args.reconnect_busy_only
         else ('search_recovery_epub','search_recovery_txt') if args.search_recovery_only else None)

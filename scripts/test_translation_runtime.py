@@ -29,7 +29,7 @@ def main():
     parser.add_argument('--cross-chapter',action='store_true',help='exercise cross-chapter highlights and changed-selection rejection')
     parser.add_argument('--transient',action='store_true',help='inject one transient error during full-book download')
     parser.add_argument('--renewal',action='store_true',help='renew after one explicit HTTP 401 and resume the selected download')
-    parser.add_argument('--resume',action='store_true',help='interrupt and resume the full-book download in a new process')
+    parser.add_argument('--resume',action='store_true',help='interrupt and resume the full-book or range download in a new process')
     parser.add_argument('--disconnect',action='store_true',help='interrupt a held HTTP request using the KOReader disconnect event')
     parser.add_argument('--hash-storage',action='store_true',help='exercise KOReader hash-based metadata storage')
     parser.add_argument('--dir-storage',action='store_true',help='exercise KOReader centralized metadata storage')
@@ -42,13 +42,14 @@ def main():
     if args.annotations and not args.fetch_book: parser.error('--annotations requires --fetch-book')
     if args.cross_chapter and not args.annotations: parser.error('--cross-chapter requires --annotations')
     if args.transient and not args.fetch_book: parser.error('--transient requires --fetch-book')
-    if args.resume and (not args.fetch_book or args.transient or args.annotations): parser.error('--resume requires a separate --fetch-book scenario')
+    if args.resume and (not (args.fetch_book or args.fetch_range) or args.transient or args.annotations):
+        parser.error('--resume requires a separate --fetch-book or --fetch-range scenario')
     if args.disconnect and not args.resume: parser.error('--disconnect requires --resume')
     if args.renewal and (not (args.fetch or args.fetch_book or args.fetch_range) or args.transient or args.resume or args.annotations):
         parser.error('--renewal requires a separate translation download scenario')
     if args.renewal:
-        fault_path = '/web/book/chapter/e_0' if args.fetch_book else '/web/book/chapterInfos' if args.fetch_range else '/web/reader/'
-        server.control.update(match=fault_path, status=401, times=1, skip=2 if args.fetch_book else 0, web_renewal_mode='rotate')
+        fault_path = '/web/book/chapter/e_0' if args.fetch_book or args.fetch_range else '/web/reader/'
+        server.control.update(match=fault_path, status=401, times=1, skip=2 if args.fetch_book or args.fetch_range else 0, web_renewal_mode='rotate')
     if args.resume:
         # Exercise KOReader's JSON-null sentinel in the persisted fingerprint.
         import mock_weread
@@ -147,9 +148,15 @@ def main():
                     faults = [(index, event) for index, event in enumerate(server.events) if event['status'] == 401]
                     renewal = next(index for index, event in enumerate(server.events) if event['path'] == '/web/login/renewal')
                     assert len(faults) == 1 and faults[0][0] < renewal and faults[0][1]['path'].startswith(fault_path)
-                    if args.fetch_book:
+                    if args.fetch_book or args.fetch_range:
                         reads = [event['encoded_chapter'] for event in server.events if event['path'] == '/web/book/chapter/e_0']
-                        assert reads[:7] == [weread_e(uid) for uid in (1,2,3,3,4,5,6)], 'completed chapters were fetched again'
+                        expected = (1,2,3,3,4,5,6) if args.fetch_book else (2,3,4,4)
+                        assert reads[:len(expected)] == [weread_e(uid) for uid in expected], 'completed chapters were fetched again'
+                if args.fetch_range and args.resume:
+                    reads = [event['encoded_chapter'] for event in server.events if event['path'] == '/web/book/chapter/e_0']
+                    assert reads[:2]==[weread_e(2),weread_e(3)]
+                    assert reads.count(weread_e(2))==reads.count(weread_e(3))==1, 'range resume fetched saved chapters again'
+                    assert reads.count(weread_e(4))>=1 and set(reads)=={weread_e(uid) for uid in (2,3,4)}
         print(('PASS' if result.returncode==0 else 'FAIL')+': '+str(log))
         raise SystemExit(result.returncode)
     finally: server.server_close()
