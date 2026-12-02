@@ -189,9 +189,29 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
     end
     extra=extra+dofile('/source/spec/koreader/mark_color_smoke.lua')(reader,plugin,pump,shot,clean_popups,tap,request,same,created)
     owner=open_saved_marks()
+    request('/__control',{match='/book/bookmarklist',status=503,times=1})
+    select(created);tap(owner,'delete_highlight')
+    pump(function() return not owner.mark_editor or owner.mark_editor.service.preview or (owner.mark_editor.dialog and owner.mark_editor.dialog.ok_text) end)
+    local queued=assert(owner.mark_editor and owner.mark_editor.dialog)
+    assert(queued.ok_text==tr('Save deletion request'),'service outage did not offer a local deletion request')
+    queued.ok_callback();notice()
+    request('/__control',{match='',times=0})
+    local deletion=assert(Drafts:drafts())
+    assert(#deletion==1 and deletion[1].operation=='delete' and deletion[1].reference_id==created
+        and Journal:read().phase=='idle' and request('/__state').highlight_posts==extra+3)
+    row(owner,'Local highlight drafts')
+    pump(function() return owner.mark_editor and owner.mark_editor.dialog and owner.mark_editor.dialog.item_table end)
+    local drafts_list=owner.mark_editor.dialog.item_table
+    assert(#drafts_list==1 and drafts_list[1].text:find(tr('Highlight deletion request'),1,true))
+    drafts_list[1].callback()
+    tap(owner,'submit_mark_deletion');wait_preview()
+    require('weread.ui.shelf_popup').close(owner.menu)
+    assert(Drafts:draft(deletion[1].draft_key).token==deletion[1].token and request('/__state').highlight_posts==extra+3)
     select(created);tap(owner,'delete_highlight');wait_preview();shot('highlight-native-delete')
+    assert(owner.mark_editor.service.preview_job.input.draft.token==deletion[1].token)
     request('/__control',{selection_thought_mode='empty'});tap(owner,'confirm_highlight_change');notice()
     state=request('/__state');assert(state.highlight_posts==extra+4 and same(state.selection_marks,original) and Journal:read().phase=='idle')
+    assert(#assert(Drafts:drafts())==0,'confirmed highlight deletion left the request')
     plugin:cancelMyCloudMarks();clean_popups(reader);request('/__control',{selection_thought_mode='plain'})
     pump(function() return plugin._personal_marks and plugin._personal_marks.complete end);UI:forceRePaint()
     for _i,item in ipairs(plugin._personal_marks.records) do assert(item.bookmarkId~=created,'deleted cloud mark remains in personal layer') end
@@ -244,6 +264,14 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
     assert(cache:write(cached));display.changed(plugin,cached)
     pump(function() return plugin._personal_marks and plugin._personal_marks.complete end)
     assert(#plugin._personal_marks.records==1,'offline cache fixture did not project')
+    plugin.isNetworkLinkAvailable=function() return false end
+    owner=open_saved_marks();select('synthetic-display-offline');tap(owner,'delete_highlight')
+    local local_request=assert(owner.mark_editor and owner.mark_editor.dialog)
+    assert(local_request.ok_text==tr('Save deletion request'))
+    local_request.ok_callback();notice()
+    assert(#assert(Drafts:drafts())==1 and Journal:read().metadata.operation=='style')
+    plugin:cancelMyCloudMarks();clean_popups(reader)
+    plugin.isNetworkLinkAvailable=link
     plugin.client.request=transport
     local file=assert(io.open(os.getenv('WEREAD_EVIDENCE')..'/highlight-edit-result.json','wb'))
     file:write(Json.encode{result='PASS',synthetic_only=true,native_selection=true,native_list_delete=true,
@@ -255,6 +283,6 @@ return function(reader,plugin,pump,shot,clean_popups,open,row,tap,request,same)
         native_styles_changed=true,style_color_and_quote_preserved=true,style_lost_receipt_confirmed=true,style_unknown_pending=true,
         mock_data_posts=6+extra,default_style_direct_create=true,default_style_snapshot_frozen=true,offline_default_saved=true,
         offline_draft_appearance=true,draft_appearance_locked_during_intent=true,
-        interrupted_preview_preserves_range_and_appearance=true,
+        interrupted_preview_preserves_range_and_appearance=true,service_outage_deletion_draft_saved=true,
         disconnected_after_send_readonly_recovery=true,real_account_data_posts=0});file:close()
 end

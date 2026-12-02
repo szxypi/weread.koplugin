@@ -29,15 +29,14 @@ function M:new(library,codec,options)
         draft_table=options.variant=='marks' and (options.highlights and 'highlight_drafts' or 'bookmark_drafts') or 'thought_drafts',
         state_table=options.variant=='marks' and 'mark_write_state' or 'thought_write_state'},self)
 end
-local function draft_operation(self,operation)
-    if self.draft_table=='bookmark_drafts' then return operation=='bookmark_create' end
-    if self.draft_table=='highlight_drafts' then return operation=='create' end
-    return operation=='create' or operation=='edit'
-end
 local function intent_drafts(self,operation)
     if not self.marks then return self.draft_table end
-    if operation=='bookmark_create' then return 'bookmark_drafts' end
-    if operation=='create' then return 'highlight_drafts' end
+    if operation=='bookmark_create' or operation=='bookmark_delete' then return 'bookmark_drafts' end
+    if operation=='create' or operation=='delete' then return 'highlight_drafts' end
+end
+local function draft_operation(self,operation)
+    if not self.marks then return operation=='create' or operation=='edit' end
+    return intent_drafts(self,operation)==self.draft_table
 end
 function M.draft_key(book,operation,reference) return Crypto.sha256_hex(book..'\0'..operation..'\0'..reference) end
 local function run(self,task,write,drafts)

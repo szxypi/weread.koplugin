@@ -74,6 +74,21 @@ expect(not C.check(altered,plan.metadata),'unrelated new descriptor accepted')
 altered=F.clone(created);altered.marks.updated[3]=F.clone(altered.marks.updated[2]);altered.marks.updated[3].bookmarkId='second-new'
 expect(not C.check(altered,plan.metadata),'duplicate creation accepted')
 local deletion=C.make(codec,created,'delete',created.marks.updated[2])
+local Draft=require('weread.lib.mark_draft')
+local delete_reference=assert(Draft.deletion_reference('delete',created.marks.updated[2]))
+local staged_deletion=C.make(codec,created,'delete',delete_reference)
+expect(staged_deletion.metadata.request_hash==deletion.metadata.request_hash and C.check(snapshot,staged_deletion.metadata),
+    'the saved deletion must identify exactly the same highlight and confirmation')
+local changed_target=F.clone(created);changed_target.marks.updated[2].style=2
+expect(not pcall(C.make,codec,changed_target,'delete',delete_reference),'the saved deletion accepted an externally edited highlight')
+expect(not pcall(C.make,codec,snapshot,'delete',delete_reference),'the saved deletion accepted a removed highlight')
+local long_target=F.clone(created)
+long_target.marks.updated[2].markText=string.rep('墨水屏😀',6000)
+local long_reference=assert(Draft.deletion_reference('delete',long_target.marks.updated[2]))
+expect(#long_reference.markText<=640 and C.check(snapshot,C.make(codec,long_target,'delete',long_reference).metadata),
+    'a long quote was not bounded without losing deletion verification')
+long_target.marks.updated[2].markText=long_target.marks.updated[2].markText..'Changed beyond the preview'
+expect(not pcall(C.make,codec,long_target,'delete',long_reference),'the deletion only checked its shortened preview')
 local styling=C.make(codec,created,'style',created.marks.updated[2],nil,2)
 for color=0,5 do
     local initial=C.make(codec,snapshot,'create',ref,{bookId='900001',version=77},2,color)

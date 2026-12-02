@@ -96,10 +96,34 @@ return function(reader,plugin,pump,shot,clean_popups,reopen)
         assert(journal:read().phase=='pending','offline resume replayed or cleared pending operation')
         assert(TextSmoke.input(own.editor.input,{['😀']=true,['🙂']=true})==2)
         shot('selection-thought-offline-reopen');plugin:cancelMyCloudMarks();clean_popups(reader)
+        assert(require('weread.ui.notebook_catalog').show(plugin))
+        local deletion_notebook=assert(plugin._notebook_owner)
+        pump(function() return not deletion_notebook.context end)
+        local list_opened
+        for _i,item in ipairs(deletion_notebook.menu.item_table) do
+            if item.text==tr('Local bookmark and highlight drafts') then item.callback();list_opened=true;break end
+        end
+        assert(list_opened)
+        pump(function() return deletion_notebook.mark_editor and deletion_notebook.mark_editor.dialog
+            and deletion_notebook.mark_editor.dialog.item_table end)
+        local saved_deletions=deletion_notebook.mark_editor.dialog.item_table
+        assert(#saved_deletions==1 and saved_deletions[1].text:find(tr('Highlight deletion request'),1,true),
+            'fresh process lost the queued deletion')
+        saved_deletions[1].callback()
+        pump(function() return plugin._my_marks_owner and plugin._my_marks_owner.mark_editor end)
+        local deletion_owner=assert(plugin._my_marks_owner);assert(deletion_notebook.child==deletion_owner)
+        UI:forceRePaint();shot('highlight-deletion-offline-reopen')
+        deletion_owner.menu._shelf_popup.button_table:getButtonById('discard_mark_deletion'):onTapSelectButton()
+        local marks=require('weread.lib.mark_edit_service').new_journal(plugin.library_db,plugin.client,{highlights=true})
+        assert(#assert(marks:drafts())==0 and marks:read().metadata.operation=='style',
+            'offline discard changed the submitted intent or kept the deletion')
+        local cached=require('weread.lib.my_cloud_marks_store'):new(plugin.library_db,plugin.client):read(id)
+        assert(same(cached,saved_marks),'offline discard changed the saved mark')
+        plugin:cancelMyCloudMarks();clean_popups(reader)
         local file=assert(io.open(os.getenv('WEREAD_EVIDENCE')..'/selection-thought-reopen-result.json','wb'))
         file:write(Json.encode{result='PASS',synthetic_only=true,fresh_process=true,offline_source_restore=true,
             local_draft_and_pending_kept=true,pending_style_kept=true,cached_personal_highlight_displayed=true,offline_bookmark_located=true,
-            offline_http_requests=0,automatic_replay=false});file:close();return
+            offline_deletion_discarded=true,offline_http_requests=0,automatic_replay=false});file:close();return
     end
     local original=copy(request('/__state').selection_thoughts)
     local auth_posts=counter('/login')+counter('/web/login/renewal')

@@ -11,13 +11,15 @@ local Color=require('weread.lib.mark_color')
 local Store=require('weread.lib.thought_edit_store')
 local _=require('weread.lib.plugin_util').tr
 local M={}
-local bookmark_draft={operation='bookmark_create',kind='Bookmark',title='Local bookmark draft',list='Local bookmark drafts',
+local bookmark_draft={operation='bookmark_create',delete_operation='bookmark_delete',delete_title='Bookmark deletion request',
+    kind='Bookmark',title='Local bookmark draft',list='Local bookmark drafts',
     offer='WeRead is temporarily unavailable. Save this bookmark as a local draft?',save_label='Save bookmark locally',
     saved='Bookmark draft saved on this device.',save_error='Could not save this bookmark draft.',
     open='Open bookmark position',submit='Submit bookmark draft',deleted='Local bookmark draft deleted.',
     checking='Checking bookmark position…',empty='No local bookmark drafts for this book.',
     open_id='open_local_bookmark',submit_id='submit_bookmark_draft',delete_id='delete_bookmark_draft'}
-local highlight_draft={operation='create',kind='Highlight',title='Local highlight draft',list='Local highlight drafts',
+local highlight_draft={operation='create',delete_operation='delete',delete_title='Highlight deletion request',
+    kind='Highlight',title='Local highlight draft',list='Local highlight drafts',
     offer='WeRead is temporarily unavailable. Save this highlight as a local draft?',save_label='Save highlight locally',
     saved='Highlight draft saved on this device.',save_error='Could not save this highlight draft.',
     open='Open highlighted text',submit='Submit highlight draft',deleted='Local highlight draft deleted.',
@@ -89,21 +91,24 @@ local function context(host,owner,current,redraw,highlights)
     ctx.service=Service:new{settings=host.settings,client=host.client,scheduler=UI,journal=journal,cache=cache}
     owner.mark_editor=ctx;return ctx
 end
-local function save_draft(host,owner,current,kind,value)
+local function save_draft(host,owner,current,kind,value,operation)
     if not current(host,owner) then return false end
+    operation=operation or kind.operation
     local lease
-    if owner.direct then
+    if value.direct then
         lease=require('weread.lib.native_direct_cache').acquire(host.settings,owner.scope.vid,owner.id)
         if not lease then host:showInfo(_(kind.save_error));return false end
     end
     local ok,saved,added=pcall(function()
         if not current(host,owner) then return false end
         return Draft.save(Service.new_journal(host.library_db,host.client,{highlights=kind==highlight_draft}),
-            host.client,owner.id,kind.operation,value)
+            host.client,owner.id,operation,value)
     end)
     if lease then lease:release() end
-    if ok and added then display(host,'drafts_changed',owner.id) end
-    host:showInfo(_(ok and saved and kind.saved or kind.save_error))
+    local deletion=operation==kind.delete_operation
+    if ok and added and not deletion then display(host,'drafts_changed',owner.id) end
+    host:showInfo(_(ok and saved and (deletion and 'Deletion request saved. Open local annotation drafts to submit it.' or kind.saved)
+        or (deletion and 'Could not save this deletion request.' or kind.save_error)))
     return ok and saved==true
 end
 
@@ -118,25 +123,44 @@ function M.start(host,owner,operation,reference,current,redraw,style,color,draft
         style=Style.default(host.settings)
         color=Color.default(host.settings)
     end
-    local offline_kind=not draft and (operation=='create' and highlight_draft or operation=='bookmark_create' and bookmark_draft)
+    local kind=bookmark and bookmark_draft or highlight_draft
+    local deletion=operation==kind.delete_operation
+    local can_save=not draft and (operation==kind.operation or deletion)
     local online=NetworkLink.available(host)
-    if not online and not offline_kind then host:showOffline(_(bookmark and 'Bookmark' or 'Highlight'));return false end
-    local ctx=context(host,owner,current,redraw,operation=='create')
+    if not online and not can_save then host:showOffline(_(kind.kind));return false end
+    local ctx=context(host,owner,current,redraw,kind==highlight_draft)
+    if online and deletion and not draft and type(reference)=='table' and type(reference.bookmarkId)=='string' then
+        local existing=ctx.journal:draft(Store.draft_key(owner.id,operation,reference.bookmarkId))
+        local saved=existing and Draft.decode(host.client,existing,owner.id,operation)
+        local selected=saved and Draft.deletion_reference(operation,reference)
+        if selected and saved.reference.delete_hash==selected.delete_hash then draft=existing end
+    end
     local function offer_draft()
-        if not offline_kind or not alive(ctx) then return false end
+        if not can_save or not alive(ctx) then return false end
+        local saved_reference=reference
+        if deletion then
+            saved_reference=Draft.deletion_reference(operation,reference)
+            if not saved_reference then return false end
+        end
         CloudRequest.clear(ctx)
         ctx.service:cancel()
         local dialog
-        dialog=require('ui/widget/confirmbox'):new{text=_(offline_kind.offer),ok_text=_(offline_kind.save_label),
+        dialog=require('ui/widget/confirmbox'):new{
+            text=_(deletion and 'Save a deletion request on this device? You can check and submit it after reconnecting.' or kind.offer),
+            ok_text=_(deletion and 'Save deletion request' or kind.save_label),
             keep_dialog_open=true,ok_callback=function()
                 if not alive(ctx) or not Popup.current(owner.menu,dialog) then return end
                 M.cancel(host,owner)
-                save_draft(host,owner,current,offline_kind,{reference=reference,direct=owner.direct==true,style=style,color=color})
+                save_draft(host,owner,current,kind,{reference=saved_reference,direct=not deletion and owner.direct==true,
+                    style=style,color=color},operation)
             end}
         present(ctx,dialog)
         return true
     end
-    if not online then return offer_draft() end
+    if not online then
+        if offer_draft() then return true end
+        message(ctx,'Could not save this deletion request.');return false
+    end
     CloudRequest.track(ctx,function(active)
         if not offer_draft() then interrupted(active) end
     end)
@@ -147,7 +171,8 @@ function M.start(host,owner,operation,reference,current,redraw,style,color,draft
         source_file=file,draft=draft and {draft_key=draft.draft_key,token=draft.token}},function() return connected(ctx) end,function(plan,why)
         if not alive(ctx) then return end
         if not plan then
-            if why~='temporary' or not offer_draft() then failure(ctx,why) end
+            if (why=='temporary' or not NetworkLink.available(host)) and offer_draft() then return end
+            failure(ctx,why)
             return
         end
         local title=operation=='bookmark_create' and 'Save this cloud bookmark?' or operation=='bookmark_delete' and 'Delete this cloud bookmark?'
@@ -167,7 +192,7 @@ function M.start(host,owner,operation,reference,current,redraw,style,color,draft
             or operation=='color' and 'Change highlight color' or 'Delete highlight'),callback=function()
             if not alive(ctx) or not Popup.current(owner.menu,dialog) then return end
             if not NetworkLink.available(host) then
-                if not offer_draft() then host:showOffline(_(bookmark and 'Bookmark' or 'Highlight')) end
+                if not offer_draft() then host:showOffline(_(kind.kind)) end
                 return
             end
             CloudRequest.track(ctx,interrupted)
@@ -175,15 +200,17 @@ function M.start(host,owner,operation,reference,current,redraw,style,color,draft
             local sent,err=ctx.service:commit(plan,function(result,finished)
                 if not alive(ctx) then return end
                 if finished and result.kind=='confirmed' then
-                    if draft then display(host,'drafts_changed',owner.id) end
+                    if draft and not deletion then display(host,'drafts_changed',owner.id) end
                     reload(ctx,result.snapshot);message(ctx,bookmark and 'Cloud bookmark change verified.' or 'Cloud highlight change verified.')
                 else failure(ctx,finished and result.kind or 'unconfirmed') end
             end)
             if not sent then failure(ctx,err) end
         end}}})
     end)
-    if not started then failure(ctx,reason) end
-    return started
+    if started then return true end
+    if not NetworkLink.available(host) and offer_draft() then return true end
+    failure(ctx,reason)
+    return false
 end
 
 function M.save_draft(host,owner,current)
@@ -212,26 +239,32 @@ local function open_draft(ctx,draft)
     local host,owner=ctx.host,ctx.owner
     local kind=ctx.draft_kind
     local latest=ctx.journal:draft(draft.draft_key)
-    local saved=latest and latest.token==draft.token and Draft.decode(host.client,latest,owner.id,kind.operation)
+    local operation=latest and latest.operation
+    local deletion=operation==kind.delete_operation
+    local saved=(deletion or operation==kind.operation) and latest.token==draft.token
+        and Draft.decode(host.client,latest,owner.id,operation)
     if not saved then message(ctx,'This annotation draft changed or is unavailable.');return false end
     local row=saved.reference
     local dialog
     local function valid() return alive(ctx) and Popup.current(owner.menu,dialog) end
     local buttons={}
-    buttons[#buttons+1]={{id=kind.open_id,text=_(kind.open),callback=function()
-        if not valid() then return end
-        local current=ctx.journal:draft(draft.draft_key)
-        if not current or current.token~=draft.token then message(ctx,'This annotation draft changed or is unavailable.');return end
-        M.cancel(host,owner)
-        require('weread.ui.my_mark_navigation').start(host,owner,row,ctx.current,row.source.raw_sha256,saved.direct)
-    end}}
-    buttons[#buttons+1]={{id=kind.submit_id,text=_(kind.submit),callback=function()
+    if not deletion then
+        buttons[#buttons+1]={{id=kind.open_id,text=_(kind.open),callback=function()
+            if not valid() then return end
+            local current=ctx.journal:draft(draft.draft_key)
+            if not current or current.token~=draft.token then message(ctx,'This annotation draft changed or is unavailable.');return end
+            M.cancel(host,owner)
+            require('weread.ui.my_mark_navigation').start(host,owner,row,ctx.current,row.source.raw_sha256,saved.direct)
+        end}}
+    end
+    buttons[#buttons+1]={{id=deletion and 'submit_mark_deletion' or kind.submit_id,
+        text=_(deletion and 'Check and submit deletion' or kind.submit),callback=function()
         if not valid() then return end
         if not NetworkLink.available(host) then host:showOffline(_(kind.kind));return end
         local function submit(file)
             if not connected(ctx) then interrupted(ctx);return end
             draft.source_file=file
-            M.start(host,owner,kind.operation,row,ctx.current,ctx.redraw,saved.style,saved.color,draft)
+            M.start(host,owner,operation,row,ctx.current,ctx.redraw,saved.style,saved.color,draft)
         end
         if not saved.direct then submit(nil);return end
         CloudRequest.track(ctx,interrupted)
@@ -243,7 +276,7 @@ local function open_draft(ctx,draft)
             else message(ctx,'The selected source is unavailable or changed. Your local draft is kept.') end
         end)
     end}}
-    if kind==highlight_draft then
+    if not deletion and kind==highlight_draft then
         local function appearance_choice(field,model,label)
             return {id='draft_highlight_'..field,text=_(label),callback=function()
                 if not valid() then return end
@@ -274,16 +307,21 @@ local function open_draft(ctx,draft)
         buttons[#buttons+1]={appearance_choice('style',Style,'Change highlight style'),
             appearance_choice('color',Color,'Change highlight color')}
     end
-    buttons[#buttons+1]={{id=kind.delete_id,text=_('Delete local draft'),callback=function()
+    buttons[#buttons+1]={{id=deletion and 'discard_mark_deletion' or kind.delete_id,
+        text=_(deletion and 'Discard deletion request' or 'Delete local draft'),callback=function()
         if not valid() then return end
         if ctx.journal:delete_draft(draft) then
-            display(host,'drafts_changed',owner.id)
-            message(ctx,kind.deleted)
+            if not deletion then display(host,'drafts_changed',owner.id) end
+            message(ctx,deletion and 'Local deletion request discarded.' or kind.deleted)
         else message(ctx,'Could not remove the draft. Check any pending cloud mark change first.') end
     end}}
     local text=row.markText
-    if kind==highlight_draft then text=text..'\n\n'.._(Style.labels[saved.style])..' · '.._(Color.labels[saved.color]) end
-    dialog=show(ctx,kind.title,text,buttons)
+    if deletion then
+        text=_('Connect to check the original mark and confirm deletion.')..(text~='' and '\n\n'..text or '')
+    elseif kind==highlight_draft then
+        text=text..'\n\n'.._(Style.labels[saved.style])..' · '.._(Color.labels[saved.color])
+    end
+    dialog=show(ctx,deletion and kind.delete_title or kind.title,text,buttons)
     return true
 end
 
@@ -313,7 +351,7 @@ function M.drafts(host,owner,current,redraw,all_books)
             if not drafts then return nil end
             for _j,draft in ipairs(drafts) do
                 local book=draft.book_id
-                local saved=Draft.decode(host.client,draft,book,category.operation)
+                local saved=Draft.decode(host.client,draft,book,draft.operation)
                 if saved then
                     if all_books and not labels[book] then
                         local title=lookup and lookup(book)
@@ -325,8 +363,11 @@ function M.drafts(host,owner,current,redraw,all_books)
                             and Protocol.utf8_substr(title,20) or _('Book ID')..' '..book
                     end
                     local text=Protocol.utf8_substr(saved.reference.markText,80):gsub('[%z%c]',' ')
+                    if draft.operation==category.delete_operation then
+                        text=_(category.delete_title)..(text~='' and ' · '..text or '')
+                    elseif all_books then text=_(category.kind)..' · '..text end
                     values[#values+1]={draft_key=draft.draft_key,token=draft.token,book_id=book,highlight=highlight,
-                        text=all_books and _(category.kind)..' · '..text or text,label=labels[book]}
+                        text=text,label=labels[book]}
                 end
             end
         end

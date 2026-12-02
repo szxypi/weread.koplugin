@@ -36,6 +36,13 @@ expect(not pcall(C.make,codec,added,'bookmark_create',ref,{bookId='900001',versi
 local deletion=C.make(codec,added,'bookmark_delete',target)
 expect(C.validate_body('bookmark_delete',deletion.body) and C.validate_metadata(deletion.metadata),'bookmark deletion invalid')
 expect(C.check(snapshot,deletion.metadata) and not C.check(added,deletion.metadata),'exact deletion not independently confirmed')
+local delete_reference=assert(require('weread.lib.mark_draft').deletion_reference('bookmark_delete',target))
+local staged_deletion=C.make(codec,added,'bookmark_delete',delete_reference)
+expect(staged_deletion.metadata.request_hash==deletion.metadata.request_hash and C.check(snapshot,staged_deletion.metadata),
+    'the saved deletion must identify exactly the same bookmark and confirmation')
+local changed_target=F.clone(added);changed_target.marks.updated[2].range='211'
+expect(not pcall(C.make,codec,changed_target,'bookmark_delete',delete_reference),'the saved deletion accepted a moved bookmark')
+expect(not pcall(C.make,codec,added,'delete',delete_reference),'the saved deletion accepted the wrong annotation type')
 local imported=F.clone(snapshot);imported.book_id='CB_Synthetic';imported.marks.book_id=imported.book_id;imported.thoughts.book_id=imported.book_id
 local cb_ref=F.clone(ref);cb_ref.source.book_id=imported.book_id
 local cb_plan=C.make(codec,imported,'bookmark_create',cb_ref,{bookId=imported.book_id,version=77})

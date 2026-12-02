@@ -6,10 +6,27 @@ local Style=require('weread.lib.mark_style')
 local Color=require('weread.lib.mark_color')
 local Crypto=require('weread.lib.crypto')
 local Store=require('weread.lib.thought_edit_store')
+local Contract=require('weread.lib.mark_edit_contract')
+local Base=require('weread.lib.thought_edit_contract')
+local Protocol=require('weread.lib.protocol')
 local M={}
+
+local function deleting(operation) return operation=='delete' or operation=='bookmark_delete' end
+
+function M.deletion_reference(operation,row)
+    if not Contract.can_delete(operation,row) then return nil end
+    local text=row.markText or row.abstract or ''
+    return {bookmarkId=row.bookmarkId,delete_hash=Contract.row_hash(row),
+        markText=Protocol.utf8_substr(text,160):gsub('[%z%c]',' ')}
+end
 
 local function valid(value,book,operation)
     if type(value)~='table' or type(value.direct)~='boolean' then return false end
+    if deleting(operation) then
+        local row=value.reference
+        return not value.direct and type(row)=='table' and Base.key(row.bookmarkId) and Base.hash(row.delete_hash)
+            and type(row.markText)=='string' and #row.markText<=640
+    end
     if operation=='bookmark_create' then return Bookmark.valid(value.reference,book,value.direct) end
     return operation=='create' and Selection.valid(value.reference,book,value.direct)
         and Style.valid(value.style) and Color.valid(value.color)
@@ -27,8 +44,12 @@ function M.save(store,codec,book,operation,value)
     local key=Store.draft_key(book,operation,row.bookmarkId)
     local existing,reason=store:draft(key)
     if reason then return false end
-    if existing then return M.decode(codec,existing,book,operation)~=nil end
-    local saved=persist(store,codec,book,operation,value,false)~=nil
+    if existing then
+        local saved=M.decode(codec,existing,book,operation)
+        if not saved then return false end
+        if not deleting(operation) or saved.reference.delete_hash==row.delete_hash then return true end
+    end
+    local saved=persist(store,codec,book,operation,value,existing and existing.token or false)~=nil
     return saved,saved
 end
 

@@ -54,6 +54,11 @@ end
 local function creating(operation) return operation=='create' or operation=='bookmark_create' end
 local function deleting(operation) return operation=='delete' or operation=='bookmark_delete' end
 local function updating(operation) return operation=='style' or operation=='color' end
+function M.can_delete(operation,row)
+    if type(row)~='table' or not Base.key(row.bookmarkId) then return false end
+    if operation=='bookmark_delete' then return Point.can_locate(row) end
+    return operation=='delete' and row.type==1 and range(row)~=nil
+end
 local function supported(book,operation)
     return Marks.id(book)~=nil or Marks.display_id(book)~=nil and (creating(operation) or deleting(operation) or updating(operation))
 end
@@ -110,12 +115,12 @@ function M.make(client,snapshot,operation,reference,metadata,style,color,source_
         if operation=='bookmark_create' then body.type=0;body.style=0;body.colorStyle=nil end
     else
         for _i,v in ipairs(snapshot.marks.updated) do if v.bookmarkId==reference.bookmarkId then row=v end end
-        if not row or M.row_hash(row)~=M.row_hash(reference) then fail('changed') end
-        if operation=='bookmark_delete' then
-            if not Point.can_locate(row) then fail('changed') end
-        elseif row.type~=1 or not range(row) then fail('changed') end
+        local expected=deleting(operation) and reference.delete_hash or M.row_hash(reference)
+        if not row or M.row_hash(row)~=expected then fail('changed') end
         if deleting(operation) then
+            if not M.can_delete(operation,row) then fail('changed') end
             body={bookmarkIds=client:json_decode('[]')};body.bookmarkIds[1]=row.bookmarkId
+        elseif row.type~=1 or not range(row) then fail('changed')
         elseif operation=='style' then
             if not Style.editable(row) or not Style.valid(style) or style==row.style then fail('style') end
             body={bookmarkId=row.bookmarkId,style=style,colorStyle=row.colorStyle}

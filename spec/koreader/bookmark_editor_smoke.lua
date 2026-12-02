@@ -106,11 +106,33 @@ return function(reader,plugin,pump,shot,clean_popups,row,tap,request,same)
     navigation.start=start;assert(jumped,'bookmark list did not route original position')
     assert(reader.document:getXPointer()==origin,'bookmark did not return to current page')
     owner=open_saved_bookmarks()
-    select();tap(owner,'delete_bookmark');wait_preview();shot('bookmark-native-delete')
+    plugin.isNetworkConnected=function() return false end;plugin.isNetworkOnline=plugin.isNetworkConnected
+    select();tap(owner,'delete_bookmark')
+    local queued=assert(owner.mark_editor and owner.mark_editor.dialog)
+    assert(queued.ok_text==tr('Save deletion request'))
+    queued.ok_callback()
+    notice()
+    local drafts=assert(Journal:drafts())
+    assert(#drafts==1 and drafts[1].operation=='bookmark_delete' and drafts[1].reference_id==id)
+    assert(request('/__state').bookmark_posts==1 and Journal:read().phase=='idle','offline removal changed the cloud bookmark')
+    plugin:cancelMyCloudMarks();clean_popups(reader)
+    assert(require('weread.ui.notebook_catalog').show(plugin))
+    local deletion_notebook=assert(plugin._notebook_owner);pump(function() return not deletion_notebook.context end)
+    row(deletion_notebook,'Local bookmark and highlight drafts')
+    pump(function() return deletion_notebook.mark_editor and deletion_notebook.mark_editor.dialog and deletion_notebook.mark_editor.dialog.item_table end)
+    local deletion=deletion_notebook.mark_editor.dialog.item_table
+    assert(#deletion==1 and deletion[1].text:find(tr('Bookmark deletion request'),1,true))
+    deletion[1].callback()
+    pump(function() return plugin._my_marks_owner and plugin._my_marks_owner.mark_editor end)
+    owner=assert(plugin._my_marks_owner);assert(deletion_notebook.child==owner and owner.bookmarks)
+    plugin.isNetworkConnected,plugin.isNetworkOnline=connectivity,network
+    tap(owner,'submit_mark_deletion');wait_preview();shot('bookmark-native-delete')
+    assert(owner.mark_editor.service.preview.operation=='bookmark_delete' and request('/__state').bookmark_posts==1)
     request('/__control',{selection_thought_mode='empty'});tap(owner,'confirm_highlight_change');notice()
     request('/__control',{selection_thought_mode='plain'});plugin:cancelMyCloudMarks();clean_popups(reader)
     state=request('/__state')
     assert(state.bookmark_posts==2 and state.highlight_posts==before.highlight_posts and Journal:read().phase=='idle')
+    assert(#assert(Journal:drafts())==0,'confirmed bookmark deletion left the request')
     assert(same(state.selection_marks,before.selection_marks) and same(state.selection_thoughts,before.selection_thoughts))
     pump(function() return plugin._personal_marks and plugin._personal_marks.complete end);UI:forceRePaint()
     for _i,point in ipairs(plugin._personal_marks.bookmarks) do assert(point.bookmarkId~=id,'deleted point retained corner record') end
@@ -141,6 +163,6 @@ return function(reader,plugin,pump,shot,clean_popups,row,tap,request,same)
     receipt:write(Json.encode{result='PASS',synthetic_only=true,current_page_source_bound=true,native_list_locate=true,native_delete=true,
         duplicate_no_dispatch=true,missing_preview_supported=true,lost_receipt_independent_readback=true,
         original_records_restored=true,reader_position_and_notes_preserved=true,downloaded_file_unchanged=true,
-        background_workers=true,durable_intent_before_post=true,preview_outage_draft_saved=true,
+        background_workers=true,durable_intent_before_post=true,preview_outage_draft_saved=true,offline_deletion_from_notebook=true,
         mock_data_posts=2,real_account_data_posts=0});receipt:close()
 end
