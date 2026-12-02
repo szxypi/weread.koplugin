@@ -6,6 +6,7 @@ local Path=require('weread.lib.native_direct_path')
 local Identity=require('weread.lib.book_file_identity')
 local Crypto=require('weread.lib.crypto')
 local Context=require('weread.lib.source_context')
+local Position=require('weread.lib.reader_position')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
@@ -37,19 +38,6 @@ end
 local function valid_digest(value)
     return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil
 end
-local function current_position_saved(reader)
-    local config=reader.doc_settings
-    if not config then return true end
-    local pointer=config:readSetting('last_xpointer')
-    if pointer~=nil then
-        if not valid_pointer(pointer) then return false end
-        local ok,found=pcall(reader.document.isXPointerInDocument,reader.document,pointer)
-        return ok and found==true
-    end
-    local percent=config:readSetting('last_percent')
-    return type(percent)=='number' and percent>=0 and percent<=1
-end
-
 local function matches_document(document,entry)
     local identity=Identity.read_document(document,entry.book_id)
     return type(entry.file_id)=='string' and #entry.file_id==64
@@ -337,15 +325,14 @@ local function open(host,book,id,view,view_current,detail)
             proof.render_sha256=value.render_sha256
             -- The same file can also be read outside this shortcut. Keep its
             -- current KOReader position whenever that position is usable.
-            if not alternate and current_position_saved(reader) then return end
+            if not alternate and Position.has_saved_rolling_position(reader)~=false then return end
             local xpointer=pointer.xpointer
             local ok,found=pcall(document.isXPointerInDocument,document,xpointer)
-            local position=require('weread.lib.reader_position')
-            if ok and found and position.goto_xpointer(reader,xpointer) then
+            if ok and found and Position.goto_xpointer(reader,xpointer) then
                 local reader_view=reader.view
                 local get_height=active.progress_sync and active.progress_sync.get_viewport_height
-                local frame=position.snapshot(document,reader_view and reader_view.view_mode,get_height and get_height())
-                if position.contains_anchor(document,frame,xpointer) then
+                local frame=Position.snapshot(document,reader_view and reader_view.view_mode,get_height and get_height())
+                if Position.contains_anchor(document,frame,xpointer) then
                     if value.resume_pending then
                         -- KOReader can update timestamps while opening a file.
                         -- Wait for the ordinary ReaderReady proof of the new copy.

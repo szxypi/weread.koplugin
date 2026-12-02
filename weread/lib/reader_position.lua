@@ -19,6 +19,26 @@ local function ratio(value, total)
     return math.max(0, math.min(1, value / total))
 end
 
+-- KOReader uses a saved XPointer first and a legacy percentage second.
+-- nil means the native state could not be checked.
+function Position.has_saved_rolling_position(ui)
+    local config = ui and ui.doc_settings
+    if not config or type(config.readSetting) ~= "function" then return nil end
+    local ok, pointer = pcall(config.readSetting, config, "last_xpointer")
+    if not ok then return nil end
+    if pointer then
+        if type(pointer) ~= "string" or #pointer == 0 or #pointer > 4096 or pointer:find("[%z%c]") then return false end
+        local document = ui.document
+        if not document or type(document.isXPointerInDocument) ~= "function" then return nil end
+        local checked, found = pcall(document.isXPointerInDocument, document, pointer)
+        if checked and type(found) == "boolean" then return found end
+        return nil
+    end
+    local read_percent, percent = pcall(config.readSetting, config, "last_percent")
+    if not read_percent then return nil end
+    return type(percent) == "number" and percent >= 0 and percent <= 1
+end
+
 function Position.fraction(document, footer, view_mode)
     if not document then return nil end
     local function page_fraction()

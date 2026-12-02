@@ -568,7 +568,36 @@ if offline and (restart=='restart' or restart=='restart-selection' or restart=='
 end
 if offline then
     local file=assert(io.open(evidence..'/cached-resume-checkpoint.json','rb'));local expected=json.decode(file:read('*a'));file:close()
+    local without_page_data=os.getenv('WEREAD_TEST_DROP_PAGE_DATA')=='1'
+    if without_page_data then
+        local saved=assert(require('weread.ui.read_resume').from_book(book(host),host.library_db:accountKey()))
+        assert(expected.page>1 and require('weread.ui.read_resume').same_position(saved,expected.source),
+            'fixture has no saved source position away from the first page')
+        local DocSettings=require('docsettings')
+        local prefs=DocSettings:open(expected.file)
+        assert(prefs:readSetting('last_xpointer'),'fixture has no saved KOReader page to remove')
+        assert(expected.file:sub(1,#home+1)==home..'/','page fixture escaped its isolated profile')
+        prefs:purge(nil,{doc_settings=true})
+        local cleared=DocSettings:open(expected.file)
+        assert(not cleared:readSetting('last_xpointer') and not cleared:readSetting('last_percent'),
+            'the test could not remove the saved KOReader page')
+    end
     local reader=read_from_shelf(expected.file)
+    if without_page_data then
+        assert(not reader.doc_settings:readSetting('last_xpointer') and not reader.doc_settings:readSetting('last_percent'),
+            'the reader loaded a saved KOReader page')
+        pump(function() return not reader.weread._read_resume_active end)
+        assert(reader.document:isXPointerInCurrentPage(expected.xpointer) and reader:getCurrentPage()==expected.page,
+            'removing the KOReader page lost the cached book’s last text position')
+        assert(require('weread.ui.read_resume').same_position(ready(reader),expected.source),
+            'recovered page lost the exact original text offset')
+        close_reader()
+        assert(require('docsettings'):open(expected.file):readSetting('last_xpointer'),'the recovered page was not saved')
+        file=assert(io.open(evidence..'/cached-resume-no-page-data.json','wb'))
+        assert(file:write(json.encode({exact_offset=true,page=expected.page,native_page_saved=true})));assert(file:close())
+        print('PASS: cached EPUB restores the original text position without KOReader page data; zero HTTP')
+        os.exit(0)
+    end
     local crash_stage=os.getenv('WEREAD_OFFLINE_CHECKPOINT_STAGE')
     if crash_stage then
         dofile(debug.getinfo(1,'S').source:match('^@(.*/)')..'offline_reading_checkpoint_smoke.lua')(
@@ -1558,7 +1587,22 @@ if os.getenv('WEREAD_TEST_CACHE_CLEANUP')=='1' then
 end
 UI:forceRePaint();Device.screen:shot(evidence..'/cached-resume-full.png')
 local checkpoint={file=full,page=reader:getCurrentPage(),xpointer=bound.xpointer,chapter_uid='4'}
+if os.getenv('WEREAD_TEST_RESUME_WITHOUT_PAGE_DATA')=='1' then
+    pump(function() return current.progress_sync.local_position and not current.progress_sync.file_resume end)
+    offline=true
+    reader.rolling:onGotoViewRel(-1)
+    assert(reader:getCurrentPage()<checkpoint.page,'the offline page turn did not move')
+    checkpoint.page,checkpoint.xpointer=reader:getCurrentPage(),reader.document:getXPointer()
+    checkpoint.source=ready(reader)
+    checkpoint.chapter_uid=checkpoint.source.chapter_uid
+end
 local file=assert(io.open(evidence..'/cached-resume-checkpoint.json','wb'));assert(file:write(json.encode(checkpoint)));file:close()
 close_reader()
+if checkpoint.source then
+    local fresh=assert(FM.instance.weread)
+    local Resume=require('weread.ui.read_resume')
+    assert(Resume.same_position(Resume.from_book(book(fresh),fresh.library_db:accountKey()),checkpoint.source),
+        'closing after an offline page turn did not save its original text position')
+end
 file=assert(io.open(evidence..'/cached-resume-result.json','wb'));assert(file:write(json.encode(report)));file:close()
 print('PASS: plugin cached chapter selection prefers local intent; six-chapter full download -> bound native navigation')

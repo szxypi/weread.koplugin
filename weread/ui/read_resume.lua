@@ -1,8 +1,9 @@
--- Transfer a local original-text point between different EPUB packages.
+-- Restore a local original-text point in a cached EPUB.
 -- Only bound metadata is read here; the existing navigator verifies raw bytes
 -- in its independent worker before touching the native document.
 local Access=require('weread.lib.read_access')
 local Context=require('weread.lib.source_context')
+local Position=require('weread.lib.reader_position')
 local Reading=require('weread.ui.book_reading')
 local Source=require('weread.lib.position_source')
 local _=require('weread.lib.plugin_util').tr
@@ -43,7 +44,7 @@ function M.same_position(left,right)
     return true
 end
 
-function M.bind(document,position,view,owner,frame,recreated)
+function M.bind(document,position,view,owner,frame,restore_without_view)
     position=M.position(position,type(position)=='table' and position.book_id)
     if not position then return nil,'position_unavailable' end
     local snapshot=Source.document_metadata(document,position.book_id,position.chapter_uid)
@@ -52,7 +53,7 @@ function M.bind(document,position,view,owner,frame,recreated)
     if record.raw_sha256~=position.raw_sha256 or Source.coordinate_basis(record.format)~=position.basis then return nil,'source_changed' end
     if record.file_id==position.file_id then
         if record.book_version~=position.book_version or record.render_path~=position.render_path
-            or not recreated and not require('weread.lib.source_view').matches(view,frame,owner,position) then return nil,'same_file' end
+            or not restore_without_view and not require('weread.lib.source_view').matches(view,frame,owner,position) then return nil,'same_file' end
     end
     local target={};for _i,key in ipairs(fields) do target[key]=position[key] end
     target.file_id,target.render_path,target.book_version=record.file_id,record.render_path,record.book_version
@@ -200,14 +201,15 @@ function M.open(host,path,book,dispatch,is_target_current,options)
                 or tostring(next_host:detectWeReadBook() or '')~=id or sync.chapter_navigation_generation~=0
                 or sync.pending_jump or sync.verified or next_host.cloud_source_request then return false end
             if not position then return remember_chapter(next_host,doc,id,selected_uid) end
-            local viewport=view and sync._viewport and sync:_viewport(doc)
             local recreated=options and (options.position~=nil or options.recreated_chapter_uid==position.chapter_uid)
-            local target,reason=M.bind(doc,position,view,owner,viewport,recreated)
+            local restore_without_view=recreated or Position.has_saved_rolling_position(reader)==false
+            local viewport=not restore_without_view and view and sync._viewport and sync:_viewport(doc)
+            local target,reason=M.bind(doc,position,view,owner,viewport,restore_without_view)
             if selected_uid and not target then return remember_chapter(next_host,doc,id,selected_uid) end
             if not target and reason~='source_changed' then return false end
             local selection_matches=selected_uid~=nil and target and target.chapter_uid==selected_uid
             local started,frame=pcall(sync.begin_file_resume,sync,{
-                preserve_unmapped_source=not selection_matches and target~=nil and recreated==true,
+                preserve_unmapped_source=not selection_matches and target~=nil and restore_without_view,
                 allow_missing_catalog=selection_matches,allow_missing_weights=selection_matches,
             })
             if not started or not frame then notify(next_host);return false end

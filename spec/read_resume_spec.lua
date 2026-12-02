@@ -105,8 +105,8 @@ local function hosts(live,selected_book)
         get_book=function() return copy(selected_book or book) end}
     local parent={settings=settings,library_db={accountKey=function() return state.owner end},ui={},_reader_session_gen=0}
     local child={settings=settings,library_db=parent.library_db,ui={document=doc},_reader_session_gen=1,source_navigation={job={}}}
-    child.progress_sync={navigation_generation=0,chapter_navigation_generation=0,verified=false,begin_file_resume=function()
-        state.started=state.started+1;return state
+    child.progress_sync={navigation_generation=0,chapter_navigation_generation=0,verified=false,begin_file_resume=function(_,options)
+        state.started=state.started+1;state.resume_options=options;return state
     end,finish_file_resume=function(_self,frame,applied)
         expect(frame==state,'wrong transition frame finished');state.finished=state.finished+1;state.applied=applied;return true
     end}
@@ -131,6 +131,29 @@ expect(state.callback(reader) and state.started==1 and state.target.file_id==new
 expect(not state.callback(reader),'one-use callback replayed')
 state.finish(state.target)
 expect(state.finished==1 and state.applied and not child._read_resume_active,'completed navigation was not finalized')
+for _,case in ipairs({'missing','invalid','native','legacy','unavailable','read_error','foreign','changed_source'}) do
+    local point=fixture('web_xhtml',8,'new')
+    local saved={book_id=id,recent_read_account=case=='foreign' and 'other' or 'owner',
+        last_local_position={book_id=id,chapter_uid=uid,source_position=point}}
+    if case=='changed_source' then point.raw_sha256=string.rep('d',64) end
+    parent,child,state,dispatch,reader=hosts(false,saved)
+    if case~='unavailable' then
+        reader.doc_settings={readSetting=function(_,key)
+            if case=='read_error' then error('could not read KOReader settings') end
+            if key=='last_xpointer' and (case=='native' or case=='invalid') then return '/stored/pointer' end
+            if key=='last_percent' and case=='legacy' then return 0 end
+        end}
+        function reader.document:isXPointerInDocument() return case=='native' end
+    end
+    expect(Resume.open(parent,'/new.epub',saved,dispatch) and state.opens==1,'same-file open failed: '..case)
+    if state.callback then state.callback(reader) end
+    if case=='missing' or case=='invalid' then
+        expect(Resume.same_position(state.target,point) and state.resume_options.preserve_unmapped_source,
+            'missing native page did not use the account’s saved source position: '..case)
+    else
+        expect(not state.target,'same-file recovery overrode the native page or used invalid source data: '..case)
+    end
+end
 for _i,change in ipairs({'account','epoch','path','book','remote_intent','verified','generation','bad_reader','expired','superseded','cancelled'}) do
     parent,child,state,dispatch,reader=hosts();Resume.open(parent,'/new.epub',book,dispatch)
     local callback=state.callback

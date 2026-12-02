@@ -102,6 +102,8 @@ def main():
     parser.add_argument('--prefetch-condition',choices=('expired','promoted-expired','promoted-recovery','promoted-success','large-id','identity-conflict','identity-change','rate','stale','account','auth-race','before-commit','suspend','auto-renew','auto-reader','auto-style','auto-txt','auto-repeat','auto-cancel','auto-manual','auto-changed','auto-catalog-cancel','saved-copies'),help='Check background chapter failure and selection ownership')
     parser.add_argument('--content-format',choices=('epub','txt'),default='epub')
     parser.add_argument('--resume-handoff',action='store_true',help='Check exact reading transfer from a chapter to the full EPUB')
+    parser.add_argument('--resume-without-page-data',action='store_true',
+                        help='Reopen a cached book offline after removing its KOReader reading position')
     parser.add_argument('--process-loss', choices=('before-state-commit','before-dispatch','after-apply','before-readback'),
                         help='SIGKILL the entire isolated reader at an upload boundary, then reopen twice')
     parser.add_argument('--process-loss-kind', choices=('periodic','manual','close'), default='periodic',
@@ -208,6 +210,9 @@ def main():
         parser.error('--prefetch-condition large-id requires the ordinary EPUB fixture')
     if args.resume_handoff and not args.cached_resume:
         parser.error('--resume-handoff requires --cached-resume')
+    if args.resume_without_page_data and (not args.cached_resume or args.process_loss or args.cb_highlight_edit
+                                         or args.combined_unweighted or args.download_interruption):
+        parser.error('--resume-without-page-data requires --cached-resume with its own reopen')
     if args.process_loss and (not args.reading_flow or any((args.offline_progress, args.progress_response,
             args.progress_confirmation, args.source_upload, args.source_recovery, args.progress_recovery,
             args.recovery_save_retry, args.shelf_membership_write, args.finish_change, args.selection_thought, args.owner_roundtrip,
@@ -291,6 +296,8 @@ def main():
     environment['WEREAD_TEST_CONTENT_FORMAT']=args.content_format
     if args.resume_handoff:
         environment['WEREAD_TEST_RESUME_HANDOFF']='1'
+    if args.resume_without_page_data:
+        environment['WEREAD_TEST_RESUME_WITHOUT_PAGE_DATA']='1'
     server.progress[target_book_id] = dict(chapterUid=starting_chapter, chapterIdx=starting_chapter,
                                            chapterOffset=120, progress=37, summary="合成进度")
     if args.cb_resume:server.progress[CB_READING_ID]=server.progress[target_book_id].copy()
@@ -424,6 +431,14 @@ def main():
                 if args.cached_resume and result.returncode==0:
                     (root/'evidence/cached-resume-offline.json').write_text(json.dumps(dict(
                         result='PASS',fresh_process=True,offline_http_requests=0,progress_or_time_posts=0),indent=2)+'\n')
+                if args.resume_without_page_data and result.returncode==0:
+                    result = subprocess.run(['./luajit', str(REPO / 'spec/koreader' / fixture)], cwd=runtime,
+                        env=dict(environment, WEREAD_READING_REOPEN='1', WEREAD_TEST_DROP_PAGE_DATA='1'),
+                        stdout=log, stderr=subprocess.STDOUT, timeout=120)
+                    assert server.request_totals==before, 'recovery without KOReader page data contacted the mock service'
+                    if result.returncode==0:
+                        recovery=json.loads((root/'evidence/cached-resume-no-page-data.json').read_text())
+                        assert recovery['page']>1 and recovery['exact_offset'] and recovery['native_page_saved']
                 if args.offline_progress and result.returncode == 0:
                     writes_before = server.request_totals[("/web/book/read", "")]
                     result = subprocess.run(["./luajit", str(REPO / "spec/koreader" / fixture)],

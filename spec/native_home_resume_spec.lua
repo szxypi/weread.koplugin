@@ -34,9 +34,12 @@ package.preload['weread.lib.native_direct_cache']=function() return {
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function(doc) return doc.identity end} end
 package.preload['weread.lib.source_context']=function() return {location=function(doc) return doc.location end,
     same_location=function(a,b) return a and b and a.xpointer==b.xpointer end} end
-package.preload['weread.lib.reader_position']=function() return {goto_xpointer=function(reader,value)
+local Position=require('weread.lib.reader_position')
+function Position.goto_xpointer(reader,value)
     reader.at=value;return true
-end,snapshot=function() return {} end,contains_anchor=function() return true end} end
+end
+function Position.snapshot() return {} end
+function Position.contains_anchor() return true end
 package.preload['weread.ui.chapter_links']=function() return {attach=function() end} end
 package.preload['weread.ui.native_direct_reading']=function() return {start=function(host,book,view,options)
     assert(options.cached==true and options.resume_fallback==true)
