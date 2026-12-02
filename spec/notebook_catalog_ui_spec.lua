@@ -40,7 +40,9 @@ local function fixture(saved)
     host.showInfo=function(_self,text) value.notices[#value.notices+1]=text end;host.showOffline=host.showInfo
     host.showInputDialog=function(_self,dialog) UI:show(dialog) end
     host.showList=function(_self,title,items,_empty,options)
-        return {item_table=items,title=title,switchItemTable=function(self,_title,rows) self.item_table=rows end,
+        return {item_table=items,title=title,switchItemTable=function(self,_title,rows,index)
+                self.item_table=rows;self.focus_index=index
+            end,
             onMenuSelect=function(_menu,item)
                 if item.select_enabled~=false then
                     if options.on_choice then options.on_choice(item)
@@ -178,6 +180,38 @@ expect(listed(menu)=='New alpha' and matches==previous_matches+1 and value.write
     'current search and sort were not rebuilt from the refreshed snapshot')
 Search.matches=original_matches
 Catalog.cancel(host)
+do
+    local by_text={schema=1,fetched_at=1000,books={
+        {bookId='900001',title=' Zulu',author=''},
+        {bookId='900002',title='Beta',author='z author'},
+        {bookId='900003',title='alpha',author=' Anna '},
+        {bookId='900004',title='ALPHA',author='ANNA'},
+        {bookId='900005',title='Gamma',author='　'},
+    }}
+    host,value=fixture(by_text);open_catalog(host,value);menu=host._notebook_menu
+    local function sort(group,direction)
+        menu:onMenuSelect(row(menu,'Sort notebooks'));menu._shelf_popup.buttons[group][direction].callback()
+    end
+    menu.getFocusItem=function() return {entry=row(menu,'Beta')} end
+    sort(3,1)
+    expect(listed(menu)=='alpha,ALPHA,Beta,Gamma, Zulu' and menu.item_table[menu.focus_index].notebook_id=='900002',
+        'title sort lost stable ties, case folding or the focused book')
+    sort(3,2);expect(listed(menu)==' Zulu,Gamma,Beta,alpha,ALPHA','descending title sort reversed the equal keys')
+    sort(4,1);expect(listed(menu)=='alpha,ALPHA,Beta, Zulu,Gamma','ascending author sort mishandled blank authors or tied names')
+    sort(4,2);expect(listed(menu)=='Beta,alpha,ALPHA, Zulu,Gamma','descending author sort moved blank authors ahead')
+    menu.getFocusItem=nil
+    search('alpha');sort(3,1)
+    expect(listed(menu)=='alpha,ALPHA' and row(menu,'Search notebooks').mandatory=='alpha'
+        and row(menu,'Sort notebooks').mandatory=='Title A-Z','sorting reset the active notebook search')
+    local stale_sort=row(menu,'Sort notebooks')
+    sort(3,2);stale_sort.callback()
+    expect(not menu._shelf_popup and not value.started and not value.link_checks and value.writes==0,
+        'retired sort control ran or sorting touched online state or storage')
+    row(menu,'Sort notebooks').callback();local choose=menu._shelf_popup.buttons[4][1].callback
+    value.account='different';choose()
+    expect(host._notebook_owner.sort=='title_desc','sort dialog accepted an account switch')
+    Catalog.cancel(host)
+end
 do
     local large={schema=1,fetched_at=1000,books={}}
     for index=1,150 do
@@ -358,9 +392,22 @@ value.complete(value.task())
 local saved_menu=assert(menu._shelf_popup)
 expect(saved_menu.title=='Books with saved notes' and row(saved_menu,'Local book').mandatory=='Local author'
     and row(saved_menu,'Book 900100'),'saved books depended on the cloud catalog')
+local function sort_saved(group,direction)
+    saved_menu:onMenuSelect(row(saved_menu,'Sort notebooks'));assert(saved_menu._shelf_popup).buttons[group][direction].callback()
+end
+local stale_saved=row(saved_menu,'Local book')
+sort_saved(2,1)
+expect(listed(saved_menu)=='Book 900100,Local book','offline notebook books did not sort by title')
+saved_menu:onMenuSelect(stale_saved);expect(not saved_menu._shelf_popup,'old offline result opened after sorting')
+sort_saved(3,2)
+expect(listed(saved_menu)=='Local book,Book 900100' and row(saved_menu,'Sort notebooks').mandatory=='Author Z-A',
+    'offline notebook books put an unknown author first when descending')
 saved_menu:onLeftButtonTap()
 popup=assert(saved_menu._shelf_popup);popup.input='local author';popup.buttons[1][2].callback()
 expect(row(saved_menu,'Local book') and not pcall(row,saved_menu,'Book 900100'),'saved book filter did not match local author')
+sort_saved(2,2)
+expect(listed(saved_menu)=='Local book' and row(saved_menu,'Sort notebooks').mandatory=='Title Z-A',
+    'offline notebook sorting removed the active search')
 saved_menu:onMenuSelect(row(saved_menu,'Local book'))
 popup=assert(saved_menu._shelf_popup)
 expect(#popup.buttons==2 and popup.buttons[2][1].text=='My cloud bookmarks','saved mark types or scope were lost')
@@ -384,13 +431,16 @@ do
     host,value=fixture(snapshot());open_catalog(host,value);menu=host._notebook_menu
     row(menu,'Browse saved notes by book').callback();value.complete(value.task())
     saved_menu=assert(menu._shelf_popup)
+    local unfiltered=saved_menu.item_table
+    local first_book=row(saved_menu,'Book 940001')
     saved_menu:onLeftButtonTap()
     popup=assert(saved_menu._shelf_popup);popup.input='940140';popup.buttons[1][2].callback()
     local late=value.complete
-    expect(host._notebook_owner.context and #saved_menu.item_table==140,'saved-book filter cleared the old list while pending')
+    expect(host._notebook_owner.context and saved_menu.item_table==unfiltered and row(saved_menu,'Book 940001')==first_book,
+        'saved-book filter cleared the old list while pending')
     UI:close(saved_menu);late({flags=string.rep('0',139)..'1'})
     expect(not host._notebook_owner.context and not menu._shelf_popup and not next(UI.pending)
-        and #saved_menu.item_table==140 and not value.link_checks,'closed saved-book view accepted a stale search')
+        and saved_menu.item_table==unfiltered and not value.link_checks,'closed saved-book view accepted a stale search')
     Catalog.cancel(host)
 end
 Notes.open_saved_book=old_open;Saved.with_read_snapshot=old_snapshot

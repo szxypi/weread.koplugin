@@ -28,6 +28,89 @@ if input.mode=='offline_task_range' or input.mode=='offline_task_finish' then
         home,scope,settings,pump,input.mode=='offline_task_finish')
     print('WEREAD_DIRECT_BATCH='..json.encode{ok=true,mode=input.mode,network_blocked=true});os.exit(0)
 end
+if input.mode=='offline_saved_search' then
+    assert(dofile(assert(arg[1])..'/spec/koreader/offline_network_guard.lua')())
+    local Cache=require('weread.lib.native_direct_cache')
+    local Crypto=require('weread.lib.crypto')
+    local Common=require('weread.ui.common')
+    local Reading=require('weread.ui.native_direct_reading')
+    local Util=require('weread.lib.plugin_util')
+    local tr,T=Util.tr,Util.T
+    local id,first_uid,second_uid='76','90071992547409930','90071992547409931'
+    local catalog=Crypto.sha256_hex('saved search without catalog order')
+    local book={book_id=id,title='Synthetic saved book',author='Fixture'}
+    local function current() return true end
+    local function publish(uid,title,body)
+        local chapter={chapterUid=uid,title=title}
+        local raw='<html><body><p>'..body..'</p></body></html>'
+        return assert(Cache.publish(settings,scope.vid,book,chapter,{
+            book_id=id,chapter_uid=uid,book_version=1,missing_images=0,catalog_sha256=catalog,
+            reading_catalog_sha256=catalog,source_sha256=Crypto.sha256_hex(raw),source_raw=raw,
+            source_channel='eink',coordinate_source_authoritative=false,xhtml=raw,css='',assets={},
+        },current))
+    end
+    local first=publish(first_uid,'Repeated title','First saved copy')
+    local first_copy=publish(first_uid,'Repeated title','Separate saved copy')
+    local second=publish(second_uid,'Repeated title','Separate chapter with the same title')
+    publish('97','Unique title','Standalone saved chapter')
+    local rows=assert(Cache.list(settings,scope.vid,id,current))
+    assert(#rows==4 and first.path~=first_copy.path)
+    for _,row in ipairs(rows) do assert(not row.catalog_order) end
+    settings.get=function(_,key,default) if key=='account' then return {user_vid=scope.vid} end return default end
+    local host={settings=settings,client=require('weread.lib.client'):new(settings),_book_detail_view={},
+        showBusy=Common.showBusy,closeBusy=Common.closeBusy,showList=Common.showList,refreshUI=function() end,
+        showInputDialog=Common.showInputDialog,showInfo=function(self,message) self.notice=message end,
+        isNetworkConnected=function() return false end,openFile=function(self,path) self.opened=path end}
+    G_reader_settings:saveSetting('items_per_page',1)
+    assert(Reading.start(host,book,host._book_detail_view,{cached=true}))
+    pump(function() return host.notice or host._native_direct_reading and host._native_direct_reading.menu end)
+    local menu=assert(host._native_direct_reading.menu,host.notice)
+    assert(menu.title==tr('Saved E-Ink chapters') and menu.title_bar.left_icon=='appbar.search')
+    assert(menu.item_table[4].text:find('Unique title',1,true)
+        and not menu.item_table[4].text:find(T(tr('Chapter ID %1'),'97'),1,true),'unique title got an ID label')
+    menu:onGotoPage(3)
+    local previous_page=menu.page
+    local previous=menu.item_table[3]
+    local function search(query)
+        menu:onLeftButtonTap()
+        local dialog=assert(menu._shelf_popup)
+        if query=='' then dialog.buttons[1][1].callback()
+        else dialog:setInputText(query);dialog.buttons[1][2].callback() end
+        assert(not menu._shelf_popup)
+    end
+    search('ＴＩＴＬＥ repeated')
+    assert(#menu.item_table==3 and menu.page==1 and menu.subtitle:find('ＴＩＴＬＥ repeated',1,true))
+    local first_id,second_id=T(tr('Chapter ID %1'),first_uid),T(tr('Chapter ID %1'),second_uid)
+    assert(menu.item_table[1].text:find(first_id,1,true) and menu.item_table[2].text:find(first_id,1,true)
+        and menu.item_table[3].text:find(second_id,1,true),'the unnumbered, same-title chapters are indistinguishable')
+    assert(menu.item_table[1].text:find(T(tr('Copy %1'),'1'),1,true)
+        and menu.item_table[2].text:find(T(tr('Copy %1'),'2'),1,true),'the copies lost their individual labels')
+    menu:onMenuChoice(previous)
+    assert(not host.opened and not host._native_direct_worker.job,'a stale search row opened a copy')
+    search('Title unavailable in this list')
+    assert(#menu.item_table==1 and menu.item_table[1].text==tr('No matching chapters.')
+        and menu.item_table[1].select_enabled==false)
+    search('')
+    assert(menu.page==previous_page and #menu.item_table==4,'clearing the filter lost the previous page')
+    search(second_uid)
+    assert(#menu.item_table==1 and menu.item_table[1].text:find(second_id,1,true))
+    local file=assert(io.open(second.path,'ab'));assert(file:write('deliberate fixture corruption'));assert(file:close())
+    menu:onMenuSelect(menu.item_table[1])
+    pump(function() return host.notice or host.opened end)
+    assert(not host.opened and host.notice==tr('The saved E-Ink chapter is damaged or has changed. The file was kept.'))
+    assert(require('libs/libkoreader-lfs').attributes(second.path,'mode')=='file','the failed selection removed its file')
+    host.notice=nil
+    search('Repeated title')
+    local function path_for_row(index)
+        return assert(Cache.open(settings,scope.vid,id,rows[index],current)).path
+    end
+    local target=path_for_row(2)
+    assert(target==first.path or target==first_copy.path)
+    menu:onGotoPage(2);menu:onMenuSelect(menu.item_table[2])
+    pump(function() return host.notice or host.opened end)
+    assert(host.opened==target,'filtered selection opened the wrong saved copy')
+    print('WEREAD_DIRECT_BATCH='..json.encode{ok=true,mode=input.mode,network_blocked=true});os.exit(0)
+end
 if input.mode=='publication_sync' then
     assert(dofile(assert(arg[1])..'/spec/koreader/offline_network_guard.lua')())
     local cache,crypto=require('weread.lib.native_direct_cache'),require('weread.lib.crypto')

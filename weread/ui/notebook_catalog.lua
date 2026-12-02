@@ -71,19 +71,29 @@ local function search_dialog(host,menu,view,is_current,submit)
     }}}
     Popup.show(menu,dialog,function(widget) host:showInputDialog(widget) end)
 end
-local function sort_by_count(books)
-    local order,totals={},{}
+local sort_labels={original='Original order',count='Most notes first',
+    title_asc='Title A-Z',title_desc='Title Z-A',author_asc='Author A-Z',author_desc='Author Z-A'}
+local sort_fields={title_asc='title',title_desc='title',author_asc='author',author_desc='author'}
+local function sort_books(books,mode,normalize)
+    local order,values={},{}
+    local field=sort_fields[mode]
+    local descending=mode=='count' or mode=='title_desc' or mode=='author_desc'
     for index,book in ipairs(books) do
         order[index]=index
-        if book.noteCount~=nil and book.reviewCount~=nil and book.bookmarkCount~=nil then
-            totals[index]=book.noteCount+book.reviewCount+book.bookmarkCount
+        if field then
+            local value=Query.trim(book[field])
+            if value~='' then values[index]=normalize(value) end
+        elseif book.noteCount~=nil and book.reviewCount~=nil and book.bookmarkCount~=nil then
+            values[index]=book.noteCount+book.reviewCount+book.bookmarkCount
         end
     end
     table.sort(order,function(a,b)
-        local left,right=totals[a],totals[b]
+        local left,right=values[a],values[b]
         if left==right then return a<b end
         if left==nil then return false end
-        return right==nil or left>right
+        if right==nil then return true end
+        if descending then return left>right end
+        return left<right
     end)
     for index,original in ipairs(order) do order[index]=books[original] end
     return order
@@ -120,13 +130,14 @@ local function ordered_books(view)
                 if Search.matches(book,view.needle,view.terms,cache.normalize) then books[#books+1]=book end
             end
         end
-        cache.needle,cache.original,cache.by_count=view.needle,books,nil
+        cache.needle,cache.original,cache.sorted_mode,cache.sorted=view.needle,books,nil,nil
     end
-    if view.sort=='count' then
-        if not cache.by_count then cache.by_count=sort_by_count(cache.original) end
-        return cache.by_count
+    if view.sort=='original' then return cache.original end
+    if cache.sorted_mode~=view.sort then
+        cache.sorted=sort_books(cache.original,view.sort,cache.normalize)
+        cache.sorted_mode=view.sort
     end
-    return cache.original
+    return cache.sorted
 end
 local function submit_search(host,owner,view,menu,valid,update,query)
     if not valid() then return end
@@ -163,7 +174,7 @@ local function submit_search(host,owner,view,menu,valid,update,query)
         for index,book in ipairs(snapshot.books) do
             if flags:byte(index)==49 then matches[#matches+1]=book end
         end
-        cache.needle,cache.original,cache.by_count=needle,matches,nil
+        cache.needle,cache.original,cache.sorted_mode,cache.sorted=needle,matches,nil,nil
         view.search,view.needle,view.terms=query,needle,terms
         update()
     end
@@ -189,18 +200,46 @@ local function submit_search(host,owner,view,menu,valid,update,query)
     end,complete)
     if not started or not running then complete() end
 end
-local function sort_dialog(host,owner)
-    local dialog
-    local function choice(label,sort)
-        return {text=_(label)..(owner.sort==sort and ' ✓' or ''),callback=function()
-            if not current(host,owner) or not Popup.current(owner.menu,dialog) then return end
-            owner.sort=sort;Popup.close(owner.menu);render(host,owner)
-        end}
+local function replace_rows(menu,items,position)
+    local index
+    if position then
+        index=position.sort_index
+        if position.book_id then
+            for i,item in ipairs(items) do
+                if item.notebook_id==position.book_id then index=i;break end
+            end
+        end
+        menu.itemnumber=index
     end
-    dialog=require('ui/widget/buttondialog'):new{title=_('Sort notebooks'),buttons={
-        {choice('Original order','original')},{choice('Most notes first','count')},
-    }}
-    Popup.show(owner.menu,dialog)
+    menu:switchItemTable(nil,items,index)
+end
+local function sort_row(view,index,valid,update,include_count)
+    local item={text=_('Sort notebooks'),mandatory=_(sort_labels[view.sort])}
+    item.callback=function()
+        local menu=view.menu
+        local function active() return valid() and menu.item_table[index]==item end
+        if not active() or menu._shelf_popup then return end
+        local focused=menu.getFocusItem and menu:getFocusItem()
+        local entry=focused and focused.entry
+        local position={sort_index=index,book_id=entry and entry.notebook_id}
+        local dialog
+        local function choice(mode)
+            return {text=_(sort_labels[mode])..(view.sort==mode and ' ✓' or ''),callback=function()
+                if not active() or not Popup.current(menu,dialog) then return end
+                local changed=view.sort~=mode
+                view.sort=mode
+                Popup.close(menu)
+                if changed then update(position) end
+            end}
+        end
+        local buttons={{choice('original')}}
+        if include_count then buttons[#buttons+1]={choice('count')} end
+        buttons[#buttons+1]={choice('title_asc'),choice('title_desc')}
+        buttons[#buttons+1]={choice('author_asc'),choice('author_desc')}
+        dialog=require('ui/widget/buttondialog'):new{title=_('Sort notebooks'),buttons=buttons}
+        Popup.show(menu,dialog)
+    end
+    return item
 end
 local function open_book(host,owner,book,saved_menu)
     local parent=saved_menu or owner.menu
@@ -249,14 +288,18 @@ local function show_saved_books(host,owner,books)
     local menu,visible
     local view={value={books=books},sort='original'}
     local function valid() return menu and current(host,owner) and Popup.current(owner.menu,menu) and not menu._shelf_closed end
-    local function items()
+    local items
+    local function redraw(position)
+        Popup.redraw(menu,function() if valid() then replace_rows(menu,items(),position) end end)
+    end
+    items=function()
         visible=ordered_books(view)
-        local rows={}
+        local rows={sort_row(view,1,valid,redraw)}
         for index,book in ipairs(visible) do
-            rows[index]={text=book.title,mandatory=book.author,notebook_id=book.bookId,notebook_index=index}
+            rows[index+1]={text=book.title,mandatory=book.author,notebook_id=book.bookId,notebook_index=index+1}
         end
-        if #rows==0 then
-            rows[1]={text=_(view.needle and 'No matching notebooks.' or 'No books with saved notes.'),select_enabled=false}
+        if #visible==0 then
+            rows[2]={text=_(view.needle and 'No matching notebooks.' or 'No books with saved notes.'),select_enabled=false}
         end
         return rows
     end
@@ -268,18 +311,19 @@ local function show_saved_books(host,owner,books)
             local index=item.notebook_index
             if valid() and index and menu.item_table[index]==item then
                 require('weread.ui.my_cloud_marks').cancel_saved(host,menu)
-                open_book(host,owner,visible[index],menu)
+                open_book(host,owner,visible[index-1],menu)
+            elseif item.callback then
+                item.callback()
             end
         end,
     })
     if not menu then return end
+    view.menu=menu
     menu.onLeftButtonTap=function()
         if valid() then
             require('weread.ui.my_cloud_marks').cancel_saved(host,menu)
             search_dialog(host,menu,view,valid,function(query)
-                submit_search(host,owner,view,menu,valid,function()
-                    Popup.redraw(menu,function() if valid() then menu:switchItemTable(nil,items()) end end)
-                end,query)
+                submit_search(host,owner,view,menu,valid,redraw,query)
             end)
         end
         return true
@@ -330,7 +374,7 @@ local function browse_saved(host,owner)
     if not started or not active then stop(host,owner);failed() end
 end
 
-render=function(host,owner)
+render=function(host,owner,position)
     local function valid() return current(host,owner) end
     if not valid() then return end
     Popup.redraw(owner.menu,function()
@@ -392,9 +436,7 @@ render=function(host,owner)
                     search_dialog(host,owner.menu,owner,valid,search)
                 end
             end}
-            items[#items+1]={text=_('Sort notebooks'),mandatory=_(owner.sort=='count' and 'Most notes first' or 'Original order'),callback=function()
-                if current(host,owner) then sort_dialog(host,owner) end
-            end}
+            items[#items+1]=sort_row(owner,#items+1,valid,function(at) render(host,owner,at) end,true)
             local stamp=owner.value.fetched_at
             local date=stamp<=4102444800 and os.date('%Y-%m-%d %H:%M',stamp) or _('Time unavailable')
             items[#items+1]={text=_('Saved notebooks'),mandatory=date,select_enabled=false}
@@ -407,7 +449,7 @@ render=function(host,owner)
             if #books==0 then items[#items+1]={text=_(owner.needle and 'No matching notebooks.' or 'No notebooks yet.'),select_enabled=false} end
         else items[#items+1]={text=_('No saved notebooks. Refresh while online.'),select_enabled=false} end
         owner.visible_books,owner.book_offset=books,book_offset
-        owner.menu:switchItemTable(nil,items)
+        replace_rows(owner.menu,items,position)
     end)
 end
 refresh=function(host,owner,automatic)

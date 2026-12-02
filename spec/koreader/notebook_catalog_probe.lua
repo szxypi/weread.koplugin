@@ -307,6 +307,33 @@ local ok,reason=pcall(function()
         count=count+1
     end end
     assert(count==#expected.books and counters[0]==request_count);UI:forceRePaint()
+    if synthetic then
+        local Search=require('weread.lib.shelf_search')
+        local fold=Search.cached_fold()
+        for _,case in ipairs({{3,1,'title','title_asc'},{3,2,'title','title_desc'},
+                {4,1,'author','author_asc'},{4,2,'author','author_desc'}}) do
+            menu:onMenuSelect(item('Sort notebooks'));sort=assert(menu._shelf_popup)
+            sort.buttons[case[1]][case[2]].callback();tick()
+            assert(owner.sort==case[4] and item('Sort notebooks').mandatory==tr(
+                (case[3]=='title' and 'Title ' or 'Author ')..(case[2]==1 and 'A-Z' or 'Z-A')))
+            local previous,order
+            local sorted_count=0
+            for _,sorted_row in ipairs(menu.item_table) do
+                if sorted_row.notebook_id then
+                    local value=by_id[sorted_row.notebook_id]
+                    local key=fold(value.book[case[3]])
+                    if key==previous then assert(order<value.index,'same notebook sort key changed order')
+                    elseif previous then
+                        assert(case[2]==1 and previous<key or case[2]==2 and previous>key,'notebook sort direction changed')
+                    end
+                    previous,order=key,value.index
+                    sorted_count=sorted_count+1
+                end
+            end
+            assert(sorted_count==#expected.books and counters[0]==request_count)
+            UI:forceRePaint()
+        end
+    end
     menu:onMenuSelect(item('Sort notebooks'));sort=assert(menu._shelf_popup)
     sort.buttons[1][1].callback();tick();assert(owner.sort=='original')
     local original={};for _,row_item in ipairs(menu.item_table) do if row_item.notebook_id then original[#original+1]=row_item.notebook_id end end

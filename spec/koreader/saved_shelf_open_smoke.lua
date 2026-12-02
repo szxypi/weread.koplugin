@@ -175,7 +175,7 @@ return function(host)
 
     do
         local request,authenticate=host.client.request,host.client.shelf_authentication
-        local connected,offline=host.isNetworkConnected,host.showOffline
+        local connected,link,offline=host.isNetworkConnected,host.isNetworkLinkAvailable,host.showOffline
         local info,transient=host.showInfo,host.showTransientInfo
         local cache_shelf=db.cacheShelf
         local original_page,original_books,original_groups=shelf.page,shelf.books,host.shelf_groups
@@ -190,6 +190,7 @@ return function(host)
         host.showTransientInfo=host.showInfo
         db.cacheShelf=function() error('failed refresh replaced the saved bookshelf') end
         host.isNetworkConnected=function() return true end
+        host.isNetworkLinkAvailable=host.isNetworkConnected
         for _,failure in ipairs({429,503}) do
             status=failure;message=nil
             shelf.on_refresh()
@@ -201,13 +202,19 @@ return function(host)
             assert(message and (failure~=429 or message==tr('WeRead is limiting requests. Please try again later.')))
         end
         host.isNetworkConnected=function() return false end
+        host.isNetworkLinkAvailable=host.isNetworkConnected
         host.client.shelf_authentication=function() error('offline refresh tried to authenticate') end
         host.showOffline=function(_,label) message=label end
         message=nil;shelf.on_refresh()
-        assert(not host.shelf_refreshing and host.shelf_view==shelf
-            and message==tr('Connect to Wi-Fi to refresh. The current list is still available.'))
+        local refreshed=assert(host.shelf_view)
+        assert(not host.shelf_refreshing and not host.busy_message and not message
+            and refreshed~=shelf and refreshed.page==original_page and refreshed.keyword=='合成离线书架'
+            and refreshed.group_keys[1]=='archive:30' and refreshed:getFocusedBookId()=='710016'
+            and #refreshed.books==#original_books and host.shelf_groups==original_groups,
+            'offline refresh did not rebuild the same local shelf view')
+        shelf=refreshed
         local log=assert(io.open(attempts,'r'));assert(log:read('*a')=='/shelf/sync\n/shelf/sync\nweb_shelf\n');assert(log:close())
-        host.isNetworkConnected,host.showOffline=connected,offline
+        host.isNetworkConnected,host.isNetworkLinkAvailable,host.showOffline=connected,link,offline
         host.client.request,host.client.shelf_authentication=request,authenticate
         host.showInfo,host.showTransientInfo=info,transient
         db.cacheShelf=cache_shelf

@@ -4,6 +4,9 @@ local CacheUI=require('weread.ui.discovery_cache')
 local Navigation=require('weread.ui.bookstore_navigation')
 local Popup=require('weread.ui.shelf_popup')
 local Scope=require('weread.ui.page_scope')
+local Search=require('weread.lib.shelf_search')
+local Query=require('weread.lib.search_query')
+local SearchText=require('weread.lib.utf8_text')
 local UI=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
@@ -49,41 +52,119 @@ local function read(host,source,current,prompt,load,done)
     return true
 end
 
-local function show(host,owner,scope,items)
+local function show(host,owner,scope,items,position)
     if not scope() then return end
     if #items==0 then host:showInfo(_('No saved searches yet. Search online to save results.'));return end
-    local menu
+    local menu,rows,confirmation
+    local query=position and position.query or ''
+    local unfiltered=position and position.unfiltered
+    local normalize=Search.cached_fold(Cache.MAX_QUERIES)
     local function current()
         return not host._weread_suspended and host._discovery_menu==menu and scope() and Popup.current(owner,menu)
     end
-    local rows={}
-    for _index,entry in ipairs(items) do
-        local keyword=entry.keyword
-        local text=entry.source_kind=='public' and T(_('Public search: %1'),keyword) or keyword
-        rows[#rows+1]={text=text,saved_entry=entry,callback=function()
-            if not current() or host.saved_searches_job then return end
-            local query={kind='search',keyword=keyword,source_kind=entry.source_kind}
-            local account=host.library_db:accountKey()
-            read(host,menu,current,'Opening saved search results…\nTap or press a key to cancel.',function()
-                return {value=CacheUI.read(host,query,0)}
-            end,function(result)
-                local value=type(result)=='table' and result.value
-                if type(value)~='table' or value.account~=account or value.cached~=true or value.kind~='search'
-                    or value.keyword~=keyword or value.source_kind~=query.source_kind or value.cursor~=0
-                    or type(value.books)~='table' or type(value.history)~='table' then
-                    host:showInfo(_('This saved search is no longer available. Search again to refresh it.'));return
-                end
-                Popup.close(owner)
-                Navigation.show(host,value)
-            end)
-        end}
+    local function ready()
+        return current() and not menu._shelf_popup and not host.saved_searches_job and not confirmation
     end
-    menu=host:showList(_('Saved searches'),rows,nil,{subtitle=_('Hold a search to remove its saved results')})
+    local function list_anchor(row)
+        local index
+        if row then index=row.index
+        else
+            local focus=menu:getFocusItem()
+            index=focus and focus.idx or menu:getFirstVisibleItemIndex()
+            row=menu.item_table[index]
+        end
+        return {index=index,key=row and row.saved_entry and row.saved_entry.key}
+    end
+    local function list_position(row)
+        local anchor=list_anchor(row)
+        anchor.query,anchor.unfiltered=query,unfiltered
+        return anchor
+    end
+    local function subtitle()
+        return query~='' and T(_('Filter: %1'),query) or _('Hold a search to remove its saved results')
+    end
+    local function selected_index(target,visible)
+        if not target then return 1 end
+        if target.key then
+            for index,row in ipairs(visible) do
+                if row.saved_entry and row.saved_entry.key==target.key then return index end
+            end
+        end
+        return math.min(target.index,#visible)
+    end
+    local function open_result(row)
+        if not ready() or rows[row.index]~=row then return end
+        local entry=row.saved_entry
+        local request={kind='search',keyword=entry.keyword,source_kind=entry.source_kind}
+        local account=host.library_db:accountKey()
+        read(host,menu,current,'Opening saved search results…\nTap or press a key to cancel.',function()
+            return {value=CacheUI.read(host,request,0)}
+        end,function(result)
+            local value=type(result)=='table' and result.value
+            if type(value)~='table' or value.account~=account or value.cached~=true or value.kind~='search'
+                or value.keyword~=entry.keyword or value.source_kind~=request.source_kind or value.cursor~=0
+                or type(value.books)~='table' or type(value.history)~='table' then
+                host:showInfo(_('This saved search is no longer available. Search again to refresh it.'));return
+            end
+            local resume=list_position(row)
+            Popup.close(owner)
+            Navigation.show(host,value,owner,nil,nil,function()
+                return M.open(host,nil,resume)
+            end)
+        end)
+    end
+    local function make_rows()
+        local visible={}
+        local needle=Search.prepare(query)
+        local terms=Search.terms(needle)
+        for _index,entry in ipairs(items) do
+            local keyword=entry.keyword
+            if Search.matches({title=keyword},needle,terms,normalize) then
+                local text=entry.source_kind=='public' and T(_('Public search: %1'),keyword) or keyword
+                local row={text=text,saved_entry=entry,index=#visible+1}
+                row.callback=function() open_result(row) end
+                visible[row.index]=row
+            end
+        end
+        if #visible==0 then visible[1]={text=_('No search results.'),select_enabled=false} end
+        return visible
+    end
+    rows=make_rows()
+    menu=host:showList(_('Saved searches'),rows,nil,{left_icon='appbar.search',subtitle=subtitle()})
     if not menu then return end
     host._discovery_menu=menu
-    local confirmation
+    if position then
+        menu.itemnumber=selected_index(position,rows)
+        menu:switchItemTable(nil,nil,menu.itemnumber)
+    end
+    local function prompt()
+        if not ready() then return true end
+        local dialog
+        local function submit(value)
+            if not current() or not Popup.current(menu,dialog) then return end
+            local next_query=Query.trim(value)
+            if not SearchText.valid(next_query,4096,true) then
+                host:showInfo(_('Search text is too long or invalid.'));return
+            end
+            Popup.close(menu)
+            if next_query==query then return end
+            if query=='' then unfiltered=list_anchor() end
+            query=next_query
+            rows=make_rows()
+            menu.itemnumber=selected_index(query=='' and unfiltered or nil,rows)
+            menu:switchItemTable(nil,rows,menu.itemnumber,nil,subtitle())
+        end
+        dialog=require('ui/widget/inputdialog'):new{title=_('Filter'),input=query,input_type='text',buttons={{
+            {text=_('Clear'),callback=function() submit('') end},
+            {text=_('Search'),is_enter_default=true,callback=function() submit(dialog:getInputText()) end},
+            {text=_('Cancel'),id='close',callback=function() if Popup.current(menu,dialog) then Popup.close(menu) end end},
+        }}}
+        Popup.show(menu,dialog,function(widget) host:showInputDialog(widget) end)
+        return true
+    end
+    menu.onLeftButtonTap=prompt
     function menu:onMenuHold(item)
-        if not current() or type(item)~='table' or not item.saved_entry or host.saved_searches_job or confirmation then return true end
+        if not ready() or type(item)~='table' or rows[item.index]~=item or not item.saved_entry then return true end
         local entry=item.saved_entry
         local dialog
         dialog=require('ui/widget/confirmbox'):new{
@@ -109,9 +190,8 @@ local function show(host,owner,scope,items)
                         host:showInfo(_('Could not remove this saved search.'));return
                     end
                     local changed=result.status=='changed'
-                    Popup.close(owner)
                     if changed then host:showInfo(_('This saved search changed. The updated results were kept.')) end
-                    M.open(host)
+                    M.open(host,menu,list_position(item))
                 end)
                 if not started or not running then M.cancel(host);host:showInfo(_('Could not remove this saved search.')) end
             end,
@@ -128,6 +208,8 @@ local function show(host,owner,scope,items)
     end
     local closed=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
+        widget._shelf_closed=true
+        Popup.close(widget)
         if confirmation then UI:close(confirmation);confirmation=nil end
         if host._discovery_menu==widget then host._discovery_menu=nil end
         M.cancel_source(host,widget)
@@ -136,7 +218,7 @@ local function show(host,owner,scope,items)
     Popup.show(owner,menu,function() end)
 end
 
-function M.open(host,input)
+function M.open(host,input,position)
     local owner=host.shelf_view
     if host._weread_suspended or not owner or owner._shelf_closed or input and not Popup.current(owner,input) then return false end
     M.cancel(host)
@@ -165,12 +247,13 @@ function M.open(host,input)
                 local keyword=Cache.query{kind='search',keyword=entry.keyword}.keyword
                 local key=Cache.key({kind='search',keyword=keyword},entry.source_kind=='public')
                 if seen[key] then error('invalid') end
-                seen[key]=true;out[#out+1]={keyword=keyword,generation=entry.generation,source_kind=entry.source_kind}
+                seen[key]=true;out[#out+1]={keyword=keyword,generation=entry.generation,source_kind=entry.source_kind,key=key}
             end
             return out
         end)
         if not valid then host:showInfo(_('Could not load saved searches.'));return end
-        show(host,owner,scope,items)
+        if #items==0 and input and host._discovery_menu==input then Popup.close(owner) end
+        show(host,owner,scope,items,position)
     end)
 end
 return M

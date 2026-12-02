@@ -38,11 +38,17 @@ local function return_target(host, state, prior, origin)
     end
 end
 
-function M.show(host, state, origin, continuation, batch_direction)
+function M.show(host, state, origin, continuation, batch_direction, reopen)
     local prior = host.discovery_state
     local parents = history(host, prior)
     local target = return_target(host, state, prior, origin)
+    -- An empty bookstore has no previous result batch to redraw under the menu.
+    if reopen and not target and not prior and origin and origin._discovery_tab=='store'
+        and host.shelf_view==origin and not origin._shelf_closed then
+        target = { keep_view = true }
+    end
     if target then
+        target.reopen = reopen
         parents = parents or {}
         parents[#parents + 1] = target
         if #parents > MAX_PARENTS then table.remove(parents, 1) end
@@ -64,6 +70,12 @@ function M.back(host, state)
     if not parents or host.discovery_state ~= state then return false end
     host:cancelDiscoveryRequest()
     local target = parents[#parents]
+    if target.keep_view then
+        table.remove(parents)
+        host._bookstore_history=#parents>0 and {state=state,parents=parents} or nil
+        target.reopen()
+        return true
+    end
     local function restore()
         if host.discovery_state~=state or history(host,state)~=parents or parents[#parents]~=target then return false end
         table.remove(parents)
@@ -73,6 +85,20 @@ function M.back(host, state)
         host._bookstore_history=prior and #parents>0 and {state=prior,parents=parents} or nil
         host.discovery_state=prior
         if target.home then host._home_browse_position=target.home end
+        if target.reopen then
+            local leaving=host.shelf_view
+            -- A cached home return calls closeWeReadUI before rebuilding the view.
+            local epoch=(host.discovery_epoch or 0)+(target.home and 1 or 0)
+            UIManager:nextTick(function()
+                local view=host.shelf_view
+                if view and view~=leaving and not view._shelf_closed and not view._shelf_popup
+                    and not host._book_detail_view and not host._weread_suspended
+                    and epoch==(host.discovery_epoch or 0) and host.discovery_state==prior
+                    and state.account==host.library_db:accountKey() then
+                    target.reopen()
+                end
+            end)
+        end
         return true
     end
     if target.home then

@@ -4,9 +4,10 @@ local function expect(value, message)
     checks = checks + 1
     assert(value, message)
 end
-local closed = {}
+local closed,scheduled_return = {},nil
 package.preload["ui/uimanager"] = function()
-    return { close = function(_self, view) closed[#closed + 1] = view end }
+    return { close = function(_self, view) closed[#closed + 1] = view end,
+        nextTick = function(_self, callback) scheduled_return = callback end }
 end
 package.preload["weread.lib.plugin_util"] = function()
     return { tr = function(s) return s end, T = function(s, v) return (s:gsub("%%1", v)) end,
@@ -213,5 +214,29 @@ do
     expect(Navigation.back(plugin,last_batch) and restored_downloads==1 and plugin.discovery_state==separate
         and not Navigation.back(plugin,last_batch),
         'return from a later related batch did not restore the downloads and independent bookstore query once')
+end
+do
+    local reopen_count=0
+    local reopened=function() reopen_count=reopen_count+1 end
+    local parent={kind='search',account='a',cursor=0}
+    local saved={kind='search',account='a',cursor=0}
+    plugin.showBookstore=function(self)
+        self.shelf_view={_discovery_tab='store',_bookstore_state=self.discovery_state,page=1,page_size=6}
+    end
+    plugin.discovery_state=parent;plugin:showBookstore()
+    Navigation.show(plugin,saved,plugin.shelf_view,nil,nil,reopened)
+    expect(Navigation.back(plugin,saved) and plugin.discovery_state==parent and scheduled_return,
+        'return from saved search lost parent and deferred popup')
+    account='b';scheduled_return();account='a'
+    expect(reopen_count==0,'deferred saved search popup reopened for another account')
+    Navigation.show(plugin,saved,plugin.shelf_view,nil,nil,reopened)
+    expect(Navigation.back(plugin,saved),'saved search could not reopen its parent a second time')
+    scheduled_return()
+    expect(reopen_count==1,'valid deferred saved search popup did not reopen after parent redraw')
+    plugin.discovery_state=nil;plugin:showBookstore()
+    Navigation.show(plugin,saved,plugin.shelf_view,nil,nil,reopened)
+    local result_view=plugin.shelf_view
+    expect(Navigation.back(plugin,saved) and reopen_count==2 and plugin.shelf_view==result_view
+        and not Navigation.back(plugin,saved),'empty bookstore did not reopen the saved search once over its results')
 end
 print("discovery_similar_spec: " .. checks .. " checks")

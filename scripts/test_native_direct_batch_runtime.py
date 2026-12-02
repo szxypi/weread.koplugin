@@ -106,6 +106,7 @@ def run_publication_cases(runtime, server, candidate, width, height, dpi, payloa
         server.catalog_faults = []
         server.resume_marker = root/'resume'
         launch('publication_sync', offline=True)
+        launch('offline_saved_search', offline=True)
         assert not server.chapters
 
         server.hold = True
@@ -152,7 +153,7 @@ def run_publication_cases(runtime, server, candidate, width, height, dpi, payloa
         launch('offline_task_finish', offline=True)
         assert not list(saved_book.glob('*/catalog.txt'))
         assert server.chapters == ['37', '38', '38'] and server.valid and not server.leaked
-        print(f'PASS: batch crash recovery, offline outline without catalog records and offline completion at {width}x{height}',
+        print(f'PASS: batch crash recovery, saved chapter search and outline, and offline completion at {width}x{height}',
               flush=True)
 
 
