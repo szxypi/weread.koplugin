@@ -4,7 +4,8 @@ assert(os.getenv('WEREAD_SYNTHETIC')=='1')
 local repo=assert(arg[1]);local home=assert(os.getenv('KO_HOME'))
 local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
 local disconnect=input.mode=='disconnect_catalog' or input.mode=='disconnect_chapter'
-local catalog_choice=input.mode=='catalog_choice_epub' or input.mode=='catalog_choice_txt'
+local idle_offline=input.mode=='catalog_choice_offline'
+local catalog_choice=input.mode=='catalog_choice_epub' or input.mode=='catalog_choice_txt' or idle_offline
 local online=disconnect or catalog_choice or input.mode=='online' or input.mode=='legacy' or input.mode=='gap_online'
 local packaged=online or input.mode=='copies'
 package.path=(packaged and home..'/plugins/weread.koplugin' or repo)..'/?.lua;'..package.path
@@ -143,13 +144,22 @@ if catalog_choice then
     assert(#menu.item_table==3 and menu.item_table[2].text:find('inside group',1,true))
     local stale_row=menu.item_table[2]
     local failure=home..'/interrupt-download'
-    local marker=assert(io.open(failure,'wb'));assert(marker:write('503'));assert(marker:close())
+    if idle_offline then
+        connected=false
+        assert(dofile(repo..'/spec/koreader/offline_network_guard.lua')())
+        require('weread.lib.reader_lifecycle').onNetworkDisconnected(host)
+        assert(saved_menu()==menu and not host._native_direct_worker.job,'disconnect reset the idle filter')
+    else
+        local marker=assert(io.open(failure,'wb'))
+        assert(marker:write(input.mode=='catalog_choice_epub' and '521' or '503'))
+        assert(marker:close())
+    end
     menu:onGotoPage(2);menu:onMenuSelect(stale_row)
     wait(function() return saved_menu() and saved_menu()~=menu or host.opened or host.message end)
-    assert(os.remove(failure))
+    if not idle_offline then assert(os.remove(failure)) end
     local alternatives=assert(saved_menu(),host.message)
     local util=require('weread.lib.plugin_util')
-    assert(connected and menu~=alternatives and alternatives.title==tr('Saved E-Ink chapters')
+    assert(connected~=idle_offline and menu~=alternatives and alternatives.title==tr('Saved E-Ink chapters')
         and alternatives.subtitle==util.T(tr('Chapter filter: %1'),'Chapter')
         and #alternatives.item_table==2 and alternatives.item_table[2].text:find('outside group',1,true)
         and host.ui.document==document and not host.opened,'service outage lost the filter or selected a different chapter')
@@ -158,22 +168,25 @@ if catalog_choice then
     search(alternatives)
     assert(alternatives.page==2 and alternatives:getFocusItem().entry.chapter_index==2
         and alternatives.item_table[2].text:find('outside group',1,true),'clearing the carried filter lost the saved chapter focus')
-    alternatives:onClose()
-    menu=show_catalog()
+    if idle_offline then menu=alternatives
+    else alternatives:onClose();menu=show_catalog() end
     search(menu,'outside')
-    assert(#menu.item_table==1 and menu.item_table[1].chapter_index==3,'title filter did not identify the saved target')
+    assert(#menu.item_table==1 and menu.item_table[1].chapter_index==(idle_offline and 2 or 3),
+        'title filter did not identify the saved target')
     local row=menu.item_table[1]
-    local ref=input.last:gsub('[^/]+$','catalog.txt')
-    assert(os.remove(ref))
-    connected=false
-    assert(dofile(repo..'/spec/koreader/offline_network_guard.lua')())
-    require('weread.lib.reader_lifecycle').onNetworkDisconnected(host)
+    if not idle_offline then
+        local ref=input.last:gsub('[^/]+$','catalog.txt')
+        assert(os.remove(ref))
+        connected=false
+        assert(dofile(repo..'/spec/koreader/offline_network_guard.lua')())
+        require('weread.lib.reader_lifecycle').onNetworkDisconnected(host)
+    end
     assert(saved_menu()==menu and menu.item_table[1]==row and UI:getTopmostVisibleWidget()==menu
         and host.ui.document==document and not host.opened,'disconnect reset the filtered catalog')
     menu:onMenuSelect(row)
     wait(function() return host.opened or host.message end)
     assert(host.opened==input.last and not host.message and not host._native_direct_reading,
-        'the selected download could not open without its catalog record')
+        'the selected download could not open offline')
     local opened=assert(require('document/documentregistry'):openDocument(host.opened))
     assert(opened:loadDocument());opened:setFontFace('Noto Sans');opened:render()
     assert(assert(opened:findAllText('Chapter 39 native marker',false,0,8,false,0))[1]);opened:close()

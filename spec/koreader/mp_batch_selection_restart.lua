@@ -62,20 +62,31 @@ local function count(route)
     for _,row in ipairs(host.client:json_decode(body).totals) do if row.path==route then total=total+row.count end end
     return total
 end
-local function choose(book,rows)
-    host:closeWeReadUI()
-    local source=assert(host:showMPArticleList(book,rows))
-    source:onLeftButtonTap()
-    local filter=assert(source._shelf_popup)
+local function filter_action(menu,label)
+    menu:onLeftButtonTap()
+    local filter=assert(menu._shelf_popup)
     for _,row in ipairs(filter.buttons) do
-        if row[1].text==tr('Save articles for offline reading') then
-            row[1].callback();return assert(source._shelf_popup),source
+        if row[1].text==label then
+            assert(row[1].enabled~=false,'article filter action disabled: '..label)
+            return row[1].callback()
         end
     end
-    error('article batch menu unavailable')
+    error('article filter action unavailable: '..label)
+end
+local function find_titles(menu,value)
+    filter_action(menu,tr('Find article titles'))
+    local dialog=assert(menu._shelf_popup)
+    dialog:setInputText(value);dialog.buttons[1][3].callback()
+end
+local function choose(book,rows,query)
+    host:closeWeReadUI()
+    local source=assert(host:showMPArticleList(book,rows))
+    if query then find_titles(source,query) end
+    filter_action(source,tr('Save articles for offline reading'))
+    return assert(source._shelf_popup),source
 end
 local function confirm(menu)
-    menu:onLeftButtonTap()
+    filter_action(menu,menu.item_table[1].text)
     local dialog=assert(menu._shelf_popup)
     dialog.ok_callback()
 end
@@ -115,11 +126,23 @@ if phase=='continue' then
     assert(settings:flush());host:onWeReadAccountChanged()
     local missing=choose(channel,{first,second})
     assert(selected(missing)==0)
-    missing:onLeftButtonTap()
-    assert(dismiss()==tr('Previous selection is unavailable in this list. Clear the title search or discard the selection.'))
+    filter_action(missing,missing.item_table[1].text)
+    assert(dismiss()==tr('Previous selection could not be restored. Refresh the article list or discard the selection.'))
     local moved={book_id=channel.book_id,title=channel.title,cache_dir=channel.cache_dir..'-moved'}
     local other=choose(moved,articles)
     assert(selected(other)==0 and other.item_table[2].text==tr('Discard previous article selection'))
+    local no_match=choose(channel,articles,'无匹配文章')
+    assert(no_match.item_table[3].text==tr('No matching articles.')
+        and no_match.item_table[1].text==T(tr('Continue saving selected articles (%1)'),3),
+        'an empty filter should still make the saved selection available')
+    local filtered=choose(channel,articles,'待继续')
+    assert(selected(filtered)==1 and filtered.item_table[1].text==T(tr('Continue saving selected articles (%1)'),3),
+        'parent title search hid members of the saved batch')
+    find_titles(filtered,'先完成')
+    assert(selected(filtered)==1 and filtered.item_table[3].article==second,'title search did not keep selection')
+    filter_action(filtered,tr('Clear title search'))
+    assert(selected(filtered)==3,'clearing title search lost saved selections')
+    assert(count(route)==before,'opening saved selection with a title filter used the network')
     local picker=choose(channel,{third,first,second})
     assert(selected(picker)==3 and picker.item_table[1].text==T(tr('Continue saving selected articles (%1)'),3))
     confirm(picker)
@@ -149,7 +172,7 @@ elseif phase=='finished' then
     local lease=assert(plan:lock())
     assert(plan:replace(lease,assert(plan:read()),{Identity.key(channel,third)}));lease:release()
     local picker,source=choose(channel,{first})
-    picker:onMenuSelect(picker.item_table[3]);picker:onLeftButtonTap()
+    picker:onMenuSelect(picker.item_table[3]);filter_action(picker,picker.item_table[1].text)
     local confirmation=assert(picker._shelf_popup)
     assert(confirmation.text==T(tr('Replace the previous article selection and save %1 articles for offline reading?'),1))
     enabled=true;confirmation.ok_callback()

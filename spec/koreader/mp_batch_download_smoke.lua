@@ -34,6 +34,11 @@ return function(host,count,home,pump,control,active)
         end
         error('Missing article filter action')
     end
+    local function find_titles(menu,text)
+        filter_action(menu,'Find article titles')
+        local dialog=assert(menu._shelf_popup)
+        dialog:setInputText(text);dialog.buttons[1][3].callback()
+    end
     local function choose(source,selection)
         filter_action(source,'Save articles for offline reading')
         local menu=assert(source._shelf_popup)
@@ -42,7 +47,10 @@ return function(host,count,home,pump,control,active)
         return menu
     end
     local function confirm(menu,shortcut)
-        if shortcut then menu:onLeftButtonTap() else menu:onMenuSelect(menu.item_table[1]) end
+        if shortcut then
+            menu:onLeftButtonTap()
+            assert(menu._shelf_popup).buttons[1][1].callback()
+        else menu:onMenuSelect(menu.item_table[1]) end
         return assert(menu._shelf_popup).ok_callback
     end
     local function begin(source,selection,shortcut)
@@ -82,16 +90,40 @@ return function(host,count,home,pump,control,active)
         'batch content was not registered for normal offline discovery')
 
     channel=book('2');source=show(channel)
-    filter_action(source,'Find article titles')
-    local find=assert(source._shelf_popup)
-    find:setInputText('合成批量');find.buttons[1][3].callback()
+    find_titles(source,'合成批量')
     source.itemnumber=source.perpage+2;source:onGotoPage(2);source.itemnumber=nil
     local subtitle,source_focus=source.subtitle,assert(source:getFocusItem()).idx
     assert(subtitle:find('合成批量',1,true) and #source.item_table==48)
-    local picker=choose(source,{1,2,3})
-    assert(#picker.item_table==45)
+    before=count(article_route)
+    local picker=choose(source,{1,2})
+    assert(#picker.item_table==45 and picker.subtitle==subtitle,'batch did not inherit the title search')
+    filter_action(picker,'Clear title search')
+    assert(#picker.item_table==46)
+    picker.itemnumber=picker.perpage+2;picker:onGotoPage(2);picker.itemnumber=nil
+    local unfiltered_focus=assert(picker:getFocusItem())
+    local unfiltered_entry,unfiltered_index=unfiltered_focus.entry,unfiltered_focus.idx
+    find_titles(picker,'合成批量文章 3')
+    assert(picker.item_table[2].article==articles[3])
+    picker:onMenuSelect(unfiltered_entry)
+    picker:onMenuSelect(picker.item_table[2])
+    assert(picker.item_table[1].text==T(tr('Save selected articles (%1)'),3) and picker.item_table[2].selected
+        and count(article_route)==before,'title search lost hidden selections or made a request')
+    local narrow_items=picker.item_table
+    filter_action(picker,'Find article titles')
+    local abandoned=assert(picker._shelf_popup)
+    abandoned:setInputText('其他文章');abandoned.buttons[1][1].callback()
+    assert(picker.item_table==narrow_items and picker.subtitle==T(tr('Search: %1'),'合成批量文章 3'))
+    find_titles(picker,'没有这样的文章')
+    assert(picker.item_table[2].text==tr('No matching articles.') and picker.item_table[2].select_enabled==false
+        and picker.item_table[1].text==T(tr('Save selected articles (%1)'),3))
+    filter_action(picker,'Clear title search')
+    assert(picker.page==2 and picker:getFocusItem().idx==unfiltered_index
+        and picker:getFocusItem().entry==unfiltered_entry and count(article_route)==before,
+        'clearing title search did not restore the batch picker page and focus')
+    find_titles(picker,'合成批量')
     picker.itemnumber=picker.perpage+2;picker:onGotoPage(2);picker.itemnumber=nil
     local picker_focus=assert(picker:getFocusItem()).idx
+    local picker_subtitle=picker.subtitle
     local old_confirm=confirm(picker,true)
     old_confirm()
     wait_article(channel,1)
@@ -103,7 +135,7 @@ return function(host,count,home,pump,control,active)
     local stage=host.mp_download_job.stage.directory
     UI:getTopmostVisibleWidget().buttons[1][1].callback()
     assert(finished(source,picker):find('1/3',1,true) and not path(channel,2) and not path(channel,3))
-    assert(picker.page==2 and picker:getFocusItem().idx==picker_focus
+    assert(picker.page==2 and picker:getFocusItem().idx==picker_focus and picker.subtitle==picker_subtitle
         and picker.item_table[1].text==T(tr('Continue saving selected articles (%1)'),3)
         and picker.item_table[2].selected and picker.item_table[3].selected and picker.item_table[4].selected
         and source.page==2 and source:getFocusItem().idx==source_focus and source.subtitle==subtitle,
@@ -213,7 +245,8 @@ return function(host,count,home,pump,control,active)
     local report={result='PASS',synthetic_only=true,cached_copy_preserved=true,registered=true,cancel_and_resume=true,
         rate_limit_stops=true,disconnect_stops=true,closed_view_stops=true,account_change_stops=true,
         stale_button_ignored=true,reader_opened=false,reading_writes=0,selected_and_focused=true,
-        rate_limit_resume=true,disconnect_resume=true,offline_resume_no_request=true,moved_target_rejected=true}
+        rate_limit_resume=true,disconnect_resume=true,offline_resume_no_request=true,moved_target_rejected=true,
+        local_title_filter=true,selection_across_filters=true}
     local file=assert(io.open(home..'/../evidence/mp-batch-download.json','w'))
     file:write(host.client:json_encode(report));file:close()
     print('PASS: native offline article selection and paced downloads, cache reuse, registration and cancel/network/owner guards')

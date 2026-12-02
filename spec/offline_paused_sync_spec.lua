@@ -94,12 +94,36 @@ do
     expect(s.reads==2 and #UI.timers==2 and UI.timers[2].delay==1 and not last_member,'locked read retry was not bounded')
     s.failure=nil;UI.timers[2].run()
     expect(s.reads==3 and last_member and last_member.pumps==1 and not host._offline_queue_check,'unlock did not resume the queue')
+    for _,kind in ipairs({'finish','membership'}) do
+        host,s=queue_check(kind);s.failure='busy'
+        Paused.check_queues(host);UI.timers[1].run();UI.timers[2].run()
+        expect(s.reads==3 and #UI.timers==3 and UI.timers[3].delay==4 and not last_finish and not last_member,
+            'a lock past the early retries lost the reconnect: '..kind)
+        s.failure=nil;UI.timers[3].run();UI.timers[3].run()
+        local active=kind=='finish' and last_finish or last_member
+        expect(s.reads==4 and active and active.pumps==1 and not host._offline_queue_check,
+            'late unlock did not resume exactly once: '..kind)
+    end
     host,s=queue_check('membership');s.failure='busy'
-    Paused.check_queues(host);UI.timers[1].run();UI.timers[2].run()
-    expect(s.reads==3 and #UI.timers==2 and not last_member and not host._offline_queue_check,'persistent lock kept polling')
+    Paused.check_queues(host);UI.timers[1].run();UI.timers[2].run();UI.timers[3].run()
+    expect(s.reads==4 and #UI.timers==3 and not last_member and not host._offline_queue_check,'persistent lock kept polling')
     host,s=queue_check('finish');s.failure='storage'
     Paused.check_queues(host)
     expect(s.reads==1 and #UI.timers==0 and not last_finish and not host._offline_queue_check,'failed read was retried as a lock')
+end
+for _,change in ipairs({'account','authorization','library','disconnected','suspended','cancelled'}) do
+    local host,s=queue_check('membership');s.failure='busy'
+    Paused.check_queues(host);UI.timers[1].run();UI.timers[2].run()
+    s.failure=nil
+    if change=='account' then s.account='other'
+    elseif change=='authorization' then s.epoch=2
+    elseif change=='library' then host.library_db={}
+    elseif change=='disconnected' then s.online=false
+    elseif change=='suspended' then host._weread_suspended=true
+    else Paused.cancel_queue_check(host) end
+    UI.timers[3].run()
+    expect(s.reads==3 and not last_finish and not last_member and not host._offline_queue_check,
+        'stale lock retry read or dispatched a queue: '..change)
 end
 do
     local host=fixture('finish');host._finish_offline_sync=nil

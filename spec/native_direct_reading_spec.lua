@@ -366,7 +366,7 @@ expect(#s.jobs==3 and not host._native_direct_reading and s.message=='The chapte
 local owner=require('weread.lib.native_position_contract').account_key(scope.vid)
 local reviewed={schema=1,account=owner,book_id='456',version=7,digest=digest,count=2,first=1,last=1,revision=string.rep('e',32)}
 local observed=reviewed
-for _,mode in ipairs({'same','updated','catalog_changed'}) do
+for _,mode in ipairs({'same','updated','catalog_changed','service_unavailable'}) do
     host,s=fixture()
     host.library_db.accountKey=function() return owner end
     host.library_db.getProfileState=function() return observed end
@@ -375,7 +375,9 @@ for _,mode in ipairs({'same','updated','catalog_changed'}) do
         observed.revision=string.rep('f',32)
     else observed=reviewed end
     expect(UI.start(host,{book_id='456'},s.view,{batch=true,resume_plan=reviewed}),'selected plan could not be checked')
-    catalog_error='native_auth/native_catalog_catalog/http_429';s.finish(1)
+    catalog_error=mode=='service_unavailable' and 'native_auth/native_catalog_catalog/http_521'
+        or 'native_auth/native_catalog_catalog/http_429'
+    s.finish(1)
     local catalog_retry=host._native_direct_reading and host._native_direct_reading.confirm
     expect(catalog_retry and catalog_retry.text:find('Retry loading the chapter list?',1,true)
         and #s.jobs==1 and not host.busy_message,'initial catalog failure dismissed the unfinished download')
@@ -388,7 +390,7 @@ for _,mode in ipairs({'same','updated','catalog_changed'}) do
     expect(#s.jobs==2 and host._native_direct_reading.phase=='catalog','old catalog prompt restarted the download')
     if mode=='catalog_changed' then sample.version=8 end
     s.finish(2);sample.version=7
-    if mode=='same' then
+    if mode=='same' or mode=='service_unavailable' then
         expect(host._native_direct_reading.confirm.choice1_text=='Continue download' and #s.jobs==2,
             'selected plan started without confirmation')
     else
@@ -551,7 +553,7 @@ do
     local chapter=sample.reading_chapters[2]
     local title,downloadable=chapter.title,chapter.downloadable
     chapter.title,chapter.downloadable='First continuation',true
-    for _,mode in ipairs({'disconnect','service'}) do
+    for _,mode in ipairs({'disconnect','service','idle_disconnect'}) do
         host,s=reader_fixture()
         expect(UI.start(host,{book_id='456'},host.ui,{from_reader=true,anchor=source}),
             'could not open the online chapter catalog')
@@ -564,14 +566,20 @@ do
         s.focus=1
         search(mode=='disconnect' and 'first' or 'continuation')
         local outdated_item,old_select=s.items[#s.items],s.choose
+        if mode=='idle_disconnect' then
+            host.isNetworkConnected=function() return false end
+            UI.network_disconnected(host)
+            expect(host._native_direct_reading.menu==chooser and #s.jobs==1,
+                'disconnect reset an idle catalog')
+        end
         s.select(#s.items)
         if mode=='disconnect' then
             host.isNetworkConnected=function() return false end
             UI.network_disconnected(host)
-        else
+        elseif mode=='service' then
             build_error='server_unavailable';s.finish(2)
         end
-        s.finish(3)
+        s.finish(mode=='idle_disconnect' and 2 or 3)
         local jobs=#s.jobs
         if jobs==4 then s.finish(4) end
         local local_menu=assert(host._native_direct_reading.menu)
@@ -579,7 +587,7 @@ do
             and local_menu.subtitle=='Chapter filter: '..(mode=='disconnect' and 'first' or 'continuation'),
             'replacement catalog lost its search filter: '..mode)
         expect(#s.items==1 and (mode=='disconnect' and s.items[1].select_enabled
-            or mode=='service' and s.items[1].text=='No matching chapters.' and not s.items[1].select_enabled),
+            or mode~='disconnect' and s.items[1].text=='No matching chapters.' and not s.items[1].select_enabled),
             'replacement included unsaved matches or lost its empty state: '..mode)
         old_select(outdated_item)
         expect(#s.jobs==jobs and s.opened==0,'old online row reopened after fallback: '..mode)
@@ -1115,6 +1123,8 @@ do
     dialog.ok_callback();dialog.ok_callback()
     expect(s.standard==1 and not host._native_direct_reading,'standard fallback did not complete only once')
     expect(fallback('http_503')~=nil,'native service outage did not offer standard reading')
+    UI.cancel(host)
+    expect(fallback('http_521')~=nil,'gateway outage did not offer standard reading')
     UI.cancel(host)
     host,s=fixture()
     local before_renewal=renewal_count

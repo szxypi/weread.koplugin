@@ -14,6 +14,14 @@ local TRANSPORT_ERRORS={
     ['native_chapter/transport']=true,
     ['sensitive_request_failed']=true,
 }
+local function outage_status(code)
+    return code==408 or code and code>=500 and code<=599 and code%1==0
+end
+local function catalog_outage(reason)
+    if type(reason)~='string' then return false end
+    local stage,code=reason:match('^native_auth/(chapter_%a+)/http_(%d%d%d)$')
+    return (stage=='chapter_info' or stage=='chapter_catalog') and outage_status(tonumber(code))
+end
 local function valid_access(selected)
     return selected and not selected.renewal_pending and selected.scope and Protocol.credentials(selected.credentials)
         and selected.scope.vid==selected.credentials.vid
@@ -91,7 +99,7 @@ function M.fetch(client,settings,selected,book_id,uid,options)
         code=tonumber(code)
         if code==429 then error('native_chapter/rate_limited',0) end
         if code==401 then error('native_chapter/auth_expired',0) end
-        if code==408 or code==500 or code==502 or code==503 or code==504 then error('native_chapter/transport',0) end
+        if outage_status(code) then error('native_chapter/transport',0) end
         if not code and size<=M.MAX_BYTES and (type(raw_body)~='string' or #raw_body<=M.MAX_BYTES) then
             error('native_chapter/transport',0)
         end
@@ -127,7 +135,8 @@ function M.fetch(client,settings,selected,book_id,uid,options)
     auth:cancel()
     if not ok then
         if not owns() then return nil,'session_changed' end
-        if TRANSPORT_ERRORS[value] or Auth.read_error(value,'chapter_info','chapter_catalog')=='temporary' then
+        if TRANSPORT_ERRORS[value] or Auth.read_error(value,'chapter_info','chapter_catalog')=='temporary'
+            or catalog_outage(value) then
             return nil,'transport'
         end
         if value=='native_chapter/unsupported_format' then return nil,'unsupported_format' end

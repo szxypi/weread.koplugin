@@ -3,7 +3,8 @@
 local UI=require('ui/uimanager')
 local M={}
 local names={finish='weread.ui.finish_offline',membership='weread.ui.membership_offline'}
-local queue_read_delays={.25,1}
+-- Keep one late probe for longer writer locks without polling indefinitely.
+local queue_read_delays={.25,1,4}
 
 function M.dialog_open(host)
     return host._finish_change_ui or host._shelf_flag_change_ui or host._shelf_membership_ui

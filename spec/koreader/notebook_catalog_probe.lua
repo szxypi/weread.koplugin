@@ -206,6 +206,7 @@ local ok,reason=pcall(function()
         counters[release_cache_read]=1
     end
     report.worker_heartbeat=true;wait(function() return not owner.context end)
+    local rendered_catalog=owner.value
     Store.read=read_saved
     assert(same(owner.value,expected))
     if synthetic and mode=='live' then
@@ -541,6 +542,22 @@ local ok,reason=pcall(function()
         UI:close(results);tick();assert(not menu._shelf_popup and counters[0]==before_search)
     elseif real_samples then
         UI:close(results);tick()
+        local catalog_store=Store:new(plugin.library_db,plugin.client,plugin.library_db:accountKey())
+        if mode=='reopen' then
+            report.phase='saved_notes_without_catalog'
+            plugin:closeWeReadUI()
+            local db=assert(plugin.library_db:open())
+            db:exec("DELETE FROM profile_state WHERE name='notebook_catalog'")
+            db:close()
+            -- A connected link is not permission to make saved notes wait for
+            -- a cloud catalog. The fresh-process transport rejects all requests.
+            plugin.isNetworkConnected=function() return true end
+            plugin.isNetworkOnline=unexpected_probe
+            entry.callback()
+            owner=assert(plugin._notebook_owner);menu=assert(plugin._notebook_menu)
+            wait(function() return not owner.context end)
+            assert(not owner.value and not plugin.busy_message and counters[0]==before_search)
+        end
         local Search=require('weread.lib.shelf_search')
         for _,sample in ipairs(input.saved_samples) do
             local rows=sample.kind=='thoughts' and sample.snapshot.reviews or sample.snapshot.updated
@@ -568,6 +585,7 @@ local ok,reason=pcall(function()
             plugin:cancelMyCloudMarks();assert(not plugin._my_marks_owner)
             assert(menu._shelf_popup==results);UI:close(results)
         end
+        if mode=='reopen' then assert(catalog_store:write(expected)) end
     else
         if not bulk_notes then
         assert(not next(found_notes),'fresh private profile unexpectedly contained saved notes')
@@ -610,7 +628,7 @@ local ok,reason=pcall(function()
     end
     audit(home);report.credential_audit=true
     assert(counters[0]==(mode=='live' and 1 or 0) and counters[1]==0)
-    report.phase,report.result='complete','PASS';output={model=expected,native=owner.value,requests=tonumber(counters[0]),ui=report}
+    report.phase,report.result='complete','PASS';output={model=expected,native=rendered_catalog,requests=tonumber(counters[0]),ui=report}
 end)
 if plugin then pcall(plugin.closeWeReadUI,plugin) end
 if counters then report.requests,report.forbidden=tonumber(counters[0]),tonumber(counters[1]);ffi.C.munmap(memory,4096) end

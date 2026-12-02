@@ -12,8 +12,7 @@ local PluginUtil=require('weread.lib.plugin_util')
 local _,T=PluginUtil.tr,PluginUtil.T
 local M={}
 local catalog_errors={http_401='auth_expired',http_429='rate_limited',transport='transport',timeout='transport',
-    http_408='server_unavailable',http_500='server_unavailable',http_502='server_unavailable',
-    http_503='server_unavailable',http_504='server_unavailable'}
+    http_408='server_unavailable'}
 local expired_notice='E-Ink authorization expired. Please authorize again.'
 local plan_changed='This download plan changed. Reopen the unfinished downloads list.'
 
@@ -770,7 +769,7 @@ function M.start(host,book,view,options)
                 else
                     ctx.chapter=rows[index]
                     ctx.cloud_target=index==cloud_index and cloud_chapter.target or nil
-                    if not connected(host) then begin_open('saved_matches')
+                    if not connected(host) then begin_open('saved_matches',nil,nil,true)
                     elseif current() then begin_open('chapter')
                     else begin_open('saved_matches',expired_notice) end
                 end
@@ -1079,7 +1078,7 @@ function M.start(host,book,view,options)
         if latest and latest.unstarted==true then return result end
         return {error='new_book_position_changed',cloud_chapter=latest}
     end
-    local function list_saved_chapters(task_current)
+    local function list_saved_chapters(task_current,unavailable_uid)
         if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
         local recovered,filter,positions
         if link_target then filter=same_link_edition end
@@ -1096,6 +1095,15 @@ function M.start(host,book,view,options)
         end
         local rows=Cache.list(host.settings,scope.vid,id,task_current,catalog_uid or nil,filter)
         if not rows then return {error='storage'} end
+        if unavailable_uid then
+            -- The selected chapter did not match the online catalog or could
+            -- not be opened. Offer other chapters without relabeling it.
+            local alternatives={}
+            for _,entry in ipairs(rows) do
+                if entry.chapter_uid~=unavailable_uid then alternatives[#alternatives+1]=entry end
+            end
+            rows=alternatives
+        end
         if failed_copy then
             for index,row in ipairs(rows) do
                 if row.key==failed_copy.key and row.copy==failed_copy.copy then table.remove(rows,index);break end
@@ -1185,7 +1193,7 @@ function M.start(host,book,view,options)
                 if ctx.chapter_outage then
                     if saved then return saved end
                     if not ctx.target and not ctx.show_saved_list and (reason=='not_saved' or reason=='damaged') then
-                        local listing=list_saved_chapters(task_current)
+                        local listing=list_saved_chapters(task_current,ctx.chapter.chapterUid)
                         if listing.rows and #listing.rows>0 then listing.saved_alternatives=true;return listing end
                     end
                 end
@@ -1200,7 +1208,9 @@ function M.start(host,book,view,options)
                 if not good then
                     auth:cancel()
                     local reason=type(value)=='string' and value:match('^native_auth/native_catalog_%a+/([%w_]+)$')
-                    return {error=catalog_errors[reason] or 'unavailable'}
+                    local kind=catalog_errors[reason]
+                        or reason and reason:match('^http_5%d%d$') and 'server_unavailable'
+                    return {error=kind or 'unavailable'}
                 end
                 local result=project(value,id)
                 if result and want_cloud_chapter then

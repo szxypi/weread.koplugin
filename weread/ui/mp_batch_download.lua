@@ -1,10 +1,12 @@
 -- A source article list owns its selection, cache check and paced downloads.
 local CacheOpen=require('weread.ui.cached_chapter_open')
+local ChapterSearch=require('weread.ui.chapter_search')
 local Content=require('weread.lib.content')
 local Download=require('weread.ui.mp_download')
 local Identity=require('weread.lib.mp_cache_identity')
 local Link=require('weread.lib.network_link')
 local Popup=require('weread.ui.shelf_popup')
+local Query=require('weread.lib.search_query')
 local Saved=require('weread.ui.mp_reader_saved')
 local Selection=require('weread.lib.mp_batch_selection')
 local Store=require('weread.lib.mp_saved_article_store')
@@ -132,7 +134,7 @@ local function start(host,source,picker,book,entries,current,updated,interrupted
     end,{on_stale=function() if host._mp_batch_download==batch then Download.cancel(host) end end})
 end
 
-function M.choose(host,source,book,articles,current,updated)
+function M.choose(host,source,book,articles,current,updated,query)
     if not current() or source._shelf_popup or host.busy_message then return false end
     local settings,library=host.settings,host.library_db
     local scope=settings:get_auth_scope()
@@ -141,19 +143,41 @@ function M.choose(host,source,book,articles,current,updated)
     local root=Content.book_resolved_dir(settings,id,book)
     local plan={store=Selection.new(library,account,id,root)}
     if plan.store then plan.state,plan.readable=plan.store:read() end
-    local items,rows,selected={{}}, {},0
-    local first=items[1]
-    local continuing,discard
+    local entries,rows,selected={}, {},0
+    local first,discard,menu={},nil,nil
+    local matches,unfiltered_position
+    query=query or ''
     local function pending() return plan.state and plan.state.keys end
+    local function same_selection(previous)
+        if not previous or plan.state.target~=plan.store.target or #previous~=selected then return false end
+        for _,key in ipairs(previous) do
+            if not (rows[key] and rows[key].selected) then return false end
+        end
+        return true
+    end
     local function caption()
         local previous=pending()
         local count=selected==0 and previous and #previous or selected
-        first.text=T(_((continuing or selected==0 and previous) and 'Continue saving selected articles (%1)'
+        first.text=T(_((same_selection(previous) or selected==0 and previous) and 'Continue saving selected articles (%1)'
             or 'Save selected articles (%1)'),count)
         first.dim=count==0
     end
     local function limit() return T(_('Choose up to %1 articles.'),M.MAX_SELECTED) end
-    local menu
+    local function subtitle()
+        return query=='' and limit() or T(_('Search: %1'),query)
+    end
+    local function items()
+        local list={first}
+        if discard then list[#list+1]=discard end
+        if matches and #matches==0 then
+            list[#list+1]={text=_('No matching articles.'),select_enabled=false}
+        else
+            for number=1,matches and #matches or #entries do
+                list[#list+1]=entries[matches and matches[number] or number]
+            end
+        end
+        return list
+    end
     local function picker_current()
         return current() and Popup.current(source,menu) and not host._weread_suspended
             and host.settings==settings and host.library_db==library
@@ -171,12 +195,25 @@ function M.choose(host,source,book,articles,current,updated)
         menu.itemnumber=nil
     end
     local function interrupted()
-        continuing=true
         caption()
         if menu.page==1 then
             local focus=menu:getFocusItem()
             redraw(focus and focus.entry and focus.idx)
         end
+    end
+    local function show_rows(position)
+        local list=items()
+        local focus,first_visible
+        if position then
+            for index,item in ipairs(list) do
+                if item==position.focus then focus=index end
+                if item==position.first then first_visible=index end
+            end
+        end
+        menu.subtitle=subtitle()
+        menu.itemnumber=focus
+        menu:switchItemTable(nil,list,focus or first_visible,nil,menu.subtitle)
+        menu.itemnumber=nil
     end
     local function discard_previous()
         if not target_current() or not pending() or menu._shelf_popup or host.busy_message then return end
@@ -191,10 +228,10 @@ function M.choose(host,source,book,articles,current,updated)
                 local cleared=lease and plan.store:replace(lease,plan.state,nil)
                 if lease then lease:release() end
                 if not cleared then return selection_error(host) end
-                plan.state,continuing,selected=cleared,false,0
+                plan.state,selected=cleared,0
                 for _,row in pairs(rows) do row.selected=nil;row.mandatory='' end
-                table.remove(items,2);discard=nil
-                caption();menu:switchItemTable(nil,items,1)
+                discard=nil
+                caption();show_rows()
             end,
         }
         return Popup.show(menu,dialog)
@@ -203,64 +240,94 @@ function M.choose(host,source,book,articles,current,updated)
         if not picker_current() or menu._shelf_popup or host.busy_message then return true end
         local previous=pending()
         if selected==0 then
-            if previous then host:showInfo(_('Previous selection is unavailable in this list. Clear the title search or discard the selection.')) end
+            if previous then
+                host:showInfo(_('Previous selection could not be restored. Refresh the article list or discard the selection.'))
+            end
             return true
         end
-        local entries={}
-        for _,item in ipairs(items) do
-            if item.selected then entries[#entries+1]={article=item.article,key=item.key} end
-        end
-        local unchanged=previous and plan.state.target==plan.store.target and #previous==selected
-        if unchanged then
-            for _,key in ipairs(previous) do
-                if not (rows[key] and rows[key].selected) then unchanged=false;break end
-            end
+        local targets={}
+        for _,item in ipairs(entries) do
+            if item.selected then targets[#targets+1]={article=item.article,key=item.key} end
         end
         local dialog
         dialog=require('ui/widget/confirmbox'):new{
-            text=T(_(previous and not unchanged and 'Replace the previous article selection and save %1 articles for offline reading?'
-                or 'Save %1 selected articles for offline reading?'),#entries),keep_dialog_open=true,
+            text=T(_(previous and not same_selection(previous) and 'Replace the previous article selection and save %1 articles for offline reading?'
+                or 'Save %1 selected articles for offline reading?'),#targets),keep_dialog_open=true,
             ok_text=_('Save'),cancel_text=_('Cancel'),
             ok_callback=function()
                 if not picker_current() or not Popup.current(menu,dialog) then return end
                 Popup.close(menu)
-                start(host,source,menu,book,entries,target_current,updated,interrupted,plan)
+                start(host,source,menu,book,targets,target_current,updated,interrupted,plan)
             end,
         }
         return Popup.show(menu,dialog)
     end
     if pending() then
         discard={text=_('Discard previous article selection')}
-        items[#items+1]=discard
     end
     local duplicated={}
     for _i,article in ipairs(articles) do
         local key=Identity.key(book,article)
         if key then
             if rows[key] then duplicated[key]=true else
-                local row={key=key,article=article,text=type(article.title)=='string' and article.title~='' and article.title or _('Article')}
-                rows[key]=row;items[#items+1]=row
+                local title=type(article.title)=='string' and article.title~='' and article.title or _('Article')
+                local row={key=key,article=article,title=title,text=title}
+                rows[key]=row;entries[#entries+1]=row
             end
         end
     end
-    if #items==1 then host:showInfo(_('No articles.'));return false end
+    if #entries==0 and not discard then host:showInfo(_('No articles.'));return false end
     local previous=pending()
     if previous and plan.state.target==plan.store.target then
-        continuing=true
+        local recoverable=true
         for _,key in ipairs(previous) do
-            if not rows[key] or duplicated[key] then continuing=false;break end
+            if not rows[key] or duplicated[key] then recoverable=false;break end
         end
-        if continuing then
+        if recoverable then
             local label=_('Selected')
             for _,key in ipairs(previous) do rows[key].selected=true;rows[key].mandatory=label end
             selected=#previous
         end
     end
+    local filter=ChapterSearch.title_filter(entries)
+    matches=filter(query)
+    local function apply_filter(text)
+        if text==query then return end
+        if query=='' then
+            local focus=menu:getFocusItem()
+            unfiltered_position={focus=focus and focus.entry,first=menu.item_table[menu:getFirstVisibleItemIndex()]}
+        end
+        query=text;matches=filter(query)
+        show_rows(query=='' and unfiltered_position)
+    end
+    local function find_titles()
+        local dialog
+        local function submit(value)
+            if not picker_current() or not Popup.current(menu,dialog) then return end
+            local text=Query.trim(value)
+            if #text>1024 then host:showInfo(_('Search text is too long.'));return end
+            Popup.close(menu)
+            apply_filter(text)
+        end
+        dialog=require('ui/widget/inputdialog'):new{
+            title=_('Find article titles'),input=query,input_type='text',
+            buttons={{
+                {text=_('Cancel'),id='close',callback=function()
+                    if Popup.current(menu,dialog) then Popup.close(menu) end
+                end},
+                {text=_('Clear'),enabled=query~='',callback=function() submit('') end},
+                {text=_('Search'),is_enter_default=true,callback=function() submit(dialog:getInputText()) end},
+            }},
+        }
+        return Popup.show(menu,dialog,function(widget) host:showInputDialog(widget) end)
+    end
     caption()
-    menu=host:showList(_('Save articles for offline reading'),items,nil,{left_icon='check',subtitle=limit(),on_choice=function(item)
-        if not picker_current() or menu._shelf_popup or not item.idx or items[item.idx]~=item then return end
+    menu=host:showList(_('Save articles for offline reading'),items(),nil,{
+        left_icon='appbar.settings',subtitle=subtitle(),on_choice=function(item)
+        if not picker_current() or menu._shelf_popup or not item.idx or menu.item_table[item.idx]~=item then return end
         if item==first then return confirm() end
         if item==discard then return discard_previous() end
+        if not item.key then return end
         if not item.selected and selected==M.MAX_SELECTED then host:showInfo(limit());return end
         item.selected=not item.selected
         item.mandatory=item.selected and _('Selected') or ''
@@ -269,7 +336,25 @@ function M.choose(host,source,book,articles,current,updated)
         redraw(item.idx)
     end})
     if not menu then return false end
-    menu.onLeftButtonTap=confirm
+    menu.onLeftButtonTap=function()
+        if not picker_current() or menu._shelf_popup or host.busy_message then return true end
+        local dialog
+        local function choose(action)
+            return function()
+                if not picker_current() or not Popup.current(menu,dialog) then return end
+                Popup.close(menu)
+                if action then action() end
+            end
+        end
+        dialog=require('ui/widget/buttondialog'):new{title=_('Filter'),buttons={
+            {{text=first.text,enabled=not first.dim,callback=choose(confirm)}},
+            {{text=_('Find article titles'),enabled=#entries>0,callback=choose(find_titles)}},
+            {{text=_('Clear title search'),enabled=query~='',callback=choose(function() apply_filter('') end)}},
+            {{text=_('Cancel'),callback=choose()}},
+        }}
+        Popup.show(menu,dialog)
+        return true
+    end
     local close=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
         widget._shelf_closed=true

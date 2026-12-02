@@ -2723,16 +2723,11 @@ function M:showMPArticleList(book, articles, reader)
             buttons[#buttons+1]={{text=_('Clear title search'),enabled=query~='',
                 callback=choose(function() apply_filters(downloaded_only,'') end)}}
             if not reader then
-                buttons[#buttons+1]={{text=_('Save articles for offline reading'),enabled=not downloaded_only and #(matches or articles)>0,
+                buttons[#buttons+1]={{text=_('Save articles for offline reading'),enabled=not downloaded_only and #articles>0,
                     callback=choose(function()
-                        local candidates=articles
-                        if matches then
-                            candidates={}
-                            for _,index in ipairs(matches) do candidates[#candidates+1]=articles[index] end
-                        end
                         local position=article_position()
-                        return require('weread.ui.mp_batch_download').choose(self,menu,book,candidates,current,
-                            function() refresh_items(position) end)
+                        return require('weread.ui.mp_batch_download').choose(self,menu,book,articles,current,
+                            function() refresh_items(position) end,query)
                     end)}}
             end
             buttons[#buttons+1]={{text=_('Cancel'),callback=choose()}}
