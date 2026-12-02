@@ -136,22 +136,22 @@ for _,case in ipairs({'missing','invalid','native','legacy','unavailable','read_
     local saved={book_id=id,recent_read_account=case=='foreign' and 'other' or 'owner',
         last_local_position={book_id=id,chapter_uid=uid,source_position=point}}
     if case=='changed_source' then point.raw_sha256=string.rep('d',64) end
-    parent,child,state,dispatch,reader=hosts(false,saved)
+    local test_parent,_,trial,test_dispatch,opened_reader=hosts(false,saved)
     if case~='unavailable' then
-        reader.doc_settings={readSetting=function(_,key)
+        opened_reader.doc_settings={readSetting=function(_,key)
             if case=='read_error' then error('could not read KOReader settings') end
             if key=='last_xpointer' and (case=='native' or case=='invalid') then return '/stored/pointer' end
             if key=='last_percent' and case=='legacy' then return 0 end
         end}
-        function reader.document:isXPointerInDocument() return case=='native' end
+        function opened_reader.document:isXPointerInDocument() return case=='native' end
     end
-    expect(Resume.open(parent,'/new.epub',saved,dispatch) and state.opens==1,'same-file open failed: '..case)
-    if state.callback then state.callback(reader) end
+    expect(Resume.open(test_parent,'/new.epub',saved,test_dispatch) and trial.opens==1,'same-file open failed: '..case)
+    if trial.callback then trial.callback(opened_reader) end
     if case=='missing' or case=='invalid' then
-        expect(Resume.same_position(state.target,point) and state.resume_options.preserve_unmapped_source,
+        expect(Resume.same_position(trial.target,point) and trial.resume_options.preserve_unmapped_source,
             'missing native page did not use the account’s saved source position: '..case)
     else
-        expect(not state.target,'same-file recovery overrode the native page or used invalid source data: '..case)
+        expect(not trial.target,'same-file recovery overrode the native page or used invalid source data: '..case)
     end
 end
 for _i,change in ipairs({'account','epoch','path','book','remote_intent','verified','generation','bad_reader','expired','superseded','cancelled'}) do
