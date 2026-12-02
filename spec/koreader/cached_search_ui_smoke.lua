@@ -21,6 +21,7 @@ local accented=canonical_case=='source' and ('E'..string.char(204,129)..'clair')
 assert(not txt_source or unicode_case)
 assert(not unicode_case or ignore_case)
 local restore_catalog=os.getenv('WEREAD_TEST_CACHED_RESTORE_CATALOG')=='1'
+local restore_matches_per_chapter=restore_catalog and 17
 local limit_test=os.getenv('WEREAD_TEST_CACHED_LIMIT')=='1'
 local large_uid=os.getenv('WEREAD_TEST_CACHED_LARGE_UID')=='1'
 local long_full=tonumber(os.getenv('WEREAD_TEST_CACHED_LONG_FULL'))
@@ -279,6 +280,7 @@ for i=1,2 do
     local chapter=chapters[i];local uid=chapter.chapterUid
     local text='chapter '..uid..' '..string.rep('ordinary synthetic text ',80)
         ..(unicode_case and ('Straße '..accented..' Σίσυφος') or 'amberneedle')
+        ..(restore_matches_per_chapter and string.rep(' amberneedle',restore_matches_per_chapter-1) or '')
         ..(limit_test and ' amberneedle amberneedle' or '')
         ..(limit_test and i==1 and ' quartzneedle quartzneedle' or '')
         ..(limit_test and i==2 and ' cobaltneedle cobaltneedle cobaltneedle' or '')
@@ -579,9 +581,9 @@ wait(function() return (owner.finished or limit_test and owner.limit) and not ow
 local search_ms=math.floor((socket.gettime()-search_start)*1000+.5)
 Client.json_decode=decode
 owner.menu.switchItemTable=switch_items
-local count=dense_chapters and 92 or incomplete and 1 or 2
+local count=restore_matches_per_chapter and restore_matches_per_chapter*2 or dense_chapters and 92 or incomplete and 1 or 2
 local unavailable=(no_catalog or long_full or newer_catalog) and 0 or #chapters-2
-local checked=long_full or dense_chapters or (limit_test and 1 or count)
+local checked=long_full or dense_chapters or (limit_test and 1 or restore_catalog and 2 or count)
 if legacy_copies then unavailable=1 end
 if damage=='body' then unavailable,checked=1,3 end
 if alternate_full then count,unavailable,checked=4,0,4 end
@@ -680,49 +682,92 @@ if unicode_case then for _i,hit in ipairs(owner.value) do
     assert(hit.context:find(canonical_case~='' and accented or 'Straße',1,true))
 end end
 if restore_catalog then
+    local catalog_route='/web/book/chapterInfos'
+    local http,ltn12=require('socket.http'),require('ltn12')
+    local endpoint=settings.mock_endpoint
+    local function control(value)
+        local bytes=plugin.client:json_encode(value)
+        local _,code=http.request{url=endpoint..'/__control',proxy=endpoint,method='POST',
+            headers={['content-type']='application/json',['content-length']=#bytes},source=ltn12.source.string(bytes),sink=ltn12.sink.null()}
+        assert(code==200)
+    end
     local function action(label)
         for _i,item in ipairs(owner.menu.item_table) do if item.text==require('weread.lib.i18n').tr(label) then return item end end
         error('catalog restore action missing: '..label)
     end
+    local menu=owner.menu
+    assert(menu.page_num>1)
+    menu:onGotoPage(2)
+    local matches,items=owner.value,menu.item_table
+    local x,y=menu.selected.x,menu.selected.y
+    local function still_showing_results()
+        assert(plugin._cached_book_search_owner==owner and owner.menu==menu and owner.value==matches and menu.item_table==items
+            and menu.page==2 and menu.selected.x==x and menu.selected.y==y and owner.keyword==keyword,
+            'interrupted catalog fetch changed the visible results, page or focus')
+    end
+    local function close_notice()
+        local notice=UI:getTopmostVisibleWidget()
+        if notice and notice~=menu then UI:close(notice) end
+    end
     local original_reader=Content.ensure_reader_state
     Content.ensure_reader_state=function(...) socket.sleep(.8);return original_reader(...) end
-    owner.menu:onMenuSelect(action('Fetch chapter list for this search'))
+    local fetch=action('Fetch chapter list for this search')
+    menu:onMenuSelect(fetch)
     wait(function() return owner.catalog_worker and owner.catalog_worker.job end)
     local cancelled=owner.catalog_worker.job.pid;plugin.busy_message:onTapClose()
     wait(function() return require('ffi/util').isSubProcessDone(cancelled) end)
     assert(not owner.job and owner.catalog_missing and requests[0]==0,'cancelled catalog request sent network traffic')
+    still_showing_results()
     Content.ensure_reader_state=original_reader
-    local matches,items=owner.value,owner.menu.item_table
-    owner.menu:onMenuSelect(action('Fetch chapter list for this search'))
+    menu:onMenuSelect(fetch)
     wait(function() return require('libs/libkoreader-lfs').attributes(evidence..'/cached-catalog-http-held') end)
     local catalog_pid=assert(owner.catalog_worker.job).pid
     connected=false;plugin:onNetworkDisconnected()
-    assert(not owner.job and not plugin.busy_message and owner.catalog_missing and owner.finished and requests[0]==1
-        and owner.value==matches and owner.menu.item_table==items,'disconnect replaced the local search or left a busy catalog')
+    assert(not owner.job and not plugin.busy_message and owner.catalog_missing and owner.finished and requests[0]==1,
+        'disconnect left a busy catalog')
+    still_showing_results()
     wait(function() return require('ffi/util').isSubProcessDone(catalog_pid) end)
     assert(not plugin.library_db:getChapters(book_id),'interrupted catalog was saved')
-    local notice=UI:getTopmostVisibleWidget()
-    if notice and notice~=owner.menu then UI:close(notice) end
+    close_notice()
     connected=true
-    owner.menu:onMenuSelect(action('Fetch chapter list for this search'))
+    local function failed_fetch(expected_requests)
+        wait(function() return not owner.job end)
+        assert(owner.catalog_missing and not plugin.busy_message and requests[0]==expected_requests
+            and not plugin.library_db:getChapters(book_id), 'failed enrichment stored a catalogue or sent extra requests')
+        still_showing_results()
+        close_notice()
+    end
+    control{match=catalog_route,times=1,status=503}
+    menu:onMenuSelect(fetch);failed_fetch(3)
+    Content.ensure_reader_state=function(...) socket.sleep(.8);return original_reader(...) end
+    menu:onMenuSelect(fetch)
+    wait(function() return owner.catalog_worker.job end)
+    plugin.settings:update_auth({cookies={wr_vid='900000',wr_skey='synthetic-catalog-rotated'}},{replace_cookies=true})
+    assert(plugin.settings:auth_scope_matches(owner.scope))
+    failed_fetch(5)
+    Content.ensure_reader_state=original_reader
+    control{catalog_source_version=8}
+    menu:onMenuSelect(fetch);failed_fetch(7)
+    control{catalog_source_version=7}
+    menu:onMenuSelect(fetch)
     local total=long_catalog or 6
     wait(function() return owner.finished and not owner.job and not owner.catalog_missing and owner.total==total end)
-    assert(owner.missing==total-2 and #owner.value==2 and owner.value[2].chapter_uid==second_uid
-        and requests[0]==3 and action('Download full book and search again'))
+    assert(owner.missing==total-2 and #owner.value==count and owner.value[count].chapter_uid==second_uid
+        and requests[0]==9 and action('Download full book and search again'))
     owner.menu:onMenuSelect(action('Download full book and search again'))
     local confirm=assert(owner.download.confirm)
     matches,items=owner.value,owner.menu.item_table
     connected=false;plugin:onNetworkDisconnected()
     confirm.ok_callback()
     assert(not owner.download and not owner.menu._shelf_popup and not plugin.downloader._active_job
-        and owner.value==matches and owner.menu.item_table==items and requests[0]==3,
+        and owner.value==matches and owner.menu.item_table==items and requests[0]==9,
         'disconnect left a confirmation active or changed the saved matches')
     local saved=assert(plugin.settings:get_book(book_id))
     assert(saved.pending_upload_position.chapter_offset==19 and saved.pending_upload_reason=='synthetic_pending')
     assert(plugin.library_db:getChapters(book_id) and Content.load_catalog_cache(plugin.client,plugin.settings,saved))
     print('\nWEREAD_CACHED_CATALOG_RESTORE='..require('json').encode({result='PASS',catalog_restored=true,
         rescan=true,cancel_safe=true,disconnect_retains_results=true,offline_confirmation_closed=true,
-        missing=total-2,pending_preserved=true}))
+        failed_enrichment_retains_results=true,missing=total-2,pending_preserved=true}))
     os.exit(0)
 end
 if newer_catalog then

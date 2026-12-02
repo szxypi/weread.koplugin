@@ -395,6 +395,11 @@ function M.show(host)
                     if row.kind=='unsent' and row.cancel_stamp then
                         return cancel_unsent(require('ui/widget/confirmbox'),item,details)
                     end
+                    if row.kind=='review' and row.review_stamp then
+                        return require('weread.ui.native_position_review').open_inventory(host,child,row,selected,function()
+                            if selected() then remove_row(item) end
+                        end)
+                    end
                     if not row.resume_stamp then host:showInfo(details);return end
                     local ConfirmBox=require('ui/widget/confirmbox')
                     local prompt,other_buttons
@@ -423,6 +428,8 @@ function M.show(host)
                 child.onCloseWidget=function(widget,...)
                     widget._shelf_closed=true
                     if menu._offline_worker_gate then stop_worker(menu) end
+                    local review=package.loaded['weread.ui.native_position_review']
+                    if review then review.close_inventory(host,widget) end
                     require('weread.ui.cached_chapter_open').cancel(host,widget)
                     Popup.close(widget)
                     if close then return close(widget,...) end

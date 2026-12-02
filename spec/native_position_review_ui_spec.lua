@@ -1,6 +1,8 @@
 package.path='./?.lua;'..package.path
 local stack={};local UI={show=function(_self,w) stack[#stack+1]=w end,close=function(_self,w)
-    for i=#stack,1,-1 do if stack[i]==w then table.remove(stack,i);return end end
+    for i=#stack,1,-1 do if stack[i]==w then
+        table.remove(stack,i);if w.onCloseWidget then w:onCloseWidget() end;return
+    end end
 end}
 package.preload['ui/uimanager']=function() return UI end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_self,o) return o end} end
@@ -54,5 +56,46 @@ f=fixture();f.observation.point=assert(require('weread.lib.native_cloud_state').
 f:inspect();f:run();local absent=stack[#stack]
 expect(absent.text:find('WeRead has no chapter position',1,true) and not absent.text:find('0%',1,true),'absence shown as an actual zero-percent coordinate')
 absent.ok_callback();expect(f.history.phase=='pending' and f.compares==1,'absence erased unknown request history')
+
+local function inventory()
+    local pair=fixture()
+    local C=require('weread.lib.native_position_contract')
+    local Crypto=require('weread.lib.crypto')
+    pair.owner={};pair.host.progress_sync=nil;pair.host.source_upload=nil
+    pair.host.isNetworkConnected=function() return pair.current end
+    pair.host.showOffline=function(_host,label) pair.offline=label end
+    function pair:select()
+        local row=self.row
+        self.projected={kind='review',book_id='41',chapter_uid='2',title='Local title',review_stamp=Crypto.sha256_hex(
+            table.concat({row.account,row.id,row.revision,row.epoch,row.phase,C.hash(row.metadata)},'\0'))}
+    end
+    function pair:open()
+        expect(View.open_inventory(self.host,self.owner,self.projected,function() return not self.stale end,
+            function() self.removed=true end))
+        return self.owner._shelf_popup
+    end
+    pair:select()
+    return pair
+end
+f=inventory();f.current=false;expect(not f:open() and f.offline=='Check cloud position' and f.starts==0)
+f=inventory();f.host.source_upload={job={}};expect(not f:open() and f.starts==0 and f.info:find('still running',1,true))
+f=inventory();f.row.revision=3;expect(not f:open() and f.starts==0 and f.info:find('saved offline position changed',1,true))
+f=inventory();local first=f:open();f.row.phase='acknowledged';first.ok_callback()
+expect(f.starts==0 and f.archives==0 and not f.owner._shelf_popup,'changed claim was checked')
+f=inventory();first=f:open();UI:close(first);first.ok_callback()
+expect(f.starts==0 and not f.owner._shelf_popup and not f.host._native_position_review_ui,'dismissed review became active')
+f=inventory();first=f:open();first.ok_callback();View.close_inventory(f.host,f.owner);f.deliver(f.task())
+expect(f.starts==1 and f.archives==0 and not f.owner._shelf_popup and not f.host._native_position_review_ui,'closed inventory received a result')
+f=inventory();first=f:open();first.ok_callback();f:run()
+local local_archive=assert(f.owner._shelf_popup)
+expect(local_archive.ok_text=='Archive previous sync' and local_archive.text:find('no confirmed receipt',1,true))
+first.ok_callback();first.cancel_callback()
+expect(f.starts==1 and f.owner._shelf_popup==local_archive,'stale first dialog replaced a verified response')
+f.stale=true;local_archive.ok_callback()
+expect(f.row.phase=='pending' and f.archives==0 and not f.removed and not f.owner._shelf_popup)
+f=inventory();f.row.phase='acknowledged';f:select();first=f:open();first.ok_callback();f:run()
+local_archive=assert(f.owner._shelf_popup);expect(not local_archive.text:find('no confirmed receipt',1,true))
+local_archive.ok_callback();local_archive.ok_callback()
+expect(f.archives==1 and f.history.phase=='acknowledged' and f.compares==0 and f.removed and not f.owner._shelf_popup)
 Review.new=new
 print('native_position_review_ui_spec: '..checks..' checks')

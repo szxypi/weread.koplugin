@@ -180,6 +180,108 @@ local function export_saved_notes(host,owner,mode,find,wait)
     assert(os.remove(previous.path) and os.remove(exported))
 end
 
+local function search_drafts(host,owner,id,counters,wait,tick)
+    local Draft=require('weread.lib.mark_draft')
+    local Service=require('weread.lib.mark_edit_service')
+    local Popup=require('weread.ui.shelf_popup')
+    local Find=require('weread.lib.shelf_search')
+    local tr=require('weread.lib.plugin_util').tr
+    local before=tonumber(counters[0])
+    local marks=Service.new_journal(host.library_db,host.client,{highlights=true})
+    local bookmarks=Service.new_journal(host.library_db,host.client)
+    local function deletion(journal,operation,row)
+        local reference=assert(Draft.deletion_reference(operation,row))
+        assert(Draft.save(journal,host.client,id,operation,{reference=reference,direct=false}))
+    end
+    for index=1,15 do
+        deletion(bookmarks,'bookmark_delete',{bookmarkId='book-draft-'..index,type=0,chapterUid=1,
+            range=tostring(index),markText='Bookmark search fixture '..index})
+        deletion(marks,'delete',{bookmarkId='mark-draft-'..index,type=1,chapterUid=1,range='1-4',
+            markText=index==1 and string.rep('字',90)..' Café Tail' or 'Highlight search fixture '..index})
+    end
+    local appearance=assert(Draft.appearance_reference{bookmarkId='look-draft',type=1,chapterUid=1,range='1-4',
+        markText='Changed appearance quote',style=1,colorStyle=0})
+    assert(Draft.save(marks,host.client,id,'appearance',{reference=appearance,direct=false,style=2,color=0}))
+    local function menu_row(menu,text)
+        for n,item in ipairs(menu.item_table) do
+            if item.text==tr(text) then menu:onGotoPage(menu:getPageNumber(n));return item end
+        end
+    end
+    local function list(menu,ctx)
+        wait(function()
+            local widget=menu._shelf_popup
+            return widget and widget.item_table
+        end)
+        assert(ctx.mark_editor)
+        return assert(menu._shelf_popup)
+    end
+    local menu=owner.menu
+    menu:onMenuSelect(assert(menu_row(menu,'Local bookmark and highlight drafts')))
+    local drafts=list(menu,owner)
+    assert(drafts.page_num>=2 and #drafts.item_table==31)
+    drafts:onGotoPage(2)
+    local focus=drafts:getFocusItem()
+    local old_position=focus and focus.idx
+    local old_item=drafts.item_table[drafts:getFirstVisibleItemIndex()]
+    local misses=0
+    for _,item in ipairs(drafts.item_table) do
+        if item.text:find('Café Tail',1,true) then misses=misses+1 end
+    end
+    assert(misses==0,'full excerpt leaked into a draft preview')
+    local function search(widget,query,clear)
+        assert(widget:onLeftButtonTap())
+        local input=assert(widget._shelf_popup)
+        assert(input.title==tr('Search annotation drafts'))
+        if query then input:setInputText(query) end
+        input.buttons[1][clear and 1 or 2].callback()
+        wait(function() return not host._cached_chapter_open end)
+    end
+    local old_find=Find.cached_fold
+    local parent=tonumber(require('ffi').C.getpid())
+    Find.cached_fold=function(...)
+        assert(tonumber(require('ffi').C.getpid())~=parent,'draft search ran on the interface')
+        return old_find(...)
+    end
+    search(drafts,'  ９０００９９ ＣＡＦÉ tail  ')
+    Find.cached_fold=old_find
+    assert(#drafts.item_table==1 and drafts.item_table[1].text:find(tr('Highlight deletion request'),1,true)
+        and not drafts.item_table[1].text:find('Café Tail',1,true))
+    old_item.callback()
+    assert(menu._shelf_popup==drafts and not owner.child,'a pre-filter row acted on the new list')
+    assert(drafts:onLeftButtonTap())
+    local input=assert(drafts._shelf_popup)
+    assert(input:getInputText()=='９０００９９ ＣＡＦÉ tail')
+    input:setInputText('canceled query')
+    input.buttons[1][3].callback()
+    assert(#drafts.item_table==1)
+    search(drafts,'not in any draft')
+    assert(#drafts.item_table==1 and drafts.item_table[1].text==tr('No matching annotation drafts.')
+        and drafts.item_table[1].select_enabled==false)
+    search(drafts,nil,true)
+    assert(#drafts.item_table==31 and drafts.page==2)
+    if old_position then assert(drafts:getFocusItem().idx==old_position) end
+
+    search(drafts,'synthetic saved BOOK appearance')
+    assert(#drafts.item_table==1 and drafts.item_table[1].text:find(tr('Highlight appearance draft'),1,true))
+    drafts.item_table[1].callback()
+    wait(function() return owner.child and owner.child.mark_editor end)
+    local child=owner.child
+    local dialog=assert(child.mark_editor.dialog)
+    assert(child.id==id and not child.bookmarks and dialog.title==tr('Highlight appearance draft')
+        and dialog.text:find('Changed appearance quote',1,true))
+    Popup.close(child.menu);tick()
+    child.menu:onMenuSelect(assert(menu_row(child.menu,'Local highlight drafts')))
+    local one_book=list(child.menu,child)
+    assert(#one_book.item_table==16)
+    search(one_book,'900099 appearance')
+    assert(#one_book.item_table==1 and one_book.item_table[1].text:find(tr('Highlight appearance draft'),1,true))
+    host:cancelMyCloudMarks()
+    for _,journal in ipairs({marks,bookmarks}) do
+        for _,draft in ipairs(assert(journal:drafts())) do assert(journal:delete_draft(draft)) end
+    end
+    assert(counters[0]==before and counters[1]==0,'draft search or opening a local draft used the network')
+end
+
 return function(host,mode,catalog,counters,wait,tick)
     local UI=require('ui/uimanager')
     local Catalog=require('weread.ui.notebook_catalog')
@@ -391,6 +493,7 @@ return function(host,mode,catalog,counters,wait,tick)
     UI:close(saved);tick()
     assert(not host._my_marks_owner and not menu._shelf_popup)
     export_saved_notes(host,owner,mode,find,wait)
+    search_drafts(host,owner,id,counters,wait,tick)
     assert(tonumber(counters[0])==before,'saved book browsing issued a request')
     Catalog.cancel(host)
     if mode=='reopen' then

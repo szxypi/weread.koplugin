@@ -375,6 +375,28 @@ expect(state.position_gate.closed and not state.position_cancels and not menu._o
     'closing the position inventory allowed a delayed local mutation')
 Changes.cancel(host)
 
+host=fixture()
+state.positions={{book_id='41',chapter_uid='3',kind='review',review_stamp=string.rep('a',64)},
+    {book_id='42',chapter_uid='7',kind='review'}}
+package.loaded['weread.ui.native_position_review']={open_inventory=function(candidate,owner,record,selected,archived)
+    assert(candidate==host and owner==positions and selected() and record==state.positions[1])
+    state.inspect_archive=archived
+end,close_inventory=function(candidate,owner)
+    assert(candidate==host and owner==positions)
+    state.inspect_closed=true
+end}
+expect(show(host));menu=host._offline_changes_menu;menu:onLeftButtonHold();drain()
+positions=assert(menu._shelf_popup)
+positions:onMenuChoice(positions.item_table[2])
+expect(not state.inspect_archive and state.info:find('Chapter ID 7',1,true),'standard review row invoked native journal')
+positions:onMenuChoice(positions.item_table[1])
+expect(state.inspect_archive and #positions.item_table==3,'pending native row did not open cloud review')
+state.inspect_archive()
+expect(#positions.item_table==2 and positions.item_table[1].position.book_id=='42','archive removed more than the chosen native row')
+Changes.cancel(host)
+expect(state.inspect_closed,'closing the inventory did not cancel the owned review')
+package.loaded['weread.ui.native_position_review']=nil
+
 local function search(list,keyword)
     list:onOfflineBookSearch()
     local input=assert(list._shelf_popup)

@@ -865,48 +865,61 @@ fetch_catalog=function(host,owner)
     if not NetworkLink.available(host) then host:showOffline(_('Loading chapter list...'));return end
     if not host:requireLogin(true,false) or not current(host,owner) then return end
     local WorkerSettings=require('weread.lib.worker_settings')
+    local Identity=require('weread.lib.book_file_identity')
     local fingerprint=WorkerSettings.fingerprint(host.settings)
+    local failure="Could not load this book's chapter list."
     local made,worker=pcall(function()
         return owner.catalog_worker or require('weread.lib.memory_worker'):new{scheduler=UI,codec=host.client,max_bytes=8*1024*1024}
     end)
-    if not made or not worker then host:showInfo(_("Could not load this book's chapter list."));return end
+    if not made or not worker then host:showInfo(_(failure));return end
     owner.catalog_worker=worker
     local job={fetching_catalog=true};owner.job=job
+    local function fail(message)
+        -- The existing result rows still own their focus, cursor and actions.
+        stop(host,owner);host:showInfo(_(message or failure))
+    end
     host:showBusy(_('Loading chapter list...'),function()
-        if owner.job==job then stop(host,owner);render(host,owner) end
+        if owner.job==job then stop(host,owner) end
     end)
     job.busy=host.busy_message
     local called,started=pcall(worker.start,worker,function()
         local Content=require('weread.lib.content')
         local auth=WorkerSettings.capture(host.settings)
-        local book=host.settings:get_book(owner.id) or {book_id=owner.id}
+        local book=Access.load_cached_book(host.settings,owner.id)
+        if not book then return end
         local copy={book_id=owner.id,title=book.title,author=book.author,reader_url=book.reader_url}
         Content.ensure_reader_state(host.client,copy)
-        return {book_id=owner.id,chapters=Reading.catalog(Content.fetch_catalog(host.client,copy)),auth=auth()}
+        local chapters,version=Content.fetch_catalog(host.client,copy,{reading_fallback=true})
+        return {book_id=owner.id,chapters=Reading.catalog(chapters),version=version,
+            saved_version=Identity.version(book.bookVersion),auth=auth()}
     end,function(result)
         if owner.job~=job then return end
-        if not current(host,owner) or WorkerSettings.fingerprint(host.settings)~=fingerprint then M.cancel(host);return end
-        local chapters=type(result)=='table' and result.book_id==owner.id and Reading.catalog(result.chapters)
-        if not chapters or result.auth and not WorkerSettings.merge(host.settings,fingerprint,result.auth) then
-            stop(host,owner);render(host,owner);host:showInfo(_("Could not load this book's chapter list."));return
-        end
         if not current(host,owner) then M.cancel(host);return end
-        local book=host.settings:get_book(owner.id)
-        local plan
-        if type(book)=='table' then
-            local checkpoints,previous=plan_checkpoints(owner.queue)
-            plan=queue(book,chapters,owner.file,owner.full,checkpoints,owner.alternate_full,previous)
+        if not NetworkLink.available(host) then M.network_disconnected(host);return end
+        if WorkerSettings.fingerprint(host.settings)~=fingerprint then return fail() end
+        local chapters=type(result)=='table' and result.book_id==owner.id and Reading.catalog(result.chapters)
+        if not chapters then return fail() end
+        local book=Access.load_cached_book(host.settings,owner.id)
+        if not book then return fail() end
+        local saved_version=Identity.version(book.bookVersion)
+        local version=Identity.version(result.version)
+        local reader_version=Identity.read_document(owner.document,owner.id).book_version
+        if saved_version~=result.saved_version
+            or version>0 and (saved_version>0 and version~=saved_version or reader_version>0 and version~=reader_version) then
+            return fail('The chapter list changed. Please open it again.')
         end
-        local saved=plan and pcall(function()
+        if result.auth and not WorkerSettings.merge(host.settings,fingerprint,result.auth) then return fail() end
+        if not current(host,owner) then M.cancel(host);return end
+        local checkpoints,previous=plan_checkpoints(owner.queue)
+        local plan=queue(book,chapters,owner.file,owner.full,checkpoints,owner.alternate_full,previous)
+        local saved=pcall(function()
             local Content=require('weread.lib.content')
             local encoded=assert(Content.encode_catalog_cache(host.client,chapters))
             assert(host.library_db:putChapters(owner.id,chapters,encoded))
             assert(Content.save_catalog_cache(host.client,host.settings,book,chapters,encoded))
         end)
         if not current(host,owner) then M.cancel(host);return end
-        if not saved then
-            stop(host,owner);render(host,owner);host:showInfo(_("Could not load this book's chapter list."));return
-        end
+        if not saved then return fail() end
         stop(host,owner)
         owner.catalog,owner.catalog_missing,owner.catalog_from_download=chapters,false,nil
         owner.discovery_pending=owner.full~=nil
@@ -924,7 +937,7 @@ fetch_catalog=function(host,owner)
         end
         render(host,owner);start(host,owner)
     end)
-    if not called or not started then stop(host,owner);render(host,owner);host:showInfo(_("Could not load this book's chapter list.")) end
+    if owner.job==job and (not called or not started) then fail() end
 end
 
 -- Do not replace an EPUB which KOReader currently has open, including aliases.

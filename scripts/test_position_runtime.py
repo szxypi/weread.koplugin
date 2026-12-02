@@ -561,9 +561,11 @@ def main():
                 assert value==dict(result='PASS',catalog_restored=True,rescan=True,cancel_safe=True,
                                    disconnect_retains_results=True,offline_confirmation_closed=True,
                                    missing=LONG_CATALOG_SIZE-2 if args.search_long_catalog else 4,
-                                   pending_preserved=True), 'cached catalog restoration mismatch'
-                assert server.request_totals[('/web/book/chapterInfos','')]==1, 'unexpected catalog request count'
-                assert all(event['method']!='POST' or event['path']=='/web/book/chapterInfos' for event in server.events), 'unexpected modifying request'
+                                   pending_preserved=True,failed_enrichment_retains_results=True), 'cached catalog restoration mismatch'
+                catalog_codes=[event['status'] for event in server.events if event['path']=='/web/book/chapterInfos']
+                assert catalog_codes==[503,200,200,200], 'unexpected enrichment requests'
+                assert all(event['method']!='POST' or event['path'] in ('/web/book/chapterInfos','/__control')
+                           for event in server.events), 'unexpected modifying request'
                 print('PASS: '+str(log));return
             if args.probe == 'cached-search':
                 if args.cached_limit:

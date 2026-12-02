@@ -23,14 +23,15 @@ package.preload['weread.ui.shelf_popup']=function() return {redraw=function(_men
 package.preload['ui/widget/confirmbox']=function() return {new=function(_self,options) return options end} end
 local output_path='/new-full.epub'
 local catalog_rows,catalog_writes,catalog_save_ok=nil,0,true
+local catalog_version,fingerprint=0,'fingerprint'
 local encoded_catalog='synthetic encoded catalog'
 package.preload['weread.lib.content']=function() return {book_epub_path=function() return output_path end,
-    ensure_reader_state=function() end,fetch_catalog=function() return catalog_rows end,
+    ensure_reader_state=function() end,fetch_catalog=function() return catalog_rows,catalog_version end,
     encode_catalog_cache=function() return encoded_catalog end,
     save_catalog_cache=function(_client,_settings,_book,_chapters,encoded)
         assert(encoded==encoded_catalog);catalog_writes=catalog_writes+1;return catalog_save_ok
     end} end
-package.preload['weread.lib.worker_settings']=function() return {fingerprint=function() return 'fingerprint' end,
+package.preload['weread.lib.worker_settings']=function() return {fingerprint=function() return fingerprint end,
     capture=function() return function() return nil end end,merge=function() return true end} end
 local files={}
 package.preload['libs/libkoreader-lfs']=function()
@@ -454,8 +455,25 @@ expect(owner.finished and #owner.value==2 and owner.missing==1 and download_butt
 Cached.cancel(host)
 
 owner=no_catalog_complete();fetch=assert(fetch_button(owner));fetch.callback();old=worker
+local before_items=owner.menu.items
 host.busy_message.cancel();old:complete()
-expect(owner.catalog_missing and catalog_writes==1 and not owner.job,'cancelled catalog fetch saved or restarted')
+expect(owner.catalog_missing and catalog_writes==1 and not owner.job and owner.menu.items==before_items,
+    'cancelled catalog fetch replaced the visible results')
+for _,failure in ipairs({'unavailable','credential_rotation','foreign_edition','changed_edition'}) do
+    local previous_rows=catalog_rows
+    book.bookVersion=7
+    fetch.callback()
+    if failure=='unavailable' then catalog_rows=nil end
+    if failure=='foreign_edition' then catalog_version=8 end
+    local result=worker.task()
+    if failure=='credential_rotation' then fingerprint='other fingerprint' end
+    if failure=='changed_edition' then book.bookVersion=8 end
+    worker.callback(result)
+    expect(owner.catalog_missing and catalog_writes==1 and not owner.job and owner.menu.items==before_items
+        and host._cached_book_search_owner==owner,'catalog enrichment discarded results after '..failure)
+    catalog_rows,catalog_version=previous_rows,0
+end
+book.bookVersion=nil
 Cached.cancel(host)
 owner=no_catalog_complete();fetch=assert(fetch_button(owner));fetch.callback();old=worker
 local kept_results=owner.value;displayed_results=owner.menu.items
@@ -470,8 +488,9 @@ expect(owner.job==scan and not old.cancelled and host.busy_message,'disconnect s
 Cached.cancel(host)
 owner=no_catalog_complete();fetch=assert(fetch_button(owner));fetch.callback();account='other';worker:complete();account='account'
 expect(not host._cached_book_search_owner and catalog_writes==1,'catalog fetch survived an account change')
-owner=no_catalog_complete();fetch=assert(fetch_button(owner));catalog_save_ok=false;fetch.callback();worker:complete();catalog_save_ok=true
-expect(owner.catalog_missing and owner.finished and #owner.value==2 and catalog_writes==2,
+owner=no_catalog_complete();fetch=assert(fetch_button(owner));catalog_save_ok=false;before_items=owner.menu.items
+fetch.callback();worker:complete();catalog_save_ok=true
+expect(owner.catalog_missing and owner.finished and #owner.value==2 and catalog_writes==2 and owner.menu.items==before_items,
     'catalog save failure replaced existing search results')
 Cached.cancel(host)
 local discovery_count=0

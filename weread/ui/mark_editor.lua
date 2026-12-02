@@ -9,7 +9,8 @@ local Draft=require('weread.lib.mark_draft')
 local Style=require('weread.lib.mark_style')
 local Color=require('weread.lib.mark_color')
 local Store=require('weread.lib.thought_edit_store')
-local _=require('weread.lib.plugin_util').tr
+local Util=require('weread.lib.plugin_util')
+local _,T=Util.tr,Util.T
 local M={}
 local bookmark_draft={operation='bookmark_create',delete_operation='bookmark_delete',delete_title='Bookmark deletion request',
     kind='Bookmark',title='Local bookmark draft',list='Local bookmark drafts',
@@ -365,65 +366,162 @@ function M.open_local_draft(host,owner,current,redraw,draft)
     return open_draft(ctx,draft)
 end
 
+local function read_draft_previews(ctx,all_books,query)
+    local host,owner,kind=ctx.host,ctx.owner,ctx.draft_kind
+    local Search=require('weread.lib.shelf_search')
+    local Protocol=require('weread.lib.protocol')
+    local needle=Search.prepare(query)
+    local terms=needle and Search.terms(needle)
+    local fold=terms and Search.cached_fold()
+    local values,titles={},{}
+    local lookup=(all_books or terms) and host.settings:book_title_lookup()
+    local function book_title(id)
+        if not titles[id] then
+            local title=lookup and lookup(id)
+            if not title then
+                local cached=host.library_db:getBook(id)
+                title=cached and cached.title
+            end
+            titles[id]=type(title)=='string' and title~='' and not title:find('[%z%c]')
+                and title or _('Book ID')..' '..id
+        end
+        return titles[id]
+    end
+    local function matches(id,quote)
+        if not terms then return true end
+        local title,book_id=fold(book_title(id)),fold(id)
+        local text
+        for _,term in ipairs(terms) do
+            if not (title:find(term,1,true) or book_id:find(term,1,true)) then
+                text=text or fold(quote:gsub('[%z%c]',' '))
+                if not text:find(term,1,true) then return false end
+            end
+        end
+        return #terms>0
+    end
+    for _i,category in ipairs(all_books and {bookmark_draft,highlight_draft} or {kind}) do
+        local highlight=category==highlight_draft
+        local journal=all_books and Service.new_journal(host.library_db,host.client,{highlights=highlight}) or ctx.journal
+        local drafts=journal:drafts(not all_books and owner.id or nil)
+        if not drafts then return nil end
+        for _j,draft in ipairs(drafts) do
+            local book=draft.book_id
+            local saved=Draft.decode(host.client,draft,book,draft.operation)
+            if saved and matches(book,saved.reference.markText) then
+                local text=Protocol.utf8_substr(saved.reference.markText,80):gsub('[%z%c]',' ')
+                if draft.operation==category.delete_operation then
+                    text=_(category.delete_title)..(text~='' and ' · '..text or '')
+                elseif draft.operation=='appearance' then
+                    text=_(appearance_title)..(text~='' and ' · '..text or '')
+                elseif all_books then
+                    text=_(category.kind)..' · '..text
+                end
+                values[#values+1]={draft_key=draft.draft_key,token=draft.token,book_id=book,highlight=highlight,
+                    text=text,label=all_books and Protocol.utf8_substr(book_title(book),20) or nil}
+            end
+        end
+    end
+    return {values=values}
+end
+
 function M.drafts(host,owner,current,redraw,all_books)
     if not current(host,owner) then return false end
     local kind=owner.bookmarks and bookmark_draft or highlight_draft
     local ctx=context(host,owner,current,redraw,kind==highlight_draft)
     ctx.draft_kind=kind
     busy(ctx,'Loading local annotation drafts…')
-    return draft_worker(ctx,function()
-        local values={}
-        local labels={}
-        local lookup=all_books and host.settings:book_title_lookup()
-        local Protocol=require('weread.lib.protocol')
-        for _i,category in ipairs(all_books and {bookmark_draft,highlight_draft} or {kind}) do
-            local highlight=category==highlight_draft
-            local journal=all_books and Service.new_journal(host.library_db,host.client,{highlights=highlight}) or ctx.journal
-            local drafts=journal:drafts(not all_books and owner.id or nil)
-            if not drafts then return nil end
-            for _j,draft in ipairs(drafts) do
-                local book=draft.book_id
-                local saved=Draft.decode(host.client,draft,book,draft.operation)
-                if saved then
-                    if all_books and not labels[book] then
-                        local title=lookup and lookup(book)
-                        if not title then
-                            local cached=host.library_db:getBook(book)
-                            title=cached and cached.title
-                        end
-                        labels[book]=type(title)=='string' and title~='' and not title:find('[%z%c]')
-                            and Protocol.utf8_substr(title,20) or _('Book ID')..' '..book
-                    end
-                    local text=Protocol.utf8_substr(saved.reference.markText,80):gsub('[%z%c]',' ')
-                    if draft.operation==category.delete_operation then
-                        text=_(category.delete_title)..(text~='' and ' · '..text or '')
-                    elseif draft.operation=='appearance' then
-                        text=_(appearance_title)..(text~='' and ' · '..text or '')
-                    elseif all_books then text=_(category.kind)..' · '..text end
-                    values[#values+1]={draft_key=draft.draft_key,token=draft.token,book_id=book,highlight=highlight,
-                        text=text,label=labels[book]}
-                end
-            end
-        end
-        return {values=values}
-    end,function(result)
+    return draft_worker(ctx,function() return read_draft_previews(ctx,all_books) end,function(result)
         local values=type(result)=='table' and result.values
         if not values then message(ctx,'Could not load local annotation drafts.');return end
         if #values==0 then message(ctx,all_books and 'No local bookmark or highlight drafts.' or kind.empty);return end
-        local items,menu={}
-        for _,selected in ipairs(values) do
-            items[#items+1]={text=selected.text,mandatory=selected.label,callback=function()
-                if not alive(ctx) or not Popup.current(owner.menu,menu) then return end
-                if not all_books then open_draft(ctx,selected);return end
-                M.cancel(host,owner)
-                local variant=not selected.highlight and 'bookmarks' or nil
-                require('weread.ui.my_cloud_marks').open(host,selected.book_id,variant,{local_draft=selected,source=owner.menu,
-                    current=function() return current(host,owner) and not owner.menu._shelf_popup end,
-                    on_open=function(child) if current(host,owner) then owner.child=child end end})
-            end}
+        local Open=require('weread.ui.cached_chapter_open')
+        local Query=require('weread.lib.search_query')
+        local Text=require('weread.lib.utf8_text')
+        local Protocol=require('weread.lib.protocol')
+        local menu,unfiltered_position
+        local query=''
+        local function valid()
+            return menu and alive(ctx) and not host._weread_suspended
+                and Popup.current(owner.menu,menu) and not menu._shelf_closed
+        end
+        local function render(drafts,position)
+            local items,focus={}
+            for index,selected in ipairs(drafts) do
+                local row={text=selected.text,mandatory=selected.label,draft_key=selected.draft_key}
+                row.callback=function()
+                    if not valid() or menu._shelf_popup or menu.item_table[index]~=row
+                        or menu:getPageNumber(index)~=menu.page then return end
+                    Open.cancel(host,menu)
+                    if not all_books then open_draft(ctx,selected);return end
+                    M.cancel(host,owner)
+                    local variant=not selected.highlight and 'bookmarks' or nil
+                    require('weread.ui.my_cloud_marks').open(host,selected.book_id,variant,{local_draft=selected,source=owner.menu,
+                        current=function() return current(host,owner) and not owner.menu._shelf_popup end,
+                        on_open=function(child) if current(host,owner) then owner.child=child end end})
+                end
+                items[index]=row
+                if position and position.key==row.draft_key then focus=index end
+            end
+            if #items==0 then items[1]={text=_('No matching annotation drafts.'),select_enabled=false} end
+            return items,focus
         end
         menu=require('weread.ui.thought_text').menu{title=_(all_books and 'Local bookmark and highlight drafts' or kind.list),
-            item_table=items,is_popout=true,is_borderless=false}
+            item_table=render(values),title_bar_left_icon='appbar.search',title_bar_fm_style=true,
+            is_popout=true,is_borderless=false}
+        menu.onLeftButtonTap=function()
+            if not valid() or menu._shelf_popup or host.busy_message then return true end
+            Open.cancel(host,menu)
+            local dialog
+            local function submit(value)
+                if not valid() or not Popup.current(menu,dialog) then return end
+                local next_query=Query.trim(value)
+                if not Text.valid(next_query,1024,true) then
+                    host:showInfo(_('Search text is too long or invalid.'));return
+                end
+                Popup.close(menu)
+                if next_query==query then return end
+                local position
+                if query=='' then
+                    local focus=menu:getFocusItem()
+                    local row=focus and menu.item_table[focus.idx]
+                    position={key=row and row.draft_key,first=menu:getFirstVisibleItemIndex()}
+                end
+                Open.start(host,menu,function() return valid() and not menu._shelf_popup end,function()
+                    return read_draft_previews(ctx,all_books,next_query)
+                end,function(found)
+                    if not found or type(found.values)~='table' then
+                        host:showInfo(_('Could not load local annotation drafts.'));return
+                    end
+                    if position then unfiltered_position=position end
+                    query=next_query
+                    local restore=query=='' and unfiltered_position or nil
+                    local items,focus=render(found.values,restore)
+                    local short=Protocol.utf8_substr(query,24)
+                    if #short<#query then short=short..'…' end
+                    menu.itemnumber=focus
+                    menu:switchItemTable(nil,items,focus or restore and restore.first,nil,
+                        query~='' and T(_('Search: %1'),short) or '')
+                    menu.itemnumber=nil
+                end,{max_bytes=65536,message=_('Loading local annotation drafts…')})
+            end
+            dialog=require('weread.ui.thought_text').input{title=_('Search annotation drafts'),input=query,input_type='text',
+                buttons={{
+                    {text=_('Clear'),callback=function() submit('') end},
+                    {text=_('Search'),is_enter_default=true,callback=function() submit(dialog:getInputText()) end},
+                    {text=_('Cancel'),id='close',callback=function()
+                        if Popup.current(menu,dialog) then Popup.close(menu) end
+                    end},
+                }}}
+            Popup.show(menu,dialog,function(widget) host:showInputDialog(widget) end)
+            return true
+        end
+        local closed=menu.onCloseWidget
+        menu.onCloseWidget=function(widget,...)
+            widget._shelf_closed=true
+            Open.cancel(host,widget)
+            Popup.close(widget)
+            if closed then return closed(widget,...) end
+        end
         present(ctx,menu)
     end)
 end

@@ -21,9 +21,15 @@ local function point(id,value,percent)
     return {book_id=id,chapter_uid=uid,percent=fraction and fraction>=0 and fraction<=100 and fraction or nil}
 end
 
-local function prepared_stamp(record)
-    return Crypto.sha256_hex(table.concat({record.account,record.id,record.revision,record.epoch,
+local function native_stamp(record)
+    return Crypto.sha256_hex(table.concat({record.account,record.id,record.revision,record.epoch,record.phase,
         NativeContract.hash(record.metadata)},'\0'))
+end
+
+function M.matches_review(row,record)
+    return row.kind=='review' and type(row.review_stamp)=='string' and record
+        and (record.phase=='pending' or record.phase=='acknowledged') and record.metadata.book_id==row.book_id
+        and record.metadata.desired.chapter_uid==row.chapter_uid and native_stamp(record)==row.review_stamp
 end
 
 function M.cancel_prepared(host,scope,row,current)
@@ -44,7 +50,7 @@ function M.cancel_prepared(host,scope,row,current)
     end
     local function matches(record)
         return record and record.account==account and record.phase=='prepared' and record.metadata.book_id==row.book_id
-            and record.metadata.desired.chapter_uid==row.chapter_uid and prepared_stamp(record)==row.cancel_stamp
+            and record.metadata.desired.chapter_uid==row.chapter_uid and native_stamp(record)==row.cancel_stamp
     end
     local ok,record=peek()
     if not ok then return 'storage' end
@@ -154,7 +160,8 @@ local function native(host,account,rows)
         local target=point(intent.metadata.book_id,intent.metadata.desired,'raw_percent')
         if target then
             target.kind=intent.phase=='prepared' and 'unsent' or 'review'
-            if intent.phase=='prepared' then target.cancel_stamp=prepared_stamp(intent) end
+            if intent.phase=='prepared' then target.cancel_stamp=native_stamp(intent)
+            elseif intent.phase=='pending' or intent.phase=='acknowledged' then target.review_stamp=native_stamp(intent) end
             rows[#rows+1]=target
         else intent_ok=false end
     end

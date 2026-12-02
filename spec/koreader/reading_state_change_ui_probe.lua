@@ -57,13 +57,16 @@ local ok,reason=pcall(function()
             refreshToken='synthetic-reading-refresh',deviceId=string.rep('1',32)},value:get_auth_scope(),0,2))
         return value
     end
-    local parent=tonumber(ffi.C.getpid());local base='https://i.weread.qq.com';local plugin
+    local parent=tonumber(ffi.C.getpid());local base='https://i.weread.qq.com';local plugin,position_review
     local Client=require('weread.lib.client');local Contract=require('weread.lib.reading_state_change_contract')
     function Client:request(options)
         local headers=options.headers or {};local id=options.url:match('^https://i%.weread%.qq%.com/book/getProgress%?bookId=(.+)$')
+        local metadata=position_review and options.url==base..'/book/info?bookId=41'
+        if metadata then id='41' end
         local writing=options.url==base..'/book/markstatus';local data=writing and json.decode(options.body)
         if writing then id=data.bookId end
-        local kind=options.url==base..'/shelf/sync' and 'shelf' or id and not writing and 'progress' or writing and 'write'
+        local kind=options.url==base..'/shelf/sync' and 'shelf' or metadata and 'metadata'
+            or id and not writing and 'progress' or writing and 'write'
         local allowed=kind and (kind=='shelf' or id=='41' or id=='CB_abc')
             and options.method==(writing and 'POST' or 'GET') and options.skip_cookie
             and options.persist_response_cookies==false and options.sensitive and headers.vid=='900000'
@@ -94,6 +97,7 @@ local ok,reason=pcall(function()
         if writing and result.fault=='lost' then error('synthetic lost receipt',0) end
         local failure=result.read_failure
         if failure and failure.kind==kind then return '{}',failure.status end
+        if kind=='metadata' then return json.encode({bookId=id,version=0}),200 end
         if kind=='shelf' then return json.encode(shelf()),200 end
         if kind=='progress' then
             local flag=result.books[id]
@@ -874,6 +878,44 @@ local ok,reason=pcall(function()
         Changes.cancel(independent.weread)
         independent:onClose();wait(function() return not Reader.instance end)
         report.removed_native_offline_reminder=true
+
+        report.phase='reviewing_native_position'
+        local prepared_record=assert(intent_store:begin(intent.metadata,scope,intent_store:read().revision))
+        local claimed=assert(intent_store:advance(prepared_record,'prepared','pending'))
+        local function review_prompt(review_menu)
+            for _,item in ipairs(review_menu.item_table) do
+                if item.position and item.position.review_stamp then
+                    expect(item.position.kind=='review' and not item.position.metadata and not item.position.id)
+                    review_menu:onMenuSelect(item)
+                    return review_menu._shelf_popup
+                end
+            end
+            error('missing pending native journal review')
+        end
+        local offline_list=inventory(plugin,'４１')
+        expect(not review_prompt(offline_list) and not plugin._native_position_review_ui)
+        no_requests(requests);close_notice()
+        connected=true;position_review=true
+        local check=assert(review_prompt(offline_list))
+        expect(check.ok_text==tr('Check cloud position') and intent_store:owns(claimed,'pending'))
+        local acknowledged=assert(intent_store:advance(claimed,'pending','acknowledged'))
+        check.ok_callback()
+        expect(not plugin._native_position_review_ui and intent_store:owns(acknowledged,'acknowledged'))
+        no_requests(requests);close_notice()
+        local review_list=inventory(plugin,'４１')
+        check=assert(review_prompt(review_list));check.ok_callback()
+        wait(function() return review_list._shelf_popup~=nil end)
+        local archive=assert(review_list._shelf_popup)
+        expect(archive.ok_text==tr('Archive previous sync') and state().requests==requests+6 and not Reader.instance)
+        expect(intent_store:owns(acknowledged,'acknowledged') and #review_list.item_table==2)
+        archive.ok_callback();archive.ok_callback()
+        expect(intent_store:read().phase=='idle' and #review_list.item_table==1
+            and review_list.item_table[1].position.kind=='pending' and not Reader.instance and not plugin._native_position_review_ui)
+        expect(require('weread.lib.progress_readback').same_intent(settings:get_book('41').pending_upload_position,saved_pending))
+        no_requests(requests+6)
+        position_review=false;connected=false
+        Changes.cancel(plugin)
+        report.reviewed_native_position=true
     end
     if stage=='3' then
         report.phase='saving_offline'
