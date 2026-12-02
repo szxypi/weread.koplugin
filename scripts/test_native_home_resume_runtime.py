@@ -61,6 +61,21 @@ class ResumeHandler(fixture.Handler):
 
     def dispatch(self):
         target = urlsplit(parse_qs(urlsplit(self.path).query).get('url', [''])[0])
+        hold = getattr(self.server, 'read_hold', None)
+        if hold and (target.hostname, target.path) == ('i.weread.qq.com', hold):
+            self.server.read_hold = None
+            self.server.read_hold_marker.touch()
+            try:
+                if self.server.read_release.wait(30):
+                    super().dispatch()
+                else:
+                    self.server.valid = False
+                    self.send_error(504)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                self.server.read_done.set()
+            return
         outage = getattr(self.server, 'chapter_outage', None)
         if outage and (target.hostname, target.path) == ('i.weread.qq.com', '/book/chapterdownload'):
             query = parse_qs(target.query, keep_blank_values=True)
@@ -124,7 +139,8 @@ READ_ENTRIES = ('details_txt_start', 'shelf_txt_start', 'details_txt_exact', 'sh
                 'shelf_txt_missing', 'details_txt_wrong', 'details_txt', 'shelf_txt', 'details_preferred',
                 'shelf_preferred', 'details', 'details_exact', 'details_new', 'catalog', 'catalog_pending',
                 'shelf', 'shelf_new', 'shelf_partial', 'shelf_partial_offline',
-                'shelf_partial_outage', 'details_partial_outage', 'shelf_legacy', 'shelf_missing_catalog',
+                'shelf_partial_outage', 'details_partial_outage', 'shelf_disconnect_catalog', 'shelf_disconnect_chapter',
+                'details_disconnect_catalog', 'details_disconnect_chapter', 'shelf_legacy', 'shelf_missing_catalog',
                 'shelf_txt_missing_catalog')
 
 
@@ -145,8 +161,11 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
         server.leaked = False
         server.image_requests = server.tar_requests = 0
         outage = entry.endswith('_partial_outage')
+        disconnect_phase = entry.rsplit('_', 1)[-1] if '_disconnect_' in entry else None
+        use_saved = outage or disconnect_phase is not None
         server.chapter_outage = None
-        partial = entry in ('shelf_partial', 'shelf_partial_offline') or outage
+        server.read_hold = None
+        partial = entry in ('shelf_partial', 'shelf_partial_offline') or use_saved
         legacy = entry == 'shelf_legacy'
         missing_catalog = entry.endswith('_missing_catalog')
         cached_target = legacy or missing_catalog
@@ -159,11 +178,11 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
         server.wrong_txt_offset = entry == 'details_txt_wrong'
         unread = (server.txt_chapter and not exact_txt) or entry in ('details_new', 'shelf_new')
         prefer_eink = entry in ('details_preferred', 'shelf_preferred')
-        server.cloud_chapter = '38' if exact_txt or prefer_eink or outage or entry in (
+        server.cloud_chapter = '38' if exact_txt or prefer_eink or use_saved or entry in (
             'details', 'details_exact', 'shelf', 'shelf_partial', 'shelf_legacy', 'shelf_missing_catalog') else None
         if unread:
             server.cloud_chapter = '0'
-        server.exact_resume = exact_txt or prefer_eink or cached_target or outage or entry in ('details_exact', 'shelf_partial')
+        server.exact_resume = exact_txt or prefer_eink or cached_target or use_saved or entry in ('details_exact', 'shelf_partial')
         server.progress_requests = server.search_requests = 0
         uid = '37' if unread else server.cloud_chapter or '37'
         payload = dict(credentials=dict(vid='12345678', accessToken='synthetic-access',
@@ -189,8 +208,9 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
             assert saved.is_file() and server.chapters == expected_seed and server.valid and not server.leaked
             server.chapters.clear()
             payload.update(require_cached=True, offline=offline_shelf)
-            if outage:
-                server.chapter_outage = uid
+            if use_saved:
+                if outage:
+                    server.chapter_outage = uid
                 epub_sha256 = hashlib.sha256(saved.read_bytes()).hexdigest()
                 payload.update(saved_fallback=dict(path=str(saved), uid='37'),
                                source_sha256=hashlib.sha256(fixture.body('37').encode()).hexdigest())
@@ -212,18 +232,32 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
             payload['prefer_eink_chapters'] = True
         if entry == 'details_preferred':
             payload['store_search_keyword'] = 'Synthetic'
-        child = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_direct_home_full_owner_probe.lua')],
-                               input=json.dumps(payload), text=True, env=env, cwd=runtime, capture_output=True, timeout=90)
+        if disconnect_phase:
+            server.read_hold = '/book/chapterInfos' if disconnect_phase == 'catalog' else '/book/chapterdownload'
+            server.read_hold_marker = root/'held-read-request'
+            server.read_release, server.read_done = threading.Event(), threading.Event()
+            payload['disconnect_phase'] = disconnect_phase
+        try:
+            child = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_direct_home_full_owner_probe.lua')],
+                                   input=json.dumps(payload), text=True, env=env, cwd=runtime, capture_output=True, timeout=90)
+        finally:
+            if disconnect_phase:
+                server.read_release.set()
+                if server.read_hold_marker.is_file():
+                    assert server.read_done.wait(10)
         result = frame(child, 'WEREAD_DIRECT_HOME_FULL=', entry)
         assert result['ok'] and result['source_matches'] and Path(result['path']).is_file()
         assert server.search_requests == int(entry == 'details_preferred')
-        chapter_requests = [] if offline_shelf or missing_catalog else [uid, uid] if missing_txt else [uid]
+        chapter_requests = [] if offline_shelf or missing_catalog or disconnect_phase == 'catalog' else (
+            [uid, uid] if missing_txt else [uid])
         assert server.chapters == chapter_requests and server.valid and not server.leaked
         if partial:
-            assert (Path(result['path']) == saved) == (offline_shelf or outage)
-        if outage:
+            assert (Path(result['path']) == saved) == (offline_shelf or use_saved)
+        if use_saved:
             assert hashlib.sha256(saved.read_bytes()).hexdigest() == epub_sha256
             assert result['saved_fallback_verified'] and not result['cloud_position_verified']
+        if disconnect_phase:
+            assert server.read_hold_marker.is_file() and result['disconnect_verified']
         if cached_target:
             assert Path(result['path']) == saved and hashlib.sha256(saved.read_bytes()).hexdigest() == epub_sha256
             assert not original.exists()
@@ -241,12 +275,13 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
             else:
                 assert original.read_bytes() == raw_txt.encode()
             assert result['cloud_position_verified'] == (exact_txt and not server.wrong_txt_offset)
-        expected_reads = 1 if outage else 3 if server.exact_resume else 2 if unread else int(server.cloud_chapter is not None)
+        expected_reads = 0 if disconnect_phase == 'catalog' else 1 if use_saved else (
+            3 if server.exact_resume else 2 if unread else int(server.cloud_chapter is not None))
         if server.wrong_txt_offset:
             expected_reads = 2
         assert server.progress_requests == expected_reads
-        if payload['read_entry'] in ('details', 'catalog') or server.txt_chapter or missing_catalog or outage:
-            mode = 'reopen' if outage else {'details': 'detail_read_saved', 'catalog': 'detail_catalog_saved',
+        if payload['read_entry'] in ('details', 'catalog') or server.txt_chapter or missing_catalog or use_saved:
+            mode = 'reopen' if use_saved else {'details': 'detail_read_saved', 'catalog': 'detail_catalog_saved',
                                             'shelf': 'reopen'}[payload['read_entry']]
             offline = dict(mode=mode, path=result['path'])
             child = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_home_resume_probe.lua'), str(REPO)],
@@ -255,6 +290,8 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
             assert server.chapters == chapter_requests
         if outage:
             print(f'PASS: {entry} picked a saved chapter after HTTP 503 and resumed it offline at {width}x{height}', flush=True)
+        if disconnect_phase:
+            print(f'PASS: {entry} cancelled the held request, picked a saved chapter and resumed offline at {width}x{height}', flush=True)
 
 
 def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoint_retry_only=False,

@@ -222,8 +222,8 @@ function M.network_disconnected(host)
     if not ctx then return end
     if ctx.phase=='batch' and ctx.on_batch_interrupted then ctx.on_batch_interrupted()
     elseif ctx.phase=='catalog' and ctx.on_resume_interrupted then ctx.on_resume_interrupted(ctx.batch_started)
-    elseif ctx.busy and ctx.on_reader_disconnected and (ctx.phase=='catalog' or ctx.phase=='chapter') then
-        ctx.on_reader_disconnected()
+    elseif ctx.busy and ctx.on_read_disconnected and (ctx.phase=='catalog' or ctx.phase=='chapter') then
+        ctx.on_read_disconnected()
     end
 end
 
@@ -524,7 +524,7 @@ function M.start(host,book,view,options)
         ctx.phase,ctx.saved_notice=phase,missing_notice
         ctx.show_saved_list=show_saved_list
         ctx.chapter_outage=outage
-        if phase=='saved_matches' and ctx.menu then ctx.cloud_target=nil end
+        if phase=='saved_matches' and (ctx.menu or outage) then ctx.cloud_target=nil end
         local busy
         host:showBusy(_(phase=='chapter' and 'Preparing E-Ink chapter...' or 'Checking saved E-Ink chapter...'),function()
             if host._native_direct_reading~=ctx or ctx.busy~=busy then return end
@@ -534,17 +534,18 @@ function M.start(host,book,view,options)
         busy=host.busy_message;ctx.busy=busy
         launch()
     end
-    if from_reader and not offline then
-        ctx.on_reader_disconnected=function()
+    if not offline and (from_reader or not batch) then
+        ctx.on_read_disconnected=function()
             if not view_current() then M.cancel(host);return end
             ctx.generation=ctx.generation+1
             host._native_direct_worker:cancel()
             Recovery.cancel(host,ctx)
             ctx.renewing=nil
             if ctx.phase=='chapter' then
-                begin_open('saved_matches',nil,true)
+                begin_open('saved_matches',nil,true,true)
             else
-                load_saved_chapters(nil,false,ctx.target and 'Chapter unavailable offline' or nil)
+                load_saved_chapters('No verified chapters are available to read offline.',false,
+                    ctx.target and 'Chapter unavailable offline' or nil)
             end
         end
     end
@@ -1164,7 +1165,6 @@ function M.start(host,book,view,options)
             end
             if phase=='chapter' and (ctx.menu or ctx.auto_open or ctx.target)
                 and (reason=='transport' or reason=='timeout' or reason=='server_unavailable' or worker_error=='worker_timeout') then
-                ctx.cloud_target=nil
                 begin_open('saved_matches',nil,nil,true);return
             end
             if reason=='rate_limited' and try_saved_choice('WeRead is limiting requests. Please try again later.') then return end

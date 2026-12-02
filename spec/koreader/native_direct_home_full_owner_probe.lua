@@ -9,10 +9,12 @@ local Device=require('device');require('document/canvascontext'):init(Device)
 local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
 local live_cloud=input.live_cloud_resume==true
 local saved_fallback=input.saved_fallback
+local disconnect_phase=input.disconnect_phase
 if saved_fallback then
     assert(input.mock_endpoint and input.exact_resume and os.getenv('WEREAD_SYNTHETIC')=='1'
         and (input.read_entry=='shelf' or input.read_entry=='details') and saved_fallback.uid~=input.uid)
 end
+if disconnect_phase then assert(saved_fallback and (disconnect_phase=='catalog' or disconnect_phase=='chapter')) end
 if input.close_pending then
     assert(input.mock_endpoint and input.read_entry=='catalog' and os.getenv('WEREAD_SYNTHETIC')=='1')
     require('weread.ui.native_home_resume').record=function() return false end
@@ -297,17 +299,36 @@ local function choose_chapter()
 end
 local requests_before_saved
 if saved_fallback then
-    stage='saved chapter after service error'
+    local requests_at_disconnect
+    if disconnect_phase then
+        stage='waiting for the held '..disconnect_phase..' request'
+        local lfs=require('libs/libkoreader-lfs')
+        pump(function() return lfs.attributes(home..'/held-read-request') end)
+        local ctx=assert(host._native_direct_reading)
+        local worker=assert(host._native_direct_worker)
+        local old_job=assert(worker.job)
+        assert(ctx.phase==disconnect_phase and host:isNetworkConnected())
+        requests_at_disconnect=count_reads('request-count')
+        offline=true;host:onNetworkDisconnected()
+        assert(host._native_direct_reading==ctx and worker.job and worker.job~=old_job
+            and ctx.phase==(disconnect_phase=='catalog' and 'offline_list' or 'saved_matches'),
+            'disconnect left the held read request active')
+        local local_job=worker.job
+        host:onNetworkDisconnected()
+        assert(worker.job==local_job,'duplicate disconnect replaced the local job')
+    end
+    stage='saved chapter after interrupted request'
     pump(function()
         local ctx=host._native_direct_reading
         return ui_failed or ctx and ctx.offline and ctx.menu
     end)
     local ctx=assert(host._native_direct_reading)
     assert(not ui_failed and not Reader.instance and ctx.offline and not ctx.cloud_target
-        and host:isNetworkConnected() and (not shelf_owner or ctx.shelf_owner==shelf_owner))
+        and host:isNetworkConnected()==(not disconnect_phase) and (not shelf_owner or ctx.shelf_owner==shelf_owner))
     assert(ctx.menu.title==require('weread.lib.plugin_util').tr('Saved E-Ink chapters')
         and #ctx.menu.item_table==1 and ctx.menu.item_table[1].select_enabled)
     requests_before_saved=count_reads('request-count')
+    assert(not disconnect_phase or requests_before_saved==requests_at_disconnect,'local recovery requested the service')
     ctx.menu:onMenuSelect(ctx.menu.item_table[1])
 elseif not direct then choose_chapter() end
 stage='reader';pump(function() return ui_failed or Reader.instance and Reader.instance.weread and Reader.instance.document end)
@@ -455,5 +476,6 @@ end
 print('WEREAD_DIRECT_HOME_FULL='..json.encode{ok=true,path=path,requests=requests,source_matches=true,
     store_search=input.store_search_keyword~=nil,quick_search=input.quick_search==true,
     cloud_position_verified=input.exact_resume==true and not (input.wrong_cloud_offset or saved_fallback),
-    saved_fallback_verified=saved_fallback~=nil or nil,first_page_verified=input.start_unread==true,
+    saved_fallback_verified=saved_fallback~=nil or nil,disconnect_verified=disconnect_phase~=nil or nil,
+    first_page_verified=input.start_unread==true,
     cloud_reads=count_reads('cloud-count'),chapter_reads=count_reads('chapter-count'),home_return_verified=live_cloud})

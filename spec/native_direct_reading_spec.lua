@@ -536,18 +536,31 @@ do
         ctx.renewing=true;renewal=callbacks;return true
     end
     recovery.cancel=function(_,ctx) cancelled=ctx.renewing end
-    host,s=reader_fixture()
-    expect(UI.start(host,{book_id='456'},host.ui,adjacent),'could not start reader renewal case')
-    s.finish(1)
-    s.jobs[2].callback({error='auth_expired'})
-    expect(renewal and renewal.is_current(),'expected pending reader renewal')
-    host.isNetworkConnected=function() return false end
-    UI.network_disconnected(host)
-    expect(cancelled and not renewal.is_current() and host._native_direct_reading.phase=='saved_matches',
-        'disconnect did not cancel the reader renewal')
-    renewal.stale()
-    renewal.complete(true,{native=selected})
-    expect(#s.jobs==3 and host._native_direct_reading.phase=='saved_matches','late renewal interrupted the local lookup')
+    for _,from_shelf in ipairs({false,true}) do
+        local view,options
+        if from_shelf then
+            host,s=fixture();host._book_detail_view=nil;host.shelf_view=s.view
+            view=s.view
+            options={cloud_chapter=true,shelf_current=function() return host.shelf_view==view end}
+        else
+            host,s=reader_fixture()
+            view,options=host.ui,adjacent
+        end
+        expect(UI.start(host,{book_id='456'},view,options),'could not start the renewal case')
+        if not from_shelf then s.finish(1) end
+        s.jobs[#s.jobs].callback({error='auth_expired'})
+        expect(renewal and renewal.is_current(),'expected pending native renewal')
+        host.isNetworkConnected=function() return false end
+        UI.network_disconnected(host)
+        local phase=from_shelf and 'offline_list' or 'saved_matches'
+        local local_job=#s.jobs
+        expect(cancelled and not renewal.is_current() and host._native_direct_reading.phase==phase,
+            'disconnect did not cancel the pending renewal')
+        renewal.stale()
+        renewal.complete(true,{native=selected})
+        expect(#s.jobs==local_job and host._native_direct_reading.phase==phase,'late renewal interrupted the local lookup')
+        UI.cancel(host)
+    end
     recovery.start,recovery.cancel=start,cancel
 end
 sample.reading_chapters[2].downloadable=false
@@ -973,6 +986,37 @@ do
         expect(progress_calls==(mode=='catalog' and 0 or 1),'opening the local list checked cloud progress again')
         UI.cancel(host)
     end
+    for _,entry_name in ipairs({'shelf','details'}) do
+        for _,phase in ipairs({'catalog','chapter'}) do
+            host,s=fixture()
+            local online=true
+            host.isNetworkConnected=function() return online end
+            local options={cloud_chapter=true}
+            if entry_name=='shelf' then
+                host._book_detail_view=nil;host.shelf_view=s.view
+                options.shelf_current=function() return host.shelf_view==s.view end
+            end
+            cloud_progress={book={bookId='456',chapterUid=1,chapterIdx=1,chapterOffset=12,progress=10,summary='Synthetic summary'}}
+            expect(UI.start(host,{book_id='456'},s.view,options),'online read did not start')
+            if phase=='chapter' then s.finish(1) end
+            local ctx=assert(host._native_direct_reading)
+            local remote=assert(s.jobs[#s.jobs])
+            local late=remote.task()
+            expect(ctx.phase==phase and host.busy_message,'fixture had no live network phase')
+            online=false;UI.network_disconnected(host);UI.network_disconnected(host)
+            local local_job=#s.jobs
+            expect(s.cancelled and s.jobs[local_job]~=remote
+                and ctx.phase==(phase=='catalog' and 'offline_list' or 'saved_matches'),
+                'link loss did not switch '..entry_name..' '..phase..' to local chapters')
+            online=true;remote.callback(late)
+            expect(#s.jobs==local_job and s.opened==0,'a late online result displaced the local lookup')
+            s.finish(local_job)
+            if phase=='chapter' then s.finish(local_job+1) end
+            expect(ctx.offline and not ctx.auto_open and not ctx.cloud_target and s.opened==0 and not host.busy_message
+                and s.title=='Saved E-Ink chapters' and #s.items==1,'disconnect did not offer a saved chapter')
+            UI.cancel(host)
+        end
+    end
     local partial_copy={}
     for key,value in pairs(matching) do partial_copy[key]=value end
     partial_copy.missing_images=1
@@ -991,6 +1035,13 @@ do
         'opening a matching saved chapter during an outage retried the cloud position')
     cache.open,cache.open_current=previous_open,previous_current
     cache.list=function() return {} end
+    host,s=fixture()
+    UI.start(host,{book_id='456'},s.view,{cloud_chapter=true})
+    host.isNetworkConnected=function() return false end
+    UI.network_disconnected(host);s.finish(2)
+    expect(not host._native_direct_reading and not host.busy_message and s.opened==0
+        and s.message=='No verified chapters are available to read offline.',
+        'an empty cache after a link drop did not return to details with an offline message')
     host,s=fixture();UI.start(host,{book_id='456'},s.view);s.finish(1)
     local original_menu=host._native_direct_reading.menu
     build_error='transport';s.select(1);s.finish(2);s.finish(3)
