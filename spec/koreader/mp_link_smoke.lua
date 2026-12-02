@@ -28,22 +28,29 @@ else
     plugin.client.request=function() error('offline reopen sent HTTP') end
 end
 plugin.isNetworkConnected=function() return not reopen end
+plugin.isNetworkLinkAvailable=plugin.isNetworkConnected
 plugin:applyShelfSnapshot({},{})
 plugin:showShelfView('public_account')
 local view=assert(plugin.shelf_view)
+local tr=require('weread.lib.i18n').tr
 local function choose(label)
     view:showOptions();local options=assert(view._shelf_popup);local choice
     for _,row in ipairs(options.buttons) do for _,button in ipairs(row) do
-        if button.text==require('weread.lib.i18n').tr(label) then choice=button end
+        if button.text==tr(label) then choice=button end
     end end
     assert(choice,'article option missing');choice.callback();pump(function() return view._shelf_popup~=options end)
+end
+local function await_list()
+    pump(function() return not plugin.mp_link_job and not plugin._mp_link_list_job end)
+    return assert(plugin._mp_link_menu,'imported article list missing')
 end
 if not reopen then
     choose('Import article link');local input=assert(view._shelf_popup);assert(input.setInputText)
     input:setInputText('https://mp.weixin.qq.com/s/synthetic_article');input.buttons[1][2].callback()
-    pump(function() return not plugin.mp_link_job end)
 else choose('Imported articles') end
-local menu=assert(plugin._mp_link_menu);assert(#menu.item_table==1 and menu.item_table[1].text=='合成导入文章标题','imported article title missing')
+local menu=await_list()
+assert(#menu.item_table==(reopen and 31 or 1),'imported article list lost rows')
+if not reopen then assert(menu.item_table[1].text=='合成导入文章标题','imported article title missing') end
 UI:forceRePaint();Device.screen:shot(evidence..(reopen and '/imported-offline.png' or '/imported.png'))
 if not reopen then
     UI:close(menu);choose('Manage public account subscriptions')
@@ -80,18 +87,71 @@ if not reopen then
         if item.text==require('weread.lib.i18n').tr('Latest article and saved articles; earlier articles may be unavailable.') then notice=true end
     end
     assert(notice and plugin.settings:get('books',{})[book.book_id].mp_latest_only,'latest was presented as complete history')
-    plugin:closeWeReadUI();plugin:showShelfView('public_account');view=assert(plugin.shelf_view)
-    choose('Imported articles');menu=assert(plugin._mp_link_menu)
+    local links=require('weread.lib.mp_link_store')
+    local owner=plugin.library_db:accountKey()
+    assert(plugin.library_db:putBook({book_id=book.book_id,title='Café 合成频道'}))
+    for i=1,30 do
+        assert(links.add(plugin.library_db,owner,book.book_id,('MP_WXS_900098_extra_%02d'):format(i),('Synthetic Read %02d'):format(i)))
+    end
 else
     local book={book_id='MP_WXS_900098',title='合成公众号'}
     plugin:showMPAccount(book)
     local articles=assert(plugin._mp_article_list_view)
     assert(articles.item_table[1].text=='合成导入文章标题' and articles.item_table[2].text=='已有文章','offline latest cache was lost')
-    plugin:closeWeReadUI();plugin:showShelfView('public_account');view=assert(plugin.shelf_view)
-    choose('Imported articles');menu=assert(plugin._mp_link_menu)
 end
+plugin:closeWeReadUI();plugin:showShelfView('public_account');view=assert(plugin.shelf_view)
+if reopen then
+    local links=require('weread.lib.mp_link_store')
+    local list_saved=links.list_saved
+    links.list_saved=function(...) socket.sleep(.6);return list_saved(...) end
+    choose('Imported articles')
+    pump(function() return plugin._mp_link_list_job and plugin.busy_message end)
+    assert(not plugin._mp_link_menu,'article snapshot rendered before background read finished')
+    plugin.busy_message:onTapClose()
+    assert(not plugin._mp_link_list_job and not plugin._mp_link_menu and not plugin.busy_message,'list cancellation retained the worker')
+    links.list_saved=list_saved
+end
+
+local db=assert(plugin.library_db:open())
+db:exec('BEGIN IMMEDIATE')
+db:exec([[UPDATE imported_mp_articles SET title='Uncommitted title' WHERE review_id='MP_WXS_900098_extra_19']])
+choose('Imported articles');menu=await_list()
+db:exec('ROLLBACK');db:close()
+assert(#menu.item_table==31 and menu.page_num>1,'larger imported list lost pagination')
+menu:onGotoPage(2)
+local original_focus=menu:getFirstVisibleItemIndex()+1
+menu.itemnumber=original_focus;menu:switchItemTable(nil,nil,original_focus);menu.itemnumber=nil
+local previous=assert(menu:getFocusItem()).entry.text
+local prior=menu.item_table[1]
+local function search(query,hardware)
+    if hardware then
+        local Event,Key=require('ui/event'),require('device/key')
+        UI:sendEvent(Event:new('KeyPress',Key:new('Menu',{})))
+    else menu:onLeftButtonTap() end
+    local dialog=assert(menu._shelf_popup,'native imported article search missing')
+    if query=='' then dialog.buttons[1][1].callback()
+    else dialog:setInputText(query);dialog.buttons[1][2].callback() end
+end
+search('ＲＥＡＤ café ｅｘｔｒａ＿１９',true)
+assert(#menu.item_table==1 and menu.item_table[1].text=='Synthetic Read 19'
+    and menu.item_table[1].post_text=='Café 合成频道',('multi-field Unicode search did not find the committed article (%d, %s, %s)')
+        :format(#menu.item_table,tostring(menu.item_table[1].text),tostring(menu.item_table[1].post_text)))
+prior.callback();assert(not plugin._mp_link_list_job,'unfiltered row acted after filtering')
+if reopen then
+    local info,message=plugin.showInfo
+    plugin.showInfo=function(self,text,...) message=text;return info(self,text,...) end
+    menu:onMenuSelect(menu.item_table[1]);pump(function() return not plugin._mp_link_list_job end)
+    assert(message==tr('This article is not saved on this device. Connect to download it.')
+        and not plugin.mp_download_job and plugin._mp_link_menu==menu,'uncached article attempted an offline download')
+    plugin.showInfo=info;UI:close(UI:getTopmostVisibleWidget())
+end
+search('');assert(menu.page==2 and #menu.item_table==31 and menu:getFocusItem().entry.text==previous,'clear did not restore page and selected article')
+search('Read synthetic_article');assert(menu.item_table[1].text==tr('No matching articles.')
+    and menu.item_table[1].select_enabled==false,'search mixed terms across articles')
+search('MP_WXS_900098_synthetic_article');assert(#menu.item_table==1 and menu.item_table[1].text=='合成导入文章标题','exact article identity did not match')
+UI:forceRePaint();Device.screen:shot(evidence..(reopen and '/imported-search-offline.png' or '/imported-search.png'))
 local opened;plugin.openFile=function(_self,path) opened=path end
-menu:onMenuSelect(menu.item_table[1]);pump(function() return opened~=nil or not plugin.mp_download_job and not plugin.mp_records_job end)
+menu:onMenuSelect(menu.item_table[1]);pump(function() return opened~=nil or not plugin._mp_link_list_job and not plugin.mp_download_job and not plugin.mp_records_job end)
 assert(opened,'imported article did not open')
 local file=assert(io.open(opened,'rb'));local content=file:read('*a');file:close()
 assert(content:find('合成导入文章正文',1,true),'cached article body missing')
@@ -99,4 +159,4 @@ local document=require('document/documentregistry'):openDocument(opened)
 assert(document and document:loadDocument(),'native reader could not load imported article')
 document:render();assert(document:getPageCount()>0);document:close()
 plugin:closeWeReadUI()
-print('PASS: imported article native lookup, cache and offline reopen')
+print('PASS: imported article native lookup, cancellable read-only Unicode search, cache and offline reopen')

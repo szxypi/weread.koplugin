@@ -1,8 +1,10 @@
--- Exercise the ordinary reader's minute timer with the actual UI clock.
+-- Exercise the ordinary reader's bounded checkpoint timer with the actual UI clock.
 return function(reader,host,stage,evidence,set_connected)
     local UI,socket,json=require('ui/uimanager'),require('socket'),require('json')
     local Location=require('weread.lib.native_account_location')
     local Mapper=require('weread.lib.position_mapper')
+    local SourceView=require('weread.lib.source_view')
+    local late_source=os.getenv('WEREAD_CHECKPOINT_LATE_SOURCE')=='1'
     local session=assert(host._native_account_location)
     local key='weread_account_locations'
     local marker=evidence..'/offline-reading-crash-ready.json'
@@ -22,6 +24,14 @@ return function(reader,host,stage,evidence,set_connected)
         assert(saved.pending_upload_account==session.owner
             and Mapper.same_position(saved.pending_upload_position,expected)
             and Mapper.same_position(saved.last_local_position,expected),'offline plugin position was not retained')
+        if late_source then
+            local source=assert(saved.pending_upload_position.source_position,'pending position lost the original source')
+            assert(SourceView.matches_point(saved.pending_upload_position.source_view,session.owner,source)
+                and source.file_id==expected.source_position.file_id
+                and source.chapter_uid==expected.source_position.chapter_uid
+                and source.chapter_offset==expected.source_position.chapter_offset,
+                'saved pending source does not match the native page')
+        end
     end
     assert(not host:isNetworkConnected() and session.allowed and session.auth)
     if stage=='verify' then
@@ -31,6 +41,26 @@ return function(reader,host,stage,evidence,set_connected)
             'reopen did not restore the saved native page')
         wait(function() return host.progress_sync.local_position~=nil end,socket.gettime()+10)
         check_position(expected.position)
+        if late_source then
+            local Pending=require('weread.lib.pending_reading_positions')
+            local inventory=assert(Pending.read(host,session.owner))
+            local selected
+            for _,row in ipairs(inventory.rows) do
+                if row.book_id==session.id and row.kind=='pending' then
+                    selected=row
+                    break
+                end
+            end
+            local target=Pending.resume_position(host,session.owner,assert(selected,'the timed position was not in the offline list'))
+            local book=assert(host.settings:get_book(session.id))
+            local version=require('weread.lib.book_file_identity').version(book.bookVersion)
+            if version==0 or expected.position.source_position.book_version==version then
+                assert(require('weread.ui.read_resume').same_position(target,expected.position.source_position),
+                    'the timed checkpoint was not available for locally resuming a pending position')
+            else
+                assert(not target,'pending position opened a different or unverified edition')
+            end
+        end
         assert(not host.progress_sync.verified and not host.progress_sync.uploading,'offline checkpoint enabled cloud sync')
         print('PASS: ordinary cached reader restored the timed page and local intent after SIGKILL')
         return
@@ -53,11 +83,18 @@ return function(reader,host,stage,evidence,set_connected)
     assert(count>1)
     local new_page=old_page==count and 1 or count
     local sync=host.progress_sync
-    local original_checkpoint,attempts=sync.checkpoint_local,0
+    local original_checkpoint,original_source=sync.checkpoint_local,sync.get_source_position
+    local attempts=0
     sync.checkpoint_local=function(self,reason,...)
         if reason=='timed_reading' then
             attempts=attempts+1
-            if attempts==1 then return end
+            if attempts==1 then
+                if not late_source then return end
+                -- Force the real local capture to be temporarily unavailable
+                -- after a page turn, as if its worker had not delivered yet.
+                sync.get_source_position=function() return nil end
+                sync.source_state='preparing'
+            end
         end
         return original_checkpoint(self,reason,...)
     end
@@ -70,10 +107,19 @@ return function(reader,host,stage,evidence,set_connected)
     wait(function() return attempts>0 end,started+80)
     local first_saved=assert(map_point())
     assert(attempts==1 and session.checkpoint_task==task and first_saved~=prior
-        and reader.document:isXPointerInCurrentPage(first_saved),'temporary failure did not keep the native page and queue a retry')
+        and reader.document:isXPointerInCurrentPage(first_saved),'temporary failure or late source did not queue a retry')
+    if late_source then
+        local provisional=assert(host.settings:get_book(session.id).pending_upload_position)
+        assert(not provisional.source_position,'the initial checkpoint did not exercise an unfinished source')
+        sync.get_source_position=original_source
+        point=assert(sync:capture_local(true))
+        assert(point.source_position,'the real source worker did not finish while the first callback waited')
+        sync.source_state='ready'
+    end
     wait(function() return session.checkpoint_task==nil end,started+92)
     local anchor=assert(map_point())
-    assert(attempts==2 and socket.gettime()-started>=74 and anchor==first_saved and reader.document:isXPointerInCurrentPage(anchor),
+    assert(attempts==2 and socket.gettime()-started>=24 and socket.gettime()-started<59
+        and anchor==first_saved and reader.document:isXPointerInCurrentPage(anchor),
         'the automatic retry did not save the latest page')
     check_position(point)
     local file=assert(io.open(marker..'.tmp','wb'))

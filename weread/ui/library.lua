@@ -1894,7 +1894,7 @@ function M:showBookMenu(book, options)
         end
         book.cached_full_book=cache.full_path
     end
-    local pending_cache=self.client and (not cache or not cache.full_path and not chapters)
+    local pending_cache=self.client and (not cache or cache.full_path~=nil or not chapters)
 
     local author_parts = {}
     if book.author and book.author ~= "" then author_parts[#author_parts + 1] = book.author end
@@ -1922,10 +1922,11 @@ function M:showBookMenu(book, options)
     local function status_line(summary,checking)
         local statuses={}
         if book.progress and book.progress>0 then statuses[#statuses+1]=T(_('Progress %1%'),tostring(book.progress)) end
-        if checking then
+        if checking and not (summary and summary.full_path) then
             statuses[#statuses+1]=_('Checking cached chapters…')
         elseif summary and (not (direct_cached or retained_epub) or summary.any_chapter or summary.full_path) then
-            statuses[#statuses+1]=summary.full_path and _('Full book cached')
+            statuses[#statuses+1]=summary.full_verified and _('Full book cached')
+                or summary.full_path and summary.full_verified==nil and _('EPUB saved on this device')
                 or summary.catalog_total and T(_('Cached %1/%2 chapters'),tostring(summary.count),tostring(summary.catalog_total))
                 or T(_('%1 chapters cached'),tostring(summary.count))
         end
@@ -2203,7 +2204,7 @@ function M:showBookMenu(book, options)
                 end,full_path)
             end
             if full then
-                local label=_('Remove only the full-book copy')
+                local label=_(summary.full_verified==false and 'Remove only this EPUB' or 'Remove only the full-book copy')
                 list[#list+1]={text=label,callback=self:safeCallback(label,function() clear_cache(full) end)}
             end
             local label=_('Clear book cache')
@@ -2301,10 +2302,16 @@ function M:showBookMenu(book, options)
     cache_scope=require('weread.ui.page_scope').capture(self,self.shelf_view)
     if pending_cache or pending_retained then
         local function inspect_catalog(current)
-            local summary,paths=cache,cache_paths
-            if not summary then summary,paths=scan_cache(current) end
+            local summary,paths
+            if cache then
+                summary,paths={},cache_paths
+                for key,value in pairs(cache) do summary[key]=value end
+            else summary,paths=scan_cache(current) end
             if not summary or not current() then return end
-            if pending_cache and not summary.full_path then CacheStatus.update_count(summary,paths,read_catalog()) end
+            if pending_cache then
+                if summary.full_path then CacheStatus.verify_combined(summary,saved,read_catalog,current)
+                else CacheStatus.update_count(summary,paths,read_catalog()) end
+            end
             if pending_retained and current() then
                 summary.retained_epub=require('weread.ui.retained_chapters').present(saved,book_id,detail_account,current)
             end
@@ -2315,6 +2322,9 @@ function M:showBookMenu(book, options)
             pending_cache,pending_retained=false,false
             if type(result)~='table' or type(result.count)~='number' then
                 result=cache
+            elseif result.archive_stamp
+                and require('weread.ui.cached_chapter_open').stamp(result.full_path)~=result.archive_stamp then
+                result=cache
             end
             if not retained_epub and result and result.retained_epub==true then
                 retained_epub,update=true,true
@@ -2322,7 +2332,8 @@ function M:showBookMenu(book, options)
             end
             if not update then return end
             if result then book.cached_full_book=result.full_path end
-            view:updateCacheStatus(status_line(result),cache and initial_actions or cache_actions(result))
+            local partial=result and result.full_verified==false
+            view:updateCacheStatus(status_line(result),cache and not partial and initial_actions or cache_actions(result))
         end
         view._refresh_book_cache_status=function()
             if not (pending_cache or pending_retained) or self._weread_suspended or not footer_current() then return end

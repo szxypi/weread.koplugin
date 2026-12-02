@@ -10,6 +10,7 @@ local Crypto=require('weread.lib.crypto')
 local lfs=require('libs/libkoreader-lfs')
 local M={}
 local KEY='weread_account_locations'
+local FIRST_CHECKPOINT_DELAY=10
 local CHECKPOINT_DELAY=60
 local CHECKPOINT_RETRY_DELAY=15
 local CHECKPOINT_RETRIES=2
@@ -331,6 +332,10 @@ local function flush_position(session,value)
     return true
 end
 
+local function source_pending(state)
+    return state=='waiting' or state=='preparing' or state=='deferred'
+end
+
 function M.schedule_checkpoint(host)
     local session=host._native_account_location
     if not session or not session.allowed or not session.auth or session.checkpoint_task or host._weread_suspended then return end
@@ -352,16 +357,27 @@ function M.schedule_checkpoint(host)
         end
         if not entry or entry.xpointer~=value then
             if not flush_position(session,value) then retry();return end
-            session.progress_checkpoint_pending=not session.retained and host.progress_sync~=nil or nil
+            session.saved_timed_checkpoint=true
+            session.progress_checkpoint_pending=not session.retained and host.progress_sync and 'position' or nil
         end
-        if session.progress_checkpoint_pending and host.progress_sync then
-            local called,position=pcall(host.progress_sync.checkpoint_local,host.progress_sync,'timed_reading')
-            if called and type(position)=='table' and position.book_id==session.id then
-                session.progress_checkpoint_pending=nil
-            else retry() end
+        local progress=host.progress_sync
+        if not session.progress_checkpoint_pending or not progress then return end
+        if session.progress_checkpoint_pending=='source' and progress.source_state~='ready' then
+            if source_pending(progress.source_state) then retry()
+            else session.progress_checkpoint_pending=nil end
+            return
         end
+        local called,position=pcall(progress.checkpoint_local,progress,'timed_reading')
+        if not called or type(position)~='table' or position.book_id~=session.id then retry();return end
+        -- Keep a usable page and coarse progress even while the source worker
+        -- is catching up. Its later result can make the same point resumable
+        -- from the offline list without rewriting the native sidecar.
+        if not position.source_position and source_pending(progress.source_state) then
+            session.progress_checkpoint_pending='source'
+            retry()
+        else session.progress_checkpoint_pending=nil end
     end
     session.checkpoint_task=checkpoint
-    require('ui/uimanager'):scheduleIn(CHECKPOINT_DELAY,checkpoint)
+    require('ui/uimanager'):scheduleIn(session.saved_timed_checkpoint and CHECKPOINT_DELAY or FIRST_CHECKPOINT_DELAY,checkpoint)
 end
 return M

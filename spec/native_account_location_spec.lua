@@ -179,12 +179,12 @@ local function checkpoint_reader(settings,record)
     book=record or {cached_file=document.file}
     attributes={mode='file',size=1024,modification=123}
     host.isNetworkConnected=function() link_checks=link_checks+1;return true end
-    host.progress_sync={checkpoint_local=function(_,reason)
+    host.progress_sync={checkpoint_local=function(sync,reason)
         expect(reason=='timed_reading','timer used the wrong checkpoint mode')
         if progress_fault=='storage' then error('synthetic reading state failure') end
         if progress_fault=='unavailable' then return end
         checkpoints=checkpoints+1
-        return {book_id='900001'}
+        return {book_id='900001',source_position=sync.source_state=='ready' and {} or nil}
     end}
     document.getXPointer=function() return saved_pointer end
     document.isXPointerInCurrentPage=function(_,value) return value==saved_pointer end
@@ -201,14 +201,16 @@ end
 local function fire() local first=assert(table.remove(tasks,1));first.run() end
 local stored=checkpoint_reader()
 for index=1,20 do saved_pointer='/page'..index;Location.schedule_checkpoint(host) end
-expect(#tasks==1 and tasks[1].delay==60 and flushes==0 and link_checks==0,
+expect(#tasks==1 and tasks[1].delay==10 and flushes==0 and link_checks==0,
     'turns rescheduled or performed I/O before the first deadline')
 fire()
 expect(stored.data[key].entries[a].xpointer=='/page20' and not stored.data.last_xpointer,
     'timed checkpoint saved the wrong page or replaced the shared pointer')
 expect(flushes==1 and checkpoints==1 and link_checks==0,
     'timed save did not persist both positions without probing the link')
-Location.schedule_checkpoint(host);fire()
+Location.schedule_checkpoint(host)
+expect(#tasks==1 and tasks[1].delay==60,'later turns lost their normal checkpoint interval')
+fire()
 expect(flushes==1 and checkpoints==1,'unchanged page was written again')
 saved_pointer='/page21';Location.schedule_checkpoint(host);flush_ok=false;fire()
 expect(stored.data[key].entries[a].xpointer=='/page20' and checkpoints==1 and #tasks==1 and tasks[1].delay==15,
@@ -222,6 +224,24 @@ progress_fault='unavailable';fire()
 expect(checkpoints==2 and #tasks==1 and tasks[1].delay==15,'a nil checkpoint result was treated as saved')
 progress_fault=false;fire()
 expect(checkpoints==3 and flushes==previous_flushes and #tasks==0,'sync checkpoint retry rewrote already-saved metadata')
+
+stored=checkpoint_reader();host.progress_sync.source_state='waiting'
+Location.schedule_checkpoint(host);fire()
+expect(stored.data[key].entries[a].xpointer=='/first' and checkpoints==1 and #tasks==1,
+    'unfinished source lost the first native checkpoint or the scheduled retry')
+host.progress_sync.source_state='preparing';fire()
+expect(flushes==1 and checkpoints==1 and #tasks==1 and tasks[1].delay==15,
+    'a retry rewrote coarse progress while the exact source was still being prepared')
+host.progress_sync.source_state='ready';fire()
+expect(flushes==1 and checkpoints==2 and #tasks==0 and not host._native_account_location.progress_checkpoint_pending,
+    'the later exact source did not update the checkpoint on the same page')
+
+stored=checkpoint_reader();host.progress_sync.source_state='deferred'
+Location.schedule_checkpoint(host);fire()
+host.progress_sync.source_state='unavailable';fire()
+expect(stored.data[key].entries[a].xpointer=='/first' and flushes==1 and checkpoints==1 and #tasks==0
+    and not host._native_account_location.progress_checkpoint_pending,
+    'an unavailable source caused redundant writes or retries')
 
 stored=checkpoint_reader();flush_ok=false
 Location.schedule_checkpoint(host);fire();fire();fire()

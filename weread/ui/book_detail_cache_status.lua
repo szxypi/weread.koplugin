@@ -14,47 +14,83 @@ function M.needs_worker(book,chapters)
     return claims.shared(book,book.cached_full_book) or claims.shared(book,book.cached_file)
 end
 
-function M.inspect(host,book,current)
+local function file_probe()
     local probes={}
-    local function exists(path)
+    return function(path)
         if type(path)~='string' or path=='' then return false end
         if probes[path]==nil then probes[path]=file_exists(path) end
         return probes[path]
     end
+end
+
+local function saved_chapters(book,exists,current)
+    local cached,checked={},0
+    for uid,path in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do
+        checked=checked+1
+        if current and checked%128==0 and not current() then return end
+        if exists(path) then cached[uid]=path end
+    end
+    return cached
+end
+
+function M.inspect(host,book,current)
+    local exists=file_probe()
     local full=host:getFullBookCachePath(book,exists)
     local has_cache=exists(book.cached_full_book) or exists(book.cached_file)
     local result={full_path=exists(full) and full or nil,has_cache=has_cache,any_chapter=false,count=0}
     if result.full_path and has_cache then return result end
-    local cached={}
-    local checked=0
-    for uid,path in pairs(type(book.cached_chapters)=='table' and book.cached_chapters or {}) do
-        checked=checked+1
-        if current and checked%128==0 and not current() then return end
-        if exists(path) then
-            result.any_chapter,result.has_cache=true,true
-            if result.full_path then break end
-            cached[uid]=path
-        end
-    end
+    local cached=saved_chapters(book,exists,current)
+    if not cached then return end
+    result.any_chapter=next(cached)~=nil
+    result.has_cache=result.has_cache or result.any_chapter
     return result,cached
 end
 
-function M.update_count(summary,cached,chapters)
-    if summary.full_path then return end
+function M.update_count(summary,cached,chapters,order)
     summary.count,summary.catalog_total=0,chapters and #chapters
-    if not next(cached) then return end
-    local catalog_uids,seen_paths={},{}
+    if not order and not (cached and next(cached)) then return end
+    local catalog_uids,seen_paths,seen_uids={},{},{}
     for _,chapter in ipairs(chapters or {}) do
         local uid=chapter.chapterUid or chapter.chapterId
         if uid~=nil then catalog_uids[tostring(uid)]=true end
     end
     local count=0
-    for uid,path in pairs(cached) do
-        if (not chapters or catalog_uids[tostring(uid)]) and not seen_paths[path] then
-            count=count+1;seen_paths[path]=true
+    for _,item in ipairs(order or {}) do
+        local uid=item:sub(9) -- The verified spine uses the `chapter_` prefix.
+        if not chapters or catalog_uids[uid] then
+            seen_uids[uid]=true;count=count+1
+        end
+    end
+    for key,path in pairs(cached or {}) do
+        local uid=tostring(key)
+        if (not chapters or catalog_uids[uid]) and not seen_uids[uid] and not seen_paths[path] then
+            count=count+1;seen_paths[path]=true;seen_uids[uid]=true
         end
     end
     summary.count=count
+end
+
+function M.verify_combined(summary,book,read_catalog,current)
+    local Claims=require('weread.lib.chapter_cache_claim')
+    local stamp=require('weread.ui.cached_chapter_open').stamp
+    local path=summary.full_path
+    local before=stamp(path)
+    local proof=before and Claims.combined(book,path)
+    if not proof then return end
+    local version=require('weread.lib.book_file_identity').version(book.bookVersion)
+    if version>0 and proof.book_version and proof.book_version>0 and version~=proof.book_version then return end
+    local chapters=read_catalog()
+    if current and not current() then return end
+    if chapters and #chapters==0 then chapters=nil end
+    local complete=Claims.complete(proof,chapters)
+    local cached=not complete and saved_chapters(book,file_probe(),current)
+    if not complete and not cached or current and not current() or stamp(path)~=before then return end
+    summary.archive_stamp=before
+    summary.full_verified=complete
+    if complete then return end
+    -- A chapter already inside the same EPUB is counted through its spine.
+    for uid,chapter_path in pairs(cached) do if chapter_path==path then cached[uid]=nil end end
+    M.update_count(summary,cached,chapters,proof.order)
 end
 
 function M.cancel(host,view)

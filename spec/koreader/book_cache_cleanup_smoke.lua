@@ -32,7 +32,43 @@ return function(reader,current,id,report,pump,tick,press,evidence,detail,close_r
     assert(not current.book_cache_cleanup_job and Reader.instance==reader,'open book accepted for cleanup')
     dismiss(reader);close_reader()
     local host,view=detail()
+    pump(function() return not host._book_detail_cache_status end)
     assert(view.data.status_line:find(tr('Full book cached'),1,true),'full book with two chapter files showed partial cache')
+    do
+        local settings=host.settings
+        local record=assert(settings:get_book(id))
+        local catalog=assert(host:ensureChaptersLoaded(record,true))
+        local full,legacy=record.cached_full_book,record.cached_file
+        local partial_book={book_id=id,title=record.title,bookVersion=record.bookVersion,cache_dir=record.cache_dir}
+        local partial=assert(require('weread.lib.content').save_book_epub(settings,partial_book,{catalog[2],catalog[5]},
+            {['2']='<p>Synthetic chapter two.</p>',['5']='<p>Synthetic chapter five.</p>'},'coverage-partial',{},nil,nil,
+            require('weread.lib.book_file_identity').capture(partial_book)))
+        local function change_archive(primary,secondary)
+            local books=settings:get('books',{})
+            local latest=assert(settings:get_book(id))
+            latest.cached_full_book,latest.cached_file=primary,secondary
+            books[id]=latest;settings:set('books',books);settings:flush()
+        end
+        change_archive(partial,partial)
+        UI:close(view)
+        view=assert(host:showBookMenu(settings:get_book(id)))
+        pump(function() return not host._book_detail_cache_status end)
+        local expected=require('weread.lib.plugin_util').T(tr('Cached %1/%2 chapters'),'3','6')
+        assert(view.data.status_line:find(expected,1,true) and not view.data.status_line:find(tr('Full book cached'),1,true),
+            'partial EPUB did not report the union of its chapters and separate downloads')
+        local remove_partial
+        for _,action in ipairs(view.data.actions) do
+            if action.text==tr('Remove only this EPUB') then remove_partial=action end
+        end
+        assert(remove_partial,'partial EPUB still offered the full-book removal label')
+        UI:close(view)
+        change_archive(full,legacy)
+        assert(os.remove(partial))
+        view=assert(host:showBookMenu(settings:get_book(id)))
+        pump(function() return not host._book_detail_cache_status end)
+        assert(view.data.status_line:find(tr('Full book cached'),1,true),'complete archive did not restore full coverage')
+        report.detail_archive_coverage=true
+    end
     UI:forceRePaint();require('device').screen:shot(evidence..'/cache-full-status.png')
     if host.source_close then host.source_close:cancel() end
     -- No real account data: this is an opaque synthetic pending-send journal.

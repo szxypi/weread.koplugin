@@ -414,6 +414,25 @@ local ok,reason=pcall(function()
         report.saved_positions=true
         report.filtered_saved_positions=true
     end
+    local function pending_prompt(id,active)
+        active=active or plugin
+        expect(Changes.show(active))
+        local changes=assert(active._offline_changes_menu)
+        wait(function() return not changes._offline_worker end)
+        changes:onLeftButtonHold()
+        wait(function() return not changes._offline_worker end)
+        local list=assert(changes._shelf_popup)
+        submit_search(search_key(list),id)
+        for _,item in ipairs(list.item_table) do
+            if item.position and item.position.kind=='pending' and item.position.book_id==id then
+                list:onMenuSelect(item)
+                local note=assert(list._shelf_popup)
+                expect(note.ok_text==tr('Continue on this device'))
+                return list,note
+            end
+        end
+        error('pending position did not have a resume action')
+    end
     local function verify_resume(id,uid,report_field)
         report.phase='resuming_pending_position'
         local requests=state().requests
@@ -422,25 +441,7 @@ local ok,reason=pcall(function()
         local Popup=require('weread.ui.shelf_popup')
         local pending=assert(settings:get_book(id).pending_upload_position)
         local path=assert(settings:get_book(id).cached_chapters[uid])
-        local function prompt(active)
-            active=active or plugin
-            expect(Changes.show(active))
-            local changes=assert(active._offline_changes_menu)
-            wait(function() return not changes._offline_worker end)
-            changes:onLeftButtonHold()
-            wait(function() return not changes._offline_worker end)
-            local list=assert(changes._shelf_popup)
-            submit_search(search_key(list),id)
-            for _,item in ipairs(list.item_table) do
-                if item.position and item.position.kind=='pending' and item.position.book_id==id then
-                    list:onMenuSelect(item)
-                    local note=assert(list._shelf_popup)
-                    expect(note.ok_text==tr('Continue on this device'))
-                    return list,note
-                end
-            end
-            error('pending position did not have a resume action')
-        end
+        local function prompt(active) return pending_prompt(id,active) end
         connected=true
         local list,note=prompt()
         assert(os.rename(path,path..'.missing'))
@@ -525,6 +526,130 @@ local ok,reason=pcall(function()
         wait(function() return not Reader.instance end)
         expect(require('weread.lib.progress_readback').same_intent(plugin.settings:get_book(id).pending_upload_position,pending))
         expect(state().requests==requests)
+        report[report_field]=true
+    end
+    local function verify_alternate_resume(id,uid,combined_origin,report_field)
+        report.phase='resuming_alternate_epub'
+        local settings=plugin.settings
+        local Archive=require('weread.lib.source_archive')
+        local Content=require('weread.lib.content')
+        local Identity=require('weread.lib.book_file_identity')
+        local Source=require('weread.lib.position_source')
+        local snapshots=require('weread.lib.cached_book_search')
+        local Resume=require('weread.ui.read_resume')
+        local Reader=require('apps/reader/readerui')
+        local book=assert(settings:get_book(id))
+        local saved=assert(book.pending_upload_position)
+        local single=assert(book.cached_chapters[uid])
+        local chapter=assert(Content.load_catalog_cache(plugin.client,settings,book))[1]
+        local original=assert(snapshots.snapshot(single,id,uid))
+        local raw=original.record.raw
+        local extra={chapterUid='1',chapterIdx=1,title='组合副本首章',wordCount=100}
+        local compatible=assert(Content.save_book_epub(settings,book,combined_origin and {chapter} or {extra,chapter},
+            {['1']='<html><body><p>组合首段。</p></body></html>',[uid]=raw},'alternate-pending-resume',nil,'',nil,
+            Identity.capture(book),{[uid]=assert(Source.capture(book,chapter,raw,'web_xhtml'))}))
+        local changed=raw:gsub('73。','73 修改。',1)
+        expect(raw~=changed)
+        local bad=assert(Content.save_book_epub(settings,book,{extra,chapter},{['1']=raw,[uid]=changed},
+            'unmatched-pending-resume',nil,'',nil,Identity.capture(book),
+            {[uid]=assert(Source.capture(book,chapter,changed,'web_xhtml'))}))
+        local selected=assert(snapshots.snapshot(compatible,id,uid))
+        expect(selected.identity.file_id~=original.identity.file_id and selected.record.raw_sha256==original.record.raw_sha256
+            and selected.record.render_path~=original.record.render_path)
+        local function register(full,mapped)
+            local books=settings:get('books',{})
+            books[id].cached_full_book,books[id].cached_file=full,nil
+            books[id].cached_chapters={[uid]=mapped}
+            books[id]._library_account_key=plugin.library_db:accountKey()
+            settings:set('books',books);settings:flush()
+        end
+        local missing,replacement,bound=single,compatible,selected
+        if combined_origin then
+            missing,replacement,bound=compatible,single,original
+            local source_position={}
+            for key,value in pairs(saved.source_position) do source_position[key]=value end
+            source_position.file_id,source_position.render_path=selected.identity.file_id,selected.record.render_path
+            local point={}
+            for key,value in pairs(saved) do point[key]=value end
+            point.source_position=source_position
+            expect(settings:patch_reading_state(id,{pending_upload_position=point}))
+        end
+        local pending=assert(settings:get_book(id).pending_upload_position)
+        local function pending_unchanged()
+            local after=assert(settings:get_book(id).pending_upload_position)
+            return require('weread.lib.progress_readback').same_intent(after,pending)
+                and Resume.same_position(after.source_position,pending.source_position)
+        end
+        local intent_store=require('weread.lib.native_position_store'):new(plugin.library_db,plugin.client)
+        local receipt=assert(intent_store:read())
+        local requests=state().requests
+        connected=false
+        expect(os.rename(missing,missing..'.missing'))
+        register(bad,missing)
+        local _,note=pending_prompt(id)
+        note.ok_callback()
+        wait(function() return not plugin._cached_chapter_open end)
+        expect(not Reader.instance and pending_unchanged()
+            and notices[#notices]==tr('The saved offline position changed. Please open it again.'))
+        close_notice()
+        register(compatible,single)
+        _,note=pending_prompt(id)
+        local read=Archive.read
+        Archive.read=function(path,...)
+            if path==replacement then socket.sleep(1) end
+            return read(path,...)
+        end
+        note.ok_callback()
+        expect(plugin._cached_chapter_open)
+        wait(function() return plugin.busy_message end)
+        plugin.busy_message:onTapClose()
+        Archive.read=read
+        expect(not plugin._cached_chapter_open and not Reader.instance and pending_unchanged())
+        if not combined_origin then
+            _,note=pending_prompt(id)
+            local Open=require('weread.ui.cached_chapter_open')
+            local stamp=Open.stamp
+            local replaced=false
+            Open.stamp=function(path)
+                -- The worker verified the old file; replace it when the
+                -- result reaches the parent and must be rechecked.
+                if path==replacement and tonumber(ffi.C.getpid())==parent then
+                    Open.stamp=stamp
+                    expect(os.rename(path,path..'.replacement-race'))
+                    expect(os.rename(bad,path))
+                    replaced=true
+                end
+                return stamp(path)
+            end
+            note.ok_callback()
+            wait(function() return not plugin._cached_chapter_open end)
+            Open.stamp=stamp
+            expect(replaced and not Reader.instance and pending_unchanged()
+                and notices[#notices]==tr('The saved offline position changed. Please open it again.'))
+            close_notice()
+            expect(os.rename(replacement,bad))
+            expect(os.rename(replacement..'.replacement-race',replacement))
+            report.stale_pending_epub_rejected=true
+        end
+        _,note=pending_prompt(id)
+        note.ok_callback()
+        wait(function() return not plugin._cached_chapter_open end)
+        expect(Reader.instance and Reader.instance.document.file==replacement)
+        local reader=Reader.instance
+        local active=assert(reader.weread)
+        wait(function()
+            local point=active.progress_sync:current_source_target()
+            return point and point.book_id==id and point.chapter_uid==uid and point.file_id==bound.identity.file_id
+                and point.render_path==bound.record.render_path and point.chapter_offset==pending.source_position.chapter_offset
+        end)
+        expect(reader:getCurrentPage()>1 and require('weread.lib.local_export').in_local_resume(active))
+        reader:onClose()
+        wait(function() return not Reader.instance end)
+        expect(pending_unchanged() and assert(intent_store:read()).revision==receipt.revision)
+        no_requests(requests)
+        expect(os.rename(missing..'.missing',missing))
+        register(nil,single)
+        expect(settings:patch_reading_state(id,{pending_upload_position=saved}))
         report[report_field]=true
     end
     local function verify_native_resume()
@@ -733,6 +858,8 @@ local ok,reason=pcall(function()
         plugin.settings:flush()
         verify_resume('41','7','resumed_pending_position')
         verify_resume('CB_resume','10','resumed_imported_pending_position')
+        verify_alternate_resume('41','7',false,'resumed_pending_position_in_full_epub')
+        verify_alternate_resume('CB_resume','10',true,'resumed_pending_position_in_single_epub')
         verify_native_resume()
         local saved=state()
         expect(saved.posts==before.posts+1 and saved.forbidden==0)

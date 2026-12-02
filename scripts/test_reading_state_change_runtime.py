@@ -58,6 +58,9 @@ def main():
                                                stage.get('filtered_saved_positions') is True and
                                                stage.get('resumed_pending_position') is True and
                                                stage.get('resumed_imported_pending_position') is True and
+                                               stage.get('resumed_pending_position_in_full_epub') is True and
+                                               stage.get('resumed_pending_position_in_single_epub') is True and
+                                               stage.get('stale_pending_epub_rejected') is True and
                                                stage.get('resumed_native_offline_reminder') is True):
                     raise ValueError('saved_positions')
             with zipfile.ZipFile(candidate) as archive:

@@ -1,4 +1,4 @@
--- Explicitly reopen a pending point using only the exact downloaded source.
+-- Reopen a pending point only from a verified local copy of its source.
 local Access=require('weread.lib.read_access')
 local Open=require('weread.ui.cached_chapter_open')
 local Pending=require('weread.lib.pending_reading_positions')
@@ -117,31 +117,92 @@ local function open_reminder(host,owner,row,scope,active,scope_current,changed)
     end,{max_bytes=65536})
 end
 
+local function saved_book(host,account,id,alternate)
+    if alternate then return require('weread.ui.download_library').load_book(host,id) end
+    local book=Access.load_cached_book(host.settings,id)
+    if book and (not book._library_account_key or book._library_account_key==account) then return book end
+end
+
+local function saved_paths(book,uid)
+    local primary,alternate=Access.cached_chapter_candidates(book.cached_chapters,uid)
+    return {primary or false,book.cached_full_book or false,book.cached_file or false,alternate or false}
+end
+
+local function has_saved_path(book,uid,path)
+    if not book then return false end
+    for _,candidate in ipairs(saved_paths(book,uid)) do
+        if candidate==path then return true end
+    end
+    return false
+end
+
+local function registered_path(host,account,value)
+    local saved,target=value.saved,value.position
+    local book=saved_book(host,account,saved.book_id,target.file_id~=saved.file_id)
+    return has_saved_path(book,saved.chapter_uid,value.path)
+        and require('libs/libkoreader-lfs').symlinkattributes(value.path,'mode')=='file'
+end
+
 local function resolve(host,account,row)
-    local target=Pending.resume_position(host,account,row)
-    local book=target and Access.load_cached_book(host.settings,target.book_id)
-    if not book or book._library_account_key and book._library_account_key~=account then return end
+    local saved=Pending.resume_position(host,account,row)
+    local book=saved and saved_book(host,account,saved.book_id)
+    if not book then return end
     local lfs=require('libs/libkoreader-lfs')
     local Archive=require('weread.lib.source_archive')
     local Identity=require('weread.lib.book_file_identity')
     local Source=require('weread.lib.position_source')
     local Worker=require('weread.lib.source_position_worker')
-    local path_metadata=Source.path_meta_path(target.render_path)
-    local fields={[Identity.PATH]=Identity.MAX_BYTES,[path_metadata]=Source.MAX_META_BYTES}
-    local primary,alternate=Access.cached_chapter_candidates(book.cached_chapters,target.chapter_uid)
-    local seen={}
-    for _,path in ipairs({primary or false,book.cached_full_book or false,book.cached_file or false,alternate or false}) do
+    local uid_metadata=Source.meta_path(saved.chapter_uid)
+    local fields={[Identity.PATH]=Identity.MAX_BYTES,[uid_metadata]=Source.MAX_META_BYTES}
+    local function prepare(copy)
+        if not Archive.epub_container_readable(copy.path) then return end
+        local target={}
+        for key,value in pairs(saved) do target[key]=value end
+        target.file_id,target.render_path=copy.record.file_id,copy.record.render_path
+        local result=Worker.prepare_target({file=copy.path,book_id=target.book_id,chapter_uid=target.chapter_uid,
+            render_path=target.render_path,identity=copy.identity,metadata=copy.metadata,target=target})
+        if result.position and copy.stamp==Open.stamp(copy.path) then
+            return {path=copy.path,stamp=copy.stamp,saved=saved,position=target,metadata=copy.metadata}
+        end
+    end
+    local seen,alternates={},{}
+    for _,path in ipairs(saved_paths(book,saved.chapter_uid)) do
         if type(path)=='string' and #path<=4096 and not path:find('[%z%c]')
             and path:lower():match('%.epub$') and not seen[path] then
             seen[path]=true
             local stamp=lfs.symlinkattributes(path,'mode')=='file' and Open.stamp(path)
             local members=stamp and Archive.read(path,fields)
             local identity=members and Identity.decode(members[Identity.PATH])
-            if identity and identity.file_id==target.file_id and identity.book_version==target.book_version
-                and identity.book_id==target.book_id and Archive.epub_container_readable(path) then
-                local result=Worker.prepare_target({file=path,book_id=target.book_id,chapter_uid=target.chapter_uid,
-                    render_path=target.render_path,identity=identity,metadata=members[path_metadata],target=target})
-                if result.position and stamp==Open.stamp(path) then return {path=path,stamp=stamp,position=target} end
+            local record=identity and Source.decode_metadata(members[uid_metadata])
+            if record and identity.book_id==saved.book_id and identity.book_version==saved.book_version
+                and record.file_id==identity.file_id and record.book_version==identity.book_version
+                and record.book_id==saved.book_id and record.chapter_uid==saved.chapter_uid
+                and record.raw_sha256==saved.raw_sha256 and Source.coordinate_basis(record.format)==saved.basis then
+                local copy={path=path,stamp=stamp,identity=identity,record=record,metadata=members[uid_metadata]}
+                if identity.file_id==saved.file_id then
+                    local result=record.render_path==saved.render_path and prepare(copy)
+                    if result then return result end
+                elseif Identity.has_text_digest(members[Identity.PATH]) then
+                    alternates[#alternates+1]=copy
+                end
+            end
+        end
+    end
+    if #alternates==0 then return end
+    local owned=saved_book(host,account,saved.book_id,true)
+    if not owned then return end
+    local Claims=require('weread.lib.chapter_cache_claim')
+    for _,copy in ipairs(alternates) do
+        if has_saved_path(owned,saved.chapter_uid,copy.path) then
+            -- Match the rendered member to this chapter in the spine as well
+            -- as the sealed source, including a selected set of chapters.
+            local proof=Claims.inspect({book_id=saved.book_id,cached_chapters={[saved.chapter_uid]=copy.path}},copy.path,nil,true)
+            local item=proof.kind=='combined' and 'chapter_'..saved.chapter_uid
+                or proof.kind=='single' and proof.uid==saved.chapter_uid and 'chapter'
+            if item and (proof.kind=='single' or proof.items[item]) and proof.file_id==copy.identity.file_id
+                and proof.rendered_paths[item]==copy.record.render_path then
+                local result=prepare(copy)
+                if result then return result end
             end
         end
     end
@@ -172,15 +233,21 @@ function M.open(host,owner,account,row,current)
     return Open.start(host,owner,active,function()
         return resolve(host,account,row)
     end,function(value)
-        if type(value)~='table' or type(value.stamp)~='string' or Open.stamp(value.path)~=value.stamp
-            or not Resume.same_position(Pending.resume_position(host,account,row),value.position) then return changed() end
+        if type(value)~='table' or type(value.saved)~='table' or type(value.position)~='table'
+            or type(value.stamp)~='string' or Open.stamp(value.path)~=value.stamp
+            or not registered_path(host,account,value)
+            or not Resume.same_position(Pending.resume_position(host,account,row),value.saved) then return changed() end
+        local point=value.position
         local function landed(next_reader)
             local next_host=next_reader and next_reader.weread
             local opened_document=next_reader and next_reader.document
             if not next_host or next_host.ui~=next_reader or not opened_document or opened_document.file~=value.path
                 or not scope_current(next_host) then return end
-            if not Open.matches_opened_file(value.path,value.stamp)
-                or not Resume.same_position(Pending.resume_position(next_host,account,row),value.position) then
+            local snapshot=require('weread.lib.position_source').document_metadata(opened_document,
+                point.book_id,point.chapter_uid,point.render_path)
+            if not Open.matches_opened_file(value.path,value.stamp) or not registered_path(next_host,account,value)
+                or not snapshot or snapshot.identity.file_id~=point.file_id or snapshot.metadata~=value.metadata
+                or not Resume.same_position(Pending.resume_position(next_host,account,row),value.saved) then
                 next_host:showInfo(_('The saved offline position changed. Please open it again.'))
                 return
             end
@@ -188,7 +255,7 @@ function M.open(host,owner,account,row,current)
             if not sync then return end
             if next_host==host then keep_current_reader_local(host) end
             local frame=sync:begin_file_resume({preserve_pending=true})
-            if frame then Resume.jump(next_host,value.position,frame) end
+            if frame then Resume.jump(next_host,point,frame) end
         end
         if document and document.file==value.path then return landed(reader) end
         return reopen(host,value.path,landed,row.book_id)

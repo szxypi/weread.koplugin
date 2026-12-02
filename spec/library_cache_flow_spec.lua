@@ -841,12 +841,44 @@ existing_paths['/cache/1.epub']=true;existing_paths['/cache/2.epub']=true;existi
 books['42']=detail_book
 detail_book.full_path='/cache/full.epub';existing_paths[detail_book.full_path]=true
 detail_book.cached_full_book=detail_book.full_path
+local Claims=require('weread.lib.chapter_cache_claim')
+local original_combined=Claims.combined
+local complete_order={'chapter_1','chapter_2','chapter_3'}
+local archive_order=complete_order
+Claims.combined=function(book,path,...)
+    if book~=detail_book or path~=detail_book.full_path then return original_combined(book,path,...) end
+    local items={}
+    for _,item in ipairs(archive_order) do items[item]=true end
+    return {kind='combined',order=archive_order,items=items}
+end
 host.safeCallback=function(_self,_title,callback) return callback end
 path_probes={}
 Library.showBookMenu(host,detail_book)
 expect(detail_data.status_line=='Full book cached','full download with separate chapters displayed a partial count')
 expect(path_probes[detail_book.full_path]==1 and not path_probes['/cache/1.epub'],
     'detail probed individual cached chapters despite a recorded full download')
+archive_order={'chapter_1'}
+Library.showBookMenu(host,detail_book)
+expect(detail_data.status_line=='Cached 2/3 chapters','a partial combined EPUB was marked complete or counted twice')
+local remove_partial
+for _,action in ipairs(detail_data.actions) do
+    if action.text=='Remove only this EPUB' then remove_partial=action end
+end
+expect(remove_partial,'partial coverage kept the full-book removal label')
+archive_order=complete_order
+do
+    local stamp,reads=CacheWorker.stamp,0
+    CacheWorker.stamp=function(path)
+        if path==detail_book.full_path then
+            reads=reads+1
+            if reads==3 then return 'replaced' end
+        end
+        return stamp(path)
+    end
+    Library.showBookMenu(host,detail_book)
+    expect(reads==3 and detail_data.status_line=='EPUB saved on this device','a replaced archive kept its old chapter coverage')
+    CacheWorker.stamp=stamp
+end
 do
     local Retained=require('weread.ui.retained_chapters')
     local present,show=Retained.present,Retained.show
@@ -873,14 +905,16 @@ do
     defer_detail_scan=true
     detail_book.annotation_documents={[detail_book.full_path]={}}
     Library.showBookMenu(host,detail_book)
-    expect(not finish_detail_scan,'a sole full download started unnecessary retained copy verification')
+    expect(detail_data.status_line=='EPUB saved on this device','unverified full-book record claimed complete coverage')
+    finish_detail_scan()
+    expect(checked==0 and detail_data.status_line=='Full book cached','the sole archive started unnecessary retained copy verification')
 
     detail_book.annotation_documents={['/cache/earlier.epub']={}}
     Library.showBookMenu(host,detail_book)
     local initial=detail_data.actions
     local cached_action,cached_index=action_for('Downloaded chapters')
     local native_action,native_index=action_for('Read E-Ink chapter')
-    expect(checked==0 and not action_for(label) and detail_data.status_line=='Full book cached',
+    expect(checked==0 and not action_for(label) and detail_data.status_line=='EPUB saved on this device',
         'retained detection blocked or replaced the known current cache status')
     expect(finish_detail_scan,'ordinary details did not start retained copy verification')
     finish_detail_scan()
@@ -950,9 +984,14 @@ do
         source.chapters=rows
         return rows
     end
-    detail_book.chapters=nil;Library.showBookMenu(host,detail_book)
-    expect(detail_data.status_line=='Full book cached' and db_reads==0 and file_reads==0,
-        'a verified full download read an unused catalog')
+    detail_book.chapters=nil;defer_detail_scan=true
+    Library.showBookMenu(host,detail_book)
+    expect(detail_data.status_line=='EPUB saved on this device' and db_reads==0 and file_reads==0,
+        'detail read the catalog on the interface to verify a recorded full download')
+    finish_detail_scan()
+    expect(detail_data.status_line=='Full book cached' and db_reads==1 and file_reads==1,
+        'the full download did not compare its covered chapters to the local catalog')
+    db_reads,file_reads=0,0
     detail_book.full_path=nil;detail_book.cached_full_book=nil;defer_detail_scan=true
     path_probes={}
     Library.showBookMenu(host,detail_book)
@@ -976,6 +1015,7 @@ do
     host.library_db.getChapters,host.library_db.putChapters=load_db,put_chapters
     require('weread.lib.content').load_catalog_cache=load_catalog
 end
+Claims.combined=original_combined
 detail_book.full_path=nil;detail_book.cached_full_book=nil;detail_book.chapters={{chapterUid=1},{chapterUid=2},{chapterUid=3}}
 detail_book.cached_file='/cache/1.epub';detail_book.cached_chapters['3']='/cache/1.epub'
 detail_book.cached_chapters.missing='/cache/missing.epub';detail_book.cached_chapters.missing_alias='/cache/missing.epub'
