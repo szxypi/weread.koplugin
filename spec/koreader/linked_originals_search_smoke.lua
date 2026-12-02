@@ -122,9 +122,33 @@ end
 
 browse()
 assert(#menu.item_table==21 and menu.item_table[1].entry.book_id=='CB_SearchPage01')
+local initial_items=menu.item_table
+local first_row=initial_items[1]
 menu:onGotoPage(2)
 local unfiltered=menu.page
 assert(unfiltered==2,'fixture did not fill a second visible page')
+menu:onMenuSelect(first_row)
+assert(not host._cached_chapter_open and not host.ui.document,'a hidden row began opening a local original')
+
+menu:onFirstPage()
+menu:onMenuSelect(first_row)
+assert(host._cached_chapter_open,'visible local original did not start verification')
+menu:onNextPage()
+assert(not host._cached_chapter_open,'turning the page did not cancel the old file verification')
+menu:onPrevPage()
+assert(menu.page==1 and not host._cached_chapter_open and not host.ui.document,
+    'returning to the previous page revived the canceled file verification')
+menu:onNextPage()
+
+local pending_search=prompt('')
+pending_search:setInputText('BATCH example')
+pending_search.buttons[1][2].callback()
+assert(host._cached_chapter_open,'search did not begin checking local originals')
+menu:onFirstPage()
+assert(not host._cached_chapter_open and menu.item_table==initial_items and menu.page==1,
+    'a pending search survived navigation to another page')
+menu:onGotoPage(unfiltered)
+
 submit('',' ＫＯＲＥＡＤＥＲ file　')
 single_match()
 submit('ＫＯＲＥＡＤＥＲ file','discard this query',3)
@@ -139,6 +163,17 @@ menu:onMenuSelect(stale_row)
 assert(not host._cached_chapter_open and not host.ui.document,'a retired search row opened the book')
 submit('missing search title','BATCH example')
 assert(#menu.item_table==21 and menu.item_table[1].entry.book_id=='CB_SearchPage01')
+local first_batch=menu.item_table
+local more=first_batch[#first_batch]
+assert(more.text==tr('More results'))
+local more_page=menu:getPageNumber(#first_batch)
+assert(more_page>1,'the fixture did not put the batch control on a later page')
+menu:onGotoPage(more_page)
+menu:onMenuSelect(more)
+assert(host._cached_chapter_open,'the next batch did not start loading')
+menu:onFirstPage()
+assert(not host._cached_chapter_open and menu.item_table==first_batch and menu.page==1,
+    'a pending batch survived navigation to another page')
 select(function(row) return row.text==tr('More results') end)
 assert(#menu.item_table==6 and menu.item_table[2].entry.book_id=='CB_SearchPage21'
     and menu.item_table[6].entry.book_id=='CB_SearchPage25','result paging omitted or duplicated matches')

@@ -111,11 +111,20 @@ package.preload["weread.lib.plugin_util"] = function()
     return { tr = function(s) return s end, T = function(s, ...) local values = {...}
         return (s:gsub("%%(%d+)", function(index) return tostring(values[tonumber(index)]) end)) end }
 end
+local scheduled = {}
 package.preload["ui/uimanager"] = function()
     return { nextTick = function(_, callback) callback() end,
+        scheduleIn = function(_, delay, callback) scheduled[callback] = delay end,
+        unschedule = function(_, callback) if callback then scheduled[callback] = nil end end,
         setDirty = function(_, widget) if widget and widget[1] then widget[1]:paintTo({}, 0, 0) end end,
-        show = function(_, widget) widget[1]:paintTo({}, 0, 0) end,
-        close = function(_, widget) widget[1]:free(); widget:onCloseWidget() end }
+        show = function(_, widget) if widget[1] then widget[1]:paintTo({}, 0, 0) end end,
+        close = function(_, widget) if widget[1] then widget[1]:free() end; widget:onCloseWidget() end }
+end
+package.preload["ui/widget/inputdialog"] = function()
+    return { new = function(_, args)
+        args.getInputText = function(dialog) return dialog.input end
+        return args
+    end }
 end
 local Selection = require("weread.lib.chapter_selection")
 local Picker = require("weread.ui.annotation_chapter_picker")
@@ -281,4 +290,96 @@ view:onNextPage(); view:onPrevPage()
 assert(live_buttons == initial, "chooser kept old page widgets")
 view.action_button.callback(); assert(removed)
 view:onClose(); assert(live_buttons == 0)
-print("annotation_chapter_picker_spec: independent selection, editing, geometry and bounded widgets passed; peak=" .. max_buttons)
+
+local host = {
+    showInputDialog = function(_self, _dialog) end,
+    showInfo = function() error("unexpected search message") end,
+}
+local function find(picker, keyword)
+    assert(picker:onFindChapter())
+    local dialog = assert(picker._shelf_popup)
+    dialog.input = keyword
+    dialog.buttons[1][2].callback()
+    assert(not picker._shelf_popup)
+end
+local function drain()
+    for _ = 1, 1000 do
+        local next_callback, next_delay
+        for callback, delay in pairs(scheduled) do
+            if not next_delay or delay < next_delay then next_callback, next_delay = callback, delay end
+        end
+        if not next_callback then return end
+        scheduled[next_callback] = nil
+        next_callback()
+    end
+    error("search did not settle")
+end
+local chapters = {}
+for index = 1, 2000 do
+    chapters[index] = { chapterUid = tostring(index),
+        title = (index == 16 or index == 103) and "Shared chapter title" or "Local chapter " .. index }
+end
+model = Selection:new(chapters, {}, nil, 103)
+model:toggle(model.by_uid["1"])
+view = Picker.show{ host = host, model = model, on_select = function() end }
+view:rebuild(model.by_uid["103"], 1)
+local original_page, original_row = view.page, view.selected.y
+local hidden = view.layout[original_row][1].callback
+local clock, ticks = os.clock, 0
+rawset(os, "clock", function() ticks = ticks + 0.01; return ticks end)
+find(view, "  SHARED TITLE  ")
+assert(host._chapter_title_search and view.page == original_page and model.count == 1)
+drain()
+assert(view.page == 1 and view.pages == 1 and not view.quick_range.enabled
+    and view.matches[1] == 16 and view.matches[2] == 103)
+hidden()
+assert(model.count == 1, "a previous page's action survived the search")
+view.layout[2][1].callback()
+assert(model.count == 2 and model.by_uid["1"].selected and model.by_uid["103"].selected)
+view:onFindChapter()
+local dismissed = view._shelf_popup
+dismissed.buttons[1][3].callback()
+assert(view.search_query == "SHARED TITLE" and not view._shelf_popup and model.count == 2)
+dismissed.input = "unsupported"
+dismissed.buttons[1][2].callback()
+assert(view.search_query == "SHARED TITLE", "dismissed input applied a query")
+find(view, "no matching title")
+drain()
+assert(view.matches and #view.matches == 0 and view.pages == 1 and model.count == 2)
+find(view, "")
+assert(not view.matches and view.page == original_page and view.selected.y == original_row and view.selected.x == 1)
+view.quick_range.callback(); view.layout[original_row][1].callback()
+assert(view.range_mode and view.range_start == 103)
+find(view, "shared")
+drain()
+local start, selection_count = view.range_start, model.count
+assert(view.range_mode and not view.layout[1][1].enabled and view.quick_range.enabled
+    and view.hint_text.text == "Clear search to continue selecting the range.")
+view.layout[1][1].callback()
+assert(view.range_start == start and model.count == selection_count)
+find(view, "")
+assert(view.range_mode and view.range_start == start and view.page == original_page)
+view.quick_range.callback()
+find(view, "cancel")
+assert(host._chapter_title_search)
+view:onClose()
+drain()
+rawset(os, "clock", clock)
+assert(not host._chapter_title_search and live_buttons == 0, "closed picker retained an active search or page widgets")
+
+choices[20].title, choices[30].title = "Matching name", "Matching name"
+local chosen_match
+choices[20].callback = function() chosen_match = 20 end
+choices[30].callback = function() error("occupied choice was selectable") end
+view = Picker.show{ host = host, choices = choices, local_title = "Local chapter" }
+local choice_page = view.page
+find(view, "Matching name")
+drain()
+assert(view.matches[1] == 20 and view.matches[2] == 30 and not view.layout[2][1].enabled)
+view.layout[1][1].callback()
+assert(chosen_match == 20)
+find(view, "")
+assert(view.page == choice_page and not view.matches)
+view:onClose()
+assert(live_buttons == 0)
+print("annotation_chapter_picker_spec: search, selection, editing, geometry and bounded widgets passed; peak=" .. max_buttons)

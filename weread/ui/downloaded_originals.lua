@@ -28,13 +28,18 @@ function M.open(host,view,current)
             and Popup.current(view,menu)
     end
     local function ready()
-        return active() and (not menu or not menu._shelf_popup)
+        return active() and (not menu or not menu._shelf_closed and not menu._shelf_popup)
     end
     local function idle()
         return ready() and not host.busy_message and not host._cached_chapter_open
     end
     local function work(task,done)
-        return Open.start(host,menu or view,ready,task,done,{shelf_owner=view,
+        local source=menu
+        local page,items=source and source.page,source and source.item_table
+        local function current_page()
+            return ready() and menu==source and (not source or source.page==page and source.item_table==items)
+        end
+        return Open.start(host,source or view,current_page,task,done,{shelf_owner=view,
             message=_('Loading downloaded books…'),max_bytes=1024*1024})
     end
     local function open_entry(entry)
@@ -82,11 +87,18 @@ function M.open(host,view,current)
         end
         menu=host:showList(_('Linked local originals'),items,nil,{left_icon='appbar.search',subtitle=state.query,
             on_choice=function(item)
-                if not idle() or not item.idx or menu.item_table[item.idx]~=item then return end
+                if not idle() or not item.idx or menu.item_table[item.idx]~=item
+                    or menu:getPageNumber(item.idx)~=menu.page then return end
                 if item.batch then load(shown,item.batch)
                 elseif item.entry then open_entry(item.entry) end
             end})
         if not menu then return end
+        local goto_page=menu.onGotoPage
+        menu.onGotoPage=function(widget,page,...)
+            -- Cancel even when the user returns to this page before the worker finishes.
+            if widget.page~=page then Open.cancel(host,widget) end
+            return goto_page(widget,page,...)
+        end
         local closed=menu.onCloseWidget
         menu.onCloseWidget=function(widget,...)
             widget._shelf_closed=true

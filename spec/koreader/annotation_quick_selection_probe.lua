@@ -89,5 +89,75 @@ UI:forceRePaint()
 picker.action_button:onTapSelectButton()
 until_true(function() return selected~=nil end)
 assert(#selected==10 and selected[1]==chapters[9] and selected[10]==chapters[18])
-print('PASS: quick and cross-page range selection, preserved choices, clear and native layout')
+local host={showInputDialog=require('weread.ui.common').showInputDialog,
+    showBusy=require('weread.ui.common').showBusy,closeBusy=require('weread.ui.common').closeBusy,
+    showInfo=function() error('unexpected search message') end}
+local function find(view,keyword)
+    view.title_bar.left_icon_tap_callback()
+    local popup=assert(view._shelf_popup)
+    popup:setInputText(keyword)
+    popup.buttons[1][2].callback()
+    until_true(function() return not view._shelf_popup and not host._chapter_title_search end)
+    UI:forceRePaint()
+end
+for _,index in ipairs{3,24} do chapters[index].title='合成重名 Chapter 章节' end
+model=require('weread.lib.chapter_selection'):new(chapters,{},nil,24)
+model:toggle(model.by_uid['1'])
+selected=nil
+picker=require('weread.ui.annotation_chapter_picker').show{
+    host=host,model=model,book_title='合成测试书籍',on_select=function(value) selected=value end}
+picker:rebuild(model.by_uid['24'],1)
+local page,column,row=picker.page,picker.selected.x,picker.selected.y
+assert(page>1 and picker.title_bar.has_left_icon)
+find(picker,'  合成重名 CHAPTER  ')
+assert(picker.page==1 and picker.matches[1]==3 and picker.matches[2]==24
+    and model.count==1 and not picker.quick_range.enabled)
+picker.layout[2][1]:onTapSelectButton()
+until_true(function() return model.count==2 end)
+assert(model.by_uid['1'].selected and model.by_uid['24'].selected)
+picker:onFindChapter()
+local discarded=assert(picker._shelf_popup)
+discarded:setInputText('未提交')
+assert(discarded:onCloseDialog())
+assert(not picker._shelf_popup and picker.search_query=='合成重名 CHAPTER')
+find(picker,'无匹配的合成章节')
+assert(picker.matches and #picker.matches==0 and picker.pages==1 and model.count==2)
+local filtered_size=picker[1]:getSize()
+assert(filtered_size.w==screen:getWidth() and filtered_size.h==screen:getHeight())
+find(picker,'')
+assert(not picker.matches and picker.page==page and picker.selected.x==column and picker.selected.y==row)
+picker.quick_range:onTapSelectButton()
+until_true(function() return picker.range_mode end)
+picker.layout[row][1]:onTapSelectButton()
+until_true(function() return picker.range_start==24 end)
+find(picker,'合成重名')
+assert(picker.range_start==24 and not picker.layout[1][1].enabled and picker.quick_range.enabled
+    and picker.hint_text.text==require('weread.lib.i18n').tr('Clear search to continue selecting the range.'))
+find(picker,'')
+assert(picker.range_start==24 and picker.page==page and model.count==2)
+picker.quick_range:onTapSelectButton()
+until_true(function() return not picker.range_mode end)
+picker.action_button:onTapSelectButton()
+until_true(function() return selected~=nil end)
+assert(#selected==2 and selected[1]==chapters[1] and selected[2]==chapters[24])
+
+local choices={}
+for index=1,30 do
+    local title=(index==5 or index==24) and '合成同名云端章节' or '云端第'..index..'章'
+    choices[index]={title=title,text=title,detail='本机配对',status='状态',
+        current=index==24,select_enabled=index==24 or index==30,
+        callback=function() selected=index end}
+end
+picker=require('weread.ui.annotation_chapter_picker').show{
+    host=host,choices=choices,local_title='合成本机章节'}
+page,row=picker.page,picker.selected.y
+find(picker,'合成同名云端章节')
+assert(picker.matches[1]==5 and picker.matches[2]==24
+    and not picker.layout[1][1].enabled and picker.layout[2][1].enabled)
+picker.layout[2][1]:onTapSelectButton()
+until_true(function() return selected==24 end)
+find(picker,'')
+assert(picker.page==page and picker.selected.y==row)
+picker:onClose()
+print('PASS: offline chapter title search, duplicate ordering, selection/range/Back preservation and native layout')
 UI:quit()

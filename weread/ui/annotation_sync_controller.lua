@@ -890,10 +890,21 @@ function M:_saveAnnotationChapterMatch(context, node, uid)
     return updated
 end
 
+local function chapter_picker_current(host, path)
+    local session, settings, db = host._reader_session_gen, host.settings, host.library_db
+    local account = db and db:accountKey()
+    local epoch = settings:get("auth_epoch", 0)
+    return function()
+        return not host._weread_suspended and host._reader_session_gen == session and file(host) == path
+            and host.settings == settings and host.library_db == db and (not db or db:accountKey() == account)
+            and (type(epoch) ~= "number" or settings:get("auth_epoch", 0) == epoch)
+    end
+end
+
 function M:_chooseAnnotationChapterMatch(context, node, on_saved)
-    local session, menu = self._reader_session_gen
+    local current, menu = chapter_picker_current(self, context.path)
     local function save(uid)
-        if session ~= self._reader_session_gen then return end
+        if not current() then return end
         local ok, updated = pcall(self._saveAnnotationChapterMatch, self, context, node, uid)
         if not ok then
             self:showInfo(T(_("Could not save chapter match: %1"), tostring(updated)))
@@ -909,14 +920,14 @@ function M:_chooseAnnotationChapterMatch(context, node, on_saved)
         local occupied = range and range.start_xpointer ~= node.xpointer
         local title = string.rep("  ", math.min(5, math.max(0, (tonumber(chapter.level) or 1) - 1)))
             .. (chapter.title or uid)
-        local current = range ~= nil and not occupied
-        items[#items + 1] = { text = title, select_enabled = not occupied, current = current,
+        local is_match = range ~= nil and not occupied
+        items[#items + 1] = { title = chapter.title or uid, text = title, select_enabled = not occupied, current = is_match,
             detail = range and T(_("Local: %1"), range.title or range.toc_index) or _("No local chapter linked"),
-            status = current and "✓ " .. _("Current match") or occupied and _("Already linked") or _("Available"),
+            status = is_match and "✓ " .. _("Current match") or occupied and _("Already linked") or _("Available"),
             callback = function() if not occupied then save(uid) end end }
     end
     menu = require("weread.ui.annotation_chapter_picker").show{
-        choices = items, local_title = node.title,
+        host = self, is_current = current, choices = items, local_title = node.title,
         on_remove = node.chapter and function() save(false) end or nil,
     }
     return menu
@@ -929,17 +940,19 @@ function M:chooseAnnotationChapters()
         if not context or not context.catalog or #context.catalog == 0 then
             self:showInfo(_("No chapter catalog available.")); return
         end
-        local session = self._reader_session_gen
+        local current = chapter_picker_current(self, context.path)
         return require("weread.ui.annotation_chapter_picker").show{
-            model = self:_annotationSelectionModel(context), book_title = context.binding.title,
+            host = self, is_current = current, model = self:_annotationSelectionModel(context),
+            book_title = context.binding.title,
             on_edit = function(node, rebuild)
+                if not current() then return end
                 self:_chooseAnnotationChapterMatch(context, node, function(updated)
                     context = updated
                     rebuild(self:_annotationSelectionModel(context))
                 end)
             end,
             on_select = function(chapters)
-                if session ~= self._reader_session_gen or file(self) ~= context.path then return end
+                if not current() then return end
                 self:startUnifiedAnnotationSync({ chapters = chapters, clear_existing = true })
             end,
         }

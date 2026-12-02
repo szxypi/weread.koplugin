@@ -1354,6 +1354,7 @@ local zh = {
     ["Range start"] = "起点",
     ["Choose the start chapter for the range."] = "请选择范围起点章节",
     ["Choose the end chapter; catalog order is used."] = "请选择终点章节，按微信目录顺序选择",
+    ["Clear search to continue selecting the range."] = "清除搜索后继续选择范围。",
     ["Continue matching · %1/%2 chapters, %3 underlines"] = "继续匹配 · %1/%2 章，%3 条划线",
     ["Underlines and thoughts management"] = "划线和想法管理",
     ["Continue matching"] = "继续匹配",
