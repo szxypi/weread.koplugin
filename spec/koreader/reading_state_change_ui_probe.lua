@@ -230,7 +230,8 @@ local ok,reason=pcall(function()
     local function seed_positions()
         local settings=plugin.settings
         local account=plugin.library_db:accountKey()
-        for id,title in pairs({['41']='合成普通书',CB_abc='书架外的本机导入书',['43']='发出后未核对的图书',['44']='外账号试验书'}) do
+        for id,title in pairs({['41']='合成普通书',CB_abc='书架外的本机导入书',CB_resume='合成离线续读导入书',
+            ['43']='发出后未核对的图书',['44']='外账号试验书'}) do
             expect(settings:remember_catalog_book(id,{book_id=id,title=title}))
         end
         local Content=require('weread.lib.content')
@@ -241,23 +242,28 @@ local ok,reason=pcall(function()
             paragraphs[#paragraphs+1]='<p>离线待同步验证独立段落 '..index..'。'..string.rep('当前段落阅读测试。',20)..'</p>'
         end
         local raw='<html><body>'..table.concat(paragraphs)..'</body></html>'
-        local chapter={chapterUid='7',chapterIdx=2,title='已保存章节',wordCount=3000}
-        local book=assert(settings:get_book('41'))
-        book.bookVersion=7
-        local reference=assert(Source.capture(book,chapter,raw,'web_xhtml'))
-        local path=assert(Content.save_chapter_epub(settings,book,chapter,raw,nil,nil,Identity.capture(book),reference))
-        book.cached_chapters={['7']=path};book.chapters={chapter}
-        expect(Content.save_catalog_cache(plugin.client,settings,book,book.chapters))
-        local books=settings:get('books',{});books['41']=book;settings:set('books',books);settings:flush()
-        local snapshot=assert(require('weread.lib.cached_book_search').snapshot(path,'41','7'))
         local target=require('weread.lib.source_coordinates').build(raw,{format='web_xhtml'})
         local anchor=assert(target:locate_point('离线待同步验证独立段落 73。',2))
-        local saved=position('41','7',18.5)
-        saved.source_position={book_id='41',chapter_uid='7',chapter_offset=anchor.co,
-            file_id=snapshot.identity.file_id,book_version=7,raw_sha256=snapshot.record.raw_sha256,
-            render_path=snapshot.record.render_path,basis=target.basis,upload_verified=false}
-        expect(settings:patch_reading_state('41',{pending_upload_account=account,pending_upload_reason='offline',
-            pending_upload_position=saved}))
+        local function seed_book(id,uid,version,percent)
+            local chapter={chapterUid=uid,chapterIdx=2,title='已保存章节',wordCount=3000}
+            local book=assert(settings:get_book(id))
+            book.bookVersion=version
+            local reference=assert(Source.capture(book,chapter,raw,'web_xhtml'))
+            local path=assert(Content.save_chapter_epub(settings,book,chapter,raw,nil,nil,Identity.capture(book),reference))
+            book.cached_chapters={[uid]=path};book.chapters={chapter}
+            expect(Content.save_catalog_cache(plugin.client,settings,book,book.chapters))
+            local books=settings:get('books',{});books[id]=book;settings:set('books',books);settings:flush()
+            local snapshot=assert(require('weread.lib.cached_book_search').snapshot(path,id,uid))
+            expect(snapshot.identity.book_version==version)
+            local saved=position(id,uid,percent)
+            saved.source_position={book_id=id,chapter_uid=uid,chapter_offset=anchor.co,
+                file_id=snapshot.identity.file_id,book_version=version,raw_sha256=snapshot.record.raw_sha256,
+                render_path=snapshot.record.render_path,basis=target.basis,upload_verified=false}
+            expect(settings:patch_reading_state(id,{pending_upload_account=account,pending_upload_reason='offline',
+                pending_upload_position=saved}))
+        end
+        seed_book('41','7',7,18.5)
+        seed_book('CB_resume','10',0,27)
         expect(settings:patch_reading_state('CB_abc',{pending_upload_account=account,pending_upload_reason='upload_readback_unconfirmed',
             pending_upload_position=position('CB_abc','8',36)}))
         expect(settings:patch_reading_state('43',{source_dispatch={schema=1,account=account,book_id='43',
@@ -282,13 +288,14 @@ local ok,reason=pcall(function()
         assert(changes.title_bar.left_button).callback()
         wait(function() return not changes._offline_worker end)
         local list=assert(changes._shelf_popup)
-        expect(list.title==tr('Pending reading positions') and #list.item_table==5)
+        expect(list.title==tr('Pending reading positions') and #list.item_table==6)
         UI:forceRePaint()
         Device.screen:shot(assert(os.getenv('WEREAD_READING_CHANGE_SHOTS'))..'/pending-reading-positions.png')
         report.screenshots=report.screenshots+1
         local found={}
         local wanted={
             ['7']={'41','pending',18.5,'合成普通书'},
+            ['10']={'CB_resume','pending',27,'合成离线续读导入书'},
             ['8']={'CB_abc','review',36,'书架外的本机导入书'},
             ['9']={'43','review',41,'发出后未核对的图书'},
             ['12']={'42','reminder',23.5,'合成其他书'},
@@ -315,14 +322,14 @@ local ok,reason=pcall(function()
         expect(#notices==count and state().requests==before.requests and state().posts==before.posts)
         report.saved_positions=true
     end
-    local function verify_resume()
+    local function verify_resume(id,uid,report_field)
         report.phase='resuming_pending_position'
         local requests=state().requests
         local settings=plugin.settings
         local Reader=require('apps/reader/readerui')
         local Popup=require('weread.ui.shelf_popup')
-        local pending=assert(settings:get_book('41').pending_upload_position)
-        local path=assert(settings:get_book('41').cached_chapters['7'])
+        local pending=assert(settings:get_book(id).pending_upload_position)
+        local path=assert(settings:get_book(id).cached_chapters[uid])
         local function prompt(active)
             active=active or plugin
             expect(Changes.show(active))
@@ -332,7 +339,7 @@ local ok,reason=pcall(function()
             wait(function() return not changes._offline_worker end)
             local list=assert(changes._shelf_popup)
             for _,item in ipairs(list.item_table) do
-                if item.position and item.position.kind=='pending' and item.position.book_id=='41' then
+                if item.position and item.position.kind=='pending' and item.position.book_id==id then
                     list:onMenuSelect(item)
                     local note=assert(list._shelf_popup)
                     expect(note.ok_text==tr('Continue reading offline'))
@@ -355,14 +362,14 @@ local ok,reason=pcall(function()
         UI:close(UI:getTopmostVisibleWidget())
         assert(os.rename(path..'.missing',path))
         list,note=prompt()
-        local changed=settings:get_book('41').pending_upload_position
+        local changed=settings:get_book(id).pending_upload_position
         changed.chapter_offset=changed.chapter_offset+1
-        expect(settings:patch_reading_state('41',{pending_upload_position=changed}))
+        expect(settings:patch_reading_state(id,{pending_upload_position=changed}))
         note.ok_callback()
         wait(function() return not plugin._cached_chapter_open end)
         expect(not Reader.instance and not list._shelf_popup and notices[#notices]==tr('The saved offline position changed. Please open it again.'))
         UI:close(UI:getTopmostVisibleWidget())
-        expect(settings:patch_reading_state('41',{pending_upload_position=pending}))
+        expect(settings:patch_reading_state(id,{pending_upload_position=pending}))
         list,note=prompt()
         note.ok_callback()
         connected=true
@@ -381,7 +388,9 @@ local ok,reason=pcall(function()
             local active=Reader.instance
             local sync=active and active.weread and active.weread.progress_sync
             local point=sync and sync:current_source_target()
-            return point and point.chapter_offset==pending.source_position.chapter_offset
+            return point and point.book_id==id and point.chapter_uid==uid
+                and point.file_id==pending.source_position.file_id
+                and point.chapter_offset==pending.source_position.chapter_offset
         end
         wait(at_pending)
         local reader=assert(Reader.instance)
@@ -390,24 +399,24 @@ local ok,reason=pcall(function()
         local active=assert(reader.weread)
         local sync=active.progress_sync
         local readback=require('weread.lib.progress_readback')
-        expect(readback.same_intent(active.settings:get_book('41').pending_upload_position,pending))
+        expect(readback.same_intent(active.settings:get_book(id).pending_upload_position,pending))
         local page=reader:getCurrentPage()
         reader.rolling:onGotoPage(page==1 and 2 or 1)
         tick()
         expect(reader:getCurrentPage()~=page and not sync.file_resume)
         expect(sync:checkpoint_local('fixture_offline_followup') and not readback.same_intent(
-            active.settings:get_book('41').pending_upload_position,pending))
-        expect(active.settings:patch_reading_state('41',{pending_upload_reason='offline',pending_upload_position=pending}))
+            active.settings:get_book(id).pending_upload_position,pending))
+        expect(active.settings:patch_reading_state(id,{pending_upload_reason='offline',pending_upload_position=pending}))
         _,note=prompt(active)
         note.ok_callback()
         wait(at_pending)
-        expect(Reader.instance==reader and readback.same_intent(active.settings:get_book('41').pending_upload_position,pending))
+        expect(Reader.instance==reader and readback.same_intent(active.settings:get_book(id).pending_upload_position,pending))
         expect(state().requests==requests)
         reader:onClose()
         wait(function() return not Reader.instance end)
-        expect(require('weread.lib.progress_readback').same_intent(plugin.settings:get_book('41').pending_upload_position,pending))
+        expect(require('weread.lib.progress_readback').same_intent(plugin.settings:get_book(id).pending_upload_position,pending))
         expect(state().requests==requests)
-        report.resumed_pending_position=true
+        report[report_field]=true
     end
     if stage=='3' then
         report.phase='saving_offline'
@@ -485,7 +494,8 @@ local ok,reason=pcall(function()
         expect(dialog.ok_text==tr('Remove saved change'));dialog.ok_callback()
         wait(function() return not plugin._reading_state_change_ui end)
         expect(not reading_queue:get('CB_abc') and journal:read().phase=='idle')
-        verify_resume()
+        verify_resume('41','7','resumed_pending_position')
+        verify_resume('CB_resume','10','resumed_imported_pending_position')
         local saved=state()
         expect(saved.posts==before.posts+1 and saved.forbidden==0)
         report.outage_request_retained_and_confirmed=true

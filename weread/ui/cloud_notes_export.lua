@@ -1,6 +1,7 @@
 -- Export the two already-saved account snapshots without fetching or changing
 -- cloud data. The reader/menu owns cancellation and the worker owns no DOM.
 local Model=require('weread.lib.cloud_notes_export')
+local Completion=require('weread.ui.notes_export_completion')
 local Marks=require('weread.lib.my_cloud_marks')
 local Notes=require('weread.lib.notes_export')
 local Output=require('weread.lib.notes_export_file')
@@ -12,6 +13,7 @@ local _,T=PluginUtil.tr,PluginUtil.T
 local M={}
 
 function M.cancel(host,owner)
+    Completion.close(host,owner)
     local picker=owner.export_picker;owner.export_picker=nil
     if picker and Popup.current(owner.menu,picker) then Popup.close(owner.menu) end
     local job=owner.export_job;owner.export_job=nil
@@ -62,12 +64,16 @@ local function start(host,owner,current,export)
         if type(result)~='table' or result.ok~=true or type(result.count)~='number' or result.count<1
             or result.count%1~=0 or result.count>(export.max_items or Model.MAX_ITEMS) or type(result.bytes)~='number' or result.bytes<1
             or result.bytes%1~=0 or result.bytes>Model.MAX_OUTPUT_BYTES then fail(type(result)=='table' and result.empty==true);return end
-        local accepted,complete
-        if export.collection then accepted,complete=pcall(output.publish,output,directory,metadata.title,export.format,result.bytes)
-        else accepted,complete=pcall(output.accept,output,result.bytes) end
+        local accepted,complete,identity
+        if export.collection then accepted,complete,identity=pcall(output.publish,output,directory,metadata.title,export.format,result.bytes)
+        else accepted,complete,identity=pcall(output.accept,output,result.bytes) end
         if not accepted or not complete then fail();return end
         local path=output.path;job.output=nil;M.cancel(host,owner)
-        host:showInfo(T(_('Exported %1 saved cloud notes to:\n%2'),result.count,path))
+        local text=T(_('Exported %1 saved cloud notes to:\n%2'),result.count,path)
+        if export.format=='txt' then
+            Completion.show(host,owner,function() return current(host,owner) and owner.value==export.visible end,
+                output,result.bytes,identity,text)
+        else host:showInfo(text) end
     end)
     if not launched or not active then fail();return false end
     return true

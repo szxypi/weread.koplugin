@@ -86,7 +86,19 @@ return function(plugin,count,flush,home,pump)
     txt.callback()
     annotation.annotations=original_rows;plugin.ui.doc_props=original_props
     local txt_path=assert(plugin.notes_export_job).output.path
-    pump(function() return not plugin.notes_export_job end);flush();close_info()
+    pump(function() return not plugin.notes_export_job end);flush()
+    local completion=assert(plugin._notes_export_completion)
+    assert(completion.ok_text==tr('Open exported notes') and completion.text:find(txt_path,1,true))
+    local open_file=plugin.openFile
+    local dispatched
+    plugin.openFile=function(self,path)
+        assert(self._notes_export_departing_document==self.ui.document,'local-only close marker is missing')
+        assert(not dispatched and path==txt_path,'TXT action opened an unexpected file')
+        dispatched=path
+    end
+    completion.ok_callback()
+    plugin.openFile=open_file
+    assert(dispatched==txt_path and not plugin._notes_export_completion)
     local plain=read(txt_path)
     assert(txt_path:match('%.txt$') and plain:find(rows[1].note,1,true)
         and plain:find('合成章节',1,true) and not plain:find('discarded-private-field',1,true))
@@ -95,6 +107,22 @@ return function(plugin,count,flush,home,pump)
     local matches=plain_doc:findAllText('合成附注',false,3,20,false,0)
     assert(type(matches)=='table' and #matches==1,'native TXT search did not find the exported note')
     plain_doc:close()
+    assert(start('txt'));local original_export=assert(plugin.notes_export_job).output.path
+    pump(function() return not plugin.notes_export_job end);flush()
+    local replaced_completion=assert(plugin._notes_export_completion)
+    local moved_export=original_export..'.old'
+    assert(os.rename(original_export,moved_export))
+    local same_size=string.rep('x',#read(moved_export))
+    local substitute=assert(io.open(original_export,'wb'));assert(substitute:write(same_size));substitute:close()
+    local original_doc=plugin.ui.document
+    plugin.openFile=function() error('the completion opened a replacement inode') end
+    replaced_completion.ok_callback()
+    plugin.openFile=open_file
+    local unavailable=UIManager:getTopmostVisibleWidget()
+    assert(unavailable.text==tr('The exported notes file is unavailable or has changed.')
+        and plugin.ui.document==original_doc and read(original_export)==same_size)
+    close_info()
+    os.remove(original_export);os.remove(moved_export)
     local success_bytes=read(json_path)
     assert(start('json'));local duplicate=plugin.notes_export_job.output.path
     assert(duplicate~=json_path,'new export reused an existing output path')
@@ -158,7 +186,8 @@ return function(plugin,count,flush,home,pump)
         background_process=true,ui_heartbeat=true,start_snapshot=true,markdown_escaped=true,json_round_trip=true,plain_text_round_trip=true,
         native_private_fields_excluded=true,existing_export_preserved=true,exclusive_file_creation=true,
         cancellation_removes_partial=true,session_guard=true,account_cleanup=true,suspend_cleanup=true,document_cleanup=true,
-        replacement_inode_preserved=true,same_second_collision_verified=true,linux_private_permissions=true,custom_cache_root_excluded=true,storage_failure_clean=true,network_calls=0}
+        replacement_inode_preserved=true,completion_checks_replacement_inode=true,completion_opens_txt=true,
+        same_second_collision_verified=true,linux_private_permissions=true,custom_cache_root_excluded=true,storage_failure_clean=true,network_calls=0}
     local file=assert(io.open(home..'/../evidence/notes-export.json','w'));file:write(client:json_encode(report));file:close()
     -- Verify the actual mock server remains reachable only after restoring HTTP.
     count('/web/book/read')

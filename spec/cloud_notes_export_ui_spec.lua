@@ -17,19 +17,22 @@ local function expect(value,label) checks=checks+1;assert(value,label) end
 local marks={schema=1,book_id='41',updated={{bookmarkId='m',type=1}},chapters={},fetched_at=1000}
 local thoughts={schema=1,book_id='41',reviews={{reviewId='t',content='synthetic'}},fetched_at=1001}
 local function fixture(view_thoughts,missing)
-    local state={account='owner',scope=true,notices={},outputs={},jobs={}}
+    local state={account='owner',scope=true,notices={},outputs={},jobs={},opened={}}
     if not missing then state.other=view_thoughts and marks or thoughts end
     local host={client={},settings={data_dir='/synthetic'},library_db={accountKey=function() return state.account end}}
     function host.settings:get_book() return {title='Synthetic book',author='Synthetic author'} end
     function host:showInfo(value) state.notices[#state.notices+1]=value end
     function host:showBusy(_text,cancel) self.busy_message={cancel=cancel} end
     function host:closeBusy() self.busy_message=nil end
-    function host.create_notes_output(_dir,_title,format)
+    function host:openFile(path) state.opened[#state.opened+1]=path end
+    function host.create_notes_output(directory,_title,format)
         if state.create_fail then return nil end
-        local output={path='/synthetic/export',format=format,contents='',aborted=false}
+        local output={path=directory..'/export.'..format,format=format,contents='',aborted=false}
         function output:write(value) self.contents=self.contents..value;return not state.write_fail end
         function output:sync() return not state.sync_fail end
-        function output:accept(bytes) return not state.accept_fail and bytes==#self.contents end
+        function output:accept(bytes)
+            if not state.accept_fail and bytes==#self.contents then return true,{modification=1,change=1} end
+        end
         function output:abort() self.aborted=true end
         state.outputs[#state.outputs+1]=output;return output
     end
@@ -76,6 +79,25 @@ text_button.callback()
 expect(state.outputs[1].format=='txt' and owner.export_job and #state.jobs==1,'TXT export did not start in a worker')
 state:deliver()
 expect(not owner.export_job and not state.outputs[1].aborted,'TXT export was removed')
+local result=UI.top
+expect(result.ok_text=='Open exported notes' and result.text:find(state.outputs[1].path,1,true) and #state.opened==0,
+    'cloud TXT completion did not keep the visible path and offer an explicit action')
+result.ok_callback();result.ok_callback()
+expect(#state.opened==1 and state.opened[1]==state.outputs[1].path and not host._notes_export_completion,
+    'cloud TXT did not open the accepted file exactly once')
+for _,change in ipairs({'scope','account','menu','file','cancel'}) do
+    host,owner,state,current=fixture(true);assert(Export.show(host,owner,current))
+    UI.top.other_buttons[1][2].callback();state:deliver()
+    result=assert(host._notes_export_completion)
+    if change=='scope' then state.scope=false
+    elseif change=='account' then state.account='other'
+    elseif change=='menu' then owner.value={}
+    elseif change=='file' then state.accept_fail=true
+    else Export.cancel(host,owner) end
+    result.ok_callback()
+    expect(#state.opened==0 and not host._notes_export_completion and not state.outputs[1].aborted,
+        change..' opened or aborted a finished cloud export')
+end
 host,owner,state,current=fixture(false,true)
 expect(state.other==nil and Export.show(host,owner,current) and UI.top.text:find('Thoughts: Not saved or unavailable',1,true),
     'missing saved thought data was presented as complete')

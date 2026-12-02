@@ -160,6 +160,12 @@ function M:getMainMenuItems()
             end),
         },
         {
+            text = _("Saved book reviews"),
+            callback = self:safeCallback(_("Saved book reviews"), function()
+                require('weread.ui.saved_book_reviews').show(self)
+            end),
+        },
+        {
             text = _("Upload local book"),
             callback = self:safeCallback(_("Upload local book"), function()
                 require('weread.ui.personal_upload').open(self)

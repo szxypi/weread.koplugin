@@ -27,7 +27,11 @@ function M.cancel(host)
     if view then UI:close(view) end
 end
 
-function M.open(host, book, selected)
+function M.open(host, book, selected, saved_current)
+    if saved_current then
+        if not saved_current() then return false end
+        selected=nil
+    end
     local id = Identity.persisted_id(book)
     if not Data.list_book_id(id) then
         host:showInfo(_('Book reviews are unavailable for this book.'))
@@ -36,17 +40,18 @@ function M.open(host, book, selected)
     M.cancel(host)
     local owner = { account = host.library_db:accountKey(), parent = host._book_detail_view, mode = 'latest',
         epoch = host.discovery_epoch or 0, session = host._reader_session_gen,
-        document = host.ui and host.ui.document, selected = selected,
+        document = host.ui and host.ui.document, selected = selected, saved_current = saved_current,
         auth_epoch = type(host.settings.get)=='function' and host.settings:get('auth_epoch',0) or nil,
         auth_scope = type(host.settings.get_auth_scope)=='function' and host.settings:get_auth_scope() or nil }
-    if not owner.account or not owner.parent then
+    if not owner.account or not (owner.parent or saved_current) then
         if not owner.account then host:showInfo(_('Sign in to view saved book reviews.')) end
         return false
     end
     host._native_reviews_owner = owner
     local function current_view()
         return host._native_reviews_owner == owner and not owner.closed
-            and host.library_db:accountKey() == owner.account and host._book_detail_view == owner.parent
+            and host.library_db:accountKey() == owner.account
+            and (saved_current and saved_current() or not saved_current and host._book_detail_view == owner.parent)
             and (host.discovery_epoch or 0) == owner.epoch and host._reader_session_gen == owner.session
             and (host.ui and host.ui.document) == owner.document
             and (owner.auth_epoch==nil or host.settings:get('auth_epoch',0)==owner.auth_epoch)
@@ -162,7 +167,7 @@ function M.open(host, book, selected)
         if not current_view() or owner.context then return end
         local function failed()
             if not owner.view then M.cancel(host) end
-            host:showInfo(message or _('No saved book reviews. Connect and try again.'))
+            host:showInfo(message or _(saved_current and 'Not saved on this device' or 'No saved book reviews. Connect and try again.'))
         end
         local context={};owner.context=context
         host:showBusy(_('Loading saved book reviews...'),function()
@@ -188,7 +193,7 @@ function M.open(host, book, selected)
             if not current_view() then if host._native_reviews_owner==owner then M.cancel(host) end;return end
             finish()
             local valid,normalized=pcall(Cache.validate,host.client,page,id)
-            if not valid then failed();return end
+            if not valid or saved_current and #normalized.items==0 then failed();return end
             normalized.has_more=false;normalized.limited=false;render(normalized,true)
         end)
         if not started_ok or not started then

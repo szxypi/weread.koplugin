@@ -2673,6 +2673,21 @@ test("offline unverified close preserves the latest local reading intent", funct
     eq(#f.uploads, 0, "local checkpoint does not grant upload permission")
 end)
 
+test("switching to exported notes checkpoints an online book without close upload", function()
+    local f=fixture({})
+    f.values.sync.upload_on_close=true
+    f.sync.freeze_close=function() error('local document switch froze a network request') end
+    f.sync:_mark_verified('book','fixture',assert(f.sync:capture_local()),{})
+    f.document.page=64
+    local token,closed=f.sync:prepare_close(nil,true)
+    f.sync:on_close_document(nil,token,closed,true)
+    f.drain()
+    local saved=f.values.books.book
+    eq(saved.last_local_position.percent,64,'local document switch missed the visible reading page')
+    eq(saved.pending_upload_position.percent,64,'local document switch lost the account-bound intent')
+    eq(#f.uploads,0,'local document switch triggered an upload')
+end)
+
 test("manual-only reading checkpoints without enabling automatic sync", function()
     local f = fixture({})
     f.values.sync.pull_on_open, f.values.sync.upload_on_close = false, false

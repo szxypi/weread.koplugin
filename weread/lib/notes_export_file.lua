@@ -47,12 +47,13 @@ function M:close()
 end
 function M:owns()
     local value=self.path and self.lfs.symlinkattributes(self.path)
-    return value and value.mode=='file' and value.ino==self.identity.ino and value.dev==self.identity.dev
+    return value and value.mode=='file' and value.ino==self.identity.ino and value.dev==self.identity.dev,value
 end
 function M:accept(bytes)
-    local closed=self:close()
-    local info=self.path and self.lfs.symlinkattributes(self.path)
-    return closed and self:owns() and info.size==bytes
+    if not self:close() then return false end
+    local owns,info=self:owns()
+    if owns and info.size==bytes then return true,info end
+    return false
 end
 function M:publish(directory,title,format,bytes)
     if not self:accept(bytes) then return false end
@@ -63,7 +64,7 @@ function M:publish(directory,title,format,bytes)
         return false
     end
     self.path=reserved.path
-    return true
+    return self:accept(bytes)
 end
 function M:abort()
     self:close()

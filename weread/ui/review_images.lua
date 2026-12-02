@@ -27,8 +27,10 @@ function M.open(host,owner,book,review,index,detail,current_view)
         return owner.review_image_owner==image_owner and current_view() and owner.detail==detail
     end
     local adapter={
+        cache_only=owner.saved_current~=nil,
         loading=_('Loading review image…'),failure=_('Could not open this review image.'),
-        offline=_('This image is not saved on this device. Connect to view it.'),title=_('Review image'),
+        offline=_(owner.saved_current and 'Not saved on this device' or 'This image is not saved on this device. Connect to view it.'),
+        title=_('Review image'),
         viewer_current=function() return current() and not image_owner.widget end,
         scope_current=current,
         stopped=function()

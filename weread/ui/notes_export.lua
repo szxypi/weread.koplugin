@@ -2,6 +2,7 @@
 -- its newly created output descriptor, never the inherited native document.
 local Notes=require('weread.lib.notes_export')
 local Output=require('weread.lib.notes_export_file')
+local Completion=require('weread.ui.notes_export_completion')
 local UIManager=require('ui/uimanager')
 local PluginUtil=require('weread.lib.plugin_util')
 local _,T=PluginUtil.tr,PluginUtil.T
@@ -19,6 +20,7 @@ local function close_picker(host)
     if picker then UIManager:close(picker) end
 end
 function M.cancel(host)
+    Completion.close(host)
     close_picker(host)
     local job=host.notes_export_job;host.notes_export_job=nil
     if not job then return end
@@ -69,12 +71,15 @@ function M.start(host,format)
         if type(result)~='table' or result.ok~=true or type(result.count)~='number' or result.count<1 or result.count%1~=0
             or result.count>Notes.MAX_ITEMS or type(result.bytes)~='number' or result.bytes<1 or result.bytes>Notes.MAX_OUTPUT_BYTES
             or result.bytes%1~=0 then failed(type(result)=='table' and result.error);return end
-        local accepted,complete=pcall(output.accept,output,result.bytes)
+        local accepted,complete,identity=pcall(output.accept,output,result.bytes)
         if not accepted or not complete then failed();return end
         local path=output.path
         job.output=nil
         M.cancel(host)
-        host:showInfo(T(_('Exported %1 local notes to:\n%2'),result.count,path))
+        local text=T(_('Exported %1 local notes to:\n%2'),result.count,path)
+        if format=='txt' then
+            Completion.show(host,owner,function() return current(host,owner) end,output,result.bytes,identity,text)
+        else host:showInfo(text) end
     end)
     if not started or not active then failed();return false end
     return true

@@ -58,8 +58,8 @@ return function(host,evidence)
     host.showInfo=original_info
     local view=host.shelf_view
     assert(view and view._discovery_tab=='downloads','queue inventory did not publish a view')
-    local function open_queue(owner,total)
-        local label=Util.T(tr('Unfinished downloads · %1'),total)
+    local function open_queue(owner,total,saved_only)
+        local label=Util.T(tr(saved_only and 'Saved partial downloads · %1' or 'Unfinished downloads · %1'),total)
         local queue
         for _,button in ipairs(owner._action_buttons) do if button.text==label then queue=button;break end end
         UI:forceRePaint();assert(queue):onTapSelectButton()
@@ -123,6 +123,98 @@ return function(host,evidence)
     local closing=assert(host._download_library_job)
     Popup.close(view)
     assert(not closing.worker.job and not host._download_library_job)
+
+    local total,target=count+72,count+4
+    for index=count+1,total+2 do
+        records[index]={book_id=tostring(base+index),count=3,first=1,last=3,slot=string.rep('a',64),
+            revision=string.rep('b',32),saved_only=index>total or nil}
+    end
+    local db=host.library_db
+    local get_book,account_key=db.getBook,db.accountKey
+    db.getBook=function(self,id)
+        if id==records[target].book_id or id==records[total+2].book_id then
+            return {bookId=id,title='全角ＡＲＣＨ',authors='杨 工程师'}
+        end
+        return get_book(self,id)
+    end
+    local Browse=require('weread.lib.download_browse')
+    local match=Browse.match
+    Browse.match=function(rows,query,...)
+        if query=='取消测试' then while true do socket.sleep(.1) end end
+        return match(rows,query,...)
+    end
+    Downloads.show(host)
+    pump(function() return not host._download_library_job end)
+    view=assert(host.shelf_view)
+    menu=open_queue(view,total)
+    menu:onGotoPage(2)
+    pump(function() return not host._download_library_job end)
+    focused=menu.item_group[2]
+    for y,row in ipairs(menu.layout) do if row[1]==focused then menu:moveFocusTo(1,y,mode);break end end
+    local original,original_focus=menu.item_table,focused.entry
+    local function prompt()
+        menu.title_bar.left_button.callback()
+        return assert(menu._shelf_popup)
+    end
+    local function search(value)
+        local dialog=prompt()
+        dialog:setInputText(value)
+        dialog.buttons[1][2].callback()
+    end
+    search('取消测试')
+    local interrupted=assert(host._download_library_job)
+    assert(interrupted.search and interrupted.plan_search_menu==menu)
+    pump(function() return host.busy_message end)
+    host.busy_message:onTapClose()
+    assert(not interrupted.worker.job and not host._download_library_job and not host.busy_message
+        and menu.item_table==original and menu.page==2 and menu:getFocusItem().entry==original_focus)
+
+    local before=#read_scans()
+    search('　ａｒｃｈ 杨 ９８６０６８　')
+    pump(function() return #menu.item_table==1 and not host._download_library_job end)
+    assert(menu.page==1 and menu.item_table[1]==original[target], 'filters changed download task identity')
+    local matched_scans=read_scans()
+    assert(#matched_scans==before+1 and matched_scans[#matched_scans]==target,
+        'filter sized an unrelated download task')
+    menu:onMenuSelect(original_focus)
+    assert(not menu._shelf_popup,'a filtered-out task retained actionable rows')
+    actions=action(1,'Delete unfinished download')
+    pump(function() return menu._shelf_popup and menu._shelf_popup~=actions end)
+    local filtered_confirm=assert(menu._shelf_popup)
+    assert(filtered_confirm.ok_text==tr('Delete unfinished download')
+        and filtered_confirm.text:find(require('util').getFriendlySize(target*1024),1,true))
+    Popup.close(menu)
+    search('不存在的下载')
+    pump(function() return not host._download_library_job end)
+    assert(#menu.item_table==1 and menu.item_table[1].select_enabled==false
+        and menu.item_table[1].text==tr('No matching books.'))
+    prompt().buttons[1][1].callback()
+    assert(menu.item_table==original and menu.page==2 and menu:getFocusItem().entry==original_focus
+        and #read_scans()==#matched_scans and not host._download_library_job,'clearing lost the saved focus or sizes')
+
+    local expired=prompt()
+    expired:setInputText(records[target].book_id)
+    db.accountKey=function() return 'other-account' end
+    expired.buttons[1][2].callback()
+    assert(menu._shelf_popup==expired and menu.item_table==original and not host._download_library_job)
+    db.accountKey=account_key
+    Popup.close(menu)
+    search('取消测试')
+    local exiting=assert(host._download_library_job)
+    Popup.close(view)
+    assert(not exiting.worker.job and not host._download_library_job and not host.busy_message)
+
+    menu=open_queue(view,2,true)
+    pump(function() return not host._download_library_job end)
+    search('Ａｒｃｈ　工程师')
+    assert(#menu.item_table==1 and menu.item_table[1].index==2
+        and menu.item_table[1].text:find('全角ＡＲＣＨ',1,true))
+    menu:onMenuSelect(menu.item_table[1])
+    local saved_actions=assert(menu._shelf_popup)
+    assert(saved_actions.buttons[1][1].text==tr('Read saved chapters'))
+    Popup.close(view)
+    db.getBook,Browse.match=get_book,match
+    print('PASS: offline task search matched title, author and ID, restored focus, and cancelled safely')
 
     local Access=require('weread.lib.native_read_access')
     local Catalog=require('weread.lib.native_book_catalog')

@@ -9,6 +9,7 @@ local ShelfSnapshot = require('weread.lib.shelf_snapshot')
 local Popup = require('weread.ui.shelf_popup')
 local Retained = require('weread.ui.retained_chapters')
 local Scope = require('weread.ui.page_scope')
+local Text = require('weread.lib.utf8_text')
 local Util = require('weread.lib.plugin_util')
 local UI = require('ui/uimanager')
 local _, T = Util.tr, Util.T
@@ -119,8 +120,13 @@ local function collect(host, current)
     for _entry_index,entry in ipairs(records) do
         local id=entry.record.book_id
         local book=books[id]
-        if not book and host.library_db.getBook then book=Data.book(host.library_db:getBook(id)) end
-        if not book or book.bookId~=id or book.title=='' then book={bookId=id,title=T(_('Book ID: %1'),id)} end
+        if not book and host.library_db.getBook then
+            local metadata=host.library_db:getBook(id)
+            book=Data.book(metadata)
+            if book and book.author=='' and type(metadata.authors)=='string' then book.author=metadata.authors end
+        end
+        if not book or book.bookId~=id then book={bookId=id,title=''} end
+        if book.title=='' then book.title=T(_('Book ID: %1'),id) end
         books[id]=book
         local plan={book=book,kind=entry.kind,record=entry.record}
         plans[#plans+1]=plan
@@ -549,7 +555,10 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
     if not view or view._shelf_popup then return end
     local page_current=Scope.capture(host,view)
     local function current() return not host._weread_suspended and page_current() end
-    local items,sizes={},{}
+    local items,sizes,books={},{},{}
+    local title=_(saved_only and 'Saved partial downloads' or 'Unfinished downloads')
+    local query,flags='',nil
+    local unfiltered_page,unfiltered_focus
     local menu,update_items
     local function active() return current() and Popup.current(view,menu) end
     local function set_size(index,bytes)
@@ -565,25 +574,26 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
         update_items(menu,position,not recalculate)
     end
     local function redraw_sizes()
-        local visible_page=menu.page
+        local visible_page,visible_query=menu.page,query
         Popup.redraw(menu,function()
-            if not active() or menu.page~=visible_page or UI:getTopmostVisibleWidget()~=menu then return end
+            if not active() or menu.page~=visible_page or query~=visible_query
+                or UI:getTopmostVisibleWidget()~=menu then return end
             if require('weread.ui.chapter_download_rows').update(menu,function(item) return items[item.index]==item end) then
                 return
             end
             redraw_items(menu.items_max_lines)
         end)
     end
-    local function cancel_sizes()
+    local function cancel_work(include_search)
         local job=host._download_library_job
-        if job and job.size_menu==menu then M.cancel(host) end
+        if job and (job.size_menu==menu or include_search and job.plan_search_menu==menu) then M.cancel(host) end
     end
     local function measure_visible()
         if not active() or menu._shelf_popup then return end
         local job=host._download_library_job
         local visible_page=menu.page
         if job and (job.size_menu~=menu or job.size_page==visible_page) then return end
-        cancel_sizes()
+        cancel_work()
         local indices={}
         for _,widget in ipairs(menu.item_group or {}) do
             local index=widget.entry and widget.entry.index
@@ -624,10 +634,13 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
     end
     for index,entry in ipairs(plans) do
         items[index]={text=plan_label(entry,saved_only),index=index}
+        books[index]=entry.book
     end
-    menu=host:showList(_(saved_only and 'Saved partial downloads' or 'Unfinished downloads'),items,nil,{on_choice=function(item)
-        if type(item)~='table' or not item.index or items[item.index]~=item or not current()
-            or not Popup.current(view,menu) then return end
+    menu=host:showList(title,items,nil,{left_icon='appbar.search',on_choice=function(item)
+        if type(item)~='table' or not item.index or items[item.index]~=item or not active()
+            or flags and flags:byte(item.index)~=49 or menu._shelf_popup then return end
+        local job=host._download_library_job
+        if job and job.plan_search_menu==menu then M.cancel(host) end
         local entry=plans[item.index]
         show_plan_actions(host,entry,view,menu,current,changed,reload,function() discard(item.index) end,function(record)
             entry.record=record
@@ -639,7 +652,7 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
     local closed=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
         widget._shelf_closed=true
-        cancel_sizes()
+        cancel_work(true)
         Popup.close(widget)
         if closed then return closed(widget,...) end
     end
@@ -647,6 +660,53 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
     menu.updateItems=function(widget,...)
         update_items(widget,...)
         measure_visible()
+    end
+    menu.onLeftButtonTap=function()
+        if not active() or menu._shelf_popup then return end
+        local dialog
+        local function live() return active() and not menu._shelf_popup end
+        local function submit(value)
+            if not active() or not Popup.current(menu,dialog) then return end
+            local next_query=Query.trim(value)
+            if not Text.valid(next_query,1024,true) then host:showInfo(_('Search text is too long or invalid.'));return end
+            Popup.close(menu)
+            if next_query==query then return end
+            cancel_work(true)
+            local function show_matches(result)
+                if not live() then return end
+                local matched=Browse.matching(items,next_query,result)
+                if not matched then
+                    measure_visible()
+                    host:showInfo(_('Could not search download tasks.'))
+                    return
+                end
+                if query=='' then
+                    local focus=menu:getFocusItem()
+                    unfiltered_page,unfiltered_focus=menu.page,focus and focus.entry and focus.entry.index
+                end
+                query,flags=next_query,next_query~='' and result or nil
+                menu.title=query=='' and title or T(_('%1 · %2'),title,query)
+                menu.page=query=='' and unfiltered_page or 1
+                menu.itemnumber=query=='' and unfiltered_focus or nil
+                if #matched==0 then matched={{text=_('No matching books.'),select_enabled=false}} end
+                menu:switchItemTable(menu.title,matched,-1)
+            end
+            if not Browse.needs_worker(books,next_query) then
+                show_matches(Browse.match(books,next_query))
+                return
+            end
+            run(host,live,_('Searching download tasks…\nTap or press a key to cancel.'),function()
+                return {matches=Browse.match(books,next_query)}
+            end,function(result) show_matches(result and result.matches) end,
+                {cancellable=true,search=true,plan_search_menu=menu,on_cancel=measure_visible})
+        end
+        dialog=require('ui/widget/inputdialog'):new{
+            title=_('Search download tasks'),input=query,input_type='text',buttons={{
+                {text=_('Clear'),callback=function() submit('') end},
+                {text=_('Search'),is_enter_default=true,callback=function() submit(dialog:getInputText()) end},
+            }},
+        }
+        Popup.show(menu,dialog,function(widget) host:showInputDialog(widget) end)
     end
     Popup.show(view,menu,function() end)
     if page and page>1 then menu:onGotoPage(math.min(page,menu.page_num)) else measure_visible() end
@@ -866,11 +926,13 @@ run = function(host,current,label,task,done,options)
         if current() then done() end
         return
     end
-    local job = { worker=worker,search=options.search,size_menu=options.size_menu,
+    local job = { worker=worker,search=options.search,size_menu=options.size_menu,plan_search_menu=options.plan_search_menu,
         size_page=options.size_menu and options.size_menu.page }
     host._download_library_job = job
     local cancel=options.cancellable and function()
-        if host._download_library_job==job then M.cancel(host) end
+        if host._download_library_job~=job then return end
+        M.cancel(host)
+        if options.on_cancel then options.on_cancel() end
     end or nil
     local progress
     local function show_busy()

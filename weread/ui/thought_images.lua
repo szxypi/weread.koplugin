@@ -29,7 +29,7 @@ function M.open(host,owner,row,index,viewer,current,generation,adapter)
     local url=urls and urls[index]
     if not url then return false end
     M.cancel(host,owner)
-    local ctx={cache_only=false};owner.thought_image=ctx
+    local ctx={cache_only=adapter and adapter.cache_only==true or false};owner.thought_image=ctx
     local function active()
         return owner.thought_image==ctx and current(host,owner) and owner.generation==generation
             and viewer_current()

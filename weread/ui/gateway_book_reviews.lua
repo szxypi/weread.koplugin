@@ -34,20 +34,25 @@ function M.cancel(host)
     if view then UI:close(view) end
 end
 
-function M.open(host, book, selected)
+function M.open(host, book, selected, saved_current)
+    if saved_current then
+        if not saved_current() then return false end
+        selected=nil
+    end
     M.cancel(host)
     local id = book.book_id or book.bookId
     if type(id) == 'number' and id >= 1 and id <= 9007199254740991 and id % 1 == 0 then id = string.format('%.0f', id) end
     if type(id) ~= 'string' or id == '' or #id > 256 or id:find('[%z%c]') or selected and not selected.api_key then return false end
     local owner = {account = host.library_db:accountKey(), parent = host._book_detail_view,
         epoch = host.discovery_epoch or 0, session = host._reader_session_gen, selected = selected,
-        document = host.ui and host.ui.document, cache = {},
+        document = host.ui and host.ui.document, cache = {}, saved_current = saved_current,
         auth_epoch = type(host.settings.get)=='function' and host.settings:get('auth_epoch',0) or nil}
-    if (not owner.account and not (selected and selected.key_only)) or not owner.parent then return false end
+    if (not owner.account and not (selected and selected.key_only)) or not (owner.parent or saved_current) then return false end
     host._gateway_reviews_owner = owner
     local function current_view()
         return host._gateway_reviews_owner == owner and not owner.closed
-            and host.library_db:accountKey() == owner.account and host._book_detail_view == owner.parent
+            and host.library_db:accountKey() == owner.account
+            and (saved_current and saved_current() or not saved_current and host._book_detail_view == owner.parent)
             and (host.discovery_epoch or 0) == owner.epoch and host._reader_session_gen == owner.session
             and (host.ui and host.ui.document) == owner.document
             and (owner.auth_epoch==nil or host.settings:get('auth_epoch',0)==owner.auth_epoch)
@@ -158,7 +163,7 @@ function M.open(host, book, selected)
             stop(host, owner)
             if try_native and not owner.view and owner.account and NativeData.list_book_id(id) then
                 M.cancel(host)
-                require('weread.ui.native_book_reviews').open(host, book)
+                require('weread.ui.native_book_reviews').open(host, book, nil, saved_current)
                 return
             end
             host:showInfo(message or _('Could not load book reviews. Please try again.'))
@@ -191,7 +196,7 @@ function M.open(host, book, selected)
                 if context.empty_skill then present(context.empty_skill,mode,false) else failed(false) end
                 return
             end
-            local message = _('No saved book reviews. Connect and try again.')
+            local message = _(saved_current and 'Not saved on this device' or 'No saved book reviews. Connect and try again.')
             local running = start(function()
                 if more then
                     local saved_mode=not native_previous and mode or nil
@@ -204,8 +209,9 @@ function M.open(host, book, selected)
                     local native = Cache:new(host.library_db,host.client,owner.account):read(id)
                     if native then return {page=native,native=true} end
                 end
-                if not page and not old_view and mode=='recommended' then
+                if (not page or saved_current and #page.items==0) and not old_view and mode=='recommended' then
                     page = Cache:new(host.library_db,host.client,owner.account,'latest'):read(id)
+                    if saved_current and page and #page.items==0 then page=nil end
                 end
                 return page and {page=page} or {}
             end,function(value)

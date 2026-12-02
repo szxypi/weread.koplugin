@@ -1,0 +1,207 @@
+-- Restart into a packaged FileManager with a real SQLite review inventory.
+require('setupkoenv')
+local home=assert(os.getenv('KO_HOME'))
+local mode=assert(os.getenv('WEREAD_SAVED_REVIEW_MODE'))
+local account,other='900000','900001'
+G_defaults=require('luadefaults'):open()
+G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
+G_reader_settings:saveSetting('extra_plugin_paths',{home..'/plugins'})
+G_reader_settings:saveSetting('language','zh_CN')
+require('gettext').changeLang('zh_CN')
+local Device=require('device')
+require('document/canvascontext'):init(Device)
+local Loader=require('pluginloader')
+Loader.enabled_plugins,Loader.disabled_plugins,Loader.loaded_plugins={},{},{}
+for _,entry in ipairs(Loader:_discover()) do
+    if entry.name=='weread' then Loader:_load{entry} end
+end
+assert(#Loader.enabled_plugins==1)
+package.path=home..'/plugins/weread.koplugin/?.lua;'..package.path
+assert(require('weread.lib.mock_environment').save{enabled=true,host='127.0.0.1',port=9})
+local Settings=require('weread.lib.settings')
+local Client=require('weread.lib.client')
+local Common=require('weread.ui.common')
+local UI=require('ui/uimanager')
+local tr=require('weread.lib.i18n').tr
+local ff=require('ffi')
+pcall(ff.cdef,'void *mmap(void *, unsigned long, int, int, int, long);')
+local memory=ff.C.mmap(nil,4096,3,0x21,-1,0)
+assert(memory~=ff.cast('void *',-1))
+local calls=ff.cast('int *',memory)
+local function unexpected_network()
+    calls[0]=calls[0]+1
+    error('saved review requested network')
+end
+Client.request=unexpected_network
+Common.isNetworkOnline=function() return false end
+Common.isNetworkConnected=Common.isNetworkOnline
+Common.isNetworkLinkAvailable=Common.isNetworkOnline
+local Cache=require('weread.lib.native_book_reviews_cache')
+local ImageCache=require('weread.lib.thought_image_store')
+local Replies=require('weread.lib.native_review_replies_cache')
+local url='https://weread-picture-1258476243.file.myqcloud.com/fixture-saved.png'
+local uncached_url='https://weread-picture-1258476243.file.myqcloud.com/fixture-missing.png'
+local function switch(settings,id)
+    settings:set('account',id and {user_vid=id,login_method='qr'} or {})
+    settings:set('cookies',{})
+    settings:flush()
+end
+if mode=='seed' then
+    local settings=Settings:new()
+    local client=Client:new(settings)
+    local library=require('weread.lib.library_db'):new(settings)
+    local time=1700000000
+    local function save(id,tab,label,saved_at)
+        local row={review_id='review-'..label:gsub('%s+','-'),author='测试读者',content=label,rating=5,create_time=time,
+            is_finish=false,idx=0}
+        if label=='RECOMMENDED' then
+            row.attachment_state='available'
+            row.attachment_urls=table.concat({url,uncached_url},'\n')
+        end
+        assert(Cache:new(library,client,library:accountKey(),tab):write(id,{items={row},limit=1,
+            has_more=true,limited=false},saved_at))
+    end
+    switch(settings,other)
+    assert(library:putBook{book_id='82',title='其他账号书目'})
+    save('82',nil,'OTHER',time+6)
+    switch(settings,account)
+    assert(library:putBook{book_id='42',title='ＣＡＦÉ 合成书籍'})
+    assert(library:putBook{book_id='CB_TEST42',title='合成 CB 书籍'})
+    save('42',nil,'NATIVE COPY',time+1)
+    save('42','latest','SKILL LATEST',time+2)
+    save('42','recommended','RECOMMENDED',time+5)
+    save('43','latest','LATEST WITHOUT METADATA',time+3)
+    save('CB_TEST42',nil,'NATIVE CB',time+4)
+    local owner=library:accountKey()
+    assert(Replies:new(library,client,owner):write('42','review-RECOMMENDED',4,{items={{
+        review_id='saved-reply',author='本地回复者',content='SAVED REPLY',rating=0,
+        create_time=time,is_finish=false,idx=0}},limit=1,has_more=true,limited=false},time))
+    assert(ImageCache:new(library):write(owner,assert(ImageCache.key('42','review-RECOMMENDED',url)),
+        require('weread.lib.native_missing_image')))
+    local db=assert(library:open())
+    db:exec([[INSERT INTO native_book_reviews(book_id,payload,serial) VALUES('44','invalid json',9999)]])
+    db:close()
+    assert(not library:getShelfEntry('42') and not library:getShelfEntry('CB_TEST42'))
+    print('WEREAD_SAVED_REVIEWS=seed')
+    os.exit(0)
+end
+
+local socket=require('socket')
+local function wait(predicate)
+    local deadline=socket.gettime()+15
+    while not predicate() do
+        assert(socket.gettime()<deadline,'saved review timeout')
+        UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
+    end
+end
+UI:setRunForeverMode()
+local FM=require('apps/filemanager/filemanager')
+FM:showFiles(home)
+local host=assert(FM.instance.weread)
+local choose
+for _,item in ipairs(host:getMainMenuItems()) do
+    if item.text==tr('Saved book reviews') then choose=item.callback end
+end
+assert(choose)
+-- With both a live link and online callbacks armed, any fallback is a failure.
+host.isNetworkConnected=function() return true end
+host.isNetworkLinkAvailable=host.isNetworkConnected
+host.isNetworkOnline=unexpected_network
+host.runOnlineTask=unexpected_network
+require('weread.lib.native_book_reviews_source').fetch=unexpected_network
+require('weread.lib.native_book_reviews_source').fetch_replies=unexpected_network
+require('weread.lib.gateway_book_reviews_source').fetch=unexpected_network
+local function open()
+    choose()
+    local owner=assert(host._saved_reviews)
+    wait(function() return owner.books or not host._cached_chapter_open end)
+    assert(owner.books,'saved inventory failed')
+    return owner.menu
+end
+local menu=open()
+assert(#menu.item_table==3)
+assert(menu.item_table[1].book.book_id=='42' and menu.item_table[1].text=='ＣＡＦÉ 合成书籍')
+assert(menu.item_table[2].book.book_id=='CB_TEST42')
+assert(menu.item_table[3].book.book_id=='43' and menu.item_table[3].text==tr('Book ID: %1'):gsub('%%1','43'))
+local stale=menu.item_table[2]
+menu:onLeftButtonTap()
+local input=assert(menu._shelf_popup)
+input:setInputText('café')
+input.buttons[1][2].callback()
+assert(#menu.item_table==1 and menu.item_table[1].book.book_id=='42')
+menu:onMenuChoice(stale)
+assert(not host._native_reviews_owner and not host._gateway_reviews_owner)
+menu:onMenuSelect(menu.item_table[1])
+local gateway=assert(host._gateway_reviews_owner)
+wait(function() return gateway.view end)
+local view=gateway.view
+assert(view.mode=='recommended' and view.result.items[1].content=='RECOMMENDED' and not view.result.has_more)
+UI:forceRePaint()
+view._review_buttons[1].callback()
+local detail=assert(gateway.detail)
+assert(detail.text:find('RECOMMENDED',1,true))
+detail.buttons_table[2][1].callback()
+wait(function() return gateway.review_image_owner and gateway.review_image_owner.widget end)
+UI:close(gateway.review_image_owner.widget)
+detail.buttons_table[3][1].callback()
+wait(function() return not gateway.review_image_owner end)
+assert(UI:getTopmostVisibleWidget().text==tr('Not saved on this device'))
+UI:close(UI:getTopmostVisibleWidget())
+detail.buttons_table[1][1].callback()
+wait(function() return host._native_review_replies_owner and host._native_review_replies_owner.view end)
+local replies=host._native_review_replies_owner.view
+assert(replies.result.items[1].content=='SAVED REPLY' and not replies.result.has_more)
+replies:onClose()
+detail:onClose()
+view._tab_buttons[2].callback()
+wait(function() return gateway.view~=view end)
+assert(gateway.view.mode=='latest' and gateway.view.result.items[1].content=='SKILL LATEST')
+gateway.view._review_buttons[1].callback()
+detail=assert(gateway.detail)
+detail.buttons_table[1][1].callback()
+wait(function() return not host._native_review_replies_owner end)
+assert(UI:getTopmostVisibleWidget().text==tr('Not saved on this device'))
+UI:close(UI:getTopmostVisibleWidget())
+detail:onClose()
+gateway.view:onClose()
+menu:onLeftButtonTap()
+assert(menu._shelf_popup).buttons[1][1].callback()
+menu:onMenuSelect(menu.item_table[2])
+local native=assert(host._native_reviews_owner)
+wait(function() return native.view end)
+assert(native.view.result.items[1].content=='NATIVE CB' and not native.view.result.has_more)
+native.view._tab_buttons[2].callback()
+assert(native.view.mode=='five_stars' and native.view.result.items[1].content=='NATIVE CB')
+native.view:onClose()
+menu:onMenuSelect(menu.item_table[3])
+gateway=assert(host._gateway_reviews_owner)
+wait(function() return gateway.view end)
+assert(gateway.view.mode=='latest' and gateway.view.result.items[1].content=='LATEST WITHOUT METADATA')
+gateway.view:onClose()
+
+local db=assert(host.library_db:open())
+db:exec([[DELETE FROM gateway_book_reviews WHERE book_id='latest:43']])
+db:close()
+menu:onMenuSelect(menu.item_table[3])
+wait(function() return not host._gateway_reviews_owner and not host._native_reviews_owner end)
+assert(UI:getTopmostVisibleWidget().text==tr('Not saved on this device'))
+UI:close(UI:getTopmostVisibleWidget())
+switch(host.settings,other)
+menu:onMenuChoice(menu.item_table[1])
+assert(not host._native_reviews_owner and not host._gateway_reviews_owner)
+host:onWeReadAccountChanged()
+assert(not host._saved_reviews)
+menu=open()
+assert(#menu.item_table==1 and menu.item_table[1].text=='其他账号书目')
+menu:onMenuSelect(menu.item_table[1])
+native=assert(host._native_reviews_owner)
+wait(function() return native.view end)
+host:onSuspend()
+assert(not host._saved_reviews and not host._native_reviews_owner)
+host._weread_suspended=false
+switch(host.settings,nil)
+choose()
+assert(not host._saved_reviews and UI:getTopmostVisibleWidget().text==tr('Sign in to view saved book reviews.'))
+assert(calls[0]==0,'saved-review UI used the network')
+print('WEREAD_SAVED_REVIEWS=reopen')
+os.exit(0)

@@ -19,8 +19,11 @@ def main():
     parser.add_argument('--height',type=int,default=800)
     parser.add_argument('--dpi',type=int,default=167)
     parser.add_argument('--thought',action='store_true')
+    parser.add_argument('--library',action='store_true',help='exercise the packaged saved-review menu')
     parser.add_argument('--public-stdin',action='store_true')
     args=parser.parse_args()
+    if args.library and (args.thought or args.public_stdin):
+        parser.error('--library uses a separate synthetic fixture')
     raw=sys.stdin.buffer.read(16385) if args.public_stdin else b''
     if args.public_stdin:
         if len(raw)>16384 or set(json.loads(raw))!={'url','sha256'} or args.thought:raise ValueError('input_scope')
@@ -42,11 +45,21 @@ def main():
             assert not path.is_absolute() and '..' not in path.parts and path.parts[0]=='weread.koplugin'
             target=plugins/path;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(archive.read(entry))
             assert target.read_bytes()==archive.read(entry)
-    probe=repo/('spec/koreader/thought_replies_cache_ui_probe.lua' if args.thought
-                else 'spec/koreader/native_book_reviews_cache_ui_probe.lua')
     env=dict(os.environ,KO_HOME=str(profile),XDG_RUNTIME_DIR=str(xdg),EMULATE_READER='1',EMULATE_BW_SCREEN='1',
         EMULATE_BB_TYPE='BB8',EMULATE_READER_W=str(args.width),EMULATE_READER_H=str(args.height),
         EMULATE_READER_DPI=str(args.dpi))
+    if args.library:
+        probe=repo/'spec/koreader/saved_book_reviews_probe.lua'
+        for mode in ('seed','reopen'):
+            result=subprocess.run([str(runtime/'luajit'),str(probe)],cwd=runtime,
+                                  env=dict(env,WEREAD_SAVED_REVIEW_MODE=mode),
+                                  stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=60)
+            (root/(mode+'.log')).write_bytes(result.stdout)
+            assert result.returncode==0 and f'WEREAD_SAVED_REVIEWS={mode}\n'.encode() in result.stdout, mode
+        print('PASS: packaged saved-review menu, cache-only replies and images, stale and cross-account guards')
+        return
+    probe=repo/('spec/koreader/thought_replies_cache_ui_probe.lua' if args.thought
+                else 'spec/koreader/native_book_reviews_cache_ui_probe.lua')
     if args.public_stdin:env['WEREAD_PUBLIC_REVIEW_IMAGE']='1'
     marker=b'\nWEREAD_REVIEW_CACHE_UI='
     modes=[('online',2),('offline',0),('failure',1)]

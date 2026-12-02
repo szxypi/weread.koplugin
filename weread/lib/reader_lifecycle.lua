@@ -394,6 +394,9 @@ function M:onPosUpdate()
 end
 
 function M:onCloseDocument()
+    local departure=self._notes_export_departing_document
+    local local_export=departure~=nil and departure==(self.ui and self.ui.document)
+    self._notes_export_departing_document=nil
     if self._unindexed_resume_job then require('weread.ui.unindexed_resume').cancel(self) end
     local chapter_search=package.loaded['weread.ui.chapter_search'];if chapter_search then chapter_search.cancel(self) end
     if self.cancelSavedChapterLoad then self:cancelSavedChapterLoad() end
@@ -423,7 +426,7 @@ function M:onCloseDocument()
     local direct_close=package.loaded['weread.lib.native_direct_close']
     if self._native_direct_interval and not direct_close then direct_close=require('weread.lib.native_direct_close') end
     local direct_close_token
-    if direct_close then
+    if direct_close and not local_export then
         local captured,token=pcall(direct_close.freeze,self)
         if captured then direct_close_token=token end
     end
@@ -486,7 +489,7 @@ function M:onCloseDocument()
     if self.cancelDiscoveryRequest then self:cancelDiscoveryRequest() end
     if self.source_navigation then self.source_navigation:cancel() end
     local source_position = self.source_position and self.source_position:current()
-    local close_token,close_position = self.progress_sync:prepare_close(source_position)
+    local close_token,close_position = self.progress_sync:prepare_close(source_position,local_export)
     if self.source_position then self.source_position:stop() end
     if self.native_renewal then self.native_renewal:cancel() end
     if self.cancelShelfRefresh then self:cancelShelfRefresh() end
@@ -497,7 +500,7 @@ function M:onCloseDocument()
     -- Capture the immutable local position while the document is still alive.
     -- The network upload is scheduled; stopping ReadReport below also frees any
     -- in-flight report slot before that scheduled upload begins.
-    self.progress_sync:on_close_document(source_position,close_token,close_position)
+    self.progress_sync:on_close_document(source_position,close_token,close_position,local_export)
     local offline_catalog=package.loaded['weread.lib.offline_position_catalog']
     if offline_catalog then offline_catalog.release(self) end
     self._reader_session_gen = (self._reader_session_gen or 0) + 1
@@ -516,7 +519,7 @@ function M:onCloseDocument()
         self._orig_onEndOfBook = nil
     end
 
-    self.read_report:on_close_document()
+    self.read_report:on_close_document(local_export)
     if direct_close_token then
         local started=pcall(direct_close.start,self,direct_close_token)
         if not started then pcall(direct_close.cancel,self) end
@@ -577,6 +580,7 @@ function M:onCloseWidget()
     if self.checkpointShelfBrowse then self:checkpointShelfBrowse() end
     local shelf_open=package.loaded['weread.ui.saved_shelf_open'];if shelf_open then shelf_open.cancel(self) end
     local changes=package.loaded['weread.ui.offline_changes'];if changes then changes.cancel(self) end
+    local saved_reviews=package.loaded['weread.ui.saved_book_reviews'];if saved_reviews then saved_reviews.cancel(self) end
     local covers=package.loaded['weread.lib.shelf_cover_bitmap_cache'];if covers then covers.clear() end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.cancel(self) end
     local native_cleanup=package.loaded['weread.ui.native_direct_cleanup'];if native_cleanup then native_cleanup.cancel(self) end
@@ -809,6 +813,7 @@ function M:onSuspend()
     local chapter_search=package.loaded['weread.ui.chapter_search'];if chapter_search then chapter_search.cancel(self) end
     local shelf_open=package.loaded['weread.ui.saved_shelf_open'];if shelf_open then shelf_open.cancel(self) end
     local changes=package.loaded['weread.ui.offline_changes'];if changes then changes.cancel(self) end
+    local saved_reviews=package.loaded['weread.ui.saved_book_reviews'];if saved_reviews then saved_reviews.cancel(self) end
     if self.cancelSavedChapterLoad then self:cancelSavedChapterLoad() end
     local cached_chapter=package.loaded['weread.ui.cached_chapter_open']
     if cached_chapter then cached_chapter.cancel(self) end

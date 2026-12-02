@@ -122,6 +122,25 @@ test("unverified position blocks reading-time reporting", function()
     eq(report:status().state, "waiting_for_progress", "waiting state")
 end)
 
+test("reading an exported TXT cannot start a manual reading report",function()
+    local report=fixture()
+    local document={file='/local/ordinary.epub'}
+    report.get_document=function() return document end
+    report.settings.data_dir='/local'
+    report.settings.get=function(_,key)
+        if key=='read_report' then return {enabled=true,mode='manual',book_id='book',report_on_open=false} end
+    end
+    eq(report:on_reader_ready(),true,'ordinary document did not start manual reporting')
+    report:on_close_document(true)
+    eq(report.task,nil,'opening the local export restarted background reporting during close')
+    document.file='/local/exports/notes/book-export.txt'
+    local started,_,reason=report:on_reader_ready()
+    eq(started,false,'exported document started manual reporting')
+    eq(reason,'notes_export_local_only','reporting did not identify the exported document')
+    document.file='/local/ordinary.epub'
+    eq(report:on_reader_ready(),true,'manual reporting did not resume for the next ordinary document')
+end)
+
 test("remote context merge rejects foreign or malformed reader progress", function()
     for _i, response in ipairs({
         { bookId = "other", progress = 90, chapterUid = 22, chapterOffset = 900, summary = "foreign" },

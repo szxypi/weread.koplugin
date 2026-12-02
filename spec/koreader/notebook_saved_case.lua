@@ -144,9 +144,15 @@ local function export_saved_notes(host,owner,mode,find,wait)
     assert(host.busy_message):onTapClose()
     assert(not owner.export_job and not lfs.attributes(partial))
     partial=launch()
+    local open_file,opened=host.openFile
+    host.openFile=function(_,path) assert(not opened);opened=path end
     wait(function() return not owner.export_job end)
-    local notice=finished()
-    local exported=assert(notice:match('\n([^\n]+%.txt)$'))
+    local completion=assert(host._notes_export_completion)
+    assert(not opened and completion.ok_text==tr('Open exported notes'))
+    local exported=assert(completion.text:match('\n([^\n]+%.txt)$'))
+    completion.ok_callback()
+    host.openFile=open_file
+    assert(opened==exported and not host._notes_export_completion)
     assert(exported~=previous.path and not lfs.attributes(partial) and read(previous.path)=='already exported')
     local bytes=read(exported)
     assert(bytes:find('Synthetic saved book',1,true) and bytes:find('Separate local thought',1,true)

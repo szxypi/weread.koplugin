@@ -1,0 +1,127 @@
+local Cache=require('weread.lib.native_book_reviews_cache')
+local Open=require('weread.ui.cached_chapter_open')
+local PageScope=require('weread.ui.page_scope')
+local Popup=require('weread.ui.shelf_popup')
+local Query=require('weread.lib.search_query')
+local Search=require('weread.lib.shelf_search')
+local UI=require('ui/uimanager')
+local Util=require('weread.lib.plugin_util')
+local _,T=Util.tr,Util.T
+local M={}
+
+local review_views={
+    {'_native_reviews_owner','weread.ui.native_book_reviews'},
+    {'_gateway_reviews_owner','weread.ui.gateway_book_reviews'},
+}
+
+local function close_reviews(host,owner)
+    for _,view in ipairs(review_views) do
+        local child=host[view[1]]
+        if child and child.saved_current==owner.current then package.loaded[view[2]].cancel(host) end
+    end
+end
+
+local function dispose(host,owner)
+    if host._saved_reviews~=owner then return end
+    host._saved_reviews=nil
+    owner.menu._shelf_closed=true
+    close_reviews(host,owner)
+    Open.cancel(host,owner)
+    Popup.close(owner.menu)
+end
+
+function M.cancel(host)
+    local owner=host._saved_reviews
+    if not owner then return end
+    dispose(host,owner)
+    UI:close(owner.menu)
+end
+
+local function render(owner)
+    local rows={}
+    local query=Search.prepare(owner.query)
+    local terms=query and Search.terms(query)
+    for _book_index,book in ipairs(owner.books) do
+        if Search.matches(book,query,terms,owner.fold) then
+            rows[#rows+1]={text=book.title or T(_('Book ID: %1'),book.book_id),
+                book=book,saved_review_index=#rows+1}
+        end
+    end
+    if #rows==0 then
+        rows[1]={text=_(query and 'No matching books.' or 'No books have saved reviews.'),select_enabled=false}
+    end
+    owner.menu:switchItemTable(nil,rows,nil,nil,owner.query)
+end
+
+local function search(host,owner)
+    if not owner.current() or not owner.books or #owner.books==0 then return end
+    local dialog
+    local function submit(value)
+        if not owner.current() or not Popup.current(owner.menu,dialog) then return end
+        local query=Query.trim(value)
+        if #query>1024 then host:showInfo(_('Search text is too long.'));return end
+        Popup.close(owner.menu)
+        owner.query=query
+        render(owner)
+    end
+    dialog=require('ui/widget/inputdialog'):new{title=_('Find books with saved reviews'),input=owner.query,
+        input_type='text',buttons={{
+            {text=_('Clear'),callback=function() submit('') end},
+            {text=_('Search'),is_enter_default=true,callback=function() submit(dialog:getInputText()) end},
+            {text=_('Cancel'),id='close',callback=function() if Popup.current(owner.menu,dialog) then Popup.close(owner.menu) end end},
+        }}}
+    Popup.show(owner.menu,dialog,function(widget) host:showInputDialog(widget) end)
+end
+
+function M.show(host)
+    local account=host.library_db:accountKey()
+    local scope=host.settings:get_auth_scope()
+    if not account or not scope or not host.settings:auth_scope_matches(scope) then
+        host:showInfo(_('Sign in to view saved book reviews.'))
+        return false
+    end
+    host:closeWeReadUI()
+    if host._weread_suspended or not host.settings:auth_scope_matches(scope) then return false end
+    local owner={query='',fold=Search.cached_fold()}
+    local source_current=PageScope.capture(host,host.shelf_view,nil,{allow_shelf_snapshot_change=true})
+    owner.current=function()
+        return host._saved_reviews==owner and not owner.menu._shelf_closed
+            and not host._weread_suspended and source_current()
+    end
+    local menu=host:showList(_('Saved book reviews'),{{text=_('Loading saved book reviews...'),select_enabled=false}},nil,{
+        left_icon='appbar.search',subtitle='',on_choice=function(item)
+            local index=item.saved_review_index
+            if not owner.current() or owner.menu._shelf_popup or not index or owner.menu.item_table[index]~=item then return end
+            close_reviews(host,owner)
+            local entry=item.book
+            local book={book_id=entry.book_id,title=item.text}
+            local reviews=require(entry.skill and 'weread.ui.gateway_book_reviews' or 'weread.ui.native_book_reviews')
+            reviews.open(host,book,nil,owner.current)
+        end,
+    })
+    if not menu then return false end
+    owner.menu=menu
+    host._saved_reviews=owner
+    menu.onLeftButtonTap=function() return search(host,owner) end
+    local on_close=menu.onCloseWidget
+    menu.onCloseWidget=function(widget,...)
+        dispose(host,owner)
+        if on_close then return on_close(widget,...) end
+    end
+    return Open.start(host,owner,owner.current,function()
+        return Cache.list_books(host.library_db,host.client,account)
+    end,function(books)
+        if type(books)~='table' then
+            menu:switchItemTable(nil,{{text=_('Could not load saved book reviews.'),select_enabled=false}})
+            return
+        end
+        owner.books=books
+        render(owner)
+    end,{
+        max_bytes=256*1024,message=_('Loading saved book reviews...'),
+        on_cancel=function() if host._saved_reviews==owner then M.cancel(host) end end,
+        on_stale=function() if host._saved_reviews==owner then M.cancel(host) end end,
+    })
+end
+
+return M

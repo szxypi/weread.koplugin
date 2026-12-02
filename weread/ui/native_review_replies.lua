@@ -103,7 +103,7 @@ function M.open(host, parent, book, review, detail, parent_current, options)
         if not current_view() or owner.context then return end
         local function failed()
             if not owner.view then M.cancel(host) end
-            host:showInfo(message or _('No saved replies. Connect and try again.'))
+            host:showInfo(message or _(parent.saved_current and 'Not saved on this device' or 'No saved replies. Connect and try again.'))
         end
         if not owner.account then failed();return end
         local context={};owner.context=context

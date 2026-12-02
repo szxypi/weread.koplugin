@@ -293,6 +293,8 @@ function M:closeWeReadUI()
     if reviews then reviews.cancel(self) end
     local gateway_reviews = package.loaded['weread.ui.gateway_book_reviews']
     if gateway_reviews then gateway_reviews.cancel(self) end
+    local saved_reviews=package.loaded['weread.ui.saved_book_reviews']
+    if saved_reviews then saved_reviews.cancel(self) end
     local notebooks=package.loaded['weread.ui.notebook_catalog']
     if notebooks then notebooks.cancel(self) end
     local offline_changes=package.loaded['weread.ui.offline_changes']

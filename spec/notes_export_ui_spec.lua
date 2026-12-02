@@ -10,7 +10,7 @@ local Export=require('weread.ui.notes_export')
 local checks=0
 local function expect(value,label) checks=checks+1;assert(value,label) end
 local function fixture()
-    local state={account='guest',outputs={},jobs={},aborts=0,worker_cancels=0,notices={}}
+    local state={account='guest',outputs={},jobs={},aborts=0,worker_cancels=0,notices={},opened={}}
     local host={settings={data_dir='/synthetic'},_reader_session_gen=1,
         library_db={accountKey=function() return state.account end},client={json_encode=function() return '{}' end},
         ui={document={file='/synthetic/book.epub'},doc_props={title='Test'},annotation={annotations={{drawer='lighten',text='Synthetic'}}}},
@@ -18,13 +18,22 @@ local function fixture()
         showBusy=function(self,_value,cancel) self.busy_message={};state.dismiss=cancel end,
         closeBusy=function(self) self.busy_message=nil end,
         closeWeReadUI=function(self) Export.cancel(self) end,
+        openFile=function(self,path)
+            assert(self._notes_export_departing_document==self.ui.document)
+            state.opened[#state.opened+1]=path
+        end,
         create_notes_output=function(directory,title,format)
             state.created={directory=directory,title=title,format=format}
             if state.create_failed then return nil end
-            local output={path='/synthetic/export.md',bytes=0}
+            local output={path=directory..'/export.'..format,bytes=0}
             function output:write(value) self.bytes=self.bytes+#value;return not state.write_failed end
             function output:sync() return not state.sync_failed end
-            function output:accept(bytes) if state.accept_error then error('private path failure') end;return not state.accept_failed and bytes==self.bytes end
+            function output:accept(bytes)
+                if state.accept_error then error('private path failure') end
+                if not state.accept_failed and bytes==self.bytes then
+                    return true,{modification=state.edited and 2 or 1,change=1}
+                end
+            end
             function output:abort() state.aborts=state.aborts+1;self.path=nil end
             state.outputs[#state.outputs+1]=output;return output
         end,
@@ -45,6 +54,39 @@ expect(Export.start(host,'markdown') and state.created.directory=='/synthetic/ex
 deliver()
 expect(not host.notes_export_job and not host.busy_message and state.aborts==0 and state.outputs[1].path,'successful file removed or busy retained')
 expect(state.notices[1]:find('1 local notes',1,true),'success count missing')
+expect(not host._notes_export_completion and #state.opened==0,'Markdown opened as a native export')
+host,state,deliver=fixture();assert(Export.start(host,'txt'));deliver()
+local completed=assert(host._notes_export_completion)
+local path=state.outputs[1].path
+expect(completed.ok_text=='Open exported notes' and completed.text:find(path,1,true) and #state.opened==0,
+    'TXT path and explicit native action were not offered')
+completed.ok_callback();completed.ok_callback()
+expect(#state.opened==1 and state.opened[1]==path and not host._notes_export_departing_document and not host._notes_export_completion,
+    'TXT did not open exactly once in the native reader')
+for _,change in ipairs({'account','auth','suspend','session','document','cancel','changed','missing','error'}) do
+    host,state,deliver=fixture()
+    local same_auth=true
+    if change=='auth' then
+        function host.settings:get_auth_scope() return {vid='41',epoch=1} end
+        function host.settings:auth_scope_matches() return same_auth end
+    end
+    assert(Export.start(host,'txt'));deliver()
+    completed=assert(host._notes_export_completion)
+    if change=='account' then state.account='other'
+    elseif change=='auth' then same_auth=false
+    elseif change=='suspend' then host._weread_suspended=true
+    elseif change=='session' then host._reader_session_gen=2
+    elseif change=='document' then host.ui.document={file=host.ui.document.file}
+    elseif change=='cancel' then Export.cancel(host)
+    elseif change=='changed' then state.edited=true
+    elseif change=='missing' then state.accept_failed=true
+    elseif change=='error' then state.accept_error=true end
+    completed.ok_callback()
+    expect(#state.opened==0 and not host._notes_export_completion and state.aborts==0,change..' opened or aborted a finished export')
+    if change=='changed' or change=='missing' or change=='error' then
+        expect(state.notices[1]=='The exported notes file is unavailable or has changed.',change..' lacked file feedback')
+    end
+end
 for _,change in ipairs({'account','session','file','document','deadline'}) do
     host,state,deliver=fixture();Export.start(host,'json')
     if change=='account' then state.account='other'

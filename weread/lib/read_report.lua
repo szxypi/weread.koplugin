@@ -252,6 +252,9 @@ end
 function ReadReport:resolve_target()
     local config = self:_config()
     local document = self.get_document()
+    if document and require('weread.lib.notes_export').is_export_path(self.settings,document.file) then
+        return nil,nil,'notes_export_local_only'
+    end
     if document and require('weread.lib.native_direct_path').contains(self.settings,document.file) then
         return nil,nil,'native_direct_local_only'
     end
@@ -469,9 +472,9 @@ function ReadReport:on_network_connected()
     if resume then self:maybe_start("network_connected") end
 end
 
-function ReadReport:on_close_document()
+function ReadReport:on_close_document(local_only)
     local config = self:_config()
-    if config.report_on_open ~= false or config.mode == "auto" then
+    if local_only or config.report_on_open ~= false or config.mode == "auto" then
         self:stop("document_closed")
         self.current_book_id = nil
         self.current_book_title = nil

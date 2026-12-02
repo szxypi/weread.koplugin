@@ -375,8 +375,11 @@ function WeReadPlugin:init()
         self.read_report:maybe_start("plugin_start")
     end
     self._reader_session_gen = 0
-    self:scheduleStartupShelfSync()
-    self.updater:schedule_auto_check()
+    local document=self.ui.document
+    if not document or not require('weread.lib.notes_export').is_export_path(self.settings,document.file) then
+        self:scheduleStartupShelfSync()
+        self.updater:schedule_auto_check()
+    end
     require('weread.ui.mp_file_open').attach(self)
     require('weread.ui.mp_reader_open').attach(self)
     require('weread.ui.mp_metadata_preview').attach(self)

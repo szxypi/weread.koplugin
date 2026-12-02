@@ -110,7 +110,10 @@ local function request_count(route_path, api)
     local count = 0
     assert(type(state.totals)=="table", "mock lifetime counters unavailable")
     for _, request in ipairs(state.totals) do
-        if request.path == route_path and (not api or request.api == api) then count = count + request.count end
+        if (route_path and request.path == route_path or not route_path and request.path ~= '/__state')
+            and (not api or request.api == api) then
+            count = count + request.count
+        end
     end
     return count
 end
@@ -283,8 +286,60 @@ file:close()
 -- Use the live reader's settings: earlier login tests deliberately invalidate
 -- the bootstrap client's account epoch before the prefetch ownership check.
 source_probe.full(full_path, book.bookId or book.book_id, chapters, home .. "/../evidence", reader.weread.client)
-reader:onClose()
-if verify_reopened_file then verify_reopened_file() end
+if verify_reopened_file then
+    reader:onClose()
+    verify_reopened_file()
+else
+    local ReaderUI=require('apps/reader/readerui')
+    local Export=require('weread.ui.notes_export')
+    local sync_options=plugin.settings:get('sync')
+    sync_options.upload_on_close=true
+    plugin.settings:set('sync',sync_options)
+    local report_options=plugin.settings:get('read_report')
+    report_options.enabled,report_options.mode,report_options.book_id=true,'manual',book.bookId
+    report_options.report_on_open=false
+    plugin.settings:set('read_report',report_options)
+    local update_options=plugin.settings:get('update')
+    update_options.auto_check,update_options.last_check=true,0
+    plugin.settings:set('update',update_options)
+    plugin.settings:flush()
+    plugin.isNetworkOnline,plugin.isNetworkConnected=function() return true end,function() return true end
+    assert(plugin.read_report:maybe_start('online_notes_test'),'manual reporting was not armed on the old book')
+    local visible=assert(sync:capture_local())
+    sync:_mark_verified(book.bookId,'online_notes_test',visible,{})
+    sync.dirty=true
+    sync.freeze_close=function() error('the notes switch froze a detached network request') end
+    sync._upload_snapshot=function() error('the notes switch triggered close upload') end
+
+    local old_annotations=reader.annotation.annotations
+    local pointer=reader.document:getXPointer()
+    reader.annotation.annotations={{drawer='lighten',text='合成划线',note='离线打开的合成附注',
+        page=pointer,pos0=pointer,pos1=pointer}}
+    assert(Export.start(plugin,'txt'))
+    reader.annotation.annotations=old_annotations
+    local txt_path=assert(plugin.notes_export_job).output.path
+    pump_until(function() return not plugin.notes_export_job end)
+    local before=request_count()
+    local completion=assert(plugin._notes_export_completion)
+    local updater=require('weread.ui.updater')
+    local schedule_update=updater.schedule_auto_check
+    updater.schedule_auto_check=function() error('the notes switch scheduled an update check') end
+    completion.ok_callback()
+    pump_until(function() return ReaderUI.instance and ReaderUI.instance~=reader and ReaderUI.instance.document end)
+    updater.schedule_auto_check=schedule_update
+    local next_reader=assert(ReaderUI.instance)
+    assert(next_reader.document.file==txt_path and not next_reader.weread:detectWeReadBook())
+    assert(not plugin.read_report.task and not next_reader.weread.read_report.task
+        and not next_reader.weread._startup_shelf_sync,'the TXT switch started an automatic request')
+    local pending=assert(next_reader.weread.settings:get_book(book.bookId)).pending_upload_position
+    assert(pending and pending.book_id==visible.book_id and pending.percent==visible.percent,
+        'the TXT switch lost the old book’s saved reading position')
+    local found=next_reader.document:findAllText('离线打开的合成附注',false,3,20,false,0)
+    assert(type(found)=='table' and #found==1,'the TXT switch did not render the exported note')
+    assert(request_count()==before,'the TXT switch contacted the mock while online')
+    print('PASS: real export action switches to searchable local TXT; retains old progress and issues no request online')
+    next_reader:onClose()
+end
 UIManager:quit()
 progress_report.full_download_and_source_routes=true
 local result_file=assert(io.open(home..'/../evidence/standalone-progress.json','wb'))

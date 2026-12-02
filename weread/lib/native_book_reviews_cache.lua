@@ -87,6 +87,65 @@ function M:read(id)
     if stmt then pcall(stmt.close,stmt) end;pcall(db.close,db)
     return ok and current(self) and result or nil
 end
+
+local function list_table(db, codec, table_name, gateway, books)
+    if not db:rowexec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='"..table_name.."'") then return end
+    local stmt=db:prepare([[SELECT book_id, CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload END FROM ]]
+        ..table_name..' ORDER BY serial DESC LIMIT ?')
+    local ok,err=pcall(function()
+        local row=stmt:bind(M.MAX_PAYLOAD,M.MAX_BOOKS):step()
+        while row do
+            local id,mode=row[1],nil
+            if gateway and type(id)=='string' then
+                mode,id=id:match('^([^:]+):(.+)$')
+            end
+            if (not gateway or mode) and cache_key(id,mode) and type(row[2])=='string' then
+                local valid,snapshot=pcall(function() return M.validate(codec,codec:json_decode(row[2]),id,mode) end)
+                if valid and #snapshot.items>0 then
+                    local book=books[id] or {book_id=id,saved_at=0}
+                    if gateway then book.skill=true end
+                    book.saved_at=math.max(book.saved_at,snapshot.saved_at)
+                    books[id]=book
+                end
+            end
+            row=stmt:step()
+        end
+    end)
+    stmt:close()
+    if not ok then error(err,0) end
+end
+
+-- Keep payload validation and title lookups in the worker. Return only the
+-- small catalog projection and resolve names from the same account database.
+function M.list_books(library,codec,account)
+    if not account or library:accountKey()~=account then return nil end
+    local db=library:openRead()
+    if not db then return library:accountKey()==account and {} or nil end
+    local books={}
+    local ok=pcall(function()
+        list_table(db,codec,'native_book_reviews',false,books)
+        list_table(db,codec,'gateway_book_reviews',true,books)
+    end)
+    pcall(db.close,db)
+    if not ok or library:accountKey()~=account then return nil end
+    local result={}
+    for _,book in pairs(books) do result[#result+1]=book end
+    table.sort(result,function(a,b)
+        if a.saved_at==b.saved_at then return a.book_id<b.book_id end
+        return a.saved_at>b.saved_at
+    end)
+    local valid_text=require('weread.lib.utf8_text').valid
+    for first=1,#result,20 do
+        local ids={}
+        for i=first,math.min(first+19,#result) do ids[#ids+1]=result[i].book_id end
+        local titles=library:getBookTitles(ids)
+        for i,id in ipairs(ids) do
+            if valid_text(titles[id],1024) then result[first+i-1].title=titles[id] end
+        end
+    end
+    return library:accountKey()==account and result or nil
+end
+
 function M:write(id,page,now)
     local key=cache_key(id,self.mode)
     if not current(self) or not key or type(page)~='table' then return false end

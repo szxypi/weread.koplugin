@@ -2345,7 +2345,7 @@ function ProgressSync:checkpoint_for_lifecycle(reason, source_position)
     log("warn", "could not save local reading checkpoint:", reason)
 end
 
-function ProgressSync:prepare_close(source_position)
+function ProgressSync:prepare_close(source_position, local_only)
     self.interval:halt()
     local position = self:checkpoint_for_lifecycle("document_close", source_position)
     local saved=position and (self.get_book(position.book_id) or {})
@@ -2353,7 +2353,7 @@ function ProgressSync:prepare_close(source_position)
     local cb_ready=not imported or self.source_dispatch and self.prepare_closed
         and require('weread.lib.cb_sync_guard').expected(self.remote_position,position.book_id)
         and not (saved.pending_upload_account==self:_account_key() and saved.pending_upload_reason=='upload_readback_unconfirmed')
-    if position and cb_ready and self.verified and self.dirty and not self.uploading and self.freeze_close
+    if not local_only and position and cb_ready and self.verified and self.dirty and not self.uploading and self.freeze_close
         and not (self.source_dispatch and self.source_dispatch:pending(position.book_id))
         and self:_config().upload_on_close == true then
         local intent=copy(position);intent.native_position_only=true
@@ -2364,14 +2364,14 @@ function ProgressSync:prepare_close(source_position)
     return nil,position
 end
 
-function ProgressSync:on_close_document(source_position, close_token, close_position)
+function ProgressSync:on_close_document(source_position, close_token, close_position, local_only)
     cancel_resume_checkpoint(self)
     self.interval:halt()
     local position = close_position or self:checkpoint_for_lifecycle("document_close", source_position)
     local unsaved = self.lifecycle_checkpoint_pending
     if not position and not unsaved then position = self:capture_local(true) or self.local_position end
     cancel_offline_open(self)
-    if position and self.verified
+    if not local_only and position and self.verified
         and self:_config().upload_on_close == true then
         if not self.local_position
             or not PositionMapper.same_position(position, self.local_position) then
