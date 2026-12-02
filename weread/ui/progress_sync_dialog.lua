@@ -4,6 +4,7 @@ local UIManager = require("ui/uimanager")
 local T = require("ffi/util").template
 
 local I18n = require("weread.lib.i18n")
+local Protocol = require("weread.lib.protocol")
 
 local ProgressSyncDialog = {}
 
@@ -15,24 +16,28 @@ local function percent(position)
     return string.format("%.0f", tonumber(position and position.percent) or 0)
 end
 
+local function position_label(position, chapter, later)
+    local label = percent(position).."%"
+    if type(chapter)=="string" and #chapter<=2048 then
+        local title=chapter:gsub("[%z%c]", " "):gsub("%s+", " "):match("^%s*(.-)%s*$")
+        local short=Protocol.utf8_substr(title,24)
+        if short~="" then label=label.." · "..short..(short~=title and "…" or "") end
+    end
+    if later then label=label.." · ".._("Later in the text") end
+    return label
+end
+
 function ProgressSyncDialog.show_choice(context)
     local message
     if context.initialize_cloud then
         message=T(_("WeRead has no chapter position for \"%1\" yet. Sync the current KOReader position to begin cloud progress? Later automatic syncing starts only after this position is confirmed."),context.book_title)
-    elseif context.source_conflict then
-        message = T(_(
-            "WeRead's two progress sources disagree for \"%1\".\n\n"
-            .. "KOReader: %2%\nSelected cloud position: %3%\n\n"
-            .. "Choose which position to keep."
-        ), context.book_title, percent(context.local_position),
-            percent(context.remote_position))
     else
-        message = T(_(
-            "Reading progress differs for \"%1\".\n\n"
-            .. "KOReader: %2%\nWeRead: %3%\n\n"
-            .. "Choose which position to keep."
-        ), context.book_title, percent(context.local_position),
-            percent(context.remote_position))
+        local pattern=context.source_conflict
+            and "WeRead's two progress sources disagree for \"%1\".\n\nKOReader: %2\nSelected cloud position: %3\n\nChoose which position to keep."
+            or "Reading progress differs for \"%1\".\n\nKOReader: %2\nWeRead: %3\n\nChoose which position to keep."
+        message=T(_(pattern),context.book_title,
+            position_label(context.local_position,context.local_chapter_title,context.source_order=='local_ahead'),
+            position_label(context.remote_position,context.remote_chapter_title,context.source_order=='remote_ahead'))
     end
 
     local dialog=ConfirmBox:new{

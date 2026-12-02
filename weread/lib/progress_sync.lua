@@ -1583,17 +1583,41 @@ function ProgressSync:_compare_source(local_position,remote,chapters)
         or not remote.has_chapter_index then return nil end
     if source.basis=='raw_txt_utf16' and remote.source~='web' and remote.source~='native' then return nil end
     local local_uid,remote_uid=tostring(source.chapter_uid),tostring(remote.chapter_uid)
-    local local_index=SourceCandidate.chapter_index(chapters,local_uid)
+    local local_index,local_chapter=SourceCandidate.chapter_index(chapters,local_uid)
     if local_index==nil then return nil end
-    local remote_index=local_uid==remote_uid and local_index or SourceCandidate.chapter_index(chapters,remote_uid)
+    local remote_index,remote_chapter=local_index,local_chapter
+    if local_uid~=remote_uid then remote_index,remote_chapter=SourceCandidate.chapter_index(chapters,remote_uid) end
     if remote_index==nil or remote_index~=remote.chapter_idx then return nil end
-    if local_index~=remote_index then return remote_index>local_index and 'remote_ahead' or 'local_ahead' end
-    if local_uid~=remote_uid then return nil end
-    if source.chapter_offset==remote.chapter_offset then return 'same' end
-    return remote.chapter_offset>source.chapter_offset and 'remote_ahead' or 'local_ahead'
+    local comparison
+    if local_index~=remote_index then comparison=remote_index>local_index and 'remote_ahead' or 'local_ahead'
+    elseif local_uid~=remote_uid then return nil
+    elseif source.chapter_offset==remote.chapter_offset then comparison='same'
+    else comparison=remote.chapter_offset>source.chapter_offset and 'remote_ahead' or 'local_ahead' end
+    return comparison,local_chapter.title,remote_chapter.title
 end
 
-function ProgressSync:_offer_choice(context,options,view_current)
+local function add_choice_chapters(context,chapters)
+    local position,remote=context.local_position,context.remote_position
+    local source=position.source_position
+    -- In a combined EPUB, the chapter estimated from whole-book pagination
+    -- may differ from the chapter containing the current text.
+    local uid=position.current_chapter_uid
+    if type(source)=='table' and source.book_id==position.book_id and Source.is_coordinate_basis(source.basis)
+        and source.upload_verified==false then uid=source.chapter_uid end
+    if uid then
+        local _,chapter=SourceCandidate.chapter_index(chapters,tostring(uid))
+        context.local_chapter_title=chapter and chapter.title
+    end
+    if remote.book_id==position.book_id and remote.chapter_uid then
+        local index,chapter=SourceCandidate.chapter_index(chapters,tostring(remote.chapter_uid))
+        if chapter and (not remote.has_chapter_index or remote.chapter_idx==index) then
+            context.remote_chapter_title=chapter.title
+        end
+    end
+end
+
+function ProgressSync:_offer_choice(context,options,view_current,chapters)
+    if chapters and not context.source_order then add_choice_chapters(context,chapters) end
     self:_clear_choice(true)
     local scope,choice=self:_scope(),{}
     self.active_choice=choice
@@ -1661,7 +1685,7 @@ function ProgressSync:_resolve_cb(local_position,remote,context,options)
     local account=self:_account_key()
     local local_pending=account~=nil and saved.pending_upload_account==account and saved.pending_upload_position~=nil
     local pending=unconfirmed or local_pending
-    local comparison=self:_compare_source(local_position,remote,context.chapters)
+    local comparison,local_title,remote_title=self:_compare_source(local_position,remote,context.chapters)
     if comparison=='same' and not pending and not remote.conflict and not options.force_choice then
         self.dirty=false;self:_mark_verified(context.book_id,'cb_positions_match',local_position,remote)
         if options.manual then self.notify('already_synced',{position=local_position}) end
@@ -1674,6 +1698,7 @@ function ProgressSync:_resolve_cb(local_position,remote,context,options)
     if not options.manual and not reconnect_choice then self.state='unverified';return end
     self:_offer_choice({book_title=context.book.title or context.book_id,local_position=copy(local_position),
         remote_position=copy(remote),source_conflict=remote.conflict==true,
+        source_order=comparison,local_chapter_title=local_title,remote_chapter_title=remote_title,
         use_remote=function()
             local ok,reason=self:_apply_remote(remote,context,{manual=true,cb_explicit_sync=true})
             if not ok then self.state='error';self.notify('jump_failed',{error=reason}) end
@@ -1684,7 +1709,7 @@ function ProgressSync:_resolve_cb(local_position,remote,context,options)
                 self.state='unverified';self.notify('local_unavailable',{error=reason or 'source_position_unavailable'});return
             end
             self:_upload_snapshot(latest,'explicit_local_choice',true,nil,nil,nil,options.local_resume)
-        end},options)
+        end},options,nil,context.chapters)
 end
 
 function ProgressSync:_resolve(local_position, remote, context, options)
@@ -1702,8 +1727,9 @@ function ProgressSync:_resolve(local_position, remote, context, options)
         and saved.pending_upload_account == self:_account_key() and saved.pending_upload_position ~= nil
     uncertain = uncertain or self.source_dispatch and self.source_dispatch:pending(context.book_id)
     local needs_choice = uncertain and not ProgressReadback.matches_normalized(local_position, remote)
+    local source_comparison,local_title,remote_title
     if self.prepare_upload then
-        local source_comparison=self:_compare_source(local_position,remote,context.chapters)
+        source_comparison,local_title,remote_title=self:_compare_source(local_position,remote,context.chapters)
         comparison=source_comparison or 'different'
         needs_choice=not source_comparison or uncertain and source_comparison~='same'
     end
@@ -1729,6 +1755,9 @@ function ProgressSync:_resolve(local_position, remote, context, options)
             local_position = copy(local_position),
             remote_position = copy(remote),
             source_conflict = remote.conflict == true,
+            source_order = source_comparison,
+            local_chapter_title = local_title,
+            remote_chapter_title = remote_title,
             use_remote = function()
                 local ok, reason = self:_apply_remote(
                     remote, context, { manual = options.manual })
@@ -1750,7 +1779,7 @@ function ProgressSync:_resolve(local_position, remote, context, options)
                     local_resume = options.local_resume,
                 })
             end,
-        },options)
+        },options,nil,context.chapters)
         return
     end
 

@@ -447,6 +447,44 @@ local function cb_manual_fixture()
     return f,remote
 end
 
+test('sync choices describe the original chapters and their order instead of their estimates',function()
+    for _,imported in ipairs({false,true}) do
+        local f=imported and cb_manual_fixture() or fixture({})
+        local id=imported and f.source.book_id or 'book'
+        f.sync.prepare_upload=function() error('displaying a choice prepared an upload') end
+        local catalog={{chapterUid=11,chapterIdx=1,title='Opening'},
+            {chapterUid=22,chapterIdx=2,title='Actual local chapter'},
+            {chapterUid=33,chapterIdx=3,title='Cloud chapter'}}
+        local position={book_id=id,percent=57,chapter_uid=33,is_full_book=true,
+            source_position={book_id=id,chapter_uid='22',chapter_offset=150,
+                basis='filtered_xhtml_utf16',upload_verified=false}}
+        local remote={book_id=id,percent=57,raw_percent=57,chapter_uid='33',chapter_idx=3,chapter_offset=120,
+            has_chapter_offset=true,has_chapter_index=true,updated_at=123,source='web'}
+        local context={book_id=id,book=f.values.books[id],chapters=catalog}
+        f.sync:_resolve(position,remote,context,{manual=true})
+        local choice=assert(f.choices[1])
+        eq(choice.local_chapter_title,'Actual local chapter','local chapter title followed the full-book estimate')
+        eq(choice.remote_chapter_title,'Cloud chapter','verified cloud chapter title not supplied')
+        eq(choice.source_order,'remote_ahead','equal percent hid the source order')
+        eq(#f.uploads,0,'showing chapter context caused a write')
+        remote.chapter_uid,remote.chapter_idx='22',2
+        f.sync:_resolve(position,remote,context,{manual=true})
+        choice=assert(f.choices[2])
+        eq(choice.local_chapter_title,choice.remote_chapter_title,'same chapter was labelled differently')
+        eq(choice.source_order,'local_ahead','same-chapter offsets did not distinguish the newer local position')
+        if not imported then
+            remote.has_chapter_offset=false
+            f.sync:_resolve(position,remote,context,{manual=true})
+            choice=assert(f.choices[3])
+            eq(choice.source_order,nil,'unavailable original positions supplied a direction')
+            eq(choice.remote_chapter_title,'Actual local chapter','a known cloud chapter lost its title')
+            remote.chapter_idx=3
+            f.sync:_resolve(position,remote,context,{manual=true})
+            eq(assert(f.choices[4]).remote_chapter_title,nil,'mismatched cloud chapter displayed a title')
+        end
+    end
+end)
+
 test('imported automatic comparison qualifies only an equal clean source point',function()
     local f,raw=cb_manual_fixture();local id=f.source.book_id
     raw.chapterOffset=f.source.chapter_offset

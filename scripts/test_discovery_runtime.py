@@ -44,6 +44,7 @@ def main():
     parser.add_argument("--offline-progress", action="store_true", help="Also exercise offline movement and fresh-process reconnection")
     parser.add_argument('--reconnect-service-failure',action='store_true',help='Inject a temporary progress-service failure on reconnection')
     parser.add_argument('--reconnect-page-change',action='store_true',help='Interrupt a cloud read and move pages during the next read')
+    parser.add_argument('--equal-progress-choice',action='store_true',help='Show two different original text positions at the same percentage')
     parser.add_argument('--offline-checkpoint-crash',action='store_true',
                         help='Force-close the isolated reader after its minute checkpoint and reopen offline')
     parser.add_argument('--checkpoint-service-unavailable', action='store_true',
@@ -157,6 +158,8 @@ def main():
         parser.error('--reconnect-service-failure requires --offline-progress')
     if args.reconnect_page_change and (not args.offline_progress or args.reconnect_service_failure):
         parser.error('--reconnect-page-change requires --offline-progress without an injected service failure')
+    if args.equal_progress_choice and (not args.offline_progress or args.reconnect_page_change):
+        parser.error('--equal-progress-choice requires --offline-progress with a stable comparison page')
     if args.progress_response and not args.reading_flow:
         parser.error("--progress-response requires --reading-flow")
     if args.progress_confirmation and not args.reading_flow:
@@ -455,8 +458,14 @@ def main():
                         assert (root/'evidence/cached-resume-original-chapter.json').is_file()
                 if args.offline_progress and result.returncode == 0:
                     writes_before = server.request_totals[("/web/book/read", "")]
+                    reconnect_environment=dict(environment,WEREAD_READING_RECONNECT='1')
+                    if args.equal_progress_choice:
+                        checkpoint=json.loads((root/'evidence/offline-progress-checkpoint.json').read_text())
+                        with server.lock:
+                            server.progress[checkpoint['book_id']]['progress']=checkpoint['position']['percent']
+                        reconnect_environment['WEREAD_TEST_EQUAL_PROGRESS_CHOICE']='1'
                     result = subprocess.run(["./luajit", str(REPO / "spec/koreader" / fixture)],
-                                            cwd=runtime, env=dict(environment, WEREAD_READING_RECONNECT="1"),
+                                            cwd=runtime, env=reconnect_environment,
                                             stdout=log, stderr=subprocess.STDOUT, timeout=120)
                     # One reading-session entry and one progress update, both zero-time.
                     assert server.request_totals[("/web/book/read", "")] == writes_before + 2, "reconnect repeated or omitted the chosen upload sequence"

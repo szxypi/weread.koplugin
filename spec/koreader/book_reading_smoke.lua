@@ -301,6 +301,23 @@ if offline then
         end
         local choice = assert(UI:getTopmostVisibleWidget())
         assert(choice.cancel_text == require("weread.lib.plugin_util").tr("Keep KOReader progress"), "reconnect lost conflict choice")
+        if os.getenv('WEREAD_TEST_EQUAL_PROGRESS_CHOICE')=='1' then
+            local local_point=assert(sync.local_position.source_position)
+            local cloud=assert(sync.remote_position)
+            assert(sync.local_position.percent==cloud.percent and tostring(cloud.chapter_uid)==local_point.chapter_uid
+                and local_point.chapter_offset>cloud.chapter_offset,'fixture needs different positions at the same displayed percentage')
+            local title
+            for _,chapter in ipairs(current.library_db:getChapters(expected.book_id)) do
+                if tostring(chapter.chapterUid)==local_point.chapter_uid then title=chapter.title;break end
+            end
+            local percent=tostring(cloud.percent)..'%'
+            shot('reading-equal-progress-choice')
+            assert(choice.text:find('KOReader：'..percent..' · '..assert(title)..' · 原文位置较后',1,true)
+                and choice.text:find('微信读书：'..percent..' · '..title,1,true),
+                'the native choice did not distinguish the original positions')
+            assert(choice.movable:getSize().h<=Screen:getHeight(),'the native progress choice exceeded the screen')
+            print('PASS: equal percentages show the chapter and the later original position')
+        end
         assert(Mapper.same_position(current.settings:get_book(expected.book_id).pending_upload_position, selected_position),
             "cloud comparison erased offline movement before a choice")
         if interrupt_read then

@@ -40,7 +40,7 @@ function M.chapter_indices(chapters)
 end
 function M.chapter_index(chapters,uid)
     if type(chapters)~='table' or #chapters<1 or #chapters>Catalog.MAX_CHAPTERS then return nil end
-    local selected,count=nil,0
+    local selected,selected_chapter,count=nil,nil,0
     for _i,row in ipairs(chapters) do
         if type(row)~='table' then return nil end
         local id
@@ -63,10 +63,11 @@ function M.chapter_index(chapters,uid)
                 end
             end
             if index==nil then return nil end
-            selected,count=index,count+1
+            selected,selected_chapter,count=index,row,count+1
         end
     end
-    return count==1 and selected or nil
+    if count==1 then return selected,selected_chapter end
+    return nil
 end
 local function project(position,summary,chapters,percent,cb)
     local book=type(position)=='table' and (cb and Access.display_book_id(position.book_id) or identifier(position.book_id))
