@@ -2086,7 +2086,7 @@ function M:showBookMenu(book, options)
                     or original_account~=self.library_db:accountKey() or original_session~=self._reader_session_gen then return end
                 local path=original.resolve(self,tostring(book_id),original_record)
                 if not path then self:showInfo(_('The local original file is unavailable or has changed.'));return end
-                original.open(self,path)
+                original.open(self,path,tostring(book_id))
             end)}
     end
     local before_native=#actions

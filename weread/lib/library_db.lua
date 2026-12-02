@@ -402,6 +402,36 @@ function LibraryDB:getProfileState(name)
     return ok and result or nil
 end
 
+-- Visit decoded entries in an account-local primary-key range. A file which
+-- has never been created is an empty library; a failed read is distinct.
+function LibraryDB:visitProfileStateRange(account, first, last, visit)
+    if not account or self:accountKey() ~= account then return false end
+    local db = self:openRead()
+    if not db then
+        local path = self:databasePath()
+        if not path then return false end
+        local _, _, reason = require('libs/libkoreader-lfs').attributes(path)
+        return reason == 2 and self:accountKey() == account
+    end
+    local stmt
+    local ok = pcall(function()
+        if not db:rowexec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='profile_state'") then return end
+        stmt = db:prepare([[
+            SELECT name, CASE WHEN length(CAST(payload AS BLOB)) <= 32768 THEN payload END
+            FROM profile_state WHERE name > ? AND name < ? ORDER BY name
+        ]])
+        local row = stmt:bind(first, last):step()
+        while row do
+            local value = decode(row[2])
+            if value and visit(row[1], value) == false then break end
+            row = stmt:step()
+        end
+    end)
+    close_statement(stmt)
+    pcall(db.close, db)
+    return ok and self:accountKey() == account
+end
+
 -- Reading the overview together avoids multiple opens and keeps the values
 -- on the same account snapshot. The home clock has no use for the nickname.
 local function read_profile_overview(self, with_name)

@@ -40,7 +40,7 @@ local function guard(class,ui,host,token,allow_ui_close)
     end
 end
 local function protect(host,path)
-    local ok,source=pcall(Resolve.resolve,host.settings,path)
+    local ok,source=pcall(Resolve.resolve,host.settings,path,host.library_db)
     if not ok then
         host:showInfo(Util.tr('The saved article changed or is unavailable. Reopen its article list and try again.'));return false
     end

@@ -44,7 +44,15 @@ rawset(os,'time',function() return 131 end);expect(not M.take('/documents/origin
 local host,input=fixture()
 expect(M.remember(host,'CB_a',input),'confirmed PDF not associated')
 expect(M.resolve(host,'CB_a')==input.path,'same-account original did not resolve')
+local sidecar={}
+host.ui={doc_settings={saveSetting=function(_,name,value) sidecar[name]=value end,
+    readSetting=function(_,name) return sidecar[name] end}}
+local document={file=input.path}
+expect(M.arm(input.path,'CB_a','one') and M.reader_path(host,document)==input.path,'linked reader did not initialize')
+expect(M.reader_path(host,document)==input.path,'existing linked document lost local identity when reopened')
+expect(not M.reader_path(host,{file='/documents/other.pdf'}),'copied sidecar classified an unrelated document')
 account='two';expect(not M.resolve(host,'CB_a'),'different account saw original')
+expect(not M.reader_path(host,document),'foreign account inherited a local-only association')
 account='one';changed=true;expect(not M.resolve(host,'CB_a'),'changed file accepted');changed=false
 access_touched=true;expect(M.resolve(host,'CB_a')==input.path,'KOReader last-read timestamp invalidated unchanged original');access_touched=false
 files[input.path]=nil;expect(not M.resolve(host,'CB_a'),'missing file accepted');files[input.path]=input
@@ -70,6 +78,7 @@ local old=M.snapshot(host,'CB_a');expect(old and old.path==input.path,'associati
 profiles.one['personal_original_pdf:CB_a']={path='/documents/new.pdf',identity={ino=9}}
 expect(not M.forget(host,'CB_a',old) and profiles.one['personal_original_pdf:CB_a'].path=='/documents/new.pdf','stale removal deleted changed association')
 local latest=M.snapshot(host,'CB_a');expect(M.forget(host,'CB_a',latest) and not M.snapshot(host,'CB_a') and files[input.path],'unlink did not keep local file')
+expect(not M.reader_path(host,document),'old sidecar kept a removed association active')
 profiles.one['personal_original_pdf:CB_corrupt']={path='/documents/other.pdf',identity={}}
 expect(not M.resolve(host,'CB_corrupt'),'damaged association opened')
 print('PASS: local original association ('..checks..' checks)')

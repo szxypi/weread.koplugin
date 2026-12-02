@@ -45,6 +45,14 @@ local function pump(predicate)
         UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
     end
 end
+local function open_reader_picker(host)
+    UI:forceRePaint()
+    assert(host:onShowWeReadQuickMenu())
+    UI:forceRePaint()
+    assert(UI:getTopmostVisibleWidget():getButtonById('downloaded_articles')):onTapSelectButton()
+    pump(function() return host._mp_article_list_view end)
+    return host._mp_article_list_view
+end
 local DownloadLibrary=require('weread.ui.download_library')
 local function downloads(shelf)
     DownloadLibrary.show(shelf)
@@ -73,6 +81,9 @@ if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
         and list.item_table[1].mandatory=='合成已导入文章 CAFÉ','the persisted article was not offered after restart')
     list:onMenuSelect(list.item_table[1])
     pump(function() return Reader.instance and Reader.instance.document.file==recent.path end)
+    local articles=open_reader_picker(assert(Reader.instance.weread))
+    assert(#articles.item_table==1 and articles.item_table[1].text=='合成已导入文章 CAFÉ',
+        'the catalog-free reader lost its exact imported link after restart')
     assert(requests==0)
     Reader.instance:onClose(false)
     print('PASS: fresh offline process resumes the most recent downloaded article')
@@ -172,6 +183,7 @@ menu.item_table[2].callback()
 host.library_db.accountKey = account_key
 same_document()
 menu:onMenuSelect(menu.item_table[1])
+pump(function() return not host._cached_chapter_open end)
 assert(not host._mp_article_list_view)
 same_document()
 
@@ -179,6 +191,7 @@ menu = quick_list()
 local list_page = menu.page
 assert(os.rename(path_b,path_b..'.unavailable'))
 menu:onMenuSelect(menu.item_table[2])
+pump(function() return not host._cached_chapter_open end)
 same_document()
 assert(host._mp_article_list_view==menu and menu.page==list_page and UI:getTopmostVisibleWidget()~=menu)
 UI:close(UI:getTopmostVisibleWidget())
@@ -191,6 +204,7 @@ write(path_b..'.replacement',original:read('*a'))
 original:close()
 assert(os.rename(path_b..'.replacement',path_b))
 menu:onMenuSelect(menu.item_table[2])
+pump(function() return not host._cached_chapter_open end)
 same_document()
 assert(host._mp_article_list_view==menu and UI:getTopmostVisibleWidget()~=menu)
 UI:close(UI:getTopmostVisibleWidget())
@@ -199,13 +213,13 @@ UI:close(menu)
 G_reader_settings:saveSetting('end_document_action','next_file')
 host.startReaderAdjacent = function() error('article entered the ordinary chapter navigator') end
 host.ensureChaptersLoaded = host.startReaderAdjacent
-local catalog = host.getCachedMPArticles
-host.getCachedMPArticles = function() return nil end
+host:cacheMPArticles(book.book_id,{})
 assert(reader.status:onEndOfBook())
+pump(function() return not host._cached_chapter_open end)
 assert(UI:getTopmostVisibleWidget().text==tr('No downloaded articles.') and not host._mp_article_list_view)
 UI:close(UI:getTopmostVisibleWidget())
 same_document()
-host.getCachedMPArticles = catalog
+host:cacheMPArticles(book.book_id,book.mp_articles)
 assert(reader.status:onEndOfBook())
 menu = wait_list()
 menu:onMenuSelect(menu.item_table[2])
@@ -216,8 +230,63 @@ assert(text and text:find('SYNTHETIC SECOND ARTICLE',1,true) and not text:find('
 assert(requests==0 and not selected.weread._mp_article_list_view)
 selected.rolling:onGotoPage(4)
 local last_article_pointer=selected.document:getXPointer()
-selected:onClose(false)
 print('PASS: native offline MP quick menu, title search, stale row and missing-cache guards, and end-of-article handoff')
+
+local refreshed=assert(selected.weread)
+local downloads_store=require('weread.lib.mp_saved_article_store')
+local imports_store=require('weread.lib.mp_link_store')
+local owner=assert(refreshed.library_db:accountKey())
+local retained={bookId=book.book_id,reviewId=book.book_id..'_link',title='仅精确链接登记的文章'}
+local retained_path=save(book,retained,'SYNTHETIC REGISTERED IMPORT')
+local ambiguous={reviewId='registry-legacy-ambiguity',title=legacy.title}
+assert(downloads_store.record(refreshed.library_db,owner,book,b,Identity.key(book,b)))
+assert(downloads_store.record(refreshed.library_db,owner,book,ambiguous,Identity.key(book,ambiguous)))
+assert(imports_store.add(refreshed.library_db,owner,book.book_id,retained.reviewId,retained.title))
+refreshed:cacheMPArticles(book.book_id,{a,legacy,conflict,conflict_two},{latest=true})
+local registered_list=open_reader_picker(refreshed)
+assert(#registered_list.item_table==3 and registered_list.item_table[1].text==a.title
+    and registered_list.item_table[2].text==b.title and registered_list.item_table[3].text==retained.title,
+    'latest-only catalog lost a registered article or accepted an ambiguous title')
+registered_list:onMenuSelect(registered_list.item_table[3])
+assert(refreshed._cached_chapter_open, 'registered selection did not start a local recheck')
+pump(function() return not refreshed._cached_chapter_open end)
+local next_widget=UI:getTopmostVisibleWidget()
+assert(not next_widget.text or Reader.instance.document.file==retained_path, next_widget.text)
+pump(function() return Reader.instance and Reader.instance.document.file==retained_path end)
+local retained_reader=Reader.instance
+local retained_host=assert(retained_reader.weread)
+retained_host:cacheMPArticles(book.book_id,{})
+assert(retained_reader.status:onEndOfBook())
+pump(function() return not retained_host._cached_chapter_open end)
+local without_catalog=assert(retained_host._mp_article_list_view)
+assert(#without_catalog.item_table==2 and without_catalog.item_table[1].text==b.title
+    and without_catalog.item_table[2].text==retained.title,'empty catalog hid verified local articles')
+local db=assert(retained_host.library_db:open())
+local remove=assert(db:prepare('DELETE FROM saved_mp_articles WHERE cache_key=?'))
+remove:bind(Identity.key(book,b)):step()
+remove:close()
+db:close()
+without_catalog:onMenuSelect(without_catalog.item_table[1])
+pump(function() return not retained_host._cached_chapter_open end)
+assert(Reader.instance==retained_reader and retained_host._mp_article_list_view==without_catalog
+    and UI:getTopmostVisibleWidget().text==tr('The saved article changed or is unavailable. Reopen its article list and try again.'),
+    'removed download registration was accepted from a stale row')
+UI:close(UI:getTopmostVisibleWidget())
+assert(downloads_store.record(retained_host.library_db,owner,book,b,Identity.key(book,b)))
+without_catalog:onMenuSelect(without_catalog.item_table[1])
+pump(function() return Reader.instance and Reader.instance.document.file==path_b end)
+selected=Reader.instance
+assert(selected.document:getXPointer()==last_article_pointer and requests==0,
+    'the catalog-free handoff lost the former article reading page')
+selected.weread:cacheMPArticles(book.book_id,{a,legacy,conflict,conflict_two},{latest=true})
+db=assert(selected.weread.library_db:open())
+remove=assert(db:prepare('DELETE FROM saved_mp_articles WHERE cache_key=?'))
+remove:bind(Identity.key(book,ambiguous)):step();remove:close()
+remove=assert(db:prepare('DELETE FROM imported_mp_articles WHERE review_id=?'))
+remove:bind(retained.reviewId):step();remove:close()
+db:close()
+selected:onClose(false)
+print('PASS: reader and end-of-article picker include verified registry and exact imported links after directory refresh')
 
 local FM=require('apps/filemanager/filemanager')
 FM:showFiles(home)
@@ -273,6 +342,7 @@ groups:onMenuSelect(groups.item_table[1])
 pump(function() return Reader.instance and Reader.instance.document.file==path_b end)
 local last_reader=Reader.instance
 assert(last_reader.document:isXPointerInCurrentPage(last_article_pointer),'the saved article opened a different position')
+last_reader.weread:cacheMPArticles(book.book_id,book.mp_articles)
 last_reader:onClose(false)
 FM:showFiles(home)
 shelf=assert(FM.instance.weread)

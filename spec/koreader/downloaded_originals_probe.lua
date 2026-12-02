@@ -1,0 +1,139 @@
+-- Reopen a previously linked original from the normal downloads settings.
+require('setupkoenv')
+local home=assert(os.getenv('KO_HOME'))
+G_defaults=require('luadefaults'):open()
+G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
+G_reader_settings:saveSetting('extra_plugin_paths',{home..'/plugins'})
+G_reader_settings:saveSetting('language','zh_CN')
+require('gettext').changeLang('zh_CN')
+package.path=home..'/plugins/weread.koplugin/?.lua;'..package.path
+require('document/canvascontext'):init(require('device'))
+local Loader=require('pluginloader')
+Loader.enabled_plugins,Loader.disabled_plugins,Loader.loaded_plugins={},{},{}
+for _,entry in ipairs(Loader:_discover()) do if entry.name=='weread' then Loader:_load{entry} end end
+assert(#Loader.enabled_plugins==1)
+
+local UI=require('ui/uimanager')
+UI:setRunForeverMode()
+UI:setInputTimeout(0)
+local FM=require('apps/filemanager/filemanager')
+FM:showFiles(home)
+local host=assert(FM.instance.weread)
+local library=host.library_db
+local Original=require('weread.lib.personal_original')
+local Upload=require('weread.lib.personal_upload')
+local tr=require('weread.lib.i18n').tr
+local socket=require('socket')
+local function pump(test)
+    local deadline=socket.gettime()+40
+    repeat
+        UI:shiftScheduledTasksBy(-1e9)
+        UI:setInputTimeout(0)
+        UI:handleInput()
+        if test() then return end
+        assert(socket.gettime()<deadline,'downloaded originals probe deadline')
+        socket.sleep(.01)
+    until false
+end
+local function requests()
+    local body,status=require('socket.http').request(host.settings.mock_endpoint..'/__state')
+    assert(status==200)
+    local total=0
+    for _,row in ipairs(host.client:json_decode(body).totals) do
+        if row.path~='/__state' then total=total+row.count end
+    end
+    return total
+end
+
+host.isNetworkConnected=function() return false end
+host.isNetworkOnline=host.isNetworkConnected
+local count=requests()
+local path=home..'/LocalOriginal.epub'
+local id='CB_originalfixture'
+assert(Original.resolve(host,id)==path,'previous local association was not preserved')
+assert(library:putBook{book_id=id,title='合成原文件本机书名'})
+-- These have no cloud copy. Reuse a local file for independently linked rows
+-- so the test checks the page bound without producing many EPUBs.
+for index=1,24 do
+    assert(Original.remember(host,('CB_Batch%02d'):format(index),assert(Upload.capture(path))))
+end
+local missing=home..'/MissingOriginal.txt'
+local stale=home..'/StaleOriginal.txt'
+local function text_file(file,bytes)
+    local f=assert(io.open(file,'wb'));assert(f:write(bytes));assert(f:close())
+end
+text_file(missing,'fixture');text_file(stale,'fixture')
+assert(Original.remember(host,'CB_AMissing',assert(Upload.capture(missing))))
+assert(Original.remember(host,'CB_AStale',assert(Upload.capture(stale))))
+assert(os.remove(missing))
+
+local view,menu
+local function browse()
+    require('weread.ui.download_library').show(host)
+    pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' and not host._download_library_job end)
+    view=host.shelf_view
+    for _,book in ipairs(view.books) do
+        assert(book.bookId~=id and book.book_id~=id,'local-only original was counted as a cloud download')
+    end
+    view.on_settings()
+    local preferences=assert(view._shelf_popup)
+    local open_list
+    for _,row in ipairs(preferences.buttons) do
+        if row[1].text==tr('Linked local originals') then open_list=row[1].callback;break end
+    end
+    assert(open_list,'download settings did not expose the local originals list');open_list()
+    pump(function() return view._shelf_popup and view._shelf_popup~=preferences and not host._cached_chapter_open end)
+    menu=assert(view._shelf_popup)
+end
+browse()
+assert(menu.title==tr('Linked local originals') and #menu.item_table==21,'first batch did not contain 20 verified associations')
+local function item(accept)
+    for index,row in ipairs(menu.item_table) do if accept(row) then return row,index end end
+end
+local function select(row,index)
+    assert(row and index)
+    local page=menu:getPageNumber(index)
+    if menu.page~=page then menu:onGotoPage(page) end
+    menu:onMenuSelect(row)
+    pump(function() return not host._cached_chapter_open end)
+end
+assert(not item(function(row) return row.entry and row.entry.book_id=='CB_AMissing' end),'missing file was listed')
+local replaced,index=item(function(row) return row.entry and row.entry.book_id=='CB_AStale' end)
+assert(replaced and os.rename(stale,stale..'.fixture'))
+text_file(stale,'fixture')
+local previous_info,notice=host.showInfo
+host.showInfo=function(_,value) notice=value end
+select(replaced,index)
+host.showInfo=previous_info
+assert(not host.ui.document and view._shelf_popup==menu and notice==tr('The local original file is unavailable or has changed.'),
+    'replaced local file was opened or hid the original list')
+select(item(function(row) return row.text==tr('More results') end))
+local open=item(function(row) return row.entry and row.entry.book_id==id end)
+assert(open and open.text=='合成原文件本机书名','second batch did not read the locally saved title')
+select(item(function(row) return row.text==tr('Previous results') end))
+assert(not item(function(row) return row.entry and row.entry.book_id==id end),'return did not restore the first batch')
+select(item(function(row) return row.text==tr('More results') end))
+local target
+open,target=item(function(row) return row.entry and row.entry.book_id==id end)
+local account=assert(host.settings:get('account'))
+local owner=library:accountKey()
+host.settings:set('account',{user_vid='901111'})
+assert(library:accountKey()~=owner and not Original.list(host,owner),'different account could read the prior inventory')
+select(open,target)
+assert(not host.ui.document and view._shelf_popup==menu,'account switch authorized an old row')
+host.settings:set('account',account)
+host.settings:flush()
+select(open,target)
+assert(not host.ui.document,'returning to the account authorized an old row')
+browse()
+select(item(function(row) return row.text==tr('More results') end))
+select(item(function(row) return row.entry and row.entry.book_id==id end))
+local Reader=require('apps/reader/readerui')
+pump(function() return Reader.instance and Reader.instance.weread and Reader.instance.document.file==path end)
+local reader=Reader.instance
+assert(reader.document:getCurrentPage()==3,'offline downloads entry lost the previous reading page')
+assert(reader.weread._personal_original_local_only==path and not reader.weread:detectWeReadBook(),
+    'linked original gained a cloud book identity')
+assert(count==requests(),'local downloads entry made a network request')
+reader:onClose()
+print('PASS: linked originals listed and paged from downloads; no cloud archive, no requests; exact offline reader resume')

@@ -8,6 +8,7 @@ local WorkerSettings=require('weread.lib.worker_settings')
 local Link=require('weread.lib.network_link')
 local Open=require('weread.ui.cached_chapter_open')
 local Isolation=require('weread.lib.translation_record_isolation')
+local LocalExport=require('weread.lib.local_export')
 local UIManager=require('ui/uimanager')
 local _,T=require('weread.lib.plugin_util').tr,require('weread.lib.plugin_util').T
 local M={}
@@ -111,7 +112,7 @@ local function open_copy(host,o,path,result,after_open)
     if not good or not saved then failed(host);return false end
     pcall(require('weread.ui.downloaded_translations').remember,host,o,path,result,source_hash)
     if sync then sync:begin_cloud_source_navigation() end
-    host:openFile(path,function(reader)
+    LocalExport.open(host,path,function(reader)
         local next_host=reader and reader.weread
         if not next_host or not reader.document or reader.document.file~=path
             or next_host.library_db:accountKey()~=o.account or not next_host.settings:auth_scope_matches(o.scope)
@@ -237,7 +238,7 @@ function M.open_original(host,profile,expected)
             or Open.stamp(original_path)~=original_stamp then return unavailable() end
         if busy() then host:showInfo(_('The reader is busy. Please try again shortly.'));return false end
         if sync then sync:begin_cloud_source_navigation() end
-        host:openFile(original_path,function(reader)
+        LocalExport.open(host,original_path,function(reader)
             local next_host=reader and reader.weread
             local original=reader and reader.document
             if not next_host or not original or original.file~=original_path or not same_account(next_host)

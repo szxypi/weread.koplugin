@@ -38,10 +38,11 @@ function M.install()
         local settings,source
         local ok,needs_choice=pcall(function()
             settings=require('weread.lib.settings'):new()
-            source=Resolve.resolve(settings,path)
+            local library=require('weread.lib.library_db'):new(settings)
+            source=Resolve.resolve(settings,path,library)
             if not source or source.input.stamped and not source.input.legacy then return false end
             local rows=Model.freeze(source.input)
-            local account=require('weread.lib.library_db'):new(settings):accountKey()
+            local account=library:accountKey()
             local store=Store.new(settings,account)
             if not Model.preserve(store,source.input,rows) then error('startup_records_unavailable',0) end
             if not Model.matches(settings,source.book,source.article,source.input) then error('startup_source_changed',0) end

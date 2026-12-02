@@ -58,6 +58,21 @@ local function open(file)
     local value=Reader:new{dimen=Device.screen:getSize(),document=require('document/documentregistry'):openDocument(file)}
     UIManager:show(value);adopt(value)
 end
+local function saved_translations(host)
+    require('weread.ui.download_library').show(host)
+    pump(function() return host.shelf_view and not host._download_library_job end)
+    local view=assert(host.shelf_view)
+    view.on_settings()
+    local selected
+    for _,buttons in ipairs(assert(view._shelf_popup).buttons) do
+        for _,button in ipairs(buttons) do
+            if button.text==tr('Downloaded translations') then selected=button end
+        end
+    end
+    assert(selected,'downloaded translation settings entry is missing').callback()
+    pump(function() return not host._cached_chapter_open end)
+    return view._shelf_popup,view
+end
 if offline_process then
     open(copy)
     plugin.client.request=function() error('new offline process tried HTTP') end
@@ -73,6 +88,17 @@ if offline_process then
         assert(item,'new process lost the original book shortcut on the copy')
         menu:onMenuSelect(item)
         pump(function() return not plugin._cached_chapter_open end)
+    end
+    local function verify_local_close()
+        local sync=plugin.progress_sync
+        local prepare=sync.prepare_close
+        local closed=false
+        sync.prepare_close=function(self,source_position,local_only)
+            assert(local_only,'opening a saved file used the normal document close path')
+            closed=true
+            return prepare(self,source_position,local_only)
+        end
+        return function() assert(closed,'opening a saved file did not close the old reader') end
     end
     local previous=reader
     assert(reader.document:getPageCount()>3)
@@ -107,12 +133,63 @@ if offline_process then
     assert(reader.annotation.annotations[1].page==bookmark,'returning lost the original bookmark')
     assert(reader.document:getCurrentPage()>1 and not plugin.progress_sync.verified,
         'the return did not restore a corresponding paragraph or granted sync authority')
+
+    -- Exercise the download list from a real open reader with a verified local
+    -- position and a saved intent. No write is allowed by this fixture.
+    local sync=plugin.progress_sync
+    plugin.settings:set('sync',{pull_on_open=false,upload_on_close=true});plugin.settings:flush()
+    plugin.isNetworkConnected=function() return true end
+    sync.current_book_id='900001'
+    sync.local_position=assert(sync:capture_local())
+    sync.verified,sync.dirty=true,true
+    assert(sync:checkpoint_local('synthetic_saved_translation_transition'))
+    local pending=assert(plugin.settings:get_book('900001').pending_upload_position)
+    local attempts=0
+    sync.freeze_close=function() attempts=attempts+1;return {} end
+    sync._upload_snapshot=function() attempts=attempts+1;return false end
+    local from_reader=assert(saved_translations(plugin), 'saved translations did not open from the reader')
+    previous=reader
+    sync.uploading=true
+    from_reader:onMenuSelect(assert(from_reader.item_table[1]))
+    pump(function() return not plugin._cached_chapter_open end)
+    local busy=UIManager:getTopmostVisibleWidget()
+    assert(Reader.instance==previous and busy.text==tr('The reader is busy. Please try again shortly.'),
+        'opening a saved translation interrupted a running sync')
+    UIManager:close(busy);sync.uploading=false
+    local verified_close=verify_local_close()
+    from_reader:onMenuSelect(assert(from_reader.item_table[1]))
+    pump(function() return Reader.instance and Reader.instance~=previous and Reader.instance.document.file==copy end)
+    verified_close()
+    adopt(Reader.instance)
+    assert(attempts==0,'opening saved translation from the reader prepared or attempted a close upload')
+    local function check_pending()
+        local persisted=plugin.settings:get_book('900001')
+        local kept=assert(persisted.pending_upload_position)
+        local check=require('weread.lib.progress_readback')
+        assert(check.same_wire_position(kept,pending) and kept.percent==pending.percent
+            and (not pending.source_position or check.same_intent(kept,pending))
+            and persisted.pending_upload_account==plugin.library_db:accountKey(),
+            'switching original and translated files lost the original pending position')
+    end
+    check_pending()
+
+    verified_close=verify_local_close()
+    previous=reader;back()
+    pump(function() return Reader.instance and Reader.instance~=previous and Reader.instance.document.file==path end)
+    verified_close()
+    adopt(Reader.instance)
+    check_pending()
+    plugin.settings:set('sync',{pull_on_open=false,upload_on_close=false});plugin.settings:flush()
+
     local entry
     menu,entry=language_item('Open saved translated copy')
     assert(entry,'new process lost translated shortcut')
+    verified_close=verify_local_close()
     previous=reader;menu:onMenuSelect(entry)
     pump(function() return Reader.instance and Reader.instance~=previous and Reader.instance.document.file==copy end)
+    verified_close()
     adopt(Reader.instance);assert(plugin._translation_mode=='bilingual' and not plugin.progress_sync.verified)
+    check_pending()
     assert(bytes(path)==original,'offline process changed original EPUB')
     reader.rolling:onGotoPage(3)
     local copy_page=doc:getCurrentPage()
@@ -126,22 +203,7 @@ if offline_process then
     local calls=0
     require('weread.lib.client').request=function() calls=calls+1;error('downloaded translation used HTTP') end
     local popup=require('weread.ui.shelf_popup')
-    local function saved_translations()
-        require('weread.ui.download_library').show(shelf)
-        pump(function() return shelf.shelf_view and not shelf._download_library_job end)
-        local view=assert(shelf.shelf_view)
-        view.on_settings()
-        local selected
-        for _,buttons in ipairs(assert(view._shelf_popup).buttons) do
-            for _,button in ipairs(buttons) do
-                if button.text==tr('Downloaded translations') then selected=button end
-            end
-        end
-        assert(selected,'downloaded translation settings entry is missing').callback()
-        pump(function() return not shelf._cached_chapter_open end)
-        return view._shelf_popup,view
-    end
-    local chooser,view=saved_translations()
+    local chooser,view=saved_translations(shelf)
     assert(chooser and chooser.title==tr('Downloaded translations') and #chooser.item_table==1,
         'no registered saved translation after restart')
     local choice=chooser.item_table[1]
@@ -150,7 +212,7 @@ if offline_process then
     chooser:onMenuSelect(choice)
     assert(not shelf._cached_chapter_open,'old translation list could open across accounts')
     popup.close(view)
-    local foreign_list=saved_translations()
+    local foreign_list=saved_translations(shelf)
     assert(not foreign_list,'foreign account obtained the saved translation list')
     while UIManager:getTopmostVisibleWidget()~=file_manager.instance do
         UIManager:close(assert(UIManager:getTopmostVisibleWidget()))
@@ -175,7 +237,7 @@ if offline_process then
     for n=1,80 do register(('find-translation-%03d'):format(n),'资料 ＡＲＣＨ '..n,archive) end
     register('find-translation-missing','资料 ＡＲＣＨ 缺失')
     register('find-translation-corrupt','资料 ＡＲＣＨ 损坏',('x'):rep(#archive))
-    chooser,view=saved_translations()
+    chooser,view=saved_translations(shelf)
     local function choose(index)
         local target_page=chooser:getPageNumber(index)
         if chooser.page~=target_page then chooser:onGotoPage(target_page) end
@@ -252,7 +314,7 @@ if offline_process then
     assert(os.rename(moved_copy,copy))
     popup.close(view)
     assert(os.rename(path,moved))
-    chooser=saved_translations()
+    chooser=saved_translations(shelf)
     search(filename..' 900001')
     pump(function() return not shelf._cached_chapter_open end)
     chooser:onMenuSelect(assert(chooser.item_table[1]))
@@ -265,10 +327,12 @@ if offline_process then
     local out=assert(io.open(evidence..'/translation-fetch-offline.json','w'));out:write(require('json').encode{result='PASS',new_process=true,
         original_bookmark_preserved=true,translated_copy_opened=true,bilingual_mode_retained=true,network_requests=0,
         return_from_copy=true,missing_or_changed_original_preserved_page=true,foreign_account_excluded=true,
-        downloaded_translation_selection=true,downloaded_translation_search=true,copy_read_without_original=true});out:close()
+        downloaded_translation_selection=true,downloaded_translation_search=true,copy_read_without_original=true,
+        local_handoffs=true,original_pending_position_preserved=true,close_upload_attempts=attempts,busy_sync_preserved=true});out:close()
     reader:onClose(false);print('PASS: new-process offline translation return, position, bookmark, and account guard');return
 end
 open(path)
+assert(plugin.library_db:putChapters('900001',{chapter}))
 reader.bookmark:onToggleBookmark();bookmark=assert(reader.annotation.annotations[1]).page
 local native_read=doc.getDocumentFileContent
 doc.getDocumentFileContent=function(self,name) assert(tonumber(ffi.C.getpid())==parent,'translation child used inherited reader');return native_read(self,name) end

@@ -38,6 +38,10 @@ def main():
                 result=subprocess.run(['./luajit',str(REPO/'spec/koreader/personal_upload_smoke.lua')],cwd=runtime,
                     env=env|{'WEREAD_REOPEN_PERSONAL_ORIGINAL':'1'},stdout=out,stderr=subprocess.STDOUT,timeout=60)
             if result.returncode:print(log.read_text());raise SystemExit(result.returncode)
+            with log.open('a') as out:
+                result=subprocess.run(['./luajit',str(REPO/'spec/koreader/downloaded_originals_probe.lua')],cwd=runtime,
+                    env=env,stdout=out,stderr=subprocess.STDOUT,timeout=90)
+            if result.returncode:print(log.read_text());raise SystemExit(result.returncode)
             with original.open('rb') as stream:
                 assert hashlib.file_digest(stream,'sha256').digest()==original_hash
             if a.original_epub:

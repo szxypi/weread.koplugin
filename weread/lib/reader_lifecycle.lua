@@ -195,7 +195,7 @@ function M:onReaderReady()
     self._prefetch_auth_attempts=nil
     local local_file=self.ui and self.ui.document and self.ui.document.file
     if self._personal_original_local_only~=local_file then
-        self._personal_original_local_only=require('weread.lib.personal_original').take(local_file) and local_file or nil
+        self._personal_original_local_only=require('weread.lib.personal_original').reader_path(self,self.ui and self.ui.document)
     end
     if self.client and self.native_renewal then self.client._native_renewal=self.native_renewal end
     local review=package.loaded['weread.ui.native_position_review'];if review then review.cancel(self) end

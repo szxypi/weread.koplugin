@@ -55,15 +55,14 @@ function WeReadPlugin:init()
     math.randomseed(os.time())
     self.settings = Settings:new()
     local initial_document=self.ui.document
-    local original=package.loaded['weread.lib.personal_original']
-    if initial_document and original and original.take(initial_document.file) then
-        self._personal_original_local_only=initial_document.file
-    end
     if require('device'):isKindle() then
         require('weread.lib.excerpt_firewall').cleanup(self.settings.data_dir)
     end
     self.external_annotations_db = ExternalAnnotationsDB:new(self.settings)
     self.library_db = LibraryDB:new(self.settings)
+    if initial_document then
+        self._personal_original_local_only=require('weread.lib.personal_original').reader_path(self,initial_document)
+    end
     self.readtime_coverage = ReadtimeCoverage:new(self.settings.data_dir)
     self.readtime_coverage:initialize()
     self.offline_time = OfflineTime:new{

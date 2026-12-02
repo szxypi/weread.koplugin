@@ -42,7 +42,7 @@ local function protect(scope, path)
     local ok, good = pcall(function()
         local host = scope.host
         if not valid(host) or account(host)~=scope.account then return false end
-        local source = Resolve.resolve(host.settings, path)
+        local source = Resolve.resolve(host.settings, path, host.library_db)
         if not source or source.input.stamped and not source.input.legacy then return true end
         local rows = Model.freeze(source.input)
         local store = Store.new(host.settings, scope.account)

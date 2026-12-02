@@ -2,6 +2,7 @@
 local Store=require('weread.lib.translation_saved_copies')
 local Fetch=require('weread.lib.translation_fetch')
 local Isolation=require('weread.lib.translation_record_isolation')
+local LocalExport=require('weread.lib.local_export')
 local Open=require('weread.ui.cached_chapter_open')
 local Popup=require('weread.ui.shelf_popup')
 local Protocol=require('weread.lib.protocol')
@@ -79,8 +80,13 @@ local function unavailable(host)
     host:showInfo(_('The saved translated copy is unavailable or has changed.'))
 end
 
-local function open_verified(host,account,copy,context_current)
+local function open_verified(host,account,scope,copy,context_current)
     if not context_current() then return end
+    local sync=host.progress_sync
+    if sync and (sync.uploading or sync.pulling) or host.read_report and host.read_report.job then
+        host:showInfo(_('The reader is busy. Please try again shortly.'))
+        return
+    end
     local pref=require('docsettings'):open(copy.path)
     local changed=false
     if not pref:has('weread_translation') then
@@ -99,10 +105,11 @@ local function open_verified(host,account,copy,context_current)
     if not context_current() or Open.stamp(copy.path)~=copy.stamp then
         unavailable(host);return
     end
-    host:openFile(copy.path,function(reader)
+    LocalExport.open(host,copy.path,function(reader)
         local next_host=reader and reader.weread
         local doc=reader and reader.document
         if not next_host or not doc or doc.file~=copy.path or next_host.library_db:accountKey()~=account
+            or not next_host.settings:auth_scope_matches(scope)
             or not Open.matches_opened_file(copy.path,copy.stamp)
             or require('weread.lib.book_file_identity').read_document(doc,copy.book_id).file_id~=copy.file_id then return end
         if next_host.progress_sync then next_host.progress_sync:begin_cloud_source_navigation() end
@@ -172,7 +179,7 @@ function M.open(host,view,current)
                 work(menu,ready,function() return selection(host,account,copy) end,function(found)
                     if type(found)~='table' or type(found.path)~='string' or type(found.stamp)~='string'
                         or Open.stamp(found.path)~=found.stamp then unavailable(host);return end
-                    open_verified(host,account,found,ready)
+                    open_verified(host,account,scope,found,ready)
                 end)
             end,
         })

@@ -55,7 +55,7 @@ function M.attach(host)
         M.cancel(owner);local token=requests[ui]
         local provider=args[1]
         if provider and (provider.order or provider.provider~='crengine') then return delegate(original,ui,path,args) end
-        local ok,source=pcall(Resolve.resolve,owner.settings,path)
+        local ok,source=pcall(Resolve.resolve,owner.settings,path,owner.library_db)
         if not ok then
             owner:showInfo(Util.tr('The saved article changed or is unavailable. Reopen its article list and try again.'))
             return false

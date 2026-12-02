@@ -40,8 +40,8 @@ local function open_epub_original(host,reopen)
     host.isNetworkOnline=host.isNetworkConnected
     host:closeWeReadUI()
     local count=requests()
-    host:showBookMenu(book)
     if not reopen then
+        host:showBookMenu(book)
         menu_action('Choose or change local original')()
         local chooser=assert(host._personal_original_attach.chooser)
         chooser:onMenuHold({path=path});assert(chooser.button_dialog).buttons[1][2].callback()
@@ -58,25 +58,36 @@ local function open_epub_original(host,reopen)
     local Updater=require('weread.ui.updater')
     local update=Updater.schedule_auto_check
     Updater.schedule_auto_check=function() error('linked local EPUB scheduled an update check') end
-    menu_action('Read original file (local only, no cloud sync)')()
+    if reopen then host:openFile(path)
+    else menu_action('Read original file (local only, no cloud sync)')() end
     local Reader=require('apps/reader/readerui')
-    pump(function() return Reader.instance and Reader.instance.document and Reader.instance.document.file==path end)
-    Updater.schedule_auto_check=update
-    local reader=Reader.instance;local active=assert(reader.weread)
-    assert(active._personal_original_local_only==path and not active:detectWeReadBook()
-        and not active.read_report.task and not active._startup_shelf_sync,'local EPUB gained cloud background work')
+    local function opened(previous)
+        pump(function()
+            return Reader.instance and Reader.instance~=previous and Reader.instance.document and Reader.instance.document.file==path
+        end)
+        local reader=Reader.instance;local active=assert(reader.weread)
+        assert(active._personal_original_local_only==path and not active:detectWeReadBook()
+            and not active.read_report.task and not active._startup_shelf_sync,'local EPUB gained cloud background work')
+        return reader
+    end
+    local reader=opened()
     assert(reader.document:getPageCount()>3,'local EPUB did not paginate')
     if reopen then
         assert(reader.document:getCurrentPage()==3,'fresh process did not restore the local page')
     else
         reader.rolling:onGotoPage(3)
         assert(reader.document:getCurrentPage()==3,'original did not enter the native third page')
+        reader:reloadDocument()
+        reader=opened(reader)
+        assert(reader.document:getCurrentPage()==3,'native reload did not preserve the original page')
     end
+    Updater.schedule_auto_check=update
+    local active=reader.weread
     active.settings:set('read_report',before);active.settings:flush()
     reader:onClose()
     assert(count==requests(),'opening the local original made a network request')
-    print(reopen and 'PASS: linked local EPUB reopened in a fresh offline ReaderUI at its saved page'
-        or 'PASS: linked local EPUB opened from book details; native paging and no network requests')
+    print(reopen and 'PASS: linked local EPUB reopened from the file manager in a fresh offline ReaderUI at its saved page'
+        or 'PASS: linked local EPUB opened from book details; native paging and reload with no network requests')
 end
 if os.getenv('WEREAD_REOPEN_PERSONAL_ORIGINAL')=='1' then open_epub_original(plugin,true);return end
 local login=require('weread.lib.qr_login'):new({},plugin.client,plugin.settings);login.login_cookies={wr_fp='1234567890'}

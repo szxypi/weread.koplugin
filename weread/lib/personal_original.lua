@@ -4,10 +4,11 @@ local Model=require('weread.lib.personal_upload')
 local Read=require('weread.lib.read_access')
 local Content=require('weread.lib.content')
 local M={}
+local reader_setting='weread_local_original'
 local pending
-function M.arm(path)
+function M.arm(path,id,account)
     if type(path)~='string' or path=='' then return false end
-    pending={path=path,started=os.time()};return true
+    pending={path=path,started=os.time(),id=id,account=account};return true
 end
 function M.disarm(path)
     if pending and pending.path==path then pending=nil end
@@ -18,7 +19,7 @@ function M.take(path)
     local age=os.time()-value.started
     if age<0 or age>30 then pending=nil;return false end
     if value.path~=path then return false end
-    pending=nil;return true
+    pending=nil;return true,value.id,value.account
 end
 local function key(id)
     id=Read.display_book_id(id)
@@ -102,9 +103,64 @@ function M.resolve(host,id,expected)
         or account~=owner(host) then return nil end
     return data.path
 end
-function M.open(host,path)
-    if not M.arm(path) then return end
+function M.reader_path(host,document)
+    local path=document and document.file
+    if type(path)~='string' or path=='' then return end
+    local prefs=host.ui and host.ui.doc_settings
+    local armed,id,account=M.take(path)
+    if armed then
+        if prefs and id and account and account==owner(host) then
+            prefs:saveSetting(reader_setting,{book_id=id,account=account})
+        end
+        return path
+    end
+    local hint=prefs and prefs:readSetting(reader_setting)
+    if type(hint)=='table' and type(hint.account)=='string' and hint.account==owner(host)
+        and type(hint.book_id)=='string' and M.resolve(host,hint.book_id)==path then return path end
+end
+function M.open(host,path,id)
+    local account=owner(host)
+    if not M.arm(path,key(id) and id or nil,account) then return end
     local opened,err=pcall(require('weread.lib.local_export').open,host,path)
     if not opened then M.disarm(path);error(err,0) end
 end
+function M.list(host,account,after)
+    if not account or account~=owner(host) or after and not key(after) then return end
+    local prefix='personal_original_pdf:'
+    local last='personal_original_pdf;'
+    local library,settings=host.library_db,host.settings
+    local books=settings:get('books',{})
+    -- Reuse the path rules without reloading per-book metadata for each row.
+    local routing={cache_dir=settings.cache_dir,get=function() return books end}
+    local items,limit={},20
+    local ok=library:visitProfileStateRange(account,after and key(after) or prefix,last,function(name,record)
+        local id=name:sub(#prefix+1)
+        if key(id)~=name or type(record.identity)~='table' or not M.local_only_path(routing,record.path) then return end
+        local captured,file=pcall(Model.capture,record.path)
+        if not captured or not file or not same_original(record,file) then return end
+        local identity=record.identity
+        items[#items+1]={book_id=id,name=file.name,record={path=record.path,identity={
+            mode=identity.mode,dev=identity.dev,ino=identity.ino,size=identity.size,modification=identity.modification,
+        }}}
+        return #items<=limit
+    end)
+    if not ok or account~=owner(host) then return end
+    local next_page
+    if #items>limit then next_page=items[limit].book_id;items[limit+1]=nil end
+    local ids={}
+    for i,item in ipairs(items) do ids[i]=item.book_id end
+    local titles=library:getBookTitles(ids)
+    local Text=require('weread.lib.utf8_text')
+    for _,item in ipairs(items) do
+        local title=titles[item.book_id]
+        if not Text.valid(title,1024) then
+            local saved=Read.cached_key(books,item.book_id)
+            title=saved and saved.title
+        end
+        if Text.valid(title,1024) then item.title=title end
+    end
+    if account~=owner(host) then return end
+    return {items=items,after=next_page}
+end
+
 return M

@@ -1,6 +1,8 @@
 -- Browse verified local article copies from an open public-account document.
+local Access = require('weread.lib.read_access')
 local CacheOpen = require('weread.ui.cached_chapter_open')
 local Content = require('weread.lib.content')
+local Downloads = require('weread.lib.mp_saved_article_store')
 local Identity = require('weread.lib.mp_cache_identity')
 local Protocol = require('weread.lib.protocol')
 local UIManager = require('ui/uimanager')
@@ -25,12 +27,6 @@ local function reader_guard(host, ui, document, file)
         if auth then return settings:auth_scope_matches(auth) end
         return not settings.get_auth_scope or not settings:get_auth_scope() and not settings:get_auth_scope(true)
     end
-end
-
-local function owns_file(settings, book, id, file)
-    if type(book) ~= 'table' or (book.book_id or book.bookId) ~= id then return false end
-    local root = Content.book_resolved_dir(settings, id, book):gsub('/+$', '') .. '/'
-    return file:sub(1, #root) == root
 end
 
 function M.cached_copy(settings, book, article, index, key, exact_path)
@@ -69,28 +65,58 @@ function M.open_and_remember(host, book, article, path)
     end)
 end
 
-local function verified_copies(settings, book, articles)
-    local copies, seen = {}, {}
-    for index, article in ipairs(articles) do
-        local key = Identity.key(book, article)
-        if key and not seen[key] then
-            local ok, copy = pcall(M.cached_copy, settings, book, article, index, key)
-            if ok and copy then
-                seen[key] = true
-                copies[#copies + 1] = copy
+local function verified_copies(host, id, file, owner, expected)
+    local settings = host.settings
+    local book, conflict = Access.load_cached_book(settings, id)
+    if conflict then return end
+    book = book or {book_id=id}
+    local dir = Content.book_resolved_dir(settings, id, book):gsub('/+$', '')
+    if (book.book_id or book.bookId) ~= id or file:sub(1, #dir + 1) ~= dir..'/' then return end
+
+    local catalog = book.mp_articles
+    if book._library_account_key and book._library_account_key ~= owner
+        or type(catalog) ~= 'table' or #catalog > Identity.MAX_CATALOG then catalog = nil end
+    local requested_key = expected and expected.reason ~= 'legacy' and expected.key
+    local groups = owner and Downloads.candidates(host.library_db, owner, id, requested_key)
+    local saved = groups and groups[id]
+    local registered = saved and saved.articles or {}
+    local result = {book={book_id=id, title=book.title or saved and saved.title, cache_dir=dir}, articles={}}
+    local seen, registered_paths = {}, nil
+    local function legacy_unambiguous(copy, key)
+        if not registered_paths then
+            registered_paths = {}
+            for _, article in ipairs(registered) do
+                local path = Content.mp_article_legacy_path(settings, book, article)
+                local registered_key = Identity.key(book, article)
+                local previous = registered_paths[path]
+                registered_paths[path] = (previous == nil or previous == registered_key) and registered_key or false
+            end
+        end
+        local path = copy.path:gsub('%.epub$', '.html')
+        return registered_paths[path] == nil or registered_paths[path] == key
+    end
+
+    local function append(articles, allow_legacy)
+        for index, article in ipairs(articles or {}) do
+            local key = Identity.key(book, article)
+            if key and not seen[key] and (not expected or key == expected.key) then
+                local ok, copy = pcall(M.cached_copy, settings, book, article, index, key)
+                if ok and copy and (copy.reason ~= 'legacy' or allow_legacy and legacy_unambiguous(copy, key))
+                    and (not expected or copy.path == expected.path and copy.stamp == expected.stamp) then
+                    seen[key] = true
+                    local selected = {title=type(article.title) == 'string' and article.title or nil,
+                        createTime=tonumber(article.createTime)}
+                    if expected then
+                        selected.reviewId, selected.originalId, selected.bookId = article.reviewId, article.originalId, article.bookId
+                    end
+                    result.articles[#result.articles + 1] = {copy=copy, article=selected}
+                    if expected then return true end
+                end
             end
         end
     end
-    return copies
-end
-
-local function current_copy(host, id, file, proof)
-    local articles, book = host:getCachedMPArticles(id)
-    if not owns_file(host.settings, book, id, file) or type(articles) ~= 'table' then return end
-    local article = articles[proof.index]
-    if Identity.key(book, article) ~= proof.key then return end
-    local path = Content.mp_article_cached_path(host.settings, book, article)
-    if path == proof.path and CacheOpen.stamp(path) == proof.stamp then return book, article end
+    if not append(catalog, true) then append(registered, false) end
+    return result
 end
 
 local function show_changed(host)
@@ -104,50 +130,51 @@ function M.open(host, id)
     if not Protocol.is_mp_book(id) or type(file) ~= 'string' or host._weread_suspended then return false end
     local reader_current = reader_guard(host, ui, document, file)
     local epoch = host.discovery_epoch
-    local function current() return reader_current() and host.discovery_epoch == epoch end
+    local owner = account(host)
+    local root = host.settings.cache_dir
+    local function current()
+        return reader_current() and host.settings.cache_dir == root and host.discovery_epoch == epoch
+    end
     if not current() then return false end
 
-    local articles, book = host:getCachedMPArticles(id)
-    local settings = host.settings
-    if type(articles) ~= 'table' or #articles == 0 or #articles > Identity.MAX_CATALOG
-        or not owns_file(settings, book, id, file) then
-        host:showInfo(_('No downloaded articles.'))
-        return true
-    end
-
     local before = host._mp_article_list_view
+    local options = { message = _('Checking downloaded articles…\nTap or press a key to cancel.') }
     return CacheOpen.start(host, document, function()
         return current() and host._mp_article_list_view == before
     end, function()
-        return verified_copies(settings, book, articles)
+        return verified_copies(host, id, file, owner)
     end, function(result)
-        if type(result) ~= 'table' then return show_changed(host) end
+        if type(result) ~= 'table' or type(result.articles) ~= 'table' then return show_changed(host) end
         local rows, saved = {}, {}
-        for _, proof in ipairs(result) do
-            local article = articles[proof.index]
-            if article and proof.key == Identity.key(book, article) then
-                rows[#rows + 1] = article
-                saved[article] = proof
-            end
+        for _, row in ipairs(result.articles) do
+            rows[#rows + 1] = row.article
+            saved[row.article] = row.copy
         end
         if #rows == 0 then return host:showInfo(_('No downloaded articles.')) end
-        host:showMPArticleList(book, rows, {
+        host:showMPArticleList(result.book, rows, {
             current = current,
             saved = saved,
             open = function(proof, menu)
-                if not current() or host._mp_article_list_view ~= menu then return end
-                local ok, fresh, article = pcall(current_copy, host, id, file, proof)
-                if not ok or not fresh then return show_changed(host) end
-                if proof.path == file then return UIManager:close(menu) end
-                -- Recovery keeps its own menu/epoch guard across the handoff.
-                -- The external guard follows the original reader and login.
-                return require('weread.ui.mp_record_recovery').open(host, fresh, article, proof.path, {
-                    context_valid = reader_current,
-                })
+                local items = menu.item_table
+                local function selected()
+                    return current() and host._mp_article_list_view == menu and menu.item_table == items
+                end
+                if not selected() or host.busy_message then return end
+                return CacheOpen.start(host, menu, selected, function()
+                    return verified_copies(host, id, file, owner, proof)
+                end, function(fresh)
+                    local row = type(fresh) == 'table' and type(fresh.articles) == 'table' and fresh.articles[1]
+                    if not row or CacheOpen.stamp(proof.path) ~= proof.stamp then return show_changed(host) end
+                    if proof.path == file then return UIManager:close(menu) end
+                    -- Recovery keeps its own menu/epoch guard across the handoff.
+                    return require('weread.ui.mp_record_recovery').open(host, fresh.book, row.article, proof.path, {
+                        context_valid = function() return reader_current() and host.settings.cache_dir == root end,
+                    })
+                end, options)
             end,
         })
         return true
-    end, { message = _('Checking downloaded articles…\nTap or press a key to cancel.') })
+    end, options)
 end
 
 return M

@@ -842,6 +842,11 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
                 Popup.close(view)
                 require('weread.ui.downloaded_translations').open(host,view,current)
             end}}
+            buttons[#buttons+1]={{text=_('Linked local originals'),callback=function()
+                if not current() or not Popup.current(view,dialog) then return end
+                Popup.close(view)
+                require('weread.ui.downloaded_originals').open(host,view,current)
+            end}}
             dialog = require('ui/widget/buttondialog'):new{title=_('Filter by download type'),buttons=buttons}
             Popup.show(view,dialog)
         end,

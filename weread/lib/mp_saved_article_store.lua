@@ -65,9 +65,10 @@ function M.record(library,account,book,article,published_key)
     return ok
 end
 
-function M.list(library,account,id)
+function M.list(library,account,id,key)
     if not account or library:accountKey()~=account then return end
     if id and not Accounts.is_account(id) then return end
+    if key and (not id or type(key)~='string' or #key~=64 or not key:match('^[a-f0-9]+$')) then return end
     local db=library:openRead()
     if not db then
         local path=library:databasePath()
@@ -81,8 +82,9 @@ function M.list(library,account,id)
     local ok,groups=pcall(function()
         if not db:rowexec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='saved_mp_articles'") then return {} end
         stmt=db:prepare([[SELECT cache_key,book_id,book_title,review_id,original_id,source_id,title,date
-            FROM saved_mp_articles]]..(id and ' WHERE book_id=?' or '')..' ORDER BY rowid DESC')
-        if id then stmt:bind(id) end
+            FROM saved_mp_articles]]..(id and ' WHERE book_id=?' or '')..(key and ' AND cache_key=?' or '')
+            ..' ORDER BY rowid DESC')
+        if key then stmt:bind(id,key) elseif id then stmt:bind(id) end
         local result={}
         local row=stmt:step()
         while row do
@@ -100,6 +102,26 @@ function M.list(library,account,id)
     if stmt then pcall(stmt.close,stmt) end
     pcall(db.close,db)
     if ok and library:accountKey()==account then return groups end
+end
+
+-- Exact imported links can identify a saved article even before a download
+-- was registered. Callers still have to verify its on-disk identity marker.
+function M.candidates(library,account,id,key)
+    local groups=M.list(library,account,id,key)
+    if not groups or key and groups[id] then return groups end
+    local imports=require('weread.lib.mp_link_store').list_saved(library,account)
+    if not imports then return end
+    for _,row in ipairs(imports) do
+        if not id or id==row.book_id then
+            local article={bookId=row.book_id,reviewId=row.review_id,title=row.title}
+            if not key or Identity.key({book_id=row.book_id},article)==key then
+                local group=groups[row.book_id] or {articles={}}
+                groups[row.book_id]=group
+                group.articles[#group.articles+1]=article
+            end
+        end
+    end
+    return groups
 end
 
 return M

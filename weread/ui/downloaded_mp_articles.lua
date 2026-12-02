@@ -2,7 +2,6 @@
 local Access=require('weread.lib.read_access')
 local Accounts=require('weread.lib.shelf_membership_write')
 local Identity=require('weread.lib.mp_cache_identity')
-local Imports=require('weread.lib.mp_link_store')
 local Downloads=require('weread.lib.mp_saved_article_store')
 local Search=require('weread.lib.shelf_search')
 local Text=require('weread.lib.utf8_text')
@@ -13,21 +12,6 @@ local Popup=require('weread.ui.shelf_popup')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local SEARCH_RESULTS_PER_BATCH=60
-
-local function registered_by_book(host,account,id)
-    local result=Downloads.list(host.library_db,account,id)
-    local imports=Imports.list_saved(host.library_db,account)
-    if not result or not imports then return end
-    for _,row in ipairs(imports) do
-        if not id or id==row.book_id then
-            local group=result[row.book_id] or {articles={}}
-            result[row.book_id]=group
-            local articles=group.articles
-            articles[#articles+1]={bookId=row.book_id,reviewId=row.review_id,title=row.title}
-        end
-    end
-    return result
-end
 
 local function title(value)
     if Text.valid(value,4096) then return value end
@@ -98,7 +82,7 @@ local function account_ids(host,registered)
 end
 
 local function groups(host,account)
-    local registered=registered_by_book(host,account)
+    local registered=Downloads.candidates(host.library_db,account)
     if not registered then return end
     local entries={}
     for id in pairs(account_ids(host,registered)) do
@@ -121,7 +105,7 @@ local function groups(host,account)
 end
 
 local function search(host,account,keyword,cursor)
-    local registered=registered_by_book(host,account)
+    local registered=Downloads.candidates(host.library_db,account)
     if not registered then return end
     local ids={}
     for id in pairs(account_ids(host,registered)) do
@@ -236,7 +220,7 @@ function M.open(host,view,current)
         })
     end
     local function check(id,first,wanted)
-        local registered=registered_by_book(host,account,id)
+        local registered=Downloads.candidates(host.library_db,account,id)
         if registered then return inspect(host,account,id,registered[id],first,wanted) end
     end
     local chooser

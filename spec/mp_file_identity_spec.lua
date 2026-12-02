@@ -8,6 +8,10 @@ package.preload['weread.lib.mp_record_recovery']=function() return {capture=func
     if state.invalid then error('unavailable') end
     state.captured={book=book,article=article,path=path};return {path=path}
 end} end
+package.preload['weread.lib.mp_saved_article_store']=function() return {candidates=function(_library,account,id,key)
+    state.lookup={account,id,key}
+    return state.registered and {[id]={articles={state.registered}}} or {}
+end} end
 local Resolve=require('weread.lib.mp_file_identity')
 local Identity=require('weread.lib.mp_cache_identity')
 local checks=0
@@ -24,7 +28,8 @@ local function fixture()
 end
 local settings=fixture();local book,article
 for _i,path in ipairs({'/local/file.epub','/cache/local/book.epub','/cache/one-other/旧文章.html','/cache/one/a.txt'}) do
-    expect(Resolve.resolve(settings,path)==nil and #state.loaded==0 and not state.captured,'unrelated file hydrated an article collection')
+    expect(Resolve.resolve(settings,path,{accountKey=function() error('unrelated file checked MP account') end})==nil
+        and #state.loaded==0 and not state.captured,'unrelated file hydrated an article collection')
 end
 for _i,ext in ipairs({'html','epub'}) do
     settings,book,article=fixture();local path=book.cache_dir..'/'..article.title..'.'..ext
@@ -56,6 +61,23 @@ for _i,change in ipairs({'same_title','overlap','invalid_id','missing_book','for
 end
 settings,book=fixture();book.mp_articles=nil
 expect(not pcall(Resolve.resolve,settings,'/cache/one/mp-articles/'..key..'/article.html'),'unknown managed owner was opened')
+local scope, library={}, {accountKey=function() return 'current-account' end}
+settings.get_auth_scope=function() return scope end
+settings.auth_scope_matches=function(_self,value) return state.current and value==scope end
+state.current=true
+state.registered={reviewId='registered', title='已登记文章'}
+local retained_key=Identity.key(book,state.registered)
+local retained=book.cache_dir..'/mp-articles/'..retained_key..'/article.html'
+expect(Resolve.resolve(settings,retained,library).article==state.registered
+    and state.lookup[1]=='current-account' and state.lookup[2]==book.book_id and state.lookup[3]==retained_key,
+    'catalog-free managed opening did not check the exact current-account registration')
+state.lookup=nil
+expect(Resolve.resolve(settings,book.cache_dir..'/已登记文章.html',library)==nil and not state.lookup,
+    'registration was used to guess an old title-based file')
+expect(not pcall(Resolve.resolve,settings,book.cache_dir..'/mp-articles/'..key..'/article.html',library),
+    'a registration for a different managed key was accepted')
+state.current=false
+expect(not pcall(Resolve.resolve,settings,retained,library),'stale account opened the registered file')
 settings,book=fixture();state.indexes.MP_WXS_1.cache_dir='/cache/one/..';book.cache_dir='/cache/one/..'
 expect(not pcall(Resolve.resolve,settings,'/cache/one/../旧文章.html'),'noncanonical cache path accepted')
 settings=fixture();local maximum=Resolve.MAX_BOOKS;Resolve.MAX_BOOKS=1

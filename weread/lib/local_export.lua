@@ -18,10 +18,10 @@ function M.kind(settings,path)
     if kind=='notes' or kind=='articles' then return kind end
 end
 
-function M.open(host,path)
+function M.open(host,path,after_open)
     -- ReaderUI closes the outgoing document synchronously in switchDocument.
     host._local_export_departing_document=host.ui and host.ui.document
-    local ok,err=pcall(host.openFile,host,path)
+    local ok,err=pcall(host.openFile,host,path,after_open)
     host._local_export_departing_document=nil
     if not ok then error(err,0) end
 end
