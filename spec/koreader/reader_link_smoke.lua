@@ -27,6 +27,10 @@ return function(plugin,count,flush_tasks,home,pump,active)
         error('native menu item missing: '..label)
     end
     local function choose(widget,label) widget:onMenuSelect(row(widget,label)) end
+    local function await_list()
+        pump(function() return not plugin._reader_link_list_job end)
+        return assert(plugin._reader_link_menu)
+    end
     local function close_info()
         local widget=UIManager:getTopmostVisibleWidget()
         if widget and widget~=plugin._book_detail_view and widget~=plugin.ui
@@ -49,7 +53,7 @@ return function(plugin,count,flush_tasks,home,pump,active)
     for _,item in ipairs(plugin:getMainMenuItems()) do if item.text==tr('Imported books') then entry=item end end
     assert(entry and not entry.keep_menu_open,'imported-book menu entry missing')
     entry.callback()
-    choose(assert(plugin._reader_link_menu),'Import reader link')
+    choose(await_list(),'Import reader link')
     local input=assert(plugin._reader_link_input)
     local pasted=Protocol.reader_url(id,'2')..'?wvid=discarded#discarded'
     input:setInputText(pasted)
@@ -98,14 +102,14 @@ return function(plugin,count,flush_tasks,home,pump,active)
     local reopened=Store:new(Library:new(Settings:new()),client)
     assert(reopened:find(url).metadata.bookId==id,'import did not survive a fresh settings/database instance')
     connected=false
-    plugin:showImportedBooks();choose(plugin._reader_link_menu,saved.metadata.title)
+    plugin:showImportedBooks();choose(await_list(),saved.metadata.title)
     choose(plugin._reader_link_actions,'Open book')
     assert(plugin._book_detail_view and count('/web/reader/'..Protocol.e(id))==before+1,'offline reopen fetched the reader')
     plugin:closeWeReadUI();connected=true
 
     -- Disconnecting during refresh restores the original actions and the saved entry.
     local imported_at=store:get(id).imported_at
-    plugin:showImportedBooks();choose(plugin._reader_link_menu,saved.metadata.title)
+    plugin:showImportedBooks();choose(await_list(),saved.metadata.title)
     control{match=route,times=0,delay=1.2}
     choose(plugin._reader_link_actions,'Refresh imported book')
     pump(function() return active(route) end)
@@ -142,16 +146,25 @@ return function(plugin,count,flush_tasks,home,pump,active)
     settings:set('cookies',cookies);settings:flush()
     pump(function() return not plugin.reader_link_context end)
     assert(store:get(id).imported_at==imported_at and not plugin._book_detail_view,'changed cookie accepted import result')
-    assert(require('weread.ui.reader_link').start(plugin,url,true));plugin:onSuspend()
+    local suspend_reads=count(route)
+    assert(require('weread.ui.reader_link').start(plugin,url,true))
+    pump(function() return active(route) end)
+    pid=assert(plugin.reader_link_worker.job).pid
+    plugin:onSuspend()
     assert(not plugin.reader_link_context and not plugin.reader_link_worker.job,'suspend retained import')
+    pump(function() return require('ffi/util').isSubProcessDone(pid) and count(route)==suspend_reads+1 end)
     plugin:onResume();control{match='',times=0,delay=0}
 
     -- Import list is account-local, bounded and independent of cloud shelf state.
     local account=settings:get('account')
     control{match='/web/reader/',times=0,delay=0.4}
+    local account_reads=count(route)
     assert(require('weread.ui.reader_link').start(plugin,url,true))
+    pump(function() return active(route) end)
+    pid=assert(plugin.reader_link_worker.job).pid
     settings:set('account',{user_vid='90009999'});settings:flush();plugin:onWeReadAccountChanged()
     assert(not plugin.reader_link_context and not plugin.reader_link_worker.job,'account switch retained import worker')
+    pump(function() return require('ffi/util').isSubProcessDone(pid) and count(route)==account_reads+1 end)
     control{match='',times=0,delay=0}
     assert(store:get(id)==nil and #store:list(0,20).books==0,'another account saw imported book')
     assert(store:put({reader_url=url,metadata={bookId=id,title='Other account synthetic'}}))
@@ -159,18 +172,102 @@ return function(plugin,count,flush_tasks,home,pump,active)
     assert(store:get(id).metadata.title==saved.metadata.title,'account switch replaced original import')
     for i=1,22 do
         local book_id=tostring(901000+i)
-        assert(store:put({reader_url=Protocol.reader_url(book_id),metadata={bookId=book_id,title='合成导入书籍 '..i,author='合成作者'}},1000+i))
+        assert(store:put({reader_url=Protocol.reader_url(book_id),metadata={bookId=book_id,title='Ｃａｆé 合成导入书籍 '..i,author='合成作者'}},1000))
     end
     local database=assert(plugin.library_db:open())
     local statement=database:prepare('INSERT INTO reader_links (book_id,reader_url,payload,imported_at) VALUES (?,?,?,?)')
     statement:bind('999999',Protocol.reader_url('999999'),'{broken',2000):step();statement:reset()
     local wrong={reader_url=Protocol.reader_url('999997'),metadata={bookId='999997',title='Different synthetic source'}}
-    statement:bind('999998',Protocol.reader_url('999998'),client:json_encode(wrong),2001):step();statement:close();database:close()
+    statement:bind('999998',Protocol.reader_url('999998'),client:json_encode(wrong),2001):step();statement:reset()
+    local invalid_id='901023'
+    local bad_time={reader_url=Protocol.reader_url(invalid_id),metadata={bookId=invalid_id,title='Ｃａｆé 合成导入书籍 23',author='合成作者'}}
+    statement:bind(invalid_id,bad_time.reader_url,client:json_encode(bad_time),-1):step();statement:close()
     assert(not store:get('999998') and not store:find(Protocol.reader_url('999998')),'mismatched row identity accepted cached link')
     local page=assert(store:list(0,20));assert(#page.books==18 and page.has_more,'corrupt row blocked bounded pagination')
-    plugin:showImportedBooks();UIManager:forceRePaint();Screen:shot(home..'/../evidence/reader-link-imported-list.png')
-    choose(plugin._reader_link_menu,'Next batch')
-    assert(plugin._reader_link_menu and row(plugin._reader_link_menu,'Previous batch'),'next import batch lost return action')
+    database:exec('BEGIN IMMEDIATE')
+    database:exec([[UPDATE reader_links SET payload='uncommitted' WHERE book_id='901001']])
+    local matches=assert(store:search('合成作者 CAFÉ',nil,20))
+    assert(#matches.books==20 and matches.has_more and matches.books[1].book_id=='901001'
+        and matches.after.book_id=='901020','search did not preserve committed, validated order')
+    local tail=assert(store:search('合成作者 CAFÉ',matches.after,2))
+    assert(#tail.books==2 and not tail.has_more and tail.books[1].book_id=='901021' and tail.books[2].book_id=='901022',
+        'equal timestamps dropped a match or a damaged row created a spurious next batch')
+    database:exec('ROLLBACK');database:close()
+
+    connected=false
+    local function counts()
+        local chunks={}
+        local _,code=http.request{url=settings.mock_endpoint..'/__state',proxy=settings.mock_endpoint,sink=ltn12.sink.table(chunks)}
+        assert(code==200)
+        local totals={}
+        for _,request in ipairs(client:json_decode(table.concat(chunks)).totals) do
+            if request.path~='/__state' then totals[request.path..'\0'..request.api]=request.count end
+        end
+        return totals
+    end
+    local before_search=assert(counts())
+    plugin:showImportedBooks();local menu=await_list();UIManager:forceRePaint();Screen:shot(home..'/../evidence/reader-link-imported-list.png')
+    choose(menu,'Next batch')
+    assert(await_list()==menu and row(menu,'Previous batch'),'next import batch lost return action')
+    local original_items=menu.item_table
+    local selected=row(menu,'Ｃａｆé 合成导入书籍 22')
+    menu.itemnumber=selected.idx
+    menu:switchItemTable(nil,nil,selected.idx)
+    local first=menu:getFirstVisibleItemIndex()
+    local function prompt(query,hardware)
+        if hardware then
+            local Event,Key=require('ui/event'),require('device/key')
+            UIManager:sendEvent(Event:new('KeyPress',Key:new('Menu',{})))
+        else menu:onLeftButtonTap() end
+        local form=assert(menu._shelf_popup,'search did not open native input')
+        form:setInputText(query)
+        return form
+    end
+
+    local original_search,parent=Store.search,tonumber(require('ffi').C.getpid())
+    function Store:search(...)
+        assert(tonumber(require('ffi').C.getpid())~=parent,'import list searched in the interface')
+        socket.sleep(.65)
+        return original_search(self,...)
+    end
+    prompt('合成作者 CAFÉ',true).buttons[1][2].callback()
+    assert(menu.item_table==original_items and plugin._reader_link_list_job,'search hid the current list before its worker finished')
+    pump(function() return plugin.busy_message end)
+    pid=assert(plugin._cached_chapter_open.worker.job).pid
+    plugin.busy_message:onTapClose()
+    pump(function() return require('ffi/util').isSubProcessDone(pid) end)
+    assert(menu.item_table==original_items and not plugin._reader_link_list_job and not plugin.busy_message,
+        'cancelled search changed the current batch')
+    Store.search=original_search
+
+    prompt('　合成作者   CAFÉ　').buttons[1][2].callback()
+    assert(await_list()==menu and row(menu,'Ｃａｆé 合成导入书籍 1') and row(menu,'Next batch'),
+        'search omitted a result outside the originating batch or did not normalize Unicode')
+    local stale=row(menu,'Ｃａｆé 合成导入书籍 1')
+    choose(menu,'Next batch');assert(await_list()==menu and row(menu,'Ｃａｆé 合成导入书籍 22'))
+    stale.callback();assert(not plugin._reader_link_actions,'stale filtered row opened actions')
+    choose(menu,'Ｃａｆé 合成导入书籍 22');choose(plugin._reader_link_actions,'Open book')
+    assert(plugin._book_detail_view and plugin._book_detail_view.data.title=='Ｃａｆé 合成导入书籍 22',
+        'filtered result did not open the correct saved book detail')
+    plugin._book_detail_view:onClose();menu=await_list()
+    assert(row(menu,'Ｃａｆé 合成导入书籍 22') and row(menu,'Previous batch'),
+        'back from details lost the filtered batch')
+    local form=prompt('');form.buttons[1][1].callback();menu=await_list()
+    assert(row(menu,'Previous batch') and row(menu,'Ｃａｆé 合成导入书籍 22') and menu:getFirstVisibleItemIndex()==first,
+        'clear did not restore the original batch and its visible selection')
+    assert(menu:getFocusItem().entry.book_id=='901022','clear did not restore the focused book')
+    prompt('９０１０２２  合成作者').buttons[1][2].callback();menu=await_list()
+    assert(#menu.item_table==2 and row(menu,'Ｃａｆé 合成导入书籍 22'),'search did not match a Unicode book number')
+    choose(menu,'Ｃａｆé 合成导入书籍 22');choose(plugin._reader_link_actions,'Remove imported book')
+    plugin._reader_link_confirm.ok_callback();menu=await_list()
+    assert(not store:get('901022') and row(menu,'No matching books.'),'remove lost the filter or kept the removed link')
+    local after_search=assert(counts())
+    local function compare_counts(a,b)
+        for key,value in pairs(a) do
+            assert(b[key]==value,'offline link search made requests to '..key:match('^[^%z]+'))
+        end
+    end
+    compare_counts(before_search,after_search);compare_counts(after_search,before_search)
 
     require('weread.ui.reader_link').actions(plugin,id,0)
     choose(plugin._reader_link_actions,'Remove imported book')
@@ -186,7 +283,7 @@ return function(plugin,count,flush_tasks,home,pump,active)
     require('weread.ui.reader_link').actions(plugin,id,0)
     choose(plugin._reader_link_actions,'Remove imported book')
     plugin._reader_link_confirm.ok_callback()
-    assert(not store:get(id) and plugin._reader_link_menu,'local removal did not refresh list')
+    assert(not store:get(id) and await_list(),'local removal did not refresh list')
     assert(settings:get_book(id).cached_chapters['1']==kept_path and #plugin.library_db:getShelf()==shelf_before,
         'local removal deleted download state or changed shelf membership')
     assert(count('/web/book/read')==writes,'reader-link import wrote reading state')
@@ -194,7 +291,7 @@ return function(plugin,count,flush_tasks,home,pump,active)
     local current=settings:get('books',{});current[id]=old_book;settings:set('books',current);settings:flush()
     local report={result='PASS',synthetic_only=true,native_input=true,background_http=true,same_link_identity=true,
         filtered_metadata=true,offline_reopen=true,disconnect_input_restored=true,disconnect_refresh_restored=true,
-        sqlite_reopen=true,account_isolated=true,pagination=true,
+        sqlite_reopen=true,account_isolated=true,pagination=true,offline_search=true,search_offline_requests=0,
         existing_local_state_preserved=true,rate_no_retry=true,dismiss_cancelled=true,cookie_change_rejected=true,
         suspend_cancelled=true,account_cancelled=true,corrupt_row_skipped=true,cache_row_identity_checked=true,stale_remove_confirmation_rejected=true,local_remove_only=true,reading_writes=0}
     local file=assert(io.open(home..'/../evidence/reader-link.json','w'));file:write(client:json_encode(report));file:close()

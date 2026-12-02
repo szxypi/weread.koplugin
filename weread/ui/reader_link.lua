@@ -2,10 +2,15 @@
 local Link=require('weread.lib.reader_link')
 local Store=require('weread.lib.reader_link_store')
 local NetworkLink=require('weread.lib.network_link')
+local Open=require('weread.ui.cached_chapter_open')
+local Popup=require('weread.ui.shelf_popup')
+local Query=require('weread.lib.search_query')
+local Text=require('weread.lib.utf8_text')
 local UIManager=require('ui/uimanager')
 local PluginUtil=require('weread.lib.plugin_util')
 local _=PluginUtil.tr
 local M={}
+local PAGE_SIZE=20
 local function storage(host) return Store:new(host.library_db,host.client) end
 local function account(host) return host.library_db and host.library_db:accountKey() end
 local function close_view(host,key)
@@ -18,8 +23,16 @@ function M.cancel(host)
     if host.reader_link_worker then host.reader_link_worker:cancel() end
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
 end
+local function cancel_list(host)
+    local list_job=host._reader_link_list_job
+    if list_job then
+        host._reader_link_list_job=nil
+        Open.cancel(host,list_job)
+    end
+end
 function M.close(host)
     M.cancel(host)
+    cancel_list(host)
     for _,key in ipairs({'_reader_link_confirm','_reader_link_actions','_reader_link_menu','_reader_link_input'}) do close_view(host,key) end
 end
 local function scope(host)
@@ -30,8 +43,8 @@ local function same_scope(host,context)
     return account(host)==context.account and (host.discovery_epoch or 0)==context.epoch
         and (host.ui and host.ui.document)==context.document and host._reader_session_gen==context.session
 end
-local function owns(host,context) return context.account and same_scope(host,context) end
-local function open_record(host,record,owner)
+local function owns(host,context) return context.account and not host._weread_suspended and same_scope(host,context) end
+local function open_record(host,record,owner,page)
     if not owns(host,owner) then return false end
     local valid,bounded=pcall(Link.record,record)
     if not valid then return false end
@@ -42,6 +55,18 @@ local function open_record(host,record,owner)
     book.reader_url=bounded.reader_url
     book.detail_updated_at=record.imported_at or os.time();book.detail_source='web'
     host:showBookRecord(book,{verified_metadata=true})
+    local detail=host._book_detail_view
+    if type(page)=='table' and detail and detail.onClose then
+        local close,shown=detail.onClose,scope(host)
+        -- An explicit Back returns to the list. Reading the book, signing out,
+        -- and other programmatic view closures continue to discard the view.
+        function detail:onClose(...)
+            local go_back=host._book_detail_view==self and owns(host,shown)
+            local result=close(self,...)
+            if go_back and not host._book_detail_view then M.list(host,page) end
+            return result
+        end
+    end
     return true
 end
 local function show_input(host,value,page)
@@ -91,7 +116,7 @@ function M.start(host,input,refresh,page)
     if not url then host:showInfo(_('Use a standard HTTPS WeRead book reading link.'));return false end
     local job=scope(host)
     local cached=job.account and storage(host):find(url)
-    if cached and not refresh then return open_record(host,cached,job) end
+    if cached and not refresh then return open_record(host,cached,job,page) end
     job.saved_book=cached and cached.metadata.bookId
     job.input,job.page=input,page or 0
     if not NetworkLink.available(host) then
@@ -137,7 +162,7 @@ function M.start(host,input,refresh,page)
         end
         bounded.imported_at=os.time()
         M.cancel(host)
-        if open_record(host,bounded,job) then host:showTransientInfo(_('Reader link saved on this device.'),2) end
+        if open_record(host,bounded,job,job.page) then host:showTransientInfo(_('Reader link saved on this device.'),2) end
     end)
     if not ok or not started then failed();return false end
     return true
@@ -161,7 +186,7 @@ function M.actions(host,id,page)
         end
     end
     widget=menu(host,'_reader_link_actions',record.metadata.title,{
-        {text=_('Open book'),callback=choose(function() open_record(host,record,owner) end)},
+        {text=_('Open book'),callback=choose(function() open_record(host,record,owner,page) end)},
         {text=_('Refresh imported book'),callback=choose(function() M.start(host,record.reader_url,true,page) end)},
         {text=_('Remove imported book'),callback=choose(function()
             local confirm
@@ -179,28 +204,145 @@ function M.actions(host,id,page)
         end)},
         {text=_('Imported books'),callback=choose(function() M.list(host,page) end)},
     })
+    if widget and type(page)=='table' then
+        widget.close_callback=function()
+            if host._reader_link_actions~=widget then return end
+            host._reader_link_actions=nil
+            if owns(host,owner) then M.list(host,page) end
+        end
+    end
 end
+
+local function browse(query,index,base)
+    return {query=query,index=index,cursors={},positions={},base=base}
+end
+
 function M.list(host,page)
     host:closeWeReadUI()
     local owner=scope(host)
     if not owner.account then host:showInfo(_('Sign in to view this account\'s imported books.'));return end
-    page=page or 0
-    local result=storage(host):list(page*20,20)
-    if not result then host:showInfo(_('Saved reader links could not be read. Check storage.'));return end
-    local rows,widget={},nil
-    local function choose(callback)
-        return function()
-            if host._reader_link_menu~=widget or not owns(host,owner) then return end
-            close_view(host,'_reader_link_menu');callback()
+    local initial=type(page)=='table' and page or browse('',(page or 0)+1)
+    if initial.account and initial.account~=owner.account then return end
+    initial.account=owner.account
+    local widget,shown,load
+    local function current()
+        return owns(host,owner) and host._reader_link_menu==widget and (not widget or not widget._shelf_closed)
+    end
+    local function idle()
+        return current() and not host._reader_link_list_job and not host.busy_message and (not widget or not widget._shelf_popup)
+    end
+    local function remember(selected)
+        if not widget then return end
+        local focus=widget:getFocusItem()
+        local item=selected or focus and widget.item_table[focus.idx] or widget.item_table[widget:getFirstVisibleItemIndex()]
+        shown.positions[shown.index]={index=item and item.idx or 1,book_id=item and item.book_id}
+    end
+    local function render(result,state,index)
+        local rows={}
+        local function choose(action)
+            return function(item)
+                if idle() and widget.item_table==rows then return action(item) end
+            end
+        end
+        rows[1]={text=_('Import reader link'),callback=choose(function() remember();M.input(host,state) end)}
+        for _,book in ipairs(result.books) do
+            local id=book.book_id
+            local item={text=book.title,mandatory=book.author,book_id=id}
+            item.callback=choose(function() remember(item);M.actions(host,id,state) end)
+            rows[#rows+1]=item
+        end
+        if #result.books==0 then
+            rows[#rows+1]={text=_(state.query=='' and 'No imported books on this page.' or 'No matching books.'),select_enabled=false}
+        end
+        if index>1 then rows[#rows+1]={text=_('Previous batch'),callback=choose(function() load(state,index-1) end)} end
+        if result.has_more then rows[#rows+1]={text=_('Next batch'),callback=choose(function() load(state,index+1) end)} end
+        if state.query~='' then state.cursors[index+1]=result.after end
+        shown,state.index=state,index
+        local position=state.positions[index]
+        local already_shown=widget~=nil
+        if not widget then
+            widget=host:showList(_('Imported books'),rows,nil,{left_icon='appbar.search',subtitle=state.query})
+            host._reader_link_menu=widget
+            if not widget then return end
+            local closed=widget.onCloseWidget
+            widget.onCloseWidget=function(instance,...)
+                instance._shelf_closed=true
+                Popup.close(instance)
+                if host._reader_link_menu==instance then
+                    host._reader_link_menu=nil
+                    cancel_list(host)
+                end
+                if closed then return closed(instance,...) end
+            end
+            widget.onMenuSelect=function(instance,item)
+                if item.select_enabled==false then return true end
+                return instance:onMenuChoice(item)
+            end
+            local function prompt()
+                if not idle() then return true end
+                local dialog
+                local function submit(value)
+                    if not current() or not Popup.current(widget,dialog) then return end
+                    local query=Query.trim(value)
+                    if not Text.valid(query,1024,true) then host:showInfo(_('Search text is too long or invalid.'));return end
+                    Popup.close(widget)
+                    if query==shown.query then return end
+                    local base=shown.base or shown
+                    local next_state=query=='' and base or browse(query,1,base)
+                    next_state.account=owner.account
+                    load(next_state,next_state.index)
+                end
+                dialog=require('ui/widget/inputdialog'):new{title=_('Search saved books'),input=shown.query,input_type='text',buttons={{
+                    {text=_('Clear'),callback=function() submit('') end},
+                    {text=_('Search'),is_enter_default=true,callback=function() submit(dialog:getInputText()) end},
+                    {text=_('Cancel'),id='close',callback=function()
+                        if Popup.current(widget,dialog) then Popup.close(widget) end
+                    end},
+                }}}
+                Popup.show(widget,dialog,function(input) host:showInputDialog(input) end)
+                return true
+            end
+            widget.onLeftButtonTap=prompt
+            widget.onReaderLinkSearch=prompt
+            if widget.key_events then
+                widget.key_events.LeftButtonTap=nil
+                widget.key_events.ReaderLinkSearch={{'Menu'}}
+            end
+        end
+        if already_shown or position then
+            local row=position and math.min(position.index,#rows) or 1
+            if position and position.book_id then
+                for i,item in ipairs(rows) do
+                    if item.book_id==position.book_id then row=i;break end
+                end
+            end
+            widget.itemnumber=row
+            widget:switchItemTable(nil,rows,row,nil,state.query)
         end
     end
-    rows[#rows+1]={text=_('Import reader link'),callback=choose(function() M.input(host,page) end)}
-    for _i,book in ipairs(result.books) do
-        rows[#rows+1]={text=book.title,mandatory=book.author,callback=choose(function() M.actions(host,book.book_id,page) end)}
+    load=function(state,index)
+        if not idle() then return end
+        remember()
+        local job={}
+        host._reader_link_list_job=job
+        local function active() return current() and host._reader_link_list_job==job end
+        local function finish() if host._reader_link_list_job==job then host._reader_link_list_job=nil end end
+        local result=Open.start(host,job,active,function()
+            local store=storage(host)
+            if state.query~='' then return store:search(state.query,state.cursors[index],PAGE_SIZE) end
+            return store:list((index-1)*PAGE_SIZE,PAGE_SIZE)
+        end,function(found)
+            finish()
+            if type(found)~='table' or type(found.books)~='table' then
+                host:showInfo(_('Saved reader links could not be read. Check storage.'));return
+            end
+            -- Removing the only item in the last result batch returns to the preceding batch.
+            if state.query~='' and index>1 and #found.books==0 then return load(state,index-1) end
+            render(found,state,index)
+        end,{message=_('Loading saved books…\nTap or press a key to cancel.'),max_bytes=2*1024*1024,on_cancel=finish,on_stale=finish})
+        if not result then finish() end
+        return result
     end
-    if #result.books==0 then rows[#rows+1]={text=_('No imported books on this page.'),select_enabled=false} end
-    if page>0 then rows[#rows+1]={text=_('Previous batch'),callback=choose(function() M.list(host,page-1) end)} end
-    if result.has_more then rows[#rows+1]={text=_('Next batch'),callback=choose(function() M.list(host,page+1) end)} end
-    widget=menu(host,'_reader_link_menu',_('Imported books'),rows)
+    return load(initial,initial.index)
 end
 return M
