@@ -2148,21 +2148,25 @@ function ProgressSync:on_reader_ready()
         end
         self:_pull({ manual = false })
     end
-    if self.prepare_offline_position and not self.pending_jump then
-        local book_id,document=self.detect_book(),self.get_document()
-        if book_id and not is_mp_book(book_id) and document
+    if self.checkpoint_account and not self.pending_jump then
+        local scope,document=self:_scope(),self.get_document()
+        if scope.book_id~='' and not is_mp_book(scope.book_id) and document
             and not (self.is_retained_chapter and self.is_retained_chapter()) then
-            local opening={}
-            opening.cancel=self.prepare_offline_position(tostring(book_id),document,function()
-                if generation~=self.generation or self.offline_open~=opening then return end
-                opening.cancel=nil
-                if opening.ready then opening.ready() end
-            end)
+            -- Keep the native starting point even when the catalog is already
+            -- available. The first page turn can precede the delayed capture.
+            local opening={scope=scope,document=document,frame=self:_viewport(document)}
+            if self.prepare_offline_position then
+                opening.cancel=self.prepare_offline_position(scope.book_id,document,function()
+                    if generation~=self.generation or self.offline_open~=opening then return end
+                    opening.cancel=nil
+                    if opening.ready then opening.ready() end
+                end)
+            end
             if opening.cancel then
                 opening.fraction=self:_local_fraction()
-                self.offline_open=opening
-                self.current_book_id=tostring(book_id)
+                self.current_book_id=scope.book_id
             end
+            self.offline_open=opening
         end
     end
     self.scheduler:scheduleIn(OPEN_DELAY_SECONDS,ready)
@@ -2216,18 +2220,37 @@ function ProgressSync:checkpoint_local(reason, source_position)
     return self:_checkpoint_position(self:capture_local(true) or self.local_position,reason,source_position,opening)
 end
 
+function ProgressSync:_moved_during_open(opening,position)
+    if not opening or self.local_position or self.pending_jump or opening.scope.book_id~=position.book_id
+        or opening.document~=self.get_document() or not self:_session_current(opening.scope)
+        or opening.scope.navigation_generation~=self.navigation_generation then return false end
+    local initial=opening.frame
+    local frame=initial and self:_viewport(opening.document)
+    if frame then
+        if ReaderPosition.layout_changed(initial,frame) or initial.viewport_height~=frame.viewport_height then return false end
+        local key=frame.view_mode=='scroll' and 'pos' or 'page'
+        return initial[key]~=nil and frame[key]~=nil and initial[key]~=frame[key]
+    end
+    local context=self.document_context
+    local chapter=opening.fraction and context and context.compact
+        and context.position_catalog.by_uid[tostring(position.current_chapter_uid)]
+    return chapter and math.floor(opening.fraction*chapter.words)~=position.chapter_offset or false
+end
+
 function ProgressSync:_checkpoint_position(position,reason,source_position,opening)
-    if not position or (self.current_book_id ~= position.book_id and not self.verified) then return end
+    if not position then return end
     local account = self:_account_key()
     if not account or self.checkpoint_account and self.checkpoint_account ~= account then return end
-    if position and source_position and source_position.book_id == position.book_id then
+    local moved_during_open=self:_moved_during_open(opening,position)
+    if self.current_book_id~=position.book_id and not self.verified then
+        if not moved_during_open then return end
+        self.current_book_id=position.book_id
+    end
+    if source_position and source_position.book_id == position.book_id then
         position.source_position = copy(source_position)
     end
-    if self.local_position and not PositionMapper.same_position(position, self.local_position) then self.dirty = true end
-    local context=self.document_context
-    if opening and not self.local_position and opening.fraction and context and context.compact then
-        local chapter=context.position_catalog.by_uid[tostring(position.current_chapter_uid)]
-        if chapter and math.floor(opening.fraction*chapter.words)~=position.chapter_offset then self.dirty=true end
+    if moved_during_open or self.local_position and not PositionMapper.same_position(position,self.local_position) then
+        self.dirty=true
     end
     if self.cb_cloud_view_target then
         local held=self:current_source_target()

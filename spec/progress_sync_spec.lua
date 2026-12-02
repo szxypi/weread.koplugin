@@ -227,6 +227,59 @@ test('a pending offline lookup cannot initialize the next account',function()
     eq(f.sync.current_book_id,nil,'old lookup initialized a new reader session')
 end)
 
+test('an early page turn replaces the previous pending position on startup or exit',function()
+    for _,finish in ipairs({'ready','close','suspend','scroll'}) do
+        local f=fixture({},{get_view_mode=function() return finish=='scroll' and 'scroll' or 'page' end})
+        f.values.sync.pull_on_open=false
+        local book=f.values.books.book
+        book.pending_upload_position={book_id='book',chapter_uid=22,chapter_offset=150,percent=25}
+        book.pending_upload_account=f.sync:_account_key()
+        if finish=='scroll' then
+            f.document.pos=25
+            f.document.info={doc_height=100}
+            f.document.getCurrentPos=function(self) return self.pos end
+        end
+        f.sync:on_reader_ready()
+        if finish=='scroll' then f.document.pos=55 else f.document.page=55 end
+        f.sync:on_page_update()
+        eq(f.sync.local_position,nil,'the early page turn did not run a synchronous catalog lookup')
+        if finish=='close' then f.sync:on_close_document()
+        elseif finish=='suspend' then f.sync:on_suspend()
+        else f.drain() end
+        eq(book.last_local_position and book.last_local_position.percent,55,'the latest page was saved after '..finish)
+        eq(book.pending_upload_position.percent,55,'the old pending point no longer masked the latest page after '..finish)
+        eq(#f.uploads,0,'the startup checkpoint did not authorize an upload')
+        f.drain()
+        eq(book.pending_upload_position.percent,55,'the delayed startup did not undo the saved page')
+    end
+end)
+
+test('opening at a saved page and repaginating preserve an existing pending point',function()
+    for _,case in ipairs({'unchanged','reflow','changed_navigation','account_change'}) do
+        local f=fixture({})
+        f.values.sync.pull_on_open=false
+        local book=f.values.books.book
+        local previous={book_id='book',chapter_uid=22,chapter_offset=160,percent=26}
+        book.pending_upload_position=previous
+        book.pending_upload_account=f.sync:_account_key()
+        f.sync:on_reader_ready()
+        if case=='reflow' then
+            f.document.getPageCount=function() return 110 end
+            f.document.page=29
+        elseif case=='changed_navigation' then
+            f.sync:begin_local_navigation()
+            f.document.page=55
+        elseif case=='account_change' then
+            f.values.account={user_vid='fixture-account-b'}
+            f.sync:on_account_changed()
+            f.document.page=55
+        end
+        f.sync:on_page_update()
+        f.drain()
+        eq(book.pending_upload_position,previous,'startup adopted an unrelated position during '..case)
+    end
+end)
+
 test('an unsupported compact catalog uses the same rows for fallback',function()
     local f=fixture({})
     f.sync.get_offline_position_context=function() return nil,nil,chapters end
