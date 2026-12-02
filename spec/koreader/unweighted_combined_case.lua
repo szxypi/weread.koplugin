@@ -107,6 +107,7 @@ function M.select(reader,id,single,evidence,scenario,pump,clean,close_reader,dis
         clean(before)
         local plugin=assert(before.weread)
         plugin:showChapterList(assert(plugin.settings:get_book(id)))
+        pump(function() return plugin._chapter_list_view end)
         local catalog=assert(plugin._chapter_list_view)
         assert(tostring(catalog.chapters[index].source.chapterUid)==tostring(index))
         catalog.on_select(catalog.chapters[index].source)

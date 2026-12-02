@@ -599,6 +599,7 @@ if offline then
         current.settings:set('cache',preferences)
     end
     current:showChapterList(book(current))
+    pump(function() return current._chapter_list_view end)
     local view=assert(current._chapter_list_view)
     local title=assert(view._chapter_rows[1]).text
     view=filter_chapters(current,view,title)
@@ -865,7 +866,9 @@ if os.getenv('WEREAD_TEST_READER_PROGRESS')=='1' then
     offline=false
     print('PASS: disconnection during chapter order and EPUB checks preserved the offline action')
 else
-    current:showChapterList(book(current));view=assert(current._chapter_list_view);view._chapter_rows[2].callback()
+    current:showChapterList(book(current))
+    pump(function() return current._chapter_list_view end)
+    view=assert(current._chapter_list_view);view._chapter_rows[2].callback()
 end
 pump(function() return Reader.instance and Reader.instance.document.file==first end)
 reader,current=Reader.instance,Reader.instance.weread
@@ -1345,7 +1348,9 @@ report.home_missing_target_downloaded=true;close_reader()
 local handoff_position
 if os.getenv('WEREAD_TEST_RESUME_HANDOFF')=='1' then
     current=select(2,read_from_shelf())
-    current:showChapterList(book(current));view=assert(current._chapter_list_view);view._chapter_rows[2].callback()
+    current:showChapterList(book(current))
+    pump(function() return current._chapter_list_view end)
+    view=assert(current._chapter_list_view);view._chapter_rows[2].callback()
     pump(function() return Reader.instance and Reader.instance.document.file==first end)
     reader,current=Reader.instance,Reader.instance.weread
     pump(function() return current.progress_sync.current_book_id==id end)

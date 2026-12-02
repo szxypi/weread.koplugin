@@ -18,6 +18,7 @@ return function(host,view,book,pump,tick,press)
     local saved=book(host);local id=assert(saved.book_id or saved.bookId)
     if kind=='refresh' then
         host:showChapterList(saved)
+        pump(function() return host._chapter_list_view end)
         local original=assert(host._chapter_list_view)
         local title=assert(original._chapter_rows[1]).text
         UI:forceRePaint()
