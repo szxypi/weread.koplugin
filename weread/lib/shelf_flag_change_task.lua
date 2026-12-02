@@ -47,13 +47,15 @@ function M.preview(client,settings,selected,id,desired,kind,saved_before)
     plan.observed=observed
     return plan
 end
-function M.expired(reason) return reason=='native_auth/shelf/http_401' or reason=='native_auth/shelf_flag_progress/http_401' end
+function M.read_error(reason)
+    return Auth.read_error(reason,'shelf','shelf_flag_progress')
+end
 function M.run(client,settings,selected,input,record,store,options)
     options=options or {};local out={kind='unconfirmed',attempted=false,book_id=input.book_id}
     local function owns() return current(settings,selected) and store:owns(record) end
     if not owns() then out.kind='login';return out end
     local prepared,plan=pcall(M.preview,client,settings,selected,input.book_id,input.desired,record.metadata.kind)
-    if not prepared then out.kind=M.expired(plan) and 'login' or 'unavailable';return out end
+    if not prepared then out.kind=M.read_error(plan)=='login' and 'login' or 'unavailable';return out end
     if not Contract.same(plan.metadata,record.metadata) then out.kind='changed';out.observed=plan.observed;return out end
     if plan.metadata.before_hash==plan.metadata.after_hash then out.kind='noop';out.observed=plan.observed;return out end
     local pin=record.metadata.kind=='pinned'

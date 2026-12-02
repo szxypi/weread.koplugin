@@ -78,4 +78,17 @@ for _i,kind in ipairs({'removed','unknown','position'}) do
 end
 f=fixture();f.prepare();f.complete();f.reject=true;expect(not f.commit() and f.record.phase=='idle','worker rejection leaked prepared state')
 f=fixture();f.corrupt=true;expect(not f.prepare() and f.posts==0,'corrupt intent overwritten')
+for failure,expected in pairs({
+    ['native_auth/shelf/http_503']='temporary',
+    ['native_auth/shelf_flag_progress/http_408']='temporary',
+    ['native_auth/shelf_flag_progress/http_401']='login',
+    ['native_auth/shelf/http_429']='rate_limited',
+    ['native_auth/shelf/http_403']='unavailable',
+    ['native_auth/shelf_flag_write/http_503']='unavailable',
+}) do
+    f=fixture();Task.preview=function() error(failure,0) end
+    expect(f.prepare(),'read-only preparation did not start');f.complete()
+    expect(not f.plan and f.reason==expected and f.record.phase=='idle' and f.posts==0,
+        'read-only preparation lost its failure reason: '..failure)
+end
 print('PASS: private-reading service ownership, persistence and cancellation ('..checks..' checks)')

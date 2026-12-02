@@ -36,6 +36,13 @@ function M.cancel(host)
     if ctx.busy and host.busy_message==ctx.busy then host:closeBusy() end
     Paused.wake(host)
 end
+function M.network_disconnected(host)
+    local ctx=host._shelf_flag_change_ui
+    if not ctx or not ctx.offer_offline then return end
+    local active=current(host,ctx)
+    M.cancel(host)
+    if active then return Offline.open(host,ctx.book_id,ctx.kind,true) end
+end
 local function message(reason,pin)
     if reason=='changed' then return _('The saved offline change has changed. Reopen Shelf status and try again.') end
     if reason=='login' then return _('Authorize or renew E-Ink login in settings, then try again.') end
@@ -79,7 +86,9 @@ function M.open(host,id,resolving,kind,saved,expected)
     if not host:isNetworkConnected() then host:showOffline(_('Shelf status'));return false end
     local task=service(host)
     if resolving then local record=task:pending();if record and record.metadata then kind=record.metadata.kind end end
-    local pin=kind=='pinned';local ctx={owner=scope(host)};host._shelf_flag_change_ui=ctx
+    local pin=kind=='pinned'
+    local ctx={owner=scope(host),book_id=id,kind=kind,offer_offline=not resolving and not saved}
+    host._shelf_flag_change_ui=ctx
     local function finish(text,book)
         if not current(host,ctx) then return end
         M.cancel(host);require('weread.ui.shelf_state').show(host,book or id);host:showInfo(text)
@@ -100,7 +109,10 @@ function M.open(host,id,resolving,kind,saved,expected)
     local started,reason=task:prepare(id,function() return current(host,ctx) end,function(plan,why)
         if not current(host,ctx) then return end
         if not plan then
-            if why=='saved_current' and queue then
+            if why=='temporary' and ctx.offer_offline then
+                M.cancel(host)
+                Offline.open(host,id,kind,true)
+            elseif why=='saved_current' and queue then
                 apply()
                 finish(queue:remove(saved) and _('The cloud already has the requested shelf status.') or message('storage',pin))
             elseif why=='saved_changed' then
@@ -108,6 +120,7 @@ function M.open(host,id,resolving,kind,saved,expected)
             else finish(message(why,pin)) end
             return
         end
+        ctx.offer_offline=false
         if host.busy_message==ctx.busy then host:closeBusy() end;ctx.busy=nil
         local book_id=plan.metadata.book_id;local book=host.library_db:getBook(book_id)
         local title=type(book)=='table' and book.title or _('Selected book')

@@ -35,6 +35,9 @@ local ok,reason=pcall(function()
     local function state()return remote(load)end;state_reader=state
     local function change(task)remote(function(db)db:exec('BEGIN IMMEDIATE');local value=load(db);task(value);save(db,value);db:exec('COMMIT')end)end
     local function fault(value)change(function(v)v.fault=value end)end
+    local function read_failure(kind,status)
+        change(function(value) value.read_failure=kind and {kind=kind,status=status} or nil end)
+    end
     local parent=tonumber(ffi.C.getpid());local base='https://i.weread.qq.com'
     local Client=require('weread.lib.client')
     function Client:request(options)
@@ -72,6 +75,8 @@ local ok,reason=pcall(function()
         end)
         assert(not result.reject);require('socket').sleep(.12)
         if writing and result.fault=='lost_ack' then error('synthetic timeout',0) end
+        local failure=result.read_failure
+        if failure and failure.kind==kind then return '{}',failure.status end
         return json.encode(kind=='shelf' and result.shelf or kind=='progress' and result.progress
             or kind=='metadata' and {bookId=target,title='合成测试书籍',version=77} or {succ=1}),200
     end
@@ -139,12 +144,33 @@ local ok,reason=pcall(function()
             local top=UI:getTopmostVisibleWidget()
             if top~=plugin._shelf_state_menu and top~=plugin._shelf_flag_offline_dialog then UI:close(top) end
         end
-        local function save_for_later(kind,offline_button)
+        local function save_for_later(kind)
             expect(plugin:showShelfState(target))
-            choose(kind=='private' and 'Save private-reading request for later'
-                or offline_button and 'Change cloud pin' or 'Save cloud pin request for later')
+            choose(kind=='private' and 'Save private-reading request for later' or 'Save cloud pin request for later')
             local dialog=assert(plugin._shelf_flag_offline_dialog);expect(dialog.ok_text==tr('Save offline change'))
             dialog.ok_callback();clear_notice();expect(entry(kind).phase=='queued')
+        end
+        local function change_action(kind)
+            expect(plugin:showShelfState(target))
+            choose(kind=='private' and 'Change private reading' or 'Change cloud pin')
+            expect(plugin._shelf_flag_change_ui)
+        end
+        local function failed_preview(kind,endpoint,code)
+            read_failure(endpoint,code);change_action(kind)
+            wait(function() return not plugin._shelf_flag_change_ui end)
+            read_failure()
+        end
+        local function save_after_failure(kind,endpoint,code)
+            local reads=state().requests
+            failed_preview(kind,endpoint,code)
+            local dialog=plugin._shelf_flag_offline_dialog
+            expect(dialog and dialog.ok_text==tr('Save offline change') and not entry(kind))
+            expect(dialog.text:find(tr('WeRead is temporarily unavailable.'),1,true))
+            dialog.ok_callback();clear_notice()
+            local queued=entry(kind)
+            expect(queued and queued.phase=='queued' and not queued.before and queued.desired)
+            expect(state().requests==reads+(endpoint=='shelf' and 1 or 2) and state().posts==0
+                and journal:read().phase=='idle')
         end
         local function review(kind,from_changes)
             if from_changes then
@@ -171,46 +197,80 @@ local ok,reason=pcall(function()
             report.phase='save-offline'
             online=false
             expect(plugin:showShelfState(target));choose('Change cloud pin');expect(not plugin._shelf_flag_offline_dialog and not entry('pinned'));clear_notice()
+            expect(state().requests==0 and state().posts==0)
             change(function(v) v.shelf.books[1].isTop=0 end);expect(plugin.library_db:cacheShelf(state().shelf.books,{}))
-            save_for_later('pinned',true);saved(false);status('No')
-            if target=='41' then online=true;save_for_later('private');expect(entry('private').desired) end
-            expect(state().requests==0 and state().posts==0 and entry('pinned').desired)
+            online=true
+            report.phase='save-after-outage'
+            save_after_failure('pinned','shelf',503);saved(false);status('No')
+            if target=='41' then
+                for _,code in ipairs({401,403,429}) do
+                    failed_preview('private','shelf',code)
+                    expect(not plugin._shelf_flag_offline_dialog and not entry('private') and state().posts==0)
+                    clear_notice()
+                end
+                change_action('private')
+                online=false;plugin:onNetworkDisconnected()
+                local dialog=plugin._shelf_flag_offline_dialog
+                expect(dialog and dialog.ok_text==tr('Save offline change') and not plugin._shelf_flag_change_ui)
+                UI:close(dialog);dialog.ok_callback()
+                expect(not entry('private') and state().posts==0)
+                online=true
+                save_after_failure('private','progress',408)
+            end
+            report.outage_requests_saved=true
         else
             report.phase='reopen-offline'
+            local reads=state().requests
             online=false;expect(entry('pinned').phase=='queued' and state().posts==0)
-            review('pinned',true);clear_notice();expect(state().requests==0 and entry('pinned').phase=='queued')
+            review('pinned',true);clear_notice();expect(state().requests==reads and entry('pinned').phase=='queued')
             online=true
+            local token=entry('pinned').id
+            read_failure('shelf',503);review('pinned',true);notice()
+            expect(state().posts==0 and entry('pinned').id==token and entry('pinned').phase=='queued'
+                and not plugin._shelf_flag_offline_dialog and journal:read().phase=='idle')
+            read_failure()
             report.phase='unknown-and-already-current'
             change(function(v) v.shelf.books[1].isTop=nil end);review('pinned',true);notice()
             expect(state().posts==0 and entry('pinned').phase=='queued')
-            change(function(v) v.shelf.books[1].isTop=1 end);review('pinned',true);notice()
-            expect(state().posts==0 and not entry('pinned'));saved(true)
+            local pin_posts=0
+            if target=='41' then
+                change(function(v) v.shelf.books[1].isTop=0 end);review('pinned',true);confirm_prepared('pinned')
+                pin_posts=1
+            else
+                change(function(v) v.shelf.books[1].isTop=1 end);review('pinned',true);notice()
+            end
+            expect(state().posts==pin_posts and not entry('pinned'));saved(true)
             report.phase='saved-unpin'
             save_for_later('pinned');review('pinned',true)
             wait(function() return plugin._shelf_flag_change_ui and plugin._shelf_flag_change_ui.dialog end)
             change(function(v) v.progress.book.chapterOffset=101 end);confirm_prepared('pinned')
-            expect(state().posts==0 and entry('pinned').phase=='queued')
+            expect(state().posts==pin_posts and entry('pinned').phase=='queued')
             change(function(v) v.progress.book.chapterOffset=100 end);review('pinned',true);confirm_prepared('pinned')
-            expect(state().posts==1 and not entry('pinned'));saved(nil)
+            expect(state().posts==pin_posts+1 and not entry('pinned'));saved(nil)
             local queue=Offline.queue(plugin,'pinned')
             local unpin=assert(queue:transition(assert(queue:put(target,true,false)),'dispatching'))
             expect(plugin:showShelfState(target));choose('Check pending cloud pin change')
             wait(function() return not plugin._offline_shelf_check end)
-            expect(state().posts==1 and entry('pinned').id==unpin.id and UI:getTopmostVisibleWidget().text
+            expect(state().posts==pin_posts+1 and entry('pinned').id==unpin.id and UI:getTopmostVisibleWidget().text
                 ==tr('The cloud did not provide this status. The offline change is kept.'))
             clear_notice();expect(queue:remove(unpin))
             if target=='41' then
                 report.phase='saved-privacy'
                 expect(entry('private').phase=='queued');review('private',true);confirm_prepared('private')
-                expect(state().posts==2 and not entry('private') and state().shelf.books[1].secret==1)
+                expect(state().posts==pin_posts+2 and not entry('private') and state().shelf.books[1].secret==1)
                 save_for_later('private');review('private',true);confirm_prepared('private')
-                expect(state().posts==3 and not entry('private') and state().shelf.books[1].secret==0)
+                expect(state().posts==pin_posts+3 and not entry('private') and state().shelf.books[1].secret==0)
             end
             report.phase='uncertain-dispatch'
             local before=state().posts
             change(function(v) v.shelf.books[1].isTop=0 end);expect(plugin.library_db:cacheShelf(state().shelf.books,{}))
             save_for_later('pinned');review('pinned',true);fault('lost_ack');confirm_prepared('pinned')
             expect(state().posts==before+1 and entry('pinned').phase=='dispatching' and journal:read().phase=='pending')
+            read_failure('shelf',503)
+            expect(plugin:showShelfState(target));choose('Check pending cloud pin change');notice()
+            expect(state().posts==before+1 and entry('pinned').phase=='dispatching' and journal:read().phase=='pending'
+                and not plugin._shelf_flag_offline_dialog)
+            read_failure()
             fault('normal');local dialog=open(true);dialog.cancel_callback()
             expect(journal:read().phase=='pending' and entry('pinned').phase=='dispatching' and state().posts==before+1)
             plugin:closeWeReadUI();expect(Changes.show(plugin))
@@ -229,6 +289,7 @@ local ok,reason=pcall(function()
             plugin._shelf_flag_change_ui.dialog.ok_callback();confirm(plugin._shelf_flag_change_ui.dialog)
             expect(journal:read().phase=='idle' and not entry('pinned') and state().posts==before+1
                 and state().progress.book.chapterOffset==100)
+            report.outage_requests_reviewed=true
         end
     elseif mode=='live' then
         report.phase='cancel';local view=open();expect(view.ok_text==tr('Pin in WeRead') and state().posts==0)

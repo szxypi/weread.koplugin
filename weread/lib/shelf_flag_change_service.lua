@@ -43,7 +43,11 @@ function M:prepare(id,guard,callback,resolving,kind,saved,expected)
     local job={book_id=id,guard=guard,access=selected,started=self.now(),record=resolving and record or nil,revision=record.revision}
     self.job=job
     local called,started=pcall(self._worker,self,function()
-        if not resolving then return Task.preview(self.client,self.settings,selected,id,desired,kind,before) end
+        if not resolving then
+            local ok,plan=pcall(Task.preview,self.client,self.settings,selected,id,desired,kind,before)
+            if not ok then return {_shelf_flag_read_error=Task.read_error(plan)} end
+            return plan
+        end
         local observed=Task.inspect(self.client,self.settings,selected,id);local flags=Contract.flags(observed.raw);local row=flags[id]
         local read,point=pcall(Contract.observation_hash,observed.progress,id)
         return {metadata=record.metadata,observed=observed,current_present=row~=nil,current_private=row and row.private.value,
@@ -53,6 +57,9 @@ function M:prepare(id,guard,callback,resolving,kind,saved,expected)
         if self.job~=job then return end
         if not self:current(job) then self:cancel();callback(nil,'session_changed');return end
         self.job=nil
+        if type(plan)=='table' and ({temporary=true,login=true,rate_limited=true,unavailable=true})[plan._shelf_flag_read_error] then
+            callback(nil,plan._shelf_flag_read_error);return
+        end
         if saved and type(plan)=='table' and plan.saved_status then
             if plan.saved_status=='changed' then callback(nil,'saved_changed');return end
             local ok,flags=pcall(Contract.flags,plan.observed and plan.observed.raw)

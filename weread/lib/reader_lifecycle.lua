@@ -989,6 +989,8 @@ function M:onNetworkDisconnected()
     if reading_state then reading_state.network_disconnected(self) end
     local reading_change=package.loaded['weread.ui.reading_state_change']
     if reading_change then reading_change.network_disconnected(self) end
+    local shelf_flag_change=package.loaded['weread.ui.shelf_flag_change']
+    if shelf_flag_change then shelf_flag_change.network_disconnected(self) end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.disconnected(self) end
     local image_refresh=package.loaded['weread.ui.native_direct_image_refresh'];if image_refresh then image_refresh.cancel(self) end
     local auto_time=package.loaded['weread.lib.native_direct_time_auto'];if auto_time then auto_time.cancel(self) end
