@@ -301,7 +301,7 @@ function M:saveShelfFilters()
     self.settings:flush()
 end
 
-function M:bookMatchesFilters(book, saved_books, downloaded_cache)
+function M:bookMatchesFilters(book, saved_books, downloaded_cache, pending_retained)
     local filters = self.shelf_filters or {}
     local finished=ShelfFlags.display(book,'finished')
     if filters.reading == "finished" and finished~=true then return false end
@@ -312,7 +312,7 @@ function M:bookMatchesFilters(book, saved_books, downloaded_cache)
         if filters.reading=='progress_zero' and value~=0 or filters.reading=='progress_active' and value<=0 then return false end
     end
     if filters.download then
-        local is_downloaded = self:isBookDownloaded(book, saved_books, downloaded_cache)
+        local is_downloaded = self:isBookDownloaded(book, saved_books, downloaded_cache, pending_retained)
         if filters.download == "downloaded" and not is_downloaded then return false end
         if filters.download == "not_downloaded" and is_downloaded then return false end
     end
@@ -481,7 +481,7 @@ function M:nativeChapterCachePresent(book_id, repair_current)
     end,authorized)
 end
 
-function M:isBookDownloaded(book, saved_books, downloaded_cache)
+function M:isBookDownloaded(book, saved_books, downloaded_cache, pending_retained)
     local book_id = ShelfSnapshot.persisted_id(book)
     if not book_id then
         return false
@@ -496,8 +496,11 @@ function M:isBookDownloaded(book, saved_books, downloaded_cache)
     end
     local is_downloaded = self:bookRecordHasDownload(record)
     if not is_downloaded then is_downloaded=self:nativeChapterCachePresent(book_id) end
+    if not is_downloaded and pending_retained and require('weread.ui.retained_chapters').may_have_copies(self,record) then
+        pending_retained[book_id]=record
+    end
     if downloaded_cache then
-        downloaded_cache[book_id] = is_downloaded
+        downloaded_cache[book_id] = is_downloaded or false
     end
     return is_downloaded
 end

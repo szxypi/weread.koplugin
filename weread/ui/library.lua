@@ -235,32 +235,30 @@ function M:showBookshelf(restore_browse_position, return_position, snapshot)
             position={mode=position.mode,keyword=position.keyword,page=1}
         end
         local options = { browse_position = position, shelf_preferences = preferences }
-        if position then
-            self:showShelfView(position.mode, position.keyword, nil, options)
-        else
-            self:showShelfView("books", nil, nil, options)
-        end
-        if volatile and volatile.groups_incomplete then
-            self:showTransientInfo(_("The bookshelf did not include group information. This temporary list is not saved; refresh again later."), 5)
-        end
         local shelf = self.settings:get("shelf")
         -- Only old caches lack archive metadata; an empty archive is current.
         if archives == nil and not shelf.groups_refresh_hint_shown then
-            local view = self.shelf_view
-            local hint = ConfirmBox:new{
-                text = _("Get the latest bookshelf to show your WeRead book groups.\n\nYou can also do this later with the refresh button in the top bar."),
-                ok_text = _("Get latest"), cancel_text = _("Later"),
-                ok_callback = function()
-                    UIManager:nextTick(function()
-                        if self.shelf_view == view then view.on_refresh() end
-                    end)
-                end,
-            }
-            hint.movable[1].radius = 0
-            UIManager:show(hint)
-            shelf.groups_refresh_hint_shown = true
-            self.settings:set("shelf", shelf)
-            self.settings:flush()
+            options.on_shown = function(view)
+                local hint = ConfirmBox:new{
+                    text = _("Get the latest bookshelf to show your WeRead book groups.\n\nYou can also do this later with the refresh button in the top bar."),
+                    ok_text = _("Get latest"), cancel_text = _("Later"),
+                    ok_callback = function()
+                        UIManager:nextTick(function()
+                            if self.shelf_view == view then view.on_refresh() end
+                        end)
+                    end,
+                }
+                hint.movable[1].radius = 0
+                UIManager:show(hint)
+                local current_shelf = self.settings:get("shelf")
+                current_shelf.groups_refresh_hint_shown = true
+                self.settings:set("shelf", current_shelf)
+                self.settings:flush()
+            end
+        end
+        self:showShelfView(position and position.mode or "books", position and position.keyword, nil, options)
+        if volatile and volatile.groups_incomplete then
+            self:showTransientInfo(_("The bookshelf did not include group information. This temporary list is not saved; refresh again later."), 5)
         end
         return
     end
@@ -881,6 +879,7 @@ function M:fetchVisibleShelfCovers(view, items, options, prepared)
             next_options.prepared_shelf = {
                 books = options.prepared_books or self.shelf_regular or {},
                 accounts = options.prepared_accounts or self.shelf_mp or {},
+                filters = options.prepared_filters,
             }
             next_options.page = view.page
             next_options.skip_cover_fetch_once = true
@@ -991,13 +990,18 @@ function M:showShelfView(mode, keyword, old_view, options)
     if old_view and old_view._finish_dirty and old_view._finish_current and old_view._finish_current()
         and not require('weread.ui.finish_offline').reconcile_view(self,old_view) then carry_dirty=old_view._finish_dirty end
     options = options or {}
+    local filters = ShelfFilters.normalize(self.shelf_filters)
+    if options.prepared_shelf and not ShelfFilters.same(options.prepared_shelf.filters or {},filters) then
+        options.prepared_shelf=nil
+    end
     if self.shelf_local_owner~=group_owner(self) then
         load_local_groups(self);project_local_groups(self)
     end
     -- The opening snapshot already contains the pins. Later redraws re-read
     -- them so a concurrent writer's newer state is visible.
     local prior_pins,prior_owner=self.shelf_pins_state,self.shelf_pins_owner
-    load_local_pins(self, options.shelf_preferences)
+    local shelf_preferences=options.shelf_preferences
+    load_local_pins(self, shelf_preferences)
     options.shelf_preferences = nil
     local pin_model=require('weread.lib.local_shelf_pins')
     if options.prepared_shelf and (prior_owner~=self.shelf_pins_owner or not pin_model.same(prior_pins,self.shelf_pins_state)) then
@@ -1018,10 +1022,12 @@ function M:showShelfView(mode, keyword, old_view, options)
     self.shelf_view_pages = self.shelf_view_pages or { books = 1, public_account = 1 }
     local saved_books = ReadAccess.book_lookup(self.settings)
     local recent_account = group_owner(self)
-    local downloaded_cache = {}
+    local checked_downloads = options.checked_downloads
+    options.checked_downloads = nil
+    local downloaded_cache = checked_downloads or {}
+    local pending_retained = filters.download and recent_account and self.client and {}
     local shelf_settings = self.settings:get("shelf")
-    local filters = self.shelf_filters or {}
-    local browse_filters = mode == 'books' and ShelfFilters.normalize(filters) or nil
+    local browse_filters = mode == 'books' and filters or nil
     local order = shelf_settings.sort_order
     local reading_filter = filters.reading
     local progress_filtered = reading_filter == 'progress_zero' or reading_filter == 'progress_active'
@@ -1048,21 +1054,17 @@ function M:showShelfView(mode, keyword, old_view, options)
             end
             -- Reuse full records when another filter or sort already needs
             -- them. Otherwise only visible rows will need full book metadata.
-            local needs_records = filters.download or order == 'time_asc' or order == 'time_desc'
+            local needs_records = filters.download and not checked_downloads or order == 'time_asc' or order == 'time_desc'
             progress_by_id = self:prepareShelfProgress(source, needs_records and saved_books or nil)
         end
         local result = {}
         for _, book in ipairs(source) do
             if (not query or ShelfSearch.matches(book, query, terms, normalize))
-                and (not with_download_state or self:bookMatchesFilters(book, saved_books, downloaded_cache)) then
-                if with_download_state and filters.download then
-                    book._cached = self:isBookDownloaded(book, saved_books, downloaded_cache)
-                end
+                and (not with_download_state or self:bookMatchesFilters(book, saved_books, downloaded_cache, pending_retained)) then
                 result[#result + 1] = book
             end
         end
-        return sortBooks(result, order, with_download_state and saved_books or nil,
-            recent_account, with_download_state and local_pins or nil)
+        return result
     end
     local group = ShelfGroups.unique(self.shelf_groups, self.shelf_group_key)
     if self.shelf_group_key and not group then
@@ -1086,7 +1088,49 @@ function M:showShelfView(mode, keyword, old_view, options)
     end
     local group_source=#multi>0 and (grouped or self.shelf_regular) or (group and group.books or self.shelf_regular)
     local books = prepared and prepared.books or filtered(group_source, true)
-    local accounts = prepared and prepared.accounts or filtered(self.shelf_mp, false)
+    if pending_retained and next(pending_retained) then
+        local owner=self.shelf_view
+        local scope=require('weread.ui.page_scope').capture(self,owner)
+        local popup=owner and owner._shelf_popup
+        local group_key=self.shelf_group_key
+        local function current()
+            return not self._weread_suspended and scope() and self.shelf_view_mode==mode
+                and self.shelf_search_keyword==keyword and self.shelf_group_key==group_key
+                and ShelfBrowse.same_groups(multi,self.shelf_multi_groups or {})
+                and ShelfFilters.same(filters,ShelfFilters.normalize(self.shelf_filters))
+                and (not owner or owner._shelf_popup==popup)
+        end
+        return require('weread.ui.cached_chapter_open').start(self,owner,current,function()
+            local Retained=require('weread.ui.retained_chapters')
+            local verified={}
+            for id,record in pairs(pending_retained) do
+                if not current() then return end
+                if Retained.present(record,id,recent_account,current) then verified[#verified+1]=id end
+            end
+            return verified
+        end,function(result)
+            if type(result)~='table' then
+                self:showInfo(_('Could not check downloaded books. Try again.'))
+                return false
+            end
+            for _,id in ipairs(result) do
+                if pending_retained[id] then downloaded_cache[id]=true end
+            end
+            options.checked_downloads=downloaded_cache
+            options.shelf_preferences=shelf_preferences
+            options.skip_cover_fetch_once=skip_cover_fetch_once
+            options.skip_progress_fetch_once=skip_progress_fetch_once
+            return self:showShelfView(mode,keyword,old_view,options)
+        end,{shelf_owner=owner,message=_('Checking downloaded books…\nTap or press a key to cancel.')})
+    end
+    if not prepared then
+        if filters.download then
+            for _,book in ipairs(books) do book._cached=self:isBookDownloaded(book,saved_books,downloaded_cache) end
+        end
+        books=sortBooks(books,order,saved_books,recent_account,local_pins)
+    end
+    local accounts = prepared and prepared.accounts or sortBooks(filtered(self.shelf_mp,false),order,nil,recent_account)
+    local page_data = { books = books, accounts = accounts, filters = filters }
     local cover_mode = shelf_settings.view_mode == "cover"
     local paged = cover_mode or shelf_settings.paginated ~= false
     local position = options.browse_position
@@ -1263,7 +1307,7 @@ function M:showShelfView(mode, keyword, old_view, options)
             if not current() then return end
             local next_options = {}
             for key, value in pairs(options) do next_options[key] = value end
-            next_options.prepared_shelf = { books = books, accounts = accounts }
+            next_options.prepared_shelf = page_data
             next_options.page = self.shelf_view_pages[new_mode] or 1
             next_options.scroll_offset = nil
             self:showShelfView(new_mode, keyword, view, next_options)
@@ -1393,7 +1437,7 @@ function M:showShelfView(mode, keyword, old_view, options)
             self.shelf_view_pages[mode] = new_page
             local next_options = {}
             for key, value in pairs(options) do next_options[key] = value end
-            next_options.prepared_shelf = { books = books, accounts = accounts }
+            next_options.prepared_shelf = page_data
             next_options.page = new_page
             self:showShelfView(mode, keyword, view, next_options)
         end,
@@ -1421,7 +1465,7 @@ function M:showShelfView(mode, keyword, old_view, options)
     view._rotation_redraw=function()
         if not current() or self._book_detail_view then return end
         local next_options={};for key,value in pairs(options) do next_options[key]=value end
-        next_options.prepared_shelf={books=books,accounts=accounts}
+        next_options.prepared_shelf=page_data
         next_options.browse_position=view:getBrowsePosition()
         if paged then
             next_options.rotation_anchor=(view.page-1)*view.page_size+1
@@ -1445,7 +1489,7 @@ function M:showShelfView(mode, keyword, old_view, options)
     view._finish_redraw = function()
         if not current() then return end
         local next_options={};for key,value in pairs(options) do next_options[key]=value end
-        next_options.prepared_shelf={books=books,accounts=accounts};next_options.page=view.page
+        next_options.prepared_shelf=page_data;next_options.page=view.page
         next_options.scroll_offset=view:getScrollOffset()
         require('weread.ui.finish_offline').redraw_preserving_focus(self,view,function()
             self:showShelfView(mode,keyword,view,next_options)
@@ -1484,7 +1528,7 @@ function M:showShelfView(mode, keyword, old_view, options)
                         if not current() or self._book_detail_view then return end
                         local next_options = {}
                         for key, value in pairs(options) do next_options[key] = value end
-                        next_options.prepared_shelf = { books = books, accounts = accounts }
+                        next_options.prepared_shelf = page_data
                         next_options.page = view.page
                         next_options.scroll_offset = view:getScrollOffset()
                         self:showShelfView(mode, keyword, view, next_options)
@@ -1496,13 +1540,17 @@ function M:showShelfView(mode, keyword, old_view, options)
             if self.cancelShelfProgress then self:cancelShelfProgress() end
         else update_progress(force) end
     elseif self.cancelShelfProgress then self:cancelShelfProgress() end
+    local on_shown=options.on_shown
+    options.on_shown=nil
     if cover_mode and not skip_cover_fetch_once then
         local fetch_options = {}
         for key, value in pairs(options) do fetch_options[key] = value end
         fetch_options.prepared_books = books
         fetch_options.prepared_accounts = accounts
+        fetch_options.prepared_filters = filters
         self:fetchVisibleShelfCovers(view, source, fetch_options, { page = page, page_size = page_size, plan = cover_plan })
     end
+    if on_shown then on_shown(view) end
 end
 
 function M:showShelfSearchDialog(view, mode, keyword, options, is_current)

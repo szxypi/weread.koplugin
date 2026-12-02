@@ -168,6 +168,8 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         only_old=inventory()
     end
     local copies=choose(only_old)
+    local retained_paths={}
+    for _,copy in ipairs(copies.item_table) do retained_paths[#retained_paths+1]=copy.path end
     UI:close(copies)
     host:closeWeReadUI()
     host:showHome()
@@ -179,8 +181,36 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
 
     host:closeWeReadUI()
     host:showBookshelf()
-    local shelf=assert(host.shelf_view)
+    pump(function() return host.shelf_view end)
+    local shelf=host.shelf_view
+    local function set_filter(label)
+        local previous=shelf
+        previous.on_filter()
+        local dialog=assert(previous._shelf_popup)
+        for _,buttons in ipairs(dialog.buttons) do
+            if buttons[1].text==tr(label) then buttons[1].callback();break end
+        end
+        pump(function() return host.shelf_view and host.shelf_view~=previous end)
+        shelf=host.shelf_view
+    end
+    local downloaded='Only show downloaded books'
+    if not reopen then
+        set_filter(downloaded)
+        assert(row_for(shelf) and row_for(shelf)._cached,'the downloaded filter hid a verified earlier EPUB')
+        set_filter('Only show not-downloaded books')
+        assert(not row_for(shelf),'the not-downloaded filter included an earlier EPUB')
+        for _,path in ipairs(retained_paths) do assert(os.rename(path,path..'.filter-hidden')) end
+        write(fixture.old_path,read(fixture.current_path..'.hidden'))
+        set_filter(downloaded)
+        assert(not row_for(shelf),'missing files or a replaced edition counted as a download')
+        assert(os.remove(fixture.old_path))
+        for _,path in ipairs(retained_paths) do assert(os.rename(path..'.filter-hidden',path)) end
+        set_filter('All')
+        set_filter(downloaded)
+    end
+    assert(host.shelf_filters.download=='downloaded','the saved download filter was not restored')
     local book_row=assert(row_for(shelf))
+    assert(book_row._cached,'earlier EPUB lost its download marker on the filtered shelf')
     local preference=host.settings:get('shelf')
     local previous_tap=preference.tap_to_read
     preference.tap_to_read=true
@@ -326,7 +356,8 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         exact_old_page_and_note=true,standard_filter=true,mixed_hold_and_details=true,changed_copy_rejected=true,
         current_edition_preserved=true,offline_reader_chapter_switch=true,other_version_filtered=true,
         replaced_reader_target_kept_page=true,original_chapter_order=true,offline_advance_at_end=true,
-        missing_chapter_does_not_skip=fixture.kind=='selected' or nil,retained_home_shelf_and_details=true}
+        missing_chapter_does_not_skip=fixture.kind=='selected' or nil,retained_home_shelf_and_details=true,
+        retained_download_shelf_filter=true}
     if reopen then result.fresh_offline_process=true end
     write(report_path,Json.encode(result))
 end
