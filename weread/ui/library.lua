@@ -3161,9 +3161,8 @@ local function saved_chapter_anchor(host,book_id,reader)
     local Scope=require('weread.lib.reader_progress_context')
     local viewport=Scope.capture(host)
     if not viewport or reader.file and reader.file~=viewport.file then return end
-    if reader.earlier_version and not require('weread.ui.retained_chapters').active_file_matches(host,viewport.file) then return end
-    local stamp=require('weread.ui.cached_chapter_open').stamp
-    local snapshot=stamp(viewport.file)
+    local Open=require('weread.ui.cached_chapter_open')
+    local snapshot=Open.active_file_stamp(host,viewport.file)
     if not snapshot then return end
     local document=viewport.document
     local uid=tostring(reader.current_chapter)
@@ -3178,7 +3177,7 @@ local function saved_chapter_anchor(host,book_id,reader)
         if not ok or require('weread.lib.source_dom').chapter_member(opf,path)~='chapter_'..uid then return end
     end
     return {uid=uid,path=viewport.file,stamp=snapshot,current=function()
-        return Scope.current(host,viewport) and stamp(viewport.file)==snapshot
+        return Scope.current(host,viewport) and Open.active_file_stamp(host,viewport.file)==snapshot
     end}
 end
 
@@ -3280,7 +3279,8 @@ local function show_saved_chapter_list(self, source, rows, suggested)
             if not current() or menu._shelf_popup or not chapter or chapter.unavailable then return end
             ChapterSearch.cancel(self, menu)
             if is_current_chapter(chapter) then
-                if anchor.current() then UIManager:close(menu) end
+                if anchor.current() then UIManager:close(menu)
+                else self:showInfo(_('The downloaded chapter is unavailable or could not be verified.')) end
                 return
             end
             local fresh = source.load_book()
@@ -3316,6 +3316,7 @@ local function show_saved_chapter_list(self, source, rows, suggested)
             end
             self:openChapter(fresh, chapter, nil, {
                 cached_only = true,
+                from_saved_chapter_picker = true,
                 exact_version = recommend and reader.adjacent.version or reader and reader.exact_version,
                 background = true,
                 owner = menu,
@@ -4655,6 +4656,10 @@ function M:openChapter(book, chapter, on_downloaded, options)
         end
         if result.changed or background and result.path and (not result.stamp or loader.stamp(result.path)~=result.stamp) then
             return unavailable(options and options.on_cache_invalid,'changed')
+        end
+        if background and options.from_saved_chapter_picker and result.path and result.path==file
+            and not loader.active_file_stamp(self,file) then
+            return unavailable(options.on_cache_invalid,'changed')
         end
         if background and only_cached() and not checked_offline then
             -- The online check can accept a legacy file with weaker evidence.

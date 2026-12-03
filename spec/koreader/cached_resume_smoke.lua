@@ -262,6 +262,51 @@ local function check_saved_chapter_picker(reader, with_standalone)
         if previous then G_reader_settings:saveSetting('end_document_action',previous)
         else G_reader_settings:delSetting('end_document_action') end
     end
+    local function check_replaced_reader_file(chapter_id)
+        clean(reader)
+        local document=reader.document
+        local path,session=document.file,current._reader_session_gen
+        local page,point=reader:getCurrentPage(),document:getXPointer()
+        local backup=path..'.opened-before-replacement'
+        local Context=require('weread.lib.reader_progress_context')
+        local viewport=assert(Context.capture(current))
+        local function choose_current_row()
+            current:showSavedChapters(id,nil,{file=path,current_chapter=chapter_id,
+                is_current=function() return Context.current(current,viewport) end,
+                load_book=function() return book(current) end})
+            pump(function() return current._saved_chapter_menu and not current._saved_chapter_load end)
+            local saved_menu=assert(current._saved_chapter_menu)
+            for index,row in ipairs(saved_menu.item_table) do
+                if row.chapter_id==chapter_id then
+                    saved_menu:onGotoPage(saved_menu:getPageNumber(index));return saved_menu,row
+                end
+            end
+        end
+        local old_menu,old_selection=choose_current_row()
+        local current_label=tr('Current chapter')..' · '
+        assert(old_selection and old_selection.text:find(current_label,1,true)==1)
+        assert(os.rename(path,backup))
+        local input,output=assert(io.open(backup,'rb')),assert(io.open(path,'wb'))
+        assert(output:write(input:read('*a')));assert(input:close());assert(output:close())
+        local info,notice=current.showInfo
+        current.showInfo=function(_,message) notice=message end
+        local unavailable=tr('The downloaded chapter is unavailable or could not be verified.')
+        old_menu:onMenuSelect(old_selection)
+        local stale_selection_refused=notice==unavailable and current._saved_chapter_menu==old_menu
+        if current._saved_chapter_menu==old_menu then UI:close(old_menu) end
+        notice=nil
+        local menu,selection=choose_current_row()
+        menu:onMenuSelect(assert(selection))
+        pump(function() return not current._cached_chapter_open end)
+        local marked=selection.text:find(current_label,1,true)
+        current.showInfo=info
+        assert(os.rename(backup,path))
+        assert(stale_selection_refused and not marked and notice==unavailable
+            and Reader.instance==reader and reader.document==document and current._reader_session_gen==session
+            and reader:getCurrentPage()==page and document:getXPointer()==point and current._saved_chapter_menu==menu,
+            'the saved chapter picker accepted a replacement at the active EPUB path')
+        UI:close(menu)
+    end
     local menu,standalone_next
     if with_standalone then
         local saved=book(current)
@@ -364,6 +409,7 @@ local function check_saved_chapter_picker(reader, with_standalone)
         assert(menu:getFocusItem().entry.chapter_id=='2'
             and menu.item_table[1].text:find(tr('Current chapter'),1,true)==1,
             'catalog-free single EPUB shortcuts lost the current chapter')
+        check_replaced_reader_file('2')
         turn_past_end('next_file')
         pump(function() return not current._cached_chapter_open and not current._saved_chapter_load end)
         menu=assert(current._saved_chapter_menu,'automatic advance did not show the offline chapter picker')
@@ -432,6 +478,7 @@ local function check_saved_chapter_picker(reader, with_standalone)
         assert(not current._saved_chapter_menu and not current._cached_chapter_open and Reader.instance==reader
             and reader:getCurrentPage()==combined_page and reader.document:getXPointer()==combined_point,
             'selecting the current combined chapter did not keep the exact reading viewport')
+        check_replaced_reader_file('6')
         clean(reader);assert(current:onShowWeReadQuickMenu())
         pump(function() return not current._cached_chapter_open end)
         quick=assert(UI:getTopmostVisibleWidget());UI:forceRePaint()

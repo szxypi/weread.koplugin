@@ -105,12 +105,6 @@ function M.may_have_copies(host,book)
         and account_matches(book,host.library_db and host.library_db:accountKey())
 end
 
-function M.active_file_matches(host,path)
-    local opened=host._weread_opened_epub
-    return opened and host.ui and opened.document==host.ui.document and opened.path==path
-        and Open.matches_opened_file(path,opened.stamp)
-end
-
 function M.open(host,id,copy,current,options)
     if not current() then return false end
     local account=host.library_db:accountKey()
@@ -147,7 +141,7 @@ function M.open(host,id,copy,current,options)
         local document=host.ui and host.ui.document
         if document and document.file==ready.path then
             local identity=Identity.read_document(document,id)
-            if not M.active_file_matches(host,ready.path) or not ready.file_id or ready.file_id==''
+            if not Open.active_file_stamp(host,ready.path) or not ready.file_id or ready.file_id==''
                 or identity.file_id~=ready.file_id or identity.book_version~=ready.version then
                 return unavailable('changed')
             end
