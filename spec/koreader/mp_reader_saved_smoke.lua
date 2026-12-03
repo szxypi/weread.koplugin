@@ -140,10 +140,72 @@ if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     local account=shelf.library_db:accountKey()
     local recent=assert(Store.recent(shelf.library_db,account))
     assert(recent.book_id=='MP_WXS_990084','the most recent article was not persisted under its account')
-    local list=assert(downloads(shelf))
-    assert(list.item_table[1].text==tr('Continue the last downloaded article')
-        and list.item_table[1].mandatory=='合成已导入文章 CAFÉ','the persisted article was not offered after restart')
-    list:onMenuSelect(list.item_table[1])
+    assert(shelf:openCachedHome())
+    pump(function() return shelf.shelf_view and shelf.shelf_view._discovery_tab=='home' end)
+    local function home_action()
+        shelf:showHomeQuickSettings()
+        local quick=assert(shelf._home_controls_menu)
+        for _,row in ipairs(quick.item_table) do
+            if row.text==tr('Continue the last downloaded article') then
+                quick:onGotoPage(quick:getPageNumber(row.idx))
+                return quick,row
+            end
+        end
+        error('native Home has no action to resume the last downloaded article')
+    end
+    local function press_home()
+        local quick,action=home_action()
+        quick:onMenuSelect(action)
+        assert(shelf._cached_chapter_open,'Home article verification did not start')
+        return action
+    end
+    local home_view=shelf.shelf_view
+    local dismissed=press_home()
+    Open.cancel(shelf,home_view)
+    dismissed.callback()
+    assert(not Reader.instance and not shelf._cached_chapter_open and shelf.shelf_view==home_view)
+
+    local key_reader=shelf.library_db.accountKey
+    press_home()
+    shelf.library_db.accountKey=function() return 'another-account' end
+    pump(function() return not shelf._cached_chapter_open end)
+    shelf.library_db.accountKey=key_reader
+    assert(not Reader.instance and shelf.shelf_view==home_view)
+
+    local function expect_home_refusal()
+        pump(function() return not shelf._cached_chapter_open end)
+        local notice=assert(UI:getTopmostVisibleWidget())
+        assert(not Reader.instance and shelf.shelf_view and shelf.shelf_view._discovery_tab=='home'
+            and notice.text==tr('The last downloaded article is unavailable. Choose an article from Downloaded articles.'))
+        local persisted=assert(Store.recent(shelf.library_db,account))
+        assert(persisted.key==recent.key and persisted.path==recent.path and persisted.stamp==recent.stamp)
+        UI:close(notice)
+    end
+    local backup=recent.path..'.home-original'
+    assert(os.rename(recent.path,backup))
+    press_home()
+    expect_home_refusal()
+    assert(shelf.shelf_view==home_view and os.rename(backup,recent.path))
+    assert(Store.remember(shelf.library_db,account,recent.book_id,recent.key,recent.path,Open.stamp(recent.path)))
+    recent=assert(Store.recent(shelf.library_db,account))
+
+    local close_ui,link=shelf.closeWeReadUI,shelf.isNetworkConnected
+    shelf.isNetworkConnected=function() return true end
+    shelf.closeWeReadUI=function(self)
+        self.closeWeReadUI=close_ui
+        close_ui(self)
+        assert(os.rename(recent.path,backup))
+        local input=assert(io.open(backup,'rb'))
+        local output=assert(io.open(recent.path,'wb'))
+        assert(output:write(input:read('*a')) and output:close() and input:close())
+    end
+    press_home()
+    expect_home_refusal()
+    shelf.isNetworkConnected=link
+    assert(os.rename(backup,recent.path))
+    assert(Store.remember(shelf.library_db,account,recent.book_id,recent.key,recent.path,Open.stamp(recent.path)))
+    recent=assert(Store.recent(shelf.library_db,account))
+    press_home()
     local imported=read_location('imported')
     assert(imported.path==recent.path)
     expect_location(imported)
@@ -152,11 +214,24 @@ if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     assert(#articles.item_table==1 and articles.item_table[1].text=='合成已导入文章 CAFÉ',
         'the catalog-free reader lost its exact imported link after restart')
     Reader.instance:onClose(false)
-    print('PASS: fresh offline process resumes the most recent downloaded article')
+    print('PASS: native Home resumes the most recent downloaded article after an offline restart and refuses canceled, foreign, missing and replaced copies')
 
     FM:showFiles(home)
     shelf=assert(FM.instance.weread)
-    list=assert(downloads(shelf))
+    local home_preferences=shelf:homePreferences()
+    home_preferences.shortcuts={'shelf','store','settings','article'}
+    shelf.settings:set('home',home_preferences)
+    shelf:showHome()
+    UI:forceRePaint()
+    local shortcut=assert(shelf.shelf_view._action_buttons[4])
+    assert(shortcut.text==tr('Resume article'))
+    shortcut:onTapSelectButton()
+    expect_location(imported):onClose(false)
+    print('PASS: configurable Home article shortcut resumes the same local position')
+
+    FM:showFiles(home)
+    shelf=assert(FM.instance.weread)
+    local list=assert(downloads(shelf))
     local group=open_group(shelf,list,'合成离线公众号')
     local row=group.item_table[1]
     assert(row.text==tr('Continue the last downloaded article') and row.mandatory=='离线同名文章',
@@ -206,7 +281,7 @@ if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     shelf=assert(FM.instance.weread)
     list=assert(downloads(shelf))
     group=open_group(shelf,list,'合成离线公众号')
-    local backup=first.path..'.recent-original'
+    backup=first.path..'.recent-original'
     assert(os.rename(first.path,backup))
     refuse(group)
     local input=assert(io.open(backup,'rb'))

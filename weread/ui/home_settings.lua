@@ -10,7 +10,7 @@ local M = {}
 local section_labels = { status = "Clock and device status", summary = "Reading overview",
     shortcuts = "Home shortcuts", recent = "Recently read" }
 local shortcut_labels = { shelf = "Bookshelf", store = "Bookstore", search = "Search WeRead",
-    profile = "My WeRead", notebooks = "My notebooks", downloads = "Downloaded books",
+    profile = "My WeRead", notebooks = "My notebooks", downloads = "Downloaded books", article = "Resume article",
     settings = "Quick settings", refresh = "Refresh" }
 
 function M:homePreferences()
@@ -82,6 +82,7 @@ function M:homeShortcuts(preferences)
         profile = function() self:closeWeReadUI() self:showProfile() end,
         notebooks = function() require('weread.ui.notebook_catalog').show(self) end,
         downloads = function() require('weread.ui.download_library').show(self) end,
+        article = function() require('weread.ui.downloaded_mp_articles').resume_recent(self) end,
         settings = function() self:showHomeQuickSettings() end,
         refresh = function() self:refreshHome() end,
     }
@@ -262,6 +263,10 @@ function M:showHomeQuickSettings()
         { text = _("Home layout"), callback = function() dismiss() self:showHomeLayoutSettings() end },
         { text = _('Search options'), callback = function() dismiss() self:showHomeSearchOptions() end },
         { text = _('Downloaded books'), callback = function() dismiss() require('weread.ui.download_library').show(self) end },
+        { text = _('Continue the last downloaded article'), callback = function()
+            dismiss()
+            require('weread.ui.downloaded_mp_articles').resume_recent(self)
+        end },
         { text = _('Offline changes'), callback = function() dismiss() require('weread.ui.offline_changes').show(self) end },
         { text = _('Delayed screenshot'), callback = function() dismiss() require('weread.ui.delayed_screenshot').show(self) end },
         { text = (cache.download_book_images and "✓ " or "○ ") .. _("Download book images"), callback = function()

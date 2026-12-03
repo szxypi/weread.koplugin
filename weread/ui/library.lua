@@ -3981,7 +3981,10 @@ function M:openFile(path, after_open_callback, resume_book, resume_current, resu
     end
     if self._read_resume_token then require('weread.ui.read_resume').cancel(self) end
     local function dispatch(callback)
+        local guard=resume_options and resume_options.dispatch_guard
+        if guard and not guard(false) then return false end
         self:closeWeReadUI()
+        if guard and not guard(true) then return false end
         if self.ui.document then self.ui:switchDocument(path,nil,callback)
         else self.ui:openFile(path,nil,nil,nil,callback) end
     end

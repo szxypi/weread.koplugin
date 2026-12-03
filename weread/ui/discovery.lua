@@ -320,7 +320,7 @@ function M:showDiscoveryPage(tab, books, options)
         end
     end
     if home and self.startHomeStatusTimer then self:startHomeStatusTimer(view, false) end
-    if snapshots then
+    if snapshots and not options.cached_only then
         local force = options.refresh_progress
         options.refresh_progress = nil
         self:refreshVisibleShelfProgress(view, visible, snapshots, {
@@ -335,7 +335,7 @@ function M:showDiscoveryPage(tab, books, options)
             end,
         })
     elseif self.cancelShelfProgress then self:cancelShelfProgress() end
-    if cover_mode and not downloads and not (state and state._cached_covers_only) then
+    if cover_mode and not downloads and not options.cached_only and not (state and state._cached_covers_only) then
         self:fetchVisibleShelfCovers(view, books, { on_redraw = redraw },
             { page = page, page_size = layout.page_size, paths = cover_paths })
     end
@@ -376,7 +376,7 @@ function M:openCachedHome(before_open)
     })
 end
 
-function M:showHome(refresh_progress, refreshed_shelf, saved_snapshot)
+function M:showHome(refresh_progress, refreshed_shelf, saved_snapshot, cached_only)
     cancel_saved_shelf(self)
     if self._profile_view then self:closeWeReadUI() end
     local account=self.library_db and self.library_db:accountKey()
@@ -413,6 +413,7 @@ function M:showHome(refresh_progress, refreshed_shelf, saved_snapshot)
     self:showDiscoveryPage("home", recent, {
         title = _("WeRead home"),
         home = preferences,
+        cached_only = cached_only,
         rotation_anchor=anchor,focus_book_id=position and position.focus,
         refresh_progress = refresh_progress and type(refreshed_shelf) == "table" and refreshed_shelf.refreshed_progress or refresh_progress,
         empty_text = _("No recent reading. Refresh or open your bookshelf."),

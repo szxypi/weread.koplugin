@@ -9,6 +9,8 @@ local Query=require('weread.lib.search_query')
 local Saved=require('weread.ui.mp_reader_saved')
 local Open=require('weread.ui.cached_chapter_open')
 local Popup=require('weread.ui.shelf_popup')
+local Scope=require('weread.ui.page_scope')
+local UI=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
 local M={}
@@ -117,9 +119,89 @@ end
 local function inspect_recent(host,account,registered,id)
     local recent=Downloads.recent(host.library_db,account,id)
     if recent then
+        registered=registered or Downloads.candidates(host.library_db,account,recent.book_id,recent.key)
+        if not registered then return end
         recent.exact=true
         return inspect(host,account,recent.book_id,registered[recent.book_id],true,recent)
     end
+end
+
+local function matches_latest(library,account,id,proof)
+    local recent=Downloads.recent(library,account)
+    return recent and recent.book_id==id and recent.key==proof.key
+        and recent.path==proof.path and recent.stamp==proof.stamp
+end
+
+local function account_scope(host)
+    local library,settings=host.library_db,host.settings
+    local account=library:accountKey()
+    local scope,root=settings:get_auth_scope(),settings.cache_dir
+    return account,function()
+        return account and scope and host.library_db==library and host.settings==settings and settings.cache_dir==root
+            and not host._weread_suspended and library:accountKey()==account and settings:auth_scope_matches(scope)
+    end
+end
+
+local function recent_unavailable(host)
+    host:showInfo(_('The last downloaded article is unavailable. Choose an article from Downloaded articles.'))
+    return false
+end
+
+function M.resume_recent(host)
+    local view=host.shelf_view
+    if not view or view._discovery_tab~='home' or host.busy_message or host._cached_chapter_open then return false end
+    local account,account_current=account_scope(host)
+    local page_current=Scope.capture(host,view)
+    local ui,session=host.ui,host._reader_session_gen
+    local document=ui and ui.document
+    local function owner_current()
+        return account_current() and host.ui==ui and (ui and ui.document)==document
+            and host._reader_session_gen==session
+    end
+    local function current()
+        local top,job=UI:getTopmostVisibleWidget(),host._cached_chapter_open
+        return page_current() and not view._shelf_popup
+            and (top==view or job and job.owner==view and top==job.busy)
+    end
+    if not current() then return false end
+    if not account_current() then return recent_unavailable(host) end
+    local fs=require('libs/libkoreader-lfs')
+    local function stamp(path)
+        if fs.symlinkattributes(path,'mode')=='file' then return Open.stamp(path) end
+    end
+    return Open.start(host,view,function() return account_current() and current() end,function()
+        return inspect_recent(host,account)
+    end,function(result)
+        local row=result and result.articles and result.articles[1]
+        if not row then return recent_unavailable(host) end
+        local id,copy=result.book.book_id,row.copy
+        local function verified()
+            return owner_current() and stamp(copy.path)==copy.stamp
+                and matches_latest(host.library_db,account,id,copy)
+        end
+        if not verified() then return recent_unavailable(host) end
+        return require('weread.ui.mp_record_recovery').open(host,result.book,row.article,copy.path,{
+            -- A legacy recovery can deliberately close Home. Its own job tracks
+            -- that transition while the exact original receipt stays current.
+            context_valid=verified,
+            open_file=function(selected)
+                local expected=selected==copy.path and copy.stamp or stamp(selected)
+                if not expected then return recent_unavailable(host) end
+                local opening_from_home=host.shelf_view==view and current()
+                local epoch=host.discovery_epoch or 0
+                return Saved.open_and_remember(host,result.book,row.article,selected,function(closed)
+                    if verified() and stamp(selected)==expected then return true end
+                    if owner_current() then
+                        if closed and opening_from_home and not host.shelf_view and host.discovery_epoch==epoch+1 then
+                            host:showHome(nil,nil,nil,true)
+                        end
+                        return recent_unavailable(host)
+                    end
+                    return false
+                end)
+            end,
+        })
+    end,{shelf_owner=view,max_bytes=65536,message=_('Checking downloaded articles…\nTap or press a key to cancel.')})
 end
 
 local function groups(host,account)
@@ -326,14 +408,7 @@ local function add_search(host,chooser,picker_current,run_search,open_verified,e
 end
 
 function M.open(host,view,current)
-    local account=host.library_db:accountKey()
-    local settings=host.settings
-    local scope=settings:get_auth_scope()
-    local root=settings.cache_dir
-    local function account_current()
-        return account and scope and host.settings==settings and settings.cache_dir==root
-            and not host._weread_suspended and host.library_db:accountKey()==account and settings:auth_scope_matches(scope)
-    end
+    local account,account_current=account_scope(host)
     local function active() return current() and account_current() end
     if not active() then host:showInfo(_('No public accounts have downloaded articles.'));return false end
     local function scan(owner,valid,task,done)
@@ -428,6 +503,8 @@ function M.open(host,view,current)
                 callback=function()
                     return open_verified(result.resume.book.book_id,last.copy,chooser,function()
                         return picker_current() and not chooser._shelf_popup
+                    end,function()
+                        return matches_latest(host.library_db,account,result.resume.book.book_id,last.copy)
                     end)
                 end}
         end

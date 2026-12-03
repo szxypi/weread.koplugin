@@ -49,12 +49,18 @@ function M.cached_copy(settings, book, article, index, key, exact_path)
     return { index = index, key = key, path = path, stamp = stamp, reason = reason }
 end
 
-function M.open_and_remember(host, book, article, path)
+function M.open_and_remember(host, book, article, path, dispatch_guard)
     local owner = account(host)
     local scope = owner and host.settings.get_auth_scope and host.settings:get_auth_scope()
     local key = scope and Identity.key(book, article)
     local stamp = key and CacheOpen.stamp(path)
-    if not stamp then return host:openFile(path) end
+    if not stamp then
+        if dispatch_guard then
+            dispatch_guard(false)
+            return false
+        end
+        return host:openFile(path)
+    end
     return host:openFile(path, function(reader)
         local next_host = reader and reader.weread
         if not next_host or not reader.document or reader.document.file ~= path
@@ -62,7 +68,7 @@ function M.open_and_remember(host, book, article, path)
             or not CacheOpen.matches_opened_file(path, stamp) then return end
         pcall(require('weread.lib.mp_saved_article_store').remember, next_host.library_db, owner,
             book.book_id or book.bookId, key, path, CacheOpen.stamp(path))
-    end)
+    end, nil, nil, dispatch_guard and { dispatch_guard=dispatch_guard })
 end
 
 local function verified_copies(host, id, file, owner, expected, active_stamp)
