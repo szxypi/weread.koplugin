@@ -428,11 +428,11 @@ if offline_process then
     local old_record=bytes(old_sidecar)
     local folder=home..'/relocated-translations'
     assert(fs.mkdir(folder))
-    local foreign,wrong,collision=folder..'/Moved.epub',folder..'/Changed.epub',folder..'/Existing.epub'
+    local relocated,wrong,collision=folder..'/Moved.epub',folder..'/Changed.epub',folder..'/Existing.epub'
     local function write(file,contents)
         local output=assert(io.open(file,'wb'));assert(output:write(contents));assert(output:close())
     end
-    assert(os.rename(copy,foreign))
+    assert(os.rename(copy,relocated))
     write(wrong,archive:sub(1,-2)..string.char((archive:byte(-1)+1)%256))
     write(collision,archive)
     local collision_pref=Doc:open(collision)
@@ -440,9 +440,9 @@ if offline_process then
     assert(collision_pref:flush())
     local collision_sidecar=assert(Doc:findSidecarFile(collision))
     local collision_record=bytes(collision_sidecar)
-    local foreign_sidecar=Doc:getSidecarDir(foreign,'doc')
-    assert(fs.mkdir(foreign_sidecar))
-    write(foreign_sidecar..'/'..Doc.getSidecarFilename(foreign),old_record)
+    local relocated_sidecar=Doc:getSidecarDir(relocated,'doc')
+    assert(fs.mkdir(relocated_sidecar))
+    write(relocated_sidecar..'/'..Doc.getSidecarFilename(relocated),old_record)
     -- The original book can be absent even while the moved copy opens.
     assert(os.rename(path,moved))
     chooser,view=saved_translations(shelf)
@@ -471,7 +471,7 @@ if offline_process then
     local picker=recover()
     UIManager:forceRePaint();Device.screen:shot(evidence..'/translation-fetch-moved-chooser.png')
     local stale_recovery=picker.onConfirm
-    UIManager:close(picker);stale_recovery(foreign)
+    UIManager:close(picker);stale_recovery(relocated)
     pump(function() return not shelf._cached_chapter_open end)
     assert(popup.current(view,chooser),'a closed chooser moved the existing registration')
     for _,candidate in ipairs({wrong,collision}) do
@@ -487,23 +487,23 @@ if offline_process then
     assert(store.visit(shelf.library_db,account,nil,copy,function(row) moved_copy_still_registered=row end))
     assert(moved_copy_still_registered and moved_copy_still_registered.archive_sha256
         and bytes(collision_sidecar)==collision_record,'a refused relocation changed a registration or unrelated metadata')
-    picker=recover();pick(picker,foreign)
-    pump(function() return Reader.instance and Reader.instance.document.file==foreign end,8)
+    picker=recover();pick(picker,relocated)
+    pump(function() return Reader.instance and Reader.instance.document.file==relocated end,8)
     adopt(Reader.instance)
     assert(plugin._translation_mode=='bilingual' and not plugin:detectWeReadBook() and doc:getCurrentPage()==copy_page
         and reader.annotation.annotations[1].page==copy_bookmark,'verified move lost its independent page or bookmark')
     local reading_language
-    for _,item in ipairs(plugin:getMainMenuItems()) do
-        if item.text==tr('Reading language') then reading_language=item end
+    for _,menu_item in ipairs(plugin:getMainMenuItems()) do
+        if menu_item.text==tr('Reading language') then reading_language=menu_item end
     end
     assert(reading_language,'relocated copy has no reading language entry in the plugin menu')
     local moved_registration
-    assert(store.visit(plugin.library_db,account,nil,foreign,function(row) moved_registration=row end))
+    assert(store.visit(plugin.library_db,account,nil,relocated,function(row) moved_registration=row end))
     assert(store.visit(plugin.library_db,account,nil,copy,function() error('old registration survived the move') end))
     assert(moved_registration and moved_registration.row==moved_copy_still_registered.row and moved_registration.relocated
         and bytes(old_sidecar)==old_record,'the move duplicated a row or rewrote the former sidecar')
     back()
-    assert(reader.document.file==foreign and doc:getCurrentPage()==copy_page and calls==0,
+    assert(reader.document.file==relocated and doc:getCurrentPage()==copy_page and calls==0,
         'relocated copy could not retain its page while source was absent')
     clean()
     assert(os.rename(moved,path))
