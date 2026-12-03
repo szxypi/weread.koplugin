@@ -10,6 +10,12 @@ local TextViewer = require('ui/widget/textviewer')
 local Util = require('weread.lib.plugin_util')
 local _,T = Util.tr,Util.T
 local M = {}
+local SEARCH_LABELS = {
+    title = 'Find in loaded replies',
+    description = 'Search author names and reply text.',
+    count = '%1 of %2 loaded replies match',
+    empty = 'No matching loaded replies.',
+}
 
 function M.cancel(host)
     local owner = host._native_review_replies_owner
@@ -36,12 +42,14 @@ function M.open(host, parent, book, review, detail, parent_current, options)
     if not require('weread.lib.native_book_reviews').book_id(book_id) or not Data.review_id(review_id)
         or review_type ~= 1 and review_type ~= 4
         or type(parent_current) ~= 'function' or not parent_current() or parent.detail ~= detail then return false end
-    local account=host.library_db and host.library_db:accountKey()
+    local library = host.library_db
+    local account = library and library:accountKey()
     local owner = {parent = parent, detail = detail, account = account}
     host._native_review_replies_owner = owner
     local function current_view()
-        return host._native_review_replies_owner == owner and not owner.closed and parent_current()
-            and parent.detail == detail and (not owner.account or host.library_db:accountKey()==owner.account)
+        return host._native_review_replies_owner == owner and not owner.closed and not host._weread_suspended
+            and parent_current() and parent.detail == detail and host.library_db == library
+            and (not library or library:accountKey() == account)
     end
     local function current()
         return current_view() and (owner.context and owner.context.renewing
@@ -71,29 +79,43 @@ function M.open(host, parent, book, review, detail, parent_current, options)
         end
     end
     local fetch,show_cached
-    local function render(page,from_cache)
+    local function render(page,from_cache,presentation)
         local saved_time
         if from_cache then
             local ok,value=pcall(os.date,'%Y-%m-%d %H:%M',page.saved_at)
             saved_time=ok and type(value)=='string' and value or _('Time unavailable')
         end
-        local offset, focus_row
+        local offset, focus_row, focus_column, filter
         if owner.view then
-            local scroll = owner.view._review_scroll
-            if scroll and scroll.getScrolledOffset then offset = scroll:getScrolledOffset() end
-            focus_row = #owner.view.result.items + 2
+            if presentation then
+                offset, focus_row, focus_column, filter = presentation.scroll_offset, presentation.focus_row,
+                    presentation.focus_column, presentation.filter
+            else
+                local scroll = owner.view._review_scroll
+                if scroll and scroll.getScrolledOffset then offset = scroll:getScrolledOffset() end
+                focus_row = #owner.view.result.items + 2
+                filter = owner.view.filter
+            end
             owner.replacing = true; UI:close(owner.view); owner.replacing = false
         end
         local view
+        local function list_current()
+            return current_view() and owner.view == view and not owner.context and not owner.viewer
+        end
         view = require('weread.ui.book_reviews_view').show({book_title = book.title,
             mode = 'latest', result = page, latest_only = true, scroll_offset = offset, focus_row = focus_row,
+            focus_column = focus_column, filter = filter, search_labels = SEARCH_LABELS,
             title_text = review_type == 1 and 'Thought replies' or 'Review replies',
             tab_text = from_cache and 'Saved replies' or 'Replies', empty_text = 'No replies.',
             incomplete_text = from_cache and T(_('Saved %1; replies may be incomplete.'),saved_time)
                 or 'Some replies may be unavailable.',
             limited_text = 'Reply limit reached; more replies may be available.'}, {
+            can_search = list_current,
+            on_search = function(change)
+                if list_current() then render(page,from_cache,change) end
+            end,
             on_select = function(item)
-                if not current_view() or owner.view ~= view or owner.context or owner.viewer then return end
+                if not list_current() then return end
                 local author = item.author ~= '' and item.author or _('Anonymous')
                 local date = Reviews.format_date(item.create_time)
                 local lines = {author}
@@ -106,7 +128,7 @@ function M.open(host, parent, book, review, detail, parent_current, options)
                 owner.viewer = viewer; UI:show(viewer)
             end,
             on_load_more = function()
-                if current_view() and owner.view == view and not owner.context and not owner.viewer and page.has_more then
+                if list_current() and page.has_more then
                     fetch(math.min(Data.MAX_ITEMS, page.limit + Data.PAGE_SIZE), page)
                 end
             end,

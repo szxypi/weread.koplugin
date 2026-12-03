@@ -58,7 +58,8 @@ Source.fetch_replies=function(c,id,review,limit,previous,_selected,_recover,kind
     if mode=='failure' then error('synthetic_unavailable') end
     local comments=c:json_decode('[]')
     for i=1,limit+1 do
-        comments[i]={reviewId=review,commentId='reply-'..i,author={name='合成读者'},
+        comments[i]={reviewId=review,commentId='reply-'..i,
+            author={name=(i==1 or i==21) and 'ＣＡＦÉ 读者' or '合成读者'},
             content='合成回复 '..i,createTime=1700000000+i}
     end
     return require('weread.lib.native_review_replies').project(c,
@@ -156,9 +157,27 @@ end
 assert(not host._native_reviews_owner.review_image_owner and host._native_reviews_owner.detail==detail)
 detail.buttons_table[1][1].callback()
 wait(function() return host._native_review_replies_owner and host._native_review_replies_owner.view end)
-local replies=host._native_review_replies_owner.view
+local reply_owner=host._native_review_replies_owner
+local replies=reply_owner.view
+local function find_replies(list)
+    list.title_bar.left_button.callback()
+    local dialog=assert(list._shelf_popup)
+    assert(dialog.title==require('weread.lib.i18n').tr('Find in loaded replies'))
+    return dialog
+end
+local function apply_reply_query(list,query)
+    local dialog=find_replies(list)
+    dialog:setInputText(query)
+    dialog.buttons[1][3].callback()
+    return reply_owner.view
+end
 if live or continuing then
     assert(#replies.result.items==20 and replies.result.has_more)
+    if mode=='online' then
+        replies=apply_reply_query(replies,'　café　')
+        assert(replies.filter.query=='café' and #replies.result.items==1
+            and replies.result.items[1].review_id=='reply-1' and replies.result.has_more and calls[1]==1)
+    end
     if continuing then
         replies._review_scroll:setScrolledOffset({x=0,y=300})
         if not disconnect then link_up=false end
@@ -173,6 +192,12 @@ if live or continuing then
     end
     wait(function() return host._native_review_replies_owner.view~=replies end)
     replies=host._native_review_replies_owner.view
+    if mode=='online' then
+        assert(replies.filter.query=='café' and replies.loaded_count==40 and #replies.result.items==2
+            and replies.result.items[2].review_id=='reply-21' and calls[1]==2)
+        find_replies(replies).buttons[1][2].callback()
+        replies=reply_owner.view
+    end
     assert(#replies.result.items==40 and calls[1]==(mode=='continuation' and 1 or cancelling and 3 or 2))
     if cut then assert(socket.gettime()-cut<4) end
     if continuing then
@@ -184,6 +209,40 @@ else
     assert(#replies.result.items==40 and not replies.result.has_more and replies.tab_text=='Saved replies')
     assert(replies.incomplete_text:find('回复可能不完整',1,true) and calls[1]==(mode=='failure' and 1 or 0))
 end
+local ReplyCache=require('weread.lib.native_review_replies_cache'):new(library,client,library:accountKey())
+local snapshot=assert(ReplyCache:read('42','synthetic-1',4))
+local reply_calls=calls[1]
+replies:moveFocusTo(1,7)
+replies._review_scroll:setScrolledOffset({x=0,y=300})
+local reply_focus=replies.selected.y
+local found=apply_reply_query(replies,'合成回复 19')
+assert(found~=replies and #found.result.items==1 and found.loaded_count==40
+    and found.result.items[1].review_id=='reply-19')
+local title_template=require('weread.lib.i18n').tr('%1 of %2 loaded replies match')
+assert(found.title_bar.subtitle==require('ffi/util').template(title_template,1,40))
+local draft=find_replies(found)
+assert(draft:getInputText()=='合成回复 19')
+draft:setInputText('未提交')
+draft.buttons[1][1].callback()
+assert(reply_owner.view==found and not found._shelf_popup)
+draft.buttons[1][3].callback()
+assert(reply_owner.view==found,'closed search input filtered a reply list')
+local empty=apply_reply_query(found,'没有这条回复')
+assert(empty~=found and #empty.result.items==0 and #empty._review_buttons==(empty.result.has_more and 1 or 0))
+find_replies(empty).buttons[1][2].callback()
+replies=reply_owner.view
+assert(not replies.filter and #replies.result.items==40 and replies.selected.y==reply_focus
+    and replies._review_scroll:getScrolledOffset().y==300)
+local old_account_search=find_replies(replies)
+old_account_search:setInputText('合成回复 2')
+account='900001'
+old_account_search.buttons[1][3].callback()
+assert(reply_owner.view==replies,'search input altered another account’s replies')
+account='900000'
+old_account_search.buttons[1][1].callback()
+local after=assert(ReplyCache:read('42','synthetic-1',4))
+assert(after.saved_at==snapshot.saved_at and table.concat(after.ids)==table.concat(snapshot.ids)
+    and calls[1]==reply_calls,'local search sent a request or changed the saved replies')
 replies._review_buttons[1].callback()
 local reply_viewer=assert(host._native_review_replies_owner.viewer)
 assert(reply_viewer.text:find('合成回复 1',1,true));reply_viewer:onClose()

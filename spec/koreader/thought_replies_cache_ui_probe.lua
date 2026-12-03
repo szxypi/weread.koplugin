@@ -113,6 +113,18 @@ else
     assert(#view.result.items==40 and not view.result.has_more and view.tab_text=='Saved replies')
     assert(view.incomplete_text:find('回复可能不完整',1,true) and calls[0]==(mode=='failure' and 1 or 0))
 end
+local prior_calls=calls[0]
+local owner=host._native_review_replies_owner
+view.title_bar.left_button.callback()
+local search=assert(view._shelf_popup)
+search:setInputText('想法回复 37')
+search.buttons[1][3].callback()
+local matched=owner.view
+assert(matched~=view and #matched.result.items==1 and matched.result.items[1].review_id=='reply-37')
+matched.title_bar.left_button.callback()
+assert(matched._shelf_popup).buttons[1][2].callback()
+view=owner.view
+assert(#view.result.items==40 and not view.filter and calls[0]==prior_calls)
 view._review_buttons[1].callback()
 local viewer=assert(host._native_review_replies_owner.viewer)
 assert(viewer.text:find('合成想法回复 1',1,true));viewer:onClose()

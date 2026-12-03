@@ -127,6 +127,12 @@ local BookReviewsView = FocusManager:extend{
     focus_column = nil,
     filter = nil,
     loaded_count = nil,
+    search_labels = {
+        title = "Find in loaded reviews",
+        description = "Search author names and review text in this tab.",
+        count = "%1 of %2 loaded reviews match",
+        empty = "No matching loaded reviews.",
+    },
     title_text = nil,
     tab_text = nil,
     empty_text = nil,
@@ -211,7 +217,7 @@ function BookReviewsView:buildContent()
     if #items == 0 then
         table.insert(content, VerticalSpan:new{ width = Size.padding.large })
         table.insert(content, TextWidget:new{
-            text = _(self.filter and "No matching loaded reviews." or self.empty_text or "No reviews."),
+            text = _(self.filter and self.search_labels.empty or self.empty_text or "No reviews."),
             face = Font:getFace("cfont", 18),
             max_width = self.content_width,
         })
@@ -300,7 +306,7 @@ function BookReviewsView:init()
         title = T("%1 · %2", _(self.title_text or "Book reviews"), self.book_title or _("Untitled")),
         title_multilines = true,
         align = "center",
-        subtitle = self.filter and T(_("%1 of %2 loaded reviews match"), #self.result.items, self.loaded_count) or nil,
+        subtitle = self.filter and T(_(self.search_labels.count), #self.result.items, self.loaded_count) or nil,
         left_icon = self.on_save_images and "appbar.menu" or can_find and "appbar.search" or nil,
         left_icon_tap_callback = function() self:onReviewActions() end,
         with_bottom_line = true,
@@ -364,7 +370,7 @@ function BookReviewsView:onReviewActions()
     end
     local buttons={}
     if self.can_find then
-        buttons[1]={{text=_("Find in loaded reviews"),callback=action(function() self:onSearchReviews() end)}}
+        buttons[1]={{text=_(self.search_labels.title),callback=action(function() self:onSearchReviews() end)}}
     end
     buttons[#buttons+1]={{text=_("Save review images for offline use"),callback=action(self.on_save_images)}}
     dialog=require("ui/widget/buttondialog"):new{title=_("Book reviews"),buttons=buttons}
@@ -378,7 +384,7 @@ function BookReviewsView:onSearchReviews()
     local filter = self.filter
     local dialog
     local function apply(value)
-        if not Popup.current(self, dialog) then return end
+        if not Popup.current(self, dialog) or self.can_search and not self.can_search() then return end
         local query = SearchQuery.trim(value)
         if #query > 1024 then
             UIManager:show(require("ui/widget/infomessage"):new{ text = _("Search text is too long."), timeout = 2 })
@@ -394,8 +400,8 @@ function BookReviewsView:onSearchReviews()
         self.on_search(query == "" and restore or { filter = { query = query, restore = restore } })
     end
     dialog = InputDialog:new{
-        title = _("Find in loaded reviews"),
-        description = _("Search author names and review text in this tab."),
+        title = _(self.search_labels.title),
+        description = _(self.search_labels.description),
         input = filter and filter.query or "",
         buttons = {{
             { text = _("Cancel"), id = "close", callback = function() if Popup.current(self, dialog) then Popup.close(self) end end },
@@ -458,6 +464,7 @@ function M.show(data, callbacks)
         focus_column = data.focus_column,
         filter = data.filter,
         loaded_count = loaded_count,
+        search_labels = data.search_labels,
         title_text = data.title_text,
         tab_text = data.tab_text,
         empty_text = data.empty_text,

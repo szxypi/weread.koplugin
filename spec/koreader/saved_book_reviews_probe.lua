@@ -80,7 +80,9 @@ if mode=='seed' then
     local owner=library:accountKey()
     assert(Replies:new(library,client,owner):write('42','review-RECOMMENDED',4,{items={{
         review_id='saved-reply',author='本地回复者',content='SAVED REPLY',rating=0,
-        create_time=time,is_finish=false,idx=0}},limit=1,has_more=true,limited=false},time))
+        create_time=time,is_finish=false,idx=0},{
+        review_id='second-reply',author='ＣＡＦÉ',content='这章讲的缓存策略很实用。',rating=0,
+        create_time=time+1,is_finish=false,idx=0}},limit=2,has_more=true,limited=false},time))
     assert(ImageCache:new(library):write(owner,assert(ImageCache.key('42','review-RECOMMENDED',url)),
         require('weread.lib.native_missing_image')))
     assert(Cache:new(library,client,owner,'recommended'):write('43',
@@ -240,7 +242,33 @@ detail.buttons_table[1][1].callback()
 wait(function() return host._native_review_replies_owner and host._native_review_replies_owner.view end)
 local replies=host._native_review_replies_owner.view
 assert(replies.result.items[1].content=='SAVED REPLY' and not replies.result.has_more)
+local reply_owner=host._native_review_replies_owner
+replies:moveFocusTo(1,3)
+replies.title_bar.left_button.callback()
+local reply_input=assert(replies._shelf_popup)
+reply_input:setInputText('café')
+reply_input.buttons[1][3].callback()
+local matched=reply_owner.view
+assert(matched~=replies and matched.loaded_count==2 and #matched.result.items==1
+    and matched.result.items[1].content=='这章讲的缓存策略很实用。' and not matched.result.has_more)
+local screenshot=os.getenv('WEREAD_SAVED_REPLY_SEARCH_SHOT')
+if screenshot then
+    UI:forceRePaint()
+    Device.screen:shot(screenshot)
+end
+matched._review_buttons[1].callback()
+local reply_viewer=assert(reply_owner.viewer)
+assert(reply_viewer.text:find('这章讲的缓存策略很实用。',1,true))
+reply_viewer:onClose()
+matched.title_bar.left_button.callback()
+assert(matched._shelf_popup).buttons[1][2].callback()
+replies=reply_owner.view
+assert(replies~=matched and #replies.result.items==2 and replies.selected.y==3)
+replies.title_bar.left_button.callback()
+local old_reply_search=assert(replies._shelf_popup)
 replies:onClose()
+old_reply_search.buttons[1][3].callback()
+assert(not host._native_review_replies_owner)
 detail:onClose()
 view._tab_buttons[2].callback()
 wait(function() return gateway.view~=view end)
