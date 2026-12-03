@@ -1,5 +1,6 @@
 -- Device-only shelf organisation. This module never sends account requests.
 local Model=require('weread.lib.local_shelf_groups')
+local OfficialProfile=require('weread.lib.official_gateway_profile')
 local Identity=require('weread.lib.shelf_snapshot')
 local Popup=require('weread.ui.shelf_popup')
 local ShelfSearch=require('weread.lib.shelf_search')
@@ -15,7 +16,8 @@ local KEY='shelf_local_groups_v1'
 local function commit(host,owner,alive,on_change,base,original,value)
     if not alive() or host.shelf_local_state~=base or host.shelf_local_original~=original then return false end
     if not value then host:showInfo(_('Could not update local group. Check the name and limits.'));return false end
-    local ok,saved=pcall(host.library_db.compareProfileState,host.library_db,KEY,original,value)
+    local db=OfficialProfile.library(host)
+    local ok,saved=pcall(db.compareProfileState,db,KEY,original,value)
     if not ok or saved~=true or not alive() then
         if alive() then host:showInfo(_('Local groups changed or could not be saved. Reopen the bookshelf and try again.')) end
         return false
@@ -25,7 +27,7 @@ local function commit(host,owner,alive,on_change,base,original,value)
 end
 
 function M.available(host,book)
-    local db=host.library_db
+    local db=OfficialProfile.library(host)
     local id=Identity.persisted_id(book)
     if not id or not db or type(db.accountKey)~='function' or type(db.compareProfileState)~='function'
         or not host.shelf_local_owner or db:accountKey()~=host.shelf_local_owner or not Model.valid(host.shelf_local_state) then return false end
@@ -34,12 +36,12 @@ function M.available(host,book)
 end
 
 function M.open(host,owner,is_current,on_change)
-    local db=host.library_db
+    local db=OfficialProfile.library(host)
     local account=host.shelf_local_owner
     local base,original=host.shelf_local_state,host.shelf_local_original
     if not account or not Model.valid(base) or not db or type(db.compareProfileState)~='function' then return false end
     local function alive()
-        return not host._weread_suspended and not owner._shelf_closed and is_current() and host.library_db==db
+        return not host._weread_suspended and not owner._shelf_closed and is_current() and OfficialProfile.library(host)==db
             and db:accountKey()==account and host.shelf_local_owner==account
             and host.shelf_local_state==base and host.shelf_local_original==original
     end

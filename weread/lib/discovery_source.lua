@@ -2,10 +2,23 @@
 local Data = require("weread.lib.discovery_data")
 local Access = require("weread.lib.native_gateway_access")
 local Auth = require("weread.lib.native_authorization")
+local OfficialProfile = require('weread.lib.official_gateway_profile')
 local M = {}
 local function fail(reason) error("discovery/" .. reason, 0) end
 
-M.capture, M.matches = Access.capture, Access.matches
+function M.capture(settings,store)
+    if not OfficialProfile.enabled(settings) then return Access.capture(settings,store) end
+    local profile=OfficialProfile.capture(settings)
+    if not profile then return nil,'official_key_required' end
+    return {api_key=profile.key,revision=profile.account,official=true}
+end
+
+function M.matches(settings,selected)
+    if not OfficialProfile.enabled(settings) then return Access.matches(settings,selected) end
+    if not selected or not selected.official then return false end
+    local profile=OfficialProfile.capture(settings)
+    return profile~=nil and profile.account==selected.revision
+end
 
 local function array(value)
     if type(value) ~= "table" or #value > 100 then return false end
@@ -81,7 +94,7 @@ function M.fetch(client, request, selected, options)
         current()
         if not ok then
             if data=='discovery/rate_limited' then fail('rate_limited') end
-            if data=='discovery/gateway_recoverable' and request.kind=='search'
+            if not selected.official and data=='discovery/gateway_recoverable' and request.kind=='search'
                 and (request.cursor or 0)==0 and not request.source_kind then
                 local value=M.fetch(client,{kind='search',keyword=request.keyword,cursor=0,source_kind='public'})
                 current()

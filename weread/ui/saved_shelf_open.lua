@@ -2,6 +2,7 @@
 local UI=require('ui/uimanager')
 local Scope=require('weread.ui.page_scope')
 local Transfer=require('weread.lib.shelf_snapshot_transfer')
+local OfficialProfile=require('weread.lib.official_gateway_profile')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
@@ -28,6 +29,7 @@ function M.start(host,account,open,options)
     local function current()
         local active=host.shelf_view
         return not host._weread_suspended and in_scope() and host._profile_view==profile
+            and OfficialProfile.account(host)==account
             and not host.shelf_refreshing and not host.book_metadata_context and not host.book_reading_context
             and (not active or active.books==visible_books and active.page==page and active._shelf_popup==popup)
     end
@@ -61,7 +63,7 @@ function M.start(host,account,open,options)
         else host:showInfo(options and options.failed_message or _('Could not load the saved bookshelf. Try again.')) end
     end
     local ran,started=pcall(worker.start_stream,worker,function(send)
-        local books,archives,preferences=host.library_db:getShelfSnapshot(true)
+        local books,archives,preferences=OfficialProfile.library(host):getShelfSnapshot(true)
         local snapshot={account=account,books=books,archives=archives,preferences=preferences}
         if options and options.prepare then options.prepare(snapshot) end
         Transfer.write(host.client,snapshot,send,compression,native_decode)

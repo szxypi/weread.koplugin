@@ -1,5 +1,6 @@
 -- Cancellable bookstore requests. Network/parsing runs in a memory worker.
 local Source=require("weread.lib.discovery_source")
+local OfficialProfile=require('weread.lib.official_gateway_profile')
 local Recovery=require("weread.lib.native_read_recovery")
 local Cache=require("weread.ui.discovery_cache")
 local Navigation=require("weread.ui.bookstore_navigation")
@@ -84,8 +85,8 @@ end
 
 function M.restore(host,current,done)
     if host.discovery_loading then return false end
-    local account=host.library_db:accountKey()
-    local function live() return account==host.library_db:accountKey() and current() end
+    local account=OfficialProfile.account(host)
+    local function live() return account==OfficialProfile.account(host) and current() end
     return load_saved(host,live,function() return Cache.read(host) end,function(value)
         done(saved_view(value,account) and value or nil)
     end,true)
@@ -104,10 +105,10 @@ end
 
 function M.read_saved_search(host,source,keyword,public,current,done)
     if not current() then return false end
-    local account=host.library_db:accountKey()
+    local account=OfficialProfile.account(host)
     if not account then done(nil);return false end
     local query={kind='search',keyword=keyword,public_only=public}
-    local function live() return account==host.library_db:accountKey() and current() end
+    local function live() return account==OfficialProfile.account(host) and current() end
     M.cancel(host)
     return load_saved(host,live,function() return Cache.read(host,query,0) end,function(value)
         -- The cache can fall back to a public result for an ordinary search.
@@ -124,7 +125,9 @@ function M.cancel_search_source(host,source)
 end
 
 local function show_access(host,reason,current)
-    if reason=="login_required" and host.qr_login then
+    if OfficialProfile.enabled(host.settings) then
+        if current() then host:showOfficialAuthorization() end
+    elseif reason=="login_required" and host.qr_login then
         host:showTransientInfo(_("Please scan the QR code to log in first."),2)
         UIManager:scheduleIn(0.2,function() if current() and host.qr_login then host.qr_login:start() end end)
     elseif host.native_authorization then host.native_authorization:showMenu()
@@ -149,7 +152,8 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
     local query={kind=kind,keyword=keyword,book_id=context.book_id,book_title=context.book_title,
         category_id=context.category_id,category_title=context.category_title,rank=context.rank,public_only=public_search,
         source_kind=kind=='search' and binding and binding.source_kind or nil}
-    local account=host.library_db:accountKey()
+    local account=OfficialProfile.account(host)
+    local official=OfficialProfile.enabled(host.settings)
     local epoch=host.discovery_epoch or 0
     local auth_scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
     local auth_epoch=host.settings.get and host.settings:get('auth_epoch',0)
@@ -159,7 +163,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
     local document=host.ui and host.ui.document
     local session=host._reader_session_gen
     local function cached_current()
-        if host._weread_suspended or account~=host.library_db:accountKey() or epoch~=(host.discovery_epoch or 0)
+        if host._weread_suspended or account~=OfficialProfile.account(host) or epoch~=(host.discovery_epoch or 0)
             or host.discovery_state~=source_state or host._book_detail_view~=detail
             or session~=host._reader_session_gen or document~=(host.ui and host.ui.document)
             or prompt_search and not prompt_search.current()
@@ -193,13 +197,18 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
             host:showInfo(_("No saved books for this batch. Connect to Wi-Fi and refresh the list."))
         end)
     end
+    if official and (kind=='category' or public_search) then
+        return use_saved(function(opened)
+            if not opened then host:showInfo(_('This list is unavailable. Use WeRead search or open a saved list.')) end
+        end)
+    end
     if context.cached and not refresh or not NetworkLink.available(host) then return offline() end
     local selected,reason
     if kind~="category" and not public_search then
         selected,reason=Source.capture(host.settings)
         if not selected then
-            if kind=='search' and cursor==0 and not context.source_kind
-                and (reason=='native_required' or reason=='login_required' and not host.library_db:accountKey()) then
+            if not official and kind=='search' and cursor==0 and not context.source_kind
+                and (reason=='native_required' or reason=='login_required' and not OfficialProfile.account(host)) then
                 public_search=true
             elseif not refresh then
                 return use_saved(function(opened) if not opened then show_access(host,reason,cached_current) end end)
@@ -233,7 +242,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
         if live then return offline() end
     end
     local function current_view()
-        if host.discovery_request_context~=operation or account~=host.library_db:accountKey()
+        if host.discovery_request_context~=operation or account~=OfficialProfile.account(host)
             or epoch~=(host.discovery_epoch or 0) then return false end
         if prompt_search and not prompt_search.current() then return false end
         if origin and (host.shelf_view~=origin or host._book_detail_view~=detail

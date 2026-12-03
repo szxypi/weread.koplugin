@@ -27,6 +27,8 @@ local function recent_event(book)
     return book.recent_read_account,ShelfTime.value(book.recent_read_at)
 end
 
+local book_link=require('weread.lib.official_gateway_profile').book_link
+
 -- A local event belongs to one account and one exact book. The cloud value
 -- remains usable when there is no trustworthy local event.
 function M.recent_time(book,saved,account)
@@ -58,6 +60,7 @@ function M.book(row)
     return {
         bookId = id, title = text(b.title), author = text(b.author),
         cover = text(b.cover), category = text(b.category),
+        readerLink = book_link(b),
         reason = reason(row.reason or b.reason),
         searchIdx = number(row.searchIdx or row.idx or b.searchIdx or b.idx),
     }

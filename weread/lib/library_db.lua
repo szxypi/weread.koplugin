@@ -6,6 +6,7 @@ local logger = require("weread.lib.logger")
 local Crypto = require("weread.lib.crypto")
 local ShelfSnapshot = require("weread.lib.shelf_snapshot")
 local BookStore = require("weread.lib.book_store")
+local OfficialProfile = require('weread.lib.official_gateway_profile')
 
 local ok_json, json = pcall(require, "json")
 if not ok_json then
@@ -102,10 +103,26 @@ end
 -- The hash keeps the user VID out of filenames while giving each login a
 -- stable database that can be reused when the user switches back.
 function LibraryDB:accountKey()
+    if self.official_profile then
+        local identity=OfficialProfile.identity(self.settings)
+        return identity and identity.account==self.official_profile and identity.account or nil
+    end
     local account = self.settings:get("account", {})
     local user_vid = type(account) == "table" and account.user_vid or nil
     if user_vid == nil or tostring(user_vid) == "" then return nil end
     return string.sub(Crypto.sha256_hex("weread-library:" .. tostring(user_vid)), 1, 20)
+end
+
+-- Shelf and bookstore data read with a Skill key remain independent of the
+-- previous login database, which is still used by the Downloads library.
+function LibraryDB:forOfficialProfile()
+    local identity=OfficialProfile.identity(self.settings)
+    if not identity then return self end
+    if not self._official_profile or self._official_profile.official_profile~=identity.account then
+        self._official_profile=setmetatable({settings=self.settings,data_dir=self.data_dir,official_profile=identity.account},
+            getmetatable(self))
+    end
+    return self._official_profile
 end
 
 function LibraryDB:databasePath()

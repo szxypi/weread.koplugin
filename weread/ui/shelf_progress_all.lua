@@ -5,6 +5,7 @@ local Identity=require('weread.lib.shelf_snapshot')
 local NativeAccess=require('weread.lib.native_read_access')
 local ShelfSource=require('weread.lib.shelf_source')
 local NetworkLink=require('weread.lib.network_link')
+local OfficialProfile=require('weread.lib.official_gateway_profile')
 local Popup=require('weread.ui.shelf_popup')
 local UI=require('ui/uimanager')
 local Util=require('weread.lib.plugin_util')
@@ -81,6 +82,10 @@ end
 
 function M.start(host,origin,on_done)
     if not origin or not origin.owner or not origin.is_current() or host.shelf_progress_all_context then return false end
+    if OfficialProfile.enabled(host.settings) then
+        host:showInfo(_('Bulk progress refresh is unavailable with official WeRead access.'))
+        return false
+    end
     if not NetworkLink.available(host) then host:showInfo(_('Connect to Wi-Fi to update bookshelf progress.'));return false end
     local db=host.library_db;local account=db and db:accountKey()
     local access=Data.selection(host.settings)

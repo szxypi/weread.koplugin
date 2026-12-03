@@ -1,15 +1,16 @@
 -- Cache access has no authorization or network path. Restored batches never
 -- carry source revisions or native recommendation session IDs into requests.
 local Cache=require('weread.lib.discovery_cache')
+local OfficialProfile=require('weread.lib.official_gateway_profile')
 local _=require('weread.lib.plugin_util').tr
 local M={SAVED_BOOK_LIMIT=100}
 local function store(host,account)
-    if account then return Cache:new(host.library_db,host.client) end
+    if account then return Cache:new(OfficialProfile.library(host),host.client) end
     return require('weread.lib.public_discovery_cache'):new(host.settings,host.client)
 end
 function M.read(host,query,cursor,continuation)
     if not host.library_db then return nil end
-    local account=host.library_db:accountKey()
+    local account=OfficialProfile.account(host)
     if continuation and continuation.account~=account then return nil end
     local category=account and query and query.kind=='category'
     local shared=category and continuation and continuation._shared_public_category
@@ -25,7 +26,7 @@ function M.read(host,query,cursor,continuation)
         end
         return store(host):read(query,cursor),true
     end)
-    if not ok or not value or account~=host.library_db:accountKey()
+    if not ok or not value or account~=OfficialProfile.account(host)
         or query and query.public_only and value.source_kind~='public' then return nil end
     if continuation then
         -- A row's serial can change as more batches are saved. Only a new
@@ -55,7 +56,7 @@ function M.search_books(host,keyword,cursor)
     if cursor and (type(offset)~='number' or offset<limit or offset%limit~=0
         or type(cursor.prefix)~='string' or #cursor.prefix~=64) then return end
     local terms,fold=Search.terms(needle),Search.cached_fold()
-    local account=host.library_db:accountKey()
+    local account=OfficialProfile.account(host)
     local result={account=account,books={}}
     local seen,prefix={},{}
     local Protocol=require('weread.lib.protocol')
@@ -82,13 +83,13 @@ function M.search_books(host,keyword,cursor)
     if account and not store(host,account):visit_saved_books(collect) then return end
     if not result.changed and not result.next_cursor and not store(host):visit_saved_books(collect) then return end
     if offset>0 and #result.books==0 then result.changed=true end
-    if account==host.library_db:accountKey() then return result end
+    if account==OfficialProfile.account(host) then return result end
 end
 function M.save(host,state,previous,continuation)
     -- Guest search terms are not written to the shared public category cache.
-    if state.kind=='search' and state.source_kind=='public' and not host.library_db:accountKey() then return false end
+    if state.kind=='search' and state.source_kind=='public' and not OfficialProfile.account(host) then return false end
     local ok,generation,reference=pcall(function()
-        local account=host.library_db:accountKey()
+        local account=OfficialProfile.account(host)
         if state.account~=account then return nil end
         return store(host,account):write(state,previous,continuation)
     end)
@@ -97,7 +98,7 @@ function M.save(host,state,previous,continuation)
     return false
 end
 function M.remember(host,state,position)
-    if not state._cache_view or state.account~=host.library_db:accountKey()
+    if not state._cache_view or state.account~=OfficialProfile.account(host)
         or state._shared_public_category and not state.account then return false end
     local ok,saved=pcall(function() return store(host,state.account):remember(state,position,state._shared_public_category) end)
     return ok and saved==true

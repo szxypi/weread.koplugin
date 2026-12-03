@@ -1,4 +1,5 @@
 local UIManager = require('ui/uimanager')
+local OfficialProfile=require('weread.lib.official_gateway_profile')
 local ShelfSnapshot = require('weread.lib.shelf_snapshot')
 local M = {}
 local MAX_PARENTS = 4
@@ -11,7 +12,7 @@ end
 
 local function history(host, state)
     local trail = host._bookstore_history
-    if state and trail and trail.state == state and state.account == host.library_db:accountKey() then
+    if state and trail and trail.state == state and state.account == OfficialProfile.account(host) then
         return trail.parents
     end
 end
@@ -94,7 +95,7 @@ function M.back(host, state)
                 if view and view~=leaving and not view._shelf_closed and not view._shelf_popup
                     and not host._book_detail_view and not host._weread_suspended
                     and epoch==(host.discovery_epoch or 0) and host.discovery_state==prior
-                    and state.account==host.library_db:accountKey() then
+                    and state.account==OfficialProfile.account(host) then
                     target.reopen()
                 end
             end)

@@ -18,6 +18,8 @@ local UIManager = require("ui/uimanager")
 local WeRead = require("weread.lib.protocol")
 local ReadAccess = require("weread.lib.read_access")
 local DiscoveryData = require("weread.lib.discovery_data")
+local OfficialProfile = require('weread.lib.official_gateway_profile')
+local ShelfSource = require('weread.lib.shelf_source')
 
 local PluginUtil = require("weread.lib.plugin_util")
 local _ = PluginUtil.tr
@@ -35,7 +37,7 @@ local group_owner
 
 local function read_shelf_preference(host,key,preferences,account)
     if preferences and preferences.account==account then return true,preferences.values[key] end
-    local db=host.library_db
+    local db=OfficialProfile.library(host)
     if not db or type(db.getProfileState)~='function' then return false end
     return pcall(db.getProfileState,db,key)
 end
@@ -67,7 +69,7 @@ local function load_local_pins(host,preferences)
 end
 
 group_owner=function(host)
-    local db=host.library_db
+    local db=OfficialProfile.library(host)
     if not db or type(db.accountKey)~='function' then return nil end
     local ok,account=pcall(db.accountKey,db)
     return ok and type(account)=='string' and account~='' and account or nil
@@ -98,7 +100,7 @@ end
 
 local function save_group_selection(host,keys)
     keys=ShelfGroups.normalize(keys)
-    local account=group_owner(host);local db=host.library_db
+    local account=group_owner(host);local db=OfficialProfile.library(host)
     if not keys or not account or not db or type(db.putProfileState)~='function' then return false end
     local ok,saved=pcall(db.putProfileState,db,GROUP_SELECTION_KEY,{keys=keys})
     if not ok or saved~=true or group_owner(host)~=account then return false end
@@ -170,8 +172,10 @@ end
 
 function M:openCachedBookshelf(restore_browse_position, return_position, before_open)
     if self._weread_suspended then return false end
+    local db=OfficialProfile.library(self)
     local account=group_owner(self)
     local function open(snapshot)
+        if account~=group_owner(self) then return false end
         if return_position then
             if return_position.account~=group_owner(self) or before_open and not before_open() then return false end
             self:showBookshelf(false,return_position,snapshot)
@@ -186,7 +190,7 @@ function M:openCachedBookshelf(restore_browse_position, return_position, before_
         self:closeWeReadUI()
         return self:showBookshelf(restore_browse_position,nil,snapshot)
     end
-    if not account or not self.client or not self.library_db.getShelfSnapshot or VolatileShelf.get(self) then
+    if not account or not self.client or not db.getShelfSnapshot or VolatileShelf.get(self) then
         return open()
     end
     if restore_browse_position~=false then self:checkpointShelfBrowse() end
@@ -209,7 +213,10 @@ function M:showBookshelf(restore_browse_position, return_position, snapshot)
     elseif snapshot then
         if snapshot.account~=account then return end
         cached, archives, preferences = snapshot.books, snapshot.archives, snapshot.preferences
-    elseif self.library_db then cached, archives, preferences = self.library_db:getShelfSnapshot(true) end
+    else
+        local db=OfficialProfile.library(self)
+        if db then cached, archives, preferences = db:getShelfSnapshot(true) end
+    end
     if return_position then
         load_group_selection(self,preferences)
         self.shelf_group_key, self.shelf_multi_groups = position.group_key, position.group_keys
@@ -237,7 +244,7 @@ function M:showBookshelf(restore_browse_position, return_position, snapshot)
         local options = { browse_position = position, shelf_preferences = preferences }
         local shelf = self.settings:get("shelf")
         -- Only old caches lack archive metadata; an empty archive is current.
-        if archives == nil and not shelf.groups_refresh_hint_shown then
+        if archives == nil and not OfficialProfile.enabled(self.settings) and not shelf.groups_refresh_hint_shown then
             options.on_shown = function(view)
                 local hint = ConfirmBox:new{
                     text = _("Get the latest bookshelf to show your WeRead book groups.\n\nYou can also do this later with the refresh button in the top bar."),
@@ -468,7 +475,7 @@ function M:applyShelfSnapshot(all_books, archives, preserve_volatile, preference
     local owned_status=owner and self._shelf_state_menu and owner._shelf_popup==self._shelf_state_menu
         and not self._book_detail_view and owner._shelf_snapshot_redraw
     if not preserve_volatile then VolatileShelf.clear(self) end
-    local db=self.library_db
+    local db=OfficialProfile.library(self)
     if not preferences and db and db.getShelfPreferences then
         local ok,result=pcall(db.getShelfPreferences,db)
         if ok then preferences=result end
@@ -528,6 +535,10 @@ function M:requireShelfLogin()
     if self.client.shelf_authentication then
         local ready, reason = self.client:shelf_authentication()
         if ready then return true end
+        if reason == 'official_key_required' then
+            self:showOfficialAuthorization()
+            return false
+        end
         if reason == "native_required" and self.native_authorization then
             self.native_authorization:showMenu()
             return false
@@ -570,17 +581,21 @@ function M:refreshBookshelf(old_view, view_options)
     local context = { old_view = old_view }
     self.shelf_refresh_context = context
     local refresh_epoch = self.discovery_epoch or 0
-    local account_key = self.library_db and self.library_db.accountKey and self.library_db:accountKey()
-    local scope = self.settings.get_auth_scope and self.settings:get_auth_scope()
-    local source = require("weread.lib.shelf_source").mode(self.settings)
-    if self.native_renewal then
-        context.native_revision = require("weread.lib.shelf_source").selection(self.settings).revision
+    local db=OfficialProfile.library(self)
+    local account_key = group_owner(self)
+    local official=OfficialProfile.enabled(self.settings)
+    local profile=official and OfficialProfile.capture(self.settings)
+    local scope = not official and self.settings.get_auth_scope and self.settings:get_auth_scope()
+    local source = ShelfSource.mode(self.settings)
+    if self.native_renewal and not official then
+        context.native_revision = ShelfSource.selection(self.settings).revision
     end
     local function still_current()
         return not context.cancelled and (self.discovery_epoch or 0) == refresh_epoch
-            and (not account_key or self.library_db:accountKey() == account_key)
+            and account_key==group_owner(self)
+            and (not official or profile and OfficialProfile.capture(self.settings)==profile)
             and (not scope or self.settings:auth_scope_matches(scope))
-            and require("weread.lib.shelf_source").mode(self.settings) == source
+            and ShelfSource.mode(self.settings) == source
     end
     local owner=self.shelf_view
     context.on_disconnect=function()
@@ -621,6 +636,7 @@ function M:refreshBookshelf(old_view, view_options)
         end
         done()
         if not still_current() then return end
+        if ok and official and (type(result)~='table' or result._official_profile~=account_key) then return end
         if ok and type(result) == "table" and result._native_revision ~= nil then
             local selected = require("weread.lib.shelf_source").selection(self.settings)
             if not selected.credentials or selected.revision ~= result._native_revision then return end
@@ -632,6 +648,10 @@ function M:refreshBookshelf(old_view, view_options)
             if result == "shelf_source/rate_limited" then
                 local message = _("WeRead is limiting requests. Please try again later.")
                 if old_view and self.showTransientInfo then self:showTransientInfo(message, 3) else self:showInfo(message) end
+                return
+            end
+            if official then
+                self:showInfo(_('Could not refresh the official bookshelf. Check the connection and your WeRead API key.'))
                 return
             end
             if result == "shelf_source/native_unavailable" or result == "shelf_source/native_required" then
@@ -654,13 +674,14 @@ function M:refreshBookshelf(old_view, view_options)
             local previous=VolatileShelf.get(self)
             local previous_saved=false
             if previous and previous.groups_incomplete then previous=nil end
-            if not previous and self.library_db and type(self.library_db.getShelfSnapshot)=='function' then
-                local books,archives=self.library_db:getShelfSnapshot()
+            if not previous and db and type(db.getShelfSnapshot)=='function' then
+                local books,archives=db:getShelfSnapshot()
                 if type(archives)=='table' and type(books)=='table' then previous={books=books,archives=archives};previous_saved=true end
             end
             if previous then
                 if view_options and view_options.on_loaded then view_options.on_loaded(previous_saved,previous,true) end
-                self:showInfo(_("The bookshelf did not include group information. Your previous complete bookshelf is unchanged; refresh again later."))
+                self:showInfo(official and _('WeRead did not include its book groups. Showing your last complete bookshelf.')
+                    or _("The bookshelf did not include group information. Your previous complete bookshelf is unchanged; refresh again later."))
                 return
             end
         end
@@ -669,14 +690,16 @@ function M:refreshBookshelf(old_view, view_options)
             and result.books
             or {}
         local archives = type(result) == "table" and type(result.archive) == "table" and result.archive or {}
-        local snapshot_saved=not groups_incomplete and self.library_db~=nil and self.library_db:cacheShelf(all_books, archives)==true
+        local cache_archives=not groups_incomplete and archives or nil
+        local snapshot_saved=db~=nil and (official or not groups_incomplete)
+            and db:cacheShelf(all_books, cache_archives)==true
         local refreshed_progress
         if snapshot_saved and type(result) == "table" and result._shelf_source == "native" and result._display_progress then
             if self.cancelShelfProgress then self:cancelShelfProgress() end
             local called, saved, ids = pcall(self.library_db.putShelfProgress, self.library_db, result._display_progress, true)
             if called and saved then refreshed_progress = ids end
         end
-        if snapshot_saved then UIManager:nextTick(function()
+        if snapshot_saved and not official then UIManager:nextTick(function()
             if still_current() then
                 require('weread.ui.finish_offline').pump(self,true)
                 require('weread.ui.membership_offline').pump(self,true)
@@ -1223,13 +1246,13 @@ function M:showShelfView(mode, keyword, old_view, options)
     end
     if old_view then UIManager:close(old_view) end
     local view, update_progress
-    local owner={account=self.library_db and self.library_db.accountKey and self.library_db:accountKey() or false,
+    local owner={account=group_owner(self),
         epoch=self.discovery_epoch or 0,session=self._reader_session_gen or false,
         document=self.ui and self.ui.document or false,books=self.shelf_regular,groups=self.shelf_groups,
         source=shelf_settings.source or 'auto',auth=self.settings.get_auth_scope and self.settings:get_auth_scope()}
     local function current()
         if self.shelf_view~=view or not view or view._shelf_closed
-            or owner.account~=(self.library_db and self.library_db.accountKey and self.library_db:accountKey() or false)
+            or owner.account~=group_owner(self)
             or owner.epoch~=(self.discovery_epoch or 0) or owner.session~=(self._reader_session_gen or false)
             or owner.document~=(self.ui and self.ui.document or false)
             or owner.books~=self.shelf_regular or owner.groups~=self.shelf_groups
@@ -1370,7 +1393,7 @@ function M:showShelfView(mode, keyword, old_view, options)
             next_options.prepared_shelf,next_options.scroll_offset=nil,nil;next_options.page=1
             self:showShelfView('books',keyword,view,next_options)
         end,
-        on_manage_local_groups = self.shelf_local_state and self.library_db and self.library_db.compareProfileState and function()
+        on_manage_local_groups = self.shelf_local_state and OfficialProfile.library(self).compareProfileState and function()
             if not current() then return end
             require('weread.ui.local_shelf_groups').open(self,view,current,refresh_local_groups)
         end or nil,
@@ -1429,7 +1452,7 @@ function M:showShelfView(mode, keyword, old_view, options)
         on_downloads = not options.on_select and function()
             if current() then require('weread.ui.download_library').show(self) end
         end or nil,
-        on_import_mp_link = not options.on_select and function()
+        on_import_mp_link = not options.on_select and not OfficialProfile.identity(self.settings) and function()
             if current() then require('weread.ui.mp_link').dialog(self,view,current) end
         end or nil,
         on_imported_mp_links = not options.on_select and function()
@@ -1442,6 +1465,8 @@ function M:showShelfView(mode, keyword, old_view, options)
             if not current() then return end
             if options.on_select then
                 options.on_select(book, selected_mode, view)
+            elseif book._official_profile then
+                self:showOfficialBookRecord(book,book._official_profile)
             elseif selected_mode == "public_account" then
                 self:showMPAccount(book)
             elseif selected_mode == "books" and self.settings:get("shelf").tap_to_read == true
@@ -1453,6 +1478,7 @@ function M:showShelfView(mode, keyword, old_view, options)
         end,
         on_hold = not options.on_select and function(book)
             if current() then
+                if book._official_profile then return self:showOfficialBookRecord(book,book._official_profile) end
                 local local_groups=require('weread.ui.local_shelf_groups')
                 local action=local_groups.available(self,book) and function()
                     local_groups.book(self,view,book,current,refresh_local_groups)
@@ -1483,7 +1509,7 @@ function M:showShelfView(mode, keyword, old_view, options)
             if not current() then return end
             local browse=browse_position()
             self._shelf_browse_position=browse
-            local db=self.library_db
+            local db=OfficialProfile.library(self)
             if not browse or not db or type(db.putProfileState)~='function' or VolatileShelf.get(self) then return end
             local position_to_save=ShelfBrowse.normalize(browse)
             local saved=self._shelf_saved_browse
@@ -1819,7 +1845,21 @@ local function store_book_record(self, book, book_id)
     return saved, saved_details or has_book_details(cached)
 end
 
+function M:showOfficialBookRecord(book,account)
+    local profile=OfficialProfile.identity(self.settings)
+    if not profile or profile.account~=account then return end
+    local title=type(book.title)=='string' and book.title~='' and book.title or ShelfSnapshot.persisted_id(book)
+    local fields={title}
+    if book.author and book.author~='' then fields[#fields+1]=book.author end
+    if book.category and book.category~='' then fields[#fields+1]=book.category end
+    local link=OfficialProfile.book_link(book)
+    if link then fields[#fields+1]=link end
+    fields[#fields+1]=_('Open cloud books in WeRead. Saved copies are available in Downloads.')
+    self:showInfo(table.concat(fields,'\n\n'))
+end
+
 function M:showBookRecord(book, options)
+    if book._official_profile then return self:showOfficialBookRecord(book,book._official_profile) end
     local book_id = ShelfSnapshot.persisted_id(book)
     if not book_id then self:showInfo(_("Saved book information does not match. Check the local cache before opening."));return end
     if WeRead.is_mp_book(book_id) then

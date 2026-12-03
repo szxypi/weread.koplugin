@@ -3,6 +3,7 @@ local Recovery = require("weread.ui.shelf_progress_recovery")
 local Access = require("weread.lib.read_access")
 local Identity = require("weread.lib.shelf_snapshot")
 local NetworkLink = require("weread.lib.network_link")
+local OfficialProfile = require('weread.lib.official_gateway_profile')
 local M = {}
 
 function M:repaintShelfProgress(view, prepare)
@@ -19,8 +20,9 @@ function M:prepareShelfProgress(books,saved_books)
         if id and Data.book_id(id) then ids[#ids + 1]=id end
     end
     local raw, estimates
-    if self.library_db and self.library_db.getShelfProgress then
-        raw,estimates=self.library_db:getShelfProgress(ids,true)
+    local db=books[1] and books[1]._official_profile and OfficialProfile.library(self) or self.library_db
+    if db and db.getShelfProgress then
+        raw,estimates=db:getShelfProgress(ids,true)
     end
     local snapshots={}
     for _,id in ipairs(ids) do
@@ -29,7 +31,7 @@ function M:prepareShelfProgress(books,saved_books)
     end
     local saved = saved_books or self.settings.pending_progress_lookup and self.settings:pending_progress_lookup()
         or Access.book_lookup(self.settings)
-    local account = self.library_db and self.library_db:accountKey()
+    local account = db and db:accountKey()
     for _, book in ipairs(books) do
         local id = Identity.persisted_id(book)
         local local_book = id and Access.cached_book(saved,id)
@@ -63,6 +65,10 @@ function M:onShelfProgressDisconnected()
 end
 
 function M:refreshVisibleShelfProgress(view, books, snapshots, options)
+    if OfficialProfile.enabled(self.settings) then
+        self:cancelShelfProgress()
+        return
+    end
     options = options or {}
     local account = self.library_db and self.library_db:accountKey()
     local epoch = self.discovery_epoch or 0

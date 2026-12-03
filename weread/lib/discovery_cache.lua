@@ -2,6 +2,7 @@
 -- identifiers are persisted; saved batches are display-only until refreshed.
 local Crypto=require('weread.lib.crypto')
 local Protocol=require('weread.lib.protocol')
+local OfficialProfile=require('weread.lib.official_gateway_profile')
 local M={MAX_QUERIES=12,MAX_PAGES=12,MAX_PAYLOAD=2*1024*1024,MAX_TOTAL=16*1024*1024};M.__index=M
 -- Cache row serials start at one. Zero points to a guest category snapshot
 -- and lets older versions ignore the position and open an account-local list.
@@ -55,6 +56,7 @@ local function books(value,build_cards)
         if out then
             local row={bookId=book.bookId,title=book.title,author=book.author,cover=book.cover,
                 category=book.category,reason=book.reason,searchIdx=book.searchIdx}
+            row.readerLink=OfficialProfile.book_link(book)
             if book._public_info~=nil then row._public_info=require('weread.lib.public_book_info').project(book._public_info) end
             out[#out+1]=row
         end

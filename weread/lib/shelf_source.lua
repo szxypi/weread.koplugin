@@ -4,6 +4,7 @@ local Auth = require("weread.lib.native_authorization")
 local Cookie = require("weread.lib.cookie")
 local Crypto = require("weread.lib.crypto")
 local Flags = require("weread.lib.shelf_flags")
+local OfficialProfile = require('weread.lib.official_gateway_profile')
 local M = {}
 local WEB_COOKIES = { "wr_vid", "wr_skey", "wr_rt", "wr_fp", "wr_ql", "wr_pf" }
 
@@ -31,6 +32,7 @@ local function number(value)
 end
 
 function M.mode(settings)
+    if OfficialProfile.enabled(settings) then return 'gateway' end
     local shelf = settings:get("shelf", {})
     local mode = type(shelf) == "table" and shelf.source
     return (mode == "native" or mode == "gateway") and mode or "auto"
@@ -67,6 +69,10 @@ end
 
 function M.selection(settings, store)
     local mode = M.mode(settings)
+    if OfficialProfile.enabled(settings) then
+        local profile=OfficialProfile.capture(settings)
+        return {mode=mode,official=true,profile=profile,has_gateway=profile~=nil}
+    end
     local scope = settings.get_auth_scope and settings:get_auth_scope() or nil
     local result = { mode = mode, scope = scope }
     if settings.get_auth_scope and not scope then
@@ -86,6 +92,7 @@ end
 
 function M.ready(settings, store)
     local selected = M.selection(settings, store)
+    if selected.official then return selected.has_gateway,'official_key_required' end
     if selected.invalid_scope then return false, "login_required" end
     if selected.mode == "native" then
         return selected.credentials ~= nil, selected.credentials and nil or "native_required"
@@ -191,6 +198,7 @@ function M.fetch(client, options)
         if selected.invalid_scope then return false end
         if options.is_current and options.is_current() ~= true then return false end
         if M.mode(settings) ~= selected.mode then return false end
+        if selected.official and OfficialProfile.capture(settings)~=selected.profile then return false end
         if selected.scope and not settings:auth_scope_matches(selected.scope) then return false end
         if check_grant and selected.credentials then
             local credentials, revision = selected.store:read()
@@ -199,6 +207,7 @@ function M.fetch(client, options)
         if check_web and M.web_revision(settings) ~= selected.web_revision then return false end
         return true
     end
+    if selected.official and not selected.profile then fail('official_key_required') end
     if not current(true) then fail("session_changed") end
     local fallback
     if options.skip_native and selected.mode == "auto" then
@@ -231,12 +240,26 @@ function M.fetch(client, options)
         -- gateway result can replace a complete local shelf. Preserve its
         -- additional fields, which other parts of the plugin use.
         local valid,normalized
-        if ok and type(result) == "table" and require('weread.lib.shelf_wire').valid(client,result) then
+        local service_error=ok and type(result)=='table' and (result.errcode or result.errCode)
+        if ok and type(result) == "table" and (service_error==nil or tonumber(service_error)==0)
+            and require('weread.lib.shelf_wire').valid(client,result) then
             valid,normalized=pcall(M.normalize, result, "gateway")
         end
         if valid then
-            result=canonical_gateway(result,normalized)
+            if selected.official then
+                for i,book in ipairs(normalized.books) do
+                    local source=result.books[i]
+                    book._native_version=nil
+                    book._official_profile=selected.profile.account
+                    book.category=text(source.category,4096) and source.category or nil
+                    book.readerLink=OfficialProfile.book_link(source)
+                end
+                result=normalized
+            else
+                result=canonical_gateway(result,normalized)
+            end
             result._shelf_source, result._native_fallback = "gateway", fallback
+            result._official_profile = selected.profile and selected.profile.account
             result._native_revision = selected.credentials and selected.revision or nil
             return result, code, headers
         end

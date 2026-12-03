@@ -1,5 +1,6 @@
 -- MiuRead-style home and discovery flow on the existing WeRead service layer.
 local Data = require("weread.lib.discovery_data")
+local OfficialProfile=require('weread.lib.official_gateway_profile')
 local PluginUtil = require("weread.lib.plugin_util")
 local UIManager = require("ui/uimanager")
 local Scope = require("weread.ui.page_scope")
@@ -30,7 +31,7 @@ local function remember_home(host, view, account)
     local position = view_position(view)
     position.account = account
     host._home_browse_position = position
-    local db = host.library_db
+    local db = OfficialProfile.library(host)
     if not account or type(db.putProfileState) ~= 'function' or VolatileShelf.get(host) then return end
     local saved = host._home_saved_browse
     local normalized = HomeBrowse.normalize(position)
@@ -43,7 +44,7 @@ end
 
 local function restore_home(host, account, preferences)
     if not account then return nil end
-    local db = host.library_db
+    local db = OfficialProfile.library(host)
     local value
     if preferences and preferences.account == account and type(preferences.values) == 'table' then
         value = preferences.values[HomeBrowse.KEY]
@@ -143,6 +144,11 @@ function M:showDiscoveryPage(tab, books, options)
     local view, scope
     local function current() return scope and scope() end
     local hold = options.on_hold or not downloads and function(book, owner, page_current)
+        if book._official_profile then return self:showOfficialBookRecord(book,book._official_profile) end
+        if options.bookstore_state and options.bookstore_state.source_kind=='gateway'
+            and OfficialProfile.enabled(self.settings) then
+            return self:showOfficialBookRecord(book,options.bookstore_state.account)
+        end
         require('weread.ui.book_quick_actions').open(self, owner, book, page_current)
     end
     local function redraw(next_page)
@@ -182,6 +188,7 @@ function M:showDiscoveryPage(tab, books, options)
         on_select = Scope.guard(current, function(book)
             if options.on_select then options.on_select(book, view, current)
             elseif tab == "home" then
+                if book._official_profile then return self:showOfficialBookRecord(book,book._official_profile) end
                 local id=ShelfSnapshot.persisted_id(book)
                 if id and book._personal_original_record then
                     return require('weread.ui.personal_original').resume(self,id,view,current,book._personal_original_record)
@@ -210,6 +217,9 @@ function M:showDiscoveryPage(tab, books, options)
                         if not require('weread.ui.checkpoint_reading').resume(self,stored,nil,nil,origin,details) then details() end
                     end
                 else self:showBookRecord(book) end
+            elseif tab=='store' and options.bookstore_state and options.bookstore_state.source_kind=='gateway'
+                and OfficialProfile.enabled(self.settings) then
+                self:showOfficialBookRecord(book,options.bookstore_state.account)
             elseif tab=='store' and options.bookstore_state and options.bookstore_state.cached then
                 self:showBookRecord(book,{cached_only=true})
             else self:showBookRecord(book) end
@@ -235,14 +245,14 @@ function M:showDiscoveryPage(tab, books, options)
     view._capture_download_return = options.capture_download_return
     local state=options.bookstore_state
     if home or state or options.remember_position then
-        local account=self.library_db and self.library_db:accountKey()
+        local account=OfficialProfile.account(self)
         local auth=self.settings.get_auth_scope and self.settings:get_auth_scope()
         view._bookstore_state=state
         view._browse_account=account
         local flush=view.onFlushSettings
         local function remember(widget)
             if self.shelf_view==widget and not widget._shelf_closed and not widget._discovery_redrawing
-                and (self.library_db and self.library_db:accountKey())==account
+                and OfficialProfile.account(self)==account
                 and (auth and self.settings:auth_scope_matches(auth)
                     or not auth and (not self.settings.get_auth_scope or not self.settings:get_auth_scope()))
                 and (home or options.remember_position or self.discovery_state==state and state.account==account) then
@@ -298,7 +308,7 @@ function M:showDiscoveryPage(tab, books, options)
         local updated=books
         if home then
             local prefs=self:homePreferences()
-            updated=home_recent(self,self.shelf_regular,self.library_db and self.library_db:accountKey(),prefs.recent_limit)
+            updated=home_recent(self,self.shelf_regular,OfficialProfile.account(self),prefs.recent_limit)
         end
         return_to_page(updated)
     end
@@ -354,9 +364,10 @@ end
 
 function M:openCachedHome(before_open)
     if self._weread_suspended then return false end
-    local db=self.library_db
+    local db=OfficialProfile.library(self)
     local account=db and db:accountKey()
     local function open(snapshot)
+        if account~=OfficialProfile.account(self) then return false end
         if before_open and not before_open() then return false end
         self:closeWeReadUI()
         return self:showHome(nil,nil,snapshot)
@@ -382,7 +393,7 @@ end
 function M:showHome(refresh_progress, refreshed_shelf, saved_snapshot, cached_only)
     cancel_saved_shelf(self)
     if self._profile_view then self:closeWeReadUI() end
-    local account=self.library_db and self.library_db:accountKey()
+    local account=OfficialProfile.account(self)
     local position=self._home_browse_position
     if position and position.account~=account then position=nil end
     local view=self.shelf_view
@@ -398,8 +409,9 @@ function M:showHome(refresh_progress, refreshed_shelf, saved_snapshot, cached_on
         cached, archives = volatile.books, volatile.archives
     elseif saved_snapshot and saved_snapshot.account==account then
         cached, archives, shelf_preferences = saved_snapshot.books, saved_snapshot.archives, saved_snapshot.preferences
-    elseif self.library_db then
-        cached, archives, shelf_preferences = self.library_db:getShelfSnapshot(true)
+    else
+        local db=OfficialProfile.library(self)
+        if db then cached, archives, shelf_preferences = db:getShelfSnapshot(true) end
     end
     position = position or restore_home(self, account, shelf_preferences)
     self:applyShelfSnapshot(cached or {}, archives,
@@ -438,7 +450,7 @@ end
 
 local function find_saved_books(host,source,current,input,keyword,show)
     if #keyword>4096 then host:showInfo(_('Search text is too long.'));return end
-    local query={account=host.library_db:accountKey(),keyword=keyword,
+    local query={account=OfficialProfile.account(host),keyword=keyword,
         input=#input<=4096 and input or keyword,cursors={},positions={}}
     return require('weread.ui.discovery_request').search_saved_books(host,source,keyword,current,function(value)
         show(query,value)
@@ -503,6 +515,8 @@ local function show_saved_book_results(host,owner,scope,search,result,batch,posi
         local index=#rows+1
         rows[index]={text=book.title~='' and book.title or book.bookId,mandatory=book.author,callback=function()
             if not ready() then return end
+            local profile=OfficialProfile.identity(host.settings)
+            if profile then return host:showOfficialBookRecord(book,search.account) end
             Popup.close(owner)
             host:showBookRecord(book,{cached_only=true})
             local detail=host._book_detail_view
@@ -564,7 +578,7 @@ function M:showDiscoverySearch(initial_keyword)
     cancel_saved_shelf(self)
     cancel_store_restore(self)
     local state=self.discovery_state
-    local account=self.library_db and self.library_db:accountKey()
+    local account=OfficialProfile.account(self)
     if initial_keyword==nil and account and owner._discovery_tab=='store' and state and state.kind=='search'
         and state.account==account then initial_keyword=state.keyword end
     if type(initial_keyword)~='string' or #initial_keyword>4096 or initial_keyword:find('[%z%c]')
@@ -858,7 +872,7 @@ function M:showBookstore(batch_direction,entry)
     if self._profile_view then self:closeWeReadUI() end
     cancel_store_restore(self)
     local state = self.discovery_state
-    if state and state.account ~= self.library_db:accountKey() then
+    if state and state.account ~= OfficialProfile.account(self) then
         self.discovery_state = nil
         state = nil
     end
