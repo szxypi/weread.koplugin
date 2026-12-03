@@ -1030,7 +1030,8 @@ local function cb_first_fixture(mode)
                 has_chapter_index=true,has_chapter_offset=true,source='web'}}
     end
     function f:ready_first()
-        local position={book_id=id,chapter_uid='22',chapter_idx=2,chapter_offset=150,percent=self.intent.percent,summary='synthetic source'}
+        local position={book_id=id,chapter_uid='22',chapter_idx=2,chapter_offset=self.source.chapter_offset,
+            percent=self.intent.percent,summary='synthetic source'}
         self.ready({position=position,source_position=self.source,basis=self.source.basis,transport='cb_web_initial',
             initial_remote=self.intent.expected_remote.no_chapter,is_current=function() return true end})
     end
@@ -4263,12 +4264,12 @@ test('offline EPUB cancellation is durable across same-page checkpoints and back
     sync.settings.get_book=function() return saved end
     local owner={settings=sync.settings,library_db={accountKey=function() return account end}}
     local queue=require('weread.lib.pending_reading_positions')
-    local row={kind='pending',book_id=id,ordinary_cancel_id=queued.id}
-    eq(queue.cancel_ordinary(owner,auth,row,function() return true end),'cancelled','cancel did not commit')
+    local row={kind='pending',book_id=id,checkpoint_cancel_id=queued.id}
+    eq(queue.cancel_checkpoint(owner,auth,row,function() return true end),'cancelled','cancel did not commit')
     eq(saved.last_local_position.chapter_offset,staged.chapter_offset,'cancel replaced the reading page')
     eq(saved.pending_upload_position,nil,'cancel kept the pending payload')
     eq(saved.unsent_local_position,nil,'cancel kept the unsent proof')
-    eq(queue.cancel_ordinary(owner,auth,row,function() return true end),'changed','old action cancelled twice')
+    eq(queue.cancel_checkpoint(owner,auth,row,function() return true end),'changed','old action cancelled twice')
     sync.dirty=true
     sync:checkpoint_local('document_close')
     eq(saved.pending_upload_position,nil,'same-page close requeued cancellation')
@@ -4285,12 +4286,124 @@ test('offline EPUB cancellation is durable across same-page checkpoints and back
     offset=offset+40;f.document.page=28
     sync:on_page_update();sync:checkpoint_local('suspend')
     eq(saved.unsent_local_position and saved.unsent_local_position.id~=queued.id,true,'new movement did not queue a fresh intent')
-    eq(queue.cancel_ordinary(owner,auth,row,function() return true end),'changed','old menu erased the newer page')
+    eq(queue.cancel_checkpoint(owner,auth,row,function() return true end),'changed','old menu erased the newer page')
     offset=1234;f.document.page=26;online=true
     local deliberate=assert(sync:capture_local())
     eq(sync:_upload_snapshot(deliberate,'explicit_local_choice',true,nil,nil,nil,nil,queued.id),true,
         'new explicit comparison could not sync the cancelled page')
     eq(#f.uploads,1,'explicit same-page sync did not reach the sender')
+end)
+
+local function cb_checkpoint_fixture(cloud_state)
+    local f=cloud_state=='unstarted' and cb_first_fixture() or cb_manual_fixture()
+    local id,sync=f.source.book_id,f.sync
+    f.values.account.user_vid='900000'
+    local account=sync:_account_key()
+    local saved=f.values.books[id]
+    saved.pending_upload_position,saved.pending_upload_reason,saved.pending_upload_account=nil,nil,nil
+    sync.dirty=false
+    f.online=false
+    sync.is_online=function() return f.online end
+    sync.settings.account_state_scope=function() return account end
+    sync.settings.patch_reading_state=function(_,book_id,patch,_,expected)
+        assert(book_id==id)
+        if expected and not expected(saved) then return false,'reading state changed' end
+        if patch.pending_upload_position~=nil and patch.unsent_local_position==nil then saved.unsent_local_position=nil end
+        for key,value in pairs(patch) do saved[key]=value~=false and value or nil end
+        return true
+    end
+    local auth={vid=f.values.account.user_vid}
+    sync.settings.auth_scope_matches=function(_,scope) return scope==auth end
+    sync.settings.get_book=function() return saved end
+    local owner={settings=sync.settings,library_db={accountKey=function() return account end}}
+    local pending=require('weread.lib.pending_reading_positions')
+    function f:cancel_checkpoint(token)
+        return pending.cancel_checkpoint(owner,auth,{kind='pending',book_id=id,checkpoint_cancel_id=token},
+            function() return true end)
+    end
+    return f,saved
+end
+
+test('imported EPUB cancellation stays local and rejects stale, legacy and non-EPUB intent',function()
+    local f,saved=cb_checkpoint_fixture()
+    local sync,id=f.sync,f.source.book_id
+    sync:on_source_position_changed('ready',f.source)
+    sync:checkpoint_local('offline_open')
+    eq(saved.unsent_local_position,nil,'opening an imported book created an intent')
+    local starting=saved.last_local_position
+    f.source.chapter_offset=151
+    sync:on_source_position_changed('ready',f.source)
+    local first=assert(sync:checkpoint_local('suspend'))
+    eq(require('weread.lib.progress_readback').same_wire_position(starting,first),true,
+        'source movement fixture changed the coarse EPUB position')
+    local token=assert(saved.unsent_local_position).id
+    eq(f:cancel_checkpoint(token),'cancelled','exact, unsent CB position could not be cancelled')
+    eq(saved.last_local_position.source_position.chapter_offset,151,'cancellation changed local source position')
+    eq(saved.pending_upload_position,nil,'cancellation left an upload payload')
+    sync.dirty=true
+    sync:checkpoint_local('document_close')
+    eq(saved.pending_upload_position,nil,'same-page checkpoint recreated cancelled intent')
+    f.online=true
+    sync.remote_position=assert(sync:_fetch_remote(id,chapters))
+    sync.checkpoint_account=sync:_account_key()
+    sync.verified=true
+    eq(sync:position_for_report(id),nil,'cancelled CB position was eligible for reading-time reporting')
+    eq(sync:_upload_snapshot(first,'explicit_local_choice',true),false,'an old position choice could upload')
+    eq(f.prepares,0,'cancelled CB position entered preparation')
+    f.online=false
+    f.source.chapter_offset=152
+    sync:on_source_position_changed('ready',f.source)
+    sync:checkpoint_local('suspend')
+    local next_token=assert(saved.unsent_local_position).id
+    eq(next_token~=token,true,'new exact offset did not queue a fresh CB intent')
+    eq(f:cancel_checkpoint(token),'changed','old menu could erase recent CB navigation')
+    eq(f:cancel_checkpoint(next_token),'cancelled')
+
+    f.source.basis='raw_txt_utf16';f.source.chapter_offset=153;f.document.page=26
+    sync:on_source_position_changed('ready',f.source)
+    sync:checkpoint_local('suspend')
+    eq(saved.pending_upload_position.source_position.basis,'raw_txt_utf16','TXT checkpoint was lost')
+    eq(saved.unsent_local_position,nil,'TXT checkpoint gained EPUB cancellation proof')
+    eq(f:cancel_checkpoint(next_token),'changed')
+    f.source.basis='filtered_xhtml_utf16';f.source.chapter_offset=154;f.document.page=27
+    sync:on_source_position_changed('ready',f.source)
+    sync:checkpoint_local('suspend')
+    eq(saved.pending_upload_position.source_position.basis,'filtered_xhtml_utf16','checkpoint did not advance')
+    eq(saved.unsent_local_position,nil,'a legacy checkpoint acquired cancellation authority')
+end)
+
+test('only a fresh manual choice can retry a cancelled imported EPUB point',function()
+    for _,cloud_state in ipairs({'started','unstarted'}) do
+        local f,saved=cb_checkpoint_fixture(cloud_state)
+        f.document.page=26
+        f.source.chapter_offset=151
+        f.sync:on_page_update()
+        local local_position=assert(f.sync:checkpoint_local('suspend'))
+        local token=assert(saved.unsent_local_position).id
+        f.online=true
+        assert(f.sync:sync_now());f.drain()
+        local old_choice=assert(f.choices[1])
+        eq(f:cancel_checkpoint(token),'cancelled')
+        if cloud_state=='started' then old_choice.keep_local() else old_choice.initialize() end
+        eq(f.prepares,0,'a choice shown before cancellation could prepare a send')
+        eq(saved.cancelled_local_position.id,token,'an old choice altered cancellation')
+        f.sync:_pull({manual=false,reconnect=true});f.drain()
+        eq(#f.choices,1,'reconnect presented a cancelled CB position')
+        assert(f.sync:sync_now());f.drain()
+        local fresh_choice=assert(f.choices[2])
+        if cloud_state=='started' then
+            fresh_choice.keep_local()
+            local position={book_id=f.source.book_id,chapter_uid='22',chapter_idx=2,
+                chapter_offset=f.source.chapter_offset,percent=local_position.percent,summary='synthetic source'}
+            f.ready({position=position,source_position=f.source,basis=f.source.basis,
+                transport='cb_web_position',is_current=function() return true end})
+        else
+            fresh_choice.initialize()
+            f:ready_first()
+        end
+        eq(#f.uploads,1,'a fresh manual choice could not send the cancelled position')
+        eq(saved.cancelled_local_position,nil,'explicit manual sync left the suppression marker')
+    end
 end)
 
 print(string.format(

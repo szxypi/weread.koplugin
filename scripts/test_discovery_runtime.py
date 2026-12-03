@@ -52,7 +52,7 @@ def main():
     parser.add_argument('--checkpoint-service-unavailable', action='store_true',
                         help='Keep the link up and fail the progress read before the minute checkpoint')
     parser.add_argument('--cancel-unsent-checkpoint', action='store_true',
-                        help='Cancel a confirmed unsent position before reopening the ordinary EPUB offline')
+                        help='Cancel a confirmed unsent position before reopening the EPUB offline')
     parser.add_argument("--progress-response", action="store_true", help="Reject foreign/malformed sync responses in the reading flow")
     parser.add_argument('--progress-confirmation', action='store_true', help='Exercise delayed and unconfirmed position write receipts')
     parser.add_argument('--source-upload',action='store_true',help='Verify native source wire coordinates and periodic preparation')

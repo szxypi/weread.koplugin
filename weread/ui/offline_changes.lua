@@ -300,7 +300,7 @@ function M.show(host)
                 if key=='text' then return row.title or T(_('Book ID: %1'),row.book_id) end
                 if key=='mandatory' then
                     local percent=row.percent and require('weread.lib.shelf_progress').label(row.percent,false,row.percent)
-                    local status=_(row.ordinary_cancel_id and 'Unsent' or labels[row.kind])
+                    local status=_(row.checkpoint_cancel_id and 'Unsent' or labels[row.kind])
                     return percent and T(_('%1 · %2'),status,percent) or status
                 end
             end}
@@ -351,7 +351,7 @@ function M.show(host)
                         local ok,gate=pcall(function() return require('weread.lib.native_position_guard'):new() end)
                         if not ok or not gate then failed();return end
                         cancellation_gate=gate
-                        local cancel=item.position.ordinary_cancel_id and Pending.cancel_ordinary or Pending.cancel_prepared
+                        local cancel=item.position.checkpoint_cancel_id and Pending.cancel_checkpoint or Pending.cancel_prepared
                         start_worker(65536,function()
                             return {status=cancel(host,owner.scope,item.position,function() return gate:valid() end)}
                         end,function(outcome)
@@ -395,7 +395,7 @@ function M.show(host)
                             and child:getPageNumber(index)==child.page
                     end
                     if not selected() or child._shelf_popup then return end
-                    local details=item.text..'\n'..format_position(row)..'\n\n'.._(descriptions[row.ordinary_cancel_id and 'unsent' or row.kind])
+                    local details=item.text..'\n'..format_position(row)..'\n\n'.._(descriptions[row.checkpoint_cancel_id and 'unsent' or row.kind])
                     if row.kind=='unsent' and row.cancel_stamp then
                         return cancel_unsent(require('ui/widget/confirmbox'),item,details,selected)
                     end
@@ -405,7 +405,7 @@ function M.show(host)
                         end)
                     end
                     local ConfirmBox=require('ui/widget/confirmbox')
-                    if row.ordinary_cancel_id and not row.resume_stamp then
+                    if row.checkpoint_cancel_id and not row.resume_stamp then
                         return cancel_unsent(ConfirmBox,item,details,selected)
                     end
                     if not row.resume_stamp then host:showInfo(details);return end
@@ -416,7 +416,7 @@ function M.show(host)
                             Popup.close(child)
                             return confirm_remove(ConfirmBox,item,selected)
                         end}}}
-                    elseif row.ordinary_cancel_id then
+                    elseif row.checkpoint_cancel_id then
                         other_buttons={{{text=_('Cancel unsent change'),callback=function()
                             if not selected() or not Popup.current(child,prompt) then return end
                             Popup.close(child)

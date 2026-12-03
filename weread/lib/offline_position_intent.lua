@@ -1,10 +1,15 @@
 -- A local checkpoint may be cancelled only if it carries proof that the
 -- exact pending snapshot was saved before any dispatch could claim it.
+local Access=require('weread.lib.read_access')
 local Readback=require('weread.lib.progress_readback')
 local M={REASON='offline_position_unsent'}
 
 function M.ordinary(id)
     return type(id)=='string' and id:match('^[1-9]%d*$')~=nil
+end
+
+function M.supports_book(id)
+    return M.ordinary(id) or type(id)=='string' and Access.display_book_id(id)==id
 end
 
 local function hex(value,length)
@@ -34,12 +39,23 @@ end
 M.same=same
 
 local function page(id,position)
-    if not M.ordinary(id) then return end
+    if not M.supports_book(id) then return end
     local wire=Readback.expected(id,position)
     local source=type(position)=='table' and source_point(id,position.source_position)
     if source and wire then
         return {wire=wire,source=source,percent=position.percent}
     end
+end
+
+function M.moved(id,previous,position)
+    -- Imported XHTML can move within a single estimated wire position.
+    local a=not M.ordinary(id) and type(previous)=='table' and source_point(id,previous.source_position)
+    local b=a and type(position)=='table' and source_point(id,position.source_position)
+    if b then
+        return a.chapter_uid~=b.chapter_uid or a.raw_sha256~=b.raw_sha256
+            or a.chapter_offset~=b.chapter_offset
+    end
+    return not Readback.same_wire_position(previous,position)
 end
 
 function M.create(id,position,reason)
@@ -64,11 +80,14 @@ function M.queued(state,id,account)
 end
 
 function M.cancelled(state,id,position,source)
+    if not M.supports_book(id) then return end
     local intent=state.cancelled_local_position
     if type(intent)~='table' or not hex(intent.id,32) or type(intent.page)~='table' then return end
     local saved=intent.page
     local wire=Readback.expected(id,position)
-    local original=source_point(id,source or (type(position)=='table' and position.source_position))
+    source=source or (type(position)=='table' and position.source_position)
+    if type(source)=='table' and source.basis=='raw_txt_utf16' then return end
+    local original=source_point(id,source)
     if original and type(saved.source)=='table' and saved.source.chapter_uid==original.chapter_uid
         and saved.source.raw_sha256==original.raw_sha256 then
         if saved.source.chapter_offset==original.chapter_offset then return intent end

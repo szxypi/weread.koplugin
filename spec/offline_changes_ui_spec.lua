@@ -298,8 +298,8 @@ end,cancel_prepared=function(_,scope,row,current)
     assert(in_worker and scope=='first' and row.kind=='unsent' and current(),'unguarded or inline cancellation')
     state.position_cancels=(state.position_cancels or 0)+1
     return state.position_status or 'cancelled'
-end,cancel_ordinary=function(_,scope,row,current)
-    assert(in_worker and scope=='first' and row.kind=='pending' and row.ordinary_cancel_id and current())
+end,cancel_checkpoint=function(_,scope,row,current)
+    assert(in_worker and scope=='first' and row.kind=='pending' and row.checkpoint_cancel_id and current())
     state.ordinary_cancelled=true
     return state.position_status or 'cancelled'
 end}
@@ -333,7 +333,7 @@ Changes.cancel(host)
 
 host=fixture()
 state.positions={{book_id='41',chapter_uid='3',title='Saved position',kind='pending',
-    ordinary_cancel_id=string.rep('a',32),resume_stamp=string.rep('b',64)}}
+    checkpoint_cancel_id=string.rep('a',32),resume_stamp=string.rep('b',64)}}
 expect(show(host))
 menu=host._offline_changes_menu
 menu:onLeftButtonHold();drain()

@@ -62,7 +62,7 @@ function M.cancel_prepared(host,scope,row,current)
     return ok and not matches(record) and 'changed' or 'storage'
 end
 
-function M.cancel_ordinary(host,scope,row,current)
+function M.cancel_checkpoint(host,scope,row,current)
     local account=NativeContract.account_key(type(scope)=='table' and scope.vid)
     local settings,library=host.settings,host.library_db
     local function active()
@@ -70,13 +70,13 @@ function M.cancel_ordinary(host,scope,row,current)
             and settings:account_state_scope()==account and library:accountKey()==account
             and settings:auth_scope_matches(scope)
     end
-    if type(row)~='table' or row.kind~='pending' or not OfflineIntent.ordinary(row.book_id)
-        or type(row.ordinary_cancel_id)~='string' or not active() then return 'changed' end
+    if type(row)~='table' or row.kind~='pending' or not OfflineIntent.supports_book(row.book_id)
+        or type(row.checkpoint_cancel_id)~='string' or not active() then return 'changed' end
     local id=row.book_id
     local cached=settings:get_book(id,true)
     if not Access.cached_book({[id]=cached},id) then return 'changed' end
     local intent=OfflineIntent.queued(cached,id,account)
-    if not intent or intent.id~=row.ordinary_cancel_id then return 'changed' end
+    if not intent or intent.id~=row.checkpoint_cancel_id then return 'changed' end
     local ok,saved,err=pcall(settings.patch_reading_state,settings,id,{
         pending_upload_position=false,pending_upload_reason=false,pending_upload_account=false,
         unsent_local_position=false,cancelled_local_position={id=intent.id,page=intent.page},
@@ -148,7 +148,7 @@ local function standard(settings,account,rows,titles)
                     if local_position.kind=='pending' then
                         local_position.resume_stamp=saved_target(book,id,account)
                         local intent=OfflineIntent.queued(book,id,account)
-                        if intent then local_position.ordinary_cancel_id=intent.id end
+                        if intent then local_position.checkpoint_cancel_id=intent.id end
                     end
                     rows[#rows+1]=local_position
                 elseif local_owner==account and book.pending_upload_position then failed=true end

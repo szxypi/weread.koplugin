@@ -87,7 +87,7 @@ function M:begin(book_id,position,source,kind)
         or source.book_id~=book_id or source.basis~='filtered_xhtml_utf16' and not imported_txt or source.upload_verified~=false
         or source.chapter_uid~=target.chapter_uid or source.chapter_offset~=target.chapter_offset
         or kind~='position' and kind~='time' then return nil end
-    if OfflineIntent.ordinary(book_id) and OfflineIntent.cancelled(saved,book_id,position,source) then return nil end
+    if OfflineIntent.supports_book(book_id) and OfflineIntent.cancelled(saved,book_id,position,source) then return nil end
     local id=self.nonce()
     if type(id)~='string' or #id~=32 or not id:match('^[0-9a-f]+$') then return nil end
     local origin={}

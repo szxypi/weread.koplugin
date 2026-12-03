@@ -1,4 +1,4 @@
--- Exercise the ordinary reader's bounded checkpoint timer with the actual UI clock.
+-- Exercise the reader's bounded checkpoint timer with the actual UI clock.
 return function(reader,host,stage,evidence,set_connected)
     local UI,socket,json=require('ui/uimanager'),require('socket'),require('json')
     local Location=require('weread.lib.native_account_location')
@@ -7,6 +7,7 @@ return function(reader,host,stage,evidence,set_connected)
     local late_source=os.getenv('WEREAD_CHECKPOINT_LATE_SOURCE')=='1'
     local cancel_unsent=os.getenv('WEREAD_CHECKPOINT_CANCEL_UNSENT')=='1'
     local session=assert(host._native_account_location)
+    local format=session.id:sub(1,3)=='CB_' and 'imported EPUB' or 'ordinary EPUB'
     local key='weread_account_locations'
     local marker=evidence..'/offline-reading-crash-ready.json'
     local function wait(predicate,deadline)
@@ -52,7 +53,7 @@ return function(reader,host,stage,evidence,set_connected)
         for _,item in ipairs(positions.item_table) do
             local row=item.position
             if row and row.book_id==session.id and row.chapter_uid==tostring(expected.chapter_uid)
-                and row.ordinary_cancel_id then
+                and row.checkpoint_cancel_id then
                 selected=item
                 break
             end
@@ -69,7 +70,7 @@ return function(reader,host,stage,evidence,set_connected)
                     if button.text==tr('Cancel unsent change') then cancel=button.callback end
                 end
             end
-            assert(cancel,'the ordinary pending-position actions did not offer cancellation')()
+            assert(cancel,'the pending-position actions did not offer cancellation')()
             confirmation=assert(positions._shelf_popup)
         end
         assert(confirmation.ok_text==tr('Cancel unsent change'))
@@ -101,7 +102,7 @@ return function(reader,host,stage,evidence,set_connected)
             check_position(moved)
             assert(host.settings:get_book(session.id).unsent_local_position,
                 'moving to a new page did not create a new cancellable intent')
-            print('PASS: ordinary EPUB cancellation survived SIGKILL and same-page saves; new movement still queues a position')
+            print('PASS: '..format..' cancellation survived SIGKILL and same-page saves; new movement still queues a position')
             return
         end
         check_position(expected.position)
@@ -126,13 +127,25 @@ return function(reader,host,stage,evidence,set_connected)
             end
         end
         assert(not host.progress_sync.verified and not host.progress_sync.uploading,'offline checkpoint enabled cloud sync')
-        print('PASS: ordinary cached reader restored the timed page and local intent after SIGKILL')
+        print('PASS: '..format..' reader restored the timed page and local intent after SIGKILL')
         return
     end
 
     assert(stage=='save')
     wait(function() return host.progress_sync.local_position~=nil end,socket.gettime()+10)
     Location.cancel_checkpoint(host)
+    if cancel_unsent then
+        local saved=assert(host.settings:get_book(session.id))
+        assert(not saved.source_dispatch and not saved.cancelled_local_position
+            and saved.pending_upload_reason~='upload_readback_unconfirmed','fixture started with a prior dispatch')
+        if saved.pending_upload_position and not saved.unsent_local_position then
+            -- Cached-resume setup seeded a pending position to test precedence.
+            -- Start this separate test with only its real offline movement.
+            assert(host.settings:patch_reading_state(session.id,{
+                pending_upload_position=false,pending_upload_reason=false,pending_upload_account=false,
+            },true))
+        end
+    end
     if os.getenv('WEREAD_CHECKPOINT_SERVICE_UNAVAILABLE')=='1' then
         -- The isolated supervisor sends the Web progress read an HTTP 503.
         host.settings:set('api_key','')

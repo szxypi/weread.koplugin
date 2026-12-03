@@ -110,19 +110,34 @@ expect(competitor:finish(competing,{enter_attempted=false,report_attempted=false
 race=function() epoch=epoch+1 end
 expect(not begin() and not journal:pending('900001'),'a same-account login changed during reservation')
 local OfflineIntent=require('weread.lib.offline_position_intent')
-local position=copy(wire);position.source_position=copy(point)
-local saved=values.books['900001']
-local intent=assert(OfflineIntent.create('900001',position,'offline_position_unsent'))
-saved.unsent_local_position=intent
-race=function()
-    saved.unsent_local_position=nil
-    saved.cancelled_local_position={id=intent.id,page=intent.page}
+for _,book_id in ipairs({'900001',imported.book_id}) do
+    local source=copy(point);source.book_id=book_id
+    local position=copy(wire);position.book_id=book_id;position.source_position=copy(source)
+    local saved=values.books[book_id]
+    local intent=assert(OfflineIntent.create(book_id,position,OfflineIntent.REASON))
+    for _,kind in ipairs({'position','time'}) do
+        saved.unsent_local_position=intent
+        race=function()
+            saved.unsent_local_position=nil
+            saved.cancelled_local_position={id=intent.id,page=intent.page}
+        end
+        expect(not journal:begin(book_id,position,source,kind) and not journal:pending(book_id),
+            'concurrent cancellation lost to a stale dispatch: '..book_id..' '..kind)
+        expect(not journal:begin(book_id,position,source,kind),'a cancelled page escaped its journal')
+        saved.cancelled_local_position=nil
+        saved.unsent_local_position=intent
+        local dispatch=assert(journal:begin(book_id,position,source,kind))
+        expect(not saved.unsent_local_position and journal:owns(dispatch),
+            'dispatch left a previously-unsent position cancellable: '..book_id..' '..kind)
+        expect(journal:finish(dispatch,{enter_attempted=true,report_attempted=false}) and journal:pending(book_id),
+            'interrupted dispatch lost its uncertainty')
+        expect(journal:resolve(book_id),'explicit resolution could not retire the uncertain dispatch')
+    end
 end
-expect(not begin('time') and not journal:pending('900001'),'concurrent cancellation lost to a stale time reservation')
-expect(not begin('time') and not begin(),'a cancelled page could travel in a time or position report')
-saved.cancelled_local_position=nil
-saved.unsent_local_position=intent
-local elapsed=assert(begin('time'))
-expect(not saved.unsent_local_position and journal:owns(elapsed),
-    'time dispatch left a previously-unsent position cancellable')
+local xhtml=copy(imported);xhtml.basis='filtered_xhtml_utf16'
+local xhtml_position=copy(imported_wire);xhtml_position.source_position=xhtml
+local cancelled_xhtml=assert(OfflineIntent.create(imported.book_id,xhtml_position,OfflineIntent.REASON))
+values.books[imported.book_id].cancelled_local_position={id=cancelled_xhtml.id,page=cancelled_xhtml.page}
+expect(journal:begin(imported.book_id,imported_wire,imported,'time'),
+    'XHTML cancellation interfered with a confirmed TXT basis at the same coarse point')
 print(('source_dispatch_spec: %d checks'):format(checks))

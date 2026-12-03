@@ -146,7 +146,7 @@ def run_offline_checkpoint_loss(runtime, script, environment, log, server, root,
         deadline = time.monotonic() + 100
         while not marker.is_file():
             if child.poll() is not None or time.monotonic() >= deadline:
-                raise AssertionError('ordinary reader did not reach its offline checkpoint')
+                raise AssertionError('reader did not reach its offline checkpoint')
             time.sleep(.05)
         assert json.loads(marker.read_text()).get('xpointer')
     finally:

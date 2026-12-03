@@ -1298,12 +1298,13 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
         pending_upload_account = scope.account,
     }
     local baseline
-    if OfflineIntent.ordinary(book_id) and self.settings.patch_reading_state then
+    if OfflineIntent.supports_book(book_id) and self.settings.patch_reading_state then
         local saved=self.get_book(book_id) or {}
         baseline=self:capture_cloud_choice(book_id,saved)
         local cancelled=OfflineIntent.cancelled(saved,book_id,position)
         if cancelled then
-            if not show_result or cancelled.id~=cancelled_choice or reason~='explicit_local_choice' then
+            if not show_result or cancelled.id~=cancelled_choice
+                or reason~='explicit_local_choice' and not cb_first then
                 return false
             end
             intent_patch.cancelled_local_position=false
@@ -1784,6 +1785,7 @@ function ProgressSync:_resolve_initial(local_position,remote,context,options)
         or not cb_initial and source.basis~='raw_txt_utf16' then
         self.notify('pull_failed',{error='progress_no_chapter'});return
     end
+    local cancelled=cb_initial and OfflineIntent.cancelled(self.get_book(context.book_id) or {},context.book_id,local_position)
     local document,marker=self.get_document(),self:_recovery_marker()
     self:_offer_choice({book_title=context.book.title or context.book_id,local_position=copy(local_position),
         remote_position=copy(remote),initialize_cloud=true,
@@ -1792,7 +1794,8 @@ function ProgressSync:_resolve_initial(local_position,remote,context,options)
             if not latest or not ProgressReadback.same_intent(latest,local_position) then
                 self.state='unverified';self.notify('local_unavailable',{error=reason or 'source_position_unavailable'});return
             end
-            self:_upload_snapshot(latest,'explicit_first_sync',true,nil,nil,remote,options.local_resume)
+            self:_upload_snapshot(latest,'explicit_first_sync',true,nil,nil,remote,options.local_resume,
+                cancelled and cancelled.id)
         end,
         keep_local=function()
             self.state='unverified';self.notify('local_kept',{position=local_position})
@@ -1809,6 +1812,7 @@ function ProgressSync:_resolve_cb(local_position,remote,context,options)
     self.local_position,self.remote_position=copy(local_position),copy(remote)
     local saved=self.get_book(context.book_id) or {}
     local baseline=self:capture_cloud_choice(context.book_id,saved)
+    local cancelled=OfflineIntent.cancelled(saved,context.book_id,local_position)
     local unconfirmed=self.source_dispatch:pending(context.book_id)
     local account=self:_account_key()
     local local_pending=account~=nil and saved.pending_upload_account==account and saved.pending_upload_position~=nil
@@ -1821,7 +1825,7 @@ function ProgressSync:_resolve_cb(local_position,remote,context,options)
     end
     -- A reconnect may offer a saved offline position, but it cannot turn an
     -- unconfirmed dispatch into a fresh send or act for a different account.
-    local reconnect_choice=options.reconnect==true and local_pending and not unconfirmed
+    local reconnect_choice=options.reconnect==true and local_pending and not unconfirmed and not cancelled
         and saved.pending_upload_reason~='upload_readback_unconfirmed'
     if not options.manual and not reconnect_choice then self.state='unverified';return end
     self:_offer_choice({book_title=context.book.title or context.book_id,local_position=copy(local_position),
@@ -1836,7 +1840,8 @@ function ProgressSync:_resolve_cb(local_position,remote,context,options)
             if not latest or not ProgressReadback.same_intent(latest,local_position) then
                 self.state='unverified';self.notify('local_unavailable',{error=reason or 'source_position_unavailable'});return
             end
-            self:_upload_snapshot(latest,'explicit_local_choice',true,nil,nil,nil,options.local_resume)
+            self:_upload_snapshot(latest,'explicit_local_choice',true,nil,nil,nil,options.local_resume,
+                cancelled and cancelled.id)
         end},options,nil,context.chapters)
 end
 
@@ -2456,7 +2461,7 @@ function ProgressSync:_checkpoint_position(position,reason,source_position,openi
     if self.dirty then
         local saved = self.get_book(position.book_id) or {}
         local own_pending=saved.pending_upload_account==account and type(saved.pending_upload_position)=='table'
-        local scoped=OfflineIntent.ordinary(position.book_id) and self.settings.patch_reading_state
+        local scoped=OfflineIntent.supports_book(position.book_id) and self.settings.patch_reading_state
             and self.settings.account_state_scope and self.settings:account_state_scope()==account
         suppress_pending=OfflineIntent.cancelled(saved,position.book_id,position)~=nil
         -- Reconnecting on the same page must not recreate a missing pending
@@ -2474,7 +2479,7 @@ function ProgressSync:_checkpoint_position(position,reason,source_position,openi
             elseif scoped and self.source_dispatch
                 and not self.is_online() and not self.uploading and not saved.source_dispatch
                 and (not saved.pending_upload_position or queued)
-                and not ProgressReadback.same_wire_position(saved.last_local_position,position) then
+                and OfflineIntent.moved(position.book_id,saved.last_local_position,position) then
                 patch.unsent_local_position=OfflineIntent.create(position.book_id,position,OfflineIntent.REASON)
                 if patch.unsent_local_position then patch.pending_upload_reason=patch.unsent_local_position.reason end
             end
@@ -2725,7 +2730,7 @@ function ProgressSync:position_for_report(book_id)
     if not position then
         return nil, reason or "position_unavailable", true
     end
-    if OfflineIntent.ordinary(tostring(book_id)) and OfflineIntent.cancelled(self.get_book(tostring(book_id)) or {},
+    if OfflineIntent.supports_book(tostring(book_id)) and OfflineIntent.cancelled(self.get_book(tostring(book_id)) or {},
         tostring(book_id),position) then
         return nil,"progress_unverified",true
     end
