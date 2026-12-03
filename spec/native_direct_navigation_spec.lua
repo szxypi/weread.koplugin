@@ -38,7 +38,8 @@ package.preload['weread.lib.native_direct_cache']=function() return {MAX_ENTRIES
         assert(with_entry)
         if (entry==next_entry or entry==full_entry) and current() and can_open then return {
             path=entry==next_entry and '/tmp/x/native-reader-v1/next.epub' or '/tmp/x/native-reader-v1/full.epub',
-            book_version=1,source_sha256=entry.source_sha256,file_id=entry.file_id,missing_images=entry.missing_images},verified_override or entry end
+            book_version=1,source_sha256=entry.source_sha256,file_id=entry.file_id,
+            missing_images=entry.missing_images,open_snapshot={archive='fixture'}},verified_override or entry end
     end,
 } end
 package.preload['weread.lib.book_file_identity']=function() return {read_document=function(document) return document.identity or {} end} end

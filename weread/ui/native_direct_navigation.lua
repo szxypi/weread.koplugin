@@ -44,8 +44,9 @@ function M.start(host,direction,notes)
         host:showInfo(_('Sign in to the account that saved these E-Ink chapters.'));return true
     end
     M.cancel(host)
+    local settings,library=host.settings,host.library_db
     local ctx={reader=reader,document=document,path=path,scope=scope,session=host._reader_session_gen or 0,
-        account=host.library_db and host.library_db:accountKey()}
+        account=library and library:accountKey()}
     local context
     if notes=='cloud' or notes=='upload' then
         context=require('weread.lib.source_context')
@@ -53,12 +54,12 @@ function M.start(host,direction,notes)
         if not ctx.location then host:showInfo(_('The current reading page could not be verified.'));return false end
     end
     host._native_direct_navigation=ctx
-    local function current()
-        return not host._weread_suspended and host._native_direct_navigation==ctx
-            and host.ui==reader and reader.document==document and document.file==path
-            and (host._reader_session_gen or 0)==ctx.session and host.settings:auth_scope_matches(scope)
-            and (not host.library_db or host.library_db:accountKey()==ctx.account)
+    local function same_reader()
+        return not host._weread_suspended and host.ui==reader and reader.document==document and document.file==path
+            and (host._reader_session_gen or 0)==ctx.session and host.settings==settings and host.library_db==library
+            and settings:auth_scope_matches(scope) and (not library or library:accountKey()==ctx.account)
     end
+    local function current() return host._native_direct_navigation==ctx and same_reader() end
     local function page_current()
         return (not ctx.step_current or ctx.step_current()) and (not ctx.location or context.same_location(ctx.location,
             context.location(document,reader.view and reader.view.view_mode or 'page')))
@@ -172,13 +173,14 @@ function M.start(host,direction,notes)
                 and source.catalog_count==entry.catalog_count and source.catalog_prev==entry.catalog_prev
                 and source.catalog_next==entry.catalog_next then return proof end
         end
-        local function matches(candidate)
+        local function matches(candidate,reference)
             if candidate.chapter_uid~=uid or candidate.book_version~=entry.book_version then return false end
             if candidate.source_catalog_sha256 and candidate.source_catalog_sha256~=order.catalog_sha256 then return false end
-            if not candidate.catalog_sha256 then return candidate.source_catalog_sha256==order.catalog_sha256 end
-            local reciprocal=candidate[which==1 and 'catalog_prev' or 'catalog_next']
-            return candidate.catalog_sha256==order.catalog_sha256 and candidate.catalog_count==order.catalog_count
-                and candidate.catalog_order==order.catalog_order+which and reciprocal==entry.chapter_uid
+            reference=reference or candidate
+            if not reference.catalog_sha256 then return candidate.source_catalog_sha256==order.catalog_sha256 end
+            local reciprocal=reference[which==1 and 'catalog_prev' or 'catalog_next']
+            return reference.catalog_sha256==order.catalog_sha256 and reference.catalog_count==order.catalog_count
+                and reference.catalog_order==order.catalog_order+which and reciprocal==entry.chapter_uid
         end
         local function open_saved(candidate,source_proof)
             local opened,verified=Cache.open(host.settings,scope.vid,entry.book_id,candidate,current,true)
@@ -230,13 +232,23 @@ function M.start(host,direction,notes)
                 return
             end
             local destination=value.path
-            local after_open=require('weread.ui.native_home_resume').for_verified_open(destination,saved,scope)
-            M.cancel(host);host:openFile(destination,after_open)
+            local after_open=require('weread.ui.native_home_resume').for_verified_open(
+                destination,saved,scope,nil,value.open_snapshot.archive)
+            local function dispatch_guard(closed)
+                if not same_reader() or not page_current() or host._native_direct_navigation then return false end
+                if not closed or Cache.open_current(settings,scope.vid,entry,value.source_proof)
+                    and Cache.open_current(settings,scope.vid,saved,value) then return true end
+                host:showInfo(_(cannot_verify));return false
+            end
+            M.cancel(host)
+            host:openFile(destination,after_open,nil,nil,{dispatch_guard=dispatch_guard})
         end
         run(function()
             local source_proof=source_unchanged()
             if not source_proof then return {error='changed'} end
-            local rows=Cache.list(host.settings,scope.vid,entry.book_id,current,uid)
+            local rows=Cache.list(host.settings,scope.vid,entry.book_id,current,uid,nil,{
+                matches=function(candidate,_,reference) return matches(candidate,reference) end,
+            })
             if not rows then return {error='storage'} end
             local choices={}
             for _,candidate in ipairs(rows) do

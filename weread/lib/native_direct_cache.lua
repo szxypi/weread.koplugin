@@ -1002,7 +1002,7 @@ end
 -- A single chapter uses its filename; a set is matched against entry records.
 -- Filters for a download task use the catalog reference and require a receipt
 -- with the matching file size before showing a saved chapter.
--- Search can restrict recovery by edition and request an incomplete-coverage flag.
+-- Callers can restrict recovery using the indexed identity and catalog reference.
 function M.list(settings,account,book_id,current,selection,matches,repair_options)
     local chapter_uid=type(selection)=='string' and selection
     local chapter_set=type(selection)=='table' and selection
@@ -1015,7 +1015,7 @@ function M.list(settings,account,book_id,current,selection,matches,repair_option
     local repair_matches=repair_options and repair_options.matches
     local repair=recovery_context(settings,current,repair_matches and function(entry,dir)
         local ref=read_ref(lfs,dir,entry)
-        return repair_matches(entry,ref and ref.catalog_sha256)
+        return repair_matches(entry,ref and ref.catalog_sha256,ref)
     end)
     repair.report=repair_options~=nil
     local ok,result,available,incomplete=pcall(function()

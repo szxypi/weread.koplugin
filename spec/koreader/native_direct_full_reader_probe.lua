@@ -49,6 +49,109 @@ assert(not host:detectWeReadBook() and not host._current_weread_book_id)
 local report_id,_,reason=host.read_report:resolve_target();assert(not report_id and reason=='native_direct_local_only')
 assert(first.document:getPageCount()>2 and first.rolling)
 first.rolling:onGotoPage(2);UI:forceRePaint();local anchor=assert(first.document:getXPointer())
+if input.adjacent_recovery then
+    local Cache=require('weread.lib.native_direct_cache')
+    local lfs=require('libs/libkoreader-lfs')
+    local sha256=require('weread.lib.crypto').sha256_hex
+    local tr=require('weread.lib.plugin_util').tr
+    local live=function() return true end
+    local original=assert(Cache.identify(settings,'12345678',input.first,live))
+    local target=assert(Cache.identify(settings,'12345678',input.second,live))
+    assert(original.catalog_next==target.chapter_uid and original.catalog_sha256==target.catalog_sha256)
+    local function directory(path) return assert(path:match('^(.+)/[^/]+$')) end
+    local function write(path,bytes)
+        local file=assert(io.open(path,'wb'));assert(file:write(bytes));assert(file:close())
+    end
+    local function read(path)
+        local file=assert(io.open(path,'rb'));local bytes=assert(file:read('*a'));assert(file:close());return bytes
+    end
+    local target_dir=directory(input.second)
+    local book_dir=directory(target_dir)
+    local excluded,names={},{}
+    local foreign_catalog=sha256('Synthetic other adjacent catalog')
+    for index=1,32 do
+        local edition=index<=11 and target.book_version+1 or target.book_version
+        local catalog=index>11 and index<=22 and foreign_catalog or target.catalog_sha256
+        local predecessor=index>22 and '777' or target.catalog_prev
+        local xhtml='<html><body><p>Alternate adjacent chapter fixture '..index..'</p></body></html>'
+        local copy=assert(Cache.publish(settings,'12345678',{book_id=target.book_id,title='Fixture',author='Fixture'},
+            {chapterUid=target.chapter_uid,chapterIdx=2,title='Alternate',catalog_order=target.catalog_order,
+                catalog_count=target.catalog_count,catalog_prev=predecessor,catalog_next=target.catalog_next},
+            {book_id=target.book_id,chapter_uid=target.chapter_uid,book_version=edition,source_sha256=sha256(xhtml),
+                catalog_sha256=catalog,reading_catalog_sha256=catalog,missing_images=0,xhtml=xhtml,assets={},css='',
+                source_channel='eink',coordinate_source_authoritative=false},live))
+        local dir=directory(copy.path)
+        assert(dir~=target_dir and os.remove(dir..'/entry.txt'))
+        local name=assert(dir:match('/([^/]+)$'))
+        assert(not excluded[name]);excluded[name]=true;names[#names+1]=name
+    end
+    local corrupt='truncated adjacent chapter index'
+    write(target_dir..'/entry.txt',corrupt)
+    local list_directory=lfs.dir
+    lfs.dir=function(path)
+        if path~=book_dir then return list_directory(path) end
+        local ordered={}
+        for _,name in ipairs(names) do ordered[#ordered+1]=name end
+        for name in list_directory(path) do if not excluded[name] then ordered[#ordered+1]=name end end
+        local index=0
+        return function() index=index+1;return ordered[index] end
+    end
+    host.isNetworkConnected=function() return false end
+    quick(host,'next_chapter')
+    pump(function()
+        local actual=Reader.instance
+        return actual~=first and actual.document and actual.weread
+            or host._native_direct_reading and host._native_direct_reading.menu
+    end,'recover adjacent chapter')
+    lfs.dir=list_directory
+    local second=Reader.instance
+    assert(second~=first and second.document.file==input.second,
+        'unsuitable recoverable copies used up the adjacent chapter repair budget')
+    for _,name in ipairs(names) do
+        assert(not lfs.symlinkattributes(book_dir..'/'..name..'/entry.txt'),
+            'the adjacent chapter repaired a copy with a different edition or reciprocal order')
+    end
+    assert(read(target_dir..'/entry-corrupt-1.txt')==corrupt and read(target_dir..'/entry.txt')~=corrupt)
+
+    local original_dir=directory(input.first)
+    assert(os.remove(original_dir..'/entry.txt') and os.remove(original_dir..'/catalog.txt'))
+    local second_host=second.weread
+    second_host.isNetworkConnected=function() return false end
+    second.rolling:onGotoPage(2);UI:forceRePaint()
+    local second_anchor=assert(second.document:getXPointer())
+    local close,switched,closed=second_host.closeWeReadUI,false,false
+    local switch=second.switchDocument
+    local backup=input.first..'.original-before-dispatch'
+    function second_host:closeWeReadUI(...)
+        close(self,...)
+        assert(not closed);closed=true
+        assert(os.rename(input.first,backup));write(input.first,read(backup))
+    end
+    function second:switchDocument(...)
+        switched=true
+        return switch(self,...)
+    end
+    quick(second_host,'previous_chapter')
+    pump(function() return closed end,'recheck adjacent EPUB after closing menus')
+    local popup=UI:getTopmostVisibleWidget()
+    assert(not switched and Reader.instance==second and second.document:getXPointer()==second_anchor
+        and popup and popup.text==tr('The saved chapter changed or could not be verified. Existing files were kept.'),
+        'a same-byte replacement passed the adjacent chapter handoff')
+    UI:close(popup)
+    second_host.closeWeReadUI=close;second.switchDocument=switch
+    assert(os.rename(backup,input.first))
+    quick(second_host,'previous_chapter')
+    pump(function()
+        local actual=Reader.instance
+        return actual~=second and actual.document and actual.weread
+    end,'reopen the original adjacent EPUB')
+    assert(Reader.instance.document.file==input.first and Reader.instance.document:getXPointer()==anchor
+        and lfs.symlinkattributes(original_dir..'/entry.txt','mode')=='file',
+        'the repaired earlier chapter did not keep its native page')
+    print('WEREAD_DIRECT_ADJACENT_RECOVERY='..json.encode{
+        ok=true,network_blocked=true,roundtrip=true,replacement_refused=true})
+    os.exit(0)
+end
 if input.saved_picker then
     local tr=require('weread.lib.plugin_util').tr
     local shots=os.getenv('WEREAD_NATIVE_NAV_SHOTS')
