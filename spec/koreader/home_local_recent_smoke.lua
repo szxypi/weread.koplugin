@@ -480,12 +480,41 @@ local function choose_download_type(filter)
     replace_download_view()
     assert(not plugin._download_library_job,'filter reopened the disk inventory')
 end
+local function download_sort_dialog(current)
+    UI:forceRePaint();assert(downloads.settings_button):onTapSelectButton()
+    pump(function() return downloads._shelf_popup end)
+    local dialog=assert(downloads._shelf_popup)
+    local label=require('ffi/util').template(tr('Sort: %1'),tr(current))
+    for _,row in ipairs(dialog.buttons) do
+        if row[1].text==label then
+            row[1].callback()
+            local sort=assert(downloads._shelf_popup)
+            assert(sort~=dialog and sort.title==tr('Sort by'))
+            return sort
+        end
+    end
+    error('missing active download order '..label)
+end
+local function choose_download_sort(current,next_order)
+    local dialog=download_sort_dialog(current)
+    for _,row in ipairs(dialog.buttons) do
+        if row[1].text==tr(next_order) then
+            assert(not row[1].checked_func())
+            row[1].callback()
+            replace_download_view()
+            return
+        end
+    end
+    error('missing download order '..next_order)
+end
+local title_order,recent_order='Title A-Z','Last read time (newest first)'
 if reopen then
     assert(downloads.title==tr('Standard downloads')..' · 合成作者' and #downloads.books==1 and downloads:getFocusedBookId()==id,
         'a fresh offline process lost the active download filter, search or focus')
     search_downloads('')
     assert(downloads:getFocusedBookId()==id,'clearing a restored search lost the unfiltered focus')
     choose_download_type('All')
+    choose_download_sort(recent_order,title_order)
 end
 local downloaded, ids={},{}
 for _,row in ipairs(downloads.books) do downloaded[row.bookId]=true;ids[#ids+1]=row.bookId;assert(row._cached) end
@@ -503,6 +532,14 @@ plugin.settings.download_books=function(book_settings)
     return books
 end
 downloads.on_refresh();replace_download_view()
+assert(downloads.books[1].bookId~=id,'title order did not differ from recent reading')
+choose_download_sort(title_order,recent_order)
+assert(downloads.page==1 and downloads.books[1].bookId==id and downloads.books[1].readUpdateTime>1,
+    'recent downloads lost the current account’s off-shelf reading event')
+search_downloads('合成')
+assert(downloads.books[1].bookId==id,'search reset the recent download order')
+search_downloads('')
+choose_download_sort(recent_order,title_order)
 local real_index=assert(LibraryView.bookIndex(downloads.books,id))
 local original_page=math.ceil(real_index/downloads.page_size)
 assert(original_page>1,'multiple download pages were not available')
@@ -643,6 +680,7 @@ do
     assert(downloads.empty_text==tr('No downloads match this filter.'),'empty filter lost its explanation')
 end
 local first_native_path=publish_native(plugin,id)
+choose_download_sort(title_order,recent_order)
 plugin:onFlushSettings()
 downloads.on_refresh()
 local previous_job=assert(plugin._download_library_job)
@@ -655,12 +693,14 @@ require('weread.ui.download_library').show(plugin)
 replace_download_view()
 assert(#downloads.books==0,'a shelf row made a different account’s EPUB appear in the download list')
 assert(downloads.title==tr('Downloaded books'),'another account inherited the download search')
+UI:close(download_sort_dialog(title_order))
 local native_path=publish_native(plugin,id)
 assert(native_path~=first_native_path,'two accounts share the same native download path')
 downloads.on_refresh();replace_download_view()
 local native_row=assert(downloads.books[1])
 assert(#downloads.books==1 and native_row.bookId==id and native_row._download_eink and not native_row._download_standard,
     'native download was marked as having a foreign standard copy')
+assert(not native_row.readUpdateTime,'another account inherited the first account’s download reading time')
 downloads.on_select(native_row)
 local detail=assert(plugin._book_detail_view)
 assert(not detail.data.status_line:find(tr('Full book cached'),1,true),'detail showed the foreign standard copy')
@@ -765,6 +805,7 @@ end
 require('weread.ui.download_library').show(plugin);replace_download_view()
 assert(downloads.title==tr('Saved E-Ink chapters') and #downloads.books==0,
     'returning to the first account lost its own download type')
+UI:close(download_sort_dialog(recent_order))
 local db=plugin.library_db
 local writes,save=0,db.putProfileState
 local browse_key=require('weread.lib.download_browse').KEY

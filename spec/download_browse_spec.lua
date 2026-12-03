@@ -8,11 +8,14 @@ local saved=Browse.normalize{version=1,copy_type='eink',query='离线书',
         eink={anchor=-1,book_id='bad\0id'},other={anchor=1}},
     matches={standard={anchor=2,focus_book_id='41'}}}
 assert(saved.copy_type=='eink' and saved.query=='离线书' and Browse.positions(saved)==saved.matches)
+assert(saved.sort=='title','legacy browse state lost its default order')
 assert(saved.unfiltered.all.anchor==8 and saved.unfiltered.all.book_id=='9007199254740993'
     and saved.unfiltered.all.focus_book_id=='CB_Test' and not saved.unfiltered.eink and not saved.unfiltered.other)
 assert(saved.matches.standard.focus_book_id=='41')
 local copied=Browse.normalize(saved)
 assert(Browse.same(saved,copied) and saved~=copied and saved.unfiltered.all~=copied.unfiltered.all)
+copied.sort='recent';assert(not Browse.same(saved,copied) and Browse.normalize(copied).sort=='recent')
+copied.sort='title'
 copied.unfiltered.all.anchor=9;assert(not Browse.same(saved,copied))
 copied.query='';copied=Browse.normalize(copied)
 assert(next(copied.matches)==nil and Browse.positions(copied)==copied.unfiltered)
@@ -31,6 +34,10 @@ local flags=Browse.match(inventory,'合成 FIRST')
 assert(flags=='1101' and Browse.match(inventory,'cb_download')=='0001')
 local matches=assert(Browse.matching(inventory,'合成 FIRST',flags))
 assert(#matches==3 and matches[1]==inventory[1] and matches[2]==inventory[2] and matches[3]==inventory[4])
+inventory[1].readUpdateTime='90';inventory[2].readUpdateTime=90;inventory[4].readUpdateTime=100
+local ordered=Browse.order(matches,'recent')
+assert(#ordered==3 and ordered[1]==inventory[4] and ordered[2]==inventory[1] and ordered[3]==inventory[2])
+assert(Browse.order(matches,'title')==matches and matches[1]==inventory[1], 'recent sorting changed the inventory order')
 assert(Browse.filter(matches,'all')==matches and #Browse.filter(matches,'eink')==2)
 local both=Browse.filter(matches,'both')
 assert(#both==1 and both[1]==inventory[2] and #Browse.filter(matches,'standard')==2)

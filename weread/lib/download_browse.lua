@@ -1,12 +1,13 @@
 local Protocol=require('weread.lib.protocol')
 local Search=require('weread.lib.shelf_search')
 local ShelfSnapshot=require('weread.lib.shelf_snapshot')
+local ShelfTime=require('weread.lib.shelf_time')
 local M={KEY='download_library_browse_v1',copy_types={'all','standard','eink','both','saved_text'}}
 local known={}
 for _,kind in ipairs(M.copy_types) do known[kind]=true end
 
 function M.new()
-    return {version=1,copy_type='all',query='',unfiltered={},matches={}}
+    return {version=1,copy_type='all',sort='title',query='',unfiltered={},matches={}}
 end
 
 function M.positions(browse)
@@ -34,7 +35,8 @@ function M.normalize(value)
     local query=value.query
     if type(query)~='string' or #query>1024 or query:find('[%z%c]')
         or Protocol.utf8_substr(query,#query)~=query then return end
-    return {version=1,copy_type=value.copy_type,query=query,unfiltered=position_map(value.unfiltered),
+    return {version=1,copy_type=value.copy_type,sort=value.sort=='recent' and 'recent' or 'title',
+        query=query,unfiltered=position_map(value.unfiltered),
         matches=query~='' and position_map(value.matches) or {}}
 end
 
@@ -48,7 +50,7 @@ local function same_positions(left,right)
 end
 
 function M.same(a,b)
-    return a and b and a.copy_type==b.copy_type and a.query==b.query
+    return a and b and a.copy_type==b.copy_type and a.sort==b.sort and a.query==b.query
         and same_positions(a.unfiltered,b.unfiltered) and same_positions(a.matches,b.matches)
 end
 
@@ -99,6 +101,23 @@ function M.filter(rows,kind)
             books[#books+1]=row
         end
     end
+    return books
+end
+
+-- The collected inventory already has a deterministic title order. Preserve
+-- it for ties and unread downloads without changing the search row indexes.
+function M.order(rows,sort)
+    if sort~='recent' or #rows<2 then return rows end
+    local ranked={}
+    for index,row in ipairs(rows) do
+        ranked[index]={row=row,index=index,time=ShelfTime.value(row.readUpdateTime) or 0}
+    end
+    table.sort(ranked,function(a,b)
+        if a.time==b.time then return a.index<b.index end
+        return a.time>b.time
+    end)
+    local books={}
+    for index,item in ipairs(ranked) do books[index]=item.row end
     return books
 end
 

@@ -279,8 +279,16 @@ function Settings:get_book_indexes()
     return type(value)=='table' and value or nil
 end
 
-function Settings:home_recent_books(account, minimum_time)
-    return BookStore.home_books(self,self:get_book_indexes() or {},account,minimum_time)
+function Settings:home_recent_books(account, minimum_time, only_ids)
+    local indexes=self:get_book_indexes() or {}
+    if only_ids then
+        local selected={}
+        for key,index in pairs(indexes) do
+            if only_ids[tostring(key)] then selected[key]=index end
+        end
+        indexes=selected
+    end
+    return BookStore.home_books(self,indexes,account,minimum_time)
 end
 
 function Settings:download_books()

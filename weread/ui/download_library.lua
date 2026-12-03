@@ -18,6 +18,7 @@ local run
 local remembered
 local copy_labels = {all='All',standard='Standard downloads',eink='Saved E-Ink chapters',
     both='Both download types',saved_text='Partial saved text'}
+local sort_labels = {title='Title A-Z',recent='Last read time (newest first)'}
 
 local function book_owner(record)
     if not record then return end
@@ -80,6 +81,7 @@ local function collect(host, current)
             or cache and not native_complete and host:nativeChapterCachePresent(id, current)
         if not (downloaded or retained or native_cached or books[id]~=nil) then return end
         row.bookId = id
+        if on_shelf then row.readUpdateTime=source.readUpdateTime end
         if row.title == '' then row.title = id end
         if row.author == '' and type(source.authors)=='string' then row.author = source.authors end
         if books[id]~=nil then books[id]=row end
@@ -123,6 +125,7 @@ local function collect(host, current)
         local row=listed[id]
         if not row then
             row=Data.book(plan.book)
+            row.readUpdateTime=plan.book.readUpdateTime
             rows[#rows+1]=row
             listed[id]=row
         end
@@ -158,8 +161,12 @@ local function collect(host, current)
         local row=listed[id]
         if not (row and row._saved_text) then append_text(plan,true) end
     end
+    local recent=next(listed) and host.settings:home_recent_books(account,nil,listed) or {}
     local titles = {}
-    for _, row in ipairs(rows) do titles[row] = Search.prepare(row.title) or row.bookId end
+    for _, row in ipairs(rows) do
+        row.readUpdateTime=Data.recent_time(row,recent,account)
+        titles[row] = Search.prepare(row.title) or row.bookId
+    end
     table.sort(rows, function(a,b)
         if titles[a] == titles[b] then return a.bookId < b.bookId end
         return titles[a] < titles[b]
@@ -774,7 +781,7 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
     local db = host.library_db
     local account = db and db:accountKey()
     normalize = normalize or Search.cached_fold()
-    local books = Browse.filter(matches,key)
+    local books = Browse.order(Browse.filter(matches,key),browse.sort)
     local function at(next_position)
         positions[key]=next_position
         return browse
@@ -881,6 +888,25 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
                     end,
                 }}
             end
+            buttons[#buttons+1]={{text=T(_('Sort: %1'),_(sort_labels[browse.sort])),callback=function()
+                if not current() or not Popup.current(view,dialog) then return end
+                local sort_dialog,choices=nil,{}
+                for _index,order in ipairs({'title','recent'}) do
+                    choices[#choices+1]={{text=_(sort_labels[order]),
+                        checked_func=function() return browse.sort==order end,
+                        callback=function()
+                            if not current() or not Popup.current(view,sort_dialog) then return end
+                            Popup.close(view)
+                            if browse.sort~=order then
+                                browse.sort=order
+                                at(nil)
+                                render(host,rows,plans,browse,matches,nil,normalize)
+                            end
+                        end}}
+                end
+                sort_dialog=require('ui/widget/buttondialog'):new{title=_('Sort by'),buttons=choices}
+                Popup.show(view,sort_dialog)
+            end}}
             buttons[#buttons+1]={{text=_('Downloaded articles'),callback=function()
                 if not current() or not Popup.current(view,dialog) then return end
                 Popup.close(view)
@@ -896,7 +922,7 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
                 Popup.close(view)
                 require('weread.ui.downloaded_originals').open(host,view,current)
             end}}
-            dialog = require('ui/widget/buttondialog'):new{title=_('Filter by download type'),buttons=buttons}
+            dialog = require('ui/widget/buttondialog'):new{title=_('Downloaded books'),buttons=buttons}
             Popup.show(view,dialog)
         end,
         on_search = function(view, current)
@@ -920,7 +946,7 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
                     local found=Browse.matching(rows,next_query,flags)
                     if not found then host:showInfo(_('Could not search downloaded books.'));return end
                     at(host.shelf_view:getBrowsePosition())
-                    local next_browse={version=browse.version,copy_type=key,query=next_query,
+                    local next_browse={version=browse.version,copy_type=key,sort=browse.sort,query=next_query,
                         unfiltered=browse.unfiltered,matches={}}
                     render(host,rows,plans,next_browse,found,nil,normalize)
                 end
