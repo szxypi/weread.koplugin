@@ -455,4 +455,44 @@ expect(start(),'bookmark lookup did not start')
 complete()
 expect(not probed and not f.opened and not owner.navigation,
     'a bare bookmark offset was applied to a newly generated EPUB')
+for _,change in ipairs({'none','replaced','changed_text','closed'}) do
+    host,owner,f,start,complete=fixture(false)
+    f.online=false
+    local files={'/older.epub','/another.epub'}
+    local registered={}
+    for _,file in ipairs(files) do registered[file]={clean=true,chapters={{chapterUid='2'}}} end
+    host.settings.get_book=function() return {book_id=owner.id,annotation_documents=registered} end
+    host.showList=function(_,title,rows,_,options)
+        expect(title=='Choose a saved chapter copy' and #rows==2,'wrong retained choice list')
+        for index,item in ipairs(rows) do item.idx=index end
+        return {item_table=rows,page=1,getPageNumber=function() return 1 end,choose=options.on_choice}
+    end
+    Target.resolve=function(_,_,_,_,read)
+        local copies={}
+        for _,file in ipairs(files) do
+            assert(read(file,{}))
+            copies[#copies+1]={file=file,position=position()}
+        end
+        return {request_id=1,error='my_mark_target/ambiguous_retained_source',retained_choices=copies}
+    end
+    Target.bind_file=function(file,_,_,_,read)
+        local result=bound(file,read)
+        result.identity.chapter_count=1
+        if change=='changed_text' then result.position.chapter_offset=99 end
+        return result
+    end
+    expect(start(),'retained chapter choice did not start')
+    complete()
+    local picker=assert(owner.navigation.choice)
+    if change=='closed' then picker:onCloseWidget()
+    elseif change=='replaced' then f.file_stamp='2:3:4:5:6' end
+    picker.choose(picker.item_table[2])
+    if #f.works==2 then complete() end
+    if change=='none' then
+        expect(f.opened==files[2],'the explicitly selected copy was not opened')
+    else
+        expect(not f.opened and not owner.navigation,'a stale retained choice opened a reader')
+    end
+    expect(not f.downloads,'a local copy selection requested a chapter download')
+end
 print('my_mark_navigation_spec: '..checks..' ownership, local navigation, handoff and download checks passed')
