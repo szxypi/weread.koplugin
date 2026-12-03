@@ -212,13 +212,29 @@ local function add_search(host,chooser,picker_current,run_search,open_verified,e
     local function current(source)
         return picker_current() and (source==chooser or Popup.current(chooser,source))
     end
-    local function show_results(keyword,cursors,batch,result,body)
+    local function show_results(state,batch,result)
         local menu
-        cursors[batch+1]=result.after
+        local keyword,body=state.keyword,state.body
+        local next_batch=batch+1
+        local previous_cursor,after=state.cursors[next_batch],result.after
+        if previous_cursor and (not after or previous_cursor.id~=after.id or previous_cursor.key~=after.key) then
+            -- Later positions belong to the old continuation when a boundary changes.
+            local index=next_batch
+            while state.cursors[index] do
+                state.cursors[index],state.positions[index]=nil,nil
+                index=index+1
+            end
+        end
+        state.cursors[next_batch]=after
         local function ready() return current(menu) end
+        local function turn(target)
+            local focus=menu:getFocusItem()
+            state.positions[batch]={page=menu.page,key=focus and focus.entry and focus.entry.position_key}
+            return find(menu,state,target)
+        end
         local items={}
         if batch>1 then
-            items[1]={text=_('Previous results'),callback=function() find(menu,keyword,cursors,batch-1,body) end}
+            items[1]={text=_('Previous results'),position_key='previous',callback=function() turn(batch-1) end}
         end
         if body then
             items[#items+1]={text=T(_('Article bodies searched: %1. Copies skipped: %2.'),result.checked,result.skipped),
@@ -229,23 +245,39 @@ local function add_search(host,chooser,picker_current,run_search,open_verified,e
                 select_enabled=false}
         end
         for _,match in ipairs(result.matches) do
-            items[#items+1]={text=match.title or _('Article'),mandatory=match.label,callback=function()
-                open_verified(match.id,match.proof,menu,ready)
-            end,export=function() export_verified(match.id,match.proof,menu,ready) end}
+            local proof=match.proof
+            items[#items+1]={text=match.title or _('Article'),mandatory=match.label,
+                position_key=proof.key..'\0'..proof.path..'\0'..proof.stamp,
+                callback=function() open_verified(match.id,proof,menu,ready) end,
+                export=function() export_verified(match.id,proof,menu,ready) end}
         end
-        if result.after then
+        if after then
             items[#items+1]={text=_(body and 'Continue searching article text' or 'More results'),
-                callback=function() find(menu,keyword,cursors,batch+1,body) end}
+                position_key='next',callback=function() turn(next_batch) end}
         end
         local subtitle=body and T(_('Article text: %1'),keyword) or keyword
         menu=host:showList(_('Search results'),items,nil,{left_icon='appbar.search',subtitle=subtitle})
         if not menu then return end
+        local position=state.positions[batch]
+        if position then
+            local page=math.min(position.page,menu.page_num)
+            if position.key then
+                for index,item in ipairs(items) do
+                    if item.position_key==position.key then
+                        menu.itemnumber=index
+                        page=menu:getPageNumber(index)
+                        break
+                    end
+                end
+            end
+            menu:onGotoPage(page)
+        end
         menu.onMenuHold=function(_,row)
             if row and row.export then row.export() end
             return true
         end
         watch_page(host,menu)
-        menu.onLeftButtonTap=function() return prompt(menu,keyword,body) end
+        menu.onLeftButtonTap=function() return prompt(menu,keyword,body,state) end
         local closed=menu.onCloseWidget
         menu.onCloseWidget=function(widget,...)
             widget._shelf_closed=true
@@ -254,16 +286,18 @@ local function add_search(host,chooser,picker_current,run_search,open_verified,e
         end
         Popup.show(chooser,menu,function() end)
     end
-    find=function(source,keyword,cursors,batch,body)
+    find=function(source,state,batch)
         local ready=page_scope(source,function() return current(source) and not source._shelf_popup end)
         if not ready() or host.busy_message then return end
-        return run_search(source,ready,keyword,cursors[batch],body,function(result)
+        local cursor=state.cursors[batch]
+        if batch>1 and not cursor then return end
+        return run_search(source,ready,state.keyword,cursor,state.body,function(result)
             if not result then return host:showInfo(_('Could not check downloaded articles. Try again.')) end
-            last_query,last_body=keyword,body
-            show_results(keyword,cursors,batch,result,body)
+            last_query,last_body=state.keyword,state.body
+            show_results(state,batch,result)
         end)
     end
-    prompt=function(source,keyword,body)
+    prompt=function(source,keyword,body,state)
         if not current(source) or source._shelf_popup or host.busy_message then return true end
         Open.cancel(host,source)
         local page_current=page_scope(source,function() return current(source) end)
@@ -273,7 +307,8 @@ local function add_search(host,chooser,picker_current,run_search,open_verified,e
             local query=Query.trim(dialog:getInputText())
             if not Text.valid(query,1024,true) then host:showInfo(_('Search text is too long or invalid.'));return end
             Popup.close(source)
-            if query~='' then find(source,query,{},1,search_body) end
+            if query=='' or state and query==keyword and search_body==body then return end
+            find(source,{keyword=query,body=search_body,cursors={},positions={}},1)
         end
         dialog=require('ui/widget/inputdialog'):new{
             title=_('Find downloaded articles'),input=keyword,input_type='text',

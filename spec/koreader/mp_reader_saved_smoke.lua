@@ -671,6 +671,17 @@ local function article_search(groups,keyword,source,body)
     assert(results.title==tr('Search results'))
     return results.item_table,results
 end
+local function focus_result(result_menu,index)
+    local FocusManager=require('ui/widget/focusmanager')
+    for row,widgets in ipairs(result_menu.layout) do
+        if widgets[1] and widgets[1].entry==result_menu.item_table[index] then
+            assert(result_menu:moveFocusTo(1,row,FocusManager.FORCED_FOCUS))
+            assert(result_menu:getFocusItem().idx==index)
+            return result_menu.item_table[index]
+        end
+    end
+    error('article search result is outside the visible focus layout')
+end
 local versions=require('weread.lib.mp_cache_versions')
 local last_key=assert(Identity.key(book,b))
 local earlier_head=assert(versions.capture(book.cache_dir,last_key))
@@ -785,6 +796,7 @@ for index,entry in ipairs(bulk_articles) do
     local article=entry.article
     local content=index==#bulk_articles and '正文独有<em>词汇</em> &amp; Needle' or 'SYNTHETIC BATCH ARTICLE'
     local path=save(bulk,article,content)
+    entry.path=path
     if index==1 then
         local file=assert(io.open(path,'rb'))
         local raw=file:read('*a');file:close()
@@ -818,10 +830,17 @@ do
     end
     assert(pages>=7 and skipped==1,'body search counted missing catalog results as skipped local copies')
     body_results:onFirstPage()
+    focus_result(body_results,3)
     body_results:onMenuSelect(rows[1])
     pump(function() return not shelf._cached_chapter_open end)
     body_results=assert(groups._shelf_popup)
     assert(body_results.item_table[3].text==tr('No matching articles in this batch.'))
+    body_results:onMenuSelect(body_results.item_table[#body_results.item_table])
+    pump(function() return not shelf._cached_chapter_open end)
+    body_results=assert(groups._shelf_popup)
+    assert(body_results:getFocusItem().idx==3
+        and body_results:getFocusItem().entry.text==bulk_articles[#bulk_articles].article.title,
+        'revisiting a body-search batch lost its article focus')
     UI:close(body_results)
 end
 matches,results=article_search(groups,'分页 原生结果')
@@ -862,6 +881,11 @@ do
     results:onGotoPage(results:getPageNumber(61))
     cancel_after_turn(function() results:onMenuSelect(matches[61]) end)
 end
+local saved_page=results.page
+local first_visible=results:getFirstVisibleItemIndex()
+local reading_index=math.min(first_visible+1,60)
+assert(saved_page>1)
+local reading_title=focus_result(results,reading_index).text
 results:onMenuSelect(matches[61])
 pump(function() return not shelf._cached_chapter_open end)
 local later=assert(groups._shelf_popup)
@@ -869,8 +893,35 @@ assert(later~=results and #later.item_table==2 and later.item_table[1].text==tr(
     and not first_batch[later.item_table[2].text],'the later search batch omitted a result or repeated an earlier one')
 later:onMenuSelect(later.item_table[1])
 pump(function() return not shelf._cached_chapter_open end)
-assert(groups._shelf_popup~=later and #groups._shelf_popup.item_table==61)
-UI:close(groups._shelf_popup)
+results=assert(groups._shelf_popup)
+assert(results~=later and #results.item_table==61)
+assert(results.page==saved_page and results:getFocusItem().idx==reading_index
+    and results:getFocusItem().entry.text==reading_title,'returning to the first batch lost its page or focus')
+assert(results:onLeftButtonTap())
+local dialog=assert(results._shelf_popup)
+dialog:setInputText('cancelled refinement')
+dialog.buttons[1][1].callback()
+assert(groups._shelf_popup==results and results.page==saved_page
+    and results:getFocusItem().entry.text==reading_title and not shelf._cached_chapter_open)
+start_search(results,'　分页 原生结果　')
+assert(groups._shelf_popup==results and results.page==saved_page
+    and results:getFocusItem().entry.text==reading_title and not shelf._cached_chapter_open,
+    'submitting the same title query reset the search position')
+
+results:onMenuSelect(results.item_table[61])
+pump(function() return not shelf._cached_chapter_open end)
+later=assert(groups._shelf_popup)
+local removed_path=bulk_articles[1].path
+assert(os.rename(removed_path,removed_path..'.position-hidden'))
+later:onMenuSelect(later.item_table[1])
+pump(function() return not shelf._cached_chapter_open end)
+results=assert(groups._shelf_popup)
+assert(results~=later and #results.item_table==60
+    and results:getFocusItem().idx==reading_index-1 and results:getFocusItem().entry.text==reading_title
+    and not Reader.instance,'an index change restored the position of a different article')
+assert(os.rename(removed_path..'.position-hidden',removed_path))
+UI:close(results)
+print('PASS: offline title and body search restore batch page and article focus, even after a result index shifts')
 
 start_search(groups,'原生结果')
 assert(shelf._cached_chapter_open)
