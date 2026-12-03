@@ -96,6 +96,12 @@ package.loaded['weread.ui.offline_changes']={show=function(selected) offline_ope
 host:showHomeQuickSettings()
 find(host._home_controls_menu.items,'Offline changes').callback()
 expect(offline_opened==host and not host._home_controls_menu,'quick settings offline changes entry failed')
+local epub_host
+package.loaded['weread.ui.device_epub']={open=function(selected) epub_host=selected end}
+host:showHomeQuickSettings()
+find(host._home_controls_menu.items,'Open local EPUB').callback()
+expect(epub_host==host and not host._home_controls_menu,'home menu did not dismiss before choosing an EPUB')
+package.loaded['weread.ui.device_epub']=nil
 local screenshot_host
 package.loaded['weread.ui.delayed_screenshot']={show=function(selected) screenshot_host=selected end}
 host:showHomeQuickSettings()

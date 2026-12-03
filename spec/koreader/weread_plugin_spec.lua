@@ -107,6 +107,21 @@ describe("WeRead plugin integration", function()
             fastforward_ui_events()
             assert.equals(2, reader:getCurrentPage())
 
+            local open_label = require("weread.lib.i18n").tr("Open local EPUB")
+            local open_epub
+            for _, item in ipairs(instance:getMainMenuItems()) do
+                if item.text == open_label then open_epub = item.callback; break end
+            end
+            assert.is_function(open_epub)
+            open_epub()
+            local chooser = UIManager:getTopmostVisibleWidget()
+            assert.is_true(chooser.select_file)
+            assert.is_true(chooser.file_filter("example.EPUB"))
+            assert.is_false(chooser.file_filter("example.txt"))
+            chooser:onClose()
+            assert.equals(reader, UIManager:getTopmostVisibleWidget())
+            assert.equals(2, reader:getCurrentPage())
+
             assert.is_nil(instance.settings.mock_endpoint)
             assert.is_nil(instance.native_renewal)
             assert.is_false(instance.read_report:status().running)

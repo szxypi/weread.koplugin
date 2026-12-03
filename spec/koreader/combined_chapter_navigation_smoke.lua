@@ -275,6 +275,12 @@ return function(reader,host,book,id,pump,clean,set_offline)
         assert(menu.page==3 and restored.chapter_index==5 and restored.mandatory==tr('Selected'),
             'clearing the filter reset the original chapter focus or selection')
 
+        input=search_input();input:setInputText('no such chapter');input.buttons[1][2].callback()
+        input=search_input();input:setInputText('４');input.buttons[2][1].callback()
+        UI:forceRePaint()
+        local jumped=assert(menu:getFocusItem()).entry
+        assert(jumped.chapter_index==4 and jumped.mandatory==tr('Selected') and reader:getCurrentPage()==current_page,
+            'ordinal jump from filtered download selection changed a checkmark, focus or reading position')
         local selected_indices={}
         for _,entry in ipairs(menu.item_table) do
             if entry.chapter_index and entry.mandatory==tr('Selected') then

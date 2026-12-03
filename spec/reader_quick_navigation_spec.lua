@@ -268,6 +268,63 @@ do
     assert(listing==fresh and native_opens==1,'WeRead book bypassed its catalog')
     host.ui.toc=nil
 end
+do
+    local original_path=doc.file
+    local page,total,spread=1,12,1
+    local ticks,events={1,5,9},{}
+    local toc={onShowToc=function() end}
+    function toc:getPreviousChapter(current)
+        for index=#ticks,1,-1 do if ticks[index]<current then return ticks[index] end end
+    end
+    function toc:getNextChapter(current)
+        for _,tick in ipairs(ticks) do if tick>current then return tick end end
+    end
+    function toc:getTocTicksFlattened(for_navigation) assert(for_navigation);return ticks end
+    function doc:getPageCount() return total end
+    function doc:getVisiblePageNumberCount() return spread end
+    function host.ui:getCurrentPage() return page end
+    function host.ui:handleEvent(event) events[#events+1]=event.name end
+    host.ui.toc,host.ui.view,host.ui.rolling=toc,{view_mode='page'},{}
+    doc.file='/synthetic/native-reader-v1/book.EPUB'
+    host.settings.data_dir='/synthetic'
+    assert(host:showEndOfBookDialog(nil) and not options.show_previous_chapter and not options.enable_next_chapter,
+        'opening an ordinary EPUB enabled the standalone shortcuts')
+    host._device_epub_document=doc
+    function host:detectWeReadBook() return nil end
+    local function quick() assert(host:onShowWeReadQuickMenu());return callbacks end
+    local bound_lookups=lookups
+    local actions=quick()
+    assert(options.show_previous_chapter and not options.enable_previous_chapter and options.enable_next_chapter)
+    actions.on_previous();actions.on_next()
+    page=9;actions=quick()
+    assert(options.enable_previous_chapter and not options.enable_next_chapter)
+    actions.on_next();actions.on_previous()
+    assert(events[1]=='GotoNextChapter' and events[2]=='GotoPrevChapter' and #events==2)
+
+    page=4;spread=2;ticks={1,5}
+    actions=quick();assert(not options.enable_next_chapter,'chapter already visible on facing page');actions.on_next()
+    ticks={1,5,9};actions=quick();ticks[3]=10;actions.on_next()
+    actions=quick();total=11;actions.on_next();total=12
+    actions=quick();page=3;actions.on_previous();page=4
+    actions=quick();host.ui.toc={};actions.on_next();host.ui.toc=toc
+    actions=quick();host._device_epub_document=nil;actions.on_previous();host._device_epub_document=doc
+    actions=quick();host._weread_suspended=true;actions.on_next();host._weread_suspended=false
+    assert(#events==2,'a stale device EPUB shortcut sent a navigation event')
+    ticks={};actions=quick()
+    assert(not options.enable_previous_chapter and not options.enable_next_chapter)
+    actions.on_previous();actions.on_next()
+    ticks={1,5,9};page=1;spread=1
+    function doc:hasHiddenFlows() return true end
+    function doc:getPageFlow(tick) return tick==5 and 1 or 0 end
+    actions=quick();ticks[3]=11;actions.on_next()
+    assert(#events==2,'a skipped nonlinear chapter hid a change to the actual target')
+    actions=quick();actions.on_next()
+    ticks={1,5};actions=quick();assert(not options.enable_next_chapter);actions.on_next()
+    assert(#events==3 and events[3]=='GotoNextChapter' and lookups==bound_lookups)
+    doc.file,doc.getPageCount,doc.getVisiblePageNumberCount,doc.hasHiddenFlows,doc.getPageFlow=original_path,nil,nil,nil,nil
+    host.ui.toc,host.ui.view,host.ui.rolling,host.ui.getCurrentPage,host.ui.handleEvent=nil,nil,nil,nil,nil
+    host.settings.data_dir,host._device_epub_document,host.detectWeReadBook=nil,nil,nil
+end
 local earlier_lookups=lookups
 host.ui.document=doc;assert(host:showEndOfBookDialog(nil));assert(not options.close_to_home);callbacks.on_close_book()
 assert(lookups==earlier_lookups,'ordinary local document looked up a WeRead book')

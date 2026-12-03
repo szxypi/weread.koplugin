@@ -123,6 +123,12 @@ function M:getMainMenuItems()
             end),
         },
         {
+            text = _("Open local EPUB"),
+            callback = self:safeCallback(_("Open local EPUB"), function()
+                require("weread.ui.device_epub").open(self)
+            end),
+        },
+        {
             text = _('Offline changes'),
             callback = self:safeCallback(_('Offline changes'), function() require('weread.ui.offline_changes').show(self) end),
         },

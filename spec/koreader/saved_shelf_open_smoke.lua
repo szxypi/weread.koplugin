@@ -272,17 +272,37 @@ return function(host)
     host.showInfo=function(_,value) message=value end
     assert(host:openBookshelf())
     pump(function() return not host._saved_shelf_open end)
-    assert(not host.shelf_view and message==tr('No saved bookshelf. Connect to Wi-Fi and refresh the bookshelf.'))
+    local empty_shelf=assert(host.shelf_view)
+    assert(#empty_shelf.books==0 and empty_shelf._focus_item_rows[1][1].text==tr('Open local EPUB')
+        and not message,'empty offline shelf did not offer local reading')
     assert(host:launch())
     pump(function() return not host._saved_shelf_open end)
     assert(host.shelf_view._discovery_tab=='home' and #host.shelf_view.books==0
+        and host.shelf_view._focus_item_rows[1][1].text==tr('Open local EPUB')
         and not host.shelf_view:getFocusedBookId(),'a different account inherited offline home data')
     settings.home_recent_books=read_recent
     message=nil
     settings:set('account',{});settings:flush();host:onWeReadAccountChanged()
-    assert(not host:openBookshelf() and not host._saved_shelf_open
-        and message==tr('No saved bookshelf. Connect to Wi-Fi and refresh the bookshelf.'),
-        'signed-out offline launcher did not keep the current screen')
+    local display=settings:get('shelf')
+    local mode,paginated=display.view_mode,display.paginated
+    display.view_mode,display.paginated='list',false
+    settings:set('shelf',display)
+    assert(host:openBookshelf() and not host._saved_shelf_open and not message
+        and #host.shelf_view.books==0 and host.shelf_view._focus_item_rows[1][1].text==tr('Open local EPUB'),
+        'signed-out offline launcher did not render the device EPUB entry')
+    local empty=host.shelf_view
+    assert(not empty.paged and not empty.cover_mode)
+    UI:forceRePaint()
+    local bounds=empty._focus_item_rows[1][1].dimen
+    local pos=require('ui/geometry'):new{x=bounds.x+math.floor(bounds.w/2),y=bounds.y+math.floor(bounds.h/2),w=0,h=0}
+    local previous=package.loaded['weread.ui.device_epub']
+    local opened
+    package.loaded['weread.ui.device_epub']={open=function(target) opened=target end}
+    UI:sendEvent(require('ui/event'):new('Gesture',{ges='tap',pos=pos}))
+    pump(function() return opened==host end)
+    package.loaded['weread.ui.device_epub']=previous
+    display.view_mode,display.paginated=mode,paginated
+    settings:set('shelf',display)
     host:launch()
     assert(host.shelf_view._discovery_tab=='home' and #host.shelf_view.books==0 and not host._saved_shelf_open)
     host.showInfo,host.refreshBookshelf=show_info,refresh

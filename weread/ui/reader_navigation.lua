@@ -19,8 +19,8 @@ function M:onShowWeReadQuickMenu()
     cancel_pending_note(self)
     local cached=package.loaded['weread.ui.cached_chapter_open']
     if cached then cached.cancel(self) end
-    local file=self.ui and self.ui.document and self.ui.document.file
-    if require('weread.lib.native_direct_path').contains(self.settings,file) then
+    local document=self.ui and self.ui.document
+    if document and self._device_epub_document~=document and require('weread.lib.native_direct_path').contains(self.settings,document.file) then
         return require('weread.ui.native_direct_navigation').start(self)
     end
     return self:showEndOfBookDialog(self:detectWeReadBook())
@@ -135,7 +135,9 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     local search = reader_ui and reader_ui.search
     local file_path = document and document.file
     if not file_path then return false end
-    local toc = not book_id and type(file_path) == "string" and file_path:lower():match("%.epub$") and reader_ui.toc
+    local local_epub = not book_id and type(file_path) == "string" and file_path:lower():match("%.epub$") ~= nil
+    local device_epub = local_epub and self._device_epub_document == document
+    local toc = local_epub and reader_ui.toc
     local show_local_toc = type(toc) == "table" and toc.onShowToc
     local has_local_toc = type(show_local_toc) == "function"
     local reader_session = self._reader_session_gen or 0
@@ -258,7 +260,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             book.chapters=chapters
             current_idx,current_chapter,is_full_book,partial,proof=self:getChapterInfoFromFile(book,file_path)
         end
-        viewport=(current_idx or is_full_book or has_saved_chapters) and ProgressContext.capture(self)
+        viewport=(current_idx or is_full_book or has_saved_chapters or device_epub) and ProgressContext.capture(self)
         if partial then
             current_idx=Chapters.combined_current(book,viewport,proof)
             current_chapter=current_idx and chapters[current_idx]
@@ -284,9 +286,9 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     end
     local native_previous,native_next
     local native_chapters=not partial and (not is_regular_weread_book or is_full_book and not self.getChapterFileEvidence)
-    if viewport and is_full_book and native_chapters then
-        native_previous=Chapters.native_target(viewport,-1)
-        native_next=Chapters.native_target(viewport,1)
+    if viewport and (device_epub or is_full_book and native_chapters) then
+        native_previous=Chapters.native_target(viewport,-1,device_epub)
+        native_next=Chapters.native_target(viewport,1,device_epub)
     end
     local expected_forward
     local forward=projection and not partial and projection.forward
@@ -352,11 +354,13 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
     end
     local function open_adjacent(direction)
         if not chapter_action_current() then return end
+        if device_epub and (self._device_epub_document~=document or reader_ui.toc~=toc) then return end
         local local_target=direction<0 and native_previous or direction>0 and native_next
         if local_target then
-            if Chapters.native_target(viewport,direction)==local_target then Chapters.move_native(viewport,direction) end
+            if Chapters.native_target(viewport,direction,device_epub)==local_target then Chapters.move_native(viewport,direction) end
             return
         end
+        if device_epub then return end
         local available=direction<0 and previous_chapter or direction>0 and (has_next or still_at_end)
         if available then
             local expected=direction>0 and expected_next or expected_chapter
@@ -383,11 +387,15 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         Original=require('weread.lib.personal_original')
         original,original_id,account=Original.current_reader_original(self,file_path)
     end
-    local close_scope=account and search_scope or nil
+    local device_home = self._device_epub_document == document and {
+        document = document, account = self.library_db:accountKey(), epoch = search_epoch,
+    } or nil
+    local close_scope = (account or device_home) and search_scope or nil
+    local close_current = device_home and chapter_action_current or valid_reader
     local shelf_id=close_scope and is_regular_weread_book and ReadAccess.display_book_id(book_id)
     EndOfBookDialog.show({
         show_chapter_nav = true,
-        show_previous_chapter = is_regular_weread_book,
+        show_previous_chapter = is_regular_weread_book or device_epub,
         show_next_chapter = not is_mp_article,
         is_mp_article = is_mp_article,
         chapter_list_downloaded = downloaded_only,
@@ -401,7 +409,7 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
         enable_search_cached = is_regular_weread_book and require('weread.lib.read_access').display_book_id(tostring(book_id)) ~= nil,
         show_claim_location = location and location.can_claim(self) or false,
         annotations_visible = annotations_visible,
-        close_to_home = close_scope~=nil,
+        close_to_home = close_scope~=nil or device_home~=nil,
     }, {
         on_saved_chapters = has_saved_chapters and not downloaded_only and show_menu_saved_chapters or nil,
         on_bookshelf = function()
@@ -599,12 +607,12 @@ function M:showEndOfBookDialog(book_id, at_end, downloads, prepared)
             self:toggleAnnotationVisibility()
         end,
         on_close_book = function()
-            if not valid_reader() then return end
+            if not close_current() then return end
             if original and not Original.current_reader_original(self,file_path,original_id,original) then
                 self:showTransientInfo(_('The local original file is unavailable or has changed.'),3)
                 return
             end
-            require('weread.ui.reader_exit').close(self,reader_ui,close_scope)
+            require('weread.ui.reader_exit').close(self,reader_ui,close_scope,device_home)
         end,
     })
     return true

@@ -175,6 +175,9 @@ function M:showDiscoveryPage(tab, books, options)
         page_size = layout.page_size, focus_book_index = focus_book_index, cover_columns = layout.columns,
         cover_rows = layout.rows, cover_paths = cover_paths,
     }, {
+        on_open_device_epub = home and #books == 0 and Scope.guard(current, function()
+            require('weread.ui.device_epub').open(self)
+        end) or nil,
         on_search = Scope.guard(current, function()
             if options.on_search then options.on_search(view, current) else self:showDiscoverySearch() end
         end),

@@ -182,13 +182,6 @@ function M:openCachedBookshelf(restore_browse_position, return_position, before_
             self:showBookshelf(false,return_position,snapshot)
             return true
         end
-        local unavailable=not account or snapshot
-            and (type(snapshot.books)~='table' or #snapshot.books==0 and snapshot.archives==nil)
-        if unavailable and not NetworkLink.available(self) then
-            if NetworkLink.protected(self) then self:showWeReadDeviceProtection()
-            else self:showInfo(_('No saved bookshelf. Connect to Wi-Fi and refresh the bookshelf.')) end
-            return false
-        end
         self:closeWeReadUI()
         return self:showBookshelf(restore_browse_position,nil,snapshot)
     end
@@ -275,6 +268,11 @@ function M:showBookshelf(restore_browse_position, return_position, snapshot)
         self:showShelfView(position.mode, position.keyword, nil, { browse_position = position })
         return
     end
+    if not NetworkLink.available(self) then
+        self:applyShelfSnapshot({}, nil)
+        self:showShelfView('books')
+        return true
+    end
     self:refreshBookshelf()
 end
 
@@ -284,6 +282,7 @@ function M:checkpointShelfBrowse()
 end
 
 function M:closeWeReadUI(keep_book_search)
+    if self._device_epub_picker then require('weread.ui.device_epub').cancel(self) end
     if self.closeCacheManagement then self:closeCacheManagement() end
     if self.cancelBookCacheStatus then self:cancelBookCacheStatus() end
     self:checkpointShelfBrowse()
@@ -1338,6 +1337,10 @@ function M:showShelfView(mode, keyword, old_view, options)
         cover_paths = cover_paths,
         cover_loading = cover_loading,
     }, {
+        on_open_device_epub = mode == "books" and not options.on_select and #(self.shelf_regular or {}) == 0
+            and not needle and not group and #multi == 0 and not next(filters) and function()
+                if current() then require('weread.ui.device_epub').open(self) end
+            end or nil,
         on_prepare_visible_status = prepare_visible_status,
         on_visible_changed = function()
             if current() and update_progress then update_progress() end
@@ -4043,16 +4046,16 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
             chooseChapter(item.chapter_index)
         end
     end)
+    local action_rows = #rows > 1 and 2 or 1
+    local chapters_per_page = math.max(1, perpage - action_rows)
     local function buildItems()
-        local range_available = #rows > 1
-        local chapters_per_page = math.max(1, perpage - (range_available and 2 or 1))
         local items = {}
         current_items = items
         local function appendActions()
             items[#items + 1] = setmetatable({
                 idx = #items + 1, download = true, bold = true, separator = true,
             }, download_entry)
-            if range_available then
+            if action_rows == 2 then
                 items[#items + 1] = setmetatable({
                     idx = #items + 1, selection_options = true, separator = true,
                     matches = matches and #matches > 1 and matches or nil,
@@ -4115,6 +4118,18 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
                 menu.itemnumber = position and position.focus
                 menu:switchItemTable(nil, buildItems(), position and (position.focus or position.first), nil, menu.subtitle)
                 menu.itemnumber = nil
+            end, #rows, function(index)
+                -- Each page starts with actions before its chapter rows.
+                local pages = 1 + math.floor((index - 1) / chapters_per_page)
+                local target = index + pages * action_rows
+                if matches then
+                    search, matches, counts, unfiltered_position = "", nil, nil, nil
+                    menu.subtitle, menu.itemnumber = "", target
+                    menu:switchItemTable(nil, buildItems(), target, nil, menu.subtitle)
+                    menu.itemnumber = nil
+                else
+                    ChapterSearch.focus_entry(menu, target)
+                end
             end)
             return true
         end

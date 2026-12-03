@@ -200,7 +200,8 @@ function M:onReaderReady()
     require('weread.ui.prefetch_auth_recovery').cancel(self)
     self._prefetch_auth_attempts=nil
     local local_file=self.ui and self.ui.document and self.ui.document.file
-    if self._personal_original_local_only~=local_file then
+    local device_epub = self._device_epub_document ~= nil and self._device_epub_document == (self.ui and self.ui.document)
+    if not device_epub and self._personal_original_local_only~=local_file then
         self._personal_original_local_only=require('weread.lib.personal_original').reader_path(self,self.ui and self.ui.document)
     end
     if self.client and self.native_renewal then self.client._native_renewal=self.native_renewal end
@@ -231,7 +232,7 @@ function M:onReaderReady()
     self:_installReaderHighlightTapGuard()
 
     local weread_book_id = self:detectWeReadBook()
-    local native_chapter = require('weread.lib.native_direct_path').contains(self.settings,local_file)
+    local native_chapter = not device_epub and require('weread.lib.native_direct_path').contains(self.settings,local_file)
     -- Cache it so the per-tap handler (_onThoughtTap) does not have to re-scan
     -- the whole book table on every screen tap.
     self._current_weread_book_id = weread_book_id
@@ -600,6 +601,7 @@ function M:cancelOfflineShelfChecks()
 end
 
 function M:onCloseWidget()
+    if self._device_epub_picker then require('weread.ui.device_epub').cancel(self) end
     local notebooks=package.loaded['weread.ui.notebook_catalog'];if notebooks then notebooks.cancel(self) end
     if self.closeCacheManagement then self:closeCacheManagement() end
     if self.cancelBookCacheCleanup then self:cancelBookCacheCleanup() end
@@ -828,6 +830,7 @@ function M:stopReadReport(reason)
 end
 
 function M:onSuspend()
+    if self._device_epub_picker then require('weread.ui.device_epub').cancel(self) end
     local covers=package.loaded['weread.lib.shelf_cover_bitmap_cache'];if covers then covers.clear() end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.suspend(self) end
     if self._weread_suspended then return end
@@ -1080,7 +1083,7 @@ end
 function M:detectWeReadBook()
     local document = self.ui.document
     local file = document and document.file
-    if not file then
+    if not file or self._device_epub_document == document then
         return nil
     end
     if require('weread.lib.native_direct_path').contains(self.settings,file) then return nil end

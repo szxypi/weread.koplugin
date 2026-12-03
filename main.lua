@@ -67,8 +67,12 @@ function WeReadPlugin:init()
     self.external_annotations_db = ExternalAnnotationsDB:new(self.settings)
     self.library_db = LibraryDB:new(self.settings)
     if initial_document then
-        LocalExport.claim_resume(self)
-        self._personal_original_local_only=PersonalOriginal.reader_path(self,initial_document)
+        local _, unlinked = LocalExport.claim_resume(self)
+        if unlinked then
+            self._device_epub_document = initial_document
+        else
+            self._personal_original_local_only=PersonalOriginal.reader_path(self,initial_document)
+        end
     end
     self.readtime_coverage = ReadtimeCoverage:new(self.settings.data_dir)
     self.readtime_coverage:initialize()
@@ -76,7 +80,7 @@ function WeReadPlugin:init()
         settings = self.settings, library_db = self.library_db, scheduler = UIManager,
         get_context = function()
             local document = self.ui and self.ui.document
-            if not document or self:isRetainedChapter() then return nil end
+            if not document or self._device_epub_document == document or self:isRetainedChapter() then return nil end
             local visible=UIManager:getTopmostVisibleWidget() == self.ui
             if require('weread.lib.native_direct_path').contains(self.settings,document.file) then
                 return require('weread.lib.native_direct_offline_time').context(self,visible)
@@ -154,7 +158,7 @@ function WeReadPlugin:init()
             return self.ui and self.ui.document
         end,
         is_local_original = function(current)
-            return self._personal_original_local_only==current.file
+            return self._device_epub_document == current or self._personal_original_local_only==current.file
         end,
         is_local_resume = function() return LocalExport.in_local_resume(self) end,
         detect_book = function()

@@ -14,7 +14,25 @@ function M.earlier_version(book,document_version,file)
     end
 end
 
-function M.native_target(snapshot,direction)
+local function reachable_tick(snapshot,page,direction)
+    local document=snapshot.document
+    local flow=document:getPageFlow(page)
+    if type(flow)~='number' or flow<0 then return end
+    local ticks=snapshot.ui.toc:getTocTicksFlattened(true)
+    local first,last=1,#ticks
+    if direction<0 then first,last=last,first end
+    -- ReaderRolling skips hidden flows other than the one containing the
+    -- starting page. Check TOC ticks instead of scanning every rendered page.
+    for index=first,last,direction do
+        local tick=ticks[index]
+        if type(tick)=='number' and tick%1==0 and tick>=1 and tick<=snapshot.total and (tick-page)*direction>0 then
+            local target_flow=document:getPageFlow(tick)
+            if target_flow==0 or target_flow==flow then return tick end
+        end
+    end
+end
+
+function M.native_target(snapshot,direction,device_epub)
     local ui=snapshot.ui
     local toc=ui.toc
     local method=direction<0 and 'getPreviousChapter' or 'getNextChapter'
@@ -22,7 +40,14 @@ function M.native_target(snapshot,direction)
     local page=snapshot.page
     -- ReaderRolling considers both visible pages before jumping forward.
     if direction>0 and ui.rolling and snapshot.visible_pages>1 then page=page+1 end
-    local ok,target=pcall(toc[method],toc,page)
+    if device_epub and (direction>0 and page>=snapshot.total or direction<0 and page<=1) then return end
+    local ok,target=pcall(function()
+        local document=snapshot.document
+        if device_epub and ui.rolling and document.hasHiddenFlows and document:hasHiddenFlows() then
+            return reachable_tick(snapshot,page,direction)
+        end
+        return toc[method](toc,page)
+    end)
     if ok and type(target)=='number' and target%1==0 and target>=1 and target<=snapshot.total
         and (target-page)*direction>0 then return target end
 end

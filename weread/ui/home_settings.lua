@@ -264,6 +264,7 @@ function M:showHomeQuickSettings()
     local items = {
         { text = _("Home layout"), callback = function() dismiss() self:showHomeLayoutSettings() end },
         { text = _('Search options'), callback = function() dismiss() self:showHomeSearchOptions() end },
+        { text = _('Open local EPUB'), callback = function() dismiss() require('weread.ui.device_epub').open(self) end },
         { text = _('Downloaded books'), callback = function() dismiss() require('weread.ui.download_library').show(self) end },
         { text = _('Continue the last downloaded article'), callback = function()
             dismiss()

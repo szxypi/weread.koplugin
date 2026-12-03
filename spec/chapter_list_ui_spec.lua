@@ -555,6 +555,13 @@ filter_selection("missing title")
 range.options.on_choice(old_endpoint)
 expect(range.items[2].text == "Cancel range" and range.items[1].text == "Choose the last chapter (start: 6)",
     "missing matches keep the range mode and a stale endpoint cannot apply it")
+fake_menu:onLeftButtonTap()
+input.input = "7"
+input.buttons[2][1].callback()
+expect(range.restore_item == chapter_item(range,7).idx and range.restore_focus == range.restore_item
+    and range.subtitle == "" and chapter_item(range,6).mandatory == "Range start"
+    and chapter_item(range,1).mandatory == "Selected" and chapter_item(range,7).mandatory ~= "Selected",
+    "ordinal jump in download selection lost the range, changed checkmarks or focused a page action")
 filter_selection("Introduction")
 choose_chapter(range,2)
 expect(range.items[1].text == "[Download] Selected chapters (6)"

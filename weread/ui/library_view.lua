@@ -1457,7 +1457,7 @@ end
 function LibraryView:content()
     local source = self.mode == "public_account"
         and (self.accounts or {}) or (self.books or {})
-    local group = not self.paged and not self.cover_mode and ShelfListGroup or VerticalGroup
+    local group = #source > 0 and not self.paged and not self.cover_mode and ShelfListGroup or VerticalGroup
     local content = group:new{
         align = "left",
         HorizontalSpan:new{ width = self.list_width },
@@ -1468,6 +1468,15 @@ function LibraryView:content()
     if self.on_prepare_visible_status then content._status_view = self end
     if #source == 0 then
         table.insert(content, VerticalSpan:new{ width = Size.padding.large })
+        if self.on_open_device_epub then
+            local open = Button:new{
+                text = _("Open local EPUB"), width = self.content_width,
+                show_parent = self, callback = after_tap(self.on_open_device_epub),
+            }
+            table.insert(content, open)
+            self._focus_item_rows[1] = { open }
+            return content
+        end
         table.insert(content, TextWidget:new{
             text = self.empty_text or (self.keyword and self.keyword ~= "" and _("No shelf matches.") or _("No items.")),
             face = Font:getFace("cfont", 20),
@@ -2159,6 +2168,7 @@ function M.show(data, callbacks)
         summary_text = data.summary_text,
         empty_text = data.empty_text,
         actions = data.actions,
+        on_open_device_epub = callbacks.on_open_device_epub,
         navigation = data.navigation,
         title = data.title,
         wp_enable = data.wp_enable ~= false,

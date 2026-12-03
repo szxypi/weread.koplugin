@@ -1,0 +1,98 @@
+local Device = require("device")
+local UI = require("ui/uimanager")
+local PathChooser = require("ui/widget/pathchooser")
+local ffiUtil = require("ffi/util")
+local lfs = require("libs/libkoreader-lfs")
+local LocalExport = require("weread.lib.local_export")
+local CachedOpen = require("weread.ui.cached_chapter_open")
+local Scope = require("weread.ui.page_scope")
+local Popup = require("weread.ui.shelf_popup")
+local _ = require("weread.lib.plugin_util").tr
+
+local M = {}
+
+local function epub(name)
+    return type(name) == "string" and name:lower():match("%.epub$") ~= nil
+end
+
+local function directory(host)
+    local ui = host.ui
+    local path = ui.file_chooser and ui.file_chooser.path
+        or ui.document and ui.document.file and ui.document.file:match("^(.+)/")
+    if path and lfs.attributes(path, "mode") == "directory" then return path end
+    local home = G_reader_settings:readSetting("home_dir")
+    if home and lfs.attributes(home, "mode") == "directory" then return home end
+    return Device.home_dir or "/"
+end
+
+function M.cancel(host)
+    local state = host._device_epub_picker
+    host._device_epub_picker = nil
+    local chooser = state and state.chooser
+    if chooser then
+        if chooser.button_dialog and UI:isWidgetShown(chooser.button_dialog) then UI:close(chooser.button_dialog) end
+        UI:close(chooser)
+    end
+end
+
+function M.open(host)
+    M.cancel(host)
+    if host._weread_suspended or not host.ui then return false end
+    local owner = host.shelf_view
+    local current = Scope.capture(host, owner)
+    local state, chooser = {}
+    host._device_epub_picker = state
+    local function choose(path)
+        if host._device_epub_picker ~= state or state.chooser ~= chooser
+            or host._weread_suspended or not current() then return end
+        state.chooser = nil
+        local target = epub(path) and ffiUtil.realpath(path)
+        local stamp = epub(target) and CachedOpen.stamp(target)
+        UI:nextTick(function()
+            if host._device_epub_picker ~= state then return end
+            host._device_epub_picker = nil
+            if host._weread_suspended or not current() then return end
+            if not stamp or CachedOpen.stamp(target) ~= stamp then
+                host:showInfo(_("This EPUB is no longer available."))
+                return
+            end
+            local ui, session = host.ui, host._reader_session_gen
+            local document = ui.document
+            if document and host._device_epub_document == document and ffiUtil.realpath(document.file) == target then
+                host:closeWeReadUI()
+                return
+            end
+            local check = CachedOpen.dispatch_guard(host, target, stamp)
+            LocalExport.open_resume(host, target, nil, {
+                unlinked = true,
+                dispatch_guard = function()
+                    return host.ui == ui and ui.document == document and host._reader_session_gen == session and check()
+                end,
+            })
+        end)
+    end
+    chooser = PathChooser:new{
+        path = directory(host), select_directory = false, select_file = true,
+        file_filter = epub, title = _("Open local EPUB"), onConfirm = choose,
+    }
+    state.chooser = chooser
+    local select_item = chooser.onMenuSelect
+    chooser.onMenuSelect = function(widget, item)
+        if host._device_epub_picker ~= state or state.chooser ~= widget or host._weread_suspended or not current() then return true end
+        if item.is_file and epub(item.path) then
+            choose(item.path)
+            UI:close(widget)
+            return true
+        end
+        return select_item(widget, item)
+    end
+    local close = chooser.onCloseWidget
+    chooser.onCloseWidget = function(widget, ...)
+        if host._device_epub_picker == state and state.chooser == widget then host._device_epub_picker = nil end
+        if close then return close(widget, ...) end
+    end
+    if owner then Popup.show(owner, chooser) else UI:show(chooser) end
+    return true
+end
+
+return M

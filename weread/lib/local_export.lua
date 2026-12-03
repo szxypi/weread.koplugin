@@ -48,23 +48,26 @@ end
 function M.claim_resume(host)
     local reader=host.ui
     local opener=reader and reader.after_open_callback
-    local path=opener and resume_openers[opener]
-    if not path or not reader.document or reader.document.file~=path then return false end
+    local target=opener and resume_openers[opener]
+    if not target or not reader.document or reader.document.file~=target.path then return false end
     resume_openers[opener]=nil
     host._local_resume_document=reader.document
-    return true
+    return true,target.unlinked
 end
 
 function M.open_resume(host,path,after_open,options,wrap_open)
     -- ReaderReady runs before this callback. Bind the local session to this
     -- exact ReaderUI opener so a later ordinary open of the same file is unaffected.
     local function landed(reader)
-        if M.in_local_resume(reader and reader.weread) then return after_open(reader) end
+        if after_open and M.in_local_resume(reader and reader.weread) then return after_open(reader) end
     end
     -- A native chapter may also bind its verified cache receipt to this callback.
     local opener=wrap_open and wrap_open(landed) or landed
-    resume_openers[opener]=path
-    return M.open(host,path,opener,options)
+    resume_openers[opener]={path=path,unlinked=options and options.unlinked==true}
+    local ok,result=pcall(M.open,host,path,opener,options)
+    if not ok or result==false then resume_openers[opener]=nil end
+    if not ok then error(result,0) end
+    return result
 end
 
 return M
