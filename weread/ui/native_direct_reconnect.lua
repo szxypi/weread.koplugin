@@ -5,6 +5,7 @@ local Context=require('weread.lib.source_context')
 local LocalExport=require('weread.lib.local_export')
 local Path=require('weread.lib.native_direct_path')
 local Contract=require('weread.lib.native_position_contract')
+local Open=require('weread.ui.cached_chapter_open')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local CHECKPOINT_DELAY=60
@@ -36,7 +37,7 @@ end
 local function current(host,ctx)
     if not same_reader(host,ctx)
         or not host.settings:auth_scope_matches(ctx.scope) or not host.library_db
-        or host.library_db:accountKey()~=ctx.account then return false end
+        or host.library_db:accountKey()~=ctx.account or not Open.exact_active_file(host,ctx.file) then return false end
     return true
 end
 local function dismiss(ctx)
@@ -65,13 +66,13 @@ local function visible(host,ctx,point)
     end)
     return ok and value==true
 end
-local function flush_page(ctx,point)
+local function flush_page(ctx,point,guard)
     local config=ctx.reader.doc_settings
     if not config then return false end
     local previous=config:readSetting('last_xpointer')
     config:saveSetting('last_xpointer',point.xpointer)
     local ok,saved=pcall(config.flush,config,nil,true)
-    if ok and saved then return true end
+    if ok and saved and guard() then return true end
     if previous then config:saveSetting('last_xpointer',previous) else config:delSetting('last_xpointer') end
     return false
 end
@@ -103,16 +104,18 @@ function M.checkpoint(host,replace_conflict,force,idle)
     local restored=ctx.restored_reminder
     local function guard() return lease:owns() and current(host,ctx) and Context.same_location(point,location(ctx)) end
     if save_page then
-        if not guard() or not flush_page(ctx,point) then lease:release();return false end
+        if not guard() or not flush_page(ctx,point,guard) then lease:release();return false end
         ctx.flushed_page=point
         ctx.saved_page=point
     end
     if save_backup then
+        if not guard() then lease:release();return false end
         local home=package.loaded['weread.ui.native_home_resume']
         if home then
-            local ok,saved=pcall(home.save_checkpoint,host,ctx.entry,point)
+            local ok,saved=pcall(home.save_checkpoint,host,ctx.entry,point,guard)
             ctx.home_backup_retry=(not ok or saved==false) and point or nil
         end
+        if not guard() then lease:release();return false end
     end
     if not save_reminder then
         lease:release()
@@ -131,7 +134,7 @@ function M.checkpoint(host,replace_conflict,force,idle)
         or ctx.record and ctx.record.xpointer==point.xpointer and ctx.record.render_sha256
     local function owns_reminder()
         return guard() and (not restored or ctx.restored_reminder==restored and ctx.entry.copy==restored.copy
-            and require('weread.ui.cached_chapter_open').matches_opened_file(ctx.file,restored.stamp))
+            and Open.matches_opened_file(ctx.file,restored.stamp))
     end
     local ok,saved=pcall(require('weread.lib.native_direct_pending').save,host.library_db,host.settings,ctx.scope,
         ctx.entry,point.xpointer,owns_reminder,expected,estimate,idle and 0 or nil,render_sha256)
@@ -335,7 +338,8 @@ function M.ready(host)
     local reader=host.ui;local doc=reader and reader.document;local file=doc and doc.file
     local scope=host.settings:get_auth_scope();local db=host.library_db
     if not Path.contains(host.settings,file) or type(scope)~='table' or not db or not db:accountKey()
-        or db:accountKey()~=Contract.account_key(scope.vid) or not host.settings:auth_scope_matches(scope) then return false end
+        or db:accountKey()~=Contract.account_key(scope.vid) or not host.settings:auth_scope_matches(scope)
+        or not Open.exact_active_file(host,file) then return false end
     local ctx={reader=reader,document=doc,file=file,scope=scope,account=db:accountKey(),
         session=host._reader_session_gen or 0,offline=LocalExport.in_local_resume(host) or not online(host)}
     ctx.baseline=location(ctx)

@@ -23,6 +23,9 @@ local invoked
 package.preload['weread.lib.reader_position']=function() return {goto_xpointer=function(_,point)
     if point=='xp2' then page=2;return true end;return false end} end
 package.preload['weread.ui.native_direct_navigation']=function() return {open_position=function(_,action) invoked=action end} end
+package.preload['weread.ui.cached_chapter_open']=function() return {
+    exact_active_file=function(host,path) return host.ui.document.file==path and not host.replaced_file end,
+} end
 local saved;local save_fails=false;local lease_allowed=true
 local save_calls,idle_timeout=0,nil
 package.preload['weread.lib.native_direct_pending']=function() return {
@@ -695,5 +698,19 @@ Reconnect.bind(host,equivalent,independently_read,nil,true,nil,rebound)
 page=3;Reconnect.view_changed(host)
 expect(Reconnect.checkpoint(host)==nil and saved==independently_read and save_calls==0,
     'reading an older reminder without an exact rebind granted automatic replacement')
+Reconnect.cancel(host)
+host,s=verified_reader(false,false)
+page=2;Reconnect.view_changed(host);pump()
+local verified_checkpoint=assert(saved)
+local flush=host.ui.doc_settings.flush
+host.ui.doc_settings.flush=function(config,...)
+    local written=flush(config,...)
+    host.replaced_file=true
+    return written
+end
+page=3;Reconnect.view_changed(host)
+expect(Reconnect.checkpoint(host,false,false,true)==false and s.pointer=='xp2'
+    and saved==verified_checkpoint and save_calls==1,
+    'a file changed during the sidecar flush advanced the offline reminder')
 Reconnect.cancel(host)
 print('PASS: native offline reconnect choices and session guards ('..checks..' checks)')

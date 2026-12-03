@@ -47,6 +47,10 @@ end
 function Position.snapshot() return {} end
 function Position.contains_anchor() return true end
 package.preload['weread.ui.chapter_links']=function() return {attach=function() end} end
+local Open=require('weread.ui.cached_chapter_open')
+function Open.exact_active_file(host,filename)
+    return host.ui.document.file==filename and not host.replaced_file
+end
 package.preload['weread.ui.native_direct_reading']=function() return {start=function(host,book,view,options)
     assert(options.cached==true and options.resume_fallback==true)
     if options.shelf_current then
@@ -66,7 +70,8 @@ local function fixture()
         settings={data_dir='/tmp/test',get_auth_scope=function() return state.scope end,
             auth_scope_matches=function(_,s) return s==state.scope end,
             get_book=function(_,id) return id=='42' and state.book end,
-            patch_reading_state=function(_,id,patch,durable)
+            patch_reading_state=function(_,id,patch,durable,guard)
+                if guard and not guard() then return false end
                 assert(id=='42');state.patches=(state.patches or 0)+1;state.durable=durable
                 for k,v in pairs(patch) do state.book[k]=v end;return true
             end},
@@ -257,4 +262,9 @@ expect(not Resume.save_checkpoint(host,entry,checkpoint) and not Resume.save_che
     and s.patches==2,'checkpoint wrote a stale page or a different copy')
 s.owner='other'
 expect(not Resume.save_checkpoint(host,entry,host.ui.document.location) and s.patches==2,'checkpoint crossed account boundary')
+s.owner=owner
+host.replaced_file=true
+expect(not Resume.save_checkpoint(host,entry,host.ui.document.location) and not Resume.record_closed(host)
+    and s.book.native_home_resume.xpointer==checkpoint.xpointer and s.patches==2,
+    'a detached chapter changed the verified Home location')
 print('PASS: native home recording and verified offline resume ('..checks..' checks)')

@@ -93,6 +93,7 @@ fixture.body=lambda uid: '<html><body>' + ''.join(
 REPO=Path(__file__).resolve().parent.parent
 DRAFT_COPY_MODES=('bookmark_copy_epub','bookmark_copy_txt','highlight_copy_epub','highlight_copy_txt')
 CATALOG_CHOICE_MODES=('catalog_choice_epub','catalog_choice_txt','catalog_choice_offline')
+CHECKPOINT_FILE_MODES=('checkpoint_file_before','checkpoint_file_flush')
 
 def frame(child,marker):
     if child.returncode:raise AssertionError(child.stdout[-6000:]+child.stderr[-6000:])
@@ -127,8 +128,7 @@ def verify_offline_process_loss(runtime, env, payload, profile, return_to_openin
     if backup_mode:
         home_command=[str(runtime/'luajit'),str(REPO/'spec/koreader/native_home_resume_probe.lua'),str(REPO)]
         mode='checkpoint_no_sidecar'
-        reopened=subprocess.run(home_command,input=json.dumps(dict(path=payload['first'],mode=mode,
-                                                                   backup_wake=backup_mode=='wake',**positions)),
+        reopened=subprocess.run(home_command,input=json.dumps(dict(path=payload['first'],mode=mode,**positions)),
                                 text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
         assert frame(reopened,'WEREAD_NATIVE_HOME=')==dict(ok=True,mode=mode,network_blocked=True)
         label=f'{backup_mode} checkpoint and missing KOReader position'
@@ -248,6 +248,19 @@ def run_cases(runtime,server,candidate,selected):
                         assert server.chapters==['37','38'] and server.valid and not server.leaked
                         print(f'PASS: busy reconnect kept the local reminder and cancelled a stale page at {width}x{height}',flush=True)
                         continue
+                    if mode in CHECKPOINT_FILE_MODES:
+                        child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_pending_reader_probe.lua'),str(REPO)],
+                            input=json.dumps(dict(payload,stage=mode)),text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
+                        positions=frame(child,'WEREAD_CHECKPOINT_FILE=')
+                        assert frame(child,'WEREAD_DIRECT_PENDING_READER=')==dict(ok=True,stage=mode,network_blocked=True)
+                        assert positions.keys()=={'anchor','reminder'} and positions['anchor']==positions['reminder']
+                        reopened=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_home_resume_probe.lua'),str(REPO)],
+                            input=json.dumps(dict(path=payload['first'],mode='checkpoint_no_sidecar',**positions)),
+                            text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
+                        assert frame(reopened,'WEREAD_NATIVE_HOME=')==dict(ok=True,mode='checkpoint_no_sidecar',network_blocked=True)
+                        assert server.chapters==['37','38'] and server.valid and not server.leaked
+                        print(f'PASS: {mode} kept the verified reminder and Home backup through reopen at {width}x{height}',flush=True)
+                        continue
                     if mode.startswith('checkpoint'):
                         backup_modes={'checkpoint_backup':'timed','checkpoint_suspend':'suspend',
                                       'checkpoint_wake':'wake','checkpoint_reconnect':'reconnect'}
@@ -348,6 +361,7 @@ if __name__=='__main__':
     group.add_argument('--offline-gap-only',action='store_true')
     group.add_argument('--checkpoint-only',action='store_true')
     group.add_argument('--checkpoint-backup-only',action='store_true')
+    group.add_argument('--checkpoint-file-only',action='store_true')
     group.add_argument('--adjacent-resume-only',action='store_true')
     group.add_argument('--adjacent-recovery-only',action='store_true')
     group.add_argument('--bookmark-drafts-only',action='store_true')
@@ -365,6 +379,7 @@ if __name__=='__main__':
         else ('adjacent_recovery',) if args.adjacent_recovery_only
         else ('checkpoint','checkpoint_return') if args.checkpoint_only
         else ('checkpoint_backup','checkpoint_suspend','checkpoint_wake','checkpoint_reconnect') if args.checkpoint_backup_only
+        else CHECKPOINT_FILE_MODES if args.checkpoint_file_only
         else ('bookmark_drafts','bookmark_drafts_txt') if args.bookmark_drafts_only
         else ('highlight_drafts_epub','highlight_drafts_txt') if args.highlight_drafts_only
         else DRAFT_COPY_MODES if args.draft_copy_only

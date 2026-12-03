@@ -20,11 +20,12 @@ else
 end
 local crash_reopen=input.stage=='crash_reopen'
 local crash_checkpoint=input.stage=='crash_checkpoint'
+local checkpoint_file=input.stage=='checkpoint_file_before' or input.stage=='checkpoint_file_flush'
 local backup_mode=type(input.backup_mode)=='string' and input.backup_mode
 local wake_backup=backup_mode=='wake'
 local keep_older_on_close=input.stage=='keep_older_on_close'
-assert(not owner_test or not (crash_checkpoint or crash_reopen))
-if crash_checkpoint and backup_mode then
+assert(not owner_test or not (crash_checkpoint or crash_reopen or checkpoint_file))
+if crash_checkpoint and backup_mode or checkpoint_file then
     settings:set('books',{['42']={book_id='42',title='Synthetic book',author='Fixture'}})
 end
 local manual=input.stage=='manual_offline' or input.stage=='manual_restore' or input.stage=='manual_discard' or crash_reopen
@@ -37,6 +38,7 @@ local Common=require('weread.ui.common')
 local link_available=false
 Common.isNetworkConnected=function()
     return link_available or input.stage~='save' and not manual and not crash_checkpoint and not reconnect_busy
+        and not checkpoint_file
 end
 Common.isNetworkOnline=Common.isNetworkConnected
 local loader=require('pluginloader');loader.enabled_plugins,loader.disabled_plugins,loader.loaded_plugins={},{},{}
@@ -63,7 +65,61 @@ local function estimate()
     local _,values=host.library_db:getShelfProgress({owner.entry.book_id},true)
     return values and values[owner.entry.book_id]
 end
-if crash_checkpoint then
+if checkpoint_file then
+    local Context=require('weread.lib.source_context')
+    local Reconnect=require('weread.ui.native_direct_reconnect')
+    local function point() return assert(Context.location(reader.document,'page')).xpointer end
+    local function turn(page) reader.rolling:onGotoPage(page);host:onPageUpdate() end
+    local function backup() return assert(Settings:new():get_book('42').native_home_resume).xpointer end
+    local function disk_pointer()
+        return require('docsettings'):open(reader.document.file):readSetting('last_xpointer')
+    end
+    pump(function() return owner.reminder_loaded end)
+    assert(reader.document:getPageCount()>=4 and not read())
+    local schedule=UI.scheduleIn
+    UI.scheduleIn=function(instance,delay,task,...)
+        if task==owner.autosave_task then assert(delay==60 or delay==15);delay=.1 end
+        return schedule(instance,delay,task,...)
+    end
+    turn(2)
+    local anchor=point()
+    pump(function() return owner.record~=nil end)
+    assert(read().xpointer==anchor and backup()==anchor and disk_pointer()==anchor,
+        'normal autosave did not save the first verified page')
+    turn(4);assert(point()~=anchor and owner.autosave_task)
+    local path=reader.document.file
+    local original=path..'.original'
+    local function replace()
+        assert(os.rename(path,original))
+        local file=assert(io.open(original,'rb'));local bytes=assert(file:read('*a'));assert(file:close())
+        local replacement=assert(io.open(path,'wb'));assert(replacement:write(bytes));assert(replacement:close())
+    end
+    local flush=reader.doc_settings.flush
+    if input.stage=='checkpoint_file_before' then replace()
+    else
+        reader.doc_settings.flush=function(instance,...)
+            local value=assert(flush(instance,...))
+            replace()
+            return value
+        end
+    end
+    local checkpoint=Reconnect.checkpoint(host,false,false,true)
+    reader.doc_settings.flush=flush
+    assert(checkpoint==false and read().xpointer==anchor and backup()==anchor,
+        'the detached original advanced its offline reminder or Home backup')
+    if input.stage=='checkpoint_file_before' then
+        assert(disk_pointer()==anchor,'the detached original wrote the sidecar checkpoint')
+    end
+    link_available=true;host:onNetworkConnected()
+    assert(not owner.task and not owner.dialog and read().xpointer==anchor and backup()==anchor,
+        'reconnecting rewrote or opened the reminder for a detached original')
+    UI.scheduleIn=schedule
+    reader:onClose(false)
+    assert(not Reader.instance and read().xpointer==anchor and backup()==anchor,
+        'closing a detached original replaced the previously verified backup')
+    assert(os.remove(path) and os.rename(original,path))
+    print('WEREAD_CHECKPOINT_FILE='..json.encode{anchor=anchor,reminder=anchor})
+elseif crash_checkpoint then
     assert(owner.reminder_loaded and not read(),'crash fixture started with a saved reminder')
     assert(reader.document:getPageCount()>=5,'crash fixture needs five pages')
     local Context=require('weread.lib.source_context')

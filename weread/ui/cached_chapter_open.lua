@@ -33,6 +33,17 @@ function M.active_file_stamp(host,path,expected)
     if same_opened_file(current,opened.stamp) and (not expected or same_opened_file(current,expected)) then return current end
 end
 
+function M.exact_active_file(host,path)
+    local opened=host._weread_opened_epub
+    if not opened or not opened.stamp or not host.ui or opened.document~=host.ui.document or opened.path~=path then
+        return false
+    end
+    -- ReaderReady records the stamp after KOReader's history touch. A later
+    -- checkpoint must still belong to the opened file, including its ctime.
+    local info=require('libs/libkoreader-lfs').symlinkattributes(path)
+    return M.stamp_info(info)==opened.stamp
+end
+
 -- Closing the plugin menus can flush settings or run a native callback.
 -- Check the verified file again immediately before handing it to KOReader.
 function M.dispatch_guard(host,path,expected)

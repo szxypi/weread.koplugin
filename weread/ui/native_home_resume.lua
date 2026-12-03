@@ -47,7 +47,7 @@ local function matches_document(document,entry)
         and identity.book_version==entry.book_version
 end
 
-local function save_recent(host,book,entry,owner,at,xpointer,render_sha256,durable)
+local function save_recent(host,book,entry,owner,at,xpointer,render_sha256,durable,guard)
     if not owned(book,entry.book_id,owner) or type(book.home_recent_at)=='number' and book.home_recent_at>at then return false end
     local old=book.native_home_resume
     if not xpointer and book.home_recent_account==owner and type(old)=='table' and same_content(old.entry,entry)
@@ -58,7 +58,7 @@ local function save_recent(host,book,entry,owner,at,xpointer,render_sha256,durab
     local pointer={at=at,entry=entry,xpointer=xpointer,render_sha256=xpointer and render_sha256 or nil}
     if not durable and book.home_recent_account==owner and book.home_recent_at==at and same(book.native_home_resume,pointer) then return true end
     return host.settings:patch_reading_state(entry.book_id,{home_recent_at=at,home_recent_account=owner,
-        native_home_resume=pointer},durable)
+        native_home_resume=pointer},durable,guard)
 end
 
 -- The quick menu already verified the cached chapter. Keep its shortcut even
@@ -170,22 +170,30 @@ end
 function M.record_closed(host)
     local opened=host._native_home_verified_open
     host._native_home_verified_open=nil
-    if not opened or not same_reader(host,opened) then return false end
+    if not opened then return false end
+    local function guard() return same_reader(host,opened) and Open.exact_active_file(host,opened.path) end
+    if not guard() then return false end
     local point=valid_digest(opened.render_sha256) and Context.location(opened.document,opened.reader.view and opened.reader.view.view_mode)
     local xpointer=point and valid_pointer(point.xpointer) and point.xpointer or nil
     if not xpointer and opened.recorded then return false end
     local entry=opened.transfer and opened.transfer.from or opened.entry
-    return save_recent(host,host.settings:get_book(entry.book_id),entry,opened.owner,opened.at,xpointer,opened.render_sha256)
+    return save_recent(host,host.settings:get_book(entry.book_id),entry,opened.owner,opened.at,
+        xpointer,opened.render_sha256,nil,guard)
 end
 
-function M.save_checkpoint(host,entry,point)
+function M.save_checkpoint(host,entry,point,checkpoint_current)
     local opened=host._native_home_verified_open
-    if not opened or not same_reader(host,opened) or not same_content(opened.entry,entry) or opened.entry.copy~=entry.copy
-        or not valid_digest(opened.render_sha256) or not valid_pointer(point and point.xpointer)
-        or not Context.same_location(point,Context.location(opened.document,opened.reader.view and opened.reader.view.view_mode)) then return nil end
+    if not opened or not same_content(opened.entry,entry) or opened.entry.copy~=entry.copy
+        or not valid_digest(opened.render_sha256) or not valid_pointer(point and point.xpointer) then return nil end
+    local function guard()
+        return same_reader(host,opened) and Open.exact_active_file(host,opened.path)
+            and Context.same_location(point,Context.location(opened.document,opened.reader.view and opened.reader.view.view_mode))
+            and (not checkpoint_current or checkpoint_current())
+    end
+    if not guard() then return false end
     local target=opened.transfer and opened.transfer.from or opened.entry
     return save_recent(host,host.settings:get_book(target.book_id),target,opened.owner,opened.at,
-        point.xpointer,opened.render_sha256,true)
+        point.xpointer,opened.render_sha256,true,guard)
 end
 
 local function record(host,opened_at)
