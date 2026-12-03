@@ -101,4 +101,27 @@ local latest=M.snapshot(host,'CB_a');expect(M.forget(host,'CB_a',latest) and not
 expect(not M.reader_path(host,document),'old sidecar kept a removed association active')
 profiles.one['personal_original_pdf:CB_corrupt']={path='/documents/other.pdf',identity={}}
 expect(not M.resolve(host,'CB_corrupt'),'damaged association opened')
+
+host,input=fixture()
+expect(M.remember(host,'CB_same',input),'current file association could not be saved')
+sidecar={}
+document={file=input.path}
+host.ui={document=document,doc_settings={saveSetting=function(_,name,value) sidecar[name]=value end,
+    readSetting=function(_,name) return sidecar[name] end}}
+expect(M.arm(input.path,'CB_same','one'),'current file could not be opened')
+host._personal_original_local_only=M.reader_path(host,document)
+M.record_home_recent(host,input.path)
+local closed,reopened=0,0
+host.closeWeReadUI=function() closed=closed+1 end
+host.openFile=function(_,path) expect(path==input.path,'wrong file opened');reopened=reopened+1 end
+expect(M.open(host,input.path,'CB_same') and closed==1 and reopened==0,'the verified active file was reopened')
+expect(M.remember(host,'CB_other',input),'second association could not be saved')
+M.open(host,input.path,'CB_other')
+expect(closed==1 and reopened==1 and M.take(input.path),'a different association reused the active reader')
+local updated={path=input.path,name=input.name,identity={mode='file',dev=3,ino=12,size=10,modification=100,change=100}}
+files[input.path]=updated
+expect(M.remember(host,'CB_same',updated),'new file could not be linked at the same path')
+M.record_home_recent(host,input.path)
+M.open(host,input.path,'CB_same')
+expect(closed==1 and reopened==2 and M.take(input.path),'a replacement file reused an older active reader')
 print('PASS: local original association ('..checks..' checks)')

@@ -160,6 +160,11 @@ end
 function M.record_home_recent(host,path)
     local record,id,account=M.current_reader_original(host,path)
     if not record then return end
+    local document=host.ui.document
+    local opened=host._personal_original_open
+    if not opened or opened.document~=document then
+        host._personal_original_open={document=document,record=record,id=id,account=account}
+    end
     local at=os.time()
     local library=host.library_db
     for _attempt=1,2 do
@@ -224,6 +229,12 @@ function M.reader_path(host,document)
 end
 function M.open(host,path,id)
     local account=owner(host)
+    local reading=host._personal_original_open
+    if reading and reading.account==account and reading.id==id and host.ui
+        and reading.document==host.ui.document and M.current_reader_original(host,path,id,reading.record) then
+        host:closeWeReadUI()
+        return true
+    end
     if not M.arm(path,key(id) and id or nil,account) then return end
     local opened,err=pcall(require('weread.lib.local_export').open,host,path)
     if not opened then M.disarm(path);error(err,0) end

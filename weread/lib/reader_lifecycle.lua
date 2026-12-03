@@ -398,6 +398,7 @@ function M:onPosUpdate()
 end
 
 function M:onCloseDocument()
+    self._personal_original_open=nil
     local departure=self._local_export_departing_document
     local local_export=LocalExport.in_local_resume(self)
         or departure~=nil and departure==(self.ui and self.ui.document)

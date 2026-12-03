@@ -149,8 +149,21 @@ assert(reader.document:getCurrentPage()==3,'offline downloads entry lost the pre
 assert(reader.weread._personal_original_local_only==path and not reader.weread:detectWeReadBook(),
     'linked original gained a cloud book identity')
 assert(count==requests(),'local downloads entry made a network request')
+host=reader.weread
+host.isNetworkConnected=function() return false end
+host.isNetworkOnline=host.isNetworkConnected
+local document=reader.document
+local session=host._reader_session_gen
+browse()
+select(item(function(row) return row.text==tr('More results') end))
+select(item(function(row) return row.entry and row.entry.book_id==id end))
+pump(function() return Reader.instance and Reader.instance.document.file==path end)
+assert(Reader.instance==reader and reader.document==document and host._reader_session_gen==session
+    and reader.document:getCurrentPage()==3 and not host.shelf_view,
+    'choosing the current linked original restarted its reader instead of returning to the page')
+assert(count==requests(),'returning to the current linked original made a network request')
 reader:onClose()
-print('PASS: linked originals listed and paged from downloads; no cloud archive, no requests; exact offline reader resume')
+print('PASS: linked originals from downloads; exact offline resume and return to the same active reader; no requests')
 
 FM:showFiles(home)
 host=assert(FM.instance.weread)
