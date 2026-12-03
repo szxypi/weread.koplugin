@@ -432,6 +432,44 @@ function LibraryDB:visitProfileStateRange(account, first, last, visit)
     return ok and self:accountKey() == account
 end
 
+-- Read only the indexed names. A detailed chart can be larger than the
+-- payload limit used by visitProfileStateRange and is loaded only on selection.
+function LibraryDB:readingStatisticsKeys(account, modes)
+    if not account or self:accountKey() ~= account then return nil end
+    local db = self:openRead()
+    if not db then
+        local path = self:databasePath()
+        if not path then return nil end
+        local _, _, reason = require('libs/libkoreader-lfs').attributes(path)
+        if reason == 2 and self:accountKey() == account then return { keys = {} } end
+        return nil
+    end
+    local stmt
+    local ok, result = pcall(function()
+        local keys, limited = {}, false
+        if db:rowexec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='profile_state'") then
+            stmt = db:prepare([[
+                SELECT name FROM profile_state WHERE name > ? AND name < ?
+                AND length(CAST(name AS BLOB)) <= 38 ORDER BY name DESC LIMIT 129
+            ]])
+            for _, mode in ipairs(modes) do
+                local prefix, count = 'reading-statistics:' .. mode, 0
+                local row = stmt:reset():bind(prefix .. ':', prefix .. ';'):step()
+                while row do
+                    count = count + 1
+                    if count > 128 then limited = true; break end
+                    keys[#keys + 1] = row[1]
+                    row = stmt:step()
+                end
+            end
+        end
+        return { keys = keys, limited = limited }
+    end)
+    close_statement(stmt)
+    pcall(db.close, db)
+    if ok and self:accountKey() == account then return result end
+end
+
 -- Reading the overview together avoids multiple opens and keeps the values
 -- on the same account snapshot. The home clock has no use for the nickname.
 local function read_profile_overview(self, with_name)

@@ -4,6 +4,8 @@ local Data=require("weread.lib.statistics_data")
 local Stats=require("weread.lib.read_stats")
 local Recovery=require("weread.lib.native_read_recovery")
 local NetworkLink=require("weread.lib.network_link")
+local Popup=require("weread.ui.shelf_popup")
+local LocalWork=require("weread.ui.cached_chapter_open")
 local UIManager=require("ui/uimanager")
 local _=require("weread.lib.plugin_util").tr
 local M={}
@@ -31,10 +33,11 @@ function M.access_needed(host,reason)
     else host:showInfo(_("Reading statistics need E-Ink authorization or an official API key.")) end
 end
 
-function M.load(host,mode,base_time,old_view)
+function M.load(host,mode,base_time,old_view,saved_scope)
     mode=mode or "monthly";base_time=base_time or 0
     if not Data.mode(mode) or not Data.base(base_time) then return false end
     if old_view and old_view~=host._read_stats_view then return false end
+    if saved_scope and not saved_scope() then return false end
     old_view=old_view or host._read_stats_view
     M.cancel(host)
     local account=host.library_db and host.library_db:accountKey()
@@ -47,15 +50,20 @@ function M.load(host,mode,base_time,old_view)
         data.source_kind,data.cached,data.fetched_at=source,cached,fetched_at
         if old_view then host._read_stats_view=nil;UIManager:close(old_view) end
         local view
+        local function navigate(next_mode,next_time)
+            if host._read_stats_view~=view then return end
+            if saved_scope then return M.load(host,next_mode,next_time,view,saved_scope) end
+            return host:loadReadStats(next_mode,next_time,view)
+        end
         view=require("weread.ui.read_stats_view").show(data,{
-            on_prev=function() host:loadReadStats(mode,data.prev_base_time,view) end,
-            on_next=function() host:loadReadStats(mode,data.next_base_time,view) end,
-            on_switch=function(next_mode) host:loadReadStats(next_mode,nil,view) end,
+            on_prev=function() navigate(mode,data.prev_base_time) end,
+            on_next=function() navigate(mode,data.next_base_time) end,
+            on_switch=function(next_mode) navigate(next_mode) end,
             on_close=function()
                 if host._read_stats_view==view then
                     host._read_stats_view=nil;M.cancel(host)
                     host._stats_generation=(host._stats_generation or 0)+1
-                    if host._profile_view and host.showProfile then host:showProfile() end
+                    if not saved_scope and host._profile_view and host.showProfile then host:showProfile() end
                 end
             end,
         })
@@ -66,7 +74,13 @@ function M.load(host,mode,base_time,old_view)
         if not account or not host.library_db.getProfileState then return false end
         local ok,record=pcall(host.library_db.getProfileState,host.library_db,cache_key)
         if not ok or type(record)~="table" or type(record.raw)~="table" then return false end
+        if saved_scope and (host.library_db:accountKey()~=account or not saved_scope()) then return false end
         return pcall(show,record.raw,record.source_kind,true,record.fetched_at)
+    end
+    if saved_scope then
+        if cached() then return true end
+        if saved_scope() then host:showInfo(_("That saved reading period is unavailable.")) end
+        return false
     end
     if not NetworkLink.available(host) then
         if cached() then return true end
@@ -167,6 +181,56 @@ function M.load(host,mode,base_time,old_view)
     end,nil,{link_only=true,silent_offline=true})
     if started==false then context.on_disconnect() end
     return started~=false
+end
+
+local mode_labels={weekly="Week",monthly="Month",annually="Year",overall="Total"}
+
+function M.show_saved(host,owner,current)
+    local db=host.library_db
+    local account=db:accountKey()
+    if not account then host:showInfo(_("No saved reading statistics."));return false end
+    local function scope()
+        return not host._weread_suspended and host.library_db==db and db:accountKey()==account and current()
+    end
+    local function waiting()
+        local top,job=UIManager:getTopmostVisibleWidget(),host._cached_chapter_open
+        return scope() and Popup.current(owner,nil) and not host._read_stats_view
+            and (top==owner or job and job.owner==owner and top==job.busy)
+    end
+    if host._cached_chapter_open or host.busy_message or not waiting() then return false end
+    return LocalWork.start(host,owner,waiting,function() return db:readingStatisticsKeys(account,Stats.MODES) end,
+        function(result)
+            if not result or type(result.keys)~='table' then host:showInfo(_("Could not load saved reading statistics."));return end
+            local periods={}
+            for _,key in ipairs(result.keys) do
+                local mode,stamp=key:match('^reading%-statistics:([a-z]+):(%d+)$')
+                local base=tonumber(stamp)
+                if mode_labels[mode] and Data.base(base) and string.format('%.0f',base)==stamp
+                    and (mode=="overall" and base==0 or mode~="overall" and base>0
+                        and Stats.period_start(mode,base)==base) then
+                    periods[#periods+1]={mode=mode,base=base}
+                end
+            end
+            table.sort(periods,function(a,b)
+                if a.base~=b.base then return a.base>b.base end
+                return a.mode<b.mode
+            end)
+            local menu,rows=nil,{}
+            for _index,period in ipairs(periods) do
+                local label=_(mode_labels[period.mode])
+                rows[#rows+1]={text=period.mode=="overall" and label or Stats.period_label(period.mode,period.base),
+                    mandatory=period.mode~="overall" and label or nil,period=period}
+            end
+            menu=host:showList(_("Saved reading statistics"),rows,_("No saved reading statistics."),{
+                subtitle=result.limited and _("Showing the newest saved periods.") or nil,
+                on_choice=function(row)
+                    if not scope() or not Popup.current(owner,menu) or UIManager:getTopmostVisibleWidget()~=menu
+                        or not row.idx or menu.item_table[row.idx]~=row or menu:getPageNumber(row.idx)~=menu.page then return end
+                    M.load(host,row.period.mode,row.period.base,nil,scope)
+                end,
+            })
+            if menu then Popup.show(owner,menu,function() end) end
+        end,{max_bytes=65536,message=_("Finding saved reading statistics…")})
 end
 
 return M

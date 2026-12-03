@@ -194,6 +194,68 @@ local ok,reason=pcall(function()
         paint(view);report.detail_periods=report.detail_periods+1
     end
     report.detail_views_match=true
+    if mode=='reopen' and mock then
+        plugin:closeWeReadUI()
+        local Stats=require('weread.lib.read_stats')
+        local db=plugin.library_db
+        local current=Stats.period_start('monthly',input.now)
+        local current_key='reading-statistics:monthly:'..current
+        assert(db:deleteProfileStateIf(current_key,assert(db:getProfileState(current_key))))
+        local older=Stats.shift_period('monthly',current,-5)
+        local key='reading-statistics:monthly:'..older
+        local cache={raw={baseTime=older,readTimes={},totalReadTime=321,readDays=1,readLongest={}},
+            source_kind='native',fetched_at=older}
+        for index=1,80 do
+            cache.raw.readLongest[index]={readTime=index,book={title='Statistics sample '..string.rep('A',420)..index}}
+        end
+        assert(#json.encode(cache)>32768 and db:putProfileState(key,cache))
+        assert(db:putProfileState('reading-statistics:monthly:'..(older+1),cache))
+        profile=plugin:showProfile()
+        local saved_button
+        for _,button in ipairs(profile._profile_buttons) do
+            if button.text==require('weread.lib.plugin_util').tr('Saved charts') then saved_button=button end
+        end
+        local listed=assert(db:readingStatisticsKeys(db:accountKey(),Stats.MODES),'could not index saved periods')
+        assert(#listed.keys>0,'saved periods index is empty')
+        local seen_info,show_info=nil,plugin.showInfo
+        plugin.showInfo=function(self,message) seen_info=message;return show_info(self,message) end
+        assert(saved_button,'profile does not offer saved statistics').callback()
+        local waiting_until=socket.gettime()+8
+        pump(function() return profile._shelf_popup~=nil or seen_info~=nil or socket.gettime()>waiting_until end)
+        plugin.showInfo=show_info
+        assert(not seen_info,seen_info)
+        assert(profile._shelf_popup,'saved periods picker timed out')
+        local menu=profile._shelf_popup
+        local previous
+        for _,row in ipairs(menu.item_table) do
+            assert(row.period.base~=current or row.period.mode~='monthly')
+            assert(row.period.base~=older+1,'noncanonical period made it into the picker')
+            if row.period.mode=='monthly' and row.period.base==older then previous=row end
+        end
+        assert(previous,'large historical cache was omitted')
+        menu:onMenuSelect(previous)
+        local detail=assert(plugin._read_stats_view)
+        assert(detail.data.cached and detail.data.base_time==older and detail.data.total_read_time==321)
+        detail:onClose()
+        assert(plugin._profile_view==profile and profile._shelf_popup==menu and not plugin._read_stats_view)
+        -- An explicit saved selection also remains local when the link returns.
+        plugin.isNetworkConnected=function() return true end
+        menu:onMenuSelect(previous)
+        detail=assert(plugin._read_stats_view)
+        assert(detail.data.cached and detail.data.base_time==older)
+        detail._tab_buttons[4].callback()
+        local total=assert(plugin._read_stats_view)
+        assert(total.data.cached and total.data.mode=='overall')
+        total:onClose()
+        plugin.library_db=setmetatable({accountKey=function() return 'other-account' end},{__index=db})
+        menu:onMenuChoice(previous)
+        assert(not plugin._read_stats_view,'saved stats picker outlived its account')
+        plugin.library_db=db
+        UI:close(menu)
+        menu:onMenuChoice(previous)
+        assert(not plugin._read_stats_view and counters[64]==0)
+        plugin.isNetworkConnected=function() return false end
+    end
     plugin:closeWeReadUI();plugin.settings:flush();G_reader_settings:flush()
     for _i,worker in ipairs(pids) do assert(worker.runner.done(worker.pid)) end
     assert(not plugin.profile_request and not plugin.statistics_request);report.workers_reaped=true

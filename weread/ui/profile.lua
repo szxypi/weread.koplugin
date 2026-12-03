@@ -6,6 +6,7 @@ local AccountName = require("weread.lib.profile_account")
 local NetworkLink = require("weread.lib.network_link")
 local PluginUtil = require("weread.lib.plugin_util")
 local Scope = require("weread.ui.page_scope")
+local Popup = require("weread.ui.shelf_popup")
 local UIManager = require("ui/uimanager")
 local _ = PluginUtil.tr
 local M = {}
@@ -52,12 +53,18 @@ function M:showProfile()
         on_refresh = Scope.guard(current, function() self:refreshProfileName() self:refreshProfile(false) end),
         on_goal = Scope.guard(current, function() self:showReadingGoal() end),
         on_statistics = Scope.guard(current, function() self:cancelProfileRefresh() self:showReadStats() end),
+        on_saved_statistics = Scope.guard(current, function()
+            self:cancelProfileRefresh()
+            Request.show_saved(self, view, current)
+        end),
         on_local_time = Scope.guard(current, function()
             if self._weread_suspended then return end
             self:cancelProfileRefresh()
             self:showOfflineTimeStatus(current)
         end),
         on_close = function()
+            require('weread.ui.cached_chapter_open').cancel(self,view)
+            Popup.close(view)
             if self._profile_view == view then
                 self._profile_view = nil
                 self:closeWeReadUI()
