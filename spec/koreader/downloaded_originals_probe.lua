@@ -235,3 +235,88 @@ assert(reader.document:getCurrentPage()==3 and reader.weread._personal_original_
 assert(count==requests(),'offline shelf Read fallback made a network request')
 reader:onClose()
 print('PASS: tap-to-read from the offline shelf resumes the linked local original; no requests')
+
+local Doc=require('docsettings')
+local function saved_position(file)
+    assert(Doc:findSidecarFile(file),'saved original has no sidecar')
+    return assert(Doc:open(file):readSetting('last_xpointer'),'saved original has no position')
+end
+local former_position=saved_position(path)
+local renamed=home..'/MovedOriginal.epub'
+local unrelated=home..'/Unrelated.epub'
+assert(os.rename(path,renamed))
+text_file(unrelated,'unrelated file with a supported extension')
+
+local function find_moved(shot)
+    if not FM.instance then FM:showFiles(home) end
+    host=assert(FM.instance.weread)
+    host.isNetworkConnected=function() return false end
+    host.isNetworkOnline=host.isNetworkConnected
+    browse()
+    select(item(function(row) return row.text==tr('More results') end))
+    local row,row_index=item(function(entry) return entry.entry and entry.entry.book_id==id end)
+    assert(row and row.mandatory==tr('Unavailable'),'moved original did not show up as unavailable')
+    select(row,row_index)
+    local recovery=assert(menu._shelf_popup)
+    local action=assert(recovery.button_table:getButtonById('find_moved_original'),
+        'recovery omitted the moved-original action')
+    if shot and os.getenv('WEREAD_MOVED_ORIGINAL_SYNTHETIC_SHOT')=='1' then
+        UI:forceRePaint()
+        require('device').screen:shot(assert(os.getenv('WEREAD_EVIDENCE'))..'/moved-original-recovery.png')
+    end
+    action:onTapSelectButton()
+    return assert(menu._shelf_popup,'moved-original action did not open the native file chooser')
+end
+local function choose(chooser,destination)
+    for _,row in ipairs(chooser.item_table) do
+        if row.path==destination then
+            chooser:onMenuHold(row)
+            local dialog=assert(chooser.button_dialog,'native file chooser did not confirm the selected path')
+            dialog.buttons[1][2].callback()
+            return
+        end
+    end
+    error('native file chooser did not show the selected file')
+end
+
+local chooser=find_moved(true)
+local stale_choice=chooser.onConfirm
+UI:close(chooser)
+stale_choice(renamed)
+pump(function() return not host._cached_chapter_open end)
+assert(Original.snapshot(host,id).path==path,'retired native chooser changed the association')
+
+chooser=find_moved()
+local original_show_info,info=host.showInfo
+host.showInfo=function(_,message) info=message end
+choose(chooser,unrelated)
+pump(function() return info~=nil end,'wrong file did not get a refusal')
+host.showInfo=original_show_info
+assert(info==tr('The selected file could not be verified as the moved original.')
+    and Original.snapshot(host,id).path==path,'wrong file changed the existing association')
+
+chooser=find_moved()
+choose(chooser,renamed)
+pump(function() return Reader.instance and Reader.instance.weread and Reader.instance.document.file==renamed end,
+    'relocating a verified original did not open it')
+reader=Reader.instance
+assert(reader.document:getCurrentPage()==3 and reader.weread._personal_original_local_only==renamed
+    and Original.resolve(reader.weread,id)==renamed and not reader.weread:detectWeReadBook(),
+    'verified relocation did not recover the old saved page without a cloud link')
+reader.rolling:onGotoPage(4)
+assert(reader.document:getCurrentPage()==4,'fixture could not turn a page at the new location')
+reader:onClose()
+assert(saved_position(path)==former_position,'verified relocation rewrote the old sidecar')
+assert(saved_position(renamed)~=former_position,'the new path did not save its own reading record')
+
+assert(os.rename(renamed,path))
+chooser=find_moved()
+choose(chooser,path)
+pump(function() return Reader.instance and Reader.instance.weread and Reader.instance.document.file==path end,
+    'moving back to the old path did not open the original')
+reader=Reader.instance
+assert(reader.document:getCurrentPage()==3 and Original.resolve(reader.weread,id)==path,
+    'relocation overwrote a destination with its own saved reader page')
+assert(count==requests(),'recovering a moved original made a network request')
+reader:onClose()
+print('PASS: offline native chooser relinked the moved original and restored page 3; verified wrong-file and destination-state protection; no requests')

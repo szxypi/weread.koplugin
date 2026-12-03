@@ -21,9 +21,9 @@ function M.register_reader_formats()
     end
 end
 
-function M.arm(path,id,account)
+function M.arm(path,id,account,position)
     if type(path)~='string' or path=='' then return false end
-    pending={path=path,started=os.time(),id=id,account=account};return true
+    pending={path=path,started=os.time(),id=id,account=account,position=position};return true
 end
 function M.disarm(path)
     if pending and pending.path==path then pending=nil end
@@ -34,7 +34,7 @@ function M.take(path)
     local age=os.time()-value.started
     if age<0 or age>30 then pending=nil;return false end
     if value.path~=path then return false end
-    pending=nil;return true,value.id,value.account
+    pending=nil;return true,value.id,value.account,value.position
 end
 local function key(id)
     id=Read.display_book_id(id)
@@ -103,12 +103,15 @@ function M.forget(host,id,expected)
     local ok,removed=pcall(host.library_db.deleteProfileStateIf,host.library_db,name,expected)
     return ok and removed==true and account==owner(host)
 end
-local function same_original(record,file)
+local function same_file(record,file)
     local saved,current=record.identity,file.identity
-    -- KOReader updates the access time on open, which also changes ctime.
-    return record.path==file.path and saved and current and saved.mode=='file' and current.mode=='file'
+    -- Opening or moving the file may change ctime without changing its contents.
+    return saved and current and saved.mode=='file' and current.mode=='file'
         and saved.dev==current.dev and saved.ino==current.ino and saved.size==current.size
         and saved.modification==current.modification
+end
+local function same_original(record,file)
+    return record.path==file.path and same_file(record,file)
 end
 function M.matches_record(host,id,expected)
     if type(expected)~='table' or type(expected.identity)~='table' then return false end
@@ -124,6 +127,30 @@ local function resolve(host,id,expected,routing)
     return data.path
 end
 M.resolve=resolve
+
+-- A rename on the same filesystem keeps the original inode. A copy or
+-- replacement needs the separate, explicit association flow from details.
+function M.relocation_candidate(host,id,expected,path)
+    if type(expected)~='table' or not Model.original_name(expected.path)
+        or not Model.original_name(path) or expected.path==path
+        or expected.path:match('%.([A-Za-z0-9]+)$'):lower()~=path:match('%.([A-Za-z0-9]+)$'):lower()
+        or not M.matches_record(host,id,expected) or not M.local_only_path(host.settings,path)
+        or M.resolve(host,id,expected) then return end
+    local input=Model.capture_original(path)
+    if input and same_file(expected,input) then return input end
+end
+
+function M.relocate(host,id,expected,input,account)
+    if not account or account~=owner(host) or type(input)~='table'
+        or not M.relocation_candidate(host,id,expected,input.path) then return false end
+    -- Compare the complete stored value. Rows sent to the download list omit
+    -- ctime, so they can recognize an already opened or moved source file.
+    local previous=M.snapshot(host,id)
+    if not previous or not same_original(expected,previous) or account~=owner(host) or not matches(input) then return false end
+    local updated={path=input.path,identity=input.identity}
+    local ok,saved=pcall(host.library_db.compareProfileState,host.library_db,key(id),previous,updated,true)
+    return ok and saved==true and account==owner(host) and M.resolve(host,id,updated)==input.path
+end
 
 local function recent_events(library)
     local ok,events=pcall(library.getProfileState,library,recent_key)
@@ -164,6 +191,12 @@ function M.record_home_recent(host,path)
     local opened=host._personal_original_open
     if not opened or opened.document~=document then
         host._personal_original_open={document=document,record=record,id=id,account=account}
+        -- KOReader can reuse a sampled checksum from a previous document.
+        -- Bind this book's sidecar to a sample read from its verified path.
+        local ok,digest=pcall(function() return require('util').partialMD5(path) end)
+        if ok and digest and M.current_reader_original(host,path,id,record) then
+            host.ui.doc_settings:saveSetting(reader_setting,{book_id=id,account=account,content_md5=digest})
+        end
     end
     local at=os.time()
     local library=host.library_db
@@ -216,10 +249,13 @@ function M.reader_path(host,document)
     local path=document and document.file
     if type(path)~='string' or path=='' then return end
     local prefs=host.ui and host.ui.doc_settings
-    local armed,id,account=M.take(path)
+    local armed,id,account,position=M.take(path)
     if armed then
         if prefs and id and account and account==owner(host) then
             prefs:saveSetting(reader_setting,{book_id=id,account=account})
+            if position and M.resolve(host,id)==path then
+                require('weread.lib.personal_original_position').restore(prefs,path,position)
+            end
         end
         return path
     end
@@ -227,7 +263,7 @@ function M.reader_path(host,document)
     if type(hint)=='table' and type(hint.account)=='string' and hint.account==owner(host)
         and type(hint.book_id)=='string' and M.resolve(host,hint.book_id)==path then return path end
 end
-function M.open(host,path,id)
+function M.open(host,path,id,position)
     local account=owner(host)
     local reading=host._personal_original_open
     if reading and reading.account==account and reading.id==id and host.ui
@@ -235,7 +271,7 @@ function M.open(host,path,id)
         host:closeWeReadUI()
         return true
     end
-    if not M.arm(path,key(id) and id or nil,account) then return end
+    if not M.arm(path,key(id) and id or nil,account,position) then return end
     local opened,err=pcall(require('weread.lib.local_export').open,host,path)
     if not opened then M.disarm(path);error(err,0) end
 end

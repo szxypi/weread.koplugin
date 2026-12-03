@@ -1,10 +1,13 @@
 -- The downloads page can open a linked original without a cloud copy.
 local Open=require('weread.ui.cached_chapter_open')
 local Original=require('weread.lib.personal_original')
+local Model=require('weread.lib.personal_upload')
 local Popup=require('weread.ui.shelf_popup')
 local Protocol=require('weread.lib.protocol')
 local Query=require('weread.lib.search_query')
 local Text=require('weread.lib.utf8_text')
+local UI=require('ui/uimanager')
+local T=require('ffi/util').template
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
@@ -13,6 +16,7 @@ function M.open(host,view,current)
     local account=library:accountKey()
     local scope=settings:get_auth_scope()
     local menu,load,shown
+    local page_generation=0
     local browse={query='',cursors={},positions={}}
     local function active()
         return account and scope and current() and host.settings==settings and host.library_db==library
@@ -34,6 +38,44 @@ function M.open(host,view,current)
         return Open.start(host,source or view,current_page,task,done,{shelf_owner=view,
             message=_('Loading downloaded books…'),max_bytes=1024*1024})
     end
+    local function find_moved(entry)
+        local id,record=entry.book_id,entry.record
+        local generation,items=page_generation,menu.item_table
+        local function same_page()
+            return active() and generation==page_generation and items==menu.item_table
+        end
+        local root=record.path:match('^(.+)/[^/]+$') or '/'
+        local fs=require('libs/libkoreader-lfs')
+        if fs.attributes(root,'mode')~='directory' then
+            root=host.ui and host.ui.file_chooser and host.ui.file_chooser.path
+                or G_reader_settings and G_reader_settings:readSetting('home_dir') or '/'
+        end
+        local chooser,selected
+        chooser=require('ui/widget/pathchooser'):new{path=root,select_directory=false,select_file=true,
+            file_filter=Model.accepts_name,title=_('Choose a local original'),onConfirm=function(path)
+                if selected or not same_page() or not Popup.current(menu,chooser) then return end
+                selected=true
+                UI:nextTick(function()
+                    if not same_page() or not idle() then return end
+                    work(function()
+                        local input=Original.relocation_candidate(host,id,record,path)
+                        if not input then return {} end
+                        local checked,position=pcall(require('weread.lib.personal_original_position').capture,
+                            record.path,path,id,account)
+                        return {input=input,position=checked and position or nil}
+                    end,function(proof)
+                        if type(proof)~='table' or type(proof.input)~='table' then
+                            host:showInfo(_('The selected file could not be verified as the moved original.'));return
+                        end
+                        if Original.relocate(host,id,record,proof.input,account) then
+                            return Original.open(host,path,id,proof.position)
+                        end
+                        host:showInfo(_('The local file association changed or could not be updated.'))
+                    end)
+                end)
+            end}
+        return Popup.show(menu,chooser)
+    end
     local function open_entry(entry)
         work(function()
             local path=entry.record.path
@@ -49,10 +91,15 @@ function M.open(host,view,current)
             if proof.path==entry.record.path and proof.stamp and proof.stamp==Open.stamp(proof.path) then
                 return Original.open(host,proof.path,entry.book_id)
             end
-            local guidance=_('Move the original file back to this location and select it again. If you replaced the file, link it again from the book details.')
-            return Popup.show(menu,require('ui/widget/textviewer'):new{
-                title=entry.title or entry.name,text=entry.record.path..'\n\n'..guidance,
-            })
+            local dialog
+            dialog=require('ui/widget/textviewer'):new{title=entry.title or entry.name,add_default_buttons=true,
+                text=T(_('The original was saved at:\n\n%1\n\nIf you moved it, select its new location. For a replacement file, link it from the book details.'),entry.record.path),
+                buttons_table={{{id='find_moved_original',text=_('Find moved original'),callback=function()
+                    if not active() or not Popup.current(menu,dialog) then return end
+                    Popup.close(menu)
+                    return find_moved(entry)
+                end}}}}
+            return Popup.show(menu,dialog)
         end)
     end
     local function render(result,state,index)
@@ -98,6 +145,7 @@ function M.open(host,view,current)
         menu.onGotoPage=function(widget,page,...)
             -- Cancel even when the user returns to this page before the worker finishes.
             if widget.page~=page then
+                page_generation=page_generation+1
                 Open.cancel(host,widget)
                 Popup.close(widget)
             end

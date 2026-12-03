@@ -3,6 +3,10 @@ local files,account,profiles,fail_save,drop_save,changed,access_touched
 local supported={epub=true,pdf=true,mobi=true,txt=true,azw3=true}
 package.preload['weread.lib.personal_upload']=function() return {
     accepts_name=function(name) return type(name)=='string' and supported[name:lower():match('%.(%w+)$')]==true end,
+    original_name=function(path)
+        local name=type(path)=='string' and path:match('^/.*/([^/]+)$')
+        return name and supported[name:lower():match('%.(%w+)$')] and name or nil
+    end,
     capture_original=function(path)
         local file=files[path]
         if not file or not (changed or access_touched) then return file end
@@ -11,7 +15,10 @@ package.preload['weread.lib.personal_upload']=function() return {
         info.change=info.change+1
         return {path=path,identity=info}
     end,
-    matches=function(input) local file=files[input.path];return file and file.identity.ino==input.identity.ino and not changed or false end,
+    matches=function(input)
+        local file=files[input.path]
+        return file and file.identity.ino==input.identity.ino and file.identity.change==input.identity.change and not changed or false
+    end,
 } end
 package.preload['weread.lib.read_access']=function() return {display_book_id=function(id) return type(id)=='string' and id:match('^CB_%w+$') and id or nil end} end
 package.preload['weread.lib.content']=function() return {book_resolved_dir=function(settings,id,book) return book.cache_dir or settings.cache_dir..'/'..id end} end
@@ -44,6 +51,10 @@ local function fixture()
         library_db={accountKey=function() return account end,
             putProfileState=function(_self,key,value) if fail_save then error('private') end;if not drop_save then profiles[account][key]=value end;return true end,
             getProfileState=function(_self,key) return profiles[account][key] end,
+            compareProfileState=function(_self,key,expected,updated)
+                if profiles[account][key]~=expected or fail_save then return false end
+                profiles[account][key]=updated;return true
+            end,
             deleteProfileStateIf=function(_self,key,expected)
                 local value=profiles[account][key]
                 if not value or value.path~=expected.path or value.identity.ino~=expected.identity.ino then return false end
@@ -124,4 +135,30 @@ expect(M.remember(host,'CB_same',updated),'new file could not be linked at the s
 M.record_home_recent(host,input.path)
 M.open(host,input.path,'CB_same')
 expect(closed==1 and reopened==2 and M.take(input.path),'a replacement file reused an older active reader')
+
+host,input=fixture()
+expect(M.remember(host,'CB_move',input),'source association could not be saved')
+local path='/documents/renamed.pdf'
+local target={path=path,name='renamed.pdf',identity={mode='file',dev=3,ino=4,size=10,modification=100,change=101}}
+files[path]=target
+old=M.snapshot(host,'CB_move')
+expect(not M.relocation_candidate(host,'CB_move',old,path),'an existing original was treated as missing')
+files[input.path]=nil
+local copy={path='/documents/other.pdf',name='other.pdf',identity={mode='file',dev=3,ino=10,size=10,modification=100,change=101}}
+files[copy.path]=copy
+expect(not M.relocation_candidate(host,'CB_move',old,copy.path),'different file with matching size and time was accepted')
+copy.identity.ino=4
+copy.identity.dev=12
+expect(not M.relocation_candidate(host,'CB_move',old,copy.path),'cross-device file was accepted')
+copy.identity.dev=3
+copy.identity.modification=105
+expect(not M.relocation_candidate(host,'CB_move',old,copy.path),'edited file was accepted')
+expect(M.relocation_candidate(host,'CB_move',old,path)==target,'same file at its new path was rejected')
+expect(not M.relocate(host,'CB_move',old,target,'two'),'a different account could change the association')
+fail_save=true
+expect(not M.relocate(host,'CB_move',old,target,'one') and M.snapshot(host,'CB_move')==old,
+    'failed compare-and-set changed the prior association')
+fail_save=false
+expect(M.relocate(host,'CB_move',old,target,'one') and M.resolve(host,'CB_move')==path,'verified move was not reopened')
+expect(not M.relocate(host,'CB_move',old,target,'one'),'retired list row overwrote the association')
 print('PASS: local original association ('..checks..' checks)')

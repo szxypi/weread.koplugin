@@ -63,7 +63,8 @@ def main():
             assert confirmed==pending|{('/shelf/sync',''):pending[('/shelf/sync','')]+1}, 'verification dispatched a request beyond the single shelf GET'
 
             probe(smoke,60,WEREAD_REOPEN_PERSONAL_ORIGINAL='1')
-            probe('downloaded_originals_probe.lua',90)
+            probe('downloaded_originals_probe.lua',120,
+                WEREAD_MOVED_ORIGINAL_SYNTHETIC_SHOT='0' if a.original_epub else '1')
             baseline=requests()
             for extension,body in formats.items():
                 probe(smoke,60,WEREAD_LINKED_ORIGINAL_FORMAT=extension)

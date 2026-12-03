@@ -122,7 +122,7 @@ end
 local function close_recovery(title,saved_path)
     local details=assert(menu._shelf_popup,'no local original recovery details')
     assert(details.title==title and details.text:find(saved_path,1,true)
-        and details.text:find(tr('Move the original file back to this location and select it again. If you replaced the file, link it again from the book details.'),1,true),
+        and details.button_table:getButtonById('find_moved_original'),
         'recovery details omitted the registered location or next action')
     UI:forceRePaint()
     UI:close(details)
