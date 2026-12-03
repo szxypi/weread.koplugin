@@ -3,6 +3,7 @@ local ButtonDialog = require("ui/widget/buttondialog")
 local ConfirmBox = require("ui/widget/confirmbox")
 local Content = require("weread.lib.content")
 local logger = require("weread.lib.logger")
+local NetworkLink = require("weread.lib.network_link")
 local PathChooser = require("ui/widget/pathchooser")
 local Scan = require("weread.lib.scan")
 local ReadAccess = require("weread.lib.read_access")
@@ -612,6 +613,7 @@ end
 
 function M:closeCacheManagement()
     cancel_cache_inventory(self)
+    if self._cache_relink then require("weread.ui.cache_relink").cancel(self) end
     local menu=self.cache_menu
     self.cache_menu=nil
     if menu then UIManager:close(menu) end
@@ -697,6 +699,7 @@ function M:showCacheManagement()
         if self.cache_menu==widget then
             self.cache_menu=nil
             cancel_cache_inventory(self)
+            if self._cache_relink then require("weread.ui.cache_relink").cancel(self) end
         end
         local cleanup=self.book_cache_cleanup_job
         if cleanup and cleanup.owner.menu==widget then self:cancelBookCacheCleanup() end
@@ -758,6 +761,9 @@ function M:fetchShelfAllowedMap()
 end
 
 function M:confirmScanLocalCache()
+    if NetworkLink.protected(self) then
+        return require("weread.ui.cache_relink").start(self, self.settings.cache_dir)
+    end
     if not self.settings:is_api_configured() then
         self:showInfo(_("Scanning requires the official API key to match folders against your WeRead shelf."))
         return
@@ -788,6 +794,9 @@ end
 -- or network the scan is silently skipped; it can be run later from Cache
 -- management.
 function M:offerScanNewDir(new_dir, base_message)
+    if NetworkLink.protected(self) then
+        return require("weread.ui.cache_relink").start(self, new_dir, base_message)
+    end
     if not self.settings:is_api_configured() or not self:isNetworkOnline() then
         self:showInfo(base_message)
         return

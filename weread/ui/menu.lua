@@ -514,7 +514,8 @@ function M:getSettingsMenuItems()
             sub_item_table_func = function()
                 return {
                     {
-                        text = _("Scan and match local books"),
+                        text = ServicePolicy.allows_legacy(self.settings) and _("Scan and match local books")
+                            or _("Find moved downloads"),
                         keep_menu_open = true,
                         callback = self:safeCallback(_("Scan and match local books"), function()
                             self:confirmScanLocalCache()
