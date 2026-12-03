@@ -249,6 +249,20 @@ eq(dispatched.guard(),true);eq(host.busy_message~=nil,true)
 dispatched.callback({kind='unconfirmed'});eq(host.busy_message,nil)
 eq(host._offline_time_detail.title,'Cloud accounting is not confirmed. The request is kept and will not be sent again.')
 Review.show(host);deliver();choose('Check saved time');deliver()
+local stale_submit = host._offline_time_detail.buttons[2][1].callback
+host.settings.settings_file = "/synthetic/weread.lua"
+local protection_notices = 0
+host.showWeReadDeviceProtection = function() protection_notices = protection_notices + 1 end
+dispatched = nil
+stale_submit()
+eq(protection_notices,1);eq(dispatched,nil);eq(host.busy_message,nil)
+Review.show(host);deliver();choose('Check saved time');deliver()
+for _,row in ipairs(host._offline_time_detail.buttons) do
+    for _,button in ipairs(row) do assert(button.text~='Transfer this batch','offline review offered live transfer') end
+end
+eq(C.digest(ledger:pending(account)),original)
+host.settings.settings_file = nil
+Review.show(host);deliver();choose('Check saved time');deliver()
 host._offline_time_detail.buttons[2][1].callback();dispatched.callback({kind='unsupported_source'})
 eq(host._offline_time_detail.title,'This imported book format cannot transfer saved time yet. Its records are kept.')
 Review.show(host);deliver();choose('Check saved time');deliver()

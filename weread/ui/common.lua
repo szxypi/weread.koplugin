@@ -4,6 +4,7 @@ local ConfirmBox = require("ui/widget/confirmbox")
 local InfoMessage = require("ui/widget/infomessage")
 local logger = require("weread.lib.logger")
 local Menu = require("ui/widget/menu")
+local NetworkLink = require("weread.lib.network_link")
 local ServicePolicy = require("weread.lib.service_policy")
 local UIManager = require("ui/uimanager")
 
@@ -149,6 +150,13 @@ function M:showOffline(label)
 end
 
 function M:runOnlineTask(label, callback, delay, options)
+    if NetworkLink.protected(self) then
+        if not (options and options.silent_offline) then
+            self:closeBusy()
+            self:showWeReadDeviceProtection()
+        end
+        return false
+    end
     local check = options and options.link_only and self.isNetworkLinkAvailable or self.isNetworkOnline
     if not check(self) then
         if not (options and options.silent_offline) then

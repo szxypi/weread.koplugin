@@ -7,6 +7,7 @@ local AnnotationAccess = require("weread.lib.annotation_access")
 local NativeRecovery = require("weread.lib.native_read_recovery")
 local ReadAccess = require("weread.lib.read_access")
 local LocalExport = require("weread.lib.local_export")
+local NetworkLink = require("weread.lib.network_link")
 local logger = require("weread.lib.logger")
 local _ = PluginUtil.tr
 local T = PluginUtil.T
@@ -336,7 +337,7 @@ function M:_recoverAnnotationAuthorization(request, context, options, reason)
     local function current()
         return self._external_annotation_sync == request and not request.cancelled
             and file(self) == context.path and self._reader_session_gen == request.session
-            and self:isNetworkConnected() and (not options.prefetch or self:canPrefetchAnnotations())
+            and NetworkLink.available(self) and (not options.prefetch or self:canPrefetchAnnotations())
     end
     if not current() then return false end
     local function paused()
@@ -491,7 +492,7 @@ function M:_runAnnotationJob(context, options)
     local Sync = require("weread.lib.annotation_sync")
     local request = { context = context, options = options, session = self._reader_session_gen, prefetch = options.prefetch,
         recovery = options._annotation_recovery or {}, annotation_access = options._annotation_access }
-    if not request.annotation_access and self.client.capture_annotation_access then
+    if not options.offline and not request.annotation_access and self.client.capture_annotation_access then
         request.annotation_access = self.client:capture_annotation_access()
     end
     self._external_annotation_sync = request
@@ -539,7 +540,7 @@ function M:_runAnnotationJob(context, options)
         end or nil,
         refresh = options.refresh or options.clear_existing, clear_existing = options.clear_existing,
         offline = options.offline, async_network = request.trapper ~= nil,
-        is_online = function() return self:isNetworkConnected() end,
+        is_online = function() return NetworkLink.available(self) end,
         on_reset = function()
             for _, chapter in ipairs(options.chapters or context.chapters) do
                 context.statuses[context.store:projectionKey(context.document_key, Chapters.uid(chapter))] = nil
@@ -610,7 +611,11 @@ function M:_runAnnotationJob(context, options)
                 logger.warn("annotation_sync interrupted:", state)
                 if not options.background then
                     if state == Sync.NETWORK_REQUIRED then
-                        self:showInfo(_("Connect to the network to download annotation data. Saved matching progress will be reused."))
+                        if NetworkLink.protected(self) then
+                            self:showWeReadDeviceProtection()
+                        else
+                            self:showInfo(_("Connect to the network to download annotation data. Saved matching progress will be reused."))
+                        end
                     else
                         self:showInfo(T(_("Annotation sync paused: %1\nSaved progress will be reused."), annotation_error_message(state)))
                     end
@@ -686,6 +691,9 @@ function M:startUnifiedAnnotationSync(options)
     if not self:_xpointerOverlayPrototypeAvailable() then
         self:showInfo(_("Annotation matching requires a reflowable document.")); return
     end
+    if NetworkLink.protected(self) then
+        options = { offline = true, chapters = options.chapters }
+    end
     local function start()
         local context = self:_prepareAnnotationContext(not options.offline, options.refresh)
         if not context or #context.chapters == 0 then
@@ -730,14 +738,14 @@ function M:ensureAnnotationDisplay()
             cache.show_annotations = true
             self.settings:set("cache", cache)
             self.settings:flush()
-            self:startUnifiedAnnotationSync({ offline = not self:isNetworkConnected() })
+            self:startUnifiedAnnotationSync({ offline = not NetworkLink.available(self) })
         end,
     })
     return true
 end
 
 function M:onWeReadContinueAnnotationMatching()
-    self:startUnifiedAnnotationSync({ offline = not self:isNetworkConnected() })
+    self:startUnifiedAnnotationSync({ offline = not NetworkLink.available(self) })
     return true
 end
 
@@ -804,7 +812,7 @@ end
 
 function M:canPrefetchAnnotations()
     return not LocalExport.in_local_resume(self) and self.settings:get("cache").auto_prefetch_next_chapter == true
-        and self:isAnnotationPrefetchEnabled() and self:isNetworkConnected()
+        and self:isAnnotationPrefetchEnabled() and NetworkLink.available(self)
         and (not self.client.capture_annotation_access or self.client:capture_annotation_access() ~= nil)
 end
 
@@ -936,7 +944,7 @@ end
 function M:chooseAnnotationChapters()
     if not self:_annotationBinding() then return self:bindExternalAnnotationsBook() end
     local function show()
-        local context = self:_prepareAnnotationContext(self:isNetworkConnected())
+        local context = self:_prepareAnnotationContext(NetworkLink.available(self))
         if not context or not context.catalog or #context.catalog == 0 then
             self:showInfo(_("No chapter catalog available.")); return
         end
@@ -976,7 +984,7 @@ function M:getUnifiedAnnotationMenuItems()
                 return T(_("Continue matching · %1/%2 chapters, %3 underlines"),
                     tostring(summary.chapters), tostring(#context.chapters), tostring(summary.located))
             end, text = _("Continue matching"), callback = function()
-            self:startUnifiedAnnotationSync({ offline = not self:isNetworkConnected() }) end },
+            self:startUnifiedAnnotationSync({ offline = not NetworkLink.available(self) }) end },
         { text = _("Choose chapters to match"), callback = function()
             self:chooseAnnotationChapters()
         end },

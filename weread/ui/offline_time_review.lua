@@ -2,6 +2,7 @@
 local C=require('weread.lib.readtime_transfer_contract')
 local Queue=require('weread.lib.readtime_transfer_queue')
 local Coverage=require('weread.lib.readtime_coverage')
+local NetworkLink=require('weread.lib.network_link')
 local Popup=require('weread.ui.shelf_popup')
 local Query=require('weread.lib.search_query')
 local Date=require('weread.lib.readtime_review_date')
@@ -294,7 +295,9 @@ local function render(host,context,kind,value,args)
         local auto_enabled=type(options)=='table' and options.auto_native==true
         if auto_enabled and not context.transfer_unavailable then
             local auto_item
-            if options.enabled~=true then
+            if NetworkLink.protected(host) then
+                auto_item={text=_('Saved reading time stays on this device while account protection is active.')}
+            elseif options.enabled~=true then
                 auto_item={text=_('Automatic E-Ink time sync is paused while local recording is off.')}
             elseif value.record then
                 auto_item={text=_('Automatic E-Ink time sync is waiting for transfer review.')}
@@ -359,17 +362,21 @@ local function render(host,context,kind,value,args)
         local selection_args=args.current_day and {current_day=true} or {}
         local text=chosen and value.title..'\n'..T(_('Local duplicate check: %1'),seconds(chosen.seconds))
             ..'\n'..time_label(chosen.protocol_rows[1]) or _('No locally verified time is available in this check.')
-        local actions=chosen and {
-            {text='Transfer this batch',callback=function() transfer(host,context,'send',chosen) end},
-            {text='Skip this book for now',callback=function()
+        local protected=NetworkLink.protected(host)
+        local actions={}
+        if chosen then
+            if not protected then
+                actions[1]={text='Transfer this batch',callback=function() transfer(host,context,'send',chosen) end}
+            end
+            actions[#actions+1]={text='Skip this book for now',callback=function()
                 context.excluded[chosen.book_id]=true;load(host,context,'selection',selection_args)
-            end},
-        } or {}
+            end}
+        end
         local details=selection_diagnostics(value)
         actions[#actions+1]={text='Why some time was not selected',callback=function()
             dialog(host,context,details,function() load(host,context,'selection',selection_args) end)
         end}
-        dialog(host,context,text..'\n\n'.._(args.current_day
+        dialog(host,context,text..'\n\n'.._(protected and 'Saved reading time stays on this device while account protection is active.' or args.current_day
             and 'Only the displayed current-day batch is sent. Uncertain requests are kept and never resent.'
             or 'Only the displayed historical batch is sent. Uncertain requests are kept and never resent.'),
             function() load(host,context,'summary',{}) end,actions)
@@ -383,7 +390,7 @@ local function render(host,context,kind,value,args)
             or 'This transfer needs review. It will not be sent again.')
         if record.metadata.seconds then text=text..'\n'..T(_('Duration: %1'),seconds(record.metadata.seconds)) end
         local actions={}
-        if record.phase=='acknowledged' then
+        if record.phase=='acknowledged' and not NetworkLink.protected(host) then
             actions[#actions+1]={text='Check cloud result without sending again',callback=function() transfer(host,context,'resolve',record) end}
         elseif record.phase=='prepared' or record.phase=='confirmed' and receipt then
             actions[#actions+1]={text='Finish local bookkeeping',callback=function() transfer(host,context,'recover',record) end}
@@ -399,12 +406,15 @@ end
 transfer=function(host,context,mode,input)
     if not owns(host,context) then M.close(host);return end
     local online=mode=='send' or mode=='resolve'
-    if online and not host:isNetworkConnected() then
+    if online and NetworkLink.protected(host) then
+        host:showWeReadDeviceProtection();return
+    end
+    if online and not NetworkLink.available(host) then
         host:showInfo(_('No network connection. Please connect Wi-Fi and try again.'));load(host,context,'summary',{});return
     end
     local operation={}
     local function active() return owns(host,context) and context.operation==operation end
-    local function current() return active() and (not online or host:isNetworkConnected()) end
+    local function current() return active() and (not online or NetworkLink.available(host)) end
     if not host.offline_time_transfer_service then
         local journal=require('weread.lib.readtime_transfer_store'):new{ledger=host.offline_time.store,
             coverage=host.readtime_coverage or Coverage:new(host.settings.data_dir),codec=host.client}
@@ -447,7 +457,7 @@ transfer=function(host,context,mode,input)
         end
     end
     local function outdated()
-        if active() and online and not host:isNetworkConnected() then operation.on_disconnect()
+        if active() and online and not NetworkLink.available(host) then operation.on_disconnect()
         elseif host._offline_time_review==context and context.operation==operation then M.close(host) end
     end
     host:showBusy(_(online and 'Checking and transferring saved time...' or 'Updating saved time...'),function() M.close(host) end)

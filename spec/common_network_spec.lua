@@ -94,6 +94,18 @@ eq(host:runOnlineTask('background read',function() error('offline task ran') end
 eq(offline_notices,1,'offline fallback must own the notice')
 network.isConnected=nil;network.isOnline=prior_online
 
+host.settings = { settings_file = "/synthetic/weread.lua" }
+local protection_notices = 0
+host.showWeReadDeviceProtection = function() protection_notices = protection_notices + 1 end
+network.isOnline = function() error("protected task queried Internet connectivity") end
+network.isConnected = function() error("protected task queried Wi-Fi") end
+eq(host:runOnlineTask("manual", function() error("blocked task ran") end), false)
+eq(host:runOnlineTask("automatic", function() error("blocked task ran") end, nil,
+    { link_only = true, silent_offline = true }), false)
+eq(protection_notices, 1, "only the explicit action should show account protection")
+host.settings = nil
+network.isConnected=nil;network.isOnline=prior_online
+
 local notices,qr_starts,login_continuation=0,0,nil
 local cookie,key,valid=true,false,true
 local scope={vid="900000",epoch=1}

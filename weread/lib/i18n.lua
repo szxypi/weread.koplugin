@@ -4,6 +4,7 @@ local zh = {
     ["WeRead account protection"] = "微信读书账号保护",
     ["WeRead Skill"] = "微信读书 Skill",
     ["Account protection is active. WeRead online access is paused. Downloaded books and local notes are available offline."] = "为保护账号，插件已暂停联网访问微信读书。已下载书籍和本地笔记可离线使用。",
+    ["Saved reading time stays on this device while account protection is active."] = "账号保护期间，已保存的阅读时长留在本机。",
     ["Screen orientation"] = "屏幕方向",
     ["Portrait"] = "竖屏",
     ["Landscape left"] = "横屏（向左）",

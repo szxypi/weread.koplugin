@@ -422,6 +422,23 @@ drain()
 assert(calls == previous_calls and #notices == previous_notices + 1)
 assert(notices[#notices] == "Connect to the network to download annotation data. Saved matching progress will be reused.")
 assert(prevented == allowed, "offline pause leaked the standby guard")
+
+host.settings.settings_file = "/synthetic/weread.lua"
+host.isNetworkConnected = function() return true end
+local start_job, matched = host._runAnnotationJob
+host._runAnnotationJob = function(_self, context_to_match, options)
+    assert(context_to_match == context)
+    assert(options.offline and not options.refresh and not options.clear_existing,
+        "protection must use saved annotation data without resetting it")
+    matched = true
+end
+assert(not host:canPrefetchAnnotations(), "protected Wi-Fi admitted annotation prefetch")
+host:startUnifiedAnnotationSync({ refresh = true, clear_existing = true })
+assert(matched, "protection prevented local annotation matching")
+host._runAnnotationJob = start_job
+host.settings.settings_file = nil
+host.isNetworkConnected = function() return false end
+
 -- Exercise actual context preparation, native-menu choices and persistence
 -- against SQLite, starting with no automatic title matches.
 do
