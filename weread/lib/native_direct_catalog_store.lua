@@ -277,6 +277,11 @@ function M.read_saved_catalog(library,settings,codec,scope,entry,current)
     return read(library,settings,codec,scope,entry,current,'saved_list')
 end
 
+-- Coverage binds the returned outline with saved_orders before using its total.
+function M.read_coverage_catalog(library,settings,codec,scope,book_id,version,digest,current)
+    return load_snapshot(library,settings,codec,scope,book_id,version,digest,current)
+end
+
 -- The verified reference is useful even when the catalog has no word counts.
 function M.read_weights(library,settings,codec,scope,entry,current)
     return read(library,settings,codec,scope,entry,current,'weights')

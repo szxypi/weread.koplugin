@@ -451,14 +451,17 @@ local function filename(book_id,uid)
     return 'wr-chapter-'..Crypto.sha256_hex(book_id..'\0'..uid)..'.epub'
 end
 
+local function open_current(lfs,book_dir,book_id,entry,opened)
+    local dir=book_dir..'/'..name_of(entry)
+    local path=dir..'/'..filename(book_id,entry.chapter_uid)
+    return opened.path==path and same_open(opened.open_snapshot,open_snapshot(lfs,dir,path))
+end
+
 function M.open_current(settings,account,entry,opened)
     local book_id=type(entry)=='table' and entry.book_id
     if not book_id or not valid_entry(entry,book_id,account) or type(opened)~='table' then return false end
     local lfs,book_dir=existing_book_dir(settings,account,book_id)
-    if not lfs then return false end
-    local dir=book_dir..'/'..name_of(entry)
-    local path=dir..'/'..filename(book_id,entry.chapter_uid)
-    return opened.path==path and same_open(opened.open_snapshot,open_snapshot(lfs,dir,path))
+    return lfs~=nil and open_current(lfs,book_dir,book_id,entry,opened)
 end
 local function is_chapter_file(attr)
     return attr and attr.mode=='file' and attr.size>0 and attr.size<=M.MAX_FILE
@@ -1123,7 +1126,7 @@ local function same_file(first,actual)
 end
 
 -- The caller supplies the entry read from this exact account directory.
-local function verify_open(settings,account,lfs,book_dir,dir,entry,current,text_limit)
+local function verify_open(settings,account,lfs,book_dir,dir,entry,current,text_limit,read_only)
     local path=dir..'/'..filename(entry.book_id,entry.chapter_uid)
     local file_info=mode(lfs,path)
     local digest=receipt_digest(lfs,dir,path,entry)
@@ -1131,7 +1134,7 @@ local function verify_open(settings,account,lfs,book_dir,dir,entry,current,text_
     local identity,_,text=archive_identity(path,entry.book_id,entry.chapter_uid,entry.book_version,entry.text_digest,text_limit)
     if not identity or not same_file(file_info,mode(lfs,path)) or text_limit and type(text)~='string'
         or current()~=true or mode(lfs,dir..'/'..RETIRING) then return nil end
-    if not marker_present(lfs,book_dir,entry.book_id,account,entry) then
+    if not read_only and not marker_present(lfs,book_dir,entry.book_id,account,entry) then
         save_presence(settings,account,entry.book_id,entry,current)
     end
     return {path=path,book_version=entry.book_version,source_sha256=entry.source_sha256,
@@ -1177,6 +1180,45 @@ function M.open(settings,account,book_id,entry,current,with_entry,bind_rendered,
         return opened,attach_ref(actual,ref)
     end
     return opened
+end
+
+-- Coverage works with indexed copies only, including missing archives. It
+-- must not recover publication records or update the download presence badge.
+function M.coverage_entries(settings,account,book_id,current)
+    local lfs,book_dir=existing_book_dir(settings,account,book_id)
+    if not lfs then return {} end
+    local entries={}
+    local ok,complete=pcall(scan_list_entries,lfs,book_dir,account,book_id,current,nil,nil,function(entry,dir)
+        entries[#entries+1]=attach_ref(entry,read_ref(lfs,dir,entry))
+    end)
+    if ok and complete then return entries end
+end
+
+function M.check_saved(settings,account,book_id,entry,current)
+    local lfs,book_dir,dir,actual,ref,snapshot=open_entry(settings,account,book_id,entry,current,true)
+    if not lfs then
+        local fs_,root=existing_book_dir(settings,account,book_id)
+        local path=root and root..'/'..name_of(entry)..'/'..filename(book_id,entry.chapter_uid)
+        return path and mode(fs_,path) and 1 or 0
+    end
+    if ref and (entry.catalog_sha256~=ref.catalog_sha256
+        or actual.source_catalog_sha256 and ref.catalog_sha256~=actual.source_catalog_sha256) then return 1 end
+    local opened=verify_open(settings,account,lfs,book_dir,dir,actual,current,nil,true)
+    if not opened or not same_open(snapshot,open_snapshot(lfs,dir,opened.path)) then return 1 end
+    return 2,{path=opened.path,open_snapshot=snapshot,key=actual.key,copy=actual.copy,chapter_uid=actual.chapter_uid}
+end
+
+-- The worker has already checked the bytes. Only compare file metadata here.
+function M.checked_saved_current(settings,account,book_id,receipts)
+    if #receipts==0 then return true end
+    local lfs,book_dir=existing_book_dir(settings,account,book_id)
+    if not lfs then return false end
+    for _,receipt in ipairs(receipts) do
+        if not hash(receipt.key) or not NativeProtocol.integer(receipt.copy,0,M.MAX_COPIES-1)
+            or type(receipt.chapter_uid)~='string' or NativeProtocol.id(receipt.chapter_uid)~=receipt.chapter_uid
+            or not open_current(lfs,book_dir,book_id,receipt,receipt) then return false end
+    end
+    return true
 end
 
 -- Reuse the original bytes from another downloaded copy while leaving the

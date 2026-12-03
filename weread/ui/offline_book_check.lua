@@ -1,4 +1,4 @@
--- Explicit, read-only coverage check for standard WeRead EPUB downloads.
+-- Explicit, read-only coverage checks for WeRead EPUB downloads.
 local Archive=require('weread.lib.source_archive')
 local Claims=require('weread.lib.chapter_cache_claim')
 local Catalog=require('weread.lib.cached_catalog_snapshot')
@@ -135,15 +135,84 @@ local function inspect(host,book,current)
     return {rows=rows,verified=verified,catalog=has_catalog,source=reference,existing=existing}
 end
 
-local function present(host,view,result)
-    local status={ [0]=_('No saved EPUB'), _('Could not verify'), _('Ready offline') }
+local function native_digest(entry)
+    return entry.source_catalog_sha256 or entry.catalog_sha256
+end
+
+local function inspect_native(host,scope,id,wanted_version,current)
+    local cache=require('weread.lib.native_direct_cache')
+    local catalogs=require('weread.lib.native_direct_catalog_store')
+    local entries=cache.coverage_entries(host.settings,scope.vid,id,current)
+    if not entries then return end
+    local version=wanted_version
+    if version==0 then
+        for _,entry in ipairs(entries) do version=math.max(version,entry.book_version) end
+    end
+    local copies,digest={},nil
+    for _,entry in ipairs(entries) do
+        if entry.book_version==version then
+            copies[#copies+1]=entry
+            local bound=native_digest(entry)
+            if bound and digest~=false then digest=(not digest or digest==bound) and bound or false end
+        end
+    end
+
+    local snapshot=digest and catalogs.read_coverage_catalog(
+        host.library_db,host.settings,host.client,scope,id,version,digest,current)
+    local rows,by_id,receipts={},{},{}
+    local orders=snapshot and catalogs.saved_orders(snapshot,copies)
+    if orders then
+        for index,chapter in ipairs(snapshot.chapters) do
+            local row={id=chapter.uid,title=display_title(chapter.title),status=0}
+            rows[index],by_id[row.id]=row,row
+        end
+    end
+    for index,entry in ipairs(copies) do
+        if not current() then return end
+        local row=by_id[entry.chapter_uid]
+        local bound=native_digest(entry)
+        if not orders then
+            if not row then
+                row={id=entry.chapter_uid,status=0,order=entry.chapter_idx,digest=bound}
+                rows[#rows+1],by_id[row.id]=row,row
+            elseif row.digest~=bound then
+                -- A single local row cannot certify conflicting editions.
+                row.conflict=true
+            end
+        end
+        if row and row.status~=2 and (not orders or orders[index] or not bound or bound==digest) then
+            row.title=row.title or display_title(entry.title)
+            local status,receipt=cache.check_saved(host.settings,scope.vid,id,entry,current)
+            if orders and not orders[index] then status=math.min(status,1) end
+            if status>row.status then row.status,row.receipt=status,receipt end
+        end
+    end
+    if not orders then
+        table.sort(rows,function(a,b)
+            local left,right=a.order or math.huge,b.order or math.huge
+            if left~=right then return left<right end
+            return #a.id<#b.id or #a.id==#b.id and a.id<b.id
+        end)
+    end
+    for _,row in ipairs(rows) do
+        if row.conflict then row.status=math.min(row.status,1) end
+        if row.status==2 then receipts[#receipts+1]=row.receipt end
+        row.receipt,row.digest,row.order,row.conflict=nil,nil,nil,nil
+    end
+    if not current() then return end
+    return {rows=rows,verified=#receipts,catalog=orders~=nil,receipts=receipts}
+end
+
+local function present(host,view,result,native)
+    local status={ [0]=_(native and 'No saved E-Ink chapter' or 'No saved EPUB'), _('Could not verify'), _('Ready offline') }
     local count=#result.rows
     local items={}
     if not result.catalog then
         items[#items+1]={text=_('No complete saved catalog. Only known local chapters were checked.'),select_enabled=false}
     end
     if count==0 then
-        items[#items+1]={text=_(result.existing and 'No chapter could be identified in the saved EPUB.'
+        items[#items+1]={text=_(native and 'No indexed E-Ink chapters for this edition.'
+            or result.existing and 'No chapter could be identified in the saved EPUB.'
             or 'No saved EPUB found on this device.'),select_enabled=false}
     else
         for index,row in ipairs(result.rows) do
@@ -154,7 +223,7 @@ local function present(host,view,result)
     end
     local subtitle=result.catalog and T(_('%1 of %2 chapters verified'),result.verified,count)
         or T(_('%1 local chapters verified'),result.verified)
-    local menu=host:showList(_('Offline EPUB check'),items,nil,{subtitle=subtitle})
+    local menu=host:showList(_(native and 'Offline E-Ink chapter check' or 'Offline EPUB check'),items,nil,{subtitle=subtitle})
     if menu then Popup.show(view,menu,function() end) end
 end
 
@@ -175,6 +244,25 @@ function M.start(host,view,load,current)
         end
         present(host,view,result)
     end,{message=_('Checking offline EPUB chapters…\nTap or press a key to cancel.')})
+end
+
+function M.start_native(host,view,id,version,current)
+    local settings,db=host.settings,host.library_db
+    local scope=settings:get_auth_scope()
+    if not scope or not db or db:accountKey()~=require('weread.lib.native_position_contract').account_key(scope.vid) then return end
+    local function active()
+        return settings==host.settings and db==host.library_db and not host._weread_suspended
+            and not view._detail_closed and not view._shelf_popup and current()
+    end
+    return Open.start(host,view,active,function()
+        return inspect_native(host,scope,id,Identity.version(version),active)
+    end,function(result)
+        local cache=require('weread.lib.native_direct_cache')
+        if not result or not cache.checked_saved_current(settings,scope.vid,id,result.receipts) then
+            return host:showInfo(_('Could not check offline chapters. Reopen the book details and try again.'))
+        end
+        present(host,view,result,true)
+    end,{message=_('Checking offline E-Ink chapters…\nTap or press a key to cancel.')})
 end
 
 return M

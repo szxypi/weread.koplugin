@@ -2158,6 +2158,12 @@ function M:showBookMenu(book, options)
         if options and options.read_saved_native then download_native_action=read_saved_native end
         local native_scope=self.settings.get_auth_scope and self.settings:get_auth_scope()
         if native_scope and require('weread.lib.native_direct_cache').book_directory(self.settings,native_scope.vid,detail_id) then
+            local check_label=_('Check offline E-Ink chapters')
+            actions[#actions+1]={text=check_label,callback=self:safeCallback(check_label,function()
+                if footer_current() and not view._shelf_popup then
+                    require('weread.ui.offline_book_check').start_native(self,view,detail_id,saved.bookVersion,footer_current)
+                end
+            end)}
             local repair_label=_('Recover missing images in downloaded chapters')
             actions[#actions+1]={text=repair_label,callback=self:safeCallback(repair_label,function()
                 if self._book_detail_view==view and self.settings:auth_scope_matches(native_scope) then

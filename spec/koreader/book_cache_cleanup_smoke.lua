@@ -71,6 +71,8 @@ return function(reader,current,id,report,pump,tick,press,evidence,detail,close_r
     end
     local fixtures=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
     view=dofile(fixtures..'offline_book_check_case.lua')(host,view,id,pump,press,evidence)
+    view=dofile(fixtures..'offline_eink_book_check_case.lua')(host,view,id,pump,press,evidence)
+    report.offline_eink_chapter_check=true
     UI:forceRePaint();require('device').screen:shot(evidence..'/cache-full-status.png')
     if host.source_close then host.source_close:cancel() end
     -- No real account data: this is an opaque synthetic pending-send journal.
