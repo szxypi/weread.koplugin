@@ -23,8 +23,8 @@ return function(home,scope,settings,pump,finish)
     local expected_title=seed[1].title~='' and seed[1].title or tr('Untitled chapter')
 
     local fixtures={}
-    local function add_copy(uid,order,version,digest)
-        local raw='<p>Synthetic book, extra edition or range.</p>'
+    local function add_copy(uid,order,version,digest,number)
+        local raw='<p>Synthetic book, extra edition or range. '..tostring(number or '')..'</p>'
         local sha256=require('weread.lib.crypto').sha256_hex
         local chapter={chapterUid=uid,title='Extra chapter '..uid,chapterIdx=order,
             catalog_order=order,catalog_count=record.count,catalog_prev=order==2 and '37' or '38',
@@ -68,7 +68,7 @@ return function(home,scope,settings,pump,finish)
     local read_catalog=Catalog.read_saved_catalog
     Catalog.read_saved_catalog=function() return nil end
 
-    local function task_action(title)
+    local function task_action(title,before_select)
         Downloads.show(host)
         pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='downloads' end)
         local view=host.shelf_view
@@ -84,6 +84,7 @@ return function(home,scope,settings,pump,finish)
         local before=probes
         for _,row in ipairs(actions.buttons) do
             if row[1].text==tr(title) then
+                if before_select then before_select() end
                 row[1].callback()
                 return before
             end
@@ -154,8 +155,8 @@ return function(home,scope,settings,pump,finish)
     assert(message==missing_message and store:read(id,current).revision==record.revision,
         'a missing chapter triggered unnecessary EPUB reads or closed the task')
     message=nil
-    local function saved_menu()
-        local before=task_action('Saved E-Ink chapters')
+    local function saved_menu(before_select)
+        local before=task_action('Saved E-Ink chapters',before_select)
         pump(function() return host._native_direct_reading and host._native_direct_reading.menu or message end)
         assert(not message and probes==before,message)
         local menu=assert(host._native_direct_reading.menu)
@@ -166,7 +167,41 @@ return function(home,scope,settings,pump,finish)
         return menu
     end
 
-    local old_menu=saved_menu()
+    local target_dir=assert(expected:match('^(.+)/[^/]+$'))
+    local book_dir=assert(target_dir:match('^(.+)/[^/]+$'))
+    local unrelated,ordered={},{}
+    local list_directory=LFS.dir
+    local old_menu=saved_menu(function()
+        for index=1,32 do
+            local dir
+            if index<=11 then
+                dir=add_copy('38',2,record.version+1,record.digest,index)
+            elseif index<=22 then
+                dir=add_copy('38',2,record.version,string.rep('f',64),index)
+            else
+                dir=add_copy('39',3,record.version,record.digest,index)
+            end
+            assert(os.remove(dir..'/entry.txt'))
+            local name=assert(dir:match('/([^/]+)$'))
+            assert(not unrelated[name]);unrelated[name]=true;ordered[#ordered+1]=name
+        end
+        assert(not LFS.symlinkattributes(target_dir..'/catalog.txt'))
+        assert(os.remove(target_dir..'/entry.txt'))
+        LFS.dir=function(path)
+            if path~=book_dir then return list_directory(path) end
+            local names={}
+            for _,name in ipairs(ordered) do names[#names+1]=name end
+            for name in list_directory(path) do if not unrelated[name] then names[#names+1]=name end end
+            local index=0
+            return function() index=index+1;return names[index] end
+        end
+    end)
+    LFS.dir=list_directory
+    assert(LFS.symlinkattributes(target_dir..'/entry.txt','mode')=='file')
+    for _,name in ipairs(ordered) do
+        assert(not LFS.symlinkattributes(book_dir..'/'..name..'/entry.txt'),
+            'the saved plan repaired another edition or an out-of-range chapter')
+    end
     local replacement=assert(store:begin({book_id=id,reading_digest=record.digest,version=record.version,
         chapters={{downloadable=true},{downloadable=true},{downloadable=true}}},{first=1,last=2},record,current))
     old_menu:onMenuSelect(old_menu.item_table[1])

@@ -1173,8 +1173,11 @@ function M.start(host,book,view,options)
     end
     local function list_saved_chapters(task_current,unavailable_uid)
         if saved_plan and not saved_plan_current(task_current) then return {error='saved_plan_changed'} end
-        local recovered,filter,positions
-        if link_target then filter=same_link_edition end
+        local recovered,filter,positions,repair
+        if link_target then
+            filter=same_link_edition
+            repair={matches=same_link_edition}
+        end
         if saved_plan then
             recovered,positions={},{}
             local lookup=Catalog.plan_chapter_lookup(host.library_db,host.settings,host.client,scope,saved_plan,task_current)
@@ -1185,8 +1188,11 @@ function M.start(host,book,view,options)
                 local order=Plan.saved_chapter_order(saved_plan,entry,recover)
                 if order then positions[entry]=order;return true end
             end
+            repair={matches=function(entry,_,reference)
+                return Plan.saved_chapter_order(saved_plan,entry,lookup,reference)~=nil
+            end}
         end
-        local rows=Cache.list(host.settings,scope.vid,id,task_current,catalog_uid or nil,filter)
+        local rows=Cache.list(host.settings,scope.vid,id,task_current,catalog_uid or nil,filter,repair)
         if not rows then return {error='storage'} end
         if unavailable_uid then
             -- The selected chapter did not match the online catalog or could

@@ -81,6 +81,7 @@ local previous_target_path,previous_target_bytes
 local native_path,native_bytes,native_reference
 local native_origin
 local pure_source,pure_target,pure_collision,pure_origin,pure_other
+local check_linked_copy_recovery
 local pure_index,pure_index_bytes,pure_archive,pure_recovery,pure_recovery_bytes,pure_failure
 local wrong_catalog_index,wrong_version_index
 local partial_path,full_path,partial_position,partial_bytes
@@ -965,12 +966,46 @@ end,function()
 end,function()
     local host=reader.weread
     if host._chapter_link_job then return false end
-    link_offer(host,true).ok_callback()
+    local offer=link_offer(host,true)
+    local fs=require('libs/libkoreader-lfs')
+    local target_dir=assert(pure_other:match('^(.+)/[^/]+$'))
+    local book_dir=assert(target_dir:match('^(.+)/[^/]+$'))
+    local excluded,ordered={},{}
+    for index=1,32 do
+        local copy=save_native_manifest_copy(host,index>22 and '2' or '6','vol/text/excluded.xhtml',
+            '<p>Excluded link alternative '..index..'</p>',index<=11 and 'old catalog' or nil,
+            index>11 and index<=22 and 4 or nil)
+        local name=assert(copy:match('/([^/]+)/[^/]+$'))
+        assert(not excluded[name] and os.remove(book_dir..'/'..name..'/entry.txt'))
+        excluded[name]=true;ordered[#ordered+1]=name
+    end
+    assert(os.remove(target_dir..'/entry.txt'))
+    local list_directory=fs.dir
+    fs.dir=function(dir)
+        if dir~=book_dir then return list_directory(dir) end
+        local names={}
+        for _,name in ipairs(ordered) do names[#names+1]=name end
+        for name in list_directory(dir) do if not excluded[name] then names[#names+1]=name end end
+        local index=0
+        return function() index=index+1;return names[index] end
+    end
+    check_linked_copy_recovery=function()
+        fs.dir=list_directory
+        assert(fs.symlinkattributes(target_dir..'/entry.txt','mode')=='file',
+            'unrelated copies exhausted recovery before the same-edition link alternative')
+        for _,name in ipairs(ordered) do
+            local dir=book_dir..'/'..name
+            assert(not fs.symlinkattributes(dir..'/entry.txt'),'linked fallback repaired an excluded copy')
+            require('ffi/util').purgeDir(dir)
+        end
+    end
+    offer.ok_callback()
 end,function()
     local host=reader.weread
     local state=host._native_direct_reading
     local menu=state and state.menu
     if not menu then return false end
+    check_linked_copy_recovery()
     assert(menu.title==tr('Saved E-Ink chapters') and #menu.item_table==2 and reader.rolling.xpointer==pure_origin)
     local selected
     for _,row in ipairs(menu.item_table) do
