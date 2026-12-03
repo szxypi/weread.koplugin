@@ -26,6 +26,7 @@ local local_download=os.getenv('WEREAD_TEST_SEARCH_LOCAL_DOWNLOAD')=='1'
 local local_interrupt=os.getenv('WEREAD_TEST_SEARCH_LOCAL_INTERRUPT')=='1'
 local local_restart=os.getenv('WEREAD_TEST_SEARCH_LOCAL_RESTART')=='1'
 local reopened=os.getenv('WEREAD_TEST_SEARCH_REOPEN')=='1'
+local test_return=os.getenv('WEREAD_TEST_SEARCH_RETURN')=='1'
 local book_id=imported and 'CB_SyntheticResume' or '900001'
 G_defaults=require('luadefaults'):open()
 G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
@@ -50,7 +51,7 @@ end
 local chapters={{chapterUid='1',chapterIdx=1,title='合成第一章',wordCount=1000},
     {chapterUid=second_uid,chapterIdx=long_catalog or 2,title='合成第二章',wordCount=1000}}
 local book={book_id=book_id,bookId=book_id,bookVersion=7,title='合成书内搜索',chapters=chapters,cached_chapters={}}
-if local_interrupt then
+if local_interrupt or test_return then
     local account=require('weread.lib.crypto').sha256_hex('weread-library:900000'):sub(1,20)
     if reopened then
         local prior=assert(settings:get_book(book_id))
@@ -108,6 +109,11 @@ local function wait(predicate)
         UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
         assert(socket.gettime()<deadline,'book search UI timed out')
     end
+end
+local return_fixture,departure
+if test_return then
+    local directory=assert(debug.getinfo(1,'S').source:match('^@(.*/)'))
+    return_fixture=dofile(directory..'online_search_return_fixture.lua')
 end
 local function hit_item(menu,wanted)
     local count=0
@@ -309,7 +315,7 @@ if renewal_test or checkpoint_kind or many_results or saved_copies then
     local show_info=plugin.showInfo
     function plugin:showInfo(message,...) last_info=message;return show_info(self,message,...) end
 end
-if local_download or checkpoint_kind then
+if local_download or checkpoint_kind or test_return then
     wait(function() return plugin.progress_sync.current_book_id==book_id end)
     local startup_notice=UI:getTopmostVisibleWidget()
     if startup_notice and startup_notice~=reader then UI:close(startup_notice) end
@@ -736,6 +742,10 @@ if checkpoint_kind then
     local file=assert(io.open(receipt_path,'rb'))
     receipt=file:read('*a');assert(file:close())
 end
+if return_fixture then
+    departure=return_fixture.departure(reader,false,true)
+    departure.pending_book=book_id
+end
 owner.menu:onMenuSelect(hit_item(owner.menu,2))
 if missing and not checkpoint_kind then
     wait(function() return owner.navigation and owner.navigation.confirm end)
@@ -743,6 +753,7 @@ if missing and not checkpoint_kind then
     local confirmation=owner.navigation.confirm
     assert(confirmation.text==require('weread.lib.i18n').tr('No matching downloaded chapter. Download it and locate this search result?'))
     confirmation.cancel_callback();assert(not owner.navigation and tonumber(network[0])==before_navigation)
+    if return_fixture then assert(not return_fixture.action(plugin),'a cancelled download created a search return') end
     owner.menu:onMenuSelect(hit_item(owner.menu,2))
     wait(function() return owner.navigation and owner.navigation.confirm end)
     assert(tonumber(network[0])==before_navigation,'cancelled confirmation started a download')
@@ -785,5 +796,9 @@ end
 if renewal_test then result.renewal_scenarios=true end
 if imported then result.imported_search=true end
 if cancel_resume then result.cancel_resume=true end
+if return_fixture then
+    return_fixture.arrived(reader,departure,wait)
+    print('\nWEREAD_ONLINE_SEARCH_DEPARTURE='..require('json').encode(departure))
+end
 print('\nWEREAD_BOOK_SEARCH_UI='..require('json').encode(result))
 os.exit(0)

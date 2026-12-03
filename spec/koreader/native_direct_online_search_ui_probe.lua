@@ -220,6 +220,17 @@ local function close_for_resume(target)
 end
 Reader:showReader(input.path);wait(function() return Reader.instance and Reader.instance.weread end)
 local reader=Reader.instance;local host=reader.weread
+local return_fixture=dofile(arg[1]..'/spec/koreader/online_search_return_fixture.lua')
+local departure
+if input.case=='return_online' then
+    departure=return_fixture.departure(reader,input.scroll)
+    local Pending=require('weread.lib.native_direct_pending')
+    local function live() return host.settings:auth_scope_matches(scope) end
+    local entry=assert(require('weread.lib.native_direct_cache').identify(host.settings,scope.vid,input.path,live))
+    local existing=Pending.read(host.library_db,host.settings,scope,entry,live)
+    assert(Pending.save(host.library_db,host.settings,scope,entry,departure.xpointer,live,existing))
+    departure.pending_native=entry
+end
 local function search_cached(keyword)
     assert(host:onShowWeReadQuickMenu())
     wait(function()
@@ -544,6 +555,7 @@ if dispatch_case and input.case~='target_dispatch_disconnect' then
     assert(Reader.instance==reader and reader.document:getXPointer()==anchor and host._book_search_owner==owner
         and owner.menu==menu and menu.item_table==displayed_items and menu.page==page and UI:getTopmostVisibleWidget()==menu,
         'a changed cross-chapter target switched the reader or discarded the online results')
+    assert(not return_fixture.action(host),'a refused search created a return action')
     if input.case=='target_dispatch_account' then
         assert(not host.checked_message,'changed account received a stale message')
         print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,blocked=true,retried=false});return
@@ -573,6 +585,7 @@ if input.case=='cancel' or input.case=='download' or input.case=='denied' then
     local confirm=owner.navigation.confirm
     if input.case=='cancel' then
         confirm.cancel_callback();assert(not owner.navigation and Reader.instance==reader)
+        assert(not return_fixture.action(host),'a cancelled search created a return action')
         print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,cancelled=true});return
     end
     confirm.ok_callback()
@@ -626,6 +639,12 @@ end
 if input.case=='resume_online' then
     close_for_resume(destination)
     print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,closed_for_resume=true})
+    return
+end
+if input.case=='same' then assert(not return_fixture.action(host),'in-file search created a cross-file return') end
+if departure then
+    return_fixture.arrived(destination,departure,wait)
+    print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,departure=departure})
     return
 end
 print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,visible=true,cross=destination~=reader,

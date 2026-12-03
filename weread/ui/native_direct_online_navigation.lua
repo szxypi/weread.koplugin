@@ -79,7 +79,7 @@ local function resolve(host,entry,file,hit,native,web,scope,download,saved_only)
     local function live() return host.settings:auth_scope_matches(scope) end
     return Resolver.resolve(host.client,host.settings,entry,file,hit,native,web,live,download,book(host,entry.book_id))
 end
-function M.receive(host,entry,hit,native,web,scope,owner,anchor,saved_only)
+function M.receive(host,entry,hit,native,web,scope,owner,anchor,saved_only,departure)
     M.cancel(host)
     local reader=host.ui;local doc=reader and reader.document;local at=doc and location(reader,doc)
     saved_only=saved_only or not NetworkLink.available(host)
@@ -92,11 +92,11 @@ function M.receive(host,entry,hit,native,web,scope,owner,anchor,saved_only)
         local age=os.time()-incoming.started
         if age<0 or age>120 or host.ui~=reader or reader.document~=doc or (host._reader_session_gen or 0)~=incoming.session
             or not Context.same_location(at,location(reader,doc)) then return end
-        M.open(host,entry,hit,native,web,scope,owner,anchor,incoming.saved_only)
+        M.open(host,entry,hit,native,web,scope,owner,anchor,incoming.saved_only,departure)
     end
     host._native_online_search_incoming=incoming;UI:scheduleIn(.1,incoming.task);return true
 end
-function M.open(host,entry,hit,native,web,scope,owner,expected,saved_only)
+function M.open(host,entry,hit,native,web,scope,owner,expected,saved_only,departure)
     local reader=host.ui;local doc=reader and reader.document;local at=doc and location(reader,doc)
     saved_only=saved_only or not NetworkLink.available(host)
     if not at or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid)
@@ -147,7 +147,7 @@ function M.open(host,entry,hit,native,web,scope,owner,expected,saved_only)
                 or not Open.active_file_stamp(host,ctx.file,target.file.open_snapshot.archive) then
                 fail(type(value)=='table' and value.error);return
             end
-            done(target.anchor)
+            done(target.anchor,target.file.open_snapshot.archive)
         end)
         if not called or not started then fail();return false end;return true
     end
@@ -170,7 +170,7 @@ function M.open(host,entry,hit,native,web,scope,owner,expected,saved_only)
             if type(point)~='table' or point.co~=anchor.co or point.book_id~=entry.book_id
                 or point.chapter_uid~=entry.chapter_uid or point.file_id~=entry.file_id
                 or point.render_path~='OEBPS/text/chapter.xhtml' or type(point.xpointer)~='string' or #point.xpointer>4096 then fail();return end
-            check(function()
+            check(function(_checked_anchor,archive)
                 if not current() then M.cancel(host);return end
                 local geometry=require('weread.lib.reader_position');ctx.committing=true
                 local applied=geometry.goto_xpointer(reader,point.xpointer);ctx.committing=false
@@ -178,7 +178,12 @@ function M.open(host,entry,hit,native,web,scope,owner,expected,saved_only)
                     host.progress_sync and host.progress_sync.get_viewport_height and host.progress_sync.get_viewport_height())
                 local verified=applied and geometry.contains_anchor(doc,frame,point.xpointer)
                 if host._native_online_search_open~=ctx then return end
-                M.cancel(host);if not verified then host:showInfo(_(message())) end
+                M.cancel(host)
+                if verified and departure then
+                    require('weread.ui.mark_navigation_return').attach(host,departure,archive)
+                elseif not verified then
+                    host:showInfo(_(message()))
+                end
             end)
         end
         ctx.task=step;UI:scheduleIn(.1,step)
@@ -285,6 +290,7 @@ function M.start(host,owner,hit,is_current,saved_only)
             local destination=target.path;local archive=target.file.open_snapshot.archive
             local started_at=os.time();local epoch=host.discovery_epoch or 0
             local used,committed=false,false
+            local departure
             local function copies_current()
                 return source_stamp and Open.active_file_stamp(host,source_path)==source_stamp
                     and current_file(host,scope,target)
@@ -299,6 +305,9 @@ function M.start(host,owner,hit,is_current,saved_only)
                 local local_proof=not NetworkLink.available(host)
                 committed=reader_current(local_proof) and host.discovery_epoch==expected_epoch and copies_current()
                 if not committed and reader_current(local_proof) then host:showInfo(_(message())) end
+                if committed then
+                    departure=require('weread.ui.mark_navigation_return').capture(host,owner.account,scope,'search')
+                end
                 return committed
             end
             local function receive(next_reader)
@@ -315,7 +324,7 @@ function M.start(host,owner,hit,is_current,saved_only)
                 local identity=Identity.read_document(next_doc,owner.id)
                 if identity.book_id~=owner.id or identity.file_id~=target.entry.file_id
                     or identity.book_version~=target.entry.book_version then return false end
-                return M.receive(next_host,target.entry,frozen,native,web,scope,owner.account,target.anchor,use_saved)
+                return M.receive(next_host,target.entry,frozen,native,web,scope,owner.account,target.anchor,use_saved,departure)
             end
             if destination==source_path then
                 if source_stamp~=archive or not copies_current() then fail();return end

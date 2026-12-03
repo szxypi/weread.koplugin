@@ -134,6 +134,7 @@ def main():
     parser.add_argument('--source-format', choices=('web_xhtml','web_txt'), default='web_xhtml')
     parser.add_argument('--search-scope', choices=('full','chapter','local'), default='full')
     parser.add_argument('--search-missing', action='store_true')
+    parser.add_argument('--search-return', action='store_true', help='Check the offline return after an online search result')
     parser.add_argument('--search-checkpoint', choices=('standard','selected'),
                         help='Open a displayed search result from a paused download after disconnecting')
     parser.add_argument('--search-catalog-missing', action='store_true')
@@ -231,6 +232,10 @@ def main():
         parser.error('local interruption fixture requires local download')
     if args.search_local_restart and not args.search_local_interrupt:
         parser.error('local restart fixture requires local interruption')
+    if args.search_return and (args.probe!='book-search' or any((args.search_local_download, args.search_current_fallback,
+            args.search_select_chapter, args.search_offline_fallback, args.search_no_login_fallback, args.search_empty_local,
+            args.search_cancel_only, args.search_checkpoint, args.search_saved_copies))):
+        parser.error('--search-return requires a cross-file online book search')
     if (args.cached_signed_out or args.cached_return or args.cached_no_catalog or args.cached_newer_catalog or args.cached_full or args.cached_incomplete
             or args.cached_alternate_full or args.cached_sparse_full or args.cached_dense_chapter
             or args.cached_damaged or args.cached_legacy_copies or args.cached_dual or args.cached_ignore_case or args.cached_restore_catalog
@@ -355,6 +360,7 @@ def main():
                                         WEREAD_TEST_CLOUD_READ_RENEWAL=args.cloud_read_renewal or '',
                                         WEREAD_TEST_SEARCH_SCOPE=args.search_scope,
                                         WEREAD_TEST_SEARCH_MISSING='1' if args.search_missing else '0',
+                                        WEREAD_TEST_SEARCH_RETURN='1' if args.search_return else '0',
                                         WEREAD_TEST_SEARCH_CHECKPOINT=args.search_checkpoint or '',
                                         WEREAD_TEST_SEARCH_CATALOG_MISSING='1' if args.search_catalog_missing else '0',
                                         WEREAD_TEST_SEARCH_LONG_CATALOG=str(LONG_CATALOG_SIZE) if args.search_long_catalog else '',
@@ -661,6 +667,20 @@ def main():
                 marker=b'\nWEREAD_BOOK_SEARCH_UI='
                 assert raw.count(marker)==1, 'missing online book search result'
                 value=json.loads(raw.split(marker,1)[1].splitlines()[0])
+                if args.search_return:
+                    departure=b'\nWEREAD_ONLINE_SEARCH_DEPARTURE='
+                    assert raw.count(departure)==1, 'missing verified departure after online search'
+                    origin=raw.split(departure,1)[1].splitlines()[0]
+                    calls=len(server.events)
+                    with (root/'evidence/search-return-reopen.log').open('wb') as out:
+                        returned=subprocess.run(['./luajit',str(REPO/'spec/koreader/online_search_return_reopen.lua'),str(REPO)],
+                            input=origin,env=environment,cwd=runtime,stdout=out,stderr=subprocess.STDOUT,timeout=120)
+                    expected_return=b'WEREAD_ONLINE_SEARCH_RETURN='
+                    reopened=(root/'evidence/search-return-reopen.log').read_bytes()
+                    assert returned.returncode==0 and reopened.count(expected_return)==1, 'offline return did not finish'
+                    assert json.loads(reopened.split(expected_return,1)[1].splitlines()[0])==dict(
+                        reopened=True,replacement_refused=True,requests=0)
+                    assert len(server.events)==calls, 'offline search return reached the service'
                 expected=dict(result='PASS',pages=2,results=1 if args.search_current_fallback and not args.search_fallback_merge else 2,verified_navigation=True,network_worker=True,
                               downloaded=args.search_missing,catalog_downloaded=args.search_catalog_missing)
                 if args.search_local_download:

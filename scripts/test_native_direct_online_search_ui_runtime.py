@@ -19,7 +19,7 @@ CASES=('same','cached','download','cancel','denied','mismatch','offline','fallba
        'checkpoint_fallback','checkpoint_overlap','checkpoint_damaged','target_native_down','target_web_down',
        'target_offline','target_offline_account','target_offline_no_catalog','target_offline_sibling','target_recheck_disconnect',
        'target_dispatch_replaced','target_dispatch_account','target_dispatch_disconnect',
-       'resume_local','resume_online')
+       'resume_local','resume_online','return_online')
 LOCAL_CHECKPOINT_CASES=('checkpoint_local','checkpoint_overlap','checkpoint_damaged')
 OFFLINE_CROSS_CASES=('target_offline_account','target_offline_no_catalog')
 DISPATCH_CASES=('target_dispatch_replaced','target_dispatch_account','target_dispatch_disconnect')
@@ -100,10 +100,10 @@ def main():
                         credentials=dict(vid='12345678',accessToken='synthetic-access',refreshToken='synthetic-refresh',
                             deviceId='eink334691225'+'0'*19)
                         payload=dict(credentials=credentials,mock_endpoint='http://127.0.0.1:'+str(server.server_port),case=case,
-                            mode='cross_cached' if case in ('cached','target_native_down','resume_local','resume_online',
+                            mode='cross_cached' if case in ('cached','target_native_down','resume_local','resume_online','return_online',
                                                            *OFFLINE_CROSS_CASES,*DISPATCH_CASES)
                             else 'cross_denied' if case=='denied' else 'cross_download',
-                            alternate_source=case=='target_offline_sibling')
+                            alternate_source=case=='target_offline_sibling',scroll=width==1264)
                         server.case=case
                         server.locating=False;server.outage_count=0
                         server.mode='cross_denied' if case=='denied' else 'match';server.calls=[];server.valid=True;server.leaked=False
@@ -133,7 +133,17 @@ def main():
                         finally:
                             server.release_recheck.set()
                         result=frame(child,'WEREAD_NATIVE_ONLINE_UI=');assert result['ok'] and result['case']==case
-                        if case in ('resume_local','resume_online'):
+                        if case=='return_online':
+                            assert result['departure']['target']==ready['second']
+                            calls=list(server.calls)
+                            search=('GET','weread.qq.com','/web/book/search_v2')
+                            assert calls.count(search)==1,calls
+                            reopened=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/online_search_return_reopen.lua'),str(REPO)],
+                                input=json.dumps(result['departure']),text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
+                            assert frame(reopened,'WEREAD_ONLINE_SEARCH_RETURN=')==dict(reopened=True,replacement_refused=True,requests=0)
+                            assert server.calls==calls,server.calls
+                            print(f'PASS: online native search returned to the original page after an offline restart at {width}x{height}',flush=True)
+                        elif case in ('resume_local','resume_online'):
                             assert result['closed_for_resume']
                             calls=list(server.calls)
                             if case=='resume_online':
