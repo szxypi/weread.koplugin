@@ -23,6 +23,9 @@ assert(not Browse.same(combined,Browse.normalize(state{filters={reading='progres
 local unfiltered=assert(Browse.normalize(state{filters={reading='invalid',download={}}}))
 assert(next(unfiltered.filters)==nil and not Browse.same(unfiltered,Browse.normalize(state{})))
 assert(not Browse.normalize(state{mode='public_account',filters=combined.filters}).filters)
+local pinned = Browse.normalize(state{filters={reading='progress_zero',download='not_downloaded',pin='pinned'}})
+assert(pinned.filters.pin == 'pinned' and Browse.same(pinned, Browse.normalize(pinned)) and not Browse.same(pinned, combined))
+assert(Browse.same(combined, Browse.normalize(state{filters={reading='progress_zero',download='not_downloaded',pin='invalid'}})))
 
 for _,invalid in ipairs({{version=2},{mode='other'},{page=0},{page=2.1},{page=99999999},{keyword=string.rep('x',1025)},
     {keyword='line\nbreak'},{keyword='bad\255'},{group_key=''}, {group_key='archive:2',group_keys={'archive:1'}},

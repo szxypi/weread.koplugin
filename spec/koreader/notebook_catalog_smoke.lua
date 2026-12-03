@@ -17,7 +17,11 @@ local settings={data_dir=home,get=function(_self,key) if key=='account' then ret
 local library=Library:new(settings)
 local codec={json_encode=function(_self,v) return json.encode(v) end,json_decode=function(_self,v) return json.decode(v) end}
 local store=Store:new(library,codec,library:accountKey())
-local input={schema=1,fetched_at=1000,books={{bookId='900001',title='合成书籍',author='合成作者',noteCount=2,reviewCount=1,bookmarkCount=3}}}
+local input={schema=1,fetched_at=1000,books={
+    {bookId='900001',title='合成书籍',author='合成作者',noteCount=2,reviewCount=1,bookmarkCount=3},
+    {bookId='900003',title='旧书签',author='另一作者',bookmarkCount=1},
+    {bookId='900004',title='无数量',author='合成作者'},
+}}
 assert(arg[1]=='live' or arg[1]=='reopen')
 if arg[1]=='live' then assert(store:write(input)) end
 local loaded=assert(store:read());assert(loaded.books[1].title=='合成书籍')
@@ -35,13 +39,43 @@ host.showMyCloudThoughts=function(self,id,options)
 end
 assert(Catalog.show(host));local menu=assert(host._notebook_menu)
 local UI,socket=require('ui/uimanager'),require('socket')
+host.showInputDialog=function(_self,widget) UI:show(widget) end
 local deadline=socket.gettime()+15
 while host._notebook_owner.context do
     assert(socket.gettime()<deadline,'local notebook read timed out')
     UI:setInputTimeout(0);UI:handleInput();socket.sleep(.01)
 end
-local book;for _i,item in ipairs(menu.item_table) do if item.text=='合成书籍' then book=item end end
-assert(book);menu:onMenuSelect(book)
+local function row(label)
+    for _,item in ipairs(menu.item_table) do if item.text==label then return item end end
+    error('missing notebook menu row: '..label)
+end
+local function select_filter(label)
+    menu:onMenuSelect(row('按笔记类型筛选'))
+    local popup=assert(menu._shelf_popup)
+    for _,buttons in ipairs(popup.buttons) do
+        if buttons[1].text==label then buttons[1].callback();return end
+    end
+    error('missing notebook category: '..label)
+end
+local function ids()
+    local result={}
+    for _,item in ipairs(menu.item_table) do if item.notebook_id then result[#result+1]=item.notebook_id end end
+    return table.concat(result,',')
+end
+select_filter('有书签')
+assert(ids()=='900001,900003','missing counts or bookmark results changed')
+menu:onMenuSelect(row('搜索笔记本'))
+local input_dialog=assert(menu._shelf_popup)
+input_dialog:setInputText('另一作者');input_dialog.buttons[1][2].callback()
+assert(ids()=='900003','category and offline search did not intersect')
+select_filter('有划线')
+assert(ids()=='' and row('没有匹配的笔记本。'))
+menu:onMenuSelect(row('搜索笔记本'));assert(menu._shelf_popup).buttons[1][1].callback()
+select_filter('有想法或点评')
+assert(ids()=='900001')
+select_filter('全部')
+assert(ids()=='900001,900003,900004')
+menu:onMenuSelect(row('合成书籍'))
 local dialog=assert(menu._shelf_popup);assert(#dialog.buttons==3);dialog.buttons[2][1].callback()
 assert(host._my_marks_owner and not menu._shelf_popup);Catalog.cancel(host)
 assert(not host._notebook_menu and not host._my_marks_owner)

@@ -140,6 +140,31 @@ local function search(text)
     dialog.input=text;dialog.buttons[1][2].callback()
 end
 local Search=require('weread.lib.shelf_search')
+local function filter_category(label)
+    local control=row(menu,'Filter notebooks')
+    menu:onMenuSelect(control)
+    for _,buttons in ipairs(assert(menu._shelf_popup).buttons) do
+        local button=buttons[1]
+        if button.text==label or button.text==label..' ✓' then button.callback();return end
+    end
+    error('missing filter '..label)
+end
+filter_category('With highlights')
+expect(listed(menu)=='Alpha book,Gamma book','highlight filter included missing or zero counts')
+row(menu,'Sort notebooks').callback();menu._shelf_popup.buttons[2][1].callback()
+expect(listed(menu)=='Gamma book,Alpha book','note category lost count sorting')
+search('alpha')
+expect(listed(menu)=='Alpha book','keyword did not narrow highlights')
+filter_category('With thoughts or reviews')
+expect(listed(menu)=='Beta book','thought filter discarded the search')
+filter_category('With bookmarks')
+expect(listed(menu)=='' and row(menu,'No matching notebooks.'),'zero bookmarks were treated as present')
+filter_category('All')
+expect(listed(menu)=='Beta book,Alpha book','clearing category reset sorting or search')
+search('')
+row(menu,'Sort notebooks').callback();menu._shelf_popup.buttons[1][1].callback()
+expect(listed(menu)=='Alpha book,Beta book,Gamma book,Unknown count' and not value.link_checks and value.writes==0,
+    'restoring all notebooks lost legacy rows or triggered network/storage')
 local original_matches=Search.matches
 local matches=0
 function Search.matches(...)
@@ -188,6 +213,21 @@ expect(listed(menu)=='New alpha' and matches==previous_matches+1 and value.write
 Search.matches=original_matches
 Catalog.cancel(host)
 do
+    host,value=fixture(search_snapshot);open_catalog(host,value);menu=host._notebook_menu
+    filter_category('With thoughts or reviews')
+    value.online=true
+    row(menu,'Refresh my notebooks').callback()
+    value.complete({schema=1,fetched_at=1002,books={{bookId='900007',title='Older book',author='',bookmarkCount=1}}})
+    expect(listed(menu)=='Older book' and row(menu,'Filter notebooks').mandatory=='All',
+        'refresh to a partial snapshot retained an unavailable category')
+    row(menu,'Filter notebooks').callback();local dialog=assert(menu._shelf_popup)
+    expect(#dialog.buttons==2 and dialog.buttons[2][1].text=='With bookmarks',
+        'partial catalog offered a category with no reported counts')
+    value.account='different';dialog.buttons[2][1].callback()
+    expect(host._notebook_owner.filter=='all','filter dialog acted after an account switch')
+    Catalog.cancel(host)
+end
+do
     local by_text={schema=1,fetched_at=1000,books={
         {bookId='900001',title=' Zulu',author=''},
         {bookId='900002',title='Beta',author='z author'},
@@ -196,6 +236,7 @@ do
         {bookId='900005',title='Gamma',author='　'},
     }}
     host,value=fixture(by_text);open_catalog(host,value);menu=host._notebook_menu
+    expect(not pcall(row,menu,'Filter notebooks'),'an older catalog without any counts offered a category filter')
     local function sort(group,direction)
         menu:onMenuSelect(row(menu,'Sort notebooks'));menu._shelf_popup.buttons[group][direction].callback()
     end

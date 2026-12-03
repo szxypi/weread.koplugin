@@ -16,6 +16,10 @@ prefs.sections[1] = "status"
 expect(raw.sections[1] == "recent", "normalization mutated saved preference arrays")
 expect(#Layout.normalize({ shortcuts = {} }).shortcuts == 0, "empty shortcut list replaced by defaults")
 expect(#Layout.normalize({ shortcuts = Layout.SHORTCUTS }).shortcuts == 4, "shortcut list not bounded")
+expect(table.concat(default.shortcuts, ",") == "shelf,store,search,settings", "existing default shortcuts changed")
+expect(table.concat(Layout.normalize({ shortcuts = { "offline_changes", "saved_note_search", "offline_changes",
+    "article", "downloads", "refresh" } }).shortcuts, ",") == "offline_changes,saved_note_search,article,downloads",
+    "offline shortcuts did not respect order, deduplication and the four-button limit")
 expect(Layout.normalize({ recent_limit = math.huge, density = "bad" }).recent_limit == 12, "invalid limit accepted")
 expect(Layout.reserved(default, function(n) return n end) == 218, "home chrome reservation lost a row")
 expect(Layout.reserved(Layout.normalize({ show_status = false, show_summary = false, shortcuts = {} }), function(n) return n end) == 82,

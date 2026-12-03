@@ -14,6 +14,7 @@ package.preload["weread.ui.chapter_list_view"] = function()
             catalog_view_data = data
             catalog_view_callbacks = callbacks
             return {position=data.browsing_position,browsingPosition=function(view) return view.position end,
+                focusChapter=function(view,index) view.focused_chapter=data.chapters[index].source end,
                 updateChapterStatuses=function(_,changed,complete)
                 if defer_status_update then complete_status_update=complete;return end
                 for _,row in ipairs(data.chapters) do
@@ -408,6 +409,38 @@ expect(not catalog_view_data.subtitle and #catalog_view_data.chapters == 7 and c
     "clearing restores the catalog from memory")
 expect(not catalog_view_data.browsing_position,'a refreshed catalog did not inherit an old row position')
 expect(catalog_view_data.chapters[4].status=='Cached','clearing the filter kept the downloaded status')
+do
+    local full, opened = host._chapter_list_view, opened_chapter
+    catalog_view_callbacks.on_search()
+    input.input = "　7　"
+    input.buttons[2][1].callback()
+    expect(host._chapter_list_view == full and full.focused_chapter == chapters[7] and not full._shelf_popup,
+        "jump did not focus the last row in place")
+    catalog_view_callbacks.on_search()
+    input.input = "Alpha"
+    input.buttons[1][2].callback()
+    local filtered = host._chapter_list_view
+    catalog_view_callbacks.on_search()
+    local notice, old_info
+    old_info, host.showInfo = host.showInfo, function(_, message) notice = message end
+    for _, value in ipairs({"", "0", "8", "-3", "1.5", "1e0", "Chapter 4"}) do
+        notice, input.input = nil, value
+        input.buttons[2][1].callback()
+        expect(notice and filtered._shelf_popup == input and #catalog_view_data.chapters == 2,
+            "invalid list number changed the filter or closed the dialog")
+    end
+    host.showInfo = old_info
+    input.input = "3"
+    local stale = input
+    input.buttons[2][1].callback()
+    local jumped = host._chapter_list_view
+    expect(jumped ~= filtered and #catalog_view_data.chapters == 7 and jumped.focused_chapter == chapters[3],
+        "jump while filtered used the filtered list instead of the full catalog")
+    stale.input = "1"
+    stale.buttons[2][1].callback()
+    expect(jumped.focused_chapter == chapters[3] and chapter_loads == 2 and opened_chapter == opened,
+        "jumping reloaded the catalog, opened a chapter, or revived a replaced dialog")
+end
 catalog_view_callbacks.on_search()
 local old_query = input
 host._chapter_list_view:onCloseWidget()

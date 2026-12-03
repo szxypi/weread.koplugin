@@ -48,8 +48,8 @@ end
 
 function M.search_books(host,keyword,cursor)
     local Search=require('weread.lib.shelf_search')
+    if type(keyword)~='string' then return end
     local needle=Search.prepare(keyword)
-    if not needle then return end
     local limit=M.SAVED_BOOK_LIMIT
     if cursor and type(cursor)~='table' then return end
     local offset=cursor and cursor.offset or 0
@@ -63,7 +63,7 @@ function M.search_books(host,keyword,cursor)
     -- Keep the cache's original ordering and reject a continuation if an
     -- intervening refresh changed the already visited matching IDs.
     local function seal()
-        return require('weread.lib.crypto').sha256_hex(needle..'\0'..table.concat(prefix,'\0'))
+        return require('weread.lib.crypto').sha256_hex((needle or '')..'\0'..table.concat(prefix,'\0'))
     end
     local function collect(book)
         local id=book.bookId

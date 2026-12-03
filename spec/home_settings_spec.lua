@@ -126,6 +126,23 @@ expect(#preferences.shortcuts == 3 and preferences.shortcuts[1] == "store", "sho
 shortcuts = find(host._home_controls_menu.items, "Configure home shortcuts").sub_item_table
 find(shortcuts, "My WeRead").sub_item_table[1].callback()
 expect(preferences.shortcuts[4] == "profile", "new shortcut not appended")
+local function toggle_shortcut(label)
+    local options = find(host._home_controls_menu.items, "Configure home shortcuts").sub_item_table
+    find(options, label).sub_item_table[1].callback()
+end
+toggle_shortcut("My WeRead")
+toggle_shortcut("Search WeRead")
+toggle_shortcut("Offline changes")
+toggle_shortcut("Search saved notes")
+expect(#preferences.shortcuts == 4 and preferences.shortcuts[3] == "offline_changes"
+    and preferences.shortcuts[4] == "saved_note_search", "offline shortcuts were not saved through the layout menu")
+host:closeHomeControls(false)
+offline_opened, search_route, note_options = nil, nil, nil
+local configured = host:homeShortcuts(host:homePreferences())
+find(configured,"Offline changes").callback()
+find(configured,"Search saved notes").callback()
+expect(offline_opened == host and search_route == "notes" and note_options.search,
+    "configured home buttons did not open offline changes and cross-book search")
 host:showHomeQuickSettings()
 find(host._home_controls_menu.items, "Frontlight").callback()
 expect(lights == 0, "unsupported light control changed device")

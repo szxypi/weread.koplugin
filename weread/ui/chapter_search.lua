@@ -123,7 +123,13 @@ function M.mark_unavailable(menu, entry)
     menu:updateItems(1, true)
 end
 
-function M.prompt(host, view, query, current, filter, apply)
+function M.focus_entry(menu, index)
+    menu.itemnumber = index
+    menu:onGotoPage(menu:getPageNumber(index))
+    menu.itemnumber = nil
+end
+
+function M.prompt(host, view, query, current, filter, apply, total, jump)
     if not current() then return end
     local dialog
     local function submit(value)
@@ -134,15 +140,30 @@ function M.prompt(host, view, query, current, filter, apply)
         if next_query ~= query then M.submit(host, view, next_query, current, filter, apply)
         else M.cancel(host, view) end
     end
+    local buttons = {{
+        { text = _("Clear"), callback = function() submit("") end },
+        { text = _("Search"), is_enter_default = true, callback = function() submit(dialog:getInputText()) end },
+        { text = _("Cancel"), id = "close", callback = function()
+            if Popup.current(view, dialog) then Popup.close(view) end
+        end },
+    }}
+    if jump and total > 0 then
+        buttons[2] = {{ text = T(_("Go to list entry (1–%1)"), total), callback = function()
+            if host._weread_suspended or not current() or not Popup.current(view, dialog) then return end
+            local value = Query.trim(dialog:getInputText())
+            local digits = #value <= 1024 and Search.prepare(value)
+            local index = digits and digits:match("^%d+$") and tonumber(digits)
+            if not index or index < 1 or index > total then
+                host:showInfo(T(_("Enter a list number from 1 to %1."), total))
+                return
+            end
+            M.cancel(host, view)
+            Popup.close(view)
+            if current() then jump(index) end
+        end }}
+    end
     dialog = require("ui/widget/inputdialog"):new{
-        title = _("Find chapter"), input = query, input_type = "text",
-        buttons = {{
-            { text = _("Clear"), callback = function() submit("") end },
-            { text = _("Search"), is_enter_default = true, callback = function() submit(dialog:getInputText()) end },
-            { text = _("Cancel"), id = "close", callback = function()
-                if Popup.current(view, dialog) then Popup.close(view) end
-            end },
-        }},
+        title = _("Find chapter"), input = query, input_type = "text", buttons = buttons,
     }
     Popup.show(view, dialog, function(widget) host:showInputDialog(widget) end)
 end

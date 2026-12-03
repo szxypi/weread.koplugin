@@ -21,13 +21,19 @@ function M.display(row,name)
     if value=='1' then return true end
     return M.flag(row,key).value
 end
+function M.is_pinned(book, local_pins)
+    if M.display(book, 'pinned') == true then return true end
+    if not local_pins then return false end
+    local id = require('weread.lib.shelf_snapshot').persisted_id(book)
+    return local_pins[id] == true
+end
+
 -- Stable display partition. Never edit the cloud snapshot or guess missing
 -- flags from folder membership, reading time or the server's row position.
 function M.pinned_first(books,local_pins)
     local pinned,rest={},{}
     for _,book in ipairs(books or {}) do
-        local id=local_pins and require('weread.lib.shelf_snapshot').persisted_id(book)
-        local target=(M.display(book,'pinned')==true or id and local_pins[id]==true) and pinned or rest
+        local target=M.is_pinned(book, local_pins) and pinned or rest
         target[#target+1]=book
     end
     if #pinned==0 then return books end

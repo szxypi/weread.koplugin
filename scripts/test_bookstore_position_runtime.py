@@ -17,7 +17,7 @@ def run(runtime):
         archive = root / 'candidate.zip'
         subprocess.run(['bash', str(repo / 'scripts/package_release.sh'), str(archive)], check=True, capture_output=True)
         for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
-            for scope in ('account', 'guest', 'shared'):
+            for scope in ('protected', 'account', 'guest', 'shared'):
                 profile = root / f'{width}-{scope}'
                 (profile / 'plugins').mkdir(parents=True)
                 xdg = profile / 'xdg'
@@ -27,8 +27,11 @@ def run(runtime):
                            LD_LIBRARY_PATH=str(runtime / 'libs'), EMULATE_READER='1',
                            EMULATE_READER_W=str(width), EMULATE_READER_H=str(height), EMULATE_READER_DPI=str(dpi),
                            EMULATE_BW_SCREEN='1', EMULATE_BB_TYPE='BB8')
-                stages = (('write', 'reopen', 'replace', 'reopen-stale') if scope == 'shared'
-                          else ('write', 'reopen', 'stale-page', 'interrupted'))
+                stages = ('write', 'reopen')
+                if scope == 'shared':
+                    stages += ('replace', 'reopen-stale')
+                elif scope != 'protected':
+                    stages += ('stale-page', 'interrupted')
                 for stage in stages:
                     result = subprocess.run([str(runtime / 'luajit'), str(probe), str(repo), scope, stage],
                                             env=env, cwd=runtime, capture_output=True, text=True, timeout=90)

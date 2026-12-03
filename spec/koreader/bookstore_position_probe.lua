@@ -3,12 +3,15 @@ require('ffi').log=function() end;require('setupkoenv')
 assert(dofile(assert(arg[1])..'/spec/koreader/offline_network_guard.lua')())
 local home=assert(os.getenv('KO_HOME'));assert(home:match('^/dev/shm/'))
 local scope,stage=assert(arg[2]),assert(arg[3])
-local personal=scope=='account'
+local personal=scope=='account' or scope=='protected'
 local shared=scope=='shared'
 package.path=home..'/plugins/weread.koplugin/?.lua;'..package.path
 G_defaults=require('luadefaults'):open()
 G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
 G_reader_settings:saveSetting('extra_plugin_paths',{home..'/plugins'})
+-- The failure and reconnect cases use injected responses. Keep their
+-- synthetic credentials in the separate fixture profile.
+if scope~='protected' then assert(require('weread.lib.mock_environment').save{enabled=true,host='127.0.0.1',port=9}) end
 local Device=require('device');require('document/canvascontext'):init(Device)
 local PluginLoader=require('pluginloader')
 PluginLoader.enabled_plugins,PluginLoader.disabled_plugins,PluginLoader.loaded_plugins={},{},{}
@@ -46,7 +49,7 @@ local function switch_account(vid)
     account=host.library_db:accountKey()
     assert((account~=nil)==(vid~=nil))
 end
-if personal or shared and stage~='write' and stage~='replace' then switch_account('900000') end
+switch_account((personal or shared and stage~='write' and stage~='replace') and '900000' or nil)
 
 local home_writes,put_profile=0,host.library_db.putProfileState
 host.library_db.putProfileState=function(self,key,value)
@@ -437,6 +440,6 @@ else
         'obsolete public position opened a different generation')
 end
 if personal and (stage=='write' or stage=='reopen') then
-    dofile(arg[1]..'/spec/koreader/saved_bookstore_search_case.lua')(host,stage,switch_account,wait_until,flush_actions)
+    dofile(arg[1]..'/spec/koreader/saved_bookstore_search_case.lua')(host,stage,switch_account,wait_until,flush_actions,scope=='protected')
 end
 print('WEREAD_BOOKSTORE_POSITION='..scope..'/'..stage)

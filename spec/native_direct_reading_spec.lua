@@ -728,6 +728,13 @@ expect(#s.items==1 and s.items[1].text:find('Offline position to review',1,true)
 host._native_direct_reading.menu:onLeftButtonTap();s.input.input='1';s.input.buttons[1][2].callback()
 expect(#s.items==1 and s.items[1].select_enabled and #s.jobs==1,
     'offline chapter ID search missed the saved file')
+local saved_menu=host._native_direct_reading.menu
+saved_menu:onLeftButtonTap()
+s.input.input='missing';s.input.buttons[1][2].callback()
+saved_menu:onLeftButtonTap()
+s.input.input='1';s.input.buttons[2][1].callback()
+expect(s.focus==1 and s.items[1].text:find('Offline position to review',1,true)
+    and #s.jobs==1 and s.opened==0,'offline list jump lost the saved chapter or opened it')
 local other_copy={};for key,value in pairs(saved_entry) do other_copy[key]=value end
 other_copy.copy=1
 for _,mode in ipairs({'open','shelf','stale_shelf','cancel','account','missing','other_book','other_owner'}) do

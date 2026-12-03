@@ -464,7 +464,10 @@ local function show_saved_book_results(host,owner,scope,search,result,batch,posi
     local books=require('weread.lib.discovery_cache').search_cards(result.books)
     if not books then host:showInfo(_('Could not search saved bookstore books.'));return end
     if result.changed then host:showInfo(_('Saved bookstore lists changed. Search again.'));return end
-    if #books==0 then host:showInfo(_('No matching books in saved bookstore lists.'));return end
+    if #books==0 then
+        host:showInfo(search.keyword=='' and _('No books found.') or _('No matching books in saved bookstore lists.'))
+        return
+    end
     search.cursors[batch+1]=result.next_cursor
     local menu
     local function active()
@@ -479,8 +482,8 @@ local function show_saved_book_results(host,owner,scope,search,result,batch,posi
             if not current() or host.discovery_loading then return end
             local input=dialog:getInputText()
             local keyword=Query.trim(input)
-            if keyword=='' or keyword==search.keyword then Popup.close(menu);return end
-            find_saved_books(host,dialog,current,input,keyword,function(query,value)
+            if keyword==search.keyword then Popup.close(menu);return end
+            find_saved_books(host,dialog,function() return current() and dialog:getInputText()==input end,input,keyword,function(query,value)
                 show_saved_book_results(host,owner,scope,query,value,1)
             end)
         end
@@ -634,9 +637,8 @@ function M:showDiscoverySearch(initial_keyword)
                 if not ready() then return end
                 local input=dialog:getInputText()
                 local keyword=Query.trim(input)
-                if keyword=='' then return end
-                find_saved_books(self,dialog,function()
-                    return not self._weread_suspended and valid()
+                return find_saved_books(self,dialog,function()
+                    return not self._weread_suspended and valid() and dialog:getInputText()==input
                 end,input,keyword,function(query,result)
                     show_saved_book_results(self,owner,current,query,result,1)
                 end)

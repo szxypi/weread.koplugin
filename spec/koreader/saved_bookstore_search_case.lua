@@ -1,4 +1,4 @@
-return function(host,stage,switch_account,wait_until,flush_actions)
+return function(host,stage,switch_account,wait_until,flush_actions,protected)
     local Cache=require('weread.ui.discovery_cache')
     local UI=require('ui/uimanager')
     local Popup=require('weread.ui.shelf_popup')
@@ -79,6 +79,33 @@ return function(host,stage,switch_account,wait_until,flush_actions)
     local recent=require('weread.lib.recent_searches')
     local recent_count=#recent.list(host).entries
     local history=host._bookstore_history
+    -- Clear the prefilled query and browse all saved lists.
+    host.shelf_view.on_search()
+    local browse_input=assert(host.shelf_view._shelf_popup)
+    assert(browse_input:getInputText()==state.keyword)
+    browse_input:setInputText('　 ')
+    local browse=assert(browse_input.buttons[3][2])
+    assert(browse.text==tr('Search saved books'))
+    browse.callback()
+    wait_until(function() return not host.discovery_loading end)
+    local catalog=assert(host._discovery_menu)
+    local seen={}
+    for _=1,10 do
+        local more
+        for _,row in ipairs(catalog.item_table) do
+            if row.text==tr('More results') then more=row
+            elseif row.text~=tr('Previous results') then seen[row.text]=(seen[row.text] or 0)+1 end
+        end
+        if not more then break end
+        more.callback()
+        wait_until(function() return not host.discovery_loading end)
+        catalog=assert(host._discovery_menu)
+    end
+    assert(seen[first.title]==1 and seen[public.title]==1 and seen[second.title]==1 and seen['Overflow fixture 101']==1
+        and not seen[foreign.title] and not seen['Café 公开重复条目'] and not seen['Café 公众号容器'],
+        'browsing saved books reused the query, missed a batch, or mixed duplicate or private results')
+    catalog:onClose()
+    assert(host.discovery_state==state and host._bookstore_history==history and #recent.list(host).entries==recent_count)
     if stage=='write' then
         local search=Cache.search_books
         local ffi=require('ffi')
@@ -182,7 +209,7 @@ return function(host,stage,switch_account,wait_until,flush_actions)
     back:onLeftButtonTap()
     local refinement=assert(back._shelf_popup)
     refinement:setInputText('　 ')
-    refinement.enter_callback()
+    refinement:onCloseDialog()
     assert_same_results()
     if stage=='write' then
         back:onLeftButtonTap()
@@ -214,6 +241,21 @@ return function(host,stage,switch_account,wait_until,flush_actions)
     refinement.enter_callback()
     wait_until(function() return not host.discovery_loading end)
     local narrowed=assert(host._discovery_menu)
+    assert(#narrowed.item_table==1 and narrowed.item_table[1].text=='Overflow fixture 101')
+    narrowed:onLeftButtonTap()
+    local clear=assert(narrowed._shelf_popup)
+    clear:setInputText('　 ')
+    clear.enter_callback()
+    wait_until(function() return not host.discovery_loading end)
+    local all=assert(host._discovery_menu)
+    assert(all~=narrowed and #all.item_table==101 and all.item_table[101].text==tr('More results'),
+        'clearing a result filter did not return to the first batch of saved books')
+    all:onLeftButtonTap()
+    local again=assert(all._shelf_popup)
+    again:setInputText('Overflow fixture 101')
+    again.enter_callback()
+    wait_until(function() return not host.discovery_loading end)
+    narrowed=assert(host._discovery_menu)
     assert(#narrowed.item_table==1 and narrowed.item_table[1].text=='Overflow fixture 101')
     narrowed:onMenuSelect(narrowed.item_table[1])
     local stale_detail=assert(host._book_detail_view)
@@ -274,6 +316,13 @@ return function(host,stage,switch_account,wait_until,flush_actions)
     wait_until(function() return not host.discovery_loading end)
     assert(host.discovery_state==before and not store._shelf_popup and not host._discovery_menu,
         'closing the offline input revived its search')
+
+    if protected then
+        assert(require('weread.lib.network_link').protected(host))
+        host:closeWeReadUI()
+        if stage=='write' then assert(Cache.remember(host,before,{anchor=1,focus='965021'})) end
+        return
+    end
 
     local requests=require('weread.ui.discovery_request')
     local source=require('weread.lib.discovery_source')

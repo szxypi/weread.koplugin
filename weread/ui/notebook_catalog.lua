@@ -214,8 +214,8 @@ local function replace_rows(menu,items,position)
     end
     menu:switchItemTable(nil,items,index)
 end
-local function sort_row(view,index,valid,update,include_count)
-    local item={text=_('Sort notebooks'),mandatory=_(sort_labels[view.sort])}
+local function choice_row(view,index,valid,update,setting,title,labels,choices)
+    local item={text=_(title),mandatory=_(labels[view[setting]])}
     item.callback=function()
         local menu=view.menu
         local function active() return valid() and menu.item_table[index]==item end
@@ -225,22 +225,54 @@ local function sort_row(view,index,valid,update,include_count)
         local position={sort_index=index,book_id=entry and entry.notebook_id}
         local dialog
         local function choice(mode)
-            return {text=_(sort_labels[mode])..(view.sort==mode and ' ✓' or ''),callback=function()
+            return {text=_(labels[mode])..(view[setting]==mode and ' ✓' or ''),callback=function()
                 if not active() or not Popup.current(menu,dialog) then return end
-                local changed=view.sort~=mode
-                view.sort=mode
+                local changed=view[setting]~=mode
+                view[setting]=mode
                 Popup.close(menu)
                 if changed then update(position) end
             end}
         end
-        local buttons={{choice('original')}}
-        if include_count then buttons[#buttons+1]={choice('count')} end
-        buttons[#buttons+1]={choice('title_asc'),choice('title_desc')}
-        buttons[#buttons+1]={choice('author_asc'),choice('author_desc')}
-        dialog=require('ui/widget/buttondialog'):new{title=_('Sort notebooks'),buttons=buttons}
+        local buttons={}
+        for i,modes in ipairs(choices) do
+            buttons[i]={}
+            for j,mode in ipairs(modes) do buttons[i][j]=choice(mode) end
+        end
+        dialog=require('ui/widget/buttondialog'):new{title=_(title),buttons=buttons}
         Popup.show(menu,dialog)
     end
     return item
+end
+local original_order={'original'}
+local title_order={'title_asc','title_desc'}
+local author_order={'author_asc','author_desc'}
+local saved_sort_choices={original_order,title_order,author_order}
+local catalog_sort_choices={original_order,{'count'},title_order,author_order}
+local function sort_row(view,index,valid,update,include_count)
+    return choice_row(view,index,valid,update,'sort','Sort notebooks',sort_labels,
+        include_count and catalog_sort_choices or saved_sort_choices)
+end
+local count_fields={'noteCount','reviewCount','bookmarkCount'}
+local filter_labels={all='All',noteCount='With highlights',reviewCount='With thoughts or reviews',
+    bookmarkCount='With bookmarks'}
+local function filter_choices(owner)
+    local cache=book_order(owner)
+    if not cache.filter_choices then
+        local choices={{'all'}}
+        -- Older catalogs may contain only some of these counts.
+        for _,field in ipairs(count_fields) do
+            for _,book in ipairs(cache.snapshot.books) do
+                if book[field]~=nil then choices[#choices+1]={field};break end
+            end
+        end
+        cache.filter_choices=choices
+        local previous=owner.filter
+        owner.filter='all'
+        for _,choice in ipairs(choices) do
+            if choice[1]==previous then owner.filter=previous;break end
+        end
+    end
+    return cache.filter_choices
 end
 local function open_book(host,owner,book,saved_menu)
     local parent=saved_menu or owner.menu
@@ -437,17 +469,31 @@ render=function(host,owner,position)
                     search_dialog(host,owner.menu,owner,valid,search)
                 end
             end}
-            items[#items+1]=sort_row(owner,#items+1,valid,function(at) render(host,owner,at) end,true)
+            local function update(at) render(host,owner,at) end
+            items[#items+1]=sort_row(owner,#items+1,valid,update,true)
+            local choices=filter_choices(owner)
+            if #choices>1 then
+                items[#items+1]=choice_row(owner,#items+1,valid,update,'filter','Filter notebooks',filter_labels,choices)
+            end
             local stamp=owner.value.fetched_at
             local date=stamp<=4102444800 and os.date('%Y-%m-%d %H:%M',stamp) or _('Time unavailable')
             items[#items+1]={text=_('Saved notebooks'),mandatory=date,select_enabled=false}
             books=ordered_books(owner)
+            if owner.filter~='all' then
+                local matching={}
+                for _,book in ipairs(books) do
+                    if (book[owner.filter] or 0)>0 then matching[#matching+1]=book end
+                end
+                books=matching
+            end
             book_offset=#items
             for index,book in ipairs(books) do
                 local item_index=book_offset+index
                 items[item_index]={text=book.title,mandatory=book.author,notebook_id=book.bookId,notebook_index=item_index}
             end
-            if #books==0 then items[#items+1]={text=_(owner.needle and 'No matching notebooks.' or 'No notebooks yet.'),select_enabled=false} end
+            if #books==0 then
+                items[#items+1]={text=_((owner.needle or owner.filter~='all') and 'No matching notebooks.' or 'No notebooks yet.'),select_enabled=false}
+            end
         else items[#items+1]={text=_('No saved notebooks. Refresh while online.'),select_enabled=false} end
         owner.visible_books,owner.book_offset=books,book_offset
         replace_rows(owner.menu,items,position)

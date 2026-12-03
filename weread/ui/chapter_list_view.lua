@@ -392,6 +392,13 @@ function ChapterListView:browsingPosition()
         focused = item and (item._chapter_focused or item.frame and item.frame.invert) }
 end
 
+function ChapterListView:focusChapter(index)
+    if not self:moveFocusTo(1, index + 1, FocusManager.FORCED_FOCUS) then return end
+    local scroll = self._nav_scroll
+    if scroll._is_scrollable == nil then scroll:initState() end
+    if scroll._is_scrollable then FocusNav.scrollFocusedToTop(self) end
+end
+
 function ChapterListView:init()
     self.screen_w = Screen:getWidth()
     self.screen_h = Screen:getHeight()

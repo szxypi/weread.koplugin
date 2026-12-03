@@ -38,6 +38,12 @@ return function(host,path,evidence)
             rows[id]={book_id=id,title=('00 离线压测书 %04d'):format(index),author='Synthetic Author',
                 cached_full_book=path,_library_account_key=account}
         end
+        rows['961002'].author='ＣＡＭＥＲＯＮ'
+        rows['961003'].author=' cameron　'
+        rows['961004'].author='Zed'
+        rows['961005'].author='　'
+        rows['961005'].authors='Aaron'
+        rows['961006'].author=''
         return rows
     end
     Cache.list_books=function(book_settings,vid,known,current)
@@ -171,11 +177,24 @@ return function(host,path,evidence)
                 return ready()
             end
         end
-        error('the download list has no cached progress sort')
+        error('download list is missing the requested sort: '..label)
     end
     local function expect_order(view,expected)
         for index,id in ipairs(expected) do assert(view.books[index].bookId==id,'unexpected cached progress order') end
     end
+    Cache.list_books=function() error('sorting by author rescanned the download inventory') end
+    progress_view=sort(progress_view,'Author A-Z')
+    expect_order(progress_view,{'961005','961002','961003','961001'})
+    assert(progress_view.books[511].bookId=='961004' and progress_view.books[512].bookId=='961006')
+    progress_view=sort(progress_view,'Author Z-A')
+    expect_order(progress_view,{'961004','961001'})
+    assert(progress_view.books[509].bookId=='961002' and progress_view.books[510].bookId=='961003'
+        and progress_view.books[511].bookId=='961005' and progress_view.books[512].bookId=='961006')
+    Cache.list_books=list_books
+    host:checkpointShelfBrowse();Downloads.clearBrowsePosition();Downloads.show(host)
+    progress_view=ready()
+    expect_order(progress_view,{'961004','961001'})
+    assert(progress_view.title:find('离线压测书',1,true) and #progress_view.books==512)
     Cache.list_books=function() error('sorting by progress rescanned the download inventory') end
     progress_view=sort(progress_view,'Cached progress (highest first)')
     expect_order(progress_view,{'961512','961004','961005','961002','961003','961001','961006'})
@@ -356,6 +375,7 @@ return function(host,path,evidence)
     report:write(host.client:json_encode{result='PASS',synthetic_only=true,matches=512,both=256,
         worker=true,heartbeat=true,cancel_preserved_page=true,failed_search_preserved_results=true,
         return_reused_results=true,offline_reopen=true,close_stopped_search=true,network_requests=0,
+        offline_author_sort_both_directions=true,reopened_author_sort=true,
         bulk_inventory=true,over_limit_fallback=true,presence_repaired=true,foreign_account_empty=true,
         large_inventory=large_count,reopened_large_search=true,partial_inventory_cancelled=true})
     report:close()

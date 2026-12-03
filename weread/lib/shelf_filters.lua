@@ -7,12 +7,13 @@ function M.normalize(value)
     return {
         reading = reading[value.reading] and value.reading or nil,
         download = download[value.download] and value.download or nil,
+        pin = value.pin == 'pinned' and 'pinned' or nil,
     }
 end
 
 function M.same(a, b)
     if not a or not b then return a == b end
-    return a.reading == b.reading and a.download == b.download
+    return a.reading == b.reading and a.download == b.download and a.pin == b.pin
 end
 
 return M

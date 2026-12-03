@@ -19,7 +19,7 @@ local run
 local remembered
 local copy_labels = {all='All',standard='Standard downloads',eink='Saved E-Ink chapters',
     both='Both download types',saved_text='Partial saved text'}
-local sort_labels = {title='Title A-Z',recent='Last read time (newest first)',
+local sort_labels = {title='Title A-Z',author_asc='Author A-Z',author_desc='Author Z-A',recent='Last read time (newest first)',
     progress_desc='Cached progress (highest first)',progress_asc='Cached progress (lowest first)'}
 
 local function book_owner(record)
@@ -85,7 +85,7 @@ local function collect(host, current, progress)
         row.bookId = id
         if on_shelf then row.readUpdateTime=source.readUpdateTime end
         if row.title == '' then row.title = id end
-        if row.author == '' and type(source.authors)=='string' then row.author = source.authors end
+        if type(source.authors)=='string' and Query.trim(row.author)=='' then row.author=source.authors end
         if books[id]~=nil then books[id]=row end
         if downloaded or retained or native_cached then
             row._cached = true
@@ -144,7 +144,7 @@ local function collect(host, current, progress)
         if not book and host.library_db.getBook then
             local metadata=host.library_db:getBook(id)
             book=Data.book(metadata)
-            if book and book.author=='' and type(metadata.authors)=='string' then book.author=metadata.authors end
+            if book and type(metadata.authors)=='string' and Query.trim(book.author)=='' then book.author=metadata.authors end
         end
         if not book or book.bookId~=id then book={bookId=id,title=''} end
         if book.title=='' then book.title=T(_('Book ID: %1'),id) end
@@ -914,7 +914,7 @@ local function render(host, rows, plans, browse, matches, reopened_list, normali
     local db = host.library_db
     local account = db and db:accountKey()
     normalize = normalize or Search.cached_fold()
-    local books = Browse.order(Browse.filter(matches,key),browse.sort)
+    local books = Browse.order(Browse.filter(matches,key),browse.sort,normalize)
     local function redraw(next_plans,next_browse,next_matches,next_list)
         return render(host,rows,next_plans,next_browse,next_matches,next_list,normalize,more_downloads)
     end

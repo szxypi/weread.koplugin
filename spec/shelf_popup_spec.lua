@@ -78,7 +78,11 @@ for _,event in ipairs({'current','closed','account_changed'}) do
     end}
     if kind=='sort' then host:showShelfSortOptions(function() end,origin)
     else host:showShelfFilterOptions(function() end,origin) end
-    local callback=shown.buttons[kind=='sort' and 10 or 8][1].callback;callback()
+    local bulk
+    for _,row in ipairs(shown.buttons) do
+        if row[1].text=='Update all bookshelf progress' then bulk=row[1] end
+    end
+    assert(bulk,'bulk progress action missing').callback()
     if event=='closed' then Popup.close(owner) elseif event=='account_changed' then revoke() end
     flush()
     expect(starts==(event=='current' and 1 or 0) and cancels==(event=='current' and 1 or 0),

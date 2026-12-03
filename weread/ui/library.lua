@@ -467,7 +467,7 @@ function M:loadShelfFilters(preferences)
     if account ~= group_owner(self) then return end
     local shelf = self.settings:get("shelf")
     self.shelf_filters = ShelfFilters.normalize(account and ok and type(stored) == 'table' and stored
-        or { reading = shelf.filter_reading, download = shelf.filter_download })
+        or { reading = shelf.filter_reading, download = shelf.filter_download, pin = shelf.filter_pin })
 end
 
 function M:applyShelfSnapshot(all_books, archives, preserve_volatile, preferences)
@@ -1096,7 +1096,7 @@ function M:showShelfView(mode, keyword, old_view, options)
         local result = {}
         for _, book in ipairs(source) do
             if (not query or ShelfSearch.matches(book, query, terms, normalize))
-                and (not with_download_state or self:bookMatchesFilters(book, saved_books, downloaded_cache, pending_downloads)) then
+                and (not with_download_state or self:bookMatchesFilters(book, saved_books, downloaded_cache, pending_downloads, local_pins)) then
                 result[#result + 1] = book
             end
         end
@@ -1722,7 +1722,7 @@ function M:showShelfPage()
         local downloaded_cache = {}
         self._shelf_saved_books = saved_books
         for _i, book in ipairs(sorted) do
-            if self:bookMatchesFilters(book, saved_books, downloaded_cache) then
+            if self:bookMatchesFilters(book, saved_books, downloaded_cache, nil, local_pins) then
                 local is_cached = self:isBookDownloaded(book, saved_books, downloaded_cache)
                 local right_text
                 if ShelfFlags.display(book,'finished')==true then
@@ -3455,9 +3455,7 @@ local function show_saved_chapter_list(self, source, rows, suggested)
         return on_goto_page(widget,page,...)
     end
     if initial_index then
-        menu.itemnumber=initial_index
-        menu:onGotoPage(menu:getPageNumber(initial_index))
-        menu.itemnumber=nil
+        ChapterSearch.focus_entry(menu,initial_index)
     end
     menu.onMenuHold = function(_menu, entry)
         if reader then return true end
@@ -3487,6 +3485,15 @@ local function show_saved_chapter_list(self, source, rows, suggested)
             query, matches, counts = value, indices, title_counts
             rebuild(query=='' and unfiltered_position or nil)
             if query=='' then unfiltered_position=nil end
+        end,#rows,function(index)
+            page_generation=page_generation+1
+            ChapterOpen.cancel(self,menu)
+            if matches then
+                query,matches,counts,unfiltered_position='',nil,nil,nil
+                rebuild({focus=index})
+            else
+                ChapterSearch.focus_entry(menu,index)
+            end
         end)
         return true
     end
@@ -3746,6 +3753,14 @@ function M:showChapterList(book, on_close, on_unavailable)
                     local position_to_restore = query == "" and unfiltered_position or nil
                     if query == "" then unfiltered_position = nil end
                     showCatalog(chapters, view, catalog, position_to_restore)
+                end, #rows, function(index)
+                    local full_view = view
+                    if search ~= "" then
+                        search, unfiltered_position = "", nil
+                        catalog.matches, catalog.counts = nil, nil
+                        full_view = showCatalog(chapters, view, catalog)
+                    end
+                    if full_view then full_view:focusChapter(index) end
                 end)
             end),
             on_select = function(chapter)

@@ -109,6 +109,16 @@ local results=UI.search_books(host,'saved author')
 expect(results and #results.books==UI.SAVED_BOOK_LIMIT and not results.next_cursor
     and results.books[1].title=='Saved match','a duplicate caused truncation or displaced the account result')
 public_books[2]=result_book('public','Saved public result')
+public_books[3]=result_book('other','Different title')
+public_books[4]=result_book('MP_WXS_20','Not a bookstore book')
+local browse=UI.search_books(host,'')
+expect(#browse.books==UI.SAVED_BOOK_LIMIT and browse.next_cursor and browse.books[1].title=='Saved match',
+    'unfiltered browsing lost account priority or its continuation')
+local remaining=UI.search_books(host,'',browse.next_cursor)
+expect(#remaining.books==2 and remaining.books[2].bookId=='other' and not remaining.next_cursor,
+    'unfiltered browsing skipped a public book or included the account container')
+expect(UI.search_books(host,'saved',browse.next_cursor).changed,'a browse cursor was reused for a filtered search')
+public_books[3],public_books[4]=nil,nil
 results=UI.search_books(host,'saved')
 expect(results and #results.books==UI.SAVED_BOOK_LIMIT and results.next_cursor,'first batch hid additional matches')
 local cursor=results.next_cursor

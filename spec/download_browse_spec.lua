@@ -38,6 +38,15 @@ inventory[1].readUpdateTime='90';inventory[2].readUpdateTime=90;inventory[4].rea
 local ordered=Browse.order(matches,'recent')
 assert(#ordered==3 and ordered[1]==inventory[4] and ordered[2]==inventory[1] and ordered[3]==inventory[2])
 assert(Browse.order(matches,'title')==matches and matches[1]==inventory[1], 'recent sorting changed the inventory order')
+local authors={{author='\t'}, {author='　aNNE '}, {authors='Anne'}, {author='Bea'}, {author=false}}
+local ascending=Browse.order(authors,'author_asc')
+local descending=Browse.order(authors,'author_desc')
+for i,expected in ipairs({2,3,4,1,5}) do assert(ascending[i]==authors[expected]) end
+for i,expected in ipairs({4,2,3,1,5}) do assert(descending[i]==authors[expected]) end
+for _,order in ipairs({'author_asc','author_desc'}) do
+    local state=Browse.normalize{version=1,copy_type='standard',sort=order,query=''}
+    assert(state.sort==order)
+end
 assert(Browse.filter(matches,'all')==matches and #Browse.filter(matches,'eink')==2)
 local both=Browse.filter(matches,'both')
 assert(#both==1 and both[1]==inventory[2] and #Browse.filter(matches,'standard')==2)

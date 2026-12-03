@@ -46,4 +46,13 @@ end
 host.shelf_filters.download='downloaded';host.isBookDownloaded=function(_,book) return book.downloaded end
 expect(Cache.bookMatchesFilters(host,{finishReading=0,_shelf_progress_exact=0.5,downloaded=true})
     and not Cache.bookMatchesFilters(host,{finishReading=0,_shelf_progress_exact=0.5}), 'download and progress filters did not combine')
+host.shelf_filters = {pin='pinned',download='downloaded'}
+local pins = {CB_Local=true, ['9007199254740993']=true}
+local function matches(book)
+    return Cache.bookMatchesFilters(host,book,nil,nil,nil,pins)
+end
+expect(matches({bookId='101',isTop='1',downloaded=true}) and matches({bookId='CB_Local',downloaded=true})
+    and matches({bookId='9007199254740993',downloaded=true}),'cloud and local pins must both match')
+expect(not matches({bookId='101',isTop=0,downloaded=true}) and not matches({bookId='102',downloaded=true})
+    and not matches({bookId='CB_Local'}),'pin filter ignored unknown, unset, or download status')
 print('PASS: shelf binary states and filters ('..checks..' checks)')

@@ -11,7 +11,7 @@ local section_labels = { status = "Clock and device status", summary = "Reading 
     shortcuts = "Home shortcuts", recent = "Recently read" }
 local shortcut_labels = { shelf = "Bookshelf", store = "Bookstore", search = "Search WeRead",
     profile = "My WeRead", notebooks = "My notebooks", downloads = "Downloaded books", article = "Resume article",
-    settings = "Quick settings", refresh = "Refresh" }
+    settings = "Quick settings", refresh = "Refresh", offline_changes = "Offline changes", saved_note_search = "Search saved notes" }
 
 function M:homePreferences()
     return Layout.normalize(self.settings:get("home"))
@@ -83,6 +83,8 @@ function M:homeShortcuts(preferences)
         notebooks = function() require('weread.ui.notebook_catalog').show(self) end,
         downloads = function() require('weread.ui.download_library').show(self) end,
         article = function() require('weread.ui.downloaded_mp_articles').resume_recent(self) end,
+        offline_changes = function() require('weread.ui.offline_changes').show(self) end,
+        saved_note_search = function() require('weread.ui.notebook_catalog').show(self, { search = true }) end,
         settings = function() self:showHomeQuickSettings() end,
         refresh = function() self:refreshHome() end,
     }

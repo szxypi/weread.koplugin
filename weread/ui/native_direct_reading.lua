@@ -905,6 +905,12 @@ function M.start(host,book,view,options)
                         focus=focused and focused.entry and focused.entry.chapter_index}
                 end
                 filter(query,nil,nil,indices,title_counts)
+            end,#rows,function(index)
+                if matches then
+                    filter('',index,index)
+                else
+                    ChapterSearch.focus_entry(menu,index)
+                end
             end)
         end
         local function select_section()

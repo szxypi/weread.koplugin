@@ -251,6 +251,23 @@ local function check_saved_chapter_picker(reader, with_standalone)
         'large legacy projection lost downloaded chapters or title bytes')
     clean(reader)
     current.library_db.getChapterTitlePositions=read_catalog
+    local jump_menu=picker()
+    local target_id=jump_menu.item_table[original_count].chapter_id
+    jump_menu:onLeftButtonTap()
+    local jump_dialog=assert(jump_menu._shelf_popup)
+    jump_dialog:setInputText('no such saved chapter')
+    jump_dialog.buttons[1][2].callback()
+    assert(#jump_menu.item_table==1 and not jump_menu.item_table[1].select_enabled)
+    jump_menu:onLeftButtonTap()
+    jump_dialog=assert(jump_menu._shelf_popup)
+    jump_dialog:setInputText(tostring(original_count))
+    jump_dialog.buttons[2][1].callback()
+    UI:forceRePaint()
+    local focused=assert(jump_menu:getFocusItem())
+    assert(focused.entry.chapter_id==target_id and jump_menu.page==jump_menu:getPageNumber(original_count)
+        and #jump_menu.item_table==original_count and reader:getCurrentPage()==before_page,
+        'saved catalog jump missed its entry or changed reading position')
+    clean(reader)
     if list_size then G_reader_settings:saveSetting('items_per_page',list_size)
     else G_reader_settings:delSetting('items_per_page') end
     local function turn_past_end(action)

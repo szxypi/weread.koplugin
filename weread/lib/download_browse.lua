@@ -1,9 +1,10 @@
 local Protocol=require('weread.lib.protocol')
+local Query=require('weread.lib.search_query')
 local Search=require('weread.lib.shelf_search')
 local ShelfSnapshot=require('weread.lib.shelf_snapshot')
 local ShelfTime=require('weread.lib.shelf_time')
 local M={KEY='download_library_browse_v1',copy_types={'all','standard','eink','both','saved_text'},
-    sort_orders={'title','recent','progress_desc','progress_asc'}}
+    sort_orders={'title','author_asc','author_desc','recent','progress_desc','progress_asc'}}
 local known={}
 for _,kind in ipairs(M.copy_types) do known[kind]=true end
 local known_sort={}
@@ -111,10 +112,12 @@ function M.progress_sort(sort)
     return sort=='progress_asc' or sort=='progress_desc'
 end
 
--- The inventory arrives in title order. Use it for ties and unknown progress.
-function M.order(rows,sort)
+-- The inventory arrives in title order. Keep it for ties and unknown values.
+function M.order(rows,sort,normalize)
     local progress=M.progress_sort(sort)
-    if (not progress and sort~='recent') or #rows<2 then return rows end
+    local author=sort=='author_asc' or sort=='author_desc'
+    if (not progress and not author and sort~='recent') or #rows<2 then return rows end
+    if author then normalize=normalize or Search.cached_fold() end
     local ranked={}
     for index,row in ipairs(rows) do
         local value
@@ -122,6 +125,11 @@ function M.order(rows,sort)
             value=row._shelf_progress_local and row._shelf_progress_exact
                 or row._shelf_native_estimate or row._shelf_progress_exact
             if type(value)~='number' or not (value>=0 and value<=100) then value=nil end
+        elseif author then
+            local name=Query.trim(row.author)
+            if name=='' then name=Query.trim(row.authors) end
+            if name~='' then value=normalize(name) end
+            if value=='' then value=nil end
         else
             value=ShelfTime.value(row.readUpdateTime) or 0
         end
@@ -131,7 +139,7 @@ function M.order(rows,sort)
         if a.value==b.value then return a.index<b.index end
         if a.value==nil then return false end
         if b.value==nil then return true end
-        if sort=='progress_asc' then return a.value<b.value end
+        if sort=='progress_asc' or sort=='author_asc' then return a.value<b.value end
         return a.value>b.value
     end)
     local books={}

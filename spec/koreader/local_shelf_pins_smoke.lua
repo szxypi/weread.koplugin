@@ -30,6 +30,14 @@ local function button(dialog,label)
     error('button missing: '..label)
 end
 local text=require('weread.lib.i18n').tr
+local function filter(view, label)
+    view.on_filter()
+    local dialog = assert(view._shelf_popup)
+    assert(dialog:getSize().h <= Device.screen:getHeight(), 'shelf filter exceeds screen')
+    button(dialog,text(label)).callback()
+    pump(function() return host.shelf_view ~= view end)
+    return host.shelf_view
+end
 local function toggle(book,label)
     local view=assert(host.shelf_view);view.on_hold(book,'books');local dialog=assert(view._shelf_popup)
     assert(dialog:getSize().h<=Device.screen:getHeight(),'book actions exceed screen')
@@ -91,9 +99,22 @@ if phase=='live' then
     assert(finished and pin.overlap_offset[1]+pin:getSize().w<=finished.overlap_offset[1],
         'local pin badge overlaps finished badge')
     UI:forceRePaint();Device.screen:shot(assert(os.getenv('WEREAD_LOCAL_PIN_EVIDENCE'))..'/cover.png')
+    view=filter(view,'Only show pinned books')
+    assert(#view.books==1 and view.books[1].bookId=='102','local pin missing from filtered shelf')
+    other=show('900001')
+    assert(#other.books==3 and not host.shelf_filters.pin,'pin filter crossed accounts')
+    view=show('900000')
+    assert(#view.books==1 and host.shelf_filters.pin=='pinned','account pin filter was not restored')
 elseif phase=='reopen' then
-    assert(view.books[1].bookId=='102','offline restart lost pin')
+    assert(#view.books==1 and view.books[1].bookId=='102' and host.shelf_filters.pin=='pinned','offline restart lost pin filter')
     view=toggle(shelf[2],'Remove local pin')
+    assert(#view.books==0,'removing the final pin left a stale book in the filtered view')
+    shelf[3].isTop='1'
+    host:applyShelfSnapshot(shelf,{});host:showShelfView('books')
+    assert(#host.shelf_view.books==1 and host.shelf_view.books[1]==shelf[3],'saved cloud pin missing from filter')
+    shelf[3].isTop=nil
+    host:applyShelfSnapshot(shelf,{});host:showShelfView('books')
+    view=filter(host.shelf_view,'All')
     assert(view.books[1].bookId=='101' and not view:itemStatus(shelf[2]):find(text('Local pin'),1,true),'unpin failed')
     assert(not shelf[2].isTop,'unpin modified cloud state')
 elseif phase=='unpin_reopen' then

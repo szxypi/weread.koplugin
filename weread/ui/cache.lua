@@ -262,6 +262,7 @@ local SHELF_FILTER_OPTIONS = {
     { dim = "reading",  value = "progress_active",label = _("Reading (known progress above 0%)"), short = _("Reading · progress") },
     { dim = "download", value = "downloaded",     label = _("Only show downloaded books"),     short = _("Downloaded") },
     { dim = "download", value = "not_downloaded", label = _("Only show not-downloaded books"), short = _("Not downloaded") },
+    { dim = "pin", value = "pinned", label = _("Only show pinned books"), short = _("Pinned") },
 }
 
 function M:shelfFilterSummary()
@@ -298,12 +299,14 @@ function M:saveShelfFilters()
     local shelf = self.settings:get("shelf")
     shelf.filter_reading = filters.reading
     shelf.filter_download = filters.download
+    shelf.filter_pin = filters.pin
     self.settings:set("shelf", shelf)
     self.settings:flush()
 end
 
-function M:bookMatchesFilters(book, saved_books, downloaded_cache, pending_downloads)
+function M:bookMatchesFilters(book, saved_books, downloaded_cache, pending_downloads, local_pins)
     local filters = self.shelf_filters or {}
+    if filters.pin == "pinned" and not ShelfFlags.is_pinned(book, local_pins) then return false end
     local finished=ShelfFlags.display(book,'finished')
     if filters.reading == "finished" and finished~=true then return false end
     if filters.reading == "unfinished" and finished~=false then return false end
@@ -391,7 +394,7 @@ function M:showShelfFilterOptions(on_changed, origin)
             {
                 text = _("All"),
                 checked_func = function()
-                    return filters.reading == nil and filters.download == nil
+                    return filters.reading == nil and filters.download == nil and filters.pin == nil
                 end,
                 callback = function()
                     UIManager:nextTick(function()
@@ -400,6 +403,7 @@ function M:showShelfFilterOptions(on_changed, origin)
                         if origin then Popup.close(origin.owner) else UIManager:close(dialog) end
                         filters.reading = nil
                         filters.download = nil
+                        filters.pin = nil
                         self:saveShelfFilters()
                         on_changed()
                     end)

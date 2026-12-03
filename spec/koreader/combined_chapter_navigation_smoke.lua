@@ -275,17 +275,18 @@ return function(reader,host,book,id,pump,clean,set_offline)
         assert(menu.page==3 and restored.chapter_index==5 and restored.mandatory==tr('Selected'),
             'clearing the filter reset the original chapter focus or selection')
 
-        local confirm=host.confirmAndDownloadChapters
-        local confirmed
-        host.confirmAndDownloadChapters=function(self,download_book,targets,...)
-            confirmed=targets
-            return confirm(self,download_book,targets,...)
+        local selected_indices={}
+        for _,entry in ipairs(menu.item_table) do
+            if entry.chapter_index and entry.mandatory==tr('Selected') then
+                selected_indices[#selected_indices+1]=entry.chapter_index
+            end
         end
+        assert(table.concat(selected_indices,',')=='2,4,5','filter changed the selected chapters')
         focus(function(entry) return entry.download end);press_key('Press')
-        host.confirmAndDownloadChapters=confirm
-        assert(confirmed and #confirmed==3 and confirmed[1]==chapters[2] and confirmed[2]==chapters[4]
-            and confirmed[3]==chapters[5],'filter changed the chapter set sent to confirmation')
-        assert(UI:getTopmostVisibleWidget()~=menu,'download confirmation did not open')
+        local confirmation=assert(menu._shelf_popup)
+        local task_text=tr('Save %1 selected chapters as a download task? Continue it from Unfinished downloads when connected.')
+        assert(UI:getTopmostVisibleWidget()==confirmation and confirmation.ok_text==tr('Save download task')
+            and confirmation.text==require('weread.lib.plugin_util').T(task_text,3),'offline download confirmation lost the selection')
         press_key('Back');assert(UI:getTopmostVisibleWidget()==menu and restored.mandatory==tr('Selected'))
         press_key('Back');assert(UI:getTopmostVisibleWidget()==catalog_view)
         assert(not host.downloader._active_job and reader:getCurrentPage()==current_page
