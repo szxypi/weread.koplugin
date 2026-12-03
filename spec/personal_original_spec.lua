@@ -127,18 +127,44 @@ expect(M.arm(input.path,'CB_same','one'),'current file could not be opened')
 host._personal_original_local_only=M.reader_path(host,document)
 M.record_home_recent(host,input.path)
 local closed,reopened=0,0
-host.closeWeReadUI=function() closed=closed+1 end
-host.openFile=function(_,path) expect(path==input.path,'wrong file opened');reopened=reopened+1 end
-expect(M.open(host,input.path,'CB_same') and closed==1 and reopened==0,'the verified active file was reopened')
+host.closeWeReadUI=function()
+    closed=closed+1
+    host.discovery_epoch=(host.discovery_epoch or 0)+1
+end
+host.openFile=function(self,path,_,_,_,options)
+    if not options.dispatch_guard(false) then return false end
+    expect(not M.take(path),'the local-reader claim was available before menu closure')
+    self:closeWeReadUI()
+    if not options.dispatch_guard(true) then return false end
+    expect(path==input.path,'wrong file opened');reopened=reopened+1
+end
+local function reopen(id)
+    local record=assert(M.snapshot(host,id))
+    return M.open(host,id,record,assert(M.open_proof(host,id,record)))
+end
+expect(reopen('CB_same') and closed==1 and reopened==0,'the verified active file was reopened')
 expect(M.remember(host,'CB_other',input),'second association could not be saved')
-M.open(host,input.path,'CB_other')
-expect(closed==1 and reopened==1 and M.take(input.path),'a different association reused the active reader')
+reopen('CB_other')
+expect(closed==2 and reopened==1 and M.take(input.path),'a different association reused the active reader')
 local updated={path=input.path,name=input.name,identity={mode='file',dev=3,ino=12,size=10,modification=100,change=100}}
 files[input.path]=updated
 expect(M.remember(host,'CB_same',updated),'new file could not be linked at the same path')
 M.record_home_recent(host,input.path)
-M.open(host,input.path,'CB_same')
-expect(closed==1 and reopened==2 and M.take(input.path),'a replacement file reused an older active reader')
+reopen('CB_same')
+expect(closed==3 and reopened==2 and M.take(input.path),'a replacement file reused an older active reader')
+local open_file=host.openFile
+host.openFile=function(self,path,_,_,_,options)
+    return open_file(self,path,nil,nil,nil,options) or false
+end
+expect(reopen('CB_same')==false and not M.take(input.path),'a refusal kept its own local-reader claim')
+host.openFile=function(self,path,_,_,_,options)
+    open_file(self,path,nil,nil,nil,options)
+    assert(M.arm(path,'CB_other','one'))
+    return false
+end
+local refused=reopen('CB_same')
+local armed,claim_id=M.take(input.path)
+expect(refused==false and armed and claim_id=='CB_other','a previous refusal removed a newer local-reader claim')
 
 host,input=fixture()
 expect(M.remember(host,'CB_move',input),'source association could not be saved')

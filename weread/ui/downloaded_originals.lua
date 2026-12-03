@@ -68,9 +68,8 @@ function M.open(host,view,current)
                         if type(proof)~='table' or type(proof.verified)~='table' then
                             host:showInfo(_('The selected file could not be verified as the moved original.'));return
                         end
-                        if Original.relocate(host,id,record,path,proof.verified,account) then
-                            return Original.open(host,path,id,proof.position)
-                        end
+                        local moved,updated=Original.relocate(host,id,record,path,proof.verified,account)
+                        if moved then return Original.open(host,id,updated,proof.verified,proof.position) end
                         host:showInfo(_('The local file association changed or could not be updated.'))
                     end,true)
                 end)
@@ -79,18 +78,13 @@ function M.open(host,view,current)
     end
     local function open_entry(entry)
         work(function()
-            local path=entry.record.path
-            local stamp=Open.stamp(path)
-            if stamp and Original.resolve(host,entry.book_id,entry.record)==path and Open.stamp(path)==stamp then
-                return {path=path,stamp=stamp}
-            end
-            return {}
+            return Original.open_proof(host,entry.book_id,entry.record) or {}
         end,function(proof)
             if type(proof)~='table' or not Original.matches_record(host,entry.book_id,entry.record) then
                 host:showInfo(_('The local original file is unavailable or has changed.'));return
             end
             if proof.path==entry.record.path and proof.stamp and proof.stamp==Open.stamp(proof.path) then
-                return Original.open(host,proof.path,entry.book_id)
+                return Original.open(host,entry.book_id,entry.record,proof)
             end
             local dialog
             dialog=require('ui/widget/textviewer'):new{title=entry.title or entry.name,add_default_buttons=true,

@@ -114,8 +114,7 @@ local function verify_read(host,id,owner,origin_current,record,on_empty,ready)
     end
     if not can_open() then return false end
     CachedOpen.start(host,owner,can_open,function()
-        local path=Original.resolve(host,id,record)
-        if path then return {path=path,stamp=CachedOpen.stamp(path)} end
+        return Original.open_proof(host,id,record)
     end,function(proof)
         if owner._shelf_popup then return end
         if type(proof)~='table' or not proof.stamp or CachedOpen.stamp(proof.path)~=proof.stamp
@@ -139,10 +138,7 @@ function M.offer_read(host,id,owner,origin_current,record,on_empty)
             ok_callback=function()
                 if not can_open() or not Popup.current(owner,dialog) then return end
                 Popup.close(owner)
-                if Original.resolve(host,id,record)~=proof.path or CachedOpen.stamp(proof.path)~=proof.stamp then
-                    host:showInfo(_('The local original file is unavailable or has changed.'));return
-                end
-                return Original.open(host,proof.path,id)
+                if can_open() then return Original.open(host,id,record,proof) end
             end}
         Popup.show(owner,dialog)
     end)
@@ -152,7 +148,7 @@ function M.resume(host,id,owner,origin_current,record)
     return verify_read(host,id,owner,origin_current,record,function()
         host:showInfo(_('The local original file is unavailable or has changed.'))
     end,function(proof)
-        return Original.open(host,proof.path,id)
+        return Original.open(host,id,record,proof)
     end)
 end
 return M

@@ -2125,9 +2125,9 @@ function M:showBookMenu(book, options)
             callback=self:safeCallback(_('Read original file'),function()
                 if self._book_detail_view~=view or not original_account
                     or original_account~=self.library_db:accountKey() or original_session~=self._reader_session_gen then return end
-                local path=original.resolve(self,tostring(book_id),original_record)
-                if not path then self:showInfo(_('The local original file is unavailable or has changed.'));return end
-                original.open(self,path,tostring(book_id))
+                local proof=original.open_proof(self,tostring(book_id),original_record)
+                if not proof then self:showInfo(_('The local original file is unavailable or has changed.'));return end
+                original.open(self,tostring(book_id),original_record,proof)
             end)}
     end
     local before_native=#actions

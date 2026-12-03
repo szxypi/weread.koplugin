@@ -133,9 +133,12 @@ local function resolve(host,id,expected,routing)
     local captured,current=pcall(Model.capture_original,data.path)
     if not captured or not current or not same_original(data,current) or expected and not same_original(expected,current)
         or account~=owner(host) then return nil end
-    return data.path
+    return data.path,current
 end
-M.resolve=resolve
+function M.resolve(host,id,expected,routing)
+    local path=resolve(host,id,expected,routing)
+    return path
+end
 
 local function relocation_source(host,id,expected,path)
     if type(expected)~='table' or not Model.original_name(expected.path)
@@ -151,6 +154,11 @@ local function stamp(input)
     local info=input.identity
     -- Preserve the exact identity across the background worker's JSON boundary.
     return ('%.0f:%.0f:%.0f:%.0f:%.0f'):format(info.dev,info.ino,info.size,info.modification,info.change)
+end
+
+function M.open_proof(host,id,record)
+    local path,input=resolve(host,id,record)
+    if path then return {path=path,stamp=stamp(input)} end
 end
 
 -- Legacy records can still verify an in-place rename. With a complete digest,
@@ -178,7 +186,10 @@ function M.relocate(host,id,expected,path,proof,account)
     if account~=owner(host) or not matches(input) then return false end
     local updated={path=path,identity=input.identity,content_sha256=proof.content_sha256}
     local ok,saved=pcall(host.library_db.compareProfileState,host.library_db,key(id),previous,updated,true)
-    return ok and saved==true and account==owner(host) and M.resolve(host,id,updated)==path
+    if ok and saved==true and account==owner(host) and M.resolve(host,id,updated)==path then
+        return true,updated
+    end
+    return false
 end
 
 local function recent_events(library)
@@ -292,17 +303,50 @@ function M.reader_path(host,document)
     if type(hint)=='table' and type(hint.account)=='string' and hint.account==owner(host)
         and type(hint.book_id)=='string' and M.resolve(host,hint.book_id)==path then return path end
 end
-function M.open(host,path,id,position)
+function M.open(host,id,record,proof,position)
+    if type(record)~='table' or type(record.identity)~='table' or type(proof)~='table'
+        or proof.path~=record.path or type(proof.stamp)~='string' then return false end
     local account=owner(host)
+    local settings,library,reader=host.settings,host.library_db,host.ui
+    local scope=settings.get_auth_scope and settings:get_auth_scope()
+    local document=reader and reader.document
+    local file=document and document.file
+    local session,epoch=host._reader_session_gen,host.discovery_epoch or 0
+    local path=proof.path
+    local function current(closed)
+        if not account or host._weread_suspended or host.settings~=settings or host.library_db~=library
+            or host.ui~=reader or (reader and reader.document)~=document or (document and document.file)~=file
+            or host._reader_session_gen~=session or (host.discovery_epoch or 0)~=epoch+(closed and 1 or 0)
+            or owner(host)~=account or settings.get_auth_scope and not settings:auth_scope_matches(scope)
+            or closed and (host.shelf_view or host._book_detail_view) then return false end
+        local latest=M.snapshot(host,id)
+        local input=Model.capture_original(path)
+        if latest and same_original(record,latest) and record.content_sha256==latest.content_sha256
+            and input and same_original(latest,input) and stamp(input)==proof.stamp then return true end
+        host:showInfo(require('weread.lib.plugin_util').tr('The local original file is unavailable or has changed.'))
+        return false
+    end
     local reading=host._personal_original_open
-    if reading and reading.account==account and reading.id==id and host.ui
-        and reading.document==host.ui.document and M.current_reader_original(host,path,id,reading.record) then
+    if reading and reading.account==account and reading.id==id and document==reading.document
+        and M.current_reader_original(host,path,id,reading.record) then
+        if not current(false) then return false end
         host:closeWeReadUI()
+        return current(true)
+    end
+    -- Arm ReaderReady only after the menus and their callbacks have finished.
+    local claim
+    local function dispatch_guard(closed)
+        if not current(closed) then return false end
+        if closed then
+            if not M.arm(path,id,account,position) then return false end
+            claim=pending
+        end
         return true
     end
-    if not M.arm(path,key(id) and id or nil,account,position) then return end
-    local opened,err=pcall(require('weread.lib.local_export').open,host,path)
-    if not opened then M.disarm(path);error(err,0) end
+    local ok,result=pcall(require('weread.lib.local_export').open,host,path,nil,{dispatch_guard=dispatch_guard})
+    if claim and pending==claim and (not ok or result==false) then pending=nil end
+    if not ok then error(result,0) end
+    return result
 end
 function M.list(host,account,after,query)
     if not account or account~=owner(host) or after and not key(after) then return end

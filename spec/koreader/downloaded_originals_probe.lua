@@ -62,6 +62,19 @@ local stale=home..'/StaleOriginal.txt'
 local function text_file(file,bytes)
     local f=assert(io.open(file,'wb'));assert(f:write(bytes));assert(f:close())
 end
+local function copy_file(source,destination,alter)
+    local from=assert(io.open(source,'rb'));local to=assert(io.open(destination,'wb'))
+    if alter then
+        local first=assert(from:read(1))
+        assert(to:write(string.char((first:byte()+1)%256)))
+    end
+    while true do
+        local chunk=from:read(65536)
+        if not chunk then break end
+        assert(to:write(chunk))
+    end
+    assert(from:close());assert(to:close())
+end
 text_file(missing,'fixture');text_file(stale,'fixture')
 assert(Original.remember(host,'CB_AMissing',assert(Upload.capture(missing))))
 assert(Original.remember(host,'CB_AStale',assert(Upload.capture(stale))))
@@ -141,8 +154,50 @@ browse()
 local changed_row=item(function(row) return row.entry and row.entry.book_id=='CB_AStale' end)
 assert(changed_row and changed_row.mandatory==tr('Unavailable'),'a new scan did not mark the replaced file unavailable')
 select(item(function(row) return row.text==tr('More results') end))
-select(item(function(row) return row.entry and row.entry.book_id==id end))
 local Reader=require('apps/reader/readerui')
+-- Replace the verified original only after the real menu has closed, so the
+-- worker and the row's own file check both see the original archive.
+local function during_dispatch(change,action)
+    local close,show=host.closeWeReadUI,host.showInfo
+    local changed,notice
+    host.closeWeReadUI=function(self,...)
+        close(self,...)
+        if not changed then changed=true;change() end
+    end
+    host.showInfo=function(_,message) notice=message end
+    action()
+    host.closeWeReadUI,host.showInfo=close,show
+    assert(changed and not (Reader.instance and Reader.instance.document),
+        'KOReader opened a different local original after menu closure')
+    assert(not Original.take(path),'refused original left a pending local-reader claim')
+    return notice
+end
+local previous=assert(Original.snapshot(host,id))
+local backup=path..'.dispatch-backup'
+local function select_original()
+    select(item(function(row) return row.entry and row.entry.book_id==id end))
+end
+local notice=during_dispatch(function()
+    assert(os.rename(path,backup))
+    copy_file(backup,path)
+end,select_original)
+assert(not Original.resolve(host,id) and Original.matches_record(host,id,previous)
+    and notice==tr('The local original file is unavailable or has changed.'),
+    'refusing the replaced file modified the saved association or omitted the warning')
+assert(os.remove(path) and os.rename(backup,path))
+assert(Original.resolve(host,id)==path and count==requests())
+browse()
+select(item(function(row) return row.text==tr('More results') end))
+during_dispatch(function()
+    host.settings:set('account',{user_vid='901111'})
+end,select_original)
+assert(library:accountKey()~=owner,'the race did not change the authorization scope')
+host.settings:set('account',account)
+host.settings:flush()
+assert(Original.resolve(host,id)==path and count==requests())
+browse()
+select(item(function(row) return row.text==tr('More results') end))
+select_original()
 pump(function() return Reader.instance and Reader.instance.weread and Reader.instance.document.file==path end)
 local reader=Reader.instance
 assert(reader.document:getCurrentPage()==3,'offline downloads entry lost the previous reading page')
@@ -163,7 +218,7 @@ assert(Reader.instance==reader and reader.document==document and host._reader_se
     'choosing the current linked original restarted its reader instead of returning to the page')
 assert(count==requests(),'returning to the current linked original made a network request')
 reader:onClose()
-print('PASS: linked originals from downloads; exact offline resume and return to the same active reader; no requests')
+print('PASS: linked originals from downloads; refused replacement and account change during menu closure; exact resume and same active reader; no requests')
 
 FM:showFiles(home)
 host=assert(FM.instance.weread)
@@ -194,13 +249,22 @@ assert(not host.ui.document and host._book_detail_view==detail,'a retired confir
 prompt=try_read()
 assert(os.rename(path,path..'.waiting'))
 text_file(path,'synthetic replacement')
-local previous_info,notice=host.showInfo
+local previous_info=host.showInfo
+notice=nil
 host.showInfo=function(_,value) notice=value end
 prompt.ok_callback()
 host.showInfo=previous_info
 assert(not host.ui.document and notice==tr('The local original file is unavailable or has changed.'),
     'Read accepted a replaced local original after confirmation opened')
 assert(os.remove(path) and os.rename(path..'.waiting',path))
+prompt=try_read()
+local previous_record=assert(Original.snapshot(host,id))
+notice=during_dispatch(function()
+    assert(Original.forget(host,id,previous_record),'the race did not remove the association')
+end,prompt.ok_callback)
+assert(not Original.snapshot(host,id) and notice==tr('The local original file is unavailable or has changed.'),
+    'refusing the former association changed local state or omitted the warning')
+assert(Original.remember(host,id,assert(Upload.capture_original(path)),previous_record.content_sha256))
 prompt=try_read()
 prompt.ok_callback()
 pump(function() return Reader.instance and Reader.instance.weread and Reader.instance.document.file==path end)
@@ -209,7 +273,7 @@ assert(reader.document:getCurrentPage()==3 and reader.weread._personal_original_
     and not reader.weread:detectWeReadBook(),'regular Read did not restore the independent local page')
 assert(count==requests(),'offline Read fallback made a network request')
 reader:onClose()
-print('PASS: regular Read uses a confirmed local original offline; stale and replaced files rejected; no requests')
+print('PASS: regular Read uses a confirmed local original offline; stale files and late unlink rejected; no requests')
 
 FM:showFiles(home)
 host=assert(FM.instance.weread)
@@ -327,19 +391,6 @@ if portable_dir then
     local foreign=portable_dir..'/CopiedOriginal.epub'
     local wrong=portable_dir..'/WrongOriginal.epub'
     local local_digest=assert(Original.snapshot(host,id).content_sha256)
-    local function copy_file(source,destination,alter)
-        local from=assert(io.open(source,'rb'));local to=assert(io.open(destination,'wb'))
-        if alter then
-            local first=assert(from:read(1))
-            assert(to:write(string.char((first:byte()+1)%256)))
-        end
-        while true do
-            local chunk=from:read(65536)
-            if not chunk then break end
-            assert(to:write(chunk))
-        end
-        assert(from:close());assert(to:close())
-    end
     copy_file(path,foreign)
     copy_file(path,wrong,true)
     local before,after=fs.attributes(path),fs.attributes(foreign)
