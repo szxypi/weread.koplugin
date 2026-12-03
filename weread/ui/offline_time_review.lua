@@ -41,6 +41,7 @@ function M.close(host)
 end
 local function owns(host,context)
     return host._offline_time_review==context and host.library_db:accountKey()==context.account
+        and (not context.origin_current or context.origin_current())
         and (host.discovery_epoch or 0)==context.epoch and (host.ui and host.ui.document)==context.document
         and host._reader_session_gen==context.session
         and (not context.auth_checked or context.auth and host.settings:auth_scope_matches(context.auth))
@@ -600,15 +601,20 @@ load=function(host,context,kind,args,source_menu)
     end)
     if not ran or not started then fail() end
 end
-function M.show(host)
-    host:closeWeReadUI()
+function M.show(host,origin_current)
+    if origin_current then
+        if not origin_current() then return end
+        M.close(host)
+    else
+        host:closeWeReadUI()
+    end
     if not host.offline_time or not host.library_db then return end
     local account=host.library_db:accountKey()
     if not C.account(account) then host:showInfo(_('Log in to associate offline reading time'));return end
     host.offline_time:update('status')
     local context={account=account,epoch=host.discovery_epoch or 0,session=host._reader_session_gen,excluded={},
         document=host.ui and host.ui.document,state=host.offline_time.state,error=host.offline_time.error,
-        auth_checked=host.settings.get_auth_scope~=nil,
+        auth_checked=host.settings.get_auth_scope~=nil,origin_current=origin_current,
         auth=host.settings.get_auth_scope and host.settings:get_auth_scope()}
     if context.auth_checked and not context.auth then host:showInfo(_('Log in to associate offline reading time'));return end
     host._offline_time_review=context;load(host,context,'summary',{})

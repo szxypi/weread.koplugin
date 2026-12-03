@@ -43,6 +43,7 @@ function M:showProfile()
     data.cached = data.has_data and (not connected or not data.fetched_at
         or now - data.fetched_at >= Data.TTL or now < data.fetched_at)
     if self._profile_view then
+        if self._offline_time_review and self._offline_time_review.origin_current then self:closeOfflineTimeUI() end
         local old = self._profile_view
         self._profile_view = nil
         UIManager:close(old)
@@ -51,6 +52,11 @@ function M:showProfile()
         on_refresh = Scope.guard(current, function() self:refreshProfileName() self:refreshProfile(false) end),
         on_goal = Scope.guard(current, function() self:showReadingGoal() end),
         on_statistics = Scope.guard(current, function() self:cancelProfileRefresh() self:showReadStats() end),
+        on_local_time = Scope.guard(current, function()
+            if self._weread_suspended then return end
+            self:cancelProfileRefresh()
+            self:showOfflineTimeStatus(current)
+        end),
         on_close = function()
             if self._profile_view == view then
                 self._profile_view = nil

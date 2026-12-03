@@ -143,8 +143,8 @@ function M:getReadReportMenuItems()
     }
 end
 
-function M:showOfflineTimeStatus()
-    return require('weread.ui.offline_time_review').show(self)
+function M:showOfflineTimeStatus(origin_current)
+    return require('weread.ui.offline_time_review').show(self,origin_current)
 end
 
 function M:closeOfflineTimeUI()

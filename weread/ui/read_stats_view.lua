@@ -544,12 +544,15 @@ function ReadStatsView:buildProfileActions()
         { text = _("Detailed statistics"), callback = self.on_statistics },
         { text = _("Refresh"), callback = self.on_refresh },
     }
+    if self.on_local_time then
+        actions[#actions + 1] = { text = _("Local reading time"), callback = self.on_local_time }
+    end
     local group, width = HorizontalGroup:new{}, math.floor(self.screen_w / #actions)
     for index, action in ipairs(actions) do
         local button = Button:new{
             text = action.text, width = index == #actions and self.screen_w - width * (index - 1) or width,
             height = Screen:scaleBySize(54), radius = 0, margin = 0, bordersize = 0,
-            text_font_size = 18, avoid_text_truncation = false, show_parent = self,
+            text_font_size = 18, avoid_text_truncation = self.on_local_time ~= nil, show_parent = self,
             callback = function() if action.callback then UIManager:nextTick(action.callback) end end,
         }
         table.insert(group, button)
@@ -755,6 +758,7 @@ function M.show(data, callbacks)
         on_refresh = callbacks.on_refresh,
         on_goal = callbacks.on_goal,
         on_statistics = callbacks.on_statistics,
+        on_local_time = callbacks.on_local_time,
     }
     UIManager:show(view)
     return view
