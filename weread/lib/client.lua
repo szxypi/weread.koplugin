@@ -4,6 +4,8 @@ local socketutil = require("socketutil")
 local http = require("socket.http")
 local Cookie = require("weread.lib.cookie")
 local WeRead = require("weread.lib.protocol")
+local MockEnvironment = require("weread.lib.mock_environment")
+local ServicePolicy = require("weread.lib.service_policy")
 
 local ok_json, json = pcall(require, "json")
 if not ok_json then
@@ -138,15 +140,6 @@ local function merge_req_opts(default_opts, user_opts)
     return result
 end
 
-local function is_weread_url(url)
-    local authority = tostring(url or ""):match("^https?://([^/]+)")
-    if not authority then
-        return false
-    end
-    local host = authority:lower():gsub(":%d+$", "")
-    return host == "weread.qq.com" or host:sub(-#".weread.qq.com") == ".weread.qq.com"
-end
-
 local function absolute_url(base_url, location)
     if type(location) ~= "string" or location == "" then
         return nil
@@ -229,24 +222,10 @@ function Client:decode_http_json(text, context)
     return data
 end
 
-function Client:request(opts)
-    opts = opts or {}
+local function perform_request(opts)
     local body = opts.body
     local response
-    local headers = {
-        ["User-Agent"] = WeRead.USER_AGENT,
-        ["Accept"] = "application/json, text/plain, */*"
-    }
-    local is_handle_cookie = not opts.skip_cookie and is_weread_url(opts.url)
-
-    if is_handle_cookie then
-        local cookies = self.settings:get("cookies", {})
-        local cookie_header = Cookie.to_header(cookies)
-        if cookie_header ~= "" then
-            headers["Cookie"] = cookie_header
-        end
-    end
-
+    local headers = opts.headers
     if body then
         headers["Content-Length"] = tostring(#body)
     end
@@ -266,41 +245,22 @@ function Client:request(opts)
         sink_to_use = socketutil.table_sink(response)
     end
 
-    local req_opts = merge_req_opts({
-        method = body and "POST" or "GET",
+    -- Only transport fields constructed below enter LuaSocket. In particular,
+    -- it lets caller-supplied URL components and create override URL and TLS.
+    local req_opts = {
+        url = opts.url,
+        method = opts.method or (body and "POST" or "GET"),
         source = body and ltn12.source.string(body) or nil,
         sink = sink_to_use,
         headers = headers,
-    }, opts)
-    -- Redirects are handled explicitly by request_follow so credentials can be
-    -- rebuilt for every destination instead of being copied across origins.
-    req_opts.redirect = false
-    local diagnostic_api = req_opts.diagnostic_api
-    req_opts.diagnostic_api = nil
-    local sensitive = req_opts.sensitive == true
-    req_opts.sensitive = nil
-
-    if self.settings.mock_endpoint then
-        -- Only this plugin's requests are redirected. Never forward credentials
-        -- or let an unavailable mock fall back to the original destination.
-        req_opts.url = self.settings.mock_endpoint .. "/__proxy?url=" .. WeRead.urlencode(opts.url)
-        local mock_headers = {}
-        for key, value in pairs(req_opts.headers or {}) do
-            local name = tostring(key):lower()
-            if name == "content-type" or name == "content-length"
-                or name == "accept" or name == "user-agent" then
-                mock_headers[key] = value
-            end
-        end
-        req_opts.headers = mock_headers
-        -- LuaSocket falls back to http.PROXY for nil/false. Point this request
-        -- at the mock itself so a global Internet proxy cannot intercept it.
-        req_opts.proxy = self.settings.mock_endpoint
-        is_handle_cookie = false
-    end
+        redirect = false,
+        proxy = opts.proxy,
+    }
+    local diagnostic_api = opts.diagnostic_api
+    local sensitive = opts.sensitive == true
 
     local results = { pcall(function()
-        if tostring(req_opts.url):match("^https://") then
+        if req_opts.url == ServicePolicy.GATEWAY_URL then
             req_opts.create = function() return require("weread.lib.tls").create(req_opts.url)() end
         end
         return http.request(req_opts)
@@ -326,13 +286,6 @@ function Client:request(opts)
     end
 
     if not opts.sink then response = table.concat(response) end
-    if is_handle_cookie and opts.persist_response_cookies ~= false then
-        local set_cookie = header_value(resp_headers, "set-cookie")
-        if set_cookie then
-            self.settings:merge_set_cookie(set_cookie)
-        end
-    end
-
     local code = tonumber(raw_code)
     if sensitive and (not code or code >= 400) then
         logger.warn("Sensitive HTTP response failed:", "api=", tostring(diagnostic_api or "unknown"),
@@ -358,20 +311,69 @@ function Client:request(opts)
     return response, code, resp_headers or {}, status
 end
 
-function Client:test_mock_connection(config)
-    local endpoint, err = require("weread.lib.mock_environment").endpoint(config)
-    if not endpoint then error(err) end
-    local probe = Client:new({ get = function(_self, _key, default) return default end })
-    local text, code = probe:request({
-        url = endpoint .. "/health", proxy = endpoint, timeout = { 3, 3 }, skip_cookie = true,
+function Client:request(opts)
+    opts = opts or {}
+    local endpoint = self.settings.mock_endpoint
+    if endpoint ~= nil then
+        if not ServicePolicy.allows_legacy(self.settings) then error(ServicePolicy.BLOCKED, 0) end
+        -- Mock data is stored separately. Force both the connection host and
+        -- proxy to the validated local server, with no Internet fallback.
+        return perform_request({
+            url = endpoint .. "/__proxy?url=" .. WeRead.urlencode(opts.url),
+            method = opts.method, body = opts.body, sink = opts.sink, timeout = opts.timeout,
+            headers = {
+                ["User-Agent"] = header_value(opts.headers, "User-Agent") or WeRead.USER_AGENT,
+                ["Accept"] = header_value(opts.headers, "Accept") or "application/json, text/plain, */*",
+                ["Content-Type"] = header_value(opts.headers, "Content-Type"),
+            },
+            proxy = endpoint, sensitive = opts.sensitive, diagnostic_api = opts.diagnostic_api,
+        })
+    end
+
+    if opts.url ~= ServicePolicy.GATEWAY_URL or opts.method ~= "POST"
+        or type(opts.body) ~= "string" or #opts.body > 512 * 1024 or http.PROXY then
+        error(ServicePolicy.BLOCKED, 0)
+    end
+    local key = self.settings:get("api_key", "")
+    if not ServicePolicy.valid_api_key(key)
+        or header_value(opts.headers, "Authorization") ~= "Bearer " .. key then
+        error(ServicePolicy.BLOCKED, 0)
+    end
+    local ok, payload = pcall(self.json_decode, self, opts.body)
+    local operation = ok and ServicePolicy.allowed_operation(payload, key)
+    if not operation then error(ServicePolicy.BLOCKED, 0) end
+
+    return perform_request({
+        url = ServicePolicy.GATEWAY_URL,
+        method = "POST", body = self:json_encode(payload), sink = opts.sink, timeout = opts.timeout,
+        headers = {
+            ["User-Agent"] = "KOReader WeRead plugin",
+            ["Accept"] = "application/json",
+            ["Content-Type"] = "application/json",
+            ["Authorization"] = "Bearer " .. key,
+        },
+        sensitive = true, diagnostic_api = operation,
     })
-    if code ~= 200 or probe:json_decode(text).service ~= "weread-mock" then
+end
+
+function Client:test_mock_connection(config)
+    local endpoint, err = MockEnvironment.endpoint(config)
+    if not endpoint then error(err) end
+    local text, code = perform_request({
+        url = endpoint .. "/health", proxy = endpoint, timeout = { 3, 3 },
+        headers = { ["User-Agent"] = "KOReader WeRead plugin", ["Accept"] = "application/json" },
+    })
+    if code ~= 200 or self:json_decode(text).service ~= "weread-mock" then
         error("The address did not respond as a WeRead mock server")
     end
     return endpoint
 end
 
 function Client:request_follow(opts, max_redirects)
+    if not ServicePolicy.allows_legacy(self.settings) then
+        local text, code, headers, status = self:request(opts)
+        return text, code, headers, status, opts.url
+    end
     local request_opts = deepcopy(opts or {})
     local on_redirect = request_opts.on_redirect
     request_opts.on_redirect = nil
@@ -641,16 +643,20 @@ function Client:gateway(api_name, params)
         api_name = api_name,
         skill_version = (params and params.skill_version) or WeRead.SKILL_VERSION
     }, params)
+    if api_name == "/store/search" then
+        payload.scope = payload.scope or 10
+        payload.context = payload.context or payload.keyword
+    end
 
     local api_key = self.settings:get("api_key", "")
     if api_key == "" then
         error("WeRead API key is not configured")
     end
     local shelf_sync = api_name == "/shelf/sync"
-    return self:post_json("https://i.weread.qq.com/api/agent/gateway", payload, {
+    return self:post_json(ServicePolicy.GATEWAY_URL, payload, {
         diagnostic_api = api_name,
         skip_cookie = true,
-        sensitive = shelf_sync or nil,
+        sensitive = true,
         rate_limit_signal = shelf_sync or nil,
         headers = {
             ["Authorization"] = "Bearer " .. api_key,
@@ -779,7 +785,10 @@ function Client:get_gateway_discovery(kind, options, api_key)
     options = options or {}
     local endpoint = ({search="/store/search",recommend="/book/recommend",similar="/book/similar"})[kind]
     assert(endpoint and type(api_key)=="string" and api_key~="", "discovery/access_required")
+    local context = kind == "search" and options.keyword
+        or kind == "recommend" and "推荐书籍" or "查看相似书籍"
     local payload = {api_name=endpoint,skill_version=WeRead.SKILL_VERSION,count=20,maxIdx=options.cursor or 0,
+        context=context,
         keyword=kind=="search" and options.keyword or nil,scope=kind=="search" and 10 or nil,
         bookId=kind=="similar" and options.book_id or nil,sessionId=kind=="similar" and options.session_id or nil}
     local chunks, bytes, exceeded = {}, 0, false

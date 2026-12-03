@@ -87,6 +87,7 @@ local downloader = {
 }
 local host = {
     settings = {
+        mock_endpoint = "http://127.0.0.1:8765",
         get = function(_self, key)
             if key == "cache" then return cache end
             if key == "books" then return { book = book } end
@@ -107,6 +108,10 @@ local host = {
 for key, value in pairs(Lifecycle) do host[key] = value end
 host.detectWeReadBook = function() return nil end
 
+host.settings.mock_endpoint = nil
+expect(not host:maybePrefetchNextChapter("book") and #starts == 0,
+    "protected mode started a private chapter prefetch")
+host.settings.mock_endpoint = "http://127.0.0.1:8765"
 expect(host:maybePrefetchNextChapter("book"), "prefetch request accepted")
 expect(#starts == 1 and starts[1].chapters[1] == chapters[2],
     "only the immediate next chapter is selected")

@@ -6,6 +6,7 @@ local logger = require("weread.lib.logger").scoped("Prefetch")
 local UIManager = require("ui/uimanager")
 local PluginUtil = require("weread.lib.plugin_util")
 local ReadAccess = require("weread.lib.read_access")
+local ServicePolicy = require("weread.lib.service_policy")
 local WeRead = require("weread.lib.protocol")
 local _ = PluginUtil.tr
 local T = PluginUtil.T
@@ -325,7 +326,8 @@ function M:onReaderReady()
     local _started, _title, reason = self.read_report:on_reader_ready()
     if self.offline_time then self.offline_time:resume() end
     local time_options=self.settings:get('offline_time',{})
-    if type(time_options)=='table' and time_options.enabled==true and time_options.auto_native==true then
+    if ServicePolicy.allows_legacy(self.settings) and type(time_options)=='table'
+        and time_options.enabled==true and time_options.auto_native==true then
         local session=self._reader_session_gen;local epoch=self._native_auto_time_epoch
         UIManager:scheduleIn(.2,function()
             if self._reader_session_gen==session and self._native_auto_time_epoch==epoch and not self._weread_suspended then
@@ -556,7 +558,7 @@ function M:onShowingReader()
 end
 
 local function pump_offline_shelf_changes(host)
-    if LocalExport.in_local_resume(host) then return end
+    if LocalExport.in_local_resume(host) or not ServicePolicy.allows_legacy(host.settings) then return end
     require('weread.ui.offline_paused').check_queues(host)
 end
 
@@ -642,7 +644,8 @@ end
 
 function M:maybePrefetchNextChapter(book_id, recovered)
     local cache = self.settings:get("cache")
-    if cache.auto_prefetch_next_chapter ~= true or not book_id or LocalExport.in_local_resume(self) then
+    if not ServicePolicy.allows_legacy(self.settings) or cache.auto_prefetch_next_chapter ~= true
+        or not book_id or LocalExport.in_local_resume(self) then
         self.downloader:cancelPrefetch("prefetch_not_applicable")
         return false
     end
@@ -952,10 +955,12 @@ function M:onResume()
     if self.offline_time then self.offline_time:resume() end
     local auto_time=package.loaded['weread.lib.native_direct_time_auto']
     local time_options=self.settings:get('offline_time',{})
-    if not auto_time and type(time_options)=='table' and time_options.enabled==true and time_options.auto_native==true then
+    local legacy_allowed = ServicePolicy.allows_legacy(self.settings)
+    if legacy_allowed and not auto_time and type(time_options)=='table'
+        and time_options.enabled==true and time_options.auto_native==true then
         auto_time=require('weread.lib.native_direct_time_auto')
     end
-    if auto_time then auto_time.start(self) end
+    if legacy_allowed and auto_time then auto_time.start(self) end
     pump_offline_shelf_changes(self)
     if self.startHomeStatusTimer and self.shelf_view and self.shelf_view.home_layout then
         self:startHomeStatusTimer(self.shelf_view)
@@ -968,12 +973,17 @@ end
 
 function M:onReadingResumed()
     if self.offline_time then self.offline_time:resume() end
-    local auto_time=package.loaded['weread.lib.native_direct_time_auto'];if auto_time then auto_time.start(self) end
+    local auto_time=package.loaded['weread.lib.native_direct_time_auto']
+    if auto_time and ServicePolicy.allows_legacy(self.settings) then auto_time.start(self) end
 end
 
 function M:onNetworkConnected()
     M.cancelStartupShelfSync(self)
     if self.resumeShelfCovers then self:resumeShelfCovers() end
+    if not ServicePolicy.allows_legacy(self.settings) then
+        if self.offline_time then self.offline_time:update("network_connected", false) end
+        return
+    end
     local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.connected(self) end
     local selection=package.loaded['weread.ui.selection_thought'];if selection then selection.network_connected(self) end
     personal_action(self,'network_connected')

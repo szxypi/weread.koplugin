@@ -54,6 +54,12 @@ end
 package.preload["socket.http"] = function()
     return {
         request = function(options)
+            local fixture_url = options.url:match("^http://127%.0%.0%.1:8765/__proxy%?url=(.+)$")
+            if fixture_url then
+                options.url = fixture_url:gsub("%%(%x%x)", function(hex)
+                    return string.char(tonumber(hex, 16))
+                end)
+            end
             requests[#requests + 1] = options
             local response = table.remove(responses, 1)
             if response.raise then error(response.raise) end
@@ -88,7 +94,9 @@ end
 
 local Client = require("weread.lib.client")
 local merged_cookies = {}
+-- Exercise the legacy wire contracts only through the isolated fixture.
 local settings = {
+    mock_endpoint = "http://127.0.0.1:8765",
     get = function(_self, key, default)
         if key == "cookies" then
             return { wr_skey = "XXX-cookie-value" }
@@ -135,13 +143,11 @@ local body, code = client:request({
     timeout = { 3, 7 },
 })
 expect(body == "ok" and code == 200, "basic request result was wrong")
-expect(requests[1].headers.Cookie == "wr_skey=XXX-cookie-value",
-    "WeRead cookie was not attached")
+expect(requests[1].headers.Cookie == nil, "mock received a WeRead cookie")
 expect(timeout_calls[1][1] == 3 and timeout_calls[1][2] == 7,
     "request timeout was not applied")
 expect(reset_count == 1, "timeout was not reset after successful request")
-expect(merged_cookies[1] == "wr_ticket=new-ticket; Path=/",
-    "response cookies were not persisted")
+expect(#merged_cookies == 0, "mock response changed WeRead cookies")
 
 responses[#responses + 1] = { body = "public", code = 200 }
 client:request({ url = "https://example.com/public" })
@@ -223,6 +229,7 @@ expect(raw_response_log:find(
 
 logs = {}
 local gateway_settings = {
+    mock_endpoint = settings.mock_endpoint,
     get = function(_self, key, default)
         if key == "api_key" then return "private-api-key" end
         return default
@@ -522,9 +529,9 @@ responses[#responses+1]={code=200,body="shelf",headers={["set-cookie"]="ignored=
 expect(client:get_web_shelf({wr_skey="XXX-cookie-value"})==web_data,"Web shelf payload")
 local web_request=requests[#requests]
 expect(web_request.url=="https://weread.qq.com/web/shelf/sync" and web_request.method=="GET"
-    and web_request.headers.Cookie=="wr_skey=XXX-cookie-value" and #merged_cookies==cookie_count,
+    and web_request.headers.Cookie==nil and #merged_cookies==cookie_count,
     "Web shelf changed account cookies or request contract")
-expect(type(web_request.create)=="function","HTTPS did not install request-local TLS verification")
+expect(web_request.create==nil,"an HTTPS fixture URL changed the mock socket factory")
 for _,web_code in ipairs({302,401,403,503}) do
     responses[#responses+1]={code=web_code,body="private-shelf-response"}
     ok,err=pcall(client.get_web_shelf,client,{})
@@ -555,15 +562,15 @@ expect(client:get_shelf_display_progress("900001",{kind="web",cookies={wr_skey="
     "Web display progress response")
 local display_request=requests[#requests]
 expect(display_request.method=="GET" and display_request.url=="https://weread.qq.com/web/book/getProgress?bookId=900001"
-    and display_request.headers.Cookie=="wr_skey=XXX-display-snapshot" and display_request.headers.Authorization==nil,
-    "display read did not use captured Web cookies exclusively")
+    and display_request.headers.Cookie==nil and display_request.headers.Authorization==nil,
+    "mock display read sent credentials or changed the route")
 expect(#merged_cookies==cookie_count,"display read changed live credentials")
 local encoded_display
 client.json_encode=function(_self,data) encoded_display=data return "{}" end
 responses[#responses+1]={code=200,body="progress"}
 client:get_shelf_display_progress("900001",{kind="gateway",api_key="captured-display-key"})
 display_request=requests[#requests]
-expect(display_request.method=="POST" and display_request.headers.Authorization=="Bearer captured-display-key"
+expect(display_request.method=="POST" and display_request.headers.Authorization==nil
     and display_request.headers.Cookie==nil and encoded_display.api_name=="/book/getprogress"
     and encoded_display.bookId=="900001" and encoded_display.skill_version=="test-skill","captured gateway contract")
 for _,bad_id in ipairs({"900001&other=value","MP_WXS_test",0,false}) do
@@ -617,7 +624,7 @@ expect(client:get_shelf_display_progress('CB_SyntheticAlpha',{kind='web',cookies
     'verified CB display GET was rejected')
 display_request=requests[#requests]
 expect(display_request.method=='GET' and display_request.url=='https://weread.qq.com/web/book/getProgress?bookId=CB_SyntheticAlpha'
-    and display_request.headers.Authorization==nil and display_request.headers.Cookie=='wr_skey=XXX-display-snapshot',
+    and display_request.headers.Authorization==nil and display_request.headers.Cookie==nil,
     'CB display used another route or native authorization')
 local before_cb=#requests
 expect(not pcall(client.get_shelf_display_progress,client,'CB_SyntheticAlpha',{kind='gateway',api_key='captured-display-key'})
@@ -645,12 +652,12 @@ local metadata_request=requests[#requests]
 expect(metadata.publisher=="Synthetic publisher" and metadata.bookVersion==nil and metadata.progress==nil and metadata.psvts==nil,
     "Web metadata escaped display projection")
 expect(metadata_request.method=="GET" and metadata_request.url=="https://weread.qq.com/web/reader/900001"
-    and metadata_request.headers.Cookie=="wr_skey=XXX-metadata-snapshot" and #merged_cookies==cookie_count,
+    and metadata_request.headers.Cookie==nil and #merged_cookies==cookie_count,
     "Web metadata changed credentials or route")
 responses[#responses+1]={code=200,body="metadata"}
 metadata=client:get_display_book_metadata("900001",{kind="gateway",api_key="captured-metadata-key"})
 metadata_request=requests[#requests]
-expect(encoded_display.api_name=="/book/info" and metadata_request.headers.Authorization=="Bearer captured-metadata-key"
+expect(encoded_display.api_name=="/book/info" and metadata_request.headers.Authorization==nil
     and metadata_request.headers.Cookie==nil and metadata.title=="Synthetic metadata","captured metadata gateway contract")
 metadata_response.bookId='CB_SyntheticMetadata'
 responses[#responses+1]={code=200,body='<script>window.__INITIAL_STATE__='..metadata_state..';(function(){})();</script>'}
@@ -659,7 +666,7 @@ metadata_request=requests[#requests]
 expect(metadata.bookId=='CB_SyntheticMetadata' and metadata.bookVersion==nil and metadata.progress==nil,
     'CB Web metadata escaped its display projection')
 expect(metadata_request.method=='GET' and metadata_request.url=='https://weread.qq.com/web/reader/CB_SyntheticMetadata'
-    and metadata_request.headers.Cookie=='wr_skey=XXX-cb-metadata' and metadata_request.headers.Authorization==nil,
+    and metadata_request.headers.Cookie==nil and metadata_request.headers.Authorization==nil,
     'CB Web metadata changed route or mixed authorization')
 metadata_response.bookId='900001'
 for _,case in ipairs({{kind='web',code=401,expected='book_metadata/web_expired'},
@@ -684,14 +691,14 @@ client:get_gateway_discovery("similar",{book_id="900001",cursor=20,session_id="s
 local discovery_request=requests[#requests]
 expect(encoded_display.api_name=="/book/similar" and encoded_display.bookId=="900001" and encoded_display.maxIdx==20
     and encoded_display.count==20 and encoded_display.sessionId=="synthetic-session","gateway discovery payload")
-expect(discovery_request.headers.Authorization=="Bearer captured-discovery-key" and discovery_request.headers.Cookie==nil
+expect(discovery_request.headers.Authorization==nil and discovery_request.headers.Cookie==nil
     and #merged_cookies==cookie_count,"gateway discovery isolates credentials and ignores Set-Cookie")
 responses[#responses+1]={code=200,body="discovery",headers={["set-cookie"]="ignored=value"}}
 client:get_gateway_book_reviews('900001',3,20,123,'captured-review-key')
 local gateway_review_request=requests[#requests]
 expect(encoded_display.api_name=='/review/list' and encoded_display.bookId=='900001'
     and encoded_display.reviewListType==3 and encoded_display.count==20 and encoded_display.maxIdx==20
-    and encoded_display.synckey==123 and gateway_review_request.headers.Authorization=='Bearer captured-review-key'
+    and encoded_display.synckey==123 and gateway_review_request.headers.Authorization==nil
     and gateway_review_request.headers.Cookie==nil and #merged_cookies==cookie_count, 'gateway review transport changed')
 for _,bad in ipairs({{code=401,body='private-review'},{code=429,body='private-review'},
     {code=200,body=string.rep('x',4*1024*1024+1)},{raise='private-review-transport'}}) do
@@ -726,7 +733,7 @@ responses[#responses+1]={code=200,body="statistics",headers={["set-cookie"]="ign
 client:get_gateway_read_stats("monthly",1706716800,"captured-statistics-key")
 local statistics_request=requests[#requests]
 expect(encoded_display.api_name=="/readdata/detail" and encoded_display.mode=="monthly" and encoded_display.baseTime==1706716800
-    and statistics_request.headers.Authorization=="Bearer captured-statistics-key" and statistics_request.headers.Cookie==nil
+    and statistics_request.headers.Authorization==nil and statistics_request.headers.Cookie==nil
     and #merged_cookies==cookie_count,"isolated captured statistics gateway payload")
 for _,response in ipairs({{code=429,body="private-statistics"},{code=302,body="private-statistics"},
     {code=200,body=string.rep("x",4*1024*1024+1)},{code=200,body="broken"},{raise="private-statistics-transport"}}) do
@@ -816,4 +823,108 @@ for _,limit in ipairs({0,-1,1.5,math.huge,0/0,'invalid'}) do
 end
 responses[#responses+1]={code=200,body='legacy binary'}
 expect(client:get_binary('https://cdn.example/cover')=='legacy binary','unbounded legacy binary call changed')
+
+local Policy = require("weread.lib.service_policy")
+local fixture_key = "wrk-xxxxxxxx-fixture"
+local production = Client:new({
+    get = function(_self, name)
+        expect(name == "api_key", "protected request accessed legacy credential storage")
+        return fixture_key
+    end,
+    merge_set_cookie = function() error("protected request persisted a server cookie") end,
+})
+local function blocked(options, request)
+    local before, timeouts = #requests, #timeout_calls
+    local allowed, reason = pcall(request or production.request, production, options)
+    expect(not allowed and reason == Policy.BLOCKED and #requests == before and #timeout_calls == timeouts,
+        "blocked request reached transport or changed its timeout")
+end
+for _, url in ipairs({
+    "https://open.weixin.qq.com/connect/qrconnect",
+    "https://long.open.weixin.qq.com/connect/l/qrconnect",
+    "https://i.weread.qq.com/login/renewal",
+    "https://i.weread.qq.com/book/batchUploadProgress",
+    "https://weread.qq.com/web/login/renewal",
+    "https://weread.qq.com/web/book/read",
+    "https://weread.qq.com/web/shelf/sync",
+    "https://cos.example.net/book",
+    Policy.GATEWAY_URL .. "?extra=1",
+    Policy.GATEWAY_URL .. "/",
+    "http://i.weread.qq.com/api/agent/gateway",
+}) do
+    blocked({ url = url, method = "POST", body = "fixture",
+        headers = { Authorization = "Bearer " .. fixture_key, Cookie = "synthetic" } })
+end
+expect(not Policy.allows_legacy({ mock_endpoint = "http://weread.qq.com:80" })
+    and not Policy.allows_legacy({ mock_endpoint = "http://127.0.0.1:8765/extra" }),
+    "noncanonical endpoint enabled legacy requests")
+
+local gateway_options = {
+    url = Policy.GATEWAY_URL, method = "POST", body = "fixture-json",
+    headers = { Authorization = "Bearer " .. fixture_key },
+}
+local decoded_payload
+production.json_decode = function() return decoded_payload end
+for _, payload in ipairs({
+    {},
+    { api_name = "/book/read", skill_version = "test-skill" },
+    { api_name = "/shelf/sync", skill_version = "outdated" },
+    { api_name = "/shelf/sync", skill_version = "test-skill", vid = "900000" },
+    { api_name = "/store/search", skill_version = "test-skill", context = fixture_key, keyword = "test", scope = 10 },
+    { api_name = "/book/readreviews", skill_version = "test-skill", bookId = "900001", chapterUid = 1,
+        reviews = { { range = "1:2", deviceId = "synthetic" } } },
+}) do
+    decoded_payload = payload
+    blocked(gateway_options)
+end
+decoded_payload = { api_name = "/shelf/sync", skill_version = "test-skill" }
+production.json_encode = function(_self, payload)
+    expect(payload == decoded_payload, "gateway sent the unchecked input body")
+    return '{"api_name":"/shelf/sync","skill_version":"test-skill"}'
+end
+gateway_options.headers.Authorization = "Bearer wrk-some-other-key"
+blocked(gateway_options)
+gateway_options.headers.Authorization = "Bearer " .. fixture_key
+local socket_http = require("socket.http")
+socket_http.PROXY = "http://proxy.example.test:8765"
+blocked(gateway_options)
+socket_http.PROXY = nil
+
+gateway_options.host = "destination.example.test"
+gateway_options.port = 4433
+gateway_options.scheme = "http"
+gateway_options.uri = "/different/path"
+gateway_options.proxy = "http://proxy.example.test:8765"
+gateway_options.redirect = true
+gateway_options.source = function() return "unchecked" end
+gateway_options.create = function() error("unsafe connection factory") end
+gateway_options.headers.Cookie = "fixture-cookie"
+gateway_options.headers.Host = "override.example.test"
+gateway_options.headers.Origin = "https://weread.qq.com"
+gateway_options.headers["User-Agent"] = "fixture-client"
+gateway_options.headers.deviceId = "fixture-device"
+responses[#responses + 1] = {
+    code = 307, headers = { location = Policy.GATEWAY_URL, ["set-cookie"] = "fixture-cookie=1" },
+}
+local before_gateway_redirect = #requests
+local _, protected_code = production:request_follow(gateway_options)
+local outgoing = requests[#requests]
+expect(protected_code == 307 and #requests == before_gateway_redirect + 1 and outgoing.redirect == false,
+    "protected redirect replayed a gateway request")
+expect(outgoing.url == Policy.GATEWAY_URL and outgoing.method == "POST" and outgoing.host == nil
+    and outgoing.uri == nil and outgoing.scheme == nil and outgoing.port == nil and outgoing.proxy == nil
+    and type(outgoing.create) == "function" and outgoing.create ~= gateway_options.create,
+    "untrusted URL or TLS components entered socket options")
+expect(outgoing.headers.Authorization == "Bearer " .. fixture_key and outgoing.headers.Cookie == nil
+    and outgoing.headers.Host == nil and outgoing.headers.Origin == nil and outgoing.headers.deviceId == nil
+    and outgoing.headers["User-Agent"] == "KOReader WeRead plugin"
+    and outgoing.headers["Content-Type"] == "application/json" and outgoing.source() ~= "unchecked",
+    "protected transport sent non-Gateway credentials, a device identity, or an unchecked body")
+logs = {}
+responses[#responses + 1] = { code = 401, body = "private-gateway-response " .. fixture_key }
+production:request(gateway_options)
+local protected_log = table.concat(logs, "\n")
+expect(not protected_log:find(fixture_key, 1, true) and not protected_log:find("private-gateway-response", 1, true),
+    "protected transport leaked sensitive values in its diagnostics")
+
 print(("client_spec: %d checks"):format(checks))

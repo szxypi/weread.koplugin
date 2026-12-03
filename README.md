@@ -4,9 +4,15 @@
 
 本项目统一在 [szxypi/weread.koplugin](https://github.com/szxypi/weread.koplugin) 开发。MiuRead 作为功能迁移参考，不另行维护同名副本。
 
+## Kindle 账号保护
+
+当前开发版停用了微信扫码、Cookie 登录和墨水屏设备授权、续期。联网查询使用腾讯公开的微信读书 Skills 接口。已下载书籍和本机阅读记录可离线使用。云端正文下载、进度上报及书架和笔记写入暂停，待有适用于 Kindle 插件的正式接入方式后再恢复。旧版安装包含原登录路径，暂缓在 Kindle 上用真实账号扫码或续期。
+
+腾讯公开接口覆盖书架、搜书、书籍信息、进度查询、阅读统计等读取操作。实体 Kindle 的账号行为仍待官方接入确认。 [腾讯微信读书 Skills 文档](https://github.com/Tencent/WeChatReading/blob/main/skills/SKILL.md)
+
 ## 开发进展
 
-`main` 当前保留基础插件能力，包括微信登录、书架、书籍搜索、章节缓存、阅读进度与时长同步、划线和想法查看。
+以下为迁移功能记录。联网功能的当前可用范围见上方账号保护说明。
 
 第一阶段界面迁移在 [`feature/eink-home-shelf-store`](https://github.com/szxypi/weread.koplugin/tree/feature/eink-home-shelf-store) 分支，见 [PR #1](https://github.com/szxypi/weread.koplugin/pull/1)：
 
@@ -66,9 +72,9 @@ bash scripts/package_release.sh dist/weread.koplugin-eink-ui-dev.zip
 
 连续书架列表的墨水屏性能优化及模拟测试见[性能说明](docs/eink-performance.md)；实体 Kindle 测量仍待完成。
 
-## 登录
+## 官方 API Key
 
-在插件中使用微信扫码登录。部分功能可使用手机微信读书 App“我 → 设置 → 微信读书 Skill”中的个人 API Key；公开书目浏览不需要登录。可阅读内容取决于账号的实际权限。
+在腾讯授权页面获取个人微信读书 Skills API Key，然后进入 KOReader 的「微信读书 → 微信读书授权 → 输入接口密钥」。无需在 Kindle 上扫码。可以从同一菜单移除设备保存的 Key。 [微信读书官方授权页面](https://weread.qq.com/r/weread-skills)
 
 ## 开发与反馈
 

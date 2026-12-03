@@ -23,6 +23,7 @@ local QRLogin = require("weread.lib.qr_login")
 local ReadReport = require("weread.lib.read_report")
 local ReadtimeCoverage = require("weread.lib.readtime_coverage")
 local ReaderPosition = require("weread.lib.reader_position")
+local ServicePolicy = require("weread.lib.service_policy")
 local Settings = require("weread.lib.settings")
 local SourcePosition = require("weread.lib.source_position")
 local SourceNavigation = require("weread.lib.source_navigation")
@@ -55,6 +56,9 @@ end
 function WeReadPlugin:init()
     math.randomseed(os.time())
     self.settings = Settings:new()
+    local function legacy_connected()
+        return ServicePolicy.allows_legacy(self.settings) and self:isNetworkConnected()
+    end
     PersonalOriginal.register_reader_formats()
     local initial_document=self.ui.document
     if require('device'):isKindle() then
@@ -81,7 +85,7 @@ function WeReadPlugin:init()
                 document = document, stats = self.ui.statistics,
                 visible = visible }
         end,
-        is_online = function() return not LocalExport.in_local_resume(self) and self:isNetworkConnected() end,
+        is_online = function() return not LocalExport.in_local_resume(self) and legacy_connected() end,
     }
     local updater = Updater:new{
         settings = self.settings,
@@ -132,7 +136,9 @@ function WeReadPlugin:init()
         self.downloader:recover()
     end
     self.qr_login = QRLogin:new(self, self.client, self.settings)
-    self.native_renewal = NativeRenewal:new{ settings = self.settings, client = self.client, scheduler = UIManager }
+    if ServicePolicy.allows_legacy(self.settings) then
+        self.native_renewal = NativeRenewal:new{ settings = self.settings, client = self.client, scheduler = UIManager }
+    end
     self.native_authorization = NativeAuthorization:new(self, self.client, self.settings)
     self.shelf_membership = require('weread.lib.shelf_membership_service'):new{
         settings=self.settings,client=self.client,scheduler=UIManager}
@@ -174,9 +180,8 @@ function WeReadPlugin:init()
         end,
         -- The report tick runs on the UI loop; use the link-state check here
         -- because NetworkMgr:isOnline() does a blocking DNS lookup.
-        is_online = function()
-            return self:isNetworkConnected()
-        end,
+        is_online = legacy_connected,
+        can_report = function() return ServicePolicy.allows_legacy(self.settings) end,
     }
     self.source_recovery = require("weread.lib.source_recovery"):new{settings=self.settings,
         renew=function(options,callback) return require('weread.ui.web_renewal').run(self,options,callback) end,
@@ -198,7 +203,7 @@ function WeReadPlugin:init()
             end
         end,
         scheduler = UIManager, codec = self.client,
-        client = self.client, is_online = function() return self:isNetworkConnected() end,
+        client = self.client, is_online = legacy_connected,
         get_document = function() return self.ui and self.ui.document end,
         get_book_id = function() return self._current_weread_book_id end,
         get_account = function() return self.settings:get("account", {}).user_vid end,
@@ -275,11 +280,11 @@ function WeReadPlugin:init()
             return self:ensureChaptersLoaded(book, read_only)
         end,
         get_offline_position_context = function(book, document, path)
-            if self:isNetworkLinkAvailable() then return nil end
+            if ServicePolicy.allows_legacy(self.settings) and self:isNetworkLinkAvailable() then return nil end
             return require('weread.lib.offline_position_catalog').get(self,book,document,path)
         end,
         prepare_offline_position = function(book_id, document, done)
-            if self:isNetworkLinkAvailable() then return nil end
+            if ServicePolicy.allows_legacy(self.settings) and self:isNetworkLinkAvailable() then return nil end
             return require('weread.lib.offline_position_catalog').prepare(self,book_id,document,done)
         end,
         refresh_catalog = function(book_id, current, done)
@@ -317,6 +322,7 @@ function WeReadPlugin:init()
         end,
         is_retained_chapter = function() return self:isRetainedChapter() end,
         run_online = function(_kind, callback, run_options)
+            if not ServicePolicy.allows_legacy(self.settings) then return false end
             return self:runOnlineTask(
                 _("Sync progress"), callback, nil, run_options)
         end,
@@ -344,9 +350,7 @@ function WeReadPlugin:init()
         open_chapter = function(book, chapter)
             return self:openProgressTargetChapter(book, chapter)
         end,
-        is_online = function()
-            return self:isNetworkConnected()
-        end,
+        is_online = legacy_connected,
         is_local_resume = function() return LocalExport.in_local_resume(self) end,
         on_choice = function(context)
             return ProgressSyncDialog.show_choice(context)

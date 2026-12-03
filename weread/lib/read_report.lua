@@ -213,6 +213,7 @@ function ReadReport:new(options)
         on_source_changed = options.on_source_changed,
         on_source_confirmed = options.on_source_confirmed,
         is_online = options.is_online or function() return true end,
+        can_report = options.can_report,
         now = options.now or os.time,
         session_id = tostring({}) .. ":" .. tostring((options.now or os.time)()),
         subprocess = options.subprocess or make_subprocess_runner(),
@@ -335,6 +336,7 @@ function ReadReport:_log_skip(reason)
 end
 
 function ReadReport:maybe_start(reason)
+    if self.can_report and not self.can_report() then return false, nil, "official_access_only" end
     if self.offline_time_transfer then return false,nil,"offline_transfer" end
     local config = self:_config()
     if not config.enabled then
@@ -362,6 +364,7 @@ function ReadReport:maybe_start(reason)
 end
 
 function ReadReport:start(reason)
+    if self.can_report and not self.can_report() then return false end
     if self.offline_time_transfer then return false end
     if self.task or self.resume_after_network then
         return true
