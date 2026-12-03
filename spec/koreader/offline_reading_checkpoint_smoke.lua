@@ -7,7 +7,8 @@ return function(reader,host,stage,evidence,set_connected)
     local late_source=os.getenv('WEREAD_CHECKPOINT_LATE_SOURCE')=='1'
     local cancel_unsent=os.getenv('WEREAD_CHECKPOINT_CANCEL_UNSENT')=='1'
     local session=assert(host._native_account_location)
-    local format=session.id:sub(1,3)=='CB_' and 'imported EPUB' or 'ordinary EPUB'
+    local txt=os.getenv('WEREAD_TEST_CONTENT_FORMAT')=='txt'
+    local format=(session.id:sub(1,3)=='CB_' and 'imported ' or 'ordinary ')..(txt and 'TXT' or 'EPUB')
     local key='weread_account_locations'
     local marker=evidence..'/offline-reading-crash-ready.json'
     local function wait(predicate,deadline)
@@ -26,8 +27,9 @@ return function(reader,host,stage,evidence,set_connected)
         assert(saved.pending_upload_account==session.owner
             and Mapper.same_position(saved.pending_upload_position,expected)
             and Mapper.same_position(saved.last_local_position,expected),'offline plugin position was not retained')
-        if late_source then
+        if late_source or txt and cancel_unsent then
             local source=assert(saved.pending_upload_position.source_position,'pending position lost the original source')
+            if txt then assert(source.basis=='raw_txt_utf16','TXT checkpoint used an estimated source basis') end
             assert(SourceView.matches_point(saved.pending_upload_position.source_view,session.owner,source)
                 and source.file_id==expected.source_position.file_id
                 and source.chapter_uid==expected.source_position.chapter_uid
@@ -52,7 +54,8 @@ return function(reader,host,stage,evidence,set_connected)
         local selected
         for _,item in ipairs(positions.item_table) do
             local row=item.position
-            if row and row.book_id==session.id and row.chapter_uid==tostring(expected.chapter_uid)
+            local expected_uid=txt and expected.source_position.chapter_uid or tostring(expected.chapter_uid)
+            if row and row.book_id==session.id and row.chapter_uid==expected_uid
                 and row.checkpoint_cancel_id then
                 selected=item
                 break
@@ -89,15 +92,29 @@ return function(reader,host,stage,evidence,set_connected)
         if cancel_unsent then
             local sync=host.progress_sync
             check_cancelled(expected.position)
+            if txt then
+                local source=sync.get_source_position
+                sync.get_source_position=function() return nil end
+                sync.dirty=true
+                sync:checkpoint_for_lifecycle('save_settings')
+                check_cancelled(expected.position)
+                sync.get_source_position=source
+                wait(function()
+                    local current=sync:capture_local(true)
+                    return current and require('weread.ui.read_resume').same_position(
+                        current.source_position,expected.position.source_position)
+                end,socket.gettime()+10)
+            end
             sync:checkpoint_for_lifecycle('save_settings')
             check_cancelled(expected.position)
             local page=reader:getCurrentPage()
-            -- An imported EPUB's cover has no verified source coordinate.
+            -- The cover has no verified source coordinate.
             reader.rolling:onGotoPage(page>2 and page-1 or page+1)
             local moved
             wait(function()
                 moved=sync:capture_local(true)
-                return moved and moved.source_position and not Mapper.same_position(moved,expected.position)
+                return moved and moved.source_position and not require('weread.ui.read_resume').same_position(
+                    moved.source_position,expected.position.source_position)
             end,socket.gettime()+10)
             assert(sync:checkpoint_local('timed_reading'))
             check_position(moved)
@@ -182,6 +199,13 @@ return function(reader,host,stage,evidence,set_connected)
     reader.rolling:onGotoPage(old_page);reader.rolling:onGotoPage(new_page)
     assert(session.checkpoint_task==task and map_point()==prior,'rapid turns wrote or deferred the pending checkpoint')
     local point=assert(host.progress_sync:capture_local(true))
+    if txt and cancel_unsent then
+        wait(function()
+            point=host.progress_sync:capture_local(true)
+            return point and point.source_position and point.source_position.basis=='raw_txt_utf16'
+                and SourceView.matches_point(point.source_view,session.owner,point.source_position)
+        end,started+10)
+    end
     wait(function() return attempts>0 end,started+80)
     local first_saved=assert(map_point())
     assert(attempts==1 and session.checkpoint_task==task and first_saved~=prior

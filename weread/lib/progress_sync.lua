@@ -1301,10 +1301,11 @@ function ProgressSync:_upload_snapshot(position, reason, show_result, close_toke
     if OfflineIntent.supports_book(book_id) and self.settings.patch_reading_state then
         local saved=self.get_book(book_id) or {}
         baseline=self:capture_cloud_choice(book_id,saved)
-        local cancelled=OfflineIntent.cancelled(saved,book_id,position)
+        local cancelled,awaiting_source=OfflineIntent.cancelled(saved,book_id,position)
+        if awaiting_source then return false end
         if cancelled then
             if not show_result or cancelled.id~=cancelled_choice
-                or reason~='explicit_local_choice' and not cb_first then
+                or reason~='explicit_local_choice' and not initial_remote then
                 return false
             end
             intent_patch.cancelled_local_position=false
@@ -1785,7 +1786,7 @@ function ProgressSync:_resolve_initial(local_position,remote,context,options)
         or not cb_initial and source.basis~='raw_txt_utf16' then
         self.notify('pull_failed',{error='progress_no_chapter'});return
     end
-    local cancelled=cb_initial and OfflineIntent.cancelled(self.get_book(context.book_id) or {},context.book_id,local_position)
+    local cancelled=OfflineIntent.cancelled(self.get_book(context.book_id) or {},context.book_id,local_position)
     local document,marker=self.get_document(),self:_recovery_marker()
     self:_offer_choice({book_title=context.book.title or context.book_id,local_position=copy(local_position),
         remote_position=copy(remote),initialize_cloud=true,
@@ -2463,24 +2464,26 @@ function ProgressSync:_checkpoint_position(position,reason,source_position,openi
         local own_pending=saved.pending_upload_account==account and type(saved.pending_upload_position)=='table'
         local scoped=OfflineIntent.supports_book(position.book_id) and self.settings.patch_reading_state
             and self.settings.account_state_scope and self.settings:account_state_scope()==account
-        suppress_pending=OfflineIntent.cancelled(saved,position.book_id,position)~=nil
+        local cancelled,awaiting_source=OfflineIntent.cancelled(saved,position.book_id,position)
+        local queued=OfflineIntent.queued(saved,position.book_id,account)
+        awaiting_source=awaiting_source or queued and queued.page.source.basis=='raw_txt_utf16' and not position.source_position
+        suppress_pending=cancelled~=nil
         -- Reconnecting on the same page must not recreate a missing pending
         -- position or claim one belonging to another account.
-        if not suppress_pending and (reason~='network_connected' or own_pending
+        if not suppress_pending and not awaiting_source and (reason~='network_connected' or own_pending
             or not ProgressReadback.same_intent(saved.last_local_position,position)) then
             patch.pending_upload_position = position
             patch.pending_upload_reason = saved.pending_upload_account==account and saved.pending_upload_reason=="upload_readback_unconfirmed"
                 and "upload_readback_unconfirmed" or reason or "local_checkpoint"
             patch.pending_upload_account = account
-            local queued=OfflineIntent.queued(saved,position.book_id,account)
-            if queued and OfflineIntent.same(saved.pending_upload_position,position) then
+            if queued and OfflineIntent.same_page(queued,position.book_id,position,account) then
                 patch.unsent_local_position=queued
                 patch.pending_upload_reason=queued.reason
             elseif scoped and self.source_dispatch
                 and not self.is_online() and not self.uploading and not saved.source_dispatch
                 and (not saved.pending_upload_position or queued)
-                and OfflineIntent.moved(position.book_id,saved.last_local_position,position) then
-                patch.unsent_local_position=OfflineIntent.create(position.book_id,position,OfflineIntent.REASON)
+                and OfflineIntent.moved(position.book_id,saved,position,queued) then
+                patch.unsent_local_position=OfflineIntent.create(position.book_id,position,OfflineIntent.REASON,account)
                 if patch.unsent_local_position then patch.pending_upload_reason=patch.unsent_local_position.reason end
             end
         end
@@ -2730,9 +2733,9 @@ function ProgressSync:position_for_report(book_id)
     if not position then
         return nil, reason or "position_unavailable", true
     end
-    if OfflineIntent.supports_book(tostring(book_id)) and OfflineIntent.cancelled(self.get_book(tostring(book_id)) or {},
-        tostring(book_id),position) then
-        return nil,"progress_unverified",true
+    if OfflineIntent.supports_book(tostring(book_id)) then
+        local cancelled,awaiting_source=OfflineIntent.cancelled(self.get_book(tostring(book_id)) or {},tostring(book_id),position)
+        if cancelled or awaiting_source then return nil,'progress_unverified',true end
     end
     if self.local_position
         and not PositionMapper.same_position(position, self.local_position) then

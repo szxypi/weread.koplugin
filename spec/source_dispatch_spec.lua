@@ -110,11 +110,20 @@ expect(competitor:finish(competing,{enter_attempted=false,report_attempted=false
 race=function() epoch=epoch+1 end
 expect(not begin() and not journal:pending('900001'),'a same-account login changed during reservation')
 local OfflineIntent=require('weread.lib.offline_position_intent')
-for _,book_id in ipairs({'900001',imported.book_id}) do
-    local source=copy(point);source.book_id=book_id
+for _,fixture in ipairs({point,{book_id=imported.book_id,basis=point.basis},imported}) do
+    local book_id=fixture.book_id
+    local source=copy(point);source.book_id,source.basis=book_id,fixture.basis
     local position=copy(wire);position.book_id=book_id;position.source_position=copy(source)
     local saved=values.books[book_id]
-    local intent=assert(OfflineIntent.create(book_id,position,OfflineIntent.REASON))
+    local account=journal:_account()
+    if source.basis=='raw_txt_utf16' then
+        expect(not OfflineIntent.create(book_id,position,OfflineIntent.REASON,account),'estimated TXT was cancellable')
+        position.source_view=assert(require('weread.lib.source_view').capture({page=5,pos=130,view_mode='page',
+            xpointer='raw-text-fixture',rendering_hash=1234,pages=20,height=2000,viewport_height=800},account,source))
+        expect(not OfflineIntent.create(book_id,position,OfflineIntent.REASON,string.rep('1',20)),
+            'a TXT viewport was usable in the wrong account')
+    end
+    local intent=assert(OfflineIntent.create(book_id,position,OfflineIntent.REASON,account))
     for _,kind in ipairs({'position','time'}) do
         saved.unsent_local_position=intent
         race=function()

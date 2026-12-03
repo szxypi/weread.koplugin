@@ -2,6 +2,8 @@
 -- exact pending snapshot was saved before any dispatch could claim it.
 local Access=require('weread.lib.read_access')
 local Readback=require('weread.lib.progress_readback')
+local Source=require('weread.lib.position_source')
+local SourceView=require('weread.lib.source_view')
 local M={REASON='offline_position_unsent'}
 
 function M.ordinary(id)
@@ -17,7 +19,7 @@ local function hex(value,length)
 end
 
 local function source_point(id,value)
-    if type(value)~='table' or value.book_id~=id or value.basis~='filtered_xhtml_utf16'
+    if type(value)~='table' or value.book_id~=id or not Source.is_coordinate_basis(value.basis)
         or value.upload_verified~=false or type(value.chapter_uid)~='string'
         or not value.chapter_uid:match('^[1-9]%d*$') or type(value.chapter_offset)~='number'
         or value.chapter_offset<0 or value.chapter_offset>2147483647 or value.chapter_offset%1~=0
@@ -25,7 +27,10 @@ local function source_point(id,value)
         or type(value.book_version)~='number' or value.book_version<0 or value.book_version%1~=0
         or type(value.render_path)~='string' or #value.render_path==0 or #value.render_path>1024
         or value.render_path:find('[%z%c]') then return end
-    return {chapter_uid=value.chapter_uid,chapter_offset=value.chapter_offset,raw_sha256=value.raw_sha256,
+    -- Older XHTML intents have no basis field. Keep their stored shape.
+    local basis=value.basis=='raw_txt_utf16' and value.basis or nil
+    if basis and value.chapter_offset>Source.MAX_BYTES*8 then return end
+    return {chapter_uid=value.chapter_uid,chapter_offset=value.chapter_offset,raw_sha256=value.raw_sha256,basis=basis,
         file_id=value.file_id,book_version=value.book_version,render_path=value.render_path}
 end
 
@@ -38,28 +43,40 @@ local function same(a,b)
 end
 M.same=same
 
-local function page(id,position)
+local function page(id,position,account)
     if not M.supports_book(id) then return end
     local wire=Readback.expected(id,position)
     local source=type(position)=='table' and source_point(id,position.source_position)
-    if source and wire then
+    if source and wire and (not source.basis or SourceView.matches_point(position.source_view,account,position.source_position)) then
         return {wire=wire,source=source,percent=position.percent}
     end
 end
 
-function M.moved(id,previous,position)
-    -- Imported XHTML can move within a single estimated wire position.
-    local a=not M.ordinary(id) and type(previous)=='table' and source_point(id,previous.source_position)
-    local b=a and type(position)=='table' and source_point(id,position.source_position)
-    if b then
-        return a.chapter_uid~=b.chapter_uid or a.raw_sha256~=b.raw_sha256
+local function cancellation(state)
+    local intent=state.cancelled_local_position
+    if type(intent)=='table' and hex(intent.id,32) and type(intent.page)=='table' then return intent end
+end
+
+function M.moved(id,state,position,queued)
+    local previous=state.last_local_position
+    local b=type(position)=='table' and source_point(id,position.source_position)
+    local a=type(previous)=='table' and source_point(id,previous.source_position)
+    if not a and b and b.basis then
+        -- A provisional save after reopening may not yet have source data.
+        local intent=queued or cancellation(state)
+        local saved=intent and intent.page.source
+        if type(saved)=='table' and saved.basis==b.basis then a=saved end
+    end
+    -- TXT and imported XHTML can move within a single estimated wire position.
+    if a and b and (not M.ordinary(id) or a.basis or b.basis) then
+        return a.basis~=b.basis or a.chapter_uid~=b.chapter_uid or a.raw_sha256~=b.raw_sha256
             or a.chapter_offset~=b.chapter_offset
     end
     return not Readback.same_wire_position(previous,position)
 end
 
-function M.create(id,position,reason)
-    local point=page(id,position)
+function M.create(id,position,reason,account)
+    local point=page(id,position,account)
     if not point or reason~=M.REASON then return end
     local file=io.open('/dev/urandom','rb')
     if not file then return end
@@ -70,24 +87,33 @@ function M.create(id,position,reason)
     end
 end
 
+function M.same_page(intent,id,position,account)
+    local point=page(id,position,account)
+    return point~=nil and same(intent.page,point)
+end
+
 function M.queued(state,id,account)
     local intent=state.unsent_local_position
     if not account or state.pending_upload_account~=account or state.source_dispatch
         or type(intent)~='table' or not hex(intent.id,32) or intent.reason~=M.REASON
         or intent.reason~=state.pending_upload_reason then return end
-    local point=page(id,state.pending_upload_position)
-    if point and same(intent.page,point) then return intent end
+    if M.same_page(intent,id,state.pending_upload_position,account) then return intent end
 end
 
 function M.cancelled(state,id,position,source)
     if not M.supports_book(id) then return end
-    local intent=state.cancelled_local_position
-    if type(intent)~='table' or not hex(intent.id,32) or type(intent.page)~='table' then return end
+    local intent=cancellation(state)
+    if not intent then return end
     local saved=intent.page
-    local wire=Readback.expected(id,position)
     source=source or (type(position)=='table' and position.source_position)
-    if type(source)=='table' and source.basis=='raw_txt_utf16' then return end
     local original=source_point(id,source)
+    if type(saved.source)=='table' and saved.source.basis=='raw_txt_utf16' then
+        -- No estimated coordinate can establish whether this is a new TXT page.
+        if not original then return nil,true end
+        if same(saved.source,original) then return intent end
+        return
+    end
+    if type(source)=='table' and source.basis=='raw_txt_utf16' then return end
     if original and type(saved.source)=='table' then
         if saved.source.chapter_uid==original.chapter_uid and saved.source.raw_sha256==original.raw_sha256 then
             if saved.source.chapter_offset==original.chapter_offset then return intent end
@@ -95,6 +121,7 @@ function M.cancelled(state,id,position,source)
         end
         if not M.ordinary(id) then return end
     end
+    local wire=Readback.expected(id,position)
     if wire and same(saved.wire,wire) then return intent end
 end
 

@@ -148,7 +148,12 @@ local function standard(settings,account,rows,titles)
                     if local_position.kind=='pending' then
                         local_position.resume_stamp=saved_target(book,id,account)
                         local intent=OfflineIntent.queued(book,id,account)
-                        if intent then local_position.checkpoint_cancel_id=intent.id end
+                        if intent then
+                            local_position.checkpoint_cancel_id=intent.id
+                            if intent.page.source.basis=='raw_txt_utf16' then
+                                local_position.chapter_uid=intent.page.source.chapter_uid
+                            end
+                        end
                     end
                     rows[#rows+1]=local_position
                 elseif local_owner==account and book.pending_upload_position then failed=true end

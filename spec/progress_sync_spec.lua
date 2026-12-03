@@ -4294,8 +4294,7 @@ test('offline EPUB cancellation is durable across same-page checkpoints and back
     eq(#f.uploads,1,'explicit same-page sync did not reach the sender')
 end)
 
-local function cb_checkpoint_fixture(cloud_state)
-    local f=cloud_state=='unstarted' and cb_first_fixture() or cb_manual_fixture()
+local function prepare_checkpoint_fixture(f)
     local id,sync=f.source.book_id,f.sync
     f.values.account.user_vid='900000'
     local account=sync:_account_key()
@@ -4322,6 +4321,10 @@ local function cb_checkpoint_fixture(cloud_state)
             function() return true end)
     end
     return f,saved
+end
+
+local function cb_checkpoint_fixture(cloud_state)
+    return prepare_checkpoint_fixture(cloud_state=='unstarted' and cb_first_fixture() or cb_manual_fixture())
 end
 
 test('imported EPUB cancellation stays local and rejects stale, legacy and non-EPUB intent',function()
@@ -4373,13 +4376,124 @@ test('imported EPUB cancellation stays local and rejects stale, legacy and non-E
     sync:on_source_position_changed('ready',f.source)
     sync:checkpoint_local('suspend')
     eq(saved.pending_upload_position.source_position.basis,'raw_txt_utf16','TXT checkpoint was lost')
-    eq(saved.unsent_local_position,nil,'TXT checkpoint gained EPUB cancellation proof')
+    eq(saved.unsent_local_position,nil,'TXT checkpoint without source-view proof gained cancellation authority')
     eq(f:cancel_checkpoint(next_token),'changed')
     f.source.basis='filtered_xhtml_utf16';f.source.chapter_offset=154;f.document.page=27
     sync:on_source_position_changed('ready',f.source)
     sync:checkpoint_local('suspend')
     eq(saved.pending_upload_position.source_position.basis,'filtered_xhtml_utf16','checkpoint did not advance')
     eq(saved.unsent_local_position,nil,'a legacy checkpoint acquired cancellation authority')
+end)
+
+local function raw_checkpoint_fixture(imported)
+    local f,saved
+    if imported then f,saved=cb_checkpoint_fixture()
+    else f,saved=prepare_checkpoint_fixture(first_fixture());f.sync.source_dispatch={pending=function() return false end} end
+    f.source.basis='raw_txt_utf16'
+    f.document.getXPointer=function(doc) return 'raw-view-'..doc.page end
+    f.document.getCurrentPos=function(doc) return doc.page*50 end
+    f.document.getDocumentRenderingHash=function() return 1234 end
+    f.document.info={doc_height=8000}
+    f.sync.get_viewport_height=function() return 800 end
+    f.sync:on_source_position_changed('ready',f.source)
+    assert(f.sync:checkpoint_local('offline_open'))
+    f.document.page=26;f.source.chapter_offset=151
+    f.sync:on_page_update()
+    local position=assert(f.sync:checkpoint_local('suspend'))
+    assert(require('weread.lib.source_view').matches_point(position.source_view,f.sync:_account_key(),position.source_position))
+    return f,saved,position
+end
+
+test('TXT intent stays unsent only with exact account-bound viewport proof',function()
+    for _,imported in ipairs({false,true}) do
+        local f,saved,position=raw_checkpoint_fixture(imported)
+        local sync,id=f.sync,f.source.book_id
+        local token=assert(saved.unsent_local_position,'raw TXT movement did not queue an intent').id
+        sync.now=function() return position.captured_at+1 end
+        sync:checkpoint_local('document_close')
+        eq(saved.unsent_local_position.id,token,'capturing the same page again invalidated the unsent proof')
+        local read_source=sync.get_source_position
+        sync.get_source_position=function() return nil end
+        sync:checkpoint_local('save_settings')
+        eq(saved.unsent_local_position.id,token,'a provisional local save erased the previously confirmed unsent point')
+        eq(saved.pending_upload_position.source_position.chapter_offset,151)
+        sync.get_source_position=read_source
+        sync:checkpoint_local('save_settings')
+        local proof=saved.pending_upload_position.source_view
+        saved.pending_upload_position.source_view=nil
+        eq(f:cancel_checkpoint(token),'changed','cancellation accepted a raw point without a verified viewport')
+        saved.pending_upload_position.source_view=proof
+        saved.source_dispatch={account=sync:_account_key()}
+        eq(f:cancel_checkpoint(token),'changed','cancellation erased an existing dispatch')
+        eq(saved.source_dispatch.account,sync:_account_key())
+        saved.source_dispatch=nil
+        eq(f:cancel_checkpoint(token),'cancelled')
+        eq(saved.last_local_position.source_position.chapter_offset,151)
+        eq(saved.pending_upload_position,nil)
+
+        sync.get_source_position=function() return nil end
+        sync.dirty=true
+        local provisional=assert(sync:checkpoint_local('save_settings'))
+        eq(saved.pending_upload_position,nil,'unresolved source requeued the cancelled point')
+        f.online=true
+        eq(sync:_upload_snapshot(provisional,'interval',false),false,'an estimated position reached upload')
+        sync.verified=true
+        if imported then sync.remote_position=assert(sync:_fetch_remote(id,chapters)) end
+        sync.checkpoint_account=sync:_account_key()
+        eq(sync:position_for_report(id),nil,'an estimated cancelled position reached the time reporter')
+        sync.get_source_position=read_source
+        eq(sync:position_for_report(id),nil,'a cancelled TXT position reached the time reporter')
+        eq(sync:_upload_snapshot(position,'explicit_local_choice',true),false,'an old choice reached upload')
+        f.online=false
+
+        -- The next raw character can be distinct even at the same coarse page position.
+        f.source.chapter_offset=152
+        sync:on_source_position_changed('ready',f.source)
+        local moved=assert(sync:checkpoint_local('suspend'))
+        eq(require('weread.lib.progress_readback').same_wire_position(position,moved),true)
+        local advanced=assert(saved.unsent_local_position,'a new raw point did not queue a new intent')
+        eq(advanced.page.source.chapter_offset,152)
+        eq(advanced.id~=token,true)
+        eq(f:cancel_checkpoint(token),'changed','an old menu erased the advanced raw position')
+    end
+end)
+
+test('cancelled ordinary TXT first sync requires a new explicit comparison',function()
+    local f,saved=raw_checkpoint_fixture(false)
+    local token=assert(saved.unsent_local_position).id
+    f.online=true
+    assert(f.sync:sync_now());f.drain()
+    local before=assert(f.choices[1])
+    eq(before.initialize_cloud,true)
+    eq(f:cancel_checkpoint(token),'cancelled')
+    before.initialize();eq(f.prepared,nil,'old first-sync choice prepared a TXT write')
+    assert(f.sync:sync_now());f.drain()
+    local after=assert(f.choices[2])
+    after.initialize()
+    eq(type(f.prepared),'function','fresh first-sync choice could not prepare native TXT sync')
+    eq(f.intent.source_position.chapter_offset,151)
+    eq(saved.cancelled_local_position,nil)
+    eq(saved.unsent_local_position,nil)
+    eq(#f.uploads,0,'first-sync preparation dispatched outside the native service')
+end)
+
+test('cancelled imported TXT can sync only after a fresh explicit local choice',function()
+    local f,saved=raw_checkpoint_fixture(true)
+    local token=assert(saved.unsent_local_position).id
+    f.online=true
+    assert(f.sync:sync_now());f.drain()
+    local before=assert(f.choices[1])
+    eq(f:cancel_checkpoint(token),'cancelled')
+    before.keep_local();eq(f.prepares,0,'old choice prepared a TXT write')
+    assert(f.sync:sync_now());f.drain()
+    assert(f.choices[2]).keep_local()
+    local position={book_id=f.source.book_id,chapter_uid='22',chapter_idx=2,
+        chapter_offset=f.source.chapter_offset,percent=f.intent.percent,summary='synthetic raw text'}
+    f.ready({position=position,source_position=f.source,basis=f.source.basis,
+        transport='cb_web_position',is_current=function() return true end})
+    eq(#f.uploads,1,'fresh choice did not reach the journaled imported TXT sender')
+    eq(saved.cancelled_local_position,nil)
+    eq(saved.pending_upload_position,nil)
 end)
 
 test('only a fresh manual choice can retry a cancelled imported EPUB point',function()
