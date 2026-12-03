@@ -150,46 +150,70 @@ local function registered_path(host,account,value)
         and require('libs/libkoreader-lfs').symlinkattributes(value.path,'mode')=='file'
 end
 
-local function resolve(host,account,row)
-    local saved=Pending.resume_position(host,account,row)
-    local book=saved and saved_book(host,account,saved.book_id)
-    if not book then return end
+local function source_copy(path,saved)
+    if type(path)~='string' or #path>4096 or path:find('[%z%c]')
+        or not path:lower():match('%.epub$') and not path:match('%.epub%.pending$') then return end
     local lfs=require('libs/libkoreader-lfs')
     local Archive=require('weread.lib.source_archive')
     local Identity=require('weread.lib.book_file_identity')
     local Source=require('weread.lib.position_source')
-    local Worker=require('weread.lib.source_position_worker')
-    local uid_metadata=Source.meta_path(saved.chapter_uid)
-    local fields={[Identity.PATH]=Identity.MAX_BYTES,[uid_metadata]=Source.MAX_META_BYTES}
-    local function prepare(copy)
-        if not Archive.epub_container_readable(copy.path) then return end
-        local target={}
-        for key,value in pairs(saved) do target[key]=value end
-        target.file_id,target.render_path=copy.record.file_id,copy.record.render_path
-        local result=Worker.prepare_target({file=copy.path,book_id=target.book_id,chapter_uid=target.chapter_uid,
-            render_path=target.render_path,identity=copy.identity,metadata=copy.metadata,target=target})
-        if result.position and copy.stamp==Open.stamp(copy.path) then
-            return {path=copy.path,stamp=copy.stamp,saved=saved,position=target,metadata=copy.metadata}
-        end
+    local stamp=lfs.symlinkattributes(path,'mode')=='file' and Open.stamp(path)
+    local member=Source.meta_path(saved.chapter_uid)
+    local members=stamp and Archive.read(path,{[Identity.PATH]=Identity.MAX_BYTES,[member]=Source.MAX_META_BYTES})
+    local identity=members and Identity.decode(members[Identity.PATH])
+    local record=identity and Source.decode_metadata(members[member])
+    if not record or identity.book_id~=saved.book_id or identity.book_version~=saved.book_version
+        or record.file_id~=identity.file_id or record.book_version~=identity.book_version
+        or record.book_id~=saved.book_id or record.chapter_uid~=saved.chapter_uid
+        or record.raw_sha256~=saved.raw_sha256 or Source.coordinate_basis(record.format)~=saved.basis then return end
+    if identity.file_id==saved.file_id then
+        if record.render_path~=saved.render_path then return end
+    elseif not Identity.has_text_digest(members[Identity.PATH]) then return end
+    return {path=path,stamp=stamp,identity=identity,record=record,metadata=members[member]}
+end
+
+local function prepare_copy(copy,saved,locate)
+    if not require('weread.lib.source_archive').epub_container_readable(copy.path) then return end
+    local target={}
+    for key,value in pairs(saved) do target[key]=value end
+    target.file_id,target.render_path=copy.record.file_id,copy.record.render_path
+    local result=require('weread.lib.source_position_worker').prepare_target({file=copy.path,
+        book_id=target.book_id,chapter_uid=target.chapter_uid,render_path=target.render_path,
+        identity=copy.identity,metadata=copy.metadata,target=target})
+    if result.position and (not locate or locate(copy,target,result.anchor)) and copy.stamp==Open.stamp(copy.path) then
+        return {path=copy.path,stamp=copy.stamp,saved=saved,position=target,metadata=copy.metadata}
     end
+end
+
+local function locate_staged(copy,target,anchor)
+    -- Test the exact text against an independent CRE view before publishing the
+    -- checkpoint. This does not load a KOReader sidecar or leave the reader.
+    local cre=require('document/credocument')
+    local probe=require('document/documentregistry'):openDocument(copy.path,cre)
+    if not probe then return false end
+    local ok,found=pcall(function()
+        if not probe:loadDocument() then return false end
+        probe:render()
+        local dom=require('weread.lib.source_dom').open_prepared(probe,target.book_id,copy.metadata)
+        local point=dom and dom:locate_anchor(anchor)
+        return point and point.co==target.chapter_offset and point.file_id==target.file_id
+            and exact_pointer(probe,point.xpointer)
+    end)
+    pcall(probe.close,probe)
+    return ok and found==true
+end
+
+local function resolve(host,account,saved,book)
     local seen,alternates={},{}
     for _,path in ipairs(saved_paths(book,saved.chapter_uid)) do
-        if type(path)=='string' and #path<=4096 and not path:find('[%z%c]')
-            and path:lower():match('%.epub$') and not seen[path] then
+        if type(path)=='string' and path:lower():match('%.epub$') and not seen[path] then
             seen[path]=true
-            local stamp=lfs.symlinkattributes(path,'mode')=='file' and Open.stamp(path)
-            local members=stamp and Archive.read(path,fields)
-            local identity=members and Identity.decode(members[Identity.PATH])
-            local record=identity and Source.decode_metadata(members[uid_metadata])
-            if record and identity.book_id==saved.book_id and identity.book_version==saved.book_version
-                and record.file_id==identity.file_id and record.book_version==identity.book_version
-                and record.book_id==saved.book_id and record.chapter_uid==saved.chapter_uid
-                and record.raw_sha256==saved.raw_sha256 and Source.coordinate_basis(record.format)==saved.basis then
-                local copy={path=path,stamp=stamp,identity=identity,record=record,metadata=members[uid_metadata]}
-                if identity.file_id==saved.file_id then
-                    local result=record.render_path==saved.render_path and prepare(copy)
+            local copy=source_copy(path,saved)
+            if copy then
+                if copy.identity.file_id==saved.file_id then
+                    local result=prepare_copy(copy,saved)
                     if result then return result end
-                elseif Identity.has_text_digest(members[Identity.PATH]) then
+                else
                     alternates[#alternates+1]=copy
                 end
             end
@@ -208,7 +232,7 @@ local function resolve(host,account,row)
                 or proof.kind=='single' and proof.uid==saved.chapter_uid and 'chapter'
             if item and (proof.kind=='single' or proof.items[item]) and proof.file_id==copy.identity.file_id
                 and proof.rendered_paths[item]==copy.record.render_path then
-                local result=prepare(copy)
+                local result=prepare_copy(copy,saved)
                 if result then return result end
             end
         end
@@ -237,11 +261,10 @@ function M.open(host,owner,account,row,current)
     if type(row)=='table' and row.kind=='reminder' then
         return open_reminder(host,owner,row,scope,active,scope_current,changed)
     end
-    return Open.start(host,owner,active,function()
-        return resolve(host,account,row)
-    end,function(value)
+    local function open_copy(value)
         if type(value)~='table' or type(value.saved)~='table' or type(value.position)~='table'
             or type(value.stamp)~='string' or Open.stamp(value.path)~=value.stamp
+            or document and document.file==value.path and not Open.active_file_stamp(host,value.path)
             or not registered_path(host,account,value)
             or not Resume.same_position(Pending.resume_position(host,account,row),value.saved) then return changed() end
         local point=value.position
@@ -252,7 +275,8 @@ function M.open(host,owner,account,row,current)
                 or not scope_current(next_host) then return end
             local snapshot=require('weread.lib.position_source').document_metadata(opened_document,
                 point.book_id,point.chapter_uid,point.render_path)
-            if not Open.matches_opened_file(value.path,value.stamp) or not registered_path(next_host,account,value)
+            if not Open.active_file_stamp(next_host,value.path)
+                or not Open.matches_opened_file(value.path,value.stamp) or not registered_path(next_host,account,value)
                 or not snapshot or snapshot.identity.file_id~=point.file_id or snapshot.metadata~=value.metadata
                 or not Resume.same_position(Pending.resume_position(next_host,account,row),value.saved) then
                 next_host:showInfo(_('The saved offline position changed. Please open it again.'))
@@ -266,6 +290,40 @@ function M.open(host,owner,account,row,current)
         end
         if document and document.file==value.path then return landed(reader) end
         return reopen(host,value.path,landed,row.book_id)
+    end
+    return Open.start(host,owner,active,function()
+        local saved=Pending.resume_position(host,account,row)
+        local book=saved and saved_book(host,account,saved.book_id)
+        if not book then return end
+        local copy=resolve(host,account,saved,book)
+        if copy then return copy end
+        local checkpoint=require('weread.ui.checkpoint_reading')
+        if not checkpoint.has_workspace(host,book) then return end
+        local candidates=checkpoint.find(host,saved.book_id,saved.chapter_uid,scope,active,saved.book_version)
+        if candidates then return {saved=saved,candidates=candidates} end
+    end,function(value)
+        if not value or not value.candidates then return open_copy(value) end
+        local saved=value.saved
+        local function position_current()
+            return Resume.same_position(Pending.resume_position(host,account,row),saved)
+        end
+        if not position_current() then return changed() end
+        return require('weread.ui.checkpoint_reading').open(host,{book_id=saved.book_id},
+            saved.chapter_uid,value.candidates,active,{
+                owner=owner,expected_version=saved.book_version,preserve_catalog=true,check_catalog=position_current,
+                on_unavailable=changed,
+                bind=function(path)
+                    local copy=source_copy(path,saved)
+                    return copy and prepare_copy(copy,saved,locate_staged)
+                end,
+                on_ready=function(path,bound)
+                    -- Publication renames the same inode, which can change ctime.
+                    local stamp=Open.stamp(path)
+                    if not bound or not stamp or not Open.matches_opened_file(path,bound.stamp) then return changed() end
+                    bound.path,bound.stamp=path,stamp
+                    return open_copy(bound)
+                end,
+            })
     end,{max_bytes=65536})
 end
 

@@ -684,6 +684,128 @@ local ok,reason=pcall(function()
         expect(settings:patch_reading_state(id,{pending_upload_position=saved}))
         report[report_field]=true
     end
+    local function verify_paused_resume(id,uid,kind,report_field)
+        report.phase='resuming_paused_download_'..kind
+        local settings=plugin.settings
+        local Reader=require('apps/reader/readerui')
+        local Content=require('weread.lib.content')
+        local Source=require('weread.lib.position_source')
+        local Resume=require('weread.ui.read_resume')
+        local Readback=require('weread.lib.progress_readback')
+        local Plan=require('weread.lib.native_direct_batch_plan')
+        local scope=assert(settings:get_auth_scope())
+        local function live() return settings:auth_scope_matches(scope) end
+        local store=Plan:new(plugin.library_db,scope,kind)
+        local book=assert(settings:get_book(id))
+        local pending=assert(book.pending_upload_position)
+        local version=pending.source_position.book_version
+        local original=assert(book.cached_chapters[uid])
+        local raw=assert(require('weread.lib.cached_book_search').snapshot(original,id,uid)).record.raw
+        local chapter=assert(Content.load_catalog_cache(plugin.client,settings,book))[1]
+        local parts={chapter}
+        if kind=='standard' then
+            parts[2]={chapterUid='99',chapterIdx=3,title='尚未下载',wordCount=300}
+        end
+        local dir=Content.book_resolved_dir(settings,id,book)
+        local lease=assert(require('weread.lib.book_operation').prepare(dir))
+        local catalog=assert(Plan.standard_catalog(id,version,parts))
+        local plan=assert(store:begin(catalog,nil,nil,live,store:catalogSlot(catalog)))
+        local selection=kind=='selected'
+            and require('weread.lib.crypto').sha256_hex(store.account..':'..plan.digest)
+        local workspace=assert(Content.open_full_download_workspace(settings,book,selection or nil,nil,nil,plan.slot))
+        workspace.checkpoint_scope=assert(store:checkpointScope(plan))
+        assert(Content.save_download_catalog(workspace,parts,kind=='standard'))
+        assert(Content.save_full_download_css(workspace,''))
+        lease:release()
+        local function save_checkpoint(text)
+            local owner=assert(require('weread.lib.book_operation').open(dir,false))
+            local reference=assert(Source.capture(book,chapter,text,'web_xhtml'))
+            local receipt=assert(Content.store_position_source(workspace,book,chapter,reference))
+            assert(Content.save_full_download_chapter(workspace,chapter,1,text,version,receipt))
+            owner:release()
+        end
+        local function pending_unchanged()
+            local after=assert(settings:get_book(id))
+            return after.pending_upload_reason==book.pending_upload_reason
+                and after.pending_upload_account==book.pending_upload_account
+                and Readback.same_intent(after.pending_upload_position,pending)
+                and Resume.same_position(after.pending_upload_position.source_position,pending.source_position)
+        end
+        local requests=state().requests
+        expect(os.rename(original,original..'.paused-original'))
+        save_checkpoint(raw:gsub('73。','73 修改。',1))
+        local other=home..'/paused-origin-'..kind..'.html'
+        local file=assert(io.open(other,'wb'))
+        assert(file:write('<html><body>'..string.rep('<p>另一本本地书</p>',120)..'</body></html>'))
+        assert(file:close())
+        connected=false
+        plugin:openFile(other)
+        wait(function() return Reader.instance and Reader.instance.document.file==other end)
+        local reader=assert(Reader.instance)
+        local active=assert(reader.weread)
+        local page=reader:getCurrentPage()
+        local _,note=pending_prompt(id,active)
+        note.ok_callback()
+        wait(function() return not active._cached_chapter_open end)
+        expect(Reader.instance==reader and reader:getCurrentPage()==page
+            and pending_unchanged() and settings:get_book(id).cached_chapters[uid]==original,
+            'changed paused source displaced the reader or registered another copy')
+        close_notice()
+        save_checkpoint(raw)
+        local _,obsolete=pending_prompt(id,active)
+        local Open=require('weread.ui.cached_chapter_open')
+        local start=Open.start
+        local replaced=false
+        Open.start=function(target,owner,current,task,done,options)
+            if target~=active or not options or not options.cleanup then
+                return start(target,owner,current,task,done,options)
+            end
+            return start(target,owner,current,task,function(result)
+                if result and result.copy and not replaced then
+                    local newer=assert(settings:get_book(id).pending_upload_position)
+                    newer.chapter_offset=newer.chapter_offset+1
+                    expect(settings:patch_reading_state(id,{pending_upload_position=newer}))
+                    replaced=true
+                end
+                return done(result)
+            end,options)
+        end
+        obsolete.ok_callback()
+        wait(function() return not active._cached_chapter_open end)
+        Open.start=start
+        expect(replaced and Reader.instance==reader and reader:getCurrentPage()==page
+            and settings:get_book(id).cached_chapters[uid]==original and not pending_unchanged(),
+            'obsolete paused resume published a chapter or overwrote the newer pending point')
+        expect(settings:patch_reading_state(id,{pending_upload_position=pending}))
+        close_notice()
+        local _,ready=pending_prompt(id,active)
+        ready.ok_callback()
+        wait(function() return not active._cached_chapter_open end)
+        expect(Reader.instance and Reader.instance~=reader and Reader.instance.document.file~=original,
+            'exact paused source was not opened')
+        local reopened=assert(Reader.instance)
+        local opened=assert(reopened.weread)
+        wait(function()
+            local point=opened.progress_sync:current_source_target()
+            return point and point.book_id==id and point.chapter_uid==uid
+                and point.chapter_offset==pending.source_position.chapter_offset
+                and point.raw_sha256==pending.source_position.raw_sha256
+        end)
+        expect(reopened:getCurrentPage()>1 and require('weread.lib.local_export').in_local_resume(opened)
+            and not opened.read_report.task and not opened.progress_sync.pull_job)
+        local restored=assert(settings:get_book(id).cached_chapters[uid])
+        expect(reopened.document.file==restored and pending_unchanged())
+        reopened:onClose()
+        wait(function() return not Reader.instance end)
+        local retained=assert(store:read(id,live,plan.slot))
+        expect(retained.revision==plan.revision and not retained.completed and pending_unchanged())
+        no_requests(requests)
+        expect(os.rename(original..'.paused-original',original) and os.remove(other))
+        local books=settings:get('books',{})
+        books[id].cached_chapters[uid]=original
+        settings:set('books',books);expect(settings:flush())
+        report[report_field]=true
+    end
     local function verify_native_resume()
         report.phase='resuming_native_reminder'
         local Reader=require('apps/reader/readerui')
@@ -1114,6 +1236,8 @@ local ok,reason=pcall(function()
         verify_resume('CB_resume','10','resumed_imported_pending_position')
         verify_alternate_resume('41','7',false,'resumed_pending_position_in_full_epub')
         verify_alternate_resume('CB_resume','10',true,'resumed_pending_position_in_single_epub')
+        verify_paused_resume('41','7','standard','resumed_pending_position_from_paused_full_download')
+        verify_paused_resume('CB_resume','10','selected','resumed_pending_position_from_paused_selected_download')
         verify_native_resume()
         local saved=state()
         expect(saved.posts==before.posts+1 and saved.forbidden==0)
