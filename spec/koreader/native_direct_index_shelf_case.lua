@@ -9,7 +9,7 @@ return function(home,path,test,vid)
     end
     local settings=Settings:new()
     settings:set('account',{user_vid=vid,name='Synthetic',login_method='qr'})
-    settings:set('cookies',{wr_vid=vid,wr_skey='synthetic-web-access'})
+    settings:set('cookies',{})
     local shelf_settings=settings:get('shelf')
     shelf_settings.tap_to_read=false
     settings:set('shelf',shelf_settings)
