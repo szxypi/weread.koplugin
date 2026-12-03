@@ -49,6 +49,75 @@ assert(not host:detectWeReadBook() and not host._current_weread_book_id)
 local report_id,_,reason=host.read_report:resolve_target();assert(not report_id and reason=='native_direct_local_only')
 assert(first.document:getPageCount()>2 and first.rolling)
 first.rolling:onGotoPage(2);UI:forceRePaint();local anchor=assert(first.document:getXPointer())
+if input.saved_picker then
+    local tr=require('weread.lib.plugin_util').tr
+    local ffi=require('ffi')
+    ffi.cdef[[void *mmap(void *, size_t, int, int, int, long);]]
+    local shared=ffi.C.mmap(nil,4096,3,0x21,-1,0)
+    assert(shared~=ffi.cast('void *',-1))
+    local requests=ffi.cast('unsigned int *',shared)
+    require('weread.lib.client').request=function()
+        requests[0]=requests[0]+1
+        error('saved chapter picker attempted HTTP')
+    end
+    G_reader_settings:saveSetting('items_per_page',1)
+    G_reader_settings:saveSetting('items_font_size',20)
+    host.isNetworkConnected=function() return false end
+    local function picker()
+        quick(host,'saved_chapters')
+        pump(function() return host._native_direct_reading and host._native_direct_reading.menu end,'saved chapter picker')
+        local ctx=host._native_direct_reading
+        assert(ctx.offline and #ctx.menu.item_table==3 and ctx.menu.page==2)
+        assert(ctx.menu.item_table[2].text:find(tr('Current chapter'),1,true)==1
+            and not ctx.menu.item_table[1].text:find(tr('Current chapter'),1,true)
+            and ctx.menu:getFocusItem().entry==ctx.menu.item_table[2],
+            'the retained copy must be marked instead of its identical sibling')
+        return ctx.menu
+    end
+    local opened,open_file=0,host.openFile
+    function host:openFile(path,...)
+        opened=opened+1
+        if path~=input.first then return open_file(self,path,...) end
+    end
+    local menu=picker()
+    menu:onMenuSelect(menu.item_table[2])
+    pump(function() return not host._native_direct_reading end,'return to the reading page')
+    assert(opened==0 and Reader.instance==first and first.document:getXPointer()==anchor
+        and UI:getTopmostVisibleWidget()==first and not host.busy_message,'the exact current copy was reopened')
+    menu=picker()
+    local current_row=menu.item_table[2]
+    menu:onLeftButtonTap()
+    local search=assert(menu._shelf_popup)
+    search:setInputText('３８');search.buttons[1][2].callback()
+    assert(#menu.item_table==1 and menu.item_table[1].chapter_index==3)
+    menu:onMenuSelect(current_row)
+    assert(not host._native_direct_worker.job,'a retired row began verification')
+    menu:onLeftButtonTap()
+    assert(menu._shelf_popup).buttons[1][1].callback()
+    assert(menu.page==2 and menu:getFocusItem().entry==menu.item_table[2],
+        'clearing search did not restore focus to the current copy')
+    current_row=menu.item_table[2]
+    menu:onGotoPage(1);menu:onMenuSelect(current_row)
+    assert(not host._native_direct_worker.job and opened==0,'a hidden row began verification')
+    menu:onMenuSelect(menu.item_table[1])
+    assert(host._native_direct_worker.job)
+    menu:onGotoPage(2);menu:onGotoPage(1)
+    assert(not host._native_direct_worker.job and not host.busy_message and opened==0,
+        'turning away from the selected list page did not cancel verification')
+    first.rolling:onGotoPage(3);host:onPageUpdate()
+    assert(not host._native_direct_reading and Reader.instance==first and opened==0)
+    menu:onMenuSelect(current_row)
+    assert(not host._native_direct_worker.job)
+    first.rolling:onGotoPage(2)
+    menu=picker()
+    menu:onGotoPage(1);menu:onMenuSelect(menu.item_table[1])
+    pump(function() return Reader.instance and Reader.instance~=first and Reader.instance.document.file==input.duplicate end,
+        'open the separate retained copy')
+    assert(opened==1 and not host._native_direct_reading,'the separate identical copy could not be opened')
+    assert(requests[0]==0,'saved chapter picker attempted HTTP')
+    print('WEREAD_DIRECT_SAVED_PICKER='..json.encode{ok=true,network_blocked=true,requests=tonumber(requests[0])})
+    os.exit(0)
+end
 if input.search_recovery then
     local function catalog_path(path) return assert(path:match('^(.+)/[^/]+$'))..'/catalog.txt' end
     local function read(path)

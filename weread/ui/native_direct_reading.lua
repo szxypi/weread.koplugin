@@ -278,6 +278,12 @@ function M.start(host,book,view,options)
     if catalog_uid and not Cache.book_directory(host.settings,scope.vid,id) then return false end
     local anchor=type(options)=='table' and options.anchor or nil
     if anchor and not Cache.valid_entry(anchor,id,scope.vid) then anchor=nil end
+    if from_reader and anchor and not batch and not reader_current then
+        local Context=require('weread.lib.source_context')
+        local function location() return Context.location(document,view.view and view.view.view_mode) end
+        local opening=location()
+        if opening then reader_current=function() return Context.same_location(opening,location()) end end
+    end
     local link_target=type(options)=='table' and options.unavailable_link_target
     if link_target and (not from_reader or not cached or not reader_current or not anchor
         or Protocol.id(link_target)~=link_target) then return false end
@@ -743,6 +749,7 @@ function M.start(host,book,view,options)
         end
         local menu_title=picker and picker.title or _(catalog_uid and 'Choose a saved chapter copy'
             or offline and 'Saved E-Ink chapters' or 'E-Ink chapters')
+        local reader_saved=offline and from_reader
         local offer_download=catalog_owner and saved_fallback and options.offer_standard_download
         local show_actions=sections or standard_copy or offer_download
         menu=host:showList(menu_title,items(),nil,
@@ -750,6 +757,8 @@ function M.start(host,book,view,options)
                 local index=type(item)=='table' and item.chapter_index
                 if ctx.menu~=menu or ctx.busy or ctx.copy_menu or not index
                     or by_index[index]~=item or not item.select_enabled then return end
+                if reader_saved and (menu._shelf_popup or not item.idx or menu.item_table[item.idx]~=item
+                    or menu:getPageNumber(item.idx)~=menu.page) then return end
                 if not view_current() then M.cancel(host);return end
                 ChapterSearch.cancel(host,menu)
                 if picker then
@@ -776,6 +785,15 @@ function M.start(host,book,view,options)
             end})
         if not menu then M.cancel(host);return end
         ctx.menu=menu
+        if reader_saved then
+            local goto_page=menu.onGotoPage
+            menu.onGotoPage=function(widget,page,...)
+                if widget.page~=page and ctx.menu==widget and ctx.busy and ctx.phase=='offline_open' then
+                    stop_chapter_open()
+                end
+                return goto_page(widget,page,...)
+            end
+        end
         local closed=menu.onCloseWidget
         menu.onCloseWidget=function(widget,...)
             ChapterSearch.cancel(host,widget)
@@ -888,7 +906,9 @@ function M.start(host,book,view,options)
                 filter(query,nil,nil,indices,title_counts)
             end)
         elseif initial_index then
-            if adjacent_index and rows[adjacent_index].downloadable then menu.itemnumber=adjacent_index end
+            if offline and current_index or adjacent_index and rows[adjacent_index].downloadable then
+                menu.itemnumber=initial_index
+            end
             menu:onGotoPage(menu:getPageNumber(initial_index))
         end
     end
@@ -1434,6 +1454,14 @@ function M.start(host,book,view,options)
             if checked and not Cache.open_current(host.settings,scope.vid,checked,result) then
                 if phase=='offline_open' and ctx.mark_unavailable then ctx.mark_unavailable() end
                 fail('The saved E-Ink chapter is damaged or has changed. The file was kept.');return
+            end
+            if phase=='offline_open' and from_reader and path==ctx.file then
+                -- This is the copy already in ReaderUI. Keep its exact viewport.
+                local identity=require('weread.lib.book_file_identity').read_document(document,id)
+                if checked and identity.book_id==id and identity.book_version==checked.book_version
+                    and identity.file_id==checked.file_id then M.cancel(host)
+                else fail('The saved E-Ink chapter is damaged or has changed. The file was kept.') end
+                return
             end
             local handoff
             if ctx.cloud_target and current() and connected(host) then

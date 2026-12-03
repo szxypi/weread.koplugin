@@ -54,7 +54,7 @@ for _,index in ipairs((input.mode=='two' or input.mode=='full' or input.mode=='c
         output.draft_unusable=assert(cache.publish(settings,scope.vid,
             {book_id='42',title='Synthetic',author='Fixture'},row,prepared,live)).path
     end
-    if input.mode=='duplicate' and index==1 or input.search_recovery then
+    if (input.mode=='duplicate' or input.saved_picker) and index==1 or input.search_recovery then
         local original_file=assert(io.open(saved.path,'rb'))
         local bytes=assert(original_file:read('*a'));assert(original_file:close())
         local function write(value)
@@ -65,7 +65,7 @@ for _,index in ipairs((input.mode=='two' or input.mode=='full' or input.mode=='c
             {book_id='42',title='Synthetic',author='Fixture'},row,expected,{is_current=function() return true end}))
         assert(duplicate.path~=saved.path and duplicate.saved_entry.key==saved.saved_entry.key and duplicate.file_id==saved.file_id)
         write(bytes)
-        local label=input.search_recovery and index==1 and 'current_copy' or 'duplicate'
+        local label=(input.saved_picker or input.search_recovery) and index==1 and 'current_copy' or 'duplicate'
         output[label]=duplicate.path
     end
     if (input.mode=='copies' and index==2) or (input.mode=='online' and index==1) then

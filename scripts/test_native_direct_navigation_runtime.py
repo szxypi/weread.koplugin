@@ -154,7 +154,7 @@ def run(runtime, selected=None):
 
 def run_cases(runtime,server,candidate,selected):
         modes = selected or ('disconnect_catalog','disconnect_chapter','gap_online','legacy','two','gap','online',
-                             'full','copies','adjacent_resume','reconnect_busy','catalog_recovery_epub','catalog_recovery_txt',
+                             'full','copies','saved_picker','adjacent_resume','reconnect_busy','catalog_recovery_epub','catalog_recovery_txt',
                              'search_recovery_epub','search_recovery_txt',*CATALOG_CHOICE_MODES)
         for width,height,dpi in ((600,800,167),(1264,1680,300)):
             for mode in modes:
@@ -185,12 +185,16 @@ def run_cases(runtime,server,candidate,selected):
                                        or (recover_draft or catalog_choice) and mode.endswith('_txt'))
                     server.catalog_without_weights=mode=='catalog_recovery_txt'
                     drafts=mode in ('bookmark_drafts','bookmark_drafts_txt','highlight_drafts_epub','highlight_drafts_txt') or recover_draft
-                    installed = mode in ('full','adjacent_resume','reconnect_busy') or mode.startswith('checkpoint') or drafts or recover_catalog or recover_search
+                    saved_picker=mode=='saved_picker'
+                    installed=(mode in ('full','adjacent_resume','reconnect_busy','saved_picker')
+                               or mode.startswith('checkpoint') or drafts or recover_catalog or recover_search)
                     payload=dict(credentials=credentials,mock_endpoint=endpoint,mode='full' if installed else mode,plugin_profile=installed)
                     if recover_search:
                         payload['search_recovery']=True
                     if recover_draft:
                         payload['draft_copies']=True
+                    if saved_picker:
+                        payload['saved_picker']=True
                     if installed or disconnected or catalog_choice or mode in ('online','legacy','gap_online','copies'):
                         (Path(root)/'settings').mkdir();(Path(root)/'plugins').mkdir()
                         extract_candidate(candidate,Path(root)/'plugins')
@@ -250,11 +254,14 @@ def run_cases(runtime,server,candidate,selected):
                                                     backup_mode=backup_modes.get(mode))
                         assert server.chapters==['37','38'] and server.valid and not server.leaked
                         continue
-                    probe='native_direct_full_reader_probe.lua' if mode=='full' or recover_catalog or recover_search else 'native_direct_nav_probe.lua'
+                    probe=('native_direct_full_reader_probe.lua' if mode=='full' or recover_catalog or recover_search or saved_picker
+                           else 'native_direct_nav_probe.lua')
                     if recover_catalog:
                         payload.update(catalog_recovery=True,weighted_catalog=not server.catalog_without_weights)
                     if recover_search:
                         payload.update(first=saved['current_copy'],duplicate=saved['duplicate'],other_catalog=saved['other_catalog'])
+                    if saved_picker:
+                        payload.update(first=saved['current_copy'],duplicate=saved['37'])
                     if disconnected:
                         server.hold_stage=mode.removeprefix('disconnect_')
                         server.hold_marker=Path(root)/'held-navigation'
@@ -264,6 +271,11 @@ def run_cases(runtime,server,candidate,selected):
                     if disconnected:
                         server.hold_release.set()
                         if not child.returncode: assert server.hold_done.wait(10)
+                    if saved_picker:
+                        assert frame(child,'WEREAD_DIRECT_SAVED_PICKER=')==dict(ok=True,network_blocked=True,requests=0)
+                        assert server.chapters==['37','37','38'] and server.valid and not server.leaked
+                        print(f'PASS: saved E-Ink picker preserves the current viewport at {width}x{height}',flush=True)
+                        continue
                     if recover_search:
                         assert frame(child,'WEREAD_DIRECT_SEARCH_RECOVERY=')==dict(ok=True,network_blocked=True,
                             catalog_scoped=True,duplicate_opened=True,paged_resume=True,previous_hit_recovered=True,list_preserved=True)
@@ -320,6 +332,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--koreader',type=Path,required=True)
     group=parser.add_mutually_exclusive_group()
     group.add_argument('--full-only',action='store_true')
+    group.add_argument('--saved-picker-only',action='store_true')
     group.add_argument('--checkpoint-only',action='store_true')
     group.add_argument('--checkpoint-backup-only',action='store_true')
     group.add_argument('--adjacent-resume-only',action='store_true')
@@ -332,7 +345,8 @@ if __name__=='__main__':
     group.add_argument('--search-recovery-only',action='store_true')
     group.add_argument('--reconnect-busy-only',action='store_true')
     args=parser.parse_args()
-    run(args.koreader.resolve(),('full',) if args.full_only else ('adjacent_resume',) if args.adjacent_resume_only
+    run(args.koreader.resolve(),('full',) if args.full_only else ('saved_picker',) if args.saved_picker_only
+        else ('adjacent_resume',) if args.adjacent_resume_only
         else ('checkpoint','checkpoint_return') if args.checkpoint_only
         else ('checkpoint_backup','checkpoint_suspend','checkpoint_wake','checkpoint_reconnect') if args.checkpoint_backup_only
         else ('bookmark_drafts','bookmark_drafts_txt') if args.bookmark_drafts_only
