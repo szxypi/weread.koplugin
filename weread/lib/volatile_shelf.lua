@@ -24,12 +24,7 @@ function M.remember(host,snapshot,result)
     if not owner or type(snapshot)~='table' or type(snapshot.books)~='table'
         or type(snapshot.archives)~='table' or type(settings)~='table' then return false end
     result=type(result)=='table' and result or {}
-    if OfficialProfile.enabled(settings) then
-        local profile=OfficialProfile.capture(settings)
-        if not profile or profile.account~=owner or result._official_profile~=owner then return false end
-        host._volatile_shelf={snapshot=snapshot,owner=owner,official=true}
-        return true
-    end
+    if OfficialProfile.enabled(settings) then return false end
     local ok,scope=pcall(function()
         if not settings.get_auth_scope then return false end
         local value=settings:get_auth_scope()
@@ -51,10 +46,6 @@ function M.get(host)
     if not saved then return nil end
     local ok,valid=pcall(function()
         local settings=host.settings
-        if saved.official then
-            local profile=OfficialProfile.capture(settings)
-            return profile~=nil and profile.account==saved.owner
-        end
         if account(host)~=saved.owner or Source.mode(settings)~=saved.mode then return false end
         if saved.scope then
             if not settings.get_auth_scope or not settings:auth_scope_matches(saved.scope) then return false end

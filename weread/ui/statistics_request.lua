@@ -91,6 +91,10 @@ function M.load(host,mode,base_time,old_view,saved_scope)
         if saved_scope() then host:showInfo(_("That saved reading period is unavailable.")) end
         return false
     end
+    if NetworkLink.protected(host) then
+        if cached() then return true end
+        host:showWeReadDeviceProtection();return false
+    end
     if not NetworkLink.available(host) then
         if cached() then return true end
         host:showOffline(_("Reading statistics"));return false

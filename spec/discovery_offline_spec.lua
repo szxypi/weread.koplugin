@@ -239,4 +239,18 @@ Request.load(host,'search','account changed',0)
 account='other';Request.network_disconnected(host);account='a';scheduled()
 expect(host.discovery_state==later and not host.discovery_loading and not cache_task,
     'disconnect opened another account cache')
+
+host.settings.settings_file='/synthetic/previous-weread.lua'
+host.isNetworkConnected=function() error('protected cache search read the physical link') end
+host.runOnlineTask=function() error('protected cache search started an online job') end
+local protected_messages=0
+host.showWeReadDeviceProtection=function() protected_messages=protected_messages+1 end
+Request.load(host,'search','三体',0)
+expect(cache_task and not host.busy_message,'protected discovery did not start a local cache job')
+finish_cache()
+local protected_view=host.discovery_state
+expect(protected_view.cached and protected_view._cached_covers_only,'protected discovery did not restore the local batch')
+Request.load(host,'search',protected_view.keyword,0,false,true,protected_view)
+expect(host.discovery_state==protected_view and not cache_task and protected_messages==1,
+    'protected refresh changed the saved page or asked for Wi-Fi')
 print('discovery_offline_spec: '..checks..' checks')

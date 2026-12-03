@@ -2,10 +2,21 @@
 local Access = require("weread.lib.native_gateway_access")
 local Auth = require("weread.lib.native_authorization")
 local Data = require("weread.lib.statistics_data")
-local M = { capture = Access.capture, matches = Access.matches }
+local OfficialProfile = require("weread.lib.official_gateway_profile")
+local M = {}
 local function fail(reason) error("statistics/" .. reason, 0) end
 
+function M.capture(settings, store)
+    if OfficialProfile.enabled(settings) then return nil, "live_access_paused" end
+    return Access.capture(settings, store)
+end
+
+function M.matches(settings, selected)
+    return not OfficialProfile.enabled(settings) and Access.matches(settings, selected)
+end
+
 function M.fetch(client, mode, base_time, selected, options)
+    if OfficialProfile.enabled(client.settings) then fail("live_access_paused") end
     options = options or {}
     base_time = base_time or 0
     if not Data.mode(mode) or not Data.base(base_time) then fail("invalid_period") end

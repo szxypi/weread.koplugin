@@ -7,17 +7,12 @@ local M = {}
 local function fail(reason) error("discovery/" .. reason, 0) end
 
 function M.capture(settings,store)
-    if not OfficialProfile.enabled(settings) then return Access.capture(settings,store) end
-    local profile=OfficialProfile.capture(settings)
-    if not profile then return nil,'official_key_required' end
-    return {api_key=profile.key,revision=profile.account,official=true}
+    if OfficialProfile.enabled(settings) then return nil,'live_access_paused' end
+    return Access.capture(settings,store)
 end
 
 function M.matches(settings,selected)
-    if not OfficialProfile.enabled(settings) then return Access.matches(settings,selected) end
-    if not selected or not selected.official then return false end
-    local profile=OfficialProfile.capture(settings)
-    return profile~=nil and profile.account==selected.revision
+    return not OfficialProfile.enabled(settings) and Access.matches(settings,selected)
 end
 
 local function array(value)
@@ -64,6 +59,7 @@ function M.project(client, kind, data, cursor)
 end
 
 function M.fetch(client, request, selected, options)
+    if OfficialProfile.enabled(client.settings) then fail('live_access_paused') end
     options = options or {}
     if request.kind=='search' and request.source_kind=='public' then
         local raw=client:get_public_book_search(request.keyword,request.cursor)
@@ -94,7 +90,7 @@ function M.fetch(client, request, selected, options)
         current()
         if not ok then
             if data=='discovery/rate_limited' then fail('rate_limited') end
-            if not selected.official and data=='discovery/gateway_recoverable' and request.kind=='search'
+            if data=='discovery/gateway_recoverable' and request.kind=='search'
                 and (request.cursor or 0)==0 and not request.source_kind then
                 local value=M.fetch(client,{kind='search',keyword=request.keyword,cursor=0,source_kind='public'})
                 current()

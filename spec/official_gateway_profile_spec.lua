@@ -4,110 +4,83 @@ package.preload.luasettings=function() return {} end
 
 local Discovery=require('weread.lib.discovery_source')
 local LibraryDB=require('weread.lib.library_db')
+local NetworkLink=require('weread.lib.network_link')
 local Profile=require('weread.lib.official_gateway_profile')
 local Shelf=require('weread.lib.shelf_source')
+local Statistics=require('weread.lib.statistics_source')
 local VolatileShelf=require('weread.lib.volatile_shelf')
 
 local path=os.tmpname()
-local first_key='wrk-xxxxxxxx-first'
-local second_key='wrk-xxxxxxxx-second'
-local key,account=first_key,{}
-local function save(value)
-    local file=assert(io.open(path,'w'))
-    assert(file:write(('return {api_key=%q,auth_epoch=2}\n'):format(value)))
-    assert(file:close())
-end
-local settings={settings_file=path,data_dir='/tmp/weread-official-test'}
+local key='wrk-xxxxxxxx-existing-'..path:match('[^/]+$'):gsub('%W','_')
+local key_reads=0
+local settings={settings_file=path,data_dir=path:match('^(.+)/') or '/tmp'}
 function settings:get(name,default)
-    if name=='api_key' then return key end
-    if name=='auth_epoch' then return 2 end
-    if name=='account' then return account end
+    if name=='api_key' then key_reads=key_reads+1;return key end
+    if name=='account' then return {user_vid='123'} end
     if name=='shelf' then return {source='native'} end
-    if name=='cookies' then error('the live profile read the Web cookie jar') end
+    if name=='cookies' then error('paused source read the Web cookie jar') end
     return default
 end
 function settings:get_auth_scope()
-    error('the live profile read legacy account authorization')
+    error('paused source read legacy account authorization')
 end
-local fallback_attempts,reads=0,0
-local function legacy()
-    fallback_attempts=fallback_attempts+1
-    error('unofficial request')
+local calls=0
+local function network()
+    calls=calls+1
+    error('protected request reached the network')
 end
-local client={settings=settings,request=legacy,get_web_shelf=legacy,get_public_book_search=legacy}
-function client:get_gateway_shelf()
-    reads=reads+1
-    return {books={{bookId=42,title='Example',readerLink='https://weread.qq.com/web/reader/example',
-        version=10,cached_file='/must/not/be/trusted.epub'}},archive={}},200,{}
-end
+local client={settings=settings,request=network,get_web_shelf=network,get_public_book_search=network,
+    get_gateway_shelf=network,get_gateway_discovery=network,get_gateway_read_stats=network}
 
+local shelf_file
 local function verify()
-    save(first_key)
     local db=LibraryDB:new(settings)
-    local host={settings=settings,library_db=db}
-    assert(db:databasePath()==nil,'key only exposed a legacy database')
-    local first_db=Profile.library(host)
-    local first_path=assert(first_db:databasePath())
-    assert(first_db~=db and not first_path:find(first_key,1,true),'cache disclosed key')
-    local ready=Shelf.ready(settings)
-    assert(ready and Shelf.mode(settings)=='gateway','a key alone cannot open the official shelf')
-    local result=Shelf.fetch(client)
-    local book=result.books[1]
-    assert(result._official_profile==first_db:accountKey() and book._official_profile==first_db:accountKey()
-        and book.bookId=='42' and book.readerLink=='https://weread.qq.com/web/reader/example'
-        and not book.cached_file and not book._native_version and reads==1 and fallback_attempts==0,
-        'shelf did not retain one safe, key-bound result')
+    local host={settings=settings,library_db=db,isNetworkLinkAvailable=network}
+    local legacy_path=assert(db:databasePath())
+    local identity=assert(Profile.identity(settings))
+    assert(not identity.key and identity.account:match('^skills%-'))
+    assert(Profile.library(host)==db and db:databasePath()==legacy_path,
+        'an old key hid the legacy bookshelf when it had no saved Skill database')
+    shelf_file=settings.data_dir..'/library-'..identity.account..'.db'
+    local file=assert(io.open(shelf_file,'wb'));assert(file:close())
+    local saved=Profile.library(host)
+    assert(saved~=db and saved:databasePath()==shelf_file and Profile.owns_cache(host,identity.account)
+        and not shelf_file:find(key,1,true),'could not recover the existing key-bound cache')
+
+    local before=key_reads
+    assert(NetworkLink.protected(host) and not NetworkLink.available(host))
+    local ready,reason=Shelf.ready(settings)
+    assert(not ready and reason=='live_access_paused')
+    assert(not Discovery.capture(settings) and not Statistics.capture(settings))
+    for _,request in ipairs({
+        {Shelf.fetch,'shelf_source/live_access_paused'},
+        {Discovery.fetch,'discovery/live_access_paused',{kind='search',source_kind='public'}},
+        {Discovery.fetch,'discovery/live_access_paused',{kind='category'}},
+        {Discovery.fetch,'discovery/live_access_paused',{kind='search'},{api_key=key}},
+        {Statistics.fetch,'statistics/live_access_paused','monthly',0,{api_key=key}},
+    }) do
+        local ok,err=pcall(request[1],client,unpack(request,3))
+        assert(not ok and err==request[2],tostring(err))
+    end
+    assert(key_reads==before and calls==0,'paused sources inspected a key or attempted network work')
+    assert(not VolatileShelf.remember(host,{books={},archives={}},{_official_profile=identity.account}),
+        'a new live shelf entered protected mode')
     assert(not Profile.book_link({readerLink='https://weread.qq.com.example.invalid/reader'}),
         'official reader link accepted a lookalike host')
-    local snapshot={books=result.books,archives=result.archive}
-    assert(VolatileShelf.remember(host,snapshot,result) and VolatileShelf.get(host)==snapshot,
-        'key-only bookshelf could not survive an unavailable cache')
 
-    account={user_vid='123'}
-    local legacy_path=db:databasePath()
-    assert(legacy_path~=nil and legacy_path~=first_path and Profile.library(host):databasePath()==first_path,
-        'an unrelated legacy account changed the official shelf partition')
-    function client:get_gateway_discovery(kind,query,api_key)
-        reads=reads+1
-        assert(kind=='search' and query.keyword=='Fixture' and api_key==first_key)
-        return {results={{scope=17,books={{searchIdx=1,
-            bookInfo={bookId='42',title='Fixture',readerLink='https://weread.qq.com/web/reader/example'}}}}},hasMore=0}
-    end
-    local selected=assert(Discovery.capture(settings))
-    local request={kind='search',keyword='Fixture',cursor=0}
-    result=Discovery.fetch(client,request,selected)
-    assert(result.source_kind=='gateway' and result.books[1].bookId=='42' and reads==2,
-        'discovery search depended on a Web login')
-
-    function client:get_gateway_discovery()
-        error('discovery/gateway_recoverable',0)
-    end
-    local passed,error_code=pcall(Discovery.fetch,client,request,selected)
-    assert(not passed and error_code=='discovery/gateway_unavailable' and fallback_attempts==0,
-        'gateway failure fell back to an unofficial search')
-
-    local get_gateway_shelf=client.get_gateway_shelf
-    function client:get_gateway_shelf()
-        save(second_key)
-        return get_gateway_shelf(self)
-    end
-    passed,error_code=pcall(Shelf.fetch,client)
-    assert(not passed and error_code=='shelf_source/session_changed' and not VolatileShelf.get(host),
-        'a completed refresh survived a key replacement on disk')
-    assert(not Shelf.ready(settings) and not Discovery.capture(settings),'stale settings can dispatch a Skill request')
-    key=second_key
-    local second_db=Profile.library(host)
-    assert(first_db:databasePath()==nil and second_db:databasePath()~=first_path and db:databasePath()==legacy_path,
-        'a different key reused the prior shelf or migrated the legacy database')
-    save(first_key)
-    key=first_key
-    assert(Profile.library(host):databasePath()==first_path,'returning to a key lost the saved shelf partition')
+    local original_key=key
+    key='wrk-xxxxxxxx-other-cache'
+    assert(saved:databasePath()==nil and Profile.library(host)==db,
+        'a different key reused the prior cache')
+    key=original_key
+    assert(Profile.library(host):databasePath()==shelf_file,'returning to a key lost its existing cache partition')
     key=''
-    assert(Profile.library(host)==db and db:databasePath()==legacy_path and not Shelf.ready(settings)
-        and fallback_attempts==0,'disabling the key hid the existing offline library or reenabled unofficial access')
+    assert(Profile.library(host)==db and db:databasePath()==legacy_path and not Shelf.ready(settings),
+        'clearing the old key hid the original library or enabled access')
 end
 
 local ok,err=pcall(verify)
+if shelf_file then os.remove(shelf_file) end
 os.remove(path)
 assert(ok,err)
-print('PASS official key-only shelf and search, account isolation, and stale key rejection')
+print('PASS protected production source admission and offline Skill/legacy partition recovery')

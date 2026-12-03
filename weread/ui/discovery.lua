@@ -146,7 +146,7 @@ function M:showDiscoveryPage(tab, books, options)
     local hold = options.on_hold or not downloads and function(book, owner, page_current)
         if book._official_profile then return self:showOfficialBookRecord(book,book._official_profile) end
         if options.bookstore_state and options.bookstore_state.source_kind=='gateway'
-            and OfficialProfile.enabled(self.settings) then
+            and OfficialProfile.owns_cache(self, options.bookstore_state.account) then
             return self:showOfficialBookRecord(book,options.bookstore_state.account)
         end
         require('weread.ui.book_quick_actions').open(self, owner, book, page_current)
@@ -218,7 +218,7 @@ function M:showDiscoveryPage(tab, books, options)
                     end
                 else self:showBookRecord(book) end
             elseif tab=='store' and options.bookstore_state and options.bookstore_state.source_kind=='gateway'
-                and OfficialProfile.enabled(self.settings) then
+                and OfficialProfile.owns_cache(self, options.bookstore_state.account) then
                 self:showOfficialBookRecord(book,options.bookstore_state.account)
             elseif tab=='store' and options.bookstore_state and options.bookstore_state.cached then
                 self:showBookRecord(book,{cached_only=true})
@@ -515,8 +515,9 @@ local function show_saved_book_results(host,owner,scope,search,result,batch,posi
         local index=#rows+1
         rows[index]={text=book.title~='' and book.title or book.bookId,mandatory=book.author,callback=function()
             if not ready() then return end
-            local profile=OfficialProfile.identity(host.settings)
-            if profile then return host:showOfficialBookRecord(book,search.account) end
+            if OfficialProfile.owns_cache(host, search.account) then
+                return host:showOfficialBookRecord(book,search.account)
+            end
             Popup.close(owner)
             host:showBookRecord(book,{cached_only=true})
             local detail=host._book_detail_view

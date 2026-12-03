@@ -32,6 +32,7 @@ function M.open(host,input)
     if not owner or owner._shelf_closed or not input or not Popup.current(owner,input) then return false end
     local keyword=Model.keyword(input:getInputText())
     if not keyword then host:showInfo(_('Enter a search term first.'));return false end
+    if NetworkLink.protected(host) then host:showWeReadDeviceProtection();return false end
     if not NetworkLink.available(host) then show_offline(host);return false end
     local selected=Access.capture(host.settings)
     if not selected or not selected.native then

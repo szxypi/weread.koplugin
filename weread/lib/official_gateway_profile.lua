@@ -1,33 +1,25 @@
--- A Skill key identifies its own local cache. The service does not return a
--- verified account ID that can associate the key with an older login.
+-- Identify a previously saved Skill cache independently of the older login.
+-- The key is only used to derive the existing local cache's partition.
 local Crypto = require('weread.lib.crypto')
+local ServicePolicy = require('weread.lib.service_policy')
 local M = {}
 local identities = setmetatable({}, {__mode='k'})
 
 function M.enabled(settings)
     return settings and type(settings.settings_file)=='string'
-        and not require('weread.lib.service_policy').allows_legacy(settings)
+        and not ServicePolicy.allows_legacy(settings)
 end
 
 function M.identity(settings)
     if not M.enabled(settings) then return nil end
     local key=settings:get('api_key','')
-    if not require('weread.lib.service_policy').valid_api_key(key) then return nil end
-    local identity=identities[settings]
-    if not identity or identity.key~=key then
-        identity={key=key,account='skills-'..Crypto.sha256_hex('weread-library:skills\0'..key)}
-        identities[settings]=identity
+    if not ServicePolicy.valid_api_key(key) then return nil end
+    local cached=identities[settings]
+    if not cached or cached.key~=key then
+        cached={key=key,identity={account='skills-'..Crypto.sha256_hex('weread-library:skills\0'..key)}}
+        identities[settings]=cached
     end
-    return identity
-end
-
-function M.capture(settings)
-    local identity=M.identity(settings)
-    if not identity then return nil end
-    local ok,data=pcall(dofile,settings.settings_file)
-    if not ok or type(data)~='table' or data.api_key~=identity.key
-        or (data.auth_epoch or 0)~=settings:get('auth_epoch',0) then return nil end
-    return identity
+    return cached.identity
 end
 
 function M.library(host)
@@ -38,6 +30,11 @@ end
 function M.account(host)
     local db=M.library(host)
     return db and db:accountKey()
+end
+
+function M.owns_cache(host, account)
+    local db = M.library(host)
+    return db and db.official_profile ~= nil and db.official_profile == account
 end
 
 function M.book_link(book)

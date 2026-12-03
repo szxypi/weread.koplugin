@@ -267,4 +267,15 @@ for _,event in ipairs({'onReaderReady','onCloseDocument','onSuspend'}) do
 end
 local ok,reason=pcall(Lifecycle.onResume,{resumeShelfCovers=function() error('resume-reached',0) end})
 expect(not ok and reason=='resume-reached','wake omitted deferred cover work')
+
+f=fixture()
+f.host.settings={settings_file='/synthetic/previous-weread.lua'}
+local protected_view=f.view()
+expect(not f.start(protected_view) and f.stats().link_checks==0 and f.stats().runs==0
+    and not f.host.shelf_cover_resume,'protected shelf scheduled a missing cover or checked Wi-Fi')
+f.sources[f.first]='/cache/protected-original'
+job=assert(f.start(protected_view,{f.first}))
+f.finish(job,true)
+expect(f.files[f.first] and f.stats().downloads==0 and not f.host.shelf_cover_resume,
+    'protected shelf did not reuse an available full-size image locally')
 print(('shelf_cover_cancel_spec: %d checks'):format(checks))

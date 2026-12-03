@@ -118,11 +118,18 @@ end
 function LibraryDB:forOfficialProfile()
     local identity=OfficialProfile.identity(self.settings)
     if not identity then return self end
-    if not self._official_profile or self._official_profile.official_profile~=identity.account then
-        self._official_profile=setmetatable({settings=self.settings,data_dir=self.data_dir,official_profile=identity.account},
-            getmetatable(self))
-    end
-    return self._official_profile
+    local cached = self._official_profile
+    if cached and cached.official_profile == identity.account then return cached end
+    local profile = setmetatable({
+        settings = self.settings, data_dir = self.data_dir, official_profile = identity.account,
+    }, getmetatable(self))
+    -- An old key without a saved Skill database must not hide the legacy shelf.
+    local path = profile:databasePath()
+    local file = path and io.open(path, "rb")
+    if not file then return self end
+    file:close()
+    self._official_profile = profile
+    return profile
 end
 
 function LibraryDB:databasePath()

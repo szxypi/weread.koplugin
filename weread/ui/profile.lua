@@ -116,6 +116,10 @@ end
 
 function M:refreshProfile(automatic)
     if self.profile_request then return end
+    if NetworkLink.protected(self) then
+        if not automatic then self:showWeReadDeviceProtection() end
+        return
+    end
     if not NetworkLink.available(self) then
         if not automatic then self:showOffline(_("Reading statistics")) end
         return

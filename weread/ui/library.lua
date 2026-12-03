@@ -3,6 +3,7 @@ local BookReviews = require("weread.lib.book_reviews")
 local BookStore = require("weread.lib.book_store")
 local ConfirmBox = require("ui/widget/confirmbox")
 local Content = require("weread.lib.content")
+local NetworkLink = require("weread.lib.network_link")
 local ShelfGroups = require("weread.lib.shelf_groups")
 local ShelfFlags = require("weread.lib.shelf_flags")
 local ShelfFilters = require("weread.lib.shelf_filters")
@@ -183,8 +184,9 @@ function M:openCachedBookshelf(restore_browse_position, return_position, before_
         end
         local unavailable=not account or snapshot
             and (type(snapshot.books)~='table' or #snapshot.books==0 and snapshot.archives==nil)
-        if unavailable and not require('weread.lib.network_link').available(self) then
-            self:showInfo(_('No saved bookshelf. Connect to Wi-Fi and refresh the bookshelf.'))
+        if unavailable and not NetworkLink.available(self) then
+            if NetworkLink.protected(self) then self:showWeReadDeviceProtection()
+            else self:showInfo(_('No saved bookshelf. Connect to Wi-Fi and refresh the bookshelf.')) end
             return false
         end
         self:closeWeReadUI()
@@ -532,13 +534,13 @@ function M:applyShelfSnapshot(all_books, archives, preserve_volatile, preference
 end
 
 function M:requireShelfLogin()
+    if NetworkLink.protected(self) then
+        self:showWeReadDeviceProtection()
+        return false
+    end
     if self.client.shelf_authentication then
         local ready, reason = self.client:shelf_authentication()
         if ready then return true end
-        if reason == 'official_key_required' then
-            self:showOfficialAuthorization()
-            return false
-        end
         if reason == "native_required" and self.native_authorization then
             self.native_authorization:showMenu()
             return false
@@ -572,7 +574,11 @@ end
 function M:refreshBookshelf(old_view, view_options)
     cancel_shelf_open(self)
     if self.shelf_refreshing then return end
-    if self.client.shelf_authentication and not require('weread.lib.network_link').available(self) then
+    if NetworkLink.protected(self) then
+        self:showWeReadDeviceProtection()
+        return
+    end
+    if self.client.shelf_authentication and not NetworkLink.available(self) then
         shelf_refresh_offline(self,old_view)
         return
     end
@@ -581,19 +587,16 @@ function M:refreshBookshelf(old_view, view_options)
     local context = { old_view = old_view }
     self.shelf_refresh_context = context
     local refresh_epoch = self.discovery_epoch or 0
-    local db=OfficialProfile.library(self)
+    local db=self.library_db
     local account_key = group_owner(self)
-    local official=OfficialProfile.enabled(self.settings)
-    local profile=official and OfficialProfile.capture(self.settings)
-    local scope = not official and self.settings.get_auth_scope and self.settings:get_auth_scope()
+    local scope = self.settings.get_auth_scope and self.settings:get_auth_scope()
     local source = ShelfSource.mode(self.settings)
-    if self.native_renewal and not official then
+    if self.native_renewal then
         context.native_revision = ShelfSource.selection(self.settings).revision
     end
     local function still_current()
         return not context.cancelled and (self.discovery_epoch or 0) == refresh_epoch
             and account_key==group_owner(self)
-            and (not official or profile and OfficialProfile.capture(self.settings)==profile)
             and (not scope or self.settings:auth_scope_matches(scope))
             and ShelfSource.mode(self.settings) == source
     end
@@ -619,7 +622,7 @@ function M:refreshBookshelf(old_view, view_options)
     local launch
     local function complete(ok, result)
         if not still_current() then done() return end
-        if self.client.shelf_authentication and not require('weread.lib.network_link').available(self) then
+        if self.client.shelf_authentication and not NetworkLink.available(self) then
             return context.on_disconnect()
         end
         if not ok and result == "shelf_source/native_expired" and self.native_renewal and not context.recovery_attempted then
@@ -636,7 +639,6 @@ function M:refreshBookshelf(old_view, view_options)
         end
         done()
         if not still_current() then return end
-        if ok and official and (type(result)~='table' or result._official_profile~=account_key) then return end
         if ok and type(result) == "table" and result._native_revision ~= nil then
             local selected = require("weread.lib.shelf_source").selection(self.settings)
             if not selected.credentials or selected.revision ~= result._native_revision then return end
@@ -648,10 +650,6 @@ function M:refreshBookshelf(old_view, view_options)
             if result == "shelf_source/rate_limited" then
                 local message = _("WeRead is limiting requests. Please try again later.")
                 if old_view and self.showTransientInfo then self:showTransientInfo(message, 3) else self:showInfo(message) end
-                return
-            end
-            if official then
-                self:showInfo(_('Could not refresh the official bookshelf. Check the connection and your WeRead API key.'))
                 return
             end
             if result == "shelf_source/native_unavailable" or result == "shelf_source/native_required" then
@@ -680,8 +678,7 @@ function M:refreshBookshelf(old_view, view_options)
             end
             if previous then
                 if view_options and view_options.on_loaded then view_options.on_loaded(previous_saved,previous,true) end
-                self:showInfo(official and _('WeRead did not include its book groups. Showing your last complete bookshelf.')
-                    or _("The bookshelf did not include group information. Your previous complete bookshelf is unchanged; refresh again later."))
+                self:showInfo(_("The bookshelf did not include group information. Your previous complete bookshelf is unchanged; refresh again later."))
                 return
             end
         end
@@ -691,15 +688,14 @@ function M:refreshBookshelf(old_view, view_options)
             or {}
         local archives = type(result) == "table" and type(result.archive) == "table" and result.archive or {}
         local cache_archives=not groups_incomplete and archives or nil
-        local snapshot_saved=db~=nil and (official or not groups_incomplete)
-            and db:cacheShelf(all_books, cache_archives)==true
+        local snapshot_saved=db~=nil and not groups_incomplete and db:cacheShelf(all_books, cache_archives)==true
         local refreshed_progress
         if snapshot_saved and type(result) == "table" and result._shelf_source == "native" and result._display_progress then
             if self.cancelShelfProgress then self:cancelShelfProgress() end
             local called, saved, ids = pcall(self.library_db.putShelfProgress, self.library_db, result._display_progress, true)
             if called and saved then refreshed_progress = ids end
         end
-        if snapshot_saved and not official then UIManager:nextTick(function()
+        if snapshot_saved then UIManager:nextTick(function()
             if still_current() then
                 require('weread.ui.finish_offline').pump(self,true)
                 require('weread.ui.membership_offline').pump(self,true)
@@ -848,7 +844,7 @@ local function plan_visible_covers(host, cache, visible, paths)
             local path
             if paths then path = paths[book] else path = cache:pathFor(book) end
             if not path then
-                if online == nil then online = not not require('weread.lib.network_link').available(host) end
+                if online == nil then online = not not NetworkLink.available(host) end
                 -- A saved full-size cover can still be converted offline.
                 if online or cache:sourcePathFor(book) then missing[#missing + 1] = book end
             end
@@ -894,7 +890,7 @@ function M:fetchVisibleShelfCovers(view, items, options, prepared, reconcile)
     local generation = self.shelf_cover_generation
     local request = { view = view, items = items, options = options, reconcile = reconcile }
     -- An offline page can have no runnable jobs while still needing covers.
-    self.shelf_cover_resume = online == false and request or nil
+    self.shelf_cover_resume = online == false and not NetworkLink.protected(self) and request or nil
     if #missing == 0 then
         -- The retiring child may have committed its file before cancellation.
         if reconcile then redraw_shelf_covers(self, view, cache, options, generation) end
@@ -1452,7 +1448,7 @@ function M:showShelfView(mode, keyword, old_view, options)
         on_downloads = not options.on_select and function()
             if current() then require('weread.ui.download_library').show(self) end
         end or nil,
-        on_import_mp_link = not options.on_select and not OfficialProfile.identity(self.settings) and function()
+        on_import_mp_link = not options.on_select and not NetworkLink.protected(self) and function()
             if current() then require('weread.ui.mp_link').dialog(self,view,current) end
         end or nil,
         on_imported_mp_links = not options.on_select and function()
@@ -1846,8 +1842,7 @@ local function store_book_record(self, book, book_id)
 end
 
 function M:showOfficialBookRecord(book,account)
-    local profile=OfficialProfile.identity(self.settings)
-    if not profile or profile.account~=account then return end
+    if not OfficialProfile.owns_cache(self,account) then return end
     local title=type(book.title)=='string' and book.title~='' and book.title or ShelfSnapshot.persisted_id(book)
     local fields={title}
     if book.author and book.author~='' then fields[#fields+1]=book.author end
@@ -3625,7 +3620,6 @@ function M:showChapterList(book, on_close, on_unavailable)
     local ChapterSearch = require("weread.ui.chapter_search")
     local Popup = require("weread.ui.shelf_popup")
     local DownloadStatus = require('weread.ui.catalog_download_status')
-    local NetworkLink = require('weread.lib.network_link')
     local native_uid = require('weread.lib.native_position_protocol').id
     local cached_label, text_label, eink_label = _('Cached'), _('Saved text'), _('E-Ink saved')
     local search = ""
@@ -3837,7 +3831,6 @@ function M:showChapterDownloadSelection(book, chapters, on_downloaded)
     local ChapterSearch = require("weread.ui.chapter_search")
     local Popup = require("weread.ui.shelf_popup")
     local DownloadStatus = require('weread.ui.catalog_download_status')
-    local NetworkLink = require('weread.lib.network_link')
     local version = require('weread.lib.book_file_identity').version(book.bookVersion)
     local selected, selected_count = {}, 0
     local selection_revision=0

@@ -125,9 +125,7 @@ function M.cancel_search_source(host,source)
 end
 
 local function show_access(host,reason,current)
-    if OfficialProfile.enabled(host.settings) then
-        if current() then host:showOfficialAuthorization() end
-    elseif reason=="login_required" and host.qr_login then
+    if reason=="login_required" and host.qr_login then
         host:showTransientInfo(_("Please scan the QR code to log in first."),2)
         UIManager:scheduleIn(0.2,function() if current() and host.qr_login then host.qr_login:start() end end)
     elseif host.native_authorization then host.native_authorization:showMenu()
@@ -153,10 +151,10 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
         category_id=context.category_id,category_title=context.category_title,rank=context.rank,public_only=public_search,
         source_kind=kind=='search' and binding and binding.source_kind or nil}
     local account=OfficialProfile.account(host)
-    local official=OfficialProfile.enabled(host.settings)
+    local protected=NetworkLink.protected(host)
     local epoch=host.discovery_epoch or 0
-    local auth_scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
-    local auth_epoch=host.settings.get and host.settings:get('auth_epoch',0)
+    local auth_scope=not protected and host.settings.get_auth_scope and host.settings:get_auth_scope()
+    local auth_epoch=not protected and host.settings.get and host.settings:get('auth_epoch',0)
     local owner=host.shelf_view
     local showing_source=source_state and owner and not owner._shelf_closed and owner._bookstore_state==source_state and not detail
     local popup=owner and owner._shelf_popup
@@ -167,7 +165,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
             or host.discovery_state~=source_state or host._book_detail_view~=detail
             or session~=host._reader_session_gen or document~=(host.ui and host.ui.document)
             or prompt_search and not prompt_search.current()
-            or not auth_current(host.settings,auth_scope,auth_epoch) then return false end
+            or not protected and not auth_current(host.settings,auth_scope,auth_epoch) then return false end
         local view=host.shelf_view
         if view and view._shelf_popup~=popup then return false end
         -- Cover and page redraws can rebuild the widget for the same list.
@@ -178,7 +176,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
             function(value)
                 local opened=saved_view(value,account) and value.kind==kind and value.cursor==cursor
                 if opened then
-                    if prompt_search or continuation and continuation._cached_covers_only then value._cached_covers_only=true end
+                    if protected or prompt_search or continuation and continuation._cached_covers_only then value._cached_covers_only=true end
                     if prompt_search then Popup.close(owner) end
                     Navigation.show(host,value,origin,continuation,batch_direction)
                 end
@@ -187,19 +185,18 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
     end
     local function offline()
         if refreshing_visible then
-            local message=_("Connect to Wi-Fi to refresh. The current list is still available.")
-            if host.showTransientInfo then host:showTransientInfo(message,3) else host:showInfo(message) end
+            if protected then host:showWeReadDeviceProtection()
+            else
+                local message=_("Connect to Wi-Fi to refresh. The current list is still available.")
+                if host.showTransientInfo then host:showTransientInfo(message,3) else host:showInfo(message) end
+            end
             return false
         end
         return use_saved(function(opened)
             if opened then return end
             if prompt_search then return prompt_search.on_miss() end
-            host:showInfo(_("No saved books for this batch. Connect to Wi-Fi and refresh the list."))
-        end)
-    end
-    if official and (kind=='category' or public_search) then
-        return use_saved(function(opened)
-            if not opened then host:showInfo(_('This list is unavailable. Use WeRead search or open a saved list.')) end
+            if protected then host:showWeReadDeviceProtection()
+            else host:showInfo(_("No saved books for this batch. Connect to Wi-Fi and refresh the list.")) end
         end)
     end
     if context.cached and not refresh or not NetworkLink.available(host) then return offline() end
@@ -207,7 +204,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
     if kind~="category" and not public_search then
         selected,reason=Source.capture(host.settings)
         if not selected then
-            if not official and kind=='search' and cursor==0 and not context.source_kind
+            if kind=='search' and cursor==0 and not context.source_kind
                 and (reason=='native_required' or reason=='login_required' and not OfficialProfile.account(host)) then
                 public_search=true
             elseif not refresh then

@@ -78,7 +78,10 @@ function M.open(host,refresh)
         if not finish() then return false end
         if previous then
             host:showDiscoveryCategoryPicker(previous)
-            host:showTransientInfo(_('Offline. Showing saved rankings and categories.'),3)
+            if not NetworkLink.protected(host) then
+                host:showTransientInfo(_('Offline. Showing saved rankings and categories.'),3)
+            end
+        elseif NetworkLink.protected(host) then host:showWeReadDeviceProtection()
         else host:showInfo(_('No saved categories. Connect to Wi-Fi to load them.')) end
         return false
     end

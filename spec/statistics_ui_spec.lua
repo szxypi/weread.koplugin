@@ -161,4 +161,23 @@ f.state.scan_started=false;f.state.owner=nil
 Profile.showReadingGoal(f.host)
 table.remove(login_tasks,1)()
 expect(f.state.scan_started and f.state.writes==0,"anonymous goal input bypassed login")
+
+f=fixture()
+f.host:loadReadStats('monthly');f.schedule();f.tick()
+f.host.settings.settings_file='/synthetic/previous-weread.lua'
+f.host.settings.mock_endpoint=nil
+f.state.key='wrk-xxxxxxxx-existing'
+f.host.isNetworkOnline=function() error('protected statistics checked the physical link') end
+f.host.runOnlineTask=function() error('protected statistics started a network job') end
+f.host.showWeReadDeviceProtection=function() f.state.protected=true end
+f.host:loadReadStats('monthly')
+local protected_view=f.host._read_stats_view
+expect(protected_view.data.cached and f.queued()==0 and f.state.writes==1,
+    'protected statistics ignored an already saved month')
+f.host:loadReadStats('annually',nil,protected_view)
+expect(f.host._read_stats_view==protected_view and f.state.protected and f.queued()==0,
+    'protected statistics replaced the cached month or asked for Wi-Fi')
+f.host:refreshProfile(true)
+expect(not f.host.profile_request and not f.host.busy_message and f.queued()==0,
+    'protected Profile silently scheduled an online refresh')
 print("PASS: "..checks.." native statistics/profile worker/cache/owner/renewal checks")
