@@ -101,6 +101,9 @@ return function(plugin,count,flush,home,pump,assert_snapshot)
         local dialog=assert(menu._shelf_popup)
         dialog.buttons[index][1].callback()
     end
+    local function wait_for_cached_open()
+        pump(function() return not plugin._cached_chapter_open and not plugin.mp_records_job end)
+    end
     select_filter(2)
     assert(#menu.item_table==8 and menu.subtitle==tr('Only downloaded articles')
         and menu.item_table[1].text==a.title and menu.item_table[2].text==b.title
@@ -115,14 +118,18 @@ return function(plugin,count,flush,home,pump,assert_snapshot)
     assert(not plugin.mp_download_job and not opened,'stale unfiltered row tried to open')
     assert(os.rename(path_a,path_a..'.hidden'))
     menu:onMenuSelect(menu.item_table[1])
+    wait_for_cached_open()
     local missing_notice=assert(UIManager:getTopmostVisibleWidget())
     assert(not opened and not plugin.mp_download_job
         and missing_notice.text==tr('The saved article changed or is unavailable. Reopen its article list and try again.'),
         'a removed cached article started a download or opened')
     UIManager:close(missing_notice)
     assert(os.rename(path_a..'.hidden',path_a))
+    -- The previous list is bound to the file metadata before the rename.
+    select_filter(1)
+    select_filter(2)
     menu:onMenuSelect(menu.item_table[1])
-    pump(function() return not plugin.mp_records_job end)
+    wait_for_cached_open()
     assert(opened==path_a,'downloaded filter did not open the verified local article')
     select_filter(1)
     assert(menu.page==old_page and menu:getFocusItem().idx==old_focus and #menu.item_table==54,
@@ -149,7 +156,7 @@ return function(plugin,count,flush,home,pump,assert_snapshot)
         and menu.subtitle:find('aLpHa',1,true),'title search did not combine with the downloaded filter')
     opened=nil
     menu:onMenuSelect(menu.item_table[1])
-    pump(function() return not plugin.mp_records_job end)
+    wait_for_cached_open()
     assert(opened==path_a,'title search opened a different article identity')
     select_filter(1)
     assert(#menu.item_table==6 and menu:getFocusItem().idx==2,'switching filters lost the title results and focus')
