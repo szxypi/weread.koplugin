@@ -2,9 +2,12 @@ local Protocol=require('weread.lib.protocol')
 local Search=require('weread.lib.shelf_search')
 local ShelfSnapshot=require('weread.lib.shelf_snapshot')
 local ShelfTime=require('weread.lib.shelf_time')
-local M={KEY='download_library_browse_v1',copy_types={'all','standard','eink','both','saved_text'}}
+local M={KEY='download_library_browse_v1',copy_types={'all','standard','eink','both','saved_text'},
+    sort_orders={'title','recent','progress_desc','progress_asc'}}
 local known={}
 for _,kind in ipairs(M.copy_types) do known[kind]=true end
+local known_sort={}
+for _,order in ipairs(M.sort_orders) do known_sort[order]=true end
 
 function M.new()
     return {version=1,copy_type='all',sort='title',query='',unfiltered={},matches={}}
@@ -35,7 +38,7 @@ function M.normalize(value)
     local query=value.query
     if type(query)~='string' or #query>1024 or query:find('[%z%c]')
         or Protocol.utf8_substr(query,#query)~=query then return end
-    return {version=1,copy_type=value.copy_type,sort=value.sort=='recent' and 'recent' or 'title',
+    return {version=1,copy_type=value.copy_type,sort=known_sort[value.sort] and value.sort or 'title',
         query=query,unfiltered=position_map(value.unfiltered),
         matches=query~='' and position_map(value.matches) or {}}
 end
@@ -104,17 +107,32 @@ function M.filter(rows,kind)
     return books
 end
 
--- The collected inventory already has a deterministic title order. Preserve
--- it for ties and unread downloads without changing the search row indexes.
+function M.progress_sort(sort)
+    return sort=='progress_asc' or sort=='progress_desc'
+end
+
+-- The inventory arrives in title order. Use it for ties and unknown progress.
 function M.order(rows,sort)
-    if sort~='recent' or #rows<2 then return rows end
+    local progress=M.progress_sort(sort)
+    if (not progress and sort~='recent') or #rows<2 then return rows end
     local ranked={}
     for index,row in ipairs(rows) do
-        ranked[index]={row=row,index=index,time=ShelfTime.value(row.readUpdateTime) or 0}
+        local value
+        if progress then
+            value=row._shelf_progress_local and row._shelf_progress_exact
+                or row._shelf_native_estimate or row._shelf_progress_exact
+            if type(value)~='number' or not (value>=0 and value<=100) then value=nil end
+        else
+            value=ShelfTime.value(row.readUpdateTime) or 0
+        end
+        ranked[index]={row=row,index=index,value=value}
     end
     table.sort(ranked,function(a,b)
-        if a.time==b.time then return a.index<b.index end
-        return a.time>b.time
+        if a.value==b.value then return a.index<b.index end
+        if a.value==nil then return false end
+        if b.value==nil then return true end
+        if sort=='progress_asc' then return a.value<b.value end
+        return a.value>b.value
     end)
     local books={}
     for index,item in ipairs(ranked) do books[index]=item.row end

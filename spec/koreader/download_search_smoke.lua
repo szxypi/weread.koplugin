@@ -127,6 +127,74 @@ return function(host,path,evidence)
     Browse.match=match
     Cache.list_books=list_books
 
+    local indexes=settings.get_book_indexes
+    local progress_dir=evidence..'/download-progress-book'
+    assert(require('weread.lib.book_store').save(settings,'961002',{
+        book_id='961002',cache_dir=progress_dir,pending_upload_account=account,
+        pending_upload_position={book_id='961002',percent=.8},
+    }))
+    settings.get_book_indexes=function(self)
+        local current={}
+        for id,index in pairs(indexes(self)) do current[id]=index end
+        current['961002']={cache_dir=progress_dir}
+        return current
+    end
+    assert(db:putShelfProgress({
+        {book_id='961002',percent=51,fetched_at=1000},
+        {book_id='961003',percent=0,exact_percent=0,fetched_at=1000},
+        {book_id='961004',percent=70,exact_percent=70.7,fetched_at=1000},
+        {book_id='961005',percent=70,exact_percent=70.7,fetched_at=1000},
+        {book_id='961006',percent=0,fetched_at=1000},
+        {book_id='961512',percent=95,fetched_at=1000},
+    }))
+    assert(db:putProfileState(Browse.KEY,Browse.new()));Downloads.clearBrowsePosition()
+    Downloads.show(host)
+    local progress_view=ready()
+    submit(progress_view,'离线压测书')
+    progress_view=ready()
+    local local_progress=progress_view.books[2]
+    assert(local_progress.bookId=='961002' and local_progress._shelf_progress_local and local_progress._shelf_progress_exact==.8,
+        'the download list omitted the saved local progress')
+    assert(progress_view:itemStatus(local_progress):find('<1%',1,true),'fractional progress did not appear in the download list')
+    local function sort(view,label)
+        view.on_settings()
+        local settings_menu=assert(view._shelf_popup)
+        local prefix=tr('Sort: %1'):gsub('%%1','')
+        for _,buttons in ipairs(settings_menu.buttons) do
+            if buttons[1].text:find(prefix,1,true)==1 then buttons[1].callback();break end
+        end
+        local menu=assert(view._shelf_popup)
+        for _,buttons in ipairs(menu.buttons) do
+            if buttons[1].text==tr(label) then
+                buttons[1].callback()
+                pump(function() return host.shelf_view~=view and not host._download_library_job end)
+                return ready()
+            end
+        end
+        error('the download list has no cached progress sort')
+    end
+    local function expect_order(view,expected)
+        for index,id in ipairs(expected) do assert(view.books[index].bookId==id,'unexpected cached progress order') end
+    end
+    Cache.list_books=function() error('sorting by progress rescanned the download inventory') end
+    progress_view=sort(progress_view,'Cached progress (highest first)')
+    expect_order(progress_view,{'961512','961004','961005','961002','961003','961001','961006'})
+    assert(progress_view.title:find('离线压测书',1,true) and #progress_view.books==512)
+    assert(db:putShelfProgress({{book_id='961512',percent=3,fetched_at=1001}}))
+    progress_view.on_page_changed(2)
+    pump(function() return host.shelf_view~=progress_view end)
+    progress_view=ready()
+    expect_order(progress_view,{'961512','961004','961005','961002','961003'})
+    progress_view=sort(progress_view,'Cached progress (lowest first)')
+    expect_order(progress_view,{'961003','961002','961004','961005','961512','961001','961006'})
+    Cache.list_books=list_books
+    host:checkpointShelfBrowse();Downloads.clearBrowsePosition();Downloads.show(host)
+    progress_view=ready()
+    expect_order(progress_view,{'961003','961002','961512','961004','961005','961001','961006'})
+    assert(progress_view.title:find('离线压测书',1,true))
+    host:closeWeReadUI()
+    settings.get_book_indexes=indexes
+
     local small_inventory=settings.download_books
     local large_count,padding=3200,('合成分类'):rep(130)
     assert(large_count * #padding > 4*1024*1024)

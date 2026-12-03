@@ -1514,6 +1514,7 @@ local zh = {
     ["Could not change the status bar. Check the current settings."] = "无法更改状态栏，请检查当前设置。",
     ["Enter page or percentage"] = "输入页码或百分比",
     ["Could not open reading progress."] = "无法打开阅读进度。",
+    ["Loading saved reading progress…"] = "正在读取已保存的阅读进度…",
     ["Reading progress is unavailable for this file."] = "当前文件无法显示阅读进度。",
     ["Chapter information changed. Open the progress panel again."] = "章节信息已变化，请重新打开进度面板。",
     ["Chapter information changed. Open the quick menu again."] = "章节信息已变化，请重新打开快捷菜单。",

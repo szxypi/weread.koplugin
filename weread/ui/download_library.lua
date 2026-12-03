@@ -18,7 +18,8 @@ local run
 local remembered
 local copy_labels = {all='All',standard='Standard downloads',eink='Saved E-Ink chapters',
     both='Both download types',saved_text='Partial saved text'}
-local sort_labels = {title='Title A-Z',recent='Last read time (newest first)'}
+local sort_labels = {title='Title A-Z',recent='Last read time (newest first)',
+    progress_desc='Cached progress (highest first)',progress_asc='Cached progress (lowest first)'}
 
 local function book_owner(record)
     if not record then return end
@@ -35,7 +36,7 @@ function M.load_book(host, id)
     if owner == account or owner == nil and host.library_db:getShelfEntry(id) then return record end
 end
 
-local function collect(host, current)
+local function collect(host, current, progress)
     local account = host.library_db and host.library_db:accountKey()
     if not account then return {}, {} end
     local saved = host.settings:download_books()
@@ -175,6 +176,7 @@ local function collect(host, current)
         if titles[a] == titles[b] then return a.bookId < b.bookId end
         return titles[a] < titles[b]
     end)
+    if progress and #rows>0 and current() then host:prepareShelfProgress(rows) end
     return rows,plans,more_downloads==true or nil
 end
 
@@ -778,6 +780,32 @@ local function cancel_search(host)
     if job and job.search then M.cancel(host) end
 end
 
+local function read_progress(host,rows,current,done)
+    return run(host,current,_('Loading saved reading progress…'),function()
+        host:prepareShelfProgress(rows)
+        local snapshots={}
+        for _,row in ipairs(rows) do
+            if row._shelf_progress~=nil or row._shelf_native_estimate~=nil then
+                snapshots[row.bookId]={percent=row._shelf_progress,local_position=row._shelf_progress_local,
+                    exact=row._shelf_progress_exact,estimate=row._shelf_native_estimate}
+            end
+        end
+        return {snapshots=snapshots}
+    end,function(result)
+        if not result or type(result.snapshots)~='table' then
+            host:showInfo(_('Could not open reading progress.'));return
+        end
+        for _,row in ipairs(rows) do
+            local entry=result.snapshots[row.bookId]
+            row._shelf_progress=entry and entry.percent
+            row._shelf_progress_local=entry and entry.local_position
+            row._shelf_progress_exact=entry and entry.exact
+            row._shelf_native_estimate=entry and entry.estimate
+        end
+        done()
+    end,{cancellable=true,delay_notice=true})
+end
+
 local function render(host, rows, plans, browse, matches, plan_page, normalize, more_downloads)
     local query, key = browse.query, browse.copy_type
     local positions = Browse.positions(browse)
@@ -843,6 +871,7 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize, 
     host:showDiscoveryPage('downloads', books, {
         title = query == '' and title or T(_('%1 · %2'), title, query),
         download_view = download_view,
+        download_progress_prepared = Browse.progress_sort(browse.sort),
         rotation_anchor = anchor,
         focus_book_id = position and position.focus_book_id,
         capture_download_return = function(view)
@@ -907,13 +936,20 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize, 
             buttons[#buttons+1]={{text=T(_('Sort: %1'),_(sort_labels[browse.sort])),callback=function()
                 if not current() or not Popup.current(view,dialog) then return end
                 local sort_dialog,choices=nil,{}
-                for _index,order in ipairs({'title','recent'}) do
+                for _index,order in ipairs(Browse.sort_orders) do
                     choices[#choices+1]={{text=_(sort_labels[order]),
                         checked_func=function() return browse.sort==order end,
                         callback=function()
                             if not current() or not Popup.current(view,sort_dialog) then return end
                             Popup.close(view)
                             if browse.sort~=order then
+                                if Browse.progress_sort(order) and not Browse.progress_sort(browse.sort) then
+                                    local next_browse=Browse.normalize(browse)
+                                    next_browse.sort=order
+                                    Browse.positions(next_browse)[key]=nil
+                                    local function ready() return current() and not view._shelf_popup end
+                                    return read_progress(host,rows,ready,function() redraw(plans,next_browse,matches) end)
+                                end
                                 browse.sort=order
                                 at(nil)
                                 redraw(plans,browse,matches)
@@ -1011,7 +1047,7 @@ run = function(host,current,label,task,done,options)
     M.cancel(host)
     options=options or {}
     local progress_max=options.progress_max
-    local delayed=options.search or options.receive~=nil or progress_max~=nil
+    local delayed=options.delay_notice or options.search or options.receive~=nil or progress_max~=nil
     local ok, worker = pcall(function()
         return require('weread.lib.memory_worker'):new{
             scheduler=UI,codec=host.client,max_bytes=4*1024*1024,fast_start=delayed or options.size_menu~=nil,
@@ -1084,7 +1120,7 @@ load = function(host, browse)
     local compression=transfer.compression()
     local receive,finish,native_decode=transfer.reader(host.client,account,compression,'downloads')
     run(host,current,_('Loading downloaded books…'),function(send)
-        local rows,plans,more_downloads=collect(host,current)
+        local rows,plans,more_downloads=collect(host,current,Browse.progress_sort(browse.sort))
         local snapshot={account=account,rows=rows,plans=plans,matches=Browse.match(rows,browse.query),more_downloads=more_downloads}
         transfer.write(host.client,snapshot,send,compression,native_decode,'downloads')
     end,function(result)

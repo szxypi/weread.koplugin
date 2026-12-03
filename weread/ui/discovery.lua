@@ -125,6 +125,9 @@ function M:showDiscoveryPage(tab, books, options)
         visible[#visible + 1] = book
     end
     local snapshots = tab == "home" and self.prepareShelfProgress and self:prepareShelfProgress(visible,saved)
+    if downloads and not options.download_progress_prepared and self.prepareShelfProgress then
+        self:prepareShelfProgress(visible)
+    end
     self:cancelShelfCovers()
     if self.stopHomeStatusTimer then self:stopHomeStatusTimer() end
     if previous then
