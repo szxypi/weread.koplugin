@@ -124,10 +124,18 @@ local function change(library,account,previous,path,current,move_original)
             assert(not stmt:step())
             stmt:close();stmt=nil
             assert(current())
+            -- Reuse the move for translations of the exact same original EPUB.
+            -- A separately chosen location remains bound to that copy.
+            stmt=db:prepare([[UPDATE saved_translation_copies SET source_alias=?
+                WHERE source=? AND book_id=? AND source_file_id=? AND source_archive_sha256=?
+                    AND archive_sha256 IS NOT NULL AND (source_alias IS NULL OR source_alias IS ?)]])
+            stmt:bind(path,previous.source,previous.book_id,previous.source_file_id,
+                previous.source_archive_sha256,previous.source_alias):step()
+            assert(library:accountKey()==account and current())
+        else
+            stmt=db:prepare('UPDATE saved_translation_copies SET path=?,relocated=1 WHERE rowid=?')
+            stmt:bind(path,previous.row):step()
         end
-        stmt=db:prepare(move_original and 'UPDATE saved_translation_copies SET source_alias=? WHERE rowid=?'
-            or 'UPDATE saved_translation_copies SET path=?,relocated=1 WHERE rowid=?')
-        stmt:bind(path,previous.row):step()
         db:exec('COMMIT')
     end)
     if stmt then pcall(stmt.close,stmt) end

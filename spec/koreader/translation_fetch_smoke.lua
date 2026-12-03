@@ -552,6 +552,44 @@ if offline_process then
         'reopening a moved translation from the original lost its own page, bookmark or language')
     local original_notes=assert(Doc:findSidecarFile(path))
     local original_notes_bytes=bytes(original_notes)
+    local crypto=require('weread.lib.crypto')
+    local function sibling_registration(file)
+        local match
+        assert(store.visit(plugin.library_db,account,nil,file,function(value) match=value end))
+        return assert(match)
+    end
+    local function register_sibling(name,source_digest,prior_path)
+        local registration={}
+        for key,value in pairs(moved_registration) do registration[key]=value end
+        registration.path=copy:match('^.+/')..name..'.epub'
+        registration.relocated=false
+        registration.source_archive_sha256=source_digest
+        registration.title=name
+        -- A valid ZIP comment makes this a different archive, with the same rendered text.
+        assert(archive:sub(-2)=='\0\0')
+        local contents=archive:sub(1,-3)..string.char(#name,0)..name
+        registration.archive_sha256,registration.bytes=crypto.sha256_hex(contents),#contents
+        write(registration.path,contents)
+        local notes=Doc:open(registration.path)
+        notes:saveSetting('weread_translation_original',reader.doc_settings:readSetting('weread_translation_original'))
+        notes:saveSetting('weread_translation',reader.doc_settings:readSetting('weread_translation'))
+        assert(notes:flush())
+        assert(store.record(plugin.library_db,account,registration))
+        if prior_path then
+            local db=assert(plugin.library_db:open())
+            local stmt=db:prepare('UPDATE saved_translation_copies SET source_alias=? WHERE path=?')
+            stmt:bind(prior_path,registration.path):step()
+            stmt:close();db:close()
+        end
+        return registration.path
+    end
+    local source_digest=assert(moved_registration.source_archive_sha256)
+    local independent=folder..'/Independently linked original.epub'
+    write(independent,original)
+    local sibling=register_sibling('Sibling translation',source_digest)
+    local other_source=register_sibling('Other source digest',string.rep('f',64))
+    local other_alias=register_sibling('Different original location',source_digest,independent)
+    local legacy=register_sibling('Legacy translation without digest',nil)
     local moved_original=folder..'/Original moved.epub'
     local modified_original=folder..'/Original changed.epub'
     local occupied_original=folder..'/Original conflicting notes.epub'
@@ -589,6 +627,7 @@ if offline_process then
             return info and info.text==tr('The selected file could not be verified as the moved original.')
         end,8)
         assert(reader==Reader.instance and doc:getCurrentPage()==copy_page and bytes(occupied_sidecar)==occupied_bytes)
+        assert(not sibling_registration(sibling).source_alias,'an unverified move updated a sibling translation')
         clean()
     end
     picker=original_picker();pick(picker,moved_original)
@@ -597,6 +636,18 @@ if offline_process then
     assert(require('weread.lib.local_export').in_local_resume(plugin) and doc:getCurrentPage()>1
         and reader.annotation.annotations[1].page==bookmark and bytes(moved_original)==original
         and bytes(original_notes)==original_notes_bytes and calls==0,'moved original lost its bookmark or local-only state')
+    assert(sibling_registration(sibling).source_alias==moved_original,
+        'the verified original move was not shared with another saved translation of the same EPUB')
+    assert(not sibling_registration(other_source).source_alias and not sibling_registration(legacy).source_alias
+        and sibling_registration(other_alias).source_alias==independent,'the move changed an unproved or separately linked original')
+    reader:onClose(false)
+    open(sibling)
+    assert(plugin._translation_mode=='bilingual' and doc.file==sibling)
+    back()
+    pump(function() return Reader.instance and Reader.instance.document.file==moved_original end,8)
+    adopt(Reader.instance)
+    assert(reader.annotation.annotations[1].page==bookmark and calls==0,
+        'another saved translation could not return to the verified moved original')
     reader:onClose(false)
     open(relocated)
     assert(plugin._translation_mode=='bilingual' and reader.annotation.annotations[1].page==copy_bookmark,
@@ -605,6 +656,23 @@ if offline_process then
     pump(function() return Reader.instance and Reader.instance.document.file==moved_original end,8)
     adopt(Reader.instance)
     assert(reader.annotation.annotations[1].page==bookmark and calls==0,'reopening the translation lost its new original path')
+    reader:onClose(false)
+    local moved_again=folder..'/Original moved again.epub'
+    assert(os.rename(moved_original,moved_again))
+    assert(os.rename(original_folder,Doc:getSidecarDir(moved_again,'doc')))
+    open(sibling)
+    picker=original_picker();pick(picker,moved_again)
+    pump(function() return Reader.instance and Reader.instance.document.file==moved_again end,8)
+    adopt(Reader.instance)
+    assert(reader.annotation.annotations[1].page==bookmark and calls==0)
+    assert(sibling_registration(sibling).source_alias==moved_again and sibling_registration(relocated).source_alias==moved_again
+        and sibling_registration(other_alias).source_alias==independent and not sibling_registration(other_source).source_alias,
+        'a second move did not update the matching group while preserving independent paths')
+    reader:onClose(false)
+    open(relocated);back()
+    pump(function() return Reader.instance and Reader.instance.document.file==moved_again end,8)
+    adopt(Reader.instance)
+    assert(reader.annotation.annotations[1].page==bookmark and bytes(moved_again)==original and calls==0)
     local out=assert(io.open(evidence..'/translation-fetch-offline.json','w'));out:write(require('json').encode{result='PASS',new_process=true,
         original_bookmark_preserved=true,translated_copy_opened=true,bilingual_mode_retained=true,network_requests=0,
         return_from_copy=true,missing_or_changed_original_preserved_page=true,foreign_account_excluded=true,
@@ -615,7 +683,8 @@ if offline_process then
         active_copy_reader_preserved=true,replacement_reopened=true,moved_copy_relinked=true,
         original_shortcut_reopened_moved_copy=true,
         original_shortcut_refused_altered_and_ambiguous_copy=true,
-        moved_original_relinked=true,moved_original_refused_altered_and_foreign_records=true});out:close()
+        moved_original_relinked=true,moved_original_refused_altered_and_foreign_records=true,
+        moved_original_shared_with_matching_translations=true,moved_original_group_relinked_twice=true});out:close()
     reader:onClose(false);print('PASS: new-process offline translation return, same-reader reuse, replacement, bookmark, and account guard');return
 end
 open(path)
