@@ -98,11 +98,16 @@ render=function(host,owner)
                     or (owner.show_previous and owner.previous or owner.value)~=visible then return end
                 local Open=require('weread.ui.native_direct_search_open')
                 local navigation={cancel=Open.cancel};owner.navigation=navigation
+                local menu=owner.menu
+                local page,displayed_items=menu.page,menu.item_table
                 local function release()
                     if owner.navigation==navigation then owner.navigation=nil end
                 end
                 if not Open.start(host,value.entry,hit,owner.keyword,owner.ignore_case,{
-                    is_current=function() return host._native_direct_search==owner and owner.navigation==navigation end,
+                    is_current=function()
+                        return current(host,owner) and owner.navigation==navigation and owner.menu==menu
+                            and menu.page==page and menu.item_table==displayed_items
+                    end,
                     on_commit=function()
                         release()
                         if owner.online_owner and host._book_search_owner==owner.online_owner then

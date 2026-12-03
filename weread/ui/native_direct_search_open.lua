@@ -27,9 +27,10 @@ function M.on_view_changed(host)
     if ctx and not ctx.committing and ctx.current and not ctx.current() then M.cancel(host) end
 end
 function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy)
-    local reader=host.ui;local doc=reader and reader.document;local scope=host.settings:get_auth_scope()
-    local at=doc and location(reader,doc);local account=host.library_db and host.library_db:accountKey()
-    if not at or not scope or not account or not host.settings:auth_scope_matches(scope)
+    local reader,settings,library=host.ui,host.settings,host.library_db
+    local doc=reader and reader.document;local scope=settings:get_auth_scope()
+    local at=doc and location(reader,doc);local account=library and library:accountKey()
+    if not at or not scope or not account or not settings:auth_scope_matches(scope)
         or not Cache.valid_entry(entry,entry and entry.book_id,scope.vid)
         or type(hit)~='table' or hit.chapter_uid~=entry.chapter_uid or type(hit.byte)~='number'
         or hit.byte%1~=0 or hit.byte<1 or type(hit.file_id)~='string' or #hit.file_id~=64
@@ -39,18 +40,29 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy)
     local ctx={reader=reader,document=doc,file=doc.file,scope=scope,session=host._reader_session_gen or 0,
         account=account,location=at,started=os.time(),callbacks=callbacks}
     host._native_direct_search_open=ctx
+    local source_stamp=Open.active_file_stamp(host,ctx.file)
+    local function active()
+        return host.settings==settings and host.library_db==library
+            and settings:auth_scope_matches(scope) and library:accountKey()==account
+    end
+    local function reader_current()
+        return not host._weread_suspended and host.ui==reader and reader.document==doc and doc.file==ctx.file
+            and (host._reader_session_gen or 0)==ctx.session and active()
+            and Context.same_location(at,location(reader,doc))
+    end
     local function current()
         local age=os.time()-ctx.started
-        return host._native_direct_search_open==ctx and age>=0 and age<=180 and host.ui==reader and reader.document==doc
-            and doc.file==ctx.file and (host._reader_session_gen or 0)==ctx.session
-            and host.settings:auth_scope_matches(scope) and host.library_db and host.library_db:accountKey()==account
-            and Context.same_location(at,location(reader,doc)) and (not callbacks or callbacks.is_current())
+        return host._native_direct_search_open==ctx and age>=0 and age<=180 and reader_current()
+            and (not callbacks or callbacks.is_current())
     end
     ctx.current=current
+    local function notice()
+        host:showInfo(_('Could not locate this downloaded search result. The cached chapter may have changed.'))
+    end
     local function fail()
         if host._native_direct_search_open~=ctx then return end
         local visible=current();M.cancel(host)
-        if visible then host:showInfo(_('Could not locate this downloaded search result. The cached chapter may have changed.')) end
+        if visible then notice() end
     end
     host:showBusy(_('Locating search result…'),function() M.cancel(host) end);ctx.busy=host.busy_message
     local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{
@@ -58,7 +70,6 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy)
     if not ok then fail();return false end
     ctx.worker=worker
     local file_id=hit.file_id
-    local function active() return host.settings:auth_scope_matches(scope) and host.library_db:accountKey()==account end
     local function run(task,done)
         local called,started=pcall(worker.start,worker,task,function(result)
             if host._native_direct_search_open~=ctx then return end
@@ -82,25 +93,45 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy)
         local path,anchor=result.file.path,result.hit.anchor
         if path~=doc.file then
             local used=false;local started=os.time()
+            local epoch=host.discovery_epoch or 0
+            local committed=false
+            local archive=result.file.open_snapshot.archive
+            local function copies_current()
+                return source_stamp and Open.active_file_stamp(host,ctx.file)==source_stamp
+                    and Cache.open_current(settings,scope.vid,target,result.file)
+            end
+            local function dispatch_guard(closed)
+                local expected_epoch=closed and epoch+1 or epoch
+                if not current() or (host.discovery_epoch or 0)~=expected_epoch or not copies_current() then return false end
+                if not closed then return true end
+                if callbacks then callbacks.on_commit() end
+                M.cancel(host)
+                -- Closing the results can also run a native widget callback.
+                committed=reader_current() and host.discovery_epoch==expected_epoch and copies_current()
+                if not committed and reader_current() then notice() end
+                return committed
+            end
             local function handoff(next_reader)
                 if used then return false end;used=true
                 local age=os.time()-started;local next_host=next_reader and next_reader.weread
                 local next_doc=next_host and next_host.ui and next_host.ui.document
-                if age<0 or age>180 or (host._reader_session_gen or 0)~=ctx.session+1
-                    or not host.settings:auth_scope_matches(scope) or not next_host or next_host==host
+                if not committed or age<0 or age>180 or (host._reader_session_gen or 0)~=ctx.session+1
+                    or not active() or not next_host or next_host==host
                     or not next_doc or next_doc~=next_reader.document or next_doc.file~=path
                     or not next_host.settings:auth_scope_matches(scope) or not next_host.library_db
-                    or next_host.library_db:accountKey()~=account then return false end
+                    or next_host.library_db:accountKey()~=account
+                    or not Open.active_file_stamp(next_host,path,archive) then return false end
                 local identity=Identity.read_document(next_doc,target.book_id)
                 if identity.book_id~=target.book_id or identity.book_version~=target.book_version or identity.file_id~=file_id then return false end
                 return M.receive(next_host,target,result.hit,keyword,ignore_case,scope,account)
             end
-            if callbacks then callbacks.on_commit() end
             local pinned={}
             for key,value in pairs(target) do pinned[key]=value end
             pinned.file_id=file_id
-            local after_open=require('weread.ui.native_home_resume').for_verified_open(path,pinned,scope,handoff)
-            M.cancel(host);host:openFile(path,after_open);return
+            local after_open=require('weread.ui.native_home_resume').for_verified_open(path,pinned,scope,handoff,archive)
+            host:openFile(path,after_open,nil,nil,{keep_book_search=true,dispatch_guard=dispatch_guard})
+            if not committed then fail() end
+            return
         end
         local identity=Identity.read_document(doc,target.book_id)
         if identity.book_id~=target.book_id or identity.book_version~=target.book_version or identity.file_id~=file_id then fail();return end
@@ -136,7 +167,7 @@ function M.start(host,entry,hit,keyword,ignore_case,callbacks,same_copy)
                 local verified=applied and geometry.contains_anchor(doc,frame,point.xpointer)
                 if host._native_direct_search_open~=ctx then return end
                 M.cancel(host)
-                if not verified then host:showInfo(_('Could not locate this downloaded search result. The cached chapter may have changed.')) end
+                if not verified then notice() end
             end)
         end
         ctx.task=step;UI:scheduleIn(.1,step)

@@ -920,6 +920,23 @@ do
     menu:onMenuSelect(item)
     assert(host.busy_message):onTapClose()
     results_preserved()
+
+    local saved=input.first..'.verified'
+    local close=host.closeWeReadUI
+    local replaced_at_dispatch=false
+    function host:closeWeReadUI(...)
+        self.closeWeReadUI=close
+        close(self,...)
+        assert(os.rename(input.first,saved))
+        local substitute=assert(io.open(input.first,'wb'))
+        assert(substitute:write(original_bytes));assert(substitute:close())
+        replaced_at_dispatch=true
+    end
+    menu:onMenuSelect(item)
+    pump(function() return replaced_at_dispatch and not host._native_direct_search_open end)
+    results_preserved()
+    close_search_notice()
+    assert(os.rename(saved,input.first))
 end
 owner.menu:onMenuSelect(item)
 pump(function() return Reader.instance and Reader.instance~=before_search and Reader.instance.document.file==input.first end)

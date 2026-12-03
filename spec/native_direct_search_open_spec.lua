@@ -17,7 +17,9 @@ local path='/tmp/native-reader-v1/target.epub'
 local verified_copy={path=path,file_id=file_id,open_snapshot={archive='verified'}}
 local verified_alternate={path='/tmp/native-reader-v1/alternate.epub',file_id=file_id,open_snapshot={archive='verified'}}
 package.preload['weread.ui.cached_chapter_open']=function() return {
-    active_file_stamp=function(host,file) if host.ui.document.file==file then return host.active_archive end end,
+    active_file_stamp=function(host,file,expected)
+        if host.ui.document.file==file and (not expected or expected==host.active_archive) then return host.active_archive end
+    end,
 } end
 local available_alternate
 local function selected_file(chapter)
@@ -66,10 +68,10 @@ package.preload['weread.lib.memory_worker']=function() return {new=function()
 end} end
 local Search=require('weread.ui.native_direct_search_open')
 local scope={vid='123'};local account='owner'
-package.preload['weread.ui.native_home_resume']=function() return {for_verified_open=function(target,verified,auth,callback)
+package.preload['weread.ui.native_home_resume']=function() return {for_verified_open=function(target,verified,auth,callback,archive)
     assert(target==selected_file(verified.copy==0 and entry or alternate).path and verified~=entry and verified~=alternate
         and verified.book_id==entry.book_id and verified.chapter_uid==entry.chapter_uid
-        and verified.file_id==file_id and entry.file_id==nil and auth==scope)
+        and verified.file_id==file_id and entry.file_id==nil and auth==scope and archive=='verified')
     return callback
 end} end
 local function fixture(file)
@@ -79,7 +81,14 @@ local function fixture(file)
     function host:showBusy(_,cancel) self.busy_message={cancel=cancel} end
     function host:closeBusy() self.busy_message=nil end
     function host:showInfo(message) self.message=message end
-    function host:openFile(next_file,callback) self.opened=next_file;self.callback=callback;self._reader_session_gen=3 end
+    function host:openFile(next_file,callback,_book,_current,options)
+        assert(options.keep_book_search)
+        if not options.dispatch_guard(false) then return false end
+        self.discovery_epoch=(self.discovery_epoch or 0)+1
+        if self.while_closing then self:while_closing() end
+        if not options.dispatch_guard(true) then return false end
+        self.opened=next_file;self.callback=callback;self._reader_session_gen=3
+    end
     return host
 end
 local function tick() local task=table.remove(scheduled,1);if task then task() end end
@@ -144,4 +153,31 @@ for _,stage in ipairs({'before_match','after_digest'}) do
         and committed==1 and finished==finished_before+1,
         'a verified same-path replacement discarded the results at '..stage)
 end
+for _,change in ipairs({'target','source','account','suspend'}) do
+    host=fixture('/tmp/native-reader-v1/other.epub')
+    function host:while_closing()
+        if change=='target' then same_file=false
+        elseif change=='source' then self.active_archive=nil
+        elseif change=='account' then account='other'
+        else self._weread_suspended=true end
+    end
+    local finished_before=finished
+    assert(Search.start(host,entry,hit,'needle',false,callbacks));worker:complete()
+    expect(not host.opened and not host._native_direct_search_open and committed==1 and finished==finished_before+1,
+        'late change to '..change..' consumed the search results or opened a different reader')
+    same_file=true;account='owner'
+end
+host=fixture('/tmp/native-reader-v1/other.epub')
+assert(Search.start(host,entry,hit,'needle',false,{
+    is_current=callbacks.is_current,on_finish=callbacks.on_finish,on_commit=function() same_file=false end,
+}));worker:complete()
+expect(not host.opened and host.message and not host._native_direct_search_open,
+    'closing the search widget opened a different file')
+same_file=true
+host=fixture('/tmp/native-reader-v1/other.epub')
+assert(Search.start(host,entry,hit,'needle',false));worker:complete()
+next_host=fixture(path);next_host.active_archive='replacement'
+next_reader=next_host.ui;next_reader.weread=next_host
+expect(not host.callback(next_reader) and not next_host._native_direct_search_incoming,
+    'cross-chapter handoff accepted a new reader with a different archive')
 print(('native_direct_search_open_spec: %d checks'):format(checks))

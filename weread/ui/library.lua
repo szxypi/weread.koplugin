@@ -274,7 +274,7 @@ function M:checkpointShelfBrowse()
     if view and view._shelf_checkpoint then view._shelf_checkpoint() end
 end
 
-function M:closeWeReadUI()
+function M:closeWeReadUI(keep_book_search)
     if self.closeCacheManagement then self:closeCacheManagement() end
     if self.cancelBookCacheStatus then self:cancelBookCacheStatus() end
     self:checkpointShelfBrowse()
@@ -319,7 +319,7 @@ function M:closeWeReadUI()
     if self.cancelMPArticleExport then self:cancelMPArticleExport() end
     if self.cancelMPArticleActions then self:cancelMPArticleActions() end
     if self.cancelMyCloudMarks then self:cancelMyCloudMarks() end
-    if self.cancelBookSearch then self:cancelBookSearch() end
+    if not keep_book_search and self.cancelBookSearch then self:cancelBookSearch() end
     if self.cancelShelfState then self:cancelShelfState() end
     if self.cancelReadingLanguage then self:cancelReadingLanguage() end
     if self.cancelLocalNotesExport then self:cancelLocalNotesExport() end
@@ -342,7 +342,7 @@ function M:closeWeReadUI()
     local direct_cloud=package.loaded['weread.ui.native_direct_cloud_open']
     if direct_cloud then direct_cloud.cancel(self) end
     local direct_search_open=package.loaded['weread.ui.native_direct_search_open']
-    if direct_search_open then direct_search_open.cancel(self) end
+    if direct_search_open and not keep_book_search then direct_search_open.cancel(self) end
     local direct_online_search=package.loaded['weread.ui.native_direct_online_navigation']
     if direct_online_search then direct_online_search.cancel(self) end
     if self.cancelReadStatsRequest then self:cancelReadStatsRequest() end
@@ -4035,7 +4035,7 @@ function M:openFile(path, after_open_callback, resume_book, resume_current, resu
     local function dispatch(callback)
         local guard=resume_options and resume_options.dispatch_guard
         if guard and not guard(false) then return false end
-        self:closeWeReadUI()
+        self:closeWeReadUI(resume_options and resume_options.keep_book_search)
         if guard and not guard(true) then return false end
         if self.ui.document then self.ui:switchDocument(path,nil,callback)
         else self.ui:openFile(path,nil,nil,nil,callback) end
