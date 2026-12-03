@@ -5,7 +5,7 @@ local SnapshotJSON = require('weread.lib.shelf_snapshot_json')
 local M = {compression=Blocks.compression}
 local formats = {
     shelf = {lists={b='books', a='archives', r='recent'}, fields={'preferences', 'recent_limit'}},
-    downloads = {lists={d='rows', p='plans'}, fields={'matches'}, max_record=4*1024*1024},
+    downloads = {lists={d='rows', p='plans'}, fields={'matches', 'more_downloads'}, max_record=4*1024*1024},
     notes = {lists={m='updated', v='reviews', c='chapters', t='title_rows'},
         fields={'book_id', 'schema', 'fetched_at'}, max_record=4*1024*1024,
         max_rows=require('weread.lib.my_cloud_marks').MAX_ROWS, json_arrays=true, records_per_step=64},

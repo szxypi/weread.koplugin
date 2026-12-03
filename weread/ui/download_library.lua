@@ -41,13 +41,13 @@ local function collect(host, current)
     local saved = host.settings:download_books()
     local shelf = host.library_db:getShelf() or {}
     local scope=host.settings.get_auth_scope and host.settings:get_auth_scope()
-    local cache, native_current, native_entries, native_complete
+    local cache, native_current, native_entries, native_complete, more_downloads
     local native_downloads={}
     if scope and host.settings.auth_scope_matches
         and require('weread.lib.native_position_contract').account_key(scope.vid)==account then
         native_current=function() return current() and host.settings:auth_scope_matches(scope) end
         cache=require('weread.lib.native_direct_cache')
-        native_entries,native_complete=cache.list_books(host.settings,scope.vid,nil,native_current)
+        native_entries,native_complete,more_downloads=cache.list_books(host.settings,scope.vid,nil,native_current)
         for _,entry in ipairs(native_entries) do native_downloads[entry.book_id]=true end
     end
     local records={}
@@ -103,7 +103,11 @@ local function collect(host, current)
         if book_owner(record) == account then append(id, record) end
     end
     if cache then
-        if not native_complete then native_entries=cache.list_books(host.settings,scope.vid,seen,native_current) end
+        if not native_complete then
+            local complete
+            native_entries,complete,more_downloads=cache.list_books(host.settings,scope.vid,seen,native_current)
+            more_downloads=complete and more_downloads
+        end
         for _entry_index,entry in ipairs(native_entries) do
             local id=entry.book_id
             if not seen[id] then
@@ -171,7 +175,7 @@ local function collect(host, current)
         if titles[a] == titles[b] then return a.bookId < b.bookId end
         return titles[a] < titles[b]
     end)
-    return rows,plans
+    return rows,plans,more_downloads==true or nil
 end
 
 local function downloaded_copies(host,book)
@@ -774,7 +778,7 @@ local function cancel_search(host)
     if job and job.search then M.cancel(host) end
 end
 
-local function render(host, rows, plans, browse, matches, plan_page, normalize)
+local function render(host, rows, plans, browse, matches, plan_page, normalize, more_downloads)
     local query, key = browse.query, browse.copy_type
     local positions = Browse.positions(browse)
     local position = positions[key]
@@ -782,6 +786,9 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
     local account = db and db:accountKey()
     normalize = normalize or Search.cached_fold()
     local books = Browse.order(Browse.filter(matches,key),browse.sort)
+    local function redraw(next_plans,next_browse,next_matches,next_plan_page)
+        return render(host,rows,next_plans,next_browse,next_matches,next_plan_page,normalize,more_downloads)
+    end
     local function at(next_position)
         positions[key]=next_position
         return browse
@@ -806,7 +813,7 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
         end
         local previous_page=menu.page
         Popup.close(view)
-        render(host,rows,remaining,at(browse_position),matches,previous_page,normalize)
+        redraw(remaining,at(browse_position),matches,previous_page)
     end
     local function open_plans()
         cancel_search(host)
@@ -824,6 +831,15 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
     end
     local title = key == 'all' and _('Downloaded books') or _(copy_labels[key])
     local download_view={}
+    if more_downloads and (key=='all' or key=='eink' or key=='both') then
+        actions[#actions+1]={text=_('Check more downloads'),callback=function()
+            local view=host.shelf_view
+            if not host._weread_suspended and view and view._download_view==download_view and not view._shelf_popup
+                and not host._download_library_job and db==host.library_db and db:accountKey()==account then
+                reload(view:getBrowsePosition())
+            end
+        end}
+    end
     host:showDiscoveryPage('downloads', books, {
         title = query == '' and title or T(_('%1 · %2'), title, query),
         download_view = download_view,
@@ -837,7 +853,7 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
             return function()
                 if host.library_db:accountKey() == account then
                     -- Reuse the collected list for Back. Refresh still rescans local files.
-                    render(host, rows, plans, snapshot, matches, nil, normalize)
+                    redraw(plans,snapshot,matches)
                 end
             end
         end,
@@ -882,7 +898,7 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
                             if choice ~= key then
                                 at(view:getBrowsePosition())
                                 browse.copy_type=choice
-                                render(host,rows,plans,browse,matches,nil,normalize)
+                                redraw(plans,browse,matches)
                             end
                         end)
                     end,
@@ -900,7 +916,7 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
                             if browse.sort~=order then
                                 browse.sort=order
                                 at(nil)
-                                render(host,rows,plans,browse,matches,nil,normalize)
+                                redraw(plans,browse,matches)
                             end
                         end}}
                 end
@@ -948,7 +964,7 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize)
                     at(host.shelf_view:getBrowsePosition())
                     local next_browse={version=browse.version,copy_type=key,sort=browse.sort,query=next_query,
                         unfiltered=browse.unfiltered,matches={}}
-                    render(host,rows,plans,next_browse,found,nil,normalize)
+                    redraw(plans,next_browse,found)
                 end
                 if not Browse.needs_worker(rows,next_query) then
                     show_matches(Browse.match(rows,next_query,normalize))
@@ -1068,14 +1084,14 @@ load = function(host, browse)
     local compression=transfer.compression()
     local receive,finish,native_decode=transfer.reader(host.client,account,compression,'downloads')
     run(host,current,_('Loading downloaded books…'),function(send)
-        local rows,plans=collect(host,current)
-        local snapshot={account=account,rows=rows,plans=plans,matches=Browse.match(rows,browse.query)}
+        local rows,plans,more_downloads=collect(host,current)
+        local snapshot={account=account,rows=rows,plans=plans,matches=Browse.match(rows,browse.query),more_downloads=more_downloads}
         transfer.write(host.client,snapshot,send,compression,native_decode,'downloads')
     end,function(result)
         local matches=result and type(result.rows)=='table' and type(result.plans)=='table'
             and Browse.matching(result.rows,browse.query,result.matches)
         if not matches then host:showInfo(_('Could not load downloaded books.'));return end
-        render(host,result.rows,result.plans,browse,matches)
+        render(host,result.rows,result.plans,browse,matches,nil,nil,result.more_downloads==true)
     end,{cancellable=true,receive=receive,finish=finish})
 end
 

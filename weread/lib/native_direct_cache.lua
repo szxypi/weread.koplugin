@@ -581,7 +581,8 @@ end
 
 local function repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,chapter_set)
     local index,receipt,recovery=dir..'/entry.txt',dir..'/receipt.txt',dir..'/'..RECOVERY
-    if mode(lfs,index..'.part') or not repair.report and repair.copies==0 or repair.current()~=true then return end
+    local check_limit=repair.report or repair.watch_limit
+    if mode(lfs,index..'.part') or not check_limit and repair.copies==0 or repair.current()~=true then return end
     local previous=mode(lfs,index)
     local raw,index_stamp
     if previous then
@@ -597,7 +598,7 @@ local function repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,cha
     end
     local receipt_stamp=file_stamp(mode(lfs,receipt))
     local size,digest=matching_receipt(lfs,dir,key)
-    if not receipt_stamp or not size or not repair.report and size>repair.remaining then return end
+    if not receipt_stamp or not size or not check_limit and size>repair.remaining then return end
     local recovery_info=mode(lfs,recovery)
     local recovery_stamp=file_stamp(recovery_info)
     local entry
@@ -616,12 +617,14 @@ local function repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,cha
         local accepted=repair.accept(entry,dir)
         if not accepted then return nil,accepted==false end
     end
-    if repair.copies==0 or size>repair.remaining then return end
+    local exhausted=repair.copies==0 or size>repair.remaining
+    if exhausted and not repair.watch_limit then return end
     local path=dir..'/'..filename(entry.book_id,entry.chapter_uid)
     local file=mode(lfs,path)
     local archive_stamp=file_stamp(file)
     local slot_directory=mode(lfs,dir)
     if not archive_stamp or file.size~=size or not slot_directory or slot_directory.mode~='directory' then return end
+    if exhausted then repair.deferred=true;return end
     local lease=M.acquire(repair.settings,account,entry.book_id)
     if not lease then return end
     local function current()
@@ -779,6 +782,7 @@ local function find_presence(lfs,book_dir,account,book_id,current,book_hash,repa
                 if entry and (not book_hash or Crypto.sha256_hex('native-direct-book\0'..entry.book_id)==book_hash)
                     and candidate_present(lfs,book_dir,entry) then return entry end
                 if unindexed and not recover and dir and not entry then unindexed[#unindexed+1]=name end
+                if recover and recover.deferred and recover.copies==0 then return end
             end
         end
         -- A usable indexed chapter already establishes the download status.
@@ -841,7 +845,8 @@ end
 
 -- Return one candidate per account-owned directory. A full inventory also
 -- repairs missing presence markers. The second result distinguishes an empty
--- inventory from a scan that could not finish.
+-- inventory from a scan that could not finish. The third reports book
+-- candidates whose index repair reached this scan's verification budget.
 function M.list_books(settings,account,known,current)
     local root=Path.root(settings)
     if not root or type(account)~='string' or NativeProtocol.id(account)~=account
@@ -851,7 +856,7 @@ function M.list_books(settings,account,known,current)
     local excluded={}
     for id in pairs(known or {}) do excluded[Crypto.sha256_hex('native-direct-book\0'..id)]=true end
     local repair=recovery_context(settings,current)
-    local ok,entries=pcall(function()
+    local ok,entries,deferred=pcall(function()
         local names={}
         local visited=0
         for name in lfs.dir(account_dir) do
@@ -862,7 +867,7 @@ function M.list_books(settings,account,known,current)
                 names[#names+1]=name
             end
         end
-        local rows={}
+        local rows,more={},false
         for index,book_hash in ipairs(names) do
             if index%32==0 and current()~=true then return nil end
             local book_dir=account_dir..'/'..book_hash
@@ -871,15 +876,17 @@ function M.list_books(settings,account,known,current)
                 local key,copy=presence_copy(lfs,book_dir)
                 local entry=presence_entry(lfs,book_dir,nil,account,key,copy)
                 if not entry or Crypto.sha256_hex('native-direct-book\0'..entry.book_id)~=book_hash then
+                    repair.watch_limit,repair.deferred=not more,nil
                     entry=find_presence(lfs,book_dir,account,nil,current,book_hash,repair)
+                    if not entry and repair.deferred then more=true end
                     if entry and not known then save_presence(settings,account,entry.book_id,entry,current) end
                 end
                 if entry then rows[#rows+1]=entry end
             end
         end
-        return current()==true and rows or nil
+        if current()==true then return rows,more end
     end)
-    return ok and entries or {},ok and entries~=nil
+    return ok and entries or {},ok and entries~=nil,ok and entries~=nil and deferred==true
 end
 
 local function display_field(opf,field)

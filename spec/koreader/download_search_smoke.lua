@@ -194,14 +194,19 @@ return function(host,path,evidence)
     local function current() return settings:auth_scope_matches(scope) end
     local html='<p>Verified local download inventory.</p>'
     local paths={}
-    local off_shelf={'962001','962002','962003','962004'}
-    local native_ids={'961002',unpack(off_shelf)}
-    for _,id in ipairs(native_ids) do
-        paths[#paths+1]=assert(Cache.publish(settings,scope.vid,{book_id=id,title='Local book '..id,author='Local author'},
+    local function publish(id,title)
+        local chapter_path=assert(Cache.publish(settings,scope.vid,{book_id=id,title=title,author='Local author'},
             {chapterUid='1',chapterIdx=1,title='Chapter 1'},{book_id=id,chapter_uid='1',book_version=1,
                 catalog_sha256=digest('downloaded catalog'),reading_catalog_sha256=digest('downloaded catalog'),
                 source_sha256=digest(html),source_channel='eink',coordinate_source_authoritative=false,
                 missing_images=0,xhtml=html,css='',assets={}},current)).path
+        paths[#paths+1]=chapter_path
+        return chapter_path
+    end
+    local off_shelf={'962001','962002','962003','962004'}
+    local native_ids={'961002',unpack(off_shelf)}
+    for _,id in ipairs(native_ids) do
+        publish(id,'Local book '..id)
     end
     local book_dir=assert(Cache.book_directory(settings,scope.vid,'961002'))
     local account_dir,book_hash=book_dir:match('^(.*)/([^/]+)$')
@@ -238,6 +243,40 @@ return function(host,path,evidence)
     assert(foreign_complete and #foreign==0,'native inventory crossed account directories')
     local cancelled,cancelled_complete=list_books(settings,scope.vid,nil,function() return false end)
     assert(not cancelled_complete and #cancelled==0,'stale native inventory returned cached books')
+    for index=1,34 do
+        local id=tostring(962100+index)
+        local chapter_path=publish(id,'Inventory recovery '..id)
+        assert(os.remove(chapter_path:gsub('/[^/]+$','/entry.txt')))
+        if index==34 then assert(os.remove(chapter_path:gsub('/[^/]+$','/receipt.txt'))) end
+    end
+    Downloads.show(host)
+    local limited=ready()
+    submit(limited,'Inventory recovery')
+    limited=ready()
+    assert(#limited.books==32,'first scan did not stop at the recovery budget')
+    local label=tr('Check more downloads')
+    local function continuation(view)
+        for _,item in ipairs(view.actions or {}) do
+            if item.text==label then return item.callback end
+        end
+    end
+    assert(continuation(limited),'download list silently omitted recoverable books')
+    limited.on_page_changed(2)
+    pump(function() return host.shelf_view~=limited end)
+    limited=host.shelf_view
+    local anchor=assert(limited:getVisibleBooks()[1]).bookId
+    local check_more=assert(continuation(limited))
+    check_more()
+    pump(function() return host.shelf_view~=limited and not host._download_library_job end)
+    local completed=ready()
+    assert(#completed.books==33 and completed.title:find('Inventory recovery',1,true)
+        and not continuation(completed),'continued inspection did not preserve search or finish inventory')
+    local on_page=false
+    for _,book in ipairs(completed:getVisibleBooks()) do if book.bookId==anchor then on_page=true end end
+    assert(on_page,'continued inspection lost the previously visible book')
+    for _,book in ipairs(completed.books) do assert(book.bookId~='962134','unproven download became visible') end
+    check_more()
+    assert(host.shelf_view==completed and not host._download_library_job,'an old view restarted the inventory')
     for _,file in ipairs(paths) do assert(os.remove(file)) end
     host:closeWeReadUI()
     assert(request_bytes()==original_requests,'offline download search reached the mock service')

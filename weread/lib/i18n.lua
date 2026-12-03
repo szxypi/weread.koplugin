@@ -2061,6 +2061,7 @@ local zh = {
     ["Both download types"] = "两种副本皆有",
     ["Partial saved text"] = "部分已保存正文",
     ["No downloads match this filter."] = "没有符合此类型的下载。",
+    ["Check more downloads"] = "继续核对下载",
     ["Clear standard download cache"] = "清理普通下载缓存",
     ["Unfinished downloads"] = "未完成的下载",
     ["Unfinished downloads · %1"] = "未完成的下载 · %1",
