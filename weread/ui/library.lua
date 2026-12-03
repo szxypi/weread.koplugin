@@ -4833,73 +4833,8 @@ function M:openChapter(book, chapter, on_downloaded, options)
     return finish(resolve_chapter_file(self,book,chapter_uid,file,only_cached()))
 end
 
--- Open a chapter selected by cloud-progress resolution. Unlike ordinary
--- chapter navigation, a missing target must be confirmed explicitly and then
--- opened automatically so ProgressSync can apply its pending in-chapter jump
--- in the next onReaderReady event.
 function M:openProgressTargetChapter(book, chapter)
-    if type(book) ~= "table" or type(chapter) ~= "table" then
-        return false, "target_chapter_unavailable"
-    end
-    local chapter_uid = chapter.chapterUid or chapter.chapterId
-    local sync = self.progress_sync
-    local pending, scope = sync and sync.pending_jump, sync and sync:_scope()
-    local function current()
-        return sync and sync:chapter_request_current(pending, scope)
-    end
-    local function open_target(path)
-        if not current() then return false end
-        local handoff = sync:chapter_handoff(path)
-        if not handoff then return false end
-        self:openFile(path, handoff)
-        return true
-    end
-    if not current() then return false, "target_chapter_unavailable" end
-    local cached = chapter_uid and ReadAccess.cached_chapter(book.cached_chapters,chapter_uid)
-    local ambiguous=cached and file_exists(cached) and not require('weread.lib.chapter_cache_claim').usable(book,cached,chapter_uid)
-    if cached and file_exists(cached) and not ambiguous then
-        return open_target(cached)
-    end
-
-    local title = chapter.title
-        or T(_("Chapter %1"), tostring(chapter_uid or ""))
-    local confirm
-    confirm = ConfirmBox:new{
-        text = ambiguous and T(_('The cached file cannot be confirmed as "%1". Download it again and open the cloud position? The old file and notes are kept.'),title) or T(_(
-            "Cloud progress is in \"%1\", but this chapter has not been downloaded.\n\n"
-            .. "Download and open it now?"
-        ), title),
-        ok_text = _("Download target chapter"),
-        ok_callback = self:safeCallback(_("Download target chapter"), function()
-            UIManager:close(confirm)
-            if not current() then return end
-            require('weread.ui.download_recovery').start(self,book, { chapter }, "chapter", {
-                single_chapter = true,
-                silent_completion = true,
-                offer_read = false,
-                recovery_current = current,
-                on_complete = function(ok, reason)
-                    if not current() then return end
-                    if not ok then
-                        sync:cancel_pending_jump(reason)
-                    else
-                        -- Both downloader paths finish their job after this
-                        -- callback. Open once its cleanup has completed.
-                        UIManager:scheduleIn(0.1, function() open_target(reason) end)
-                    end
-                end,
-            })
-        end),
-        cancel_text = _("Cancel"),
-        cancel_callback = function()
-            if current() then
-                sync:cancel_pending_jump(
-                    "target_chapter_download_cancelled")
-            end
-        end,
-    }
-    UIManager:show(confirm)
-    return true
+    return require('weread.ui.progress_target_open').open(self,book,chapter)
 end
 
 function M:downloadChapterAndRead(book, chapter, on_downloaded, current, confirmation_text, on_unavailable)

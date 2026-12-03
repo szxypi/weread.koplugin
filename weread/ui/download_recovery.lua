@@ -409,7 +409,7 @@ function M.start(host,book,chapters,suffix,options)
         if host._full_download_recovery~=ctx then return end
         local valid=current()
         cancel_download(host,not ctx.paused_selection)
-        if valid and type(options.on_complete)=='function' then pcall(options.on_complete,ok,value,ctx.plan) end
+        if valid and type(options.on_complete)=='function' then pcall(options.on_complete,ok,value,ctx.reader_receipt or ctx.plan) end
         if valid and message then host:showInfo(_(message)) end
     end
     local reading_fallback=options.single_chapter and options.reading_cached_fallback
@@ -579,14 +579,17 @@ function M.start(host,book,chapters,suffix,options)
         ctx.schedule=function() if host._full_download_recovery==ctx then recover() end end
         UIManager:scheduleIn(0.1,ctx.schedule)
     end
-    ctx.complete=function(ok,value)
+    ctx.complete=function(ok,value,reader_receipt)
         if host._full_download_recovery~=ctx then return end
         if not current() or WorkerSettings.fingerprint(host.settings)~=ctx.fingerprint then cancel_download(host);return end
         if not ok and value=='web_expired' and not local_only then
             queue_recovery()
         elseif not ok and reading_fallback and value=='offline' then
             unavailable()
-        else finish(ok,value) end
+        else
+            if ok and options.bind_reader_open then ctx.reader_receipt=reader_receipt end
+            finish(ok,value)
+        end
     end
     launch=function()
         local identity=plan_store and Plan.standard_catalog(id,FileIdentity.version(download_book.bookVersion),catalog)

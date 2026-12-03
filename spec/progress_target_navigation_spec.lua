@@ -14,40 +14,82 @@ package.preload['weread.lib.plugin_util']=function() return {tr=function(text) r
     log_error=tostring,display_error=tostring,file_exists=function(path) return existing[path]==true end} end
 local Library=require('weread.ui.library')
 package.loaded['weread.ui.download_recovery']={start=function(host,...) return host.downloader:start(...) end}
+package.loaded['weread.ui.cached_chapter_open']={start=function(_host,_owner,current,task,done,options)
+    assert(current())
+    done(task())
+    assert(options.on_cancel and options.on_stale)
+    return true
+end}
+package.loaded['weread.lib.source_context']={location=function() return {} end,same_location=function() return true end}
+package.loaded['weread.lib.chapter_cache_path']={file_stamp=function(path)
+    local value=existing[path]
+    return value and (value==true and 'file-stamp' or value)
+end}
+package.loaded['weread.lib.source_archive']={epub_container_readable=function() return true end,
+    epub_chapter_readable=function() return true end}
+package.loaded['weread.lib.chapter_cache_claim']={inspect=function()
+    return {kind='single',uid='22',rendered_paths={chapter='OEBPS/text/chapter.xhtml'}}
+end}
 local checks=0
 local function expect(value,label) checks=checks+1;assert(value,label or ('check '..checks)) end
-local book,chapter={book_id='book',cached_chapters={}},{chapterUid=22,title='Chapter two'}
+local book,chapter={book_id='101',cached_chapters={}},{chapterUid=22,title='Chapter two'}
 local function fixture()
     existing,dialogs,queue={},{},{}
-    local epoch,pending=0,{}
+    local epoch,pending=0,{book_id='101',chapter_uid=22}
+    local auth={vid='101',epoch=1}
     local opens,downloads,cancels={},{},0
     local active=false
     local sync={pending_jump=pending}
     function sync:_scope() return {epoch=epoch} end
     function sync:chapter_request_current(value,scope) return self.pending_jump==value and scope.epoch==epoch end
+    function sync:cloud_choice_current() return true end
     function sync:chapter_handoff(path) return function() return path end end
     function sync:cancel_pending_jump() self.pending_jump=nil;cancels=cancels+1 end
-    local host={progress_sync=sync,downloader={start=function(_self,_book,_chapters,_suffix,options)
+    local host={progress_sync=sync,ui={document={file='/source.epub'}},
+        settings={get_auth_scope=function() return auth end,auth_scope_matches=function(_,scope) return scope==auth end,
+            get_book=function() return book end},library_db={accountKey=function() return 'owner' end},
+        downloader={start=function(_self,_book,_chapters,_suffix,options)
         downloads[#downloads+1]=options;active=true
     end},safeCallback=function(_self,_label,fn) return fn end,
-        openFile=function(_self,path,handoff) assert(not active,'chapter opened before downloader cleanup');opens[#opens+1]={path=path,handoff=handoff} end}
+        showInfo=function(self,message) self.info=message end,
+        openFile=function(self,path,handoff,_book,_resume,options)
+            assert(not active,'chapter opened before downloader cleanup')
+            local guard=options.dispatch_guard
+            if not guard(false) then return false end
+            self.discovery_epoch=(self.discovery_epoch or 0)+1
+            if self.while_closing then self:while_closing() end
+            if not guard(true) then return false end
+            opens[#opens+1]={path=path,handoff=handoff}
+        end}
     setmetatable(host,{__index=Library})
     local function drain() while #queue>0 do table.remove(queue,1)() end end
     return {host=host,sync=sync,opens=opens,downloads=downloads,drain=drain,
         invalidate=function() epoch=epoch+1;sync.pending_jump={} end,
-        complete=function(ok,path) downloads[#downloads].on_complete(ok,path);active=false end,
+        complete=function(ok,path)
+            local receipt
+            if ok then
+                book.cached_chapters['22']=path;existing[path]=true
+                receipt={path=path,book_id='101',chapter_uid='22',stamp='file-stamp'}
+            end
+            downloads[#downloads].on_complete(ok,path,receipt);active=false
+        end,
         counters=function() return cancels end}
 end
 local cached=fixture();book.cached_chapters['22']='/cached.epub';existing['/cached.epub']=true
 expect(cached.host:openProgressTargetChapter(book,chapter),'cached target rejected')
 expect(#cached.opens==1 and type(cached.opens[1].handoff)=='function' and #dialogs==0,'cached target lost after-open handoff')
 local claims=require('weread.lib.chapter_cache_claim')
-local usable=claims.usable;claims.usable=function() return false end
+local inspect=claims.inspect;claims.inspect=function() return {kind='unknown'} end
 book.cached_chapters['23']='/cached.epub'
 local ambiguous=fixture();existing['/cached.epub']=true;assert(ambiguous.host:openProgressTargetChapter(book,chapter))
 expect(#ambiguous.opens==0 and dialogs[#dialogs].text:find('cannot be confirmed',1,true),
     'unverified shared cache was opened as the cloud target')
-claims.usable=usable
+claims.inspect=inspect
+local changed=fixture();existing['/cached.epub']=true
+function changed.host:while_closing() existing['/cached.epub']='replacement' end
+assert(changed.host:openProgressTargetChapter(book,chapter))
+expect(#changed.opens==0 and changed.host.info and changed.counters()==1,
+    'a late archive replacement was handed off or left the pending request live')
 book.cached_chapters={}
 local stale=fixture();assert(stale.host:openProgressTargetChapter(book,chapter))
 local old=dialogs[#dialogs];stale.invalidate();old.ok_callback();old.cancel_callback()
@@ -65,6 +107,7 @@ expect(#current.opens==1 and current.opens[1].path=='/new.epub' and current.open
 local replaced=fixture();assert(replaced.host:openProgressTargetChapter(book,chapter));dialogs[#dialogs].ok_callback()
 replaced.complete(true,'/old.epub');replaced.invalidate();replaced.drain()
 expect(#replaced.opens==0,'late successful download overrode a new navigation request')
+book.cached_chapters={}
 local failed=fixture();assert(failed.host:openProgressTargetChapter(book,chapter));dialogs[#dialogs].ok_callback()
 failed.invalidate();failed.complete(false,'failed')
 expect(failed.counters()==0,'old failed download cancelled a new target')

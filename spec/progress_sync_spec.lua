@@ -2598,13 +2598,15 @@ test("chapter handoff reaches a new controller once and recomputes file geometry
     eq(full.jumps[1], 255/402, "combined file uses overall fraction instead of old chapter-file fraction")
 end)
 
-test("chapter handoff rejects replacement accounts, paths and newer requests", function()
-    for _, mode in ipairs({ "account", "path", "new_request" }) do
+test("chapter handoff rejects replacement accounts, paths, archives and newer requests", function()
+    for _, mode in ipairs({ "account", "path", "archive", "new_request" }) do
         local sender = fixture({})
         sender.sync.get_file_context = function() return 1, chapters[1], false end
         local _, _, context = sender.sync:capture_local()
         assert(sender.sync:_apply_remote({ chapter_uid = 22, chapter_offset = 154, percent = 25.4 }, context))
-        local handoff = assert(sender.sync:chapter_handoff("/cache/book/chapter-two.epub"))
+        local handoff = assert(sender.sync:chapter_handoff("/cache/book/chapter-two.epub",function()
+            return mode~="archive"
+        end))
         if mode == "new_request" then sender.sync:begin_local_navigation() end
         sender.sync:on_close_document()
         local receiver = fixture({})

@@ -445,7 +445,7 @@ end
 
 -- ReaderUI:switchDocument destroys this plugin and creates a new one. Carry a
 -- bounded, one-use intent in its after-open callback, never in settings.
-function ProgressSync:chapter_handoff(path)
+function ProgressSync:chapter_handoff(path,verified_open)
     local pending = self.pending_jump
     local scope = self:_scope()
     if type(path) ~= "string" or path == "" or #path > 4096 or path:find("%z")
@@ -469,6 +469,7 @@ function ProgressSync:chapter_handoff(path)
         if not next_sync or next_sync == self or document ~= reader.document or document_path(document) ~= path
             or tostring(next_sync.detect_book() or "") ~= tostring(pending.book_id)
             or next_sync:_account_key() ~= pending.account or next_sync.navigation_generation ~= 0 or next_sync.pending_jump then return false end
+        if verified_open and not verified_open(reader.weread) then return false end
         if FileIdentity.read_document(document, pending.book_id).version_source == "book_mismatch" then return false end
         next_sync.pending_jump = { account = pending.account, account_generation = next_sync.account_generation,
             book_id = pending.book_id, chapter_uid = pending.chapter_uid, chapter_offset = offset,
@@ -2255,12 +2256,12 @@ function ProgressSync:_apply_pending_jump(book_id)
     return true
 end
 
-function ProgressSync:cancel_pending_jump(reason)
+function ProgressSync:cancel_pending_jump(reason,keep_local_movement)
     if not self.pending_jump then return false end
     self.pending_jump = nil
-    self.dirty = false
-    self.state = "unverified"
-    self:_clear_verified(tostring(reason or "pending_jump_cancelled"))
+    if not keep_local_movement then self.dirty=false end
+    if not keep_local_movement or self.state=='switching_chapter' then self.state="unverified" end
+    self:_clear_verified(tostring(reason or "pending_jump_cancelled"),keep_local_movement)
     return true
 end
 
@@ -2366,6 +2367,10 @@ end
 
 function ProgressSync:on_page_update()
     if not self.current_book_id or self.offline_open and not self.local_position then return end
+    local pending=self.pending_jump
+    if pending and pending.view_current and not pending.view_current() then
+        self:cancel_pending_jump('target_chapter_unavailable',true)
+    end
     local upload=self.upload_job
     if upload and upload.check_view then upload.check_view() end
     -- Reading the live engine pointer is needed only while a recovery owns a
@@ -2571,6 +2576,7 @@ end
 function ProgressSync:on_suspend(source_position)
     if self.suspended_at ~= nil then return end
     cancel_resume_checkpoint(self)
+    if self.pending_jump and self.pending_jump.view_current then self:cancel_pending_jump('suspend',true) end
     self._suspend_was_offline = self._suspend_was_offline or self.network_disconnected == true or not self.is_online()
     self.interval:halt()
     local position = self:checkpoint_for_lifecycle("suspend", source_position)
@@ -2592,6 +2598,7 @@ function ProgressSync:on_network_disconnected()
     if opening then opening.was_offline=true end
     if self.file_resume then self.file_resume.was_offline=true end
     if (not self.current_book_id or opening) and not (self.pull_job or self.upload_job or self.active_choice) then return false end
+    if self.pending_jump and self.pending_jump.view_current then self:cancel_pending_jump('network_disconnected',true) end
     -- Suspend already saved the live source point before pausing its collector.
     -- A later network event must not replace it with a source-less checkpoint.
     if self.suspended_at == nil and not opening then self:checkpoint_for_lifecycle("network_disconnected") end
