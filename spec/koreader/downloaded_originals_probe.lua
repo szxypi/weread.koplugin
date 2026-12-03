@@ -55,7 +55,7 @@ assert(library:putBook{book_id=id,title='合成原文件本机书名'})
 -- These have no cloud copy. Reuse a local file for independently linked rows
 -- so the test checks the page bound without producing many EPUBs.
 for index=1,24 do
-    assert(Original.remember(host,('CB_Batch%02d'):format(index),assert(Upload.capture(path))))
+    assert(Original.remember(host,('CB_Batch%02d'):format(index),assert(Upload.capture_original(path))))
 end
 local missing=home..'/MissingOriginal.txt'
 local stale=home..'/StaleOriginal.txt'
