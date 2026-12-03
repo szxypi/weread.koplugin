@@ -40,6 +40,9 @@ return function(host,view,pump,press,evidence,detail)
         {chapterUid='3',chapterIdx=3,title='Third combined member'},
         {chapterUid='4',chapterIdx=4,title='Missing member'},
     }}
+    for index=5,36 do
+        book.chapters[index]={chapterUid=tostring(index),chapterIdx=index,title=('Missing fixture %02d'):format(index)}
+    end
     local settings=host.settings
     local identities=Identity.capture(book)
     local combined=assert(Content.save_book_epub(settings,book,{book.chapters[1],book.chapters[3]},
@@ -87,6 +90,53 @@ return function(host,view,pump,press,evidence,detail)
             'verified chapter is not actionable: '..items[index].text..' '..tostring(items[index].mandatory))
     end
     assert(items[4].mandatory==tr('No saved EPUB') and items[4].select_enabled==false and not items[4].callback)
+    local function choose(popup,label)
+        for _,row in ipairs(popup.buttons) do
+            for _,button in ipairs(row) do
+                if button.text==tr(label) then return button.callback() end
+            end
+        end
+        error('missing report control '..label)
+    end
+    local function report_action(label)
+        menu:onLeftButtonTap()
+        return choose(assert(menu._shelf_popup,'offline report has no chapter filter controls'),label)
+    end
+    local function query(text)
+        report_action('Find chapter')
+        local input=assert(menu._shelf_popup)
+        input:setInputText(text)
+        input.enter_callback()
+        pump(function() return not host._chapter_title_search end)
+    end
+    local function filter(status)
+        report_action('Filter by status')
+        return choose(assert(menu._shelf_popup),status)
+    end
+    menu:onGotoPage(2)
+    local before_page=menu.page
+    assert(before_page==2,'report fixture did not make a second page')
+    local focus=menu:getFocusItem()
+    local before_index=focus and focus.idx
+    filter('No saved EPUB')
+    assert(#menu.item_table==33 and menu.item_table[1].mandatory==tr('No saved EPUB')
+        and menu.item_table[1].text:match('^4%. '),'missing chapter filter lost the correct original order')
+    filter('Ready offline')
+    assert(#menu.item_table==3 and menu.item_table[3].text:match('^3%. '),'readable chapter filter lost verified chapters')
+    query('Single member')
+    assert(#menu.item_table==1 and menu.item_table[1].mandatory==tr('Ready offline')
+        and menu.item_table[1].text:match('^2%. '),'title and status did not combine')
+    items[3].callback()
+    assert(not host._cached_chapter_open and not Reader.instance,'an item from the previous report page was accepted')
+    filter('All statuses')
+    assert(#menu.item_table==1 and menu.item_table[1].text:match('^2%. '),'clearing status lost the title filter')
+    report_action('Find chapter')
+    choose(assert(menu._shelf_popup),'Clear')
+    focus=menu:getFocusItem()
+    assert(menu.page==before_page and (not before_index or focus and focus.idx==before_index),
+        'clearing the report filters lost the original page or focus')
+    menu:onGotoPage(1)
+    items=menu.item_table
     local scan=Archive.epub_chapters_readable
     Archive.epub_chapters_readable=function(...)
         require('socket').sleep(1)
@@ -156,6 +206,13 @@ return function(host,view,pump,press,evidence,detail)
     assert(not Reader.instance,'replaced native download receipt passed the dispatch guard')
     restore();dismiss(FM.instance)
     menu=check(true)
+    query('3')
+    assert(#menu.item_table==2 and menu.item_table[2].mandatory==tr('Ready offline'),
+        'the native report could not find a chapter by its known ID')
+    filter('No saved E-Ink chapter')
+    assert(#menu.item_table==2 and menu.item_table[2].text==tr('No matching chapters.')
+        and menu.item_table[2].select_enabled==false,'the native report hid its partial coverage or showed a false match')
+    filter('Ready offline')
     read_chapter(menu.item_table[2],native.path,'3',true,true)
 
     Client.request,Common.isNetworkOnline,Common.isNetworkConnected=request,online,connected

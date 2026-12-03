@@ -286,36 +286,143 @@ local function open_selected(host,view,menu,current,id,uid,fresh,verify)
     end)
 end
 
-local function present(host,view,result,native,open_choice)
+local function present(host,view,result,native,current,open_choice)
+    local ChapterSearch=require('weread.ui.chapter_search')
     local status={ [0]=_(native and 'No saved E-Ink chapter' or 'No saved EPUB'), _('Could not verify'), _('Ready offline') }
-    local count=#result.rows
-    local items,menu={}
-    if not result.catalog then
-        items[#items+1]={text=_('No complete saved catalog. Only known local chapters were checked.'),select_enabled=false}
+    local rows=result.rows
+    local count=#rows
+    local menu,matching,filtered,unfiltered_position
+    local query=''
+    local function active()
+        return menu and not host._weread_suspended and current() and Popup.current(view,menu)
     end
-    if count==0 then
-        items[#items+1]={text=_(native and 'No indexed E-Ink chapters for this edition.'
-            or result.existing and 'No chapter could be identified in the saved EPUB.'
-            or 'No saved EPUB found on this device.'),select_enabled=false}
-    else
-        for index,row in ipairs(result.rows) do
-            local title=row.title or T(_('Chapter ID %1'),row.id)
-            local ready=row.status==2
-            items[#items+1]={text=result.catalog and index..'. '..title or title,
-                mandatory=status[row.status],select_enabled=ready,callback=ready and function() open_choice(menu,row) end or nil}
+    for _,row in ipairs(rows) do
+        row.chapter_uid=row.id
+        row.title=row.title or T(_('Chapter ID %1'),row.id)
+    end
+    local title_filter=ChapterSearch.title_filter(rows,nil,true)
+    local function list()
+        local items={}
+        if not result.catalog then
+            items[1]={text=_('No complete saved catalog. Only known local chapters were checked.'),select_enabled=false}
         end
+        if count==0 then
+            items[#items+1]={text=_(native and 'No indexed E-Ink chapters for this edition.'
+                or result.existing and 'No chapter could be identified in the saved EPUB.'
+                or 'No saved EPUB found on this device.'),select_enabled=false}
+            return items
+        end
+        local first=#items
+        for offset=1,matching and #matching or count do
+            local index=matching and matching[offset] or offset
+            local row=rows[index]
+            if filtered==nil or row.status==filtered then
+                local ready=row.status==2
+                local item={text=result.catalog and index..'. '..row.title or row.title,
+                    mandatory=status[row.status],select_enabled=ready}
+                if ready then
+                    item.callback=function()
+                        local idx=item.idx
+                        if active() and not menu._shelf_popup and idx and menu.item_table[idx]==item
+                            and menu:getPageNumber(idx)==menu.page then open_choice(menu,row) end
+                    end
+                end
+                items[#items+1]=item
+            end
+        end
+        if #items==first then
+            items[#items+1]={text=_('No matching chapters.'),select_enabled=false}
+        end
+        return items
     end
     local subtitle=result.catalog and T(_('%1 of %2 chapters verified'),result.verified,count)
         or T(_('%1 local chapters verified'),result.verified)
-    menu=host:showList(_(native and 'Offline E-Ink chapter check' or 'Offline EPUB check'),items,nil,{subtitle=subtitle})
-    if menu then
-        local close=menu.onCloseWidget
-        menu.onCloseWidget=function(widget,...)
-            Open.cancel(host,view)
-            if close then return close(widget,...) end
+    local function change(next_query,next_filter,next_matches)
+        if query=='' and filtered==nil then
+            local focus=menu:getFocusItem()
+            unfiltered_position={first=menu:getFirstVisibleItemIndex(),focus=focus and focus.idx}
         end
-        Popup.show(view,menu,function() end)
+        query,filtered,matching=next_query,next_filter,next_matches
+        local position=query=='' and filtered==nil and unfiltered_position
+        local label=query~='' and T(_('Chapter filter: %1'),query) or subtitle
+        if filtered~=nil then label=T(_('%1 · %2'),status[filtered],label) end
+        menu.subtitle=label
+        menu.itemnumber=position and position.focus or nil
+        menu:switchItemTable(nil,list(),position and (position.focus or position.first) or nil,nil,label)
+        menu.itemnumber=nil
     end
+    local function find_chapter()
+        if not active() or menu._shelf_popup then return true end
+        Open.cancel(host,view)
+        ChapterSearch.prompt(host,menu,query,active,title_filter,function(value,matches)
+            change(value,filtered,matches)
+        end)
+        return true
+    end
+    local function filter_status()
+        local dialog
+        local function button(value,label)
+            return {{text=label,checked_func=function() return filtered==value end,callback=function()
+                if not active() or not Popup.current(menu,dialog) then return end
+                Popup.close(menu)
+                if filtered~=value then change(query,value,matching) end
+            end}}
+        end
+        local buttons={button(nil,_('All statuses'))}
+        for value=0,2 do buttons[#buttons+1]=button(value,status[value]) end
+        buttons[#buttons+1]={{text=_('Cancel'),callback=function()
+            if Popup.current(menu,dialog) then Popup.close(menu) end
+        end}}
+        dialog=require('ui/widget/buttondialog'):new{title=_('Filter by status'),buttons=buttons}
+        Popup.show(menu,dialog)
+    end
+    menu=host:showList(_(native and 'Offline E-Ink chapter check' or 'Offline EPUB check'),list(),nil,
+        {subtitle=subtitle,left_icon=count>0 and 'appbar.settings' or nil})
+    if not menu then return end
+    if count>0 then
+        function menu:onLeftButtonTap()
+            if not active() or self._shelf_popup then return true end
+            local dialog
+            local function action(callback)
+                return function()
+                    if not active() or not Popup.current(self,dialog) then return end
+                    Popup.close(self)
+                    if callback then return callback() end
+                end
+            end
+            Open.cancel(host,view)
+            ChapterSearch.cancel(host,self)
+            dialog=require('ui/widget/buttondialog'):new{buttons={
+                {{text=_('Find chapter'),callback=action(find_chapter)}},
+                {{text=_('Filter by status'),callback=action(filter_status)}},
+                {{text=_('Cancel'),callback=action()}},
+            }}
+            Popup.show(self,dialog)
+            return true
+        end
+        if menu.key_events then
+            menu.key_events.LeftButtonTap=nil
+            menu.key_events.FindOfflineChapter={{'Menu'}}
+        end
+        menu.onFindOfflineChapter=find_chapter
+    end
+    local goto_page=menu.onGotoPage
+    menu.onGotoPage=function(widget,page,...)
+        if widget.page~=page then
+            ChapterSearch.cancel(host,widget)
+            Open.cancel(host,view)
+            Popup.close(widget)
+        end
+        return goto_page(widget,page,...)
+    end
+    local close=menu.onCloseWidget
+    menu.onCloseWidget=function(widget,...)
+        ChapterSearch.cancel(host,widget)
+        Open.cancel(host,view)
+        Popup.close(widget)
+        if close then return close(widget,...) end
+    end
+    Popup.show(view,menu,function() end)
 end
 
 function M.start(host,view,load,current)
@@ -333,7 +440,7 @@ function M.start(host,view,load,current)
         if not saved or not result or not Catalog.current(host,saved,result.source,Open.stamp) then
             return host:showInfo(_('Could not check offline chapters. Reopen the book details and try again.'))
         end
-        present(host,view,result,false,function(menu,row)
+        present(host,view,result,false,current,function(menu,row)
             local copy=result.copies[row.copy]
             local function fresh()
                 local latest=book()
@@ -366,7 +473,7 @@ function M.start_native(host,view,id,version,current)
         if not result or not cache.checked_saved_current(settings,scope.vid,id,result.receipts) then
             return host:showInfo(_('Could not check offline chapters. Reopen the book details and try again.'))
         end
-        present(host,view,result,true,function(menu,row)
+        present(host,view,result,true,current,function(menu,row)
             local function fresh() return cache.checked_saved_current(settings,scope.vid,id,{row.receipt}) end
             return open_selected(host,view,menu,current,id,row.id,fresh,function(selected)
                 local status,verified=cache.check_saved(settings,scope.vid,id,row.entry,selected,true)
