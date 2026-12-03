@@ -128,6 +128,10 @@ local function multiple_copies(file,wanted)
 end
 resolved=Target.resolve(retained,nil,row(raw,quote),20,multiple_copies)
 eq(resolved.position,nil);eq(resolved.error,'my_mark_target/ambiguous_retained_source');eq(resolved.request_id,20)
+eq(#resolved.retained_choices,2)
+eq(resolved.retained_choices[1].file,'/cached.epub')
+eq(resolved.retained_choices[2].file,'/second.epub')
+eq(resolved.retained_choices[2].position.raw_sha256,second_hash)
 eq(Target.resolve(retained,'/second.epub',row(raw,quote),20,multiple_copies).file,'/second.epub')
 retained.cached_chapters['2']='/second.epub'
 resolved=Target.resolve(retained,nil,row(raw,quote),20,multiple_copies)

@@ -31,6 +31,7 @@ local ok,reason=pcall(function()
     local no_catalog=input.no_catalog==true
     local partial_book=input.partial_book==true
     local retained_copy=input.retained_copy==true
+    local retained_choice=input.retained_choice==true
     if partial_book then report.partial_offline_reopen=false;report.partial_replacement_preserved=false end
     local checkpoint=input.checkpoint
     assert(checkpoint==os.getenv('WEREAD_NOTE_CHECKPOINT'))
@@ -40,6 +41,7 @@ local ok,reason=pcall(function()
         report.checkpoint_verified,report.unmatched_note_preserved,report.checkpoint_entry=false,false,false
     end
     assert(not (no_catalog or partial_book or retained_copy) or synthetic and not downloading and not personal)
+    assert(not retained_choice or retained_copy)
     assert((input.synthetic==true)==synthetic)
     if synthetic then assert(input.owner=='900000' and (input.book_id=='900001' or input.book_id=='CB_SyntheticNotes')) end
     G_defaults=require('luadefaults'):open();G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
@@ -296,6 +298,15 @@ local ok,reason=pcall(function()
                 local path=assert(Content.save_book_epub(plugin.settings,book,{chapter},bodies,'navigation-retained-'..index,
                     {},nil,nil,Identity.capture(book),sources))
                 assert(require('weread.lib.chapter_cache_claim').retained_single(book,path)==chapter.chapterUid)
+                if retained_choice then
+                    local uid=chapter.chapterUid
+                    local altered=bodies[uid]:gsub('</body>','<p>另一份保存副本保留了同一处引用。</p></body>',1)
+                    assert(altered~=bodies[uid])
+                    local source=assert(Source.capture(book,chapter,altered,'web_xhtml'))
+                    local alternate=assert(Content.save_book_epub(plugin.settings,book,{chapter},{[uid]=altered},
+                        'navigation-other-'..index,{},nil,nil,Identity.capture(book),{[uid]=source}))
+                    assert(alternate~=path and require('weread.lib.chapter_cache_claim').retained_single(book,alternate)==uid)
+                end
             end
             local replacements,updated_sources={},{}
             for _i,chapter in ipairs(chapters) do
@@ -306,7 +317,7 @@ local ok,reason=pcall(function()
             end
             book.cached_full_book=assert(Content.save_book_epub(plugin.settings,book,chapters,replacements,'navigation-current',
                 {},nil,nil,Identity.capture(book),updated_sources))
-            report.source_files=#chapters+1
+            report.source_files=#chapters*(retained_choice and 2 or 1)+1
         else
             book.cached_full_book=Content.save_book_epub(plugin.settings,book,chapters,bodies,'navigation-full',{},nil,nil,Identity.capture(book),sources)
             report.source_files=1
@@ -336,7 +347,7 @@ local ok,reason=pcall(function()
         report.source_files=#input.chapters
     else
         assert(book and book.cached_full_book)
-        report.source_files=partial_book and 2 or #input.chapters+1
+        report.source_files=partial_book and 2 or #input.chapters*(retained_choice and 2 or 1)+1
     end
     if mode=='reopen' and (no_catalog or partial_book) then
         local hint=assert(book.unindexed_resume)
@@ -446,7 +457,7 @@ local ok,reason=pcall(function()
     assert(#entries>0)
     if mode=='reopen' then local reversed={};for index=#entries,1,-1 do reversed[#reversed+1]=entries[index] end;entries=reversed end
     report.phase='navigate'
-    local downloaded={}
+    local downloaded,previous_uid={}
     local function file_bytes(path) local f=assert(io.open(path,'rb'));local bytes=f:read('*a');f:close();return bytes end
     for _i,row in ipairs(entries) do
         local requests_before=tonumber(counters[0]);local uid=tostring(row.chapterUid)
@@ -645,6 +656,27 @@ local ok,reason=pcall(function()
                 'disconnect replaced the in-flight local archive reader')
             Target.resolve=resolve
         else button:onTapSelectButton() end
+        if retained_choice and uid~=previous_uid then
+            local function saved_choice()
+                wait(function() return owner.navigation and owner.navigation.choice end)
+                local picker=owner.navigation.choice
+                assert(picker.title==tr('Choose a saved chapter copy') and #picker.item_table==2)
+                for _,item in ipairs(picker.item_table) do
+                    if item.retained_copy.file:find('navigation-retained-',1,true) then return picker,item end
+                end
+                error('original verified copy is missing from the chooser')
+            end
+            local picker,item=saved_choice()
+            if _i==1 and mode=='live' then
+                UI:close(picker)
+                assert(not owner.navigation and not require('apps/reader/readerui').instance)
+                picker:onMenuSelect(item)
+                assert(not owner.navigation and counters[0]==requests_before)
+                button:onTapSelectButton()
+                picker,item=saved_choice()
+            end
+            picker:onMenuSelect(item)
+        end
         if delayed_report then
             assert(owner.navigation and delayed_report.job==report_job,'local lookup interrupted the report before verification')
         end
@@ -683,6 +715,7 @@ local ok,reason=pcall(function()
         local anchor=assert(plugin.progress_sync.source_anchor)
         assert(reader.document:isXPointerInCurrentPage(anchor.xpointer))
         local point=assert(plugin.source_position:current());assert(point.upload_verified==false and point.retained_source_target)
+        previous_uid=uid
         local snapshot=assert(Source.document_metadata(reader.document,id,point.chapter_uid,point.render_path))
         assert(snapshot.record.raw_sha256==expected[note_id(row)].raw_sha256)
         assert(not plugin.progress_sync.verified and not plugin.read_report.job)

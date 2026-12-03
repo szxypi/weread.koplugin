@@ -56,7 +56,8 @@ def public_report(value):
     return result
 
 
-def validate(value,mode,count,chapters,*,shots=False,download=False,personal=False,checkpoint=False,partial=False):
+def validate(value,mode,count,chapters,*,shots=False,download=False,personal=False,checkpoint=False,partial=False,
+             retained_choice=False):
     if mode not in ('live','reopen') or type(count) is not int or not 1<=count<=5000 or type(chapters) is not int or not 1<=chapters<=8:raise ValueError('ui_scope')
     flags=FLAGS|DOWNLOAD_FLAGS if download else FLAGS;counts=COUNTS|DOWNLOAD_COUNTS if download else COUNTS
     if personal:flags=flags|PERSONAL_FLAGS;counts=counts|PERSONAL_COUNTS
@@ -76,6 +77,7 @@ def validate(value,mode,count,chapters,*,shots=False,download=False,personal=Fal
         if any(value[key]!=(mode=='live') for key in ['missing_cache','download_confirmed','cancel_zero_requests']):raise ValueError('ui_flags')
     if any(type(value[key]) is not int or value[key]<0 for key in counts):raise ValueError('ui_counts')
     files=2 if partial else chapters+(0 if download or checkpoint else 1)
+    if retained_choice:files+=chapters
     if (value['result']!='PASS' or value['mode']!=mode or value['phase']!='complete' or value['failed_line']
             or value['screenshots']!=((3 if download and mode=='live' else 2) if shots else 0) or value['located']!=count
             or value['buttons']!=count or value['source_files']!=files):raise ValueError('ui_incomplete')
@@ -107,6 +109,8 @@ def main(argv=None):
         if len(raw)>12*1024*1024:raise ValueError('input_limit')
         payload=json.loads(raw);chapters=len(payload['chapters']);count=sum(len(row['rows']) for row in payload['chapters'])
         partial=payload.get('partial_book') is True
+        retained_choice=payload.get('retained_choice') is True
+        if retained_choice and (not args.synthetic or payload.get('retained_copy') is not True):raise ValueError('input_scope')
         if payload.get('variant')!=args.variant or payload.get('checkpoint')!=args.checkpoint:raise ValueError('input_scope')
         if (payload.get('download_missing') is True)!=args.download_missing:raise ValueError('input_scope')
         if args.download_missing:
@@ -138,6 +142,7 @@ def main(argv=None):
                 report['stages'].extend(public_report(dict(stages=[value]))['stages'])
                 if code or repaint:raise ValueError('ui_child')
                 validate(value,mode,count,chapters,shots=bool(args.screenshots),download=args.download_missing,
+                         retained_choice=retained_choice,
                          personal=args.personal_display,checkpoint=bool(args.checkpoint),partial=partial)
             files=0
             with zipfile.ZipFile(args.candidate) as archive:

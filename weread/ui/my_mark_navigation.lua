@@ -26,6 +26,9 @@ local function locate_in_archive(locate)
         stamps[path]=false
     end)
     if type(result)=='table' and result.position and result.file then result.file_stamp=stamps[result.file] end
+    for _,copy in ipairs(type(result)=='table' and result.retained_choices or {}) do
+        copy.file_stamp=stamps[copy.file]
+    end
     return result
 end
 
@@ -39,6 +42,10 @@ end
 local function close_confirm(job)
     local confirm=job.confirm;job.confirm=nil
     if confirm then UI:close(confirm) end
+end
+local function close_choice(job)
+    local menu=job.choice;job.choice=nil
+    if menu then UI:close(menu) end
 end
 local function cancel_download(host,job)
     local complete=job.download;job.download=nil
@@ -67,6 +74,7 @@ function M.cancel(host,owner)
     if job.worker then job.worker:cancel() end
     if job.checkpoint_owner then Open.cancel(host,job.checkpoint_owner) end
     if job.task then UI:unschedule(job.task) end
+    close_choice(job)
     close_confirm(job)
     cancel_download(host,job)
     close_busy(host,job)
@@ -99,6 +107,10 @@ end
 local function open_bound(host,owner,job,result,current,from_checkpoint)
     if not current() then return end
     local function retained_current(next_host)
+        if result.selected_retained then
+            local saved=ReadAccess.load_cached_book(next_host.settings,owner.id)
+            return require('weread.lib.chapter_cache_claim').retained_single(saved,result.file)==result.position.chapter_uid
+        end
         return not job.row.retained or require('weread.lib.cached_search_target').retained_current(
             ReadAccess.load_cached_book(next_host.settings,owner.id),job.row)
     end
@@ -538,10 +550,53 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             return use_native(result.native,result.native_error)
         end)
     end
+    local function choose_retained(copies)
+        local rows={}
+        for _,copy in ipairs(copies or {}) do
+            if type(copy.file_stamp)=='string' then
+                local directory,filename=copy.file:match('^(.*)/([^/]+)$')
+                if filename then rows[#rows+1]={text=filename..'\n'..directory,retained_copy=copy} end
+            end
+        end
+        if #rows<2 then
+            return fail('More than one saved chapter copy matches this result. Open the intended copy first.')
+        end
+        close_busy(host,job)
+        local menu
+        menu=host:showList(_('Choose a saved chapter copy'),rows,nil,{thought_text=true,on_choice=function(item)
+            local index=item.idx
+            if not current() or job.choice~=menu or not index or menu.item_table[index]~=item
+                or menu:getPageNumber(index)~=menu.page then return end
+            local copy=item.retained_copy
+            close_choice(job)
+            if not same_file(copy) then return fail(cache_changed) end
+            busy()
+            return run(function()
+                local saved=ReadAccess.load_cached_book(host.settings,owner.id)
+                if require('weread.lib.chapter_cache_claim').retained_single(saved,copy.file)~=copy.position.chapter_uid
+                    or not same_file(copy) then return end
+                local bound=bind_file(copy.file)
+                if usable(bound) and bound.request_id==job.request_id and bound.file==copy.file
+                    and bound.identity.chapter_count==1 and bound.file_stamp==copy.file_stamp
+                    and matches_position(copy.position,bound) then return bound end
+            end,function(bound)
+                if not usable(bound) then return fail(cache_changed) end
+                bound.retained,bound.selected_retained=true,true
+                return open_bound(host,owner,job,bound,current)
+            end)
+        end})
+        if not menu then return fail() end
+        job.choice=menu
+        local closed=menu.onCloseWidget
+        menu.onCloseWidget=function(widget,...)
+            if job.choice==widget then job.choice=nil;M.cancel(host,owner) end
+            if closed then return closed(widget,...) end
+        end
+    end
     handle=function(result)
         if type(result)~='table' or result.request_id~=job.request_id then fail();return end
         if result.error=='my_mark_target/ambiguous_retained_source' then
-            return fail('More than one saved chapter copy matches this result. Open the intended copy first.')
+            return choose_retained(result.retained_choices)
         end
         if usable(result) then
             if result.repair then

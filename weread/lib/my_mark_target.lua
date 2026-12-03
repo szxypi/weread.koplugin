@@ -159,6 +159,7 @@ end
 function M.bind_search_file(file,book,row,request_id,read_archive,projection)
     return bind_file(file,book,row,request_id,read_archive,projection,true)
 end
+local MAX_RETAINED_CHOICES=12
 local function resolve_retained(book,uid,seen,bind,request_id)
     if type(book.annotation_documents)~='table' then return end
     local Claims=require('weread.lib.chapter_cache_claim')
@@ -173,18 +174,28 @@ local function resolve_retained(book,uid,seen,bind,request_id)
         end
     end
     table.sort(candidates)
-    local match
+    local match,ambiguous,overflow
+    local choices={}
     for _i,file in ipairs(candidates) do
         local value=bind(file,true)
         local position=value.position
         if position then
+            if #choices<MAX_RETAINED_CHOICES then
+                choices[#choices+1]={file=file,position=position}
+            else
+                overflow=true
+            end
             if not match then
                 match=value
             elseif match.position.raw_sha256~=position.raw_sha256 or match.position.basis~=position.basis
                 or match.position.chapter_offset~=position.chapter_offset then
-                return {error='my_mark_target/ambiguous_retained_source',request_id=request_id}
+                ambiguous=true
             end
+            if ambiguous and overflow then return {error='my_mark_target/ambiguous_retained_source',request_id=request_id} end
         end
+    end
+    if ambiguous then
+        return {error='my_mark_target/ambiguous_retained_source',retained_choices=choices,request_id=request_id}
     end
     return match
 end

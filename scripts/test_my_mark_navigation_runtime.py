@@ -23,11 +23,14 @@ def main():
     cached=parser.add_mutually_exclusive_group()
     cached.add_argument('--partial-book',action='store_true',help='locate saved notes in a book with some chapters downloaded')
     cached.add_argument('--retained-copy',action='store_true',help='locate saved notes in superseded single-chapter EPUBs')
+    cached.add_argument('--retained-choice',action='store_true',help='choose a verified older EPUB when two copies match a note')
     cached.add_argument('--checkpoint',choices=('standard','selected'),help='locate notes from a paused download without an EPUB')
     parser.add_argument('--download-missing',action='store_true');parser.add_argument('--variant',choices=['thoughts','bookmarks']);parser.add_argument('--personal-display',action='store_true');parser.add_argument('--txt',action='store_true');parser.add_argument('--txt-utf16',action='store_true');parser.add_argument('--width',type=int,default=600);parser.add_argument('--height',type=int,default=800);parser.add_argument('--dpi',type=int,default=167);args=parser.parse_args()
     if args.imported and args.download_missing:parser.error('imported fixture uses cached navigation')
     if args.txt and not args.imported:parser.error('TXT fixture requires an imported book')
     if args.txt_utf16 and not args.txt:parser.error('UTF-16 range requires TXT')
+    if args.retained_choice and args.txt:parser.error('retained copy choice fixture uses XHTML')
+    if args.retained_choice:args.retained_copy=True
     if args.no_catalog and (args.partial_book or args.retained_copy):parser.error('this cache fixture requires a catalog')
     if (args.no_catalog or args.partial_book or args.retained_copy or args.checkpoint) and (args.download_missing or args.personal_display):
         parser.error('incomplete book fixtures use cached note navigation')
@@ -71,6 +74,7 @@ def main():
     if args.no_catalog:payload['no_catalog']=True
     if args.partial_book:payload['partial_book']=True
     if args.retained_copy:payload['retained_copy']=True
+    if args.retained_choice:payload['retained_choice']=True
     if args.checkpoint:payload['checkpoint']=args.checkpoint
     command=['python3',str(repo/'scripts/run_my_mark_navigation_ui.py'),'--koreader',str(args.koreader),'--candidate',str(candidate),'--synthetic',
         '--screenshots',str(root/'screenshots'),'--width',str(args.width),'--height',str(args.height),'--dpi',str(args.dpi)]
@@ -96,7 +100,7 @@ def main():
     assert child.returncode==0 and result['result']=='PASS' and result['profile_removed'] and result['installed_bytes_match'],result
     for row,mode in zip(result['stages'],('live','reopen')):
         validate(row,mode,6,2,shots=True,download=args.download_missing,personal=args.personal_display,
-                 checkpoint=bool(args.checkpoint),partial=args.partial_book)
+                 checkpoint=bool(args.checkpoint),partial=args.partial_book,retained_choice=args.retained_choice)
     if server:assert not any(path in {'/web/book/read','/login','/web/login/renewal','/review/add','/review/useredit','/review/delete'} for path,_query in server.request_totals)
     print(json.dumps(result))
 
