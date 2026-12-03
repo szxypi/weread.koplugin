@@ -15,7 +15,7 @@ local function probe()
     local Settings=require('weread.lib.settings')
     local settings=Settings:new()
     local function login(vid)
-        assert(settings:update_auth({account={user_vid=vid,name='Fixture'},cookies={wr_vid=vid,wr_skey='fixture'}},
+        assert(settings:update_auth({account={user_vid=vid,name='Fixture'},cookies={wr_vid = vid,wr_skey = 'fixture'}},
             {replace_cookies=true}))
     end
     if stage=='save' then login('12345678') end
