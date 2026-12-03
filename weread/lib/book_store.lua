@@ -237,6 +237,26 @@ end
 
 local function make_parent(path) return make_dir(assert(dirname(path))) end
 
+local function write_account_state(settings,path,scope,write)
+    if not path then return write() end
+    -- A stable lock file covers reads, comparisons, and the checkpoint rename.
+    -- Keep that inode in place so concurrent writers cannot acquire different locks.
+    local opened,lease,reason=pcall(function()
+        local leases=require('weread.lib.file_lease')
+        local options={create=true,empty=true}
+        local result,status=leases.open(path..'.lock',options)
+        if not result and status=='unavailable' and make_parent(path) then result,status=leases.open(path..'.lock',options) end
+        return result,status
+    end)
+    if not opened then return false,'could not open reading state lock' end
+    if not lease then return false,'could not lock reading state: '..tostring(reason) end
+    local function current() return settings:account_state_scope()==scope and lease:owns() end
+    local called,ok,err=pcall(write,current)
+    lease:release()
+    if not called then return false,ok end
+    return ok,err
+end
+
 local function preserve_legacy_metadata(dir,metadata)
     local path=dir..'/.weread-accounts/legacy_metadata.json'
     local snapshot, unreadable=read_json(path)
@@ -452,48 +472,44 @@ end
 
 -- Late reader jobs update one bounded state file, never an older in-memory
 -- copy of the global settings, metadata or another book's state.
-function BookStore.patch_reading(settings, book_id, index, patch, durable)
+function BookStore.patch_reading(settings, book_id, index, patch, durable, expected)
     if type(index) ~= 'table' or type(patch) ~= 'table' then return false, 'missing book index' end
     for key in pairs(patch) do if not reading_fields[key] then return false, 'not a reading-state field' end end
     local dir=resolved_dir(settings,book_id,index)
     local path,scope=scoped_path(settings,dir)
     if path==false then return false,'invalid reading account scope' end
-    local state,err
-    if path then
-        state,err=read_scoped_state(path)
-        if not state then
-            if err then return false,err end
-            state,err=legacy_state(dir,read_json(dir..'/metadata.json'),scope)
-            if not state then return false,err end
-            if not make_parent(path) then return false,'could not create reading state directory' end
+    return write_account_state(settings,path,scope,function(current)
+        local target=path or dir..'/reading_state.json'
+        local state,err
+        if path then
+            state,err=read_scoped_state(target)
+            if not state then
+                if err then return false,err end
+                state,err=legacy_state(dir,read_json(dir..'/metadata.json'),scope)
+                if not state then return false,err end
+            end
+        else
+            state,err=read_json(target)
+            if err then return false,'invalid reading state' end
+            state=state or {}
         end
-    else
-        path=dir..'/reading_state.json';state,err=read_json(path)
-        if err then return false,'invalid reading state' end
-        state=state or {}
-    end
-    for key,value in pairs(patch) do state[key] = value ~= false and value or nil end
-    -- A pending dispatch is a write-ahead record, not an ordinary reading
-    -- checkpoint. Its creation and removal must be synchronized separately.
-    return write_json(path,state,(durable or patch.source_dispatch~=nil or state.source_dispatch~=nil) and dir or nil)
+        if expected and not expected(state) or current and not current() then return false,'reading state changed' end
+        for key,value in pairs(patch) do state[key] = value ~= false and value or nil end
+        -- A pending dispatch is a write-ahead record. Synchronize its creation and removal.
+        return write_json(target,state,(durable or patch.source_dispatch~=nil or state.source_dispatch~=nil) and dir or nil)
+    end)
 end
 
-function BookStore.save(settings, book_id, book, durable_metadata)
-    book = type(book) == "table" and book or {}
-    local dir = resolved_dir(settings, book_id, book)
-    if not make_dir(dir) then return false,'could not create book directory' end
-
-    local path,scope=scoped_path(settings,dir)
+local function save_book(book_id,book,dir,path,scope,durable_metadata,current)
     local previous_metadata
-    if path==false then return false,'invalid reading account scope' end
     if path then
+        if not current() then return false,'reading state changed' end
         local metadata_path=dir..'/metadata.json'
         local unreadable
         previous_metadata,unreadable=read_json(metadata_path)
         if unreadable then return false,'invalid book metadata' end
         local _,state_err=scoped_state(dir,previous_metadata,path,scope)
         if state_err then return false,state_err end
-        if not make_parent(path) then return false,'could not create reading state directory' end
         local preserved,preserve_err=preserve_legacy_metadata(dir,previous_metadata)
         if not preserved then return false,preserve_err end
     end
@@ -517,9 +533,10 @@ function BookStore.save(settings, book_id, book, durable_metadata)
         -- Only the bounded reading-state patch may create or clear this
         -- journal. A stale metadata snapshot must not erase an in-flight
         -- send or resurrect one that was independently confirmed.
-        local current,state_err=scoped_state(dir,previous_metadata,path,scope)
-        if not current then return false,state_err end
-        reading_state.source_dispatch=current.source_dispatch
+        local saved_state,state_err=scoped_state(dir,previous_metadata,path,scope)
+        if not saved_state then return false,state_err end
+        if not current() then return false,'reading state changed' end
+        reading_state.source_dispatch=saved_state.source_dispatch
     end
     if path or has_values(reading_state) then
         ok, err = write_json(path or dir .. "/reading_state.json", reading_state,
@@ -535,6 +552,17 @@ function BookStore.save(settings, book_id, book, durable_metadata)
         os.remove(dir .. "/articles.json")
     end
     return true, { cache_dir = dir }
+end
+
+function BookStore.save(settings,book_id,book,durable_metadata)
+    book = type(book)=='table' and book or {}
+    local dir=resolved_dir(settings,book_id,book)
+    if not make_dir(dir) then return false,'could not create book directory' end
+    local path,scope=scoped_path(settings,dir)
+    if path==false then return false,'invalid reading account scope' end
+    return write_account_state(settings,path,scope,function(current)
+        return save_book(book_id,book,dir,path,scope,durable_metadata,current)
+    end)
 end
 
 local download_metadata_fields = { "cached_file", "cached_full_book", "cached_chapters", "annotation_documents" }

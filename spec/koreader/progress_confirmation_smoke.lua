@@ -36,6 +36,38 @@ return function(reader, plugin, pump, shot, clean_popups)
     local evidence=assert(os.getenv('WEREAD_EVIDENCE'))
     local ffi,socket=require('ffi'),require('socket')
     local lfs=require('libs/libkoreader-lfs')
+    local state=assert(plugin.settings:get_book(book_id))
+    local lock_path=state.cache_dir..'/.weread-accounts/'..plugin.settings:account_state_scope()..'/reading_state.json.lock'
+    local lease=assert(require('weread.lib.file_lease').open(lock_path,{create=true,empty=true}))
+    pcall(ffi.cdef,'int fork(void); int waitpid(int, int *, int); void _exit(int);')
+    local child=tonumber(ffi.C.fork())
+    assert(child>=0)
+    if child==0 then
+        local ok=pcall(function()
+            local source={book_id=book_id,chapter_uid='2',chapter_offset=5,basis='filtered_xhtml_utf16',
+                upload_verified=false,file_id=string.rep('a',64),raw_sha256=string.rep('b',64),
+                book_version=1,render_path='OEBPS/chapter.xhtml'}
+            local wire={book_id=book_id,chapter_uid='2',chapter_idx=2,chapter_offset=5,percent=25}
+            local wrote,patch_reason=plugin.settings:patch_reading_state(book_id,{last_sync_error='competing patch'})
+            assert(not wrote and patch_reason:find('busy',1,true))
+            local saved,save_reason=require('weread.lib.book_store').save(plugin.settings,book_id,state)
+            assert(not saved and save_reason:find('busy',1,true))
+            local attempt=plugin.settings.patch_reading_state
+            local checked=false
+            function plugin.settings:patch_reading_state(id,patch,...)
+                local ok,reason=attempt(self,id,patch,...)
+                checked=not ok and reason:find('busy',1,true)
+                return ok,reason
+            end
+            assert(not plugin.source_dispatch:begin(book_id,wire,source,'position') and checked)
+        end)
+        ffi.C._exit(ok and 0 or 1)
+    end
+    local status=ffi.new('int[1]')
+    pump(function() return ffi.C.waitpid(child,status,1)==child end)
+    lease:release()
+    assert(status[0]==0 and plugin.settings:get_book(book_id).last_sync_error==state.last_sync_error,
+        'a competing process bypassed the shared account reading-state lock')
     local parent=tonumber(ffi.C.getpid())
     local function slow_upload(label)
         local started,finished=evidence..'/epub-'..label..'-started',evidence..'/epub-'..label..'-finished'

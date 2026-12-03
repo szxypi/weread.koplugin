@@ -33,7 +33,7 @@ local settings={cache_dir=root};local index={cache_dir=root};local ok
 if kind=='dispatch' then
  settings.get=function(_self,key,default) if key=='account' then return {user_vid='900000'} end;return default end
  settings.get_book=function() return Store.load(settings,'900001',index) end
- settings.patch_reading_state=function(_self,id,patch) return Store.patch_reading(settings,id,index,patch) end
+ settings.patch_reading_state=function(_self,id,patch,durable,expected) return Store.patch_reading(settings,id,index,patch,durable,expected) end
  local Journal=require('weread.lib.source_dispatch'):new{settings=settings,nonce=function() return string.rep('a',32) end}
  local point={book_id='900001',chapter_uid='2',chapter_offset=5,basis='filtered_xhtml_utf16',upload_verified=false,
  file_id=string.rep('b',64),raw_sha256=string.rep('c',64),book_version=1,render_path='OEBPS/text/chapter.xhtml'}
@@ -61,7 +61,7 @@ local settings={cache_dir=root,account_state_scope=function() return string.rep(
 local saved,index=Store.save(settings,'900001',{book_id='900001',title='Synthetic'})
 assert(saved)
 settings.get_book=function() return Store.load(settings,'900001',index) end
-settings.patch_reading_state=function(_self,id,patch) return Store.patch_reading(settings,id,index,patch) end
+settings.patch_reading_state=function(_self,id,patch,durable,expected) return Store.patch_reading(settings,id,index,patch,durable,expected) end
 local journal=require('weread.lib.source_dispatch'):new{settings=settings,nonce=function() return string.rep('a',32) end}
 local point={book_id='900001',chapter_uid='2',chapter_offset=5,basis='filtered_xhtml_utf16',upload_verified=false,
  file_id=string.rep('b',64),raw_sha256=string.rep('c',64),book_version=1,render_path='OEBPS/text/chapter.xhtml'}

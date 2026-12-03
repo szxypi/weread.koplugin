@@ -78,4 +78,34 @@ expect(journal:finish(raw,{enter_attempted=true,report_attempted=false}) and jou
 expect(journal:finish(raw,{acknowledged=true,position_confirmed=true}) and not journal:pending(imported.book_id))
 local numeric_raw=copy(point);numeric_raw.basis='raw_txt_utf16'
 expect(not journal:begin('900001',wire,numeric_raw,'position'),'numeric raw TXT escaped its separate journal')
+
+local race
+settings.patch_reading_state=function(_self,id,patch,durable,expected)
+    local interleave=race
+    race=nil
+    if interleave then interleave() end
+    local book=values.books[id]
+    assert(durable==true,'dispatch write did not request durability')
+    if not expected or not expected(copy(book)) then return false,'reading state changed' end
+    book.source_dispatch=patch.source_dispatch or nil
+    return true
+end
+local competitor=new()
+local competing
+race=function() competing=assert(competitor:begin('900001',wire,point,'position')) end
+expect(not begin() and competitor:owns(competing),'a competing position reservation was overwritten')
+race=function()
+    assert(competitor:finish(competing,{enter_attempted=false,report_attempted=false}))
+    competing=assert(competitor:begin('900001',wire,point,'position'))
+end
+expect(not journal:finish(competing,{acknowledged=true,position_confirmed=true}) and competitor:owns(competing),
+    'a late finish cleared a newer durable reservation')
+race=function()
+    assert(competitor:finish(competing,{enter_attempted=false,report_attempted=false}))
+    competing=assert(competitor:begin('900001',wire,point,'time'))
+end
+expect(not journal:resolve('900001') and competitor:owns(competing),'a stale resolution cleared a newer reading-time reservation')
+expect(competitor:finish(competing,{enter_attempted=false,report_attempted=false}),'the current reservation could not be retired')
+race=function() epoch=epoch+1 end
+expect(not begin() and not journal:pending('900001'),'a same-account login changed during reservation')
 print(('source_dispatch_spec: %d checks'):format(checks))

@@ -9,6 +9,20 @@ end
 local encoded_values = {}
 local encoded_index = 0
 local sync_events,fail_sync={},nil
+local locks={}
+package.preload['weread.lib.file_lease']=function()
+    return {open=function(path)
+        if locks[path] then return nil,'busy' end
+        local file=io.open(path,'ab')
+        if not file then return nil,'unavailable' end
+        file:close()
+        local lease={}
+        locks[path]=lease
+        function lease:owns() return locks[path]==self end
+        function lease:release() if self:owns() then locks[path]=nil end end
+        return lease
+    end}
+end
 package.preload['ffi/util']=function() return {
     fsyncOpenedFile=function() sync_events[#sync_events+1]='file';return fail_sync~='file' end,
     fsyncDirectory=function(dir) sync_events[#sync_events+1]=dir;return fail_sync~='directory' end,
@@ -257,7 +271,9 @@ local journal_before=bytes(failed_path)
 local journal_settings={
     get=function(_self,key,default) return key=='account' and {user_vid='900000'} or default end,
     get_book=function() return BookStore.load(settings,'900001',journal_index) end,
-    patch_reading_state=function(_self,id,patch) return BookStore.patch_reading(settings,id,journal_index,patch) end,
+    patch_reading_state=function(_self,id,patch,durable,expected)
+        return BookStore.patch_reading(settings,id,journal_index,patch,durable,expected)
+    end,
 }
 local journal=require('weread.lib.source_dispatch'):new{settings=journal_settings,nonce=function() return string.rep('a',32) end}
 local source={book_id='900001',chapter_uid='2',chapter_offset=5,basis='filtered_xhtml_utf16',upload_verified=false,
@@ -363,6 +379,24 @@ own_b._library_account_key=owner_b;own_b.recent_read_account=nil
 expect(BookStore.save(scoped,'book/42',own_b),'second account metadata update failed')
 local scoped_path=index.cache_dir..'/.weread-accounts/'..owner_b..'/reading_state.json'
 local scoped_before;failed_path=scoped_path
+local function contended_patch()
+    local blocked,reason=BookStore.patch_reading(scoped,'book/42',index,{last_sync_error='racing patch'})
+    expect(not blocked and tostring(reason):find('busy',1,true),'concurrent patch ignored the reading lock')
+    blocked,reason=BookStore.save(scoped,'book/42',own_b)
+    expect(not blocked and tostring(reason):find('busy',1,true),'snapshot save ignored the reading lock')
+    return false
+end
+local before_contention=bytes(scoped_path)
+expect(not BookStore.patch_reading(scoped,'book/42',index,{source_dispatch={id='blocked'}},true,contended_patch)
+    and bytes(scoped_path)==before_contention and not next(locks),
+    'rejected conditional write changed the checkpoint or retained its lock')
+local lease_module=require('weread.lib.file_lease')
+local open_lease=lease_module.open
+lease_module.open=function() error('synthetic lock open error') end
+local locked,lock_error=BookStore.patch_reading(scoped,'book/42',index,{last_sync_error='failed lock'})
+lease_module.open=open_lease
+expect(not locked and lock_error=='could not open reading state lock' and bytes(scoped_path)==before_contention,
+    'lock open failure did not preserve the committed checkpoint')
 local stale_without_dispatch=BookStore.load(scoped,'book/42',index)
 sync_events={}
 local rename=os.rename
@@ -393,7 +427,8 @@ sync_events={}
 expect(BookStore.patch_reading(relative_settings,relative_name,relative_index,{source_dispatch={id='relative'}})
     and sync_events[#sync_events]=='.','relative cache parent directory was not synchronized')
 local relative_accounts=relative_name..'/.weread-accounts/'
-os.remove(relative_accounts..owner_b..'/reading_state.json');os.remove(relative_accounts..owner_b)
+os.remove(relative_accounts..owner_b..'/reading_state.json');os.remove(relative_accounts..owner_b..'/reading_state.json.lock')
+os.remove(relative_accounts..owner_b)
 os.remove(relative_accounts);os.remove(relative_name..'/metadata.json');os.remove(relative_name)
 scoped_before=bytes(scoped_path)
 rawset(io,'open',close_failure_open)
@@ -659,6 +694,7 @@ end
 for _,record in pairs(indexes) do
     local directory=record.cache_dir
     os.remove(directory..'/.weread-accounts/'..owner_a..'/reading_state.json')
+    os.remove(directory..'/.weread-accounts/'..owner_a..'/reading_state.json.lock')
     os.remove(directory..'/.weread-accounts/'..owner_a)
     os.remove(directory..'/.weread-accounts')
     os.remove(directory..'/reading_state.json')
@@ -668,7 +704,8 @@ for _,record in pairs(indexes) do
 end
 local account_dir=index.cache_dir..'/.weread-accounts/'
 for _,owner in ipairs({owner_a,owner_b}) do
-    os.remove(account_dir..owner..'/reading_state.json');os.remove(account_dir..owner)
+    os.remove(account_dir..owner..'/reading_state.json');os.remove(account_dir..owner..'/reading_state.json.lock')
+    os.remove(account_dir..owner)
 end
 os.remove(account_dir..'legacy_metadata.json')
 os.remove(account_dir)
