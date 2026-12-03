@@ -248,7 +248,7 @@ function M.open_manual(host,entry,record)
     if not ctx.pending then return false end
     return M.connected(host,true)
 end
-function M.bind(host,entry,record,weights,reminder_loaded,render_sha256)
+function M.bind(host,entry,record,weights,reminder_loaded,render_sha256,rebound_record)
     local ctx=host._native_direct_reconnect
     if not ctx or not current(host,ctx) then return end
     if weights or not ctx.entry or ctx.entry.file_id~=entry.file_id then ctx.weights=weights end
@@ -258,8 +258,10 @@ function M.bind(host,entry,record,weights,reminder_loaded,render_sha256)
     if not ctx.restored_reminder and same_entry(entry,record)
         and not (ctx.autosave_record and ctx.autosave_record==ctx.record) then
         ctx.record=record
-        -- An older reminder on a different page remains available for review.
-        if ctx.baseline.xpointer==record.xpointer or not ctx.dirty and visible(host,ctx,record.xpointer) then
+        -- A successful exact-copy rebind lets a later page turn advance that
+        -- row. Other older reminders on a different page remain reviewable.
+        if record==rebound_record or ctx.baseline.xpointer==record.xpointer
+            or not ctx.dirty and visible(host,ctx,record.xpointer) then
             ctx.autosave_record=record
         end
     end

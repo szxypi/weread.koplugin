@@ -236,17 +236,19 @@ local function record(host,opened_at)
         if transfer and value.render_sha256~=transfer.render_sha256 then
             host._native_home_verified_open=nil;M.cancel(host);return
         end
+        local rebound_record
         if transfer and not value.pending then
             local lease=Cache.acquire(host.settings,scope.vid,entry.book_id)
             if lease then
-                value.pending=require('weread.lib.native_direct_pending').rebind_copy(host.library_db,host.settings,
+                rebound_record=require('weread.lib.native_direct_pending').rebind_copy(host.library_db,host.settings,
                     scope,transfer.from,entry,transfer.expected,function()
                         return lease:owns() and current() and Cache.open_current(host.settings,scope.vid,entry,value.file)
                     end)
                 lease:release()
             end
         end
-        if value.pending then transfer=nil end
+        local pending=value.pending or rebound_record
+        if pending then transfer=nil end
         require('weread.ui.chapter_links').attach(host,entry)
         local recent=transfer and transfer.from or entry
         if save_recent(host,host.settings:get_book(entry.book_id),recent,owner,ctx.at,nil,value.render_sha256) then
@@ -255,7 +257,7 @@ local function record(host,opened_at)
         end
         local reconnect=package.loaded['weread.ui.native_direct_reconnect']
         if reconnect and host._native_direct_reconnect then
-            reconnect.bind(host,entry,value.pending,value.weights,true,value.reminder_digest)
+            reconnect.bind(host,entry,pending,value.weights,true,value.reminder_digest,rebound_record)
         end
         M.cancel(host)
     end)

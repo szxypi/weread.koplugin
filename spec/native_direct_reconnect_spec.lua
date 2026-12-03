@@ -30,7 +30,8 @@ package.preload['weread.lib.native_direct_pending']=function() return {
     save=function(_,_,_,entry,point,guard,expected,_estimate,busy_timeout)
         save_calls=save_calls+1;idle_timeout=busy_timeout
         if save_fails or not guard() then return false end
-        if saved and (not expected or saved.xpointer~=expected.xpointer) or not saved and expected then return false end
+        if saved and (not expected or saved.xpointer~=expected.xpointer or saved.copy~=expected.copy)
+            or not saved and expected then return false end
         saved={file_id=entry.file_id,book_id=entry.book_id,chapter_uid=entry.chapter_uid,version=entry.book_version,
             source_sha256=entry.source_sha256,key=entry.key,copy=entry.copy,xpointer=point};return true
     end,
@@ -663,4 +664,36 @@ expect(#backups==2 and backups[2]=='xp3' and not saved and #tasks==0 and not inv
     'backup retry recreated a synchronized offline reminder')
 Reconnect.cancel(host)
 package.loaded['weread.ui.native_home_resume']=nil
+
+local equivalent={};for key,value in pairs(entry) do equivalent[key]=value end;equivalent.copy=1
+local rebound={file_id=equivalent.file_id,book_id=equivalent.book_id,chapter_uid=equivalent.chapter_uid,
+    version=equivalent.book_version,source_sha256=equivalent.source_sha256,key=equivalent.key,copy=equivalent.copy,xpointer='xp2'}
+host=verified_reader(false,false);saved=rebound
+Reconnect.bind(host,equivalent,saved,nil,true,nil,rebound)
+expect(Reconnect.checkpoint(host)==nil and saved==rebound and save_calls==0,
+    'restoring the equivalent copy advanced the reminder before a page turn')
+page=3;Reconnect.view_changed(host)
+expect(Reconnect.checkpoint(host)==true and saved.copy==1 and saved.xpointer=='xp3',
+    'reading in the equivalent copy did not advance its exact rebound reminder')
+Reconnect.cancel(host)
+
+for _,changed_row in ipairs({{copy=0,xpointer='xp2'},{copy=1,xpointer='xp4'}}) do
+    host=verified_reader(false,false);saved=rebound
+    Reconnect.bind(host,equivalent,saved,nil,true,nil,rebound)
+    local latest={};for key,value in pairs(rebound) do latest[key]=value end
+    latest.copy,latest.xpointer=changed_row.copy,changed_row.xpointer;saved=latest
+    page=3;Reconnect.view_changed(host)
+    expect(Reconnect.checkpoint(host)==false and saved==latest,
+        'a rebound reminder checkpoint overwrote a concurrently moved or advanced reminder')
+    Reconnect.cancel(host)
+end
+
+host=verified_reader(false,false)
+saved={};for key,value in pairs(rebound) do saved[key]=value end
+local independently_read=saved
+Reconnect.bind(host,equivalent,independently_read,nil,true,nil,rebound)
+page=3;Reconnect.view_changed(host)
+expect(Reconnect.checkpoint(host)==nil and saved==independently_read and save_calls==0,
+    'reading an older reminder without an exact rebind granted automatic replacement')
+Reconnect.cancel(host)
 print('PASS: native offline reconnect choices and session guards ('..checks..' checks)')

@@ -1381,7 +1381,8 @@ else
         assert(saved.entry.copy>0 and saved.xpointer and saved.render_sha256,'replacement page was not saved on close')
         local latest=assert(pending.read(require('weread.lib.library_db'):new(fresh),fresh,ctx.scope,saved.entry,
             function() return fresh:auth_scope_matches(ctx.scope) end))
-        assert(latest.xpointer~=restored.xpointer,'reading in the replacement failed to advance the offline reminder')
+        assert(latest.xpointer==updated and latest.xpointer~=restored.xpointer,
+            'reading in the replacement failed to advance the offline reminder to the exact page')
     end
     if input.mode=='reopen_outage' or input.mode=='reopen_reconnect_retry' then
         local active=reader.weread
