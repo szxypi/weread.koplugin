@@ -37,6 +37,7 @@ end
 package.preload["json"] = function()
     return {
         encode = function(value)
+            if type(value)=="number" then return tostring(value) end
             encoded_index = encoded_index + 1
             local token = "json-fixture-" .. tostring(encoded_index)
             encoded_values[token] = deepcopy(value)
@@ -50,6 +51,13 @@ package.preload["json"] = function()
 end
 
 local BookStore = require("weread.lib.book_store")
+local page_fraction=2/3
+local stored_fraction=tonumber(tostring(page_fraction))
+expect(page_fraction~=stored_fraction and BookStore.same_reading_fraction(page_fraction,stored_fraction),
+    "a JSON round trip changed the stored reading fraction")
+expect(not BookStore.same_reading_fraction(page_fraction,0.667),
+    "two distinct saved reading fractions compared equal")
+
 local root = os.tmpname() .. "-weread-book-store"
 os.remove(root)
 local settings = { cache_dir = root }
