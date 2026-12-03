@@ -164,6 +164,9 @@ end
 
 function M:onDocSettingsLoad(config,document)
     require('weread.lib.native_account_location').load(self,config,document)
+    if document and self._device_epub_document == document then
+        require('weread.lib.device_epub_position').load(self,config,document)
+    end
 end
 
 function M:isRetainedChapter()
@@ -172,6 +175,7 @@ end
 
 function M:onSaveSettings()
     require('weread.lib.native_account_location').save(self)
+    if self._device_epub_position then require('weread.lib.device_epub_position').save(self) end
     if self._native_direct_reconnect then require('weread.ui.native_direct_reconnect').settings_saving(self) end
 end
 

@@ -22,6 +22,9 @@ expect(table.concat(Layout.normalize({ shortcuts = { "offline_changes", "saved_n
     "offline shortcuts did not respect order, deduplication and the four-button limit")
 expect(Layout.normalize({ recent_limit = math.huge, density = "bad" }).recent_limit == 12, "invalid limit accepted")
 expect(Layout.reserved(default, function(n) return n end) == 218, "home chrome reservation lost a row")
+expect(Layout.reserved(default, function(n) return n * 2 end, true)
+    - Layout.reserved(default, function(n) return n * 2 end) == 2 * Layout.HEIGHTS.device_resume,
+    "local EPUB resume did not reserve its scaled height")
 expect(Layout.reserved(Layout.normalize({ show_status = false, show_summary = false, shortcuts = {} }), function(n) return n end) == 82,
     "hidden widgets still reserve grid height")
 expect(Layout.move({ "a", "b", "c" }, "c", -1)[2] == "c", "move-up order failed")

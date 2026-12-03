@@ -1,5 +1,5 @@
 package.path = "./?.lua;" .. package.path
-local queue, stack, entries
+local queue, stack, entries, saved, flushes, samples
 local UI = {}
 function UI:nextTick(fn) queue[#queue+1] = fn end
 function UI:show(widget) stack[widget] = true end
@@ -25,16 +25,27 @@ package.preload["libs/libkoreader-lfs"] = function() return {attributes=function
     return attr
 end} end
 package.preload["weread.lib.plugin_util"] = function() return {tr=function(text) return text end} end
+package.preload["util"] = function() return {partialMD5=function(path)
+    samples=samples+1
+    return entries[path] and (entries[path].checksum or "sample")
+end} end
 package.preload["ui/widget/pathchooser"] = function() return {new=function(_,options)
     options.onMenuSelect=function(widget,item) widget.path=item.path;return true end
     return options
 end} end
-G_reader_settings = {readSetting=function() return "/saved" end}
+G_reader_settings = {
+    readSetting=function(_,key) return key=="home_dir" and "/saved" or saved[key] end,
+    saveSetting=function(_,key,value) saved[key]=value end,
+    delSetting=function(_,key) saved[key]=nil end,
+    flush=function() flushes=flushes+1 end,
+}
 local Picker = require("weread.ui.device_epub")
 local Local = require("weread.lib.local_export")
+local Recent = require("weread.lib.device_epub_recent")
 local path = "/books/个人.EPUB"
 local function fixture(reader)
     queue, stack = {}, {}
+    saved,flushes,samples={},0,0
     entries = {["/saved"]={mode="directory"},["/books"]={mode="directory"},[path]={
         mode="file",size=200,ino=3,dev=1,modification=5,change=6}}
     local ui=reader and {document={file="/books/previous.epub"}} or {file_chooser={path="/books"}}
@@ -45,15 +56,17 @@ local function fixture(reader)
     function host:showInfo(text) self.notice=text end
     function host:closeWeReadUI() self.closed=true end
     function host:openFile(target,after,book,origin,options)
-        assert(target==path and not book and not origin and options.dispatch_guard(false))
+        assert(entries[target] and not book and not origin and options.dispatch_guard(false))
         assert(self._local_export_departing_document==ui.document)
         self:closeWeReadUI()
         assert(options.dispatch_guard(true))
         self.opens=self.opens+1
-        local landed={document={file=target},after_open_callback=after}
-        landed.weread={ui=landed}
+        local landed={document={file=target,provider="crengine"},after_open_callback=after,doc_props=self.doc_props}
+        landed.weread={ui=landed,settings=self.settings}
         local claimed,unlinked=Local.claim_resume(landed.weread)
         assert(claimed and unlinked and not Local.claim_resume(landed.weread))
+        landed.weread._device_epub_document=landed.document
+        Local.remember_opened(landed.document)
         after(landed)
     end
     return host
@@ -77,7 +90,11 @@ end
 for _,already_local in ipairs({true,false}) do
     local host=fixture(true)
     host.ui.document.file=path
-    if already_local then host._device_epub_document=host.ui.document end
+    if already_local then
+        host._device_epub_document=host.ui.document
+        host.ui.document.provider="crengine"
+        Local.remember_opened(host.ui.document)
+    end
     local widget=picker(host)
     widget.onConfirm(path);UI:close(widget);flush()
     assert(host.closed and host.opens==(already_local and 0 or 1))
@@ -136,4 +153,80 @@ do
     Local.open_resume(host,path,function() called=true end,nil,function(fn) return function(r) fn(r) end end)
     assert(called and Local.in_local_resume(landed))
 end
-print("device_epub_spec: native chooser, guarded file opening, cancellation and reader handoff passed")
+local function select_file(host, file)
+    local widget=picker(host)
+    widget:onMenuSelect{path=file,is_file=true}
+    flush()
+end
+
+-- Only the successfully opened ReaderUI may update the device shortcut.
+do
+    local host=fixture()
+    assert(not Picker.recent(host) and samples==0)
+    host.doc_props={display_title="  本机\n自定义书名 ", title="原书名"}
+    local chooser=picker(host)
+    chooser:onMenuSelect{path=path,is_file=true}
+    assert(not Recent.recent(host) and flushes==0)
+    flush()
+    local row=assert(Picker.recent(host))
+    assert(row.title=="本机 自定义书名" and row.path==path and flushes==1)
+    local reads=samples
+    for _=1,10 do assert(Recent.recent(host).title==row.title) end
+    assert(samples==reads)
+
+    -- Authenticated and signed-out readers use the same device entry. A test
+    -- environment and its FileManager never inherit that entry.
+    host.library_db={accountKey=function() return "other-account" end}
+    assert(Picker.resume(host,row) and host.opens==2 and flushes==1)
+    host.settings.mock_endpoint="http://127.0.0.1"
+    assert(not Picker.recent(host) and not Picker.resume(host,row) and not Recent.forget(host,row))
+    host.settings.mock_endpoint=nil
+    local other="/books/第二本.epub"
+    entries[other]={mode="file",size=220,ino=9,dev=1,modification=5,change=6}
+    host.doc_props={title=""}
+    select_file(host,other)
+    local next_row=assert(Recent.recent(host))
+    assert(next_row.title=="第二本" and next_row.path==other and flushes==2)
+    assert(not Recent.forget(host,row) and not Picker.resume(host,row))
+    assert(host.opens==3 and flushes==2)
+    local deferred
+    host.openFile=function(_,_,callback) deferred=callback;return false end
+    select_file(host,path)
+    assert(not Local.claim_resume{ui={document={file=path},after_open_callback=deferred}})
+    assert(Recent.recent(host).path==other and flushes==2)
+    assert(Recent.forget(host,next_row) and not Recent.recent(host))
+    assert(not Recent.forget(host,next_row) and not Picker.resume(host,next_row) and entries[other])
+end
+do
+    local host=fixture()
+    select_file(host,path)
+    local row=assert(Recent.recent(host))
+    entries[path].change=8 -- the ordinary KOReader history updated the EPUB access time
+    assert(Recent.recent(host) and Picker.resume(host,row) and flushes==1)
+    local reads=samples
+    assert(Recent.recent(host) and Recent.recent(host) and reads==samples)
+    entries[path].checksum="different content with identical size and modification time"
+    assert(not Picker.resume(host,row) and host.notice=="This EPUB is no longer available.")
+    entries[path].change=9
+    assert(not Recent.recent(host))
+    reads=samples
+    assert(not Recent.recent(host) and reads==samples)
+    entries[path].ino=11
+    assert(not Recent.recent(host) and not Picker.resume(host,row))
+    entries[path]=nil
+    assert(not Recent.recent(host) and not Picker.resume(host,row))
+    assert(flushes==1 and host.opens==2)
+end
+do
+    local host=fixture()
+    select_file(host,path)
+    local row=assert(Recent.recent(host))
+    host.openFile=function(_,_,_,_,_,options)
+        assert(options.dispatch_guard(false))
+        assert(Recent.forget(host,row))
+        assert(not options.dispatch_guard(true))
+        return false
+    end
+    assert(not Picker.resume(host,row) and not Recent.recent(host))
+end
+print("device_epub_spec: guarded chooser, native reader handoff and persistent device resume passed")

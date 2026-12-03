@@ -35,7 +35,7 @@ end
 
 function Picker:clearFilter()
     local position = self.unfiltered_position
-    self.search_query, self.matches, self.unfiltered_position = "", nil, nil
+    self.search_query, self.matches, self.title_counts, self.unfiltered_position = "", nil, nil, nil
     self.page = position.page
     self:rebuild(nil, position.column, position.row)
 end
@@ -48,10 +48,10 @@ function Picker:onFindChapter()
     local position = { page = self.page, column = self.selected.x, row = self.selected.y }
     Search.prompt(self.host, self, self.search_query, function()
         return self:current() and self:catalogRows() == rows
-    end, self.title_filter, function(query, matches)
+    end, self.title_filter, function(query, matches, counts)
         if query == "" then self:clearFilter(); return end
         if self.search_query == "" then self.unfiltered_position = position end
-        self.search_query, self.matches, self.page = query, matches, 1
+        self.search_query, self.matches, self.title_counts, self.page = query, matches, counts, 1
         self:rebuild()
     end)
     return true
@@ -110,10 +110,11 @@ function Picker:actionBar()
         self.model:addCurrentWindow();self:rebuild('quick',1)
     end,{enabled=not self.range_mode and self.model.current_index~=nil and self.model.current~=nil,
         height=Screen:scaleBySize(44),text_font_size=16})
+    local can_range = self.range_mode or (not self.matches or #self.matches > 0) and next(self.model.by_uid) ~= nil
     self.quick_range=self:button(self.range_mode and _("Cancel range") or _("Select range"),second,function()
-        if not self.range_mode and self.matches then return end
+        if not can_range then return end
         self.range_mode=not self.range_mode;self.range_start=nil;self:rebuild('quick',2)
-    end,{enabled=self.range_mode or not self.matches and next(self.model.by_uid)~=nil,
+    end,{enabled=can_range,
         height=Screen:scaleBySize(44),text_font_size=16})
     self.quick_clear=self:button(_("Clear chapter selection"),available-first-second,function()
         self.model:clear()
@@ -203,12 +204,12 @@ function Picker:edit(node)
     end)
 end
 
-function Picker:choiceRow(item)
+function Picker:choiceRow(item, title_text)
     local side, status_width = Screen:scaleBySize(14), Screen:scaleBySize(108)
     local text_width = self.width - 2 * side - status_width
     local half = math.floor(self.row_height / 2)
     local row = self:button("", self.width, item.select_enabled and item.callback, { enabled = item.select_enabled })
-    local title = TextWidget:new{ text = item.text, face = Font:getFace("cfont", 20),
+    local title = TextWidget:new{ text = title_text, face = Font:getFace("cfont", 20),
         bold = item.current, max_width = text_width,
         fgcolor = item.select_enabled and BB.COLOR_BLACK or BB.COLOR_DARK_GRAY }
     local detail = TextWidget:new{ text = item.detail, face = Font:getFace("cfont", 14),
@@ -229,11 +230,11 @@ function Picker:choiceRow(item)
     return row, { row }
 end
 
-function Picker:chapterRow(node)
+function Picker:chapterRow(node, title_text)
     local side, status_width = Screen:scaleBySize(44), Screen:scaleBySize(92)
     local half = math.floor(self.row_height / 2)
     local indent = math.min(node.depth, 5) * Screen:scaleBySize(14)
-    local selectable = node.selectable and not (self.range_mode and self.matches)
+    local selectable = node.selectable
     local toggle = function()
         if not selectable then return end
         if self.range_mode then
@@ -248,7 +249,7 @@ function Picker:chapterRow(node)
         self:rebuild(node, 2)
     end
     local content_width = self.width - side - indent - status_width
-    local title = self:button(node.title, content_width, toggle, {
+    local title = self:button(title_text, content_width, toggle, {
         height = half, align = "left", text_font_bold = node.branch or node == self.model.current,
         enabled = selectable })
     local remote = self:button(node.chapter and T(_("Linked WeRead chapter: %1"), node.chapter.title or "")
@@ -287,22 +288,32 @@ function Picker:rebuild(focus_node, focus_column, focus_row)
         self.page_generation = self.page_generation + 1
         self.actions = self:actionBar()
     end
-    local filtered_hint = self.matches and (self.range_mode and _("Clear search to continue selecting the range.")
-        or T(_("Chapter filter: %1"), self.search_query))
-    self.hint_text:setText(filtered_hint
-        or self.range_mode and (self.range_start and _("Choose the end chapter; catalog order is used.")
-        or _("Choose the start chapter for the range.")) or self.default_hint)
+    local hint = self.default_hint
+    if self.range_mode then
+        hint = _("Choose the start chapter for the range.")
+        if self.range_start then
+            hint = self.matches and _("Choose the end. The range includes chapters hidden by the filter.")
+                or _("Choose the end chapter; catalog order is used.")
+        end
+    elseif self.matches then
+        hint = T(_("Chapter filter: %1"), self.search_query)
+    end
+    self.hint_text:setText(hint)
     local rows = self:catalogRows()
     local total = #(self.matches or rows)
     self.pages = math.max(1, math.ceil(total / self.per_page))
     self.page = math.max(1, math.min(self.page, self.pages))
     local list, focus_rows = VerticalGroup:new{ align = "left" }, {}
     local focus_y = 1
+    local search_label = self.title_counts and require("weread.ui.chapter_search").label
     for index = (self.page - 1) * self.per_page + 1, math.min(total, self.page * self.per_page) do
-        local node = rows[self.matches and self.matches[index] or index]
+        local source_index = self.matches and self.matches[index] or index
+        local node = rows[source_index]
+        local title = self.choices and node.text or node.title
+        if search_label then title = search_label(node.title, source_index, self.title_counts, title) end
         local row, focus
-        if self.choices then row, focus = self:choiceRow(node)
-        else row, focus = self:chapterRow(node) end
+        if self.choices then row, focus = self:choiceRow(node, title)
+        else row, focus = self:chapterRow(node, title) end
         list[#list + 1], list[#list + 2] = row, self:line()
         focus_rows[#focus_rows + 1] = focus
         if node == focus_node or not focus_node and self.choices and node.current then focus_y = #focus_rows end

@@ -1680,7 +1680,7 @@ function LibraryView:init()
     local header = self:headerBar()
     local actions = self:actionBar(self.actions)
     local navigation = self:actionBar(self.navigation, true)
-    local status, summary, recent_heading
+    local status, summary, recent_heading, device_resume
     if self.home_layout then
         if self.home_layout.show_status then
             status, self._home_status_label = self:homeTextRow(self.status_text or "", HomeLayout.HEIGHTS.status, 13, false)
@@ -1695,6 +1695,16 @@ function LibraryView:init()
             self._summary_button = summary
         end
         recent_heading = self:homeTextRow(_("Recently read"), HomeLayout.HEIGHTS.recent_label, 16, true)
+        if self.on_resume_device_epub then
+            device_resume = Button:new{
+                text = T(_("Continue local EPUB · %1"), self.device_resume_title),
+                width = self.screen_w, height = Screen:scaleBySize(HomeLayout.HEIGHTS.device_resume),
+                text_font_size = 18, avoid_text_truncation = false,
+                radius = 0, margin = 0, padding = 0, padding_h = Size.padding.default, bordersize = 0,
+                show_parent = self, callback = after_tap(self.on_resume_device_epub),
+            }
+            self._device_resume_button = device_resume
+        end
     end
     self:preparePagination()
     local page_bar = self:pageBar()
@@ -1703,6 +1713,7 @@ function LibraryView:init()
         - (actions and actions:getSize().h or 0)
         - (status and status:getSize().h or 0) - (summary and summary:getSize().h or 0)
         - (recent_heading and recent_heading:getSize().h or 0)
+        - (device_resume and device_resume:getSize().h or 0)
         - (navigation and navigation:getSize().h or 0))
     if self.cover_mode then
         local rows = math.max(1, math.floor(tonumber(self.cover_rows) or 2))
@@ -1767,7 +1778,13 @@ function LibraryView:init()
         for _, key in ipairs(self.home_layout.sections) do
             if key == "shortcuts" and self._action_buttons then rows[#rows + 1] = self._action_buttons
             elseif key == "summary" and summary then rows[#rows + 1] = { summary }
-            elseif key == "recent" then book_rows() end
+            elseif key == "recent" then
+                if device_resume then
+                    rows[#rows + 1] = { device_resume }
+                    if #self.books == 0 then focus_x, focus_y = 1, #rows end
+                end
+                book_rows()
+            end
         end
     else
         if self._action_buttons then rows[#rows + 1] = self._action_buttons end
@@ -1779,6 +1796,7 @@ function LibraryView:init()
         for _i, button in ipairs(self._page_buttons) do outside_scroll[button] = true end
     end
     if summary then outside_scroll[summary] = true end
+    if device_resume then outside_scroll[device_resume] = true end
     if self._navigation_buttons then rows[#rows + 1] = self._navigation_buttons end
     for _, button in ipairs(self._action_buttons or {}) do outside_scroll[button] = true end
     for _, button in ipairs(self._navigation_buttons or {}) do outside_scroll[button] = true end
@@ -1787,9 +1805,10 @@ function LibraryView:init()
     FocusNav.initialFocus(self, focus_x or 1, focus_y or first_item_row or 1)
     local body = { align = "left", header }
     if self.home_layout then
-        local recent = VerticalGroup:new{ align = "left", recent_heading, scroll,
+        local recent = { align = "left", recent_heading, scroll,
             page_bar or VerticalSpan:new{ width = 0 } }
-        local sections = { status = status, summary = summary, shortcuts = actions, recent = recent }
+        if device_resume then table.insert(recent, 2, device_resume) end
+        local sections = { status = status, summary = summary, shortcuts = actions, recent = VerticalGroup:new(recent) }
         for _, key in ipairs(self.home_layout.sections) do if sections[key] then body[#body + 1] = sections[key] end end
     else
         if actions then body[#body + 1] = actions end
@@ -2129,7 +2148,7 @@ function M.getLayout(cover_mode, count, mode, extra_height, options)
     local header_height = Screen:scaleBySize(HEADER_SIZE + (extra_height or 0)) + Size.border.thin
     if options.home then
         header_height = Screen:scaleBySize(HEADER_SIZE) + Size.border.thin
-            + HomeLayout.reserved(options.home, function(value) return Screen:scaleBySize(value) end)
+            + HomeLayout.reserved(options.home, function(value) return Screen:scaleBySize(value) end, options.device_resume)
     end
     local page_bar_height = Screen:scaleBySize(54)
     local function layout(reserved)
@@ -2162,6 +2181,7 @@ function M.show(data, callbacks)
         mode = data.mode,
         portal = data.portal,
         home_layout = data.home_layout,
+        device_resume_title = data.device_resume_title,
         store_details = data.store_details,
         store_reason = data.store_reason,
         status_text = data.status_text,
@@ -2169,6 +2189,7 @@ function M.show(data, callbacks)
         empty_text = data.empty_text,
         actions = data.actions,
         on_open_device_epub = callbacks.on_open_device_epub,
+        on_resume_device_epub = callbacks.on_resume_device_epub,
         navigation = data.navigation,
         title = data.title,
         wp_enable = data.wp_enable ~= false,

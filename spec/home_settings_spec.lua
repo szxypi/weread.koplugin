@@ -249,4 +249,48 @@ expect(unscheduled[tick] and host._home_status_task == nil, "closing home did no
 local count = #scheduled
 tick()
 expect(#scheduled == count, "cancelled status tick rescheduled itself")
+
+do
+    local recent = require("weread.lib.device_epub_recent")
+    local first = { path = "/first.epub", title = "A shared title", stamp = "1:1:1:1:1", checksum = string.rep("1", 32) }
+    local second = { path = "/second.epub", title = first.title, stamp = "1:2:1:1:1", checksum = string.rep("2", 32) }
+    local record, local_redraws, flushes = first, 0, 0
+    G_reader_settings = {
+        readSetting = function(_, key) assert(key == "weread_device_epub_recent"); return record end,
+        delSetting = function(_, key) assert(key == "weread_device_epub_recent"); record = nil end,
+        flush = function() flushes = flushes + 1 end,
+    }
+    package.loaded["ffi/util"] = { realpath = function(path) return path end }
+    package.loaded["libs/libkoreader-lfs"] = { attributes = function(path)
+        return { mode = "file", dev = 1, ino = path == first.path and 1 or 2, size = 1, modification = 1, change = 1 }
+    end }
+    host.shelf_view = { home_layout = preferences }
+    host.showHome = function(self, refresh_progress, refreshed_shelf, snapshot, cached_only)
+        expect(not self._home_controls_menu and not refresh_progress and not refreshed_shelf and not snapshot and cached_only,
+            "forgetting a shortcut requested an online refresh or left its menu open")
+        local_redraws = local_redraws + 1
+        self.shelf_view = { home_layout = preferences, recent = recent.recent(self) }
+    end
+    local text = "Remove local reading shortcut · " .. first.title
+    local stale = find(host:showHomeQuickSettings().items, text)
+    record = second
+    stale.callback()
+    expect(record == second and flushes == 0 and local_redraws == 1 and host.shelf_view.recent.path == second.path,
+        "an old menu removed a replacement with the same title")
+    local valid = find(host:showHomeQuickSettings().items, text)
+    host._weread_suspended = true
+    valid.callback()
+    expect(record == second and local_redraws == 1, "suspended settings changed a recent book")
+    host._weread_suspended = nil
+    valid.callback()
+    expect(not record and flushes == 1 and local_redraws == 2 and not host.shelf_view.recent,
+        "the forgotten shortcut was still visible on the home page")
+    valid.callback()
+    expect(flushes == 1 and local_redraws == 2, "an already closed menu acted twice")
+    for _, item in ipairs(host:showHomeQuickSettings().items) do
+        assert(not item.text:find("Remove local reading shortcut", 1, true), "offered to forget an absent record")
+    end
+    expect(find(host._home_controls_menu.items, "Open local EPUB"), "forgetting a shortcut removed the file picker")
+    host:closeHomeControls(false)
+end
 print("home_settings_spec: " .. checks .. " checks")

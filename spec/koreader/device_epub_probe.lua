@@ -8,6 +8,7 @@ local function run()
     package.path=home..'/plugins/weread.koplugin/?.lua;'..package.path
     G_defaults=require('luadefaults'):open()
     G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua')
+    G_reader_settings:saveSetting('language','zh_CN')
     G_reader_settings:saveSetting('extra_plugin_paths',{home..'/plugins'})
     G_reader_settings:saveSetting('home_dir',directory)
     local Device=require('device')
@@ -42,7 +43,6 @@ local function run()
     end
     FM:showFiles(directory)
     local host=assert(FM.instance.weread)
-    unbound(host)
     local tr=require('weread.lib.plugin_util').tr
     local label=tr('Open local EPUB')
     local function invoke_menu(plugin,name)
@@ -56,7 +56,7 @@ local function run()
         end
         error(name..' missing from WeRead tools menu')
     end
-    local function open_picker(activate)
+    local function open_picker(activate, expected)
         activate()
         local function chooser()
             local top=UI:getTopmostVisibleWidget()
@@ -67,21 +67,88 @@ local function run()
         local selected
         for _,item in ipairs(picker.item_table) do
             assert(item.path~=directory..'/unrelated.txt','non-EPUB was listed')
-            if item.path==path then selected=item end
+            if item.path==(expected or path) then selected=item end
         end
         assert(selected,'EPUB missing from file chooser')
         return picker,selected
+    end
+    if stage=='managed-switch' or stage=='managed-home' then
+        dofile(assert(arg[0]:match('^(.*)/'))..'/device_epub_account_case.lua')(
+            stage,path,host,Reader,FM,UI,pump,invoke_menu,open_picker)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker))
+        print('PASS: device EPUB '..stage..', separate account and device reading positions')
+        return
+    end
+    unbound(host)
+    local marker=home..'/device-epub-position'
+    local function save_position(reader)
+        local receipt=assert(io.open(marker,'w'))
+        assert(receipt:write(tostring(reader:getCurrentPage()),'\n',assert(reader.rolling.xpointer)))
+        assert(receipt:close())
+    end
+    local function check_position(reader)
+        local receipt=assert(io.open(marker,'r'))
+        local page=assert(tonumber(receipt:read('*l')))
+        local pointer=assert(receipt:read('*a'))
+        receipt:close()
+        assert(reader:getCurrentPage()==page and reader.rolling.xpointer==pointer,'reopen lost the native position')
+    end
+    if stage=='native-read' then
+        FM.instance:openFile(path)
+        pump(function()
+            local reader=Reader.instance
+            return reader and reader.weread and reader.document and not reader.postReaderReadyCallback
+        end,'ordinary KOReader open failed')
+        local reader=Reader.instance
+        assert(reader.document.file==path and not reader.weread._device_epub_document)
+        unbound(reader.weread)
+        check_position(reader)
+        local previous=reader:getCurrentPage()
+        reader.rolling:onGotoViewRel(1)
+        pump(function() return reader:getCurrentPage()>previous end,'ordinary KOReader page turn failed')
+        save_position(reader)
+        reader:onClose(false)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker))
+        print('PASS: device EPUB native-read, ordinary KOReader shares progress for an unindexed book')
+        return
     end
     invoke_menu(host,'WeRead home')
     local home_view=assert(host.shelf_view)
     local open_button=assert(home_view._focus_item_rows[1][1])
     assert(open_button.text==label,'empty home has no local EPUB button')
-    local home_picker=open_picker(open_button.callback)
-    home_picker:onClose()
-    assert(host.shelf_view==home_view and UI:getTopmostVisibleWidget()==home_view and not Reader.instance,
-        'cancelling the file picker lost the empty home')
+    if stage=='forget' then
+        assert(home_view._device_resume_button)
+        local row=assert(require('weread.lib.device_epub_recent').recent(host))
+        local expected=require('ffi/util').template(tr('Remove local reading shortcut · %1'),row.title)
+        home_view.on_settings()
+        local menu=assert(host._home_controls_menu)
+        local action
+        for _,item in ipairs(menu.item_table) do if item.text==expected then action=item end end
+        menu:onMenuSelect(assert(action))
+        pump(function() return host.shelf_view and host.shelf_view~=home_view end,'could not return home after removing shortcut')
+        assert(not host.shelf_view._device_resume_button and UI:getTopmostVisibleWidget()==host.shelf_view and not Reader.instance)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker))
+        print('PASS: device EPUB forget, shortcut removed from home')
+        return
+    end
+    if stage=='moved' then
+        assert(not home_view._device_resume_button,'home still offered a moved EPUB at its old path')
+        local chooser=open_picker(open_button.callback,assert(arg[3]))
+        chooser:onClose()
+        assert(UI:getTopmostVisibleWidget()==home_view and not Reader.instance)
+        unbound(host)
+        assert(not require('libs/libkoreader-lfs').attributes(request_marker))
+        print('PASS: device EPUB moved, stale shortcut hidden and file selectable at new location')
+        return
+    end
+    local title_marker=home..'/opened-epub-title'
     local picker,entry
     if stage=='open' then
+        assert(not home_view._device_resume_button,'new profile offered to resume an unread local EPUB')
+        local home_picker=open_picker(open_button.callback)
+        home_picker:onClose()
+        assert(host.shelf_view==home_view and UI:getTopmostVisibleWidget()==home_view and not Reader.instance,
+            'cancelling the file picker lost the empty home')
         assert(home_view:onClose())
         picker,entry=open_picker(function() invoke_menu(host,'Open local EPUB') end)
         picker:onMenuHold(entry)
@@ -89,8 +156,23 @@ local function run()
         confirmation.buttons[1][1].callback()
         assert(UI:getTopmostVisibleWidget()==picker and not Reader.instance,'cancelling opened the EPUB')
         picker:onMenuSelect(entry)
+    elseif stage=='home-resume' then
+        local resume=assert(home_view._device_resume_button,'restarted home has no standalone EPUB shortcut')
+        local title_file=assert(io.open(title_marker,'r'))
+        local title=assert(title_file:read('*a'))
+        title_file:close()
+        assert(#title>0 and resume.text==require('ffi/util').template(tr('Continue local EPUB · %1'),title),
+            'home shortcut did not name the previously opened EPUB')
+        assert(home_view:getFocusItem()==resume,'restarted empty home did not focus its local EPUB shortcut')
+        UI:forceRePaint()
+        local d=assert(resume.dimen)
+        assert(d.w>0 and d.h>0 and d.x>=0 and d.y>=0 and d.x+d.w<=Device.screen:getWidth()
+            and d.y+d.h<=Device.screen:getHeight(),'home shortcut is outside the visible screen')
+        local center=require('ui/geometry'):new{x=d.x+math.floor(d.w/2),y=d.y+math.floor(d.h/2)}
+        UI:sendEvent(require('ui/event'):new('Gesture',{ges='tap',pos=center}))
     else
         assert(stage=='reopen')
+        assert(not home_view._device_resume_button, 'removed shortcut came back after restart')
         local shelf_button
         for _,button in ipairs(home_view._navigation_buttons) do
             if button.text==tr('Bookshelf') then shelf_button=button;break end
@@ -107,6 +189,11 @@ local function run()
         confirmation.buttons[1][2].callback()
     end
     pump(function()
+        if stage=='home-resume' then
+            local top=UI:getTopmostVisibleWidget()
+            assert(not host._device_epub_picker and not (top and top.select_file and top.onMenuHold),
+                'home shortcut reopened the chooser')
+        end
         local reader=Reader.instance
         return reader and reader.weread and reader.document and reader.document.file==path
             and not reader.postReaderReadyCallback
@@ -115,24 +202,21 @@ local function run()
     assert(reader.weread._device_epub_document==reader.document,'plugin lost the standalone document')
     unbound(reader.weread)
     assert(reader.document:getPageCount()>3,'fixture must have at least four native pages')
-    local marker=home..'/device-epub-position'
     if stage=='open' then
+        local props=assert(reader.doc_props)
+        local title=props.display_title or props.title or path:match('([^/]+)%.[^%.]+$')
+        local title_file=assert(io.open(title_marker,'w'))
+        assert(title_file:write(title))
+        assert(title_file:close())
         dofile(assert(arg[0]:match('^(.*)/'))..'/device_epub_chapters_case.lua')(reader,UI,pump)
         for _=1,3 do
             local previous=reader:getCurrentPage()
             reader.rolling:onGotoViewRel(1)
             pump(function() return reader:getCurrentPage()>previous end,'native page turn failed')
         end
-        local pointer=assert(reader.rolling.xpointer)
-        local receipt=assert(io.open(marker,'w'))
-        assert(receipt:write(tostring(reader:getCurrentPage()),'\n',pointer))
-        assert(receipt:close())
+        save_position(reader)
     else
-        local receipt=assert(io.open(marker,'r'))
-        local page=assert(tonumber(receipt:read('*l')))
-        local pointer=assert(receipt:read('*a'))
-        receipt:close()
-        assert(reader:getCurrentPage()==page and reader.rolling.xpointer==pointer,'reopen lost the native position')
+        check_position(reader)
     end
     local page=reader:getCurrentPage()
     local pointer=assert(reader.rolling.xpointer)

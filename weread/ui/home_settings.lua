@@ -307,6 +307,17 @@ function M:showHomeQuickSettings()
         { text = _("Frontlight"), select_enabled = Device:hasFrontlight(),
             callback = function() if Device:hasFrontlight() then dismiss() Device:showLightDialog() end end },
     }
+    local recent = require("weread.lib.device_epub_recent")
+    local record = self.shelf_view and self.shelf_view.home_layout and recent.recent(self)
+    if record then
+        table.insert(items, 4, { text = T(_("Remove local reading shortcut · %1"), record.title), callback = function()
+            if self._weread_suspended then return end
+            recent.forget(self, record)
+            self:closeHomeControls(false)
+            -- Reading another book can replace the menu's record. Redraw from disk in either case.
+            self:showHome(nil, nil, nil, true)
+        end })
+    end
     local screen=Device.screen
     if screen and type(screen.getRotationMode)=='function' then
         local choices={}

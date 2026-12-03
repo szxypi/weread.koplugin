@@ -681,4 +681,33 @@ home._home_status_frame.dimen={x=0,y=790,w=600,h=28};home:updateHomeStatus('offs
 expect(paints==1 and dirties[#dirties].widget==home and dirties[#dirties].region==home.dimen,
     'offscreen status did not fall back to full view')
 
+do
+    local preferences = require('weread.lib.home_layout').normalize({sections={'recent','summary'}})
+    for _, recent_books in ipairs({{}, books}) do
+        local data = {mode='books', home_layout=preferences, books=recent_books,
+            paged=true, page=1, page_size=5, device_resume_title='A local book'}
+        local opens, resumes = 0, 0
+        local callbacks = {on_open_device_epub=function() opens=opens+1 end}
+        local before = LibraryView.show(data, callbacks)
+        callbacks.on_resume_device_epub = function() resumes=resumes+1 end
+        local view = LibraryView.show(data, callbacks)
+        local button = view._device_resume_button
+        expect(button and button.text=='Continue local EPUB · A local book', 'home resume lost the local title')
+        expect(not before._device_resume_button and before.scroll.dimen.h-view.scroll.dimen.h==button:getSize().h,
+            'local resume did not reserve exactly one visible row')
+        local first = view._first_item_focus_row
+        expect(view.layout[first-1][1]==button and view._nav_outside_scroll[button],
+            'resume was missing from keyboard focus or would scroll other books')
+        button.callback()
+        expect(resumes==1 and opens==0, 'local resume invoked the picker')
+        if #recent_books==0 then
+            view.layout[first][1].callback()
+            expect(opens==1, 'resuming removed the open-file button on the empty home')
+        else
+            expect(view.layout[first][1]==view._item_rows[1] and view._item_rows[1].book==recent_books[1],
+                'local resume displaced the first cloud book')
+        end
+    end
+end
+
 print(("empty_state_face_spec: %d checks"):format(checks))

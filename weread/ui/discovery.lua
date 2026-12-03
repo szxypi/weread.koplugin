@@ -96,6 +96,8 @@ function M:showDiscoveryPage(tab, books, options)
     if previous and previous._finish_dirty and previous._finish_current and previous._finish_current()
         and not require('weread.ui.finish_offline').reconcile_view(self,previous) then carry_dirty=previous._finish_dirty end
     local home = options.home
+    local device_recent
+    if tab == "home" and home then device_recent = require("weread.lib.device_epub_recent").recent(self) end
     local downloads = tab == 'downloads'
     local show_reason=false
     if tab=='store' then for _,book in ipairs(books) do
@@ -105,7 +107,7 @@ function M:showDiscoveryPage(tab, books, options)
     if downloads then cover_mode = self.settings:get('shelf').view_mode == 'cover' end
     local extra_height=downloads and options.actions and #options.actions>0 and 162 or 108
     local layout = LibraryView.getLayout(cover_mode, #books, "books", extra_height, {
-        home = home, store = tab=='store',
+        home = home, device_resume = device_recent ~= nil, store = tab=='store',
         show_page_bar = options.on_previous_batch ~= nil or options.on_next_batch ~= nil,
     })
     local focus_book_index=options.focus_book_id and LibraryView.bookIndex(books,options.focus_book_id)
@@ -166,6 +168,7 @@ function M:showDiscoveryPage(tab, books, options)
         mode = "books", portal = true, title = options.title,
         empty_text = options.empty_text, actions = Scope.entries(current, options.actions),
         home_layout = home,
+        device_resume_title = device_recent and device_recent.title,
         store_details = tab=='store', store_reason = show_reason,
         status_text = home and self:homeStatusText(),
         summary_text = home and self:homeReadingSummary(),
@@ -175,6 +178,9 @@ function M:showDiscoveryPage(tab, books, options)
         page_size = layout.page_size, focus_book_index = focus_book_index, cover_columns = layout.columns,
         cover_rows = layout.rows, cover_paths = cover_paths,
     }, {
+        on_resume_device_epub = device_recent and Scope.guard(current, function()
+            require("weread.ui.device_epub").resume(self, device_recent)
+        end) or nil,
         on_open_device_epub = home and #books == 0 and Scope.guard(current, function()
             require('weread.ui.device_epub').open(self)
         end) or nil,

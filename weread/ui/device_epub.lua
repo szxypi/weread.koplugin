@@ -1,15 +1,15 @@
 local Device = require("device")
 local UI = require("ui/uimanager")
-local PathChooser = require("ui/widget/pathchooser")
 local ffiUtil = require("ffi/util")
 local lfs = require("libs/libkoreader-lfs")
 local LocalExport = require("weread.lib.local_export")
+local Recent = require("weread.lib.device_epub_recent")
 local CachedOpen = require("weread.ui.cached_chapter_open")
 local Scope = require("weread.ui.page_scope")
 local Popup = require("weread.ui.shelf_popup")
 local _ = require("weread.lib.plugin_util").tr
 
-local M = {}
+local M = { recent = Recent.recent }
 
 local function epub(name)
     return type(name) == "string" and name:lower():match("%.epub$") ~= nil
@@ -35,6 +35,41 @@ function M.cancel(host)
     end
 end
 
+local function open_path(host, target, stamp, expected)
+    local ui, session = host.ui, host._reader_session_gen
+    local document = ui.document
+    if document and host._device_epub_document == document and ffiUtil.realpath(document.file) == target
+        and LocalExport.opened_stamp(document) == stamp then
+        Recent.remember(host, target, stamp)
+        host:closeWeReadUI()
+        return true
+    end
+    local check = CachedOpen.dispatch_guard(host, target, stamp)
+    local function remember(reader)
+        if not expected or Recent.matches(reader.weread, expected) then
+            Recent.remember(reader.weread, target, stamp)
+        end
+    end
+    return LocalExport.open_resume(host, target, remember, {
+        unlinked = true,
+        dispatch_guard = function()
+            return host.ui == ui and ui.document == document and host._reader_session_gen == session
+                and (not expected or Recent.matches(host, expected)) and check()
+        end,
+    }) ~= false
+end
+
+function M.resume(host, expected)
+    if host._weread_suspended or not host.ui or not Recent.matches(host, expected) then return false end
+    local row, stamp = Recent.recent(host, true)
+    if not row then
+        host:showInfo(_("This EPUB is no longer available."))
+        return false
+    end
+    M.cancel(host)
+    return open_path(host, row.path, stamp, expected)
+end
+
 function M.open(host)
     M.cancel(host)
     if host._weread_suspended or not host.ui then return false end
@@ -56,22 +91,10 @@ function M.open(host)
                 host:showInfo(_("This EPUB is no longer available."))
                 return
             end
-            local ui, session = host.ui, host._reader_session_gen
-            local document = ui.document
-            if document and host._device_epub_document == document and ffiUtil.realpath(document.file) == target then
-                host:closeWeReadUI()
-                return
-            end
-            local check = CachedOpen.dispatch_guard(host, target, stamp)
-            LocalExport.open_resume(host, target, nil, {
-                unlinked = true,
-                dispatch_guard = function()
-                    return host.ui == ui and ui.document == document and host._reader_session_gen == session and check()
-                end,
-            })
+            open_path(host, target, stamp)
         end)
     end
-    chooser = PathChooser:new{
+    chooser = require("ui/widget/pathchooser"):new{
         path = directory(host), select_directory = false, select_file = true,
         file_filter = epub, title = _("Open local EPUB"), onConfirm = choose,
     }

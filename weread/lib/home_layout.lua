@@ -1,5 +1,5 @@
 -- Small device-wide layout preferences. Account data remains in LibraryDB.
-local M = { HEIGHTS = { status = 28, summary = 54, shortcuts = 54, recent_label = 28 } }
+local M = { HEIGHTS = { status = 28, summary = 54, shortcuts = 54, recent_label = 28, device_resume = 54 } }
 M.SECTIONS = { "status", "summary", "shortcuts", "recent" }
 M.SHORTCUTS = { "shelf", "store", "search", "profile", "notebooks", "downloads", "article", "settings", "refresh",
     "offline_changes", "saved_note_search" }
@@ -46,8 +46,9 @@ function M.move(values, key, delta)
     return result
 end
 
-function M.reserved(preferences, scale)
+function M.reserved(preferences, scale, device_resume)
     local height = scale(54) + scale(M.HEIGHTS.recent_label) -- navigation + recent heading
+    if device_resume then height = height + scale(M.HEIGHTS.device_resume) end
     if preferences.show_status then height = height + scale(M.HEIGHTS.status) end
     if preferences.show_summary then height = height + scale(M.HEIGHTS.summary) end
     if preferences.show_shortcuts and #preferences.shortcuts > 0 then height = height + scale(M.HEIGHTS.shortcuts) end

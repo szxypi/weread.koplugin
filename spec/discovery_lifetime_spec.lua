@@ -49,7 +49,34 @@ local function host()
     plugin.homeStatusText=function() return '' end;plugin.homeReadingSummary=plugin.homeStatusText
     return plugin,state
 end
-local plugin,state=host();local view=state.open()
+local plugin,state=host();local view
+do
+    local record={path='/fixture/place.epub',title='Local book',stamp='edition one'}
+    local saved, resumed = record, {}
+    local original_recent=package.loaded['weread.lib.device_epub_recent']
+    local original_reader=package.loaded['weread.ui.device_epub']
+    package.loaded['weread.lib.device_epub_recent']={recent=function() return saved end}
+    package.loaded['weread.ui.device_epub']={resume=function(owner,expected)
+        expect(owner==plugin, 'local resume received another host')
+        resumed[#resumed+1]=expected
+    end}
+    local first=state.open()
+    expect(first.data.device_resume_title==record.title and #first.books==13,
+        'local EPUB hid cloud reading history or its title')
+    first.callbacks.on_resume_device_epub()
+    expect(resumed[1]==record, 'home failed to pass the displayed local record to resume')
+    local store=state.open('store')
+    first.callbacks.on_resume_device_epub()
+    expect(#resumed==1 and not store.callbacks.on_resume_device_epub and not store.data.device_resume_title,
+        'store showed a local reading action or replaced home still dispatched it')
+    saved=nil
+    local empty=state.open()
+    expect(not empty.callbacks.on_resume_device_epub and not empty.data.device_resume_title,
+        'home offered to resume an absent local file')
+    package.loaded['weread.lib.device_epub_recent']=original_recent
+    package.loaded['weread.ui.device_epub']=original_reader
+end
+plugin,state=host();view=state.open()
 plugin:closeWeReadUI()
 view.data.navigation[3].callback()
 expect(state.calls==0 and not plugin.shelf_view,'closed home navigation reopened a page')

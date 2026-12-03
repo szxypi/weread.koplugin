@@ -330,8 +330,10 @@ rawset(os, "clock", function() ticks = ticks + 0.01; return ticks end)
 find(view, "  SHARED TITLE  ")
 assert(host._chapter_title_search and view.page == original_page and model.count == 1)
 drain()
-assert(view.page == 1 and view.pages == 1 and not view.quick_range.enabled
+assert(view.page == 1 and view.pages == 1 and view.quick_range.enabled
     and view.matches[1] == 16 and view.matches[2] == 103)
+assert(view.layout[1][2].text == "16. Shared chapter title" and view.layout[2][2].text == "103. Shared chapter title",
+    "duplicate local titles must show source TOC numbers")
 hidden()
 assert(model.count == 1, "a previous page's action survived the search")
 view.layout[2][1].callback()
@@ -343,23 +345,33 @@ assert(view.search_query == "SHARED TITLE" and not view._shelf_popup and model.c
 dismissed.input = "unsupported"
 dismissed.buttons[1][2].callback()
 assert(view.search_query == "SHARED TITLE", "dismissed input applied a query")
+find(view, "Local chapter 1999"); drain()
+assert(#view.matches == 1 and view.layout[1][2].text == "Local chapter 1999")
 find(view, "no matching title")
 drain()
 assert(view.matches and #view.matches == 0 and view.pages == 1 and model.count == 2)
 find(view, "")
 assert(not view.matches and view.page == original_page and view.selected.y == original_row and view.selected.x == 1)
+assert(view.layout[original_row][2].text == "Shared chapter title")
 view.quick_range.callback(); view.layout[original_row][1].callback()
 assert(view.range_mode and view.range_start == 103)
 find(view, "shared")
 drain()
-local start, selection_count = view.range_start, model.count
-assert(view.range_mode and not view.layout[1][1].enabled and view.quick_range.enabled
-    and view.hint_text.text == "Clear search to continue selecting the range.")
+assert(view.range_mode and view.layout[1][1].enabled and view.quick_range.enabled
+    and view.hint_text.text == "Choose the end. The range includes chapters hidden by the filter.")
 view.layout[1][1].callback()
-assert(view.range_start == start and model.count == selection_count)
-find(view, "")
-assert(view.range_mode and view.range_start == start and view.page == original_page)
+assert(not view.range_mode and not view.range_start and model.count == 89)
+assert(model.by_uid["1"].selected and model.by_uid["16"].selected and model.by_uid["54"].selected
+    and model.by_uid["103"].selected and not model.by_uid["15"].selected)
 view.quick_range.callback()
+view.layout[2][1].callback()
+assert(view.range_start == 103)
+find(view, "none"); drain()
+assert(#view.matches == 0 and view.range_start == 103 and view.quick_range.enabled)
+find(view, "")
+assert(view.range_mode and view.range_start == 103 and view.page == original_page)
+view.quick_range.callback()
+assert(not view.range_mode and model.count == 89)
 find(view, "cancel")
 assert(host._chapter_title_search)
 view:onClose()
@@ -368,6 +380,8 @@ rawset(os, "clock", clock)
 assert(not host._chapter_title_search and live_buttons == 0, "closed picker retained an active search or page widgets")
 
 choices[20].title, choices[30].title = "Matching name", "Matching name"
+choices[20].text, choices[30].text = "Matching name", "Matching name"
+choices[999].title = choices[999].text
 local chosen_match
 choices[20].callback = function() chosen_match = 20 end
 choices[30].callback = function() error("occupied choice was selectable") end
@@ -376,8 +390,13 @@ local choice_page = view.page
 find(view, "Matching name")
 drain()
 assert(view.matches[1] == 20 and view.matches[2] == 30 and not view.layout[2][1].enabled)
+local function choice_title(row) return row[1].label_widget[2][1][1].text end
+assert(choice_title(view.layout[1]) == "20. Matching name" and choice_title(view.layout[2]) == "30. Matching name",
+    "duplicate choices must show source catalog numbers")
 view.layout[1][1].callback()
 assert(chosen_match == 20)
+find(view, "Remote 999"); drain()
+assert(#view.matches == 1 and choice_title(view.layout[1]) == "Remote 999")
 find(view, "")
 assert(view.page == choice_page and not view.matches)
 view:onClose()

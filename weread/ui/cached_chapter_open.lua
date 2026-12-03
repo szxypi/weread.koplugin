@@ -17,20 +17,20 @@ end
 
 -- KOReader touches the EPUB access time after opening it. That changes ctime
 -- while preserving the device, inode, size and content modification time.
-local function same_opened_file(current,stamp)
+function M.same_opened_file(current,stamp)
     local identity=type(stamp)=='string' and stamp:match('^(.+):')
     return identity and current and current:match('^(.+):')==identity
 end
 
 function M.matches_opened_file(path,stamp)
-    return same_opened_file(M.stamp(path),stamp)
+    return M.same_opened_file(M.stamp(path),stamp)
 end
 
 function M.active_file_stamp(host,path,expected)
     local opened=host._weread_opened_epub
     if not opened or not host.ui or opened.document~=host.ui.document or opened.path~=path then return end
     local current=M.stamp(path)
-    if same_opened_file(current,opened.stamp) and (not expected or same_opened_file(current,expected)) then return current end
+    if M.same_opened_file(current,opened.stamp) and (not expected or M.same_opened_file(current,expected)) then return current end
 end
 
 function M.exact_active_file(host,path)

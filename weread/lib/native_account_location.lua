@@ -63,6 +63,15 @@ local function cached(book,path)
     local retained=Claims.retained_single(book,path)
     return retained~=nil or book.cached_file==path,retained
 end
+function M.has_cached_location(settings,config,path)
+    local id,_,evidence=settings:find_book_by_file(path)
+    if not id then return false end
+    if evidence=='recorded' then return true end
+    local map=config:readSetting(KEY)
+    if map_valid(map,tostring(id)) and same_stat(stat(path),{size=map.file_size,mtime=map.file_mtime}) then return true end
+    -- A directory match alone could be an unrelated personal EPUB.
+    return cached(settings:get_book(id),path)
+end
 local function scope(host)
     local key=host.library_db and host.library_db.accountKey and host.library_db:accountKey()
     return key or 'anonymous'
