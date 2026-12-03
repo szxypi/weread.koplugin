@@ -7,7 +7,8 @@ return function(home,scope,fixture,pump,input)
     local Util=require('weread.lib.plugin_util')
     local T,tr=Util.T,Util.tr
     local mode=input.mode
-    local online=mode=='queue_seed' or mode=='queue_drop' or mode=='queue_stale' or mode=='queue_resume'
+    local online=mode=='queue_seed' or mode=='queue_drop' or mode=='queue_drop_unpersisted'
+        or mode=='queue_stale' or mode=='queue_resume'
     if not online then assert(dofile(arg[1]..'/spec/koreader/offline_network_guard.lua')()) end
     Common.isNetworkConnected=function() return online end
     Common.isNetworkOnline=Common.isNetworkConnected
@@ -78,7 +79,10 @@ return function(home,scope,fixture,pump,input)
         local dialog=confirmation()
         dialog.cancel_callback();UI:close(dialog)
         assert(not pending())
-    elseif mode=='queue_cached' or mode=='queue_drop' then
+    elseif mode=='queue_cached' or mode=='queue_drop' or mode=='queue_drop_unpersisted' then
+        if mode=='queue_drop_unpersisted' then
+            require('weread.lib.native_direct_catalog_store').save_download_catalog=function() return nil end
+        end
         local dialog=range(1,2)
         if online then
             assert(dialog.ok_text==tr('Download'))
@@ -112,6 +116,7 @@ return function(home,scope,fixture,pump,input)
         pump(function() return message end)
         assert(message==saved and not state(),message)
         local record=same()
+        if mode=='queue_drop_unpersisted' then return end
         dialog=range(2,3)
         dialog.ok_callback();UI:close(dialog)
         pump(function() return message end)

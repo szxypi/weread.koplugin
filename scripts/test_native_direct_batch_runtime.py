@@ -227,7 +227,7 @@ class QueueHandler(Handler):
 def run_queue_cases(runtime, server, candidate, width, height, dpi, payload):
     command = [str(runtime/'luajit'), str(REPO/'spec/koreader/native_direct_batch_probe.lua'), str(REPO)]
     for cases in (('queue_seed', 'queue_cached', 'queue_reopen', 'queue_stale', 'queue_resume'),
-                  ('queue_drop', 'queue_reopen'), ('queue_empty',)):
+                  ('queue_drop', 'queue_reopen'), ('queue_drop_unpersisted', 'queue_reopen'), ('queue_empty',)):
         with tempfile.TemporaryDirectory(prefix='weread-eink-queue-', dir='/dev/shm') as directory:
             root = Path(directory)
             for name in ('plugins', 'xdg'):
@@ -253,7 +253,7 @@ def run_queue_cases(runtime, server, candidate, width, height, dpi, payload):
                 assert json.loads(frames[0][len(marker):]) == dict(ok=True, mode=mode)
                 if mode in ('queue_empty', 'queue_cached', 'queue_reopen'):
                     assert server.requests == before
-                if mode in ('queue_drop', 'queue_seed', 'queue_stale'):
+                if mode in ('queue_drop', 'queue_drop_unpersisted', 'queue_seed', 'queue_stale'):
                     assert server.requests - before == 2
                 assert server.chapters == (['37', '38'] if mode == 'queue_resume' else [])
                 assert server.valid and not server.leaked

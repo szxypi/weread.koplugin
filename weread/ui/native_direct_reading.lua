@@ -991,7 +991,7 @@ function M.start(host,book,view,options)
         M.cancel(host);return false
     end
     local function queue_range(range)
-        if not ctx.batch_store or not ctx.download_catalog_digest then
+        if not ctx.batch_store or not (ctx.download_catalog_digest or ctx.batch_catalog_online) then
             fail('Connect to load the E-Ink download catalog for this book.');return
         end
         ctx.batch_range=range or {first=1,last=#ctx.catalog.chapters}
@@ -1268,11 +1268,14 @@ function M.start(host,book,view,options)
     function ctx.finish_queued_download(result)
         local range,store=ctx.batch_range,ctx.batch_store
         local version=require('weread.lib.book_file_identity').version(book.bookVersion)
+        local receipt=ctx.download_catalog_digest
+        local catalog_current=receipt and Catalog.download_catalog_current(library,settings,scope,id,receipt,view_current)
+            or not receipt and ctx.batch_catalog_online
         if type(result)~='table' or result.book_id~=id or result.version~=ctx.catalog.version
             or version>0 and version~=result.version
             or result.reading_digest~=ctx.catalog.reading_digest or result.chapter_count~=#ctx.catalog.chapters
             or result.first~=range.first or result.last~=range.last or type(result.downloadable)~='string'
-            or not Catalog.download_catalog_current(library,settings,scope,id,ctx.download_catalog_digest,view_current) then
+            or not catalog_current then
             fail('The saved E-Ink download catalog changed. Reopen the chapter list.');return
         end
         local previous=store:read(id,view_current)
@@ -1292,7 +1295,14 @@ function M.start(host,book,view,options)
         host:showInfo(_(message));return
     end
     function ctx.saved_download_catalog(phase,task_current)
-        local catalog,digest=Catalog.read_download_catalog(library,settings,host.client,scope,id,task_current)
+        local catalog,digest
+        if phase=='queue_download' and not ctx.download_catalog_digest and ctx.batch_catalog_online then
+            -- A verified visible list remains usable even if it exceeded the
+            -- snapshot budget. The task stores only the selected identity.
+            catalog=ctx.catalog
+        else
+            catalog,digest=Catalog.read_download_catalog(library,settings,host.client,scope,id,task_current)
+        end
         if not catalog then return end
         local version=require('weread.lib.book_file_identity').version(book.bookVersion)
         if version>0 and version~=catalog.version then return end
@@ -1525,6 +1535,7 @@ function M.start(host,book,view,options)
                 ctx.catalog=checked
                 ctx.download_catalog_digest=result.download_catalog_digest
                 if ctx.batch then
+                    ctx.batch_catalog_online=phase=='catalog'
                     close_busy()
                     if phase=='offline_download_catalog' then
                         show_batch_options(checked.chapters)
