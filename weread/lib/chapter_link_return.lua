@@ -43,6 +43,7 @@ local function file(value)
         or not digest(value.file_id) or not digest(value.sha256) or not text(value.stamp,144)
         or not value.stamp:match('^%-?%d+:%-?%d+:%d+:%-?%d+:%-?%d+$') then return end
     local copy={path=value.path,uid=value.uid,file_id=value.file_id,sha256=value.sha256,stamp=value.stamp}
+    if digest(value.archive_sha256) then copy.archive_sha256=value.archive_sha256 end
     if value.combined then
         local combined=value.combined
         if value.native or type(combined)~='table' or not digest(combined.opf_hash)
@@ -55,6 +56,10 @@ local function file(value)
     return copy
 end
 
+function M.imported(id)
+    return type(id)=='string' and id:sub(1,3)=='CB_' and Access.display_book_id(id)==id
+end
+
 local function bound(host,scope,account)
     return host.library_db and host.library_db:accountKey()==account and host.settings:auth_scope_matches(scope)
 end
@@ -63,13 +68,16 @@ local function record(host,scope,account,value)
     if type(value)~='table' or value.schema~=1 or not text(account,64) or not bound(host,scope,account)
         or value.account~=account or value.vid~=scope.vid or value.epoch~=scope.epoch
         or type(value.book_id)~='string' or not Access.display_book_id(value.book_id)
-        or type(value.version)~='number' or Identity.version(value.version)==0 or not digest(value.catalog) then return end
+        or type(value.version)~='number' or Identity.version(value.version)~=value.version or not digest(value.catalog) then return end
     local origin,arrival=file(value.origin),file(value.arrival)
     local location=position(value.location)
     if not origin or not arrival or origin.path==arrival.path or not location then return end
     local kind=value.catalog_kind
     if kind=='native_sources' and (not origin.native or not arrival.native)
         or kind~='native_sources' and kind~='download' and kind~='regular' then return end
+    if value.version==0 and (not M.imported(value.book_id) or kind~='regular' or origin.native or arrival.native
+        or origin.combined or arrival.combined or origin.uid==arrival.uid
+        or not origin.archive_sha256 or not arrival.archive_sha256) then return end
     return {schema=1,account=account,vid=scope.vid,epoch=scope.epoch,book_id=value.book_id,version=value.version,
         catalog=value.catalog,catalog_kind=kind,origin=origin,arrival=arrival,location=location}
 end

@@ -16,6 +16,7 @@ local Dom=require('weread.lib.source_dom')
 local UI=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
 local M={}
+local max_import_return_archive=32*1024*1024
 local metadata={'chapterUid','uid','chapterIdx','index','href','file','filename','fileName','path','chapterPath'}
 local max_chapter_files=2048
 local function dense(values,maximum)
@@ -97,6 +98,16 @@ local function combined_claimed(book,path)
     return book.cached_full_book==path or book.cached_file==path
         or select(2,Claims.shared(book,path))
 end
+local function import_return_claims(book,job,origin,arrival)
+    if not book or not Return.imported(job.book_id) or job.book_version~=0 or Identity.version(book.bookVersion)~=0
+        or (book._library_account_key or book.home_recent_account or book.recent_read_account)~=job.owner
+        or origin.path==arrival.path or origin.uid==arrival.uid then return false end
+    for _,endpoint in ipairs({origin,arrival}) do
+        local uid,shared=Claims.mapped_chapter(book,endpoint.path)
+        if shared or uid~=endpoint.uid or ReadAccess.cached_chapter(book.cached_chapters,uid)~=endpoint.path then return false end
+    end
+    return true
+end
 local function checked_book(host,job,target,cache_committed)
     local path,uid,file_id,file_stamp=job.path,job.uid,job.file_id,job.source_stamp
     if target then path,uid,file_id,file_stamp=target.target_path,target.target_uid,target.target_file_id,target.target_stamp end
@@ -106,6 +117,10 @@ local function checked_book(host,job,target,cache_committed)
         if not Open.matches_opened_file(path,file_stamp) then return end
     elseif Open.stamp(path)~=file_stamp then return end
     local book=ReadAccess.load_cached_book(host.settings,job.book_id)
+    local saved=job.saved_return
+    if saved and saved.version==0 and (current.book_version~=0 or not import_return_claims(book,job,saved.origin,saved.arrival)) then
+        return
+    end
     if job.snapshot.kind=='native_sources' then
         if current.native and current.native.chapter_uid==uid and current.native.source_catalog_sha256==job.catalog then
             return book or {book_id=job.book_id}
@@ -268,18 +283,23 @@ local function frame(host,job,direction,index)
         combined=job.source_combined,
         location=NativePosition.capture(host.ui,job.from_xpointer),back=back,forward=forward}
 end
-local function remember_return(host,job,result,departing)
+local function remember_return(host,job,result,departing,book)
     local arrival=describe_reader(host,job,result.native,result.combined)
     local stamp=arrival and Open.active_file_stamp(host,arrival.path)
     if not stamp or not Open.matches_opened_file(arrival.path,result.target_stamp)
-        or arrival.book_version~=job.book_version or job.book_version==0 then return end
+        or arrival.book_version~=job.book_version then return end
     local kind=job.snapshot.kind
+    local archives=result.import_return_archives
+    if job.book_version==0 and (not archives or not Open.matches_opened_file(departing.path,job.source_stamp)
+        or not import_return_claims(book,job,departing,
+        {path=arrival.path,uid=result.target_uid})) then return end
     Return.remember(host,job.auth,job.owner,{book_id=job.book_id,version=job.book_version,catalog=job.catalog,
         catalog_kind=(kind=='native_sources' or kind=='download') and kind or 'regular',location=departing.location,
         origin={path=departing.path,uid=departing.uid,file_id=departing.file_id,sha256=departing.sha256,
-            stamp=job.source_stamp,native=departing.native~=nil,combined=departing.combined},
+            stamp=job.source_stamp,native=departing.native~=nil,combined=departing.combined,
+            archive_sha256=archives and archives.source},
         arrival={path=arrival.path,uid=result.target_uid,file_id=arrival.file_id,sha256=result.target_sha256,
-            stamp=stamp,native=result.native~=nil,combined=result.combined}})
+            stamp=stamp,native=result.native~=nil,combined=result.combined,archive_sha256=archives and archives.target}})
 end
 local function open(host,job,result,book)
     local earlier=job.snapshot.previous_version
@@ -302,7 +322,8 @@ local function open(host,job,result,book)
     end
     job.source_sha256=result.source_sha256
     local departing=frame(host,job,job.direction,job.index)
-    local remember=not earlier and job.direction~='back' and job.book_version and job.book_version>0
+    local remember=not earlier and job.direction~='back'
+        and (job.book_version and job.book_version>0 or result.import_return_archives)
         and (job.native or job.book_version>=Identity.version(book.bookVersion)) and Open.active_file_stamp(host,job.path)
     local consumed=job.return_snapshot
     if not consumed and job.direction=='back' then
@@ -371,7 +392,7 @@ local function open(host,job,result,book)
         end
         if applied then
             History.restore(reader.link,job.destination,job.direction,departing,reader.link:getCurrentLocation())
-            if remember then remember_return(next_host,job,result,departing)
+            if remember then remember_return(next_host,job,result,departing,target_book)
             elseif consumed then Return.consume(next_host,job.auth,job.owner,consumed) end
         end
         if resume then
@@ -601,20 +622,41 @@ local function valid_return_anchor(path,point)
     local document=cre.newDocView(600,800,0)
     return document:loadDocument(path,false) and document:isXPointerInDocument(point.xpointer)
 end
+local function import_archive_sha256(path,stamp)
+    if not stamp or Open.stamp(path)~=stamp then return end
+    local Files=require('weread.lib.personal_upload')
+    local file=Files.capture(path)
+    -- Limit full-file reads to bounded single-chapter copies.
+    if not file or file.size>max_import_return_archive then return end
+    local hash=Files.fingerprint(file,function() return true end)
+    if Open.stamp(path)==stamp then return hash end
+end
+local function import_return_archives(job,book,result,archive)
+    local source={path=job.path,uid=result.uid or result.source_uid}
+    local target={path=result.target_path,uid=result.target_uid}
+    if not import_return_claims(book,job,source,target) then return end
+    local first=Task.read(source.path,job.book_id,source.uid,job.file_id,archive,0)
+    local second=Task.read(target.path,job.book_id,target.uid,result.target_file_id,archive,0)
+    if not first or first.sha256~=result.source_sha256 or not second or second.sha256~=result.target_sha256 then return end
+    local a=import_archive_sha256(source.path,job.source_stamp)
+    local b=import_archive_sha256(target.path,result.target_stamp)
+    if a and b then return {source=a,target=b} end
+end
 local function prepare_history(job,uid,archive,read_saved,read_combined,earlier)
     local target=job.destination
+    local saved=job.saved_return
+    local required=saved and saved.version==0 and 0 or earlier
     local source,destination
     if job.native then source=read_saved(job.native,job.path,job.file_id)
     elseif job.combined then source=read_combined(job.path,nil,job.file_id,job.render_path,job.combined)
-    else source=Task.read(job.path,job.book_id,uid,job.file_id,archive,earlier) end
+    else source=Task.read(job.path,job.book_id,uid,job.file_id,archive,required) end
     if target.native then destination=read_saved(target.native,target.path,target.file_id)
     elseif target.combined then destination=read_combined(target.path,target.uid,target.file_id,target.combined.render_path,target.combined)
-    else destination=Task.read(target.path,target.book_id,target.uid,target.file_id,archive,earlier) end
+    else destination=Task.read(target.path,target.book_id,target.uid,target.file_id,archive,required) end
     if not source or not destination or destination.sha256~=target.sha256
         or earlier and (source.identity.book_version~=earlier or destination.identity.book_version~=earlier) then
         return {kind='unavailable'}
     end
-    local saved=job.saved_return
     if saved then
         local arrival=saved.arrival
         local linked=arrival.combined and read_combined(job.path,arrival.uid,job.file_id,
@@ -645,7 +687,8 @@ local function prepare_local(host,job)
     if job.saved_return then
         local saved=job.saved_return
         if not Open.matches_opened_file(destination.path,saved.origin.stamp)
-            or not job.native and book and saved.version<Identity.version(book.bookVersion) then return end
+            or not job.native and book and saved.version<Identity.version(book.bookVersion)
+            or saved.version==0 and not import_return_claims(book,job,saved.origin,saved.arrival) then return end
         if saved.origin.native then
             local native=require('weread.lib.native_direct_cache').identify(host.settings,job.auth.vid,destination.path,current)
             if not native or native.book_id~=job.book_id or native.chapter_uid~=destination.uid
@@ -798,6 +841,14 @@ local function prepare_local(host,job)
     if job.saved_return and (Open.stamp(job.path)~=job.source_stamp or result.kind=='ready' and (
         Open.stamp(result.target_path)~=result.target_stamp
         or not Open.matches_opened_file(result.target_path,job.saved_return.origin.stamp))) then return end
+    local saved=job.saved_return
+    if saved and saved.version==0 and result.kind=='ready' then
+        if import_archive_sha256(job.path,job.source_stamp)~=saved.arrival.archive_sha256
+            or import_archive_sha256(result.target_path,result.target_stamp)~=saved.origin.archive_sha256 then return end
+    elseif not destination and result.kind=='ready' and job.book_version==0 and not job.native and not job.combined
+        and not result.native and not result.combined and snapshot.kind~='download' and snapshot.kind~='native_sources' then
+        result.import_return_archives=import_return_archives(job,book,result,archive)
+    end
     if not earlier and not destination and not job.tried_checkpoint and result.kind=='ready' and result.target_stamp
         and not result.native and not result.combined and result.target_path~=job.path then
         local candidate=require('weread.ui.checkpoint_reading').illustration_repair_candidate(

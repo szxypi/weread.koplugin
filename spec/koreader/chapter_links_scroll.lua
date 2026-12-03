@@ -2,6 +2,7 @@
 local repo, evidence = assert(arg[1]), assert(arg[2])
 local home = assert(os.getenv('KO_HOME'))
 local return_mode=os.getenv('WEREAD_TEST_CHAPTER_LINK_RETURN')
+local imported_return=os.getenv('WEREAD_TEST_CHAPTER_LINK_IMPORTED_RETURN')=='1'
 require('setupkoenv')
 io.stdout:setvbuf('no')
 package.path = repo .. '/?.lua;' .. package.path
@@ -34,7 +35,8 @@ local Identity=require('weread.lib.book_file_identity')
 local json=require('json')
 local chapters={{chapterUid=1,chapterIdx=1,title='滚动正文',files={'Text/body.xhtml'},wordCount=2000},
     {chapterUid=2,chapterIdx=2,title='滚动图注',files={'Text/notes.xhtml'},wordCount=2000}}
-local book={bookId='900001',title='独立章节滚动验证',bookVersion=7,wordCount=4000,cache_dir=evidence .. '/cache'}
+local book={bookId=imported_return and 'CB_linkReturn' or '900001',title='独立章节滚动验证',
+    bookVersion=not imported_return and 7 or nil,wordCount=4000,cache_dir=evidence .. '/cache'}
 local body=string.rep('<p>自写正文，滚动到图注链接附近。</p>',20)
     .. '<p id="ref">原文<a href="notes.xhtml#note">查看图注</a></p>'
     .. string.rep('<p>链接之后的合成正文，保留足够滚动空间。</p>',80)
@@ -51,7 +53,8 @@ else
     path=Content.save_chapter_epub({},book,chapters[1],body,{},'',Identity.capture(book))
     target_path=Content.save_chapter_epub({},book,chapters[2],notes,{},'',Identity.capture(book))
     book.cached_chapters={['1']=path,['2']=target_path};book.chapters=chapters
-    settings:set('books',{['900001']=book})
+    if imported_return then book._library_account_key=settings:account_state_scope() end
+    settings:set('books',{[book.bookId]=book})
     assert(Content.save_catalog_cache({json_encode=function(_self,value) return json.encode(value) end},settings,book,chapters))
     settings:set('sync',{pull_on_open=false,upload_on_close=false})
     local cache=settings:get('cache');cache.auto_prefetch_next_chapter=false;cache.show_annotations=false;settings:set('cache',cache)
@@ -90,6 +93,12 @@ local function tap()
     local gesture={pos=Geom:new{x=math.floor((rect.x0+rect.x1)/2),y=math.floor((rect.y0+rect.y1)/2)}}
     local actual=assert(reader.link:getLinkFromGes(gesture),'native scroll gesture missed link')
     reader.link:onTap(nil,gesture);return actual
+end
+local function update_book(update)
+    local store=reader.weread.settings
+    local books=store:get('books',{})
+    update(assert(books[book.bookId]))
+    store:set('books',books);store:flush()
 end
 local steps={function()
     reader=ReaderUI:new{dimen=Screen:getSize(),document=Registry:openDocument(path)}
@@ -191,13 +200,39 @@ end,function()
     reader:onClose();reader=nil
 end}
 if return_mode=='save' then
+    local tap_from_origin=steps[2]
     steps={steps[1],steps[2],function()
         if not arrived(target_path) then return false end
         assert(reader.rolling.xpointer=='#_doc_fragment_0_ note')
+        if imported_return then
+            local saved=assert(require('weread.lib.chapter_link_return').read(reader.weread))
+            assert(saved.version==0 and saved.origin.archive_sha256 and saved.arrival.archive_sha256)
+            source_point.mixed_version_refused=receipts.mixed_version_refused
+        end
         write('chapter-link-return-origin.json',source_point)
         reader:onClose(false)
     end}
+    if imported_return then
+        local known={bookId=book.bookId,title=book.title,bookVersion=7,cache_dir=evidence..'/known-edition'}
+        local known_path=assert(Content.save_chapter_epub({},known,chapters[2],notes,{},'',Identity.capture(known)))
+        table.insert(steps,2,function()
+            assert(arrived(path))
+            update_book(function(saved) saved.cached_chapters['2']=known_path end)
+            tap_from_origin()
+        end)
+        table.insert(steps,3,function()
+            if not arrived(known_path) then return false end
+            assert(not require('weread.lib.chapter_link_return').read(reader.weread),'mixed version created a saved return')
+            receipts.mixed_version_refused=true
+            assert(reader.link:onGoBackLink(true),'mixed versions lost ordinary in-session Back')
+        end)
+        table.insert(steps,4,function()
+            if not arrived(path) then return false end
+            update_book(function(saved) saved.cached_chapters['2']=target_path end)
+        end)
+    end
 elseif return_mode=='reopen' then
+    local saved_return=require('weread.lib.chapter_link_return')
     steps={function()
         local saved=assert(io.open(evidence .. '/chapter-link-return-origin.json','rb'))
         source_point=json.decode(saved:read('*a'));assert(saved:close())
@@ -216,6 +251,64 @@ elseif return_mode=='reopen' then
         reader.link:onGoBackLink(true)
         assert(arrived(target_path),'the old account authorization opened the saved return')
         reader_settings:set('auth_epoch',epoch);reader_settings:flush()
+    end}
+    local function reject_import(name,modify)
+        local undo,before
+        steps[#steps+1]=function()
+            if not arrived(target_path) then return false end
+            before=snapshot()
+            undo=modify(assert(saved_return.read(reader.weread)))
+            assert(reader.link:onGoBackLink(true),'offline Back guard was not exercised')
+        end
+        steps[#steps+1]=function()
+            if not arrived(target_path) then return false end
+            local after=snapshot()
+            assert(after.xpointer==before.xpointer and after.pos==before.pos and saved_return.read(reader.weread),name)
+            undo();receipts[name]=true
+        end
+    end
+    if imported_return then
+        reject_import('new_edition_refused',function()
+            update_book(function(saved) saved.bookVersion=7 end)
+            return function() update_book(function(saved) saved.bookVersion=nil end) end
+        end)
+        reject_import('foreign_cache_refused',function()
+            local owner=reader.weread.settings:account_state_scope()
+            update_book(function(saved) saved._library_account_key='test-other-account' end)
+            return function() update_book(function(saved) saved._library_account_key=owner end) end
+        end)
+        reject_import('ambiguous_mapping_refused',function()
+            update_book(function(saved) saved.cached_chapters['3']=path end)
+            return function() update_book(function(saved) saved.cached_chapters['3']=nil end) end
+        end)
+        reject_import('changed_catalog_refused',function()
+            local host=reader.weread
+            local changed={chapters[1],{chapterUid=2,chapterIdx=2,title='滚动图注',files={'Text/different.xhtml'},wordCount=2000}}
+            assert(Content.save_catalog_cache(host.client,host.settings,book,changed))
+            return function() assert(Content.save_catalog_cache(host.client,host.settings,book,chapters)) end
+        end)
+        reject_import('changed_archive_refused',function(saved)
+            local lfs=require('libs/libkoreader-lfs')
+            local info=assert(lfs.attributes(path))
+            local file=assert(io.open(path,'rb'))
+            local bytes=assert(file:read('*a'));assert(file:close())
+            -- Change only a ZIP directory attribute. The original XPath,
+            -- rendered bytes, text digest, inode, size and mtime all match.
+            local offset=assert(bytes:find('PK\1\2',1,true))+38
+            local value=bytes:sub(offset,offset)
+            local function write_byte(byte)
+                local output=assert(io.open(path,'r+b'))
+                assert(output:seek('set',offset-1));assert(output:write(byte));assert(output:close())
+                assert(lfs.touch(path,info.access,info.modification))
+                assert(require('weread.ui.cached_chapter_open').matches_opened_file(path,saved.origin.stamp))
+            end
+            write_byte(string.char((value:byte()+1)%256))
+            local source=assert(require('weread.lib.chapter_link_worker').read(path,book.bookId,'1',saved.origin.file_id,nil,0))
+            assert(source.sha256==saved.origin.sha256)
+            return function() write_byte(value) end
+        end)
+    end
+    local finish={function()
         assert(os.rename(path,path..'.unavailable'))
         assert(reader.link:onGoBackLink(true),'missing origin was not checked')
     end,function()
@@ -233,12 +326,15 @@ elseif return_mode=='reopen' then
         local actual=snapshot();assert(actual.mode=='scroll' and actual.pos==source_point.pos
             and actual.xpointer==source_point.xpointer,'fresh process lost the original text or pixel')
         assert(not reader.weread.progress_sync.verified,'restoring offline Back granted cloud verification')
-        assert(not require('weread.lib.chapter_link_return').read(reader.weread),'successful Back left an old return behind')
-        write('chapter-link-return-result.json',{result='PASS',fresh_process=true,exact_pixels=true,
-            native_history_priority=true,invalidated_auth_refused=true,missing_and_replaced_origin_refused=true,
-            consumed=true,offline_requests=0})
+        assert(not saved_return.read(reader.weread),'successful Back left an old return behind')
+        receipts.result,receipts.fresh_process,receipts.exact_pixels='PASS',true,true
+        receipts.native_history_priority,receipts.invalidated_auth_refused=true,true
+        receipts.missing_and_replaced_origin_refused,receipts.consumed,receipts.offline_requests=true,true,0
+        receipts.mixed_version_refused=source_point.mixed_version_refused
+        write('chapter-link-return-result.json',receipts)
         reader:onClose(false)
     end}
+    for _,step in ipairs(finish) do steps[#steps+1]=step end
 end
 local failure,index,started=nil,1,os.time()
 local function advance()

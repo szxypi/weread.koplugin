@@ -15,7 +15,7 @@ end
 local function hash(value) return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil end
 local function uid(chapter) return type(chapter)=='table' and tostring(chapter.chapterUid or chapter.uid or '') or '' end
 local function failure(reason) return {kind='unavailable',reason=reason} end
-local function read(path,book_id,chapter_uid,expected,reader,earlier_version)
+local function read(path,book_id,chapter_uid,expected,reader,required_version)
     if not text(path,4096) then return nil,'file_unavailable' end
     local members=(reader or Archive.read)(path,{[Identity.PATH]=Identity.MAX_BYTES,
         ['OEBPS/content.opf']=1024*1024,[M.RENDER_PATH]=Archive.MAX_MEMBER_BYTES})
@@ -23,8 +23,9 @@ local function read(path,book_id,chapter_uid,expected,reader,earlier_version)
     local identity=Identity.decode(members[Identity.PATH])
     if not identity or identity.book_id~=book_id or identity.chapter_count~=1
         or expected and identity.file_id~=expected then return nil,'file_changed' end
-    if earlier_version then
-        if identity.book_version~=earlier_version then return nil,'version_mismatch' end
+    if required_version then
+        if identity.book_version~=required_version
+            or required_version==0 and not Identity.has_text_digest(members[Identity.PATH]) then return nil,'version_mismatch' end
         -- Apply the same source and single-chapter spine check as ReaderUI.
         local document={getDocumentFileContent=function(_,member) return members[member] end}
         if not Claims.document_single(document,book_id,chapter_uid,identity) then return nil,'chapter_mismatch' end
