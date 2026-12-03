@@ -30,6 +30,23 @@ function M.active_file_stamp(host,path,expected)
     if same_opened_file(current,opened.stamp) and (not expected or same_opened_file(current,expected)) then return current end
 end
 
+-- Closing the plugin menus can flush settings or run a native callback.
+-- Check the verified file again immediately before handing it to KOReader.
+function M.dispatch_guard(host,path,expected)
+    local settings,db=host.settings,host.library_db
+    local owner=db and db:accountKey()
+    local epoch=settings:get('auth_epoch',0)
+    local scope=settings.get_auth_scope and settings:get_auth_scope()
+    return function()
+        if host._weread_suspended or host.settings~=settings or host.library_db~=db
+            or (db and db:accountKey())~=owner or settings:get('auth_epoch',0)~=epoch
+            or scope and not settings:auth_scope_matches(scope) then return false end
+        if M.stamp(path)==expected then return true end
+        host:showInfo(_('Reading position or cache changed. Please try again.'))
+        return false
+    end
+end
+
 function M.cancel(host,owner)
     local job=host._cached_chapter_open
     if not job or owner and job.owner~=owner then return end

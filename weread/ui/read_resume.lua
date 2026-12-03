@@ -147,6 +147,7 @@ function M.open(host,path,book,dispatch,is_target_current,options)
     local document=host.ui and host.ui.document
     if document and document.file==path then dispatch();return true end
     local selected_uid=options and Access.book_id(options.selected_chapter_uid)
+    local archive_stamp=options and options.archive_stamp
     local parent_sync=host.progress_sync
     local token={document=document,location=document and Context.location(document,mode(host)),marker=marker(host),
         owner=owner,auth=auth,session=host._reader_session_gen or 0,started=now(),path=path,
@@ -190,7 +191,7 @@ function M.open(host,path,book,dispatch,is_target_current,options)
         if not position and not selected_uid then M.cancel(host);dispatch();return end
         token.dispatched=true
         local used=false
-        dispatch(function(reader)
+        local opened=dispatch(function(reader)
             if used then return false end
             used=true
             local valid=valid_parent(true)
@@ -203,6 +204,9 @@ function M.open(host,path,book,dispatch,is_target_current,options)
                 or account(next_host)~=owner or not next_host.settings:auth_scope_matches(auth)
                 or tostring(next_host:detectWeReadBook() or '')~=id or sync.chapter_navigation_generation~=0
                 or sync.pending_jump or sync.verified or next_host.cloud_source_request then return false end
+            if archive_stamp and not require('weread.ui.cached_chapter_open').active_file_stamp(next_host,path,archive_stamp) then
+                notify(next_host);return false
+            end
             if not position then return remember_chapter(next_host,doc,id,selected_uid) end
             local recreated=options and (options.position~=nil or options.recreated_chapter_uid==position.chapter_uid)
             local restore_without_view=recreated or Position.has_saved_rolling_position(reader)==false
@@ -219,6 +223,7 @@ function M.open(host,path,book,dispatch,is_target_current,options)
             if not target then finish(next_host,frame,false);notify(next_host);return false end
             return M.jump(next_host,target,frame)
         end)
+        if opened==false and host._read_resume_token==token then M.cancel(host) end
     end
     if options and options.position then
         launch(options.position)

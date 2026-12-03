@@ -146,6 +146,23 @@ expect(state.callback(reader) and state.started==1 and state.target.file_id==new
 expect(not state.callback(reader),'one-use callback replayed')
 state.finish(state.target)
 expect(state.finished==1 and state.applied and not child._read_resume_active,'completed navigation was not finalized')
+do
+    local loader=require('weread.ui.cached_chapter_open')
+    parent,child,state,dispatch,reader=hosts()
+    local stamp=loader.stamp('/new.epub')
+    expect(Resume.open(parent,'/new.epub',book,function() return false end) and not parent._read_resume_token,
+        'a declined dispatch retained the pending reader handoff')
+    Resume.open(parent,'/new.epub',book,dispatch,nil,{archive_stamp=stamp})
+    file_stamp=2
+    child._weread_opened_epub={path=reader.document.file,document=reader.document,stamp=loader.stamp('/new.epub')}
+    expect(not state.callback(reader) and state.started==0 and state.messages==1,
+        'the original-text handoff accepted a different inode with matching EPUB metadata')
+    parent,child,state,dispatch,reader=hosts()
+    stamp=loader.stamp('/new.epub')
+    child._weread_opened_epub={path=reader.document.file,document=reader.document,stamp=stamp}
+    Resume.open(parent,'/new.epub',book,dispatch,nil,{archive_stamp=stamp:gsub(':[^:]+$',':2')})
+    expect(state.callback(reader) and state.started==1,'an access-time update invalidated the verified EPUB handoff')
+end
 for _,case in ipairs({'missing','invalid','native','legacy','unavailable','read_error','foreign','changed_source'}) do
     local point=fixture('web_xhtml',8,'new')
     local saved={book_id=id,recent_read_account=case=='foreign' and 'other' or 'owner',

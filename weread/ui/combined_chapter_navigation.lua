@@ -101,7 +101,7 @@ local function resume_page(host,reader,book,uid,chapter_start)
     return true
 end
 
-function M.open(host,book,chapter,path,current,proof,partial,resume)
+function M.open(host,book,chapter,path,current,proof,partial,resume,open_options)
     if not valid(current) then return false end
     if type(proof)~='table' or type(proof.opf_hash)~='string' then return false end
     local before=stat(path)
@@ -123,6 +123,7 @@ function M.open(host,book,chapter,path,current,proof,partial,resume)
         if not target then failure(host);return false end
         if not valid(current) then return false end
         host:closeWeReadUI()
+        if open_options and not open_options.dispatch_guard(true) then return false end
         if host.ui~=ui or ui.document~=document or document.file~=path
             or (host._reader_session_gen or 0)~=session or not same_account(host)
             or not same_file(before,stat(path)) then return false end
@@ -170,7 +171,7 @@ function M.open(host,book,chapter,path,current,proof,partial,resume)
         if not sync:finish_file_resume(frame,applied,point) or not applied then failure(next_host);return false end
         if options then local_only_notice(next_host,options) end
         return true
-    end,book)
+    end,book,nil,open_options)
     return true
 end
 return M

@@ -605,6 +605,36 @@ blocked_action()
 pump(function() return missing or Reader.instance end)
 assert(os.rename(backup,path));plugin.showInfo=show_info
 assert(not Reader.instance and missing==tr('No cached file.'),'shortcut opened a removed download')
+do
+    local lfs=require('libs/libkoreader-lfs')
+    local original=assert(lfs.attributes(path))
+    local copy=path..'.dispatch-fixture'
+    local outgoing=plugin.closeWeReadUI
+    local swapped,warning=false,nil
+    plugin.closeWeReadUI=function(self,...)
+        local result=outgoing(self,...)
+        if not swapped then
+            assert(os.rename(path,copy))
+            local input=assert(io.open(copy,'rb'))
+            local output=assert(io.open(path,'wb'))
+            assert(output:write(assert(input:read('*a'))));assert(input:close());assert(output:close())
+            assert(lfs.touch(path,original.access,original.modification))
+            local actual=assert(lfs.attributes(path))
+            assert(actual.ino~=original.ino and actual.size==original.size and actual.modification==original.modification)
+            swapped=true
+        end
+        return result
+    end
+    plugin.showInfo=function(_,text) warning=text end
+    download_action()()
+    pump(function() return (warning or Reader.instance) and swapped end)
+    plugin.closeWeReadUI,plugin.showInfo=outgoing,show_info
+    assert(os.remove(path));assert(os.rename(copy,path))
+    assert(not Reader.instance and not plugin._read_resume_token
+        and warning==tr('Reading position or cache changed. Please try again.'),
+        'The exact offline download changed after verification and still opened.')
+    require('weread.ui.download_library').show(plugin);replace_download_view()
+end
 download_action()()
 pump(function() return Reader.instance and Reader.instance.document and Reader.instance.document.file==path end)
 assert(Reader.instance.document:isXPointerInCurrentPage(xpointer),'download shortcut lost the saved page')

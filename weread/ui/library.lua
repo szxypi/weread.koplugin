@@ -4276,12 +4276,14 @@ local function resolve_cached_read(host,book,options,stamp)
 end
 
 local function apply_cached_read(host,book,result,current)
+    local options=result.stamp and {archive_stamp=result.stamp,
+        dispatch_guard=require('weread.ui.cached_chapter_open').dispatch_guard(host,result.path,result.stamp)}
     if result.combined_resume then
         local resume=result.combined_resume
         return require('weread.ui.combined_chapter_navigation').open(
-            host,book,{chapterUid=resume.uid},result.path,current or function() return true end,resume.proof,nil,true)
+            host,book,{chapterUid=resume.uid},result.path,current or function() return true end,resume.proof,nil,true,options)
     elseif result.path then
-        host:openFile(result.path,nil,book,current)
+        host:openFile(result.path,nil,book,current,options)
     else
         local paths={}
         for i,copy in ipairs(result.copies) do paths[i]=copy.path end
@@ -4717,6 +4719,8 @@ function M:openChapter(book, chapter, on_downloaded, options)
             if not current() then return false end
             return read_in_background(true)
         end
+        local open_options=background and result.stamp and {archive_stamp=result.stamp,
+            dispatch_guard=loader.dispatch_guard(self,result.path,result.stamp)}
         if result.checkpoints then
             local candidates=result.checkpoints
             result.checkpoints=nil
@@ -4727,7 +4731,8 @@ function M:openChapter(book, chapter, on_downloaded, options)
                 on_cancel=options.on_cache_cancel,on_stale=options.on_cache_cancel,
             })
         elseif result.proof then
-            return require('weread.ui.combined_chapter_navigation').open(self,book,chapter,result.path,current,result.proof,result.partial)
+            return require('weread.ui.combined_chapter_navigation').open(self,book,chapter,result.path,current,
+                result.proof,result.partial,nil,open_options)
         elseif result.path then
             local resume_current=background and function()
                 if not origin_current() then return false end
@@ -4735,8 +4740,11 @@ function M:openChapter(book, chapter, on_downloaded, options)
                 self:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
                 return false
             end
-            self:openFile(result.path,nil,book,resume_current,
-                cached_only and background and {selected_chapter_uid=chapter_id} or nil)
+            if cached_only and background then
+                open_options=open_options or {}
+                open_options.selected_chapter_uid=chapter_id
+            end
+            self:openFile(result.path,nil,book,resume_current,open_options)
             return true
         end
         if not cached_only and options and options.try_cached_alternative
