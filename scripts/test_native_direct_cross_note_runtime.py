@@ -26,7 +26,7 @@ def frame(child, marker):
 
 
 def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=False, only_missing_catalog=False,
-        only_saved_close=False, only_dispatch=False, only_index_recovery=False):
+        only_saved_close=False, only_dispatch=False, only_index_recovery=False, only_location_history=False):
     server = ThreadingHTTPServer(('127.0.0.1', 0), PersonalHandler)
     server.plain_text = plain_text
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
@@ -71,7 +71,7 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                                 ref.unlink()
                         for kind in (('mark',) if focused else ('mark','thought','bookmark')):
                             payload.update(offline=offline,kind=kind,saved_close=offline and only_saved_close,
-                                           plain_text=plain_text);server.calls=[]
+                                           plain_text=plain_text,same_file_history=offline and only_location_history);server.calls=[]
                             child=subprocess.run(probe,
                                 input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
                             try: result=frame(child,'WEREAD_CROSS_NOTE=')
@@ -81,7 +81,7 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                             if not offline and kind=='mark':
                                 assert any(path=='/book/chapterdownload' for _,_,path in server.calls)
                             if offline: assert not server.calls
-                    if only_saved_close:
+                    if only_saved_close or only_location_history:
                         continue
                     if only_missing_catalog:
                         assert not list((root/'weread').rglob('catalog.txt'))
@@ -184,7 +184,9 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                         input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
                     assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,offline=False,kind='mark')
                     assert any(path=='/book/chapterdownload' for _,_,path in server.calls) and conflict.is_file()
-        if only_saved_close:
+        if only_location_history:
+            print('PASS: offline same-chapter marks, thoughts and bookmarks use native back and forward at two sizes')
+        elif only_saved_close:
             print('PASS: saved cross-chapter notes preserve the previous reminder without scheduling a close upload at two sizes')
         elif only_missing_catalog:
             print('PASS: offline cross-chapter marks, thoughts and bookmarks without catalog sidecars at two sizes')
@@ -209,8 +211,9 @@ if __name__=='__main__':
     modes.add_argument('--only-saved-close',action='store_true')
     modes.add_argument('--only-dispatch',action='store_true')
     modes.add_argument('--only-index-recovery',action='store_true')
+    modes.add_argument('--only-location-history',action='store_true')
     parser.add_argument('--txt',action='store_true')
     parser.add_argument('--candidate',type=Path,help='use an existing release archive')
     args=parser.parse_args()
     run(args.koreader.resolve(),args.only_cancel,args.txt,args.candidate,args.only_resume,args.only_missing_catalog,
-        args.only_saved_close,args.only_dispatch,args.only_index_recovery)
+        args.only_saved_close,args.only_dispatch,args.only_index_recovery,args.only_location_history)

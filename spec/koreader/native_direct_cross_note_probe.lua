@@ -382,6 +382,33 @@ wait(function()
 end)
 local second=Reader.instance;assert(not second.weread.test_message,'cross chapter position failed')
 assert(second~=first and second.document.file~=input.path and second.document:getCurrentPage()>2)
+if input.same_file_history then
+    assert(input.offline and #second.link.location_stack==0,'cross-file jump added a false native departure point')
+    local active=second.weread
+    local target=assert(second.document:findAllText('Target paragraph 0100',false,0,3,false,0)[1]).start
+    second.rolling:onGotoPage(1);UI:forceRePaint()
+    local page,origin=second.document:getCurrentPage(),second.link:getCurrentLocation()
+    local function open_again()
+        assert(find(active:getMainMenuItems(),'text',tr(selected[1]))).callback()
+        wait(function() return active._my_marks_owner or active.test_message end)
+        local current=assert(active._my_marks_owner,active.test_message)
+        assert(find(current.menu.item_table,'my_note_id',selected[2])).callback();UI:forceRePaint()
+        local detail=assert(current.menu._shelf_popup)
+        assert(detail.button_table:getButtonById(selected[3])):onTapSelectButton()
+        wait(function() return not current.navigation end)
+        assert(not active.test_message and Reader.instance==second and second.document:isXPointerInCurrentPage(target))
+    end
+    open_again()
+    assert(#second.link.location_stack==1 and second.link.location_stack[1].xpointer==origin.xpointer,
+        'same-file E-Ink note did not remember its reading page')
+    local destination=second.document:getCurrentPage()
+    assert(second.link:onGoBackLink() and second.document:getCurrentPage()==page)
+    assert(second.link:onGoForwardLink() and second.document:getCurrentPage()==destination)
+    local count,forward=#second.link.location_stack,second.link.forward_location_stack
+    open_again()
+    assert(#second.link.location_stack==count and second.link.forward_location_stack==forward,
+        'a note already on screen reset native history')
+end
 if finish_recovery then
     assert(second.document.file==input.repair_path,'note opened another chapter copy')
     finish_recovery()

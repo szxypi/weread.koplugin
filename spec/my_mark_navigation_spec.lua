@@ -171,6 +171,20 @@ expect(f.closed and f.jumped and not f.opened and f.begin==1,'same-file jump reo
 expect(not owner.navigation,'same-file dispatch retained old lookup')
 expect(host._read_resume_active and f.finished==nil,'navigation was accepted before native callback')
 f.applied(position());expect(f.finished==true and not host._read_resume_active,'verified navigation did not save local result')
+for _,verified in ipairs({true,false}) do
+    local active,_,scenario,begin,finish_lookup=fixture(true)
+    local origin={xpointer='original chapter page'}
+    local saved={}
+    active.ui.link={getCurrentLocation=function() return origin end,
+        addCurrentLocationToStack=function(_self,location) saved[#saved+1]=location end}
+    scenario.location={page=1,view_mode='page'}
+    expect(begin(),'same-file position history lookup did not start');finish_lookup()
+    expect(#saved==0,'location history changed before the renderer verified the jump')
+    scenario.location={page=5,view_mode='page'}
+    scenario.applied(verified and position() or nil)
+    expect(#saved==(verified and 1 or 0) and (not verified or saved[1]==origin),
+        'location history did not follow the verified same-file result')
+end
 for _,reader in ipairs({true,false}) do
     local _,active,scenario,begin=fixture(reader)
     expect(begin(),'cached lookup did not start')

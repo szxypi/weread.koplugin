@@ -461,6 +461,13 @@ local ok,reason=pcall(function()
     local function file_bytes(path) local f=assert(io.open(path,'rb'));local bytes=f:read('*a');f:close();return bytes end
     for _i,row in ipairs(entries) do
         local requests_before=tonumber(counters[0]);local uid=tostring(row.chapterUid)
+        local history
+        if synthetic and partial_book and _i==2 then
+            assert(reader and previous_uid==uid)
+            reader.rolling:onGotoPage(1);UI:forceRePaint()
+            history={reader=reader,page=reader.document:getCurrentPage(),location=reader.link:getCurrentLocation(),
+                count=#reader.link.location_stack}
+        end
         local before_publication
         local old_copy=checkpoint and assert(plugin.settings:get_book(id)).cached_chapters[uid]
         if not reader and no_catalog and checkpoint and mode=='live' then
@@ -833,6 +840,15 @@ local ok,reason=pcall(function()
                 require('weread.ui.my_cloud_marks').cancel(plugin)
             end
             report.personal_spans=report.personal_spans+1
+        end
+        if history then
+            local target_page=reader.document:getCurrentPage()
+            assert(reader==history.reader and target_page~=history.page)
+            assert(#reader.link.location_stack==history.count+1,'note jump did not remember its reading page')
+            assert(reader.link:onGoBackLink() and reader.document:getCurrentPage()==history.page
+                and reader.link:getCurrentLocation().xpointer==history.location.xpointer)
+            assert(reader.link:onGoForwardLink() and reader.document:getCurrentPage()==target_page
+                and reader.document:isXPointerInCurrentPage(anchor.xpointer))
         end
         UI:forceRePaint();report.located=report.located+1
         if _i==1 then shot('located') end

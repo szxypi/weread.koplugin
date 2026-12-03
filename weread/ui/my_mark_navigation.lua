@@ -99,6 +99,26 @@ local function reader_location(host)
     local doc=host.ui and host.ui.document
     return doc and Context.location(doc,host.ui.view and host.ui.view.view_mode or 'page')
 end
+local function capture_history(host)
+    local ui=host.ui
+    local link=ui.link
+    if not link or type(link.getCurrentLocation)~='function' or type(link.addCurrentLocationToStack)~='function' then return end
+    local before=reader_location(host)
+    local ok,location=pcall(link.getCurrentLocation,link)
+    if before and ok and type(location)=='table' and type(location.xpointer)=='string' and location.xpointer~='' then
+        return {before=before,location=location,link=link,document=ui.document}
+    end
+end
+local function remember_history(host,origin)
+    local ui=host.ui
+    if not origin or not ui or ui.document~=origin.document or ui.link~=origin.link then return end
+    local before,after=origin.before,reader_location(host)
+    if not after or before.view_mode~=after.view_mode then return end
+    -- A different character on the same page does not create a new history entry.
+    local moved=before.view_mode=='scroll' and before.pos~=after.pos
+        or before.view_mode=='page' and before.page~=after.page
+    if moved then pcall(origin.link.addCurrentLocationToStack,origin.link,origin.location) end
+end
 local function cancel_reading_report(host,book_id)
     if host.read_report and host.read_report.job then
         host.read_report:cancel_active_report(tostring(host:detectWeReadBook() or book_id))
@@ -190,11 +210,13 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
                 next_host:showInfo(_(job.failed_label))
             end
         end
+        local history=same_reader and job.remember_location and capture_history(next_host)
         local active={frame=frame};next_host._read_resume_active=active
         local called,opened=pcall(next_host.openSourcePosition,next_host,result.position,function(applied)
             if next_host._read_resume_active~=active then return end
             next_host._read_resume_active=nil
             local saved,accepted=pcall(sync.finish_file_resume,sync,frame,applied~=nil,applied)
+            if applied then remember_history(next_host,history) end
             if not saved or not accepted then
                 next_host:showInfo(_('Reading position opened, but it could not be saved. Check storage before continuing.'))
             elseif not applied then
@@ -333,6 +355,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         return frozen
     end
     local job={started=os.time(),location=reader_location(host),row=frozen,request_id=1,
+        remember_location=not (owner.search_results or owner.local_search or local_source_sha),
         failed_label=owner.local_search and 'Could not locate this downloaded search result. The cached chapter may have changed.'
             or owner.search_results and 'Could not locate this search result in the original text. Try downloading the chapter again.'
             or owner.thoughts and 'Could not locate this thought quote in the original text. Try downloading the chapter again.'
@@ -687,7 +710,8 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
             local checked,exists=pcall(document.isXPointerInDocument,document,xpointer)
             if not checked or not exists then fail();return end
             local location=job.location
-            owner.navigation=nil;release_incoming(host,owner);close_busy(host,job);host:closeWeReadUI()
+            local incoming=release_incoming(host,owner)
+            owner.navigation=nil;close_busy(host,job);host:closeWeReadUI()
             local same=host.ui and host.ui.document==document and document.file==file
                 and owner_key(host)==account and scope_current(host,owner) and (host._reader_session_gen or 0)==session
                 and Context.same_location(location,reader_location(host))
@@ -697,8 +721,16 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                 host:showInfo(_(cache_changed));return
             end
             cancel_reading_report(host,owner.id)
+            -- The opening page of a different chapter is not the reader's departure point.
+            local history=not incoming and job.remember_location and capture_history(host)
             local moved_ok,moved=pcall(host.ui.rolling.onGotoXPointer,host.ui.rolling,xpointer)
-            if not moved_ok or moved==false then host:showInfo(_(job.failed_label)) end
+            if not moved_ok or moved==false then
+                host:showInfo(_(job.failed_label))
+            elseif history then
+                local Position=require('weread.lib.reader_position')
+                local viewport=Position.snapshot(document,location.view_mode,host.ui.dimen and host.ui.dimen.h)
+                if Position.contains_anchor(document,viewport,xpointer) then remember_history(host,history) end
+            end
         end
         local function prepare(entry,opened)
             if not verified_current(entry,opened) then fail();return end
