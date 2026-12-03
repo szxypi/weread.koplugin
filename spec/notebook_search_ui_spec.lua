@@ -43,7 +43,10 @@ local function setup()
     function host:showBusy(_,cancel) self.busy_message={cancel=cancel} end
     function host:closeBusy() self.busy_message=nil end
     function host:showList(title,items,_,options)
-        local menu={title=title,item_table=items,subtitle=options.subtitle};state.result=menu;return menu
+        local menu={title=title,item_table=items,subtitle=options.subtitle,left_icon=options.left_icon,page=1}
+        menu.onGotoPage=function(widget,page) widget.page=page end
+        state.result=menu
+        return menu
     end
     function host:open_saved(id,kind,note)
         local snapshot=snapshots[kind][id]
@@ -167,4 +170,72 @@ find_row(menu,'More results').callback();state.callback(state.task());menu=state
 assert(menu.subtitle=='Thoughts' and find_row(menu,'Previous results') and not find_row(menu,'More results'))
 find_row(menu,'Previous results').callback();state.callback(state.task())
 assert(state.result.subtitle=='Thoughts' and find_row(state.result,'More results'))
-print('PASS: cross-book note search UI, saved scope and cancellation')
+
+local function enter(input)
+    local default
+    for _,row in ipairs(input.buttons) do
+        for _,button in ipairs(row) do
+            if button.is_enter_default then assert(not default);default=button end
+        end
+    end
+    return assert(default)
+end
+local function only_note(view,id)
+    local total=0
+    for _,item in ipairs(view.item_table) do
+        if item.saved_note_id then assert(item.saved_note_id==id);total=total+1 end
+    end
+    return total==1
+end
+
+many_thoughts[205].content='matching note revised'
+many[205].markText='matching note revised in mark'
+menu=state.result
+find_row(menu,'More results').callback();state.callback(state.task());menu=state.result
+menu:onGotoPage(2);menu.itemnumber=6
+local before=state.task
+assert(menu.left_icon=='appbar.search' and menu:onLeftButtonTap())
+local refinement=assert(menu._shelf_popup)
+assert(refinement.input=='matching' and enter(refinement).text=='Search thoughts')
+refinement.input='unsubmitted';refinement.buttons[1][1].callback()
+assert(owner.menu._shelf_popup==menu and not menu._shelf_popup and state.task==before
+    and menu.page==2 and menu.itemnumber==6 and find_row(menu,'Previous results'),
+    'closing refinement changed the original batch or focus')
+
+menu:onLeftButtonTap();refinement=assert(menu._shelf_popup);refinement.input='revised';enter(refinement).callback()
+assert(owner.note_search_job and owner.menu._shelf_popup==menu and menu.page==2 and menu.itemnumber==6)
+local interrupted=state.callback
+UI.notice();host.busy_message.cancel();interrupted(state.task())
+assert(owner.menu._shelf_popup==menu and menu.page==2 and menu.itemnumber==6
+    and not owner.note_search_job and not host.busy_message,'cancelled refinement replaced the old results')
+
+menu:onLeftButtonTap();refinement=assert(menu._shelf_popup)
+local old_submit=enter(refinement).callback
+before=state.task
+menu:onGotoPage(1);menu:onGotoPage(2);old_submit()
+assert(not menu._shelf_popup and state.task==before and not owner.note_search_job,
+    'changing result page while refining accepted a stale action')
+menu:onLeftButtonTap();refinement=assert(menu._shelf_popup);refinement.input='revised';enter(refinement).callback()
+interrupted=state.callback
+menu:onGotoPage(1);interrupted(state.task())
+assert(owner.menu._shelf_popup==menu and not owner.note_search_job,
+    'a refinement from a different page replaced the current results')
+
+menu:onLeftButtonTap();refinement=assert(menu._shelf_popup);refinement.input='revised';enter(refinement).callback()
+assert(state.task().filter=='thoughts')
+state.callback(state.task());local refined=state.result
+assert(refined~=menu and owner.menu._shelf_popup==refined and menu._shelf_closed
+    and refined.subtitle=='Thoughts' and only_note(refined,'q205')
+    and not find_row(refined,'Previous results'),'refinement lost its filter or reused the old cursor')
+menu:onLeftButtonTap()
+assert(not menu._shelf_popup,'retired results opened a refinement popup')
+refined:onLeftButtonTap();refinement=assert(refined._shelf_popup)
+assert(refinement.input=='revised')
+refinement.buttons[2][1].callback();state.callback(state.task());menu=state.result
+assert(menu.subtitle=='Highlights and bookmarks' and only_note(menu,'i205'),
+    'explicitly changing scope while refining reused the previous filter')
+menu:onLeftButtonTap();refinement=assert(menu._shelf_popup)
+assert(enter(refinement).text=='Search marks')
+before=state.task;state.current=false;enter(refinement).callback()
+assert(state.task==before and not owner.note_search_job,'a refinement submitted for a retired account')
+print('PASS: cross-book note search UI, saved scope, refinement and cancellation')

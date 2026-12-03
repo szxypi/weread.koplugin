@@ -10,7 +10,7 @@ local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
 local M={}
 local FILTER_LABEL={marks='Highlights and bookmarks',thoughts='Thoughts'}
-local start
+local prompt,start
 
 local function note_label(item)
     if item.kind=='thoughts' then return _('Thought') end
@@ -25,6 +25,16 @@ function M.cancel(host,owner)
     UI:unschedule(job.notice)
     if owner.note_search_worker then owner.note_search_worker:cancel() end
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
+end
+local function search_context(host,owner,current,catalog,origin)
+    local page,revision
+    if origin then page,revision=origin.page,origin._note_search_revision end
+    return function(popup)
+        return not host._weread_suspended and not owner.context and current(host,owner) and owner.value==catalog
+            and Popup.current(owner.menu,origin or popup)
+            and (not origin or not origin.saved_note_open and origin.page==page and origin._note_search_revision==revision
+                and Popup.current(origin,popup))
+    end
 end
 local function valid_result(value,offset,filter)
     local function count(v,max) return type(v)=='number' and v>=0 and v<=max and v%1==0 end
@@ -107,8 +117,26 @@ local function show(host,owner,current,catalog,result,paging)
         end}
     end
     local filter_label=FILTER_LABEL[paging.filter]
-    menu=host:showList(_('Saved note search results'),rows,nil,{thought_text=true,subtitle=filter_label and _(filter_label)})
+    menu=host:showList(_('Saved note search results'),rows,nil,{
+        thought_text=true,left_icon='appbar.search',subtitle=filter_label and _(filter_label),
+    })
     if not menu then return end
+    local refinement
+    menu.onLeftButtonTap=function()
+        if valid() and not menu.saved_note_open then refinement=prompt(host,owner,current,menu,paging) end
+        return true
+    end
+    local goto_page=menu.onGotoPage
+    menu.onGotoPage=function(widget,page,...)
+        if widget.page~=page then
+            widget._note_search_revision=(widget._note_search_revision or 0)+1
+            local job=owner.note_search_job
+            if job and job.origin==widget then M.cancel(host,owner) end
+            if refinement and Popup.current(widget,refinement) then Popup.close(widget) end
+            refinement=nil
+        end
+        return goto_page(widget,page,...)
+    end
     local on_close=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
         widget._shelf_closed=true
@@ -122,10 +150,7 @@ local function show(host,owner,current,catalog,result,paging)
 end
 start=function(host,owner,current,paging,origin)
     local catalog=owner.value
-    local function live()
-        return not host._weread_suspended and not owner.context and current(host,owner) and owner.value==catalog
-            and Popup.current(owner.menu,origin) and (not origin or not origin._shelf_popup and not origin.saved_note_open)
-    end
+    local live=search_context(host,owner,current,catalog,origin)
     if not live() or owner.note_search_job then return false end
     local cursor=paging.cursor
     local job={origin=origin};owner.note_search_job=job
@@ -164,26 +189,33 @@ start=function(host,owner,current,paging,origin)
     if not started or not active then M.cancel(host,owner);host:showInfo(_('Could not search saved notes.'));return false end
     return true
 end
-function M.prompt(host,owner,current)
-    if host._weread_suspended or not current(host,owner) then return false end
-    if owner.context or owner.note_search_job then host:showInfo(_('Wait for the current operation to finish.'));return false end
+prompt=function(host,owner,current,origin,paging)
+    local parent=origin or owner.menu
+    local live=search_context(host,owner,current,owner.value,origin)
+    if not live() or owner.note_search_job then return end
+    local filter_default=paging and paging.filter or 'all'
     local dialog
     local function search(filter)
-        if host._weread_suspended or not current(host,owner) or not Popup.current(owner.menu,dialog) then return end
+        if owner.note_search_job or not live(dialog) then return end
         local query=Query.trim(dialog:getInputText())
         if query=='' then host:showInfo(_('Enter search text.'));return end
         if #query>1024 or Protocol.utf8_substr(query,#query)~=query then host:showInfo(_('Search text is too long or invalid.'));return end
-        Popup.close(owner.menu)
-        start(host,owner,current,{query=query,filter=filter,page=1,cursors={}})
+        Popup.close(parent)
+        if live() then start(host,owner,current,{query=query,filter=filter,page=1,cursors={}},origin) end
     end
-    dialog=require('ui/widget/inputdialog'):new{title=_('Search all saved notes'),input='',input_type='text',buttons={{
-        {text=_('Cancel'),id='close',callback=function() if Popup.current(owner.menu,dialog) then Popup.close(owner.menu) end end},
-        {text=_('Search all'),is_enter_default=true,callback=function() search('all') end},
+    dialog=require('ui/widget/inputdialog'):new{title=_(origin and 'Refine saved note search' or 'Search all saved notes'),
+        input=paging and paging.query or '',input_type='text',buttons={{
+        {text=_('Cancel'),id='close',callback=function() if Popup.current(parent,dialog) then Popup.close(parent) end end},
+        {text=_('Search all'),is_enter_default=filter_default=='all',callback=function() search('all') end},
     },{
-        {text=_('Search marks'),callback=function() search('marks') end},
-        {text=_('Search thoughts'),callback=function() search('thoughts') end},
+        {text=_('Search marks'),is_enter_default=filter_default=='marks',callback=function() search('marks') end},
+        {text=_('Search thoughts'),is_enter_default=filter_default=='thoughts',callback=function() search('thoughts') end},
     }}}
-    Popup.show(owner.menu,dialog,function(widget) host:showInputDialog(widget) end)
-    return true
+    if Popup.show(parent,dialog,function(widget) host:showInputDialog(widget) end) then return dialog end
+end
+function M.prompt(host,owner,current)
+    if host._weread_suspended or not current(host,owner) then return false end
+    if owner.context or owner.note_search_job then host:showInfo(_('Wait for the current operation to finish.'));return false end
+    return prompt(host,owner,current)~=nil
 end
 return M

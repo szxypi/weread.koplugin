@@ -420,6 +420,7 @@ local zh = {
     ["Filter by chapter"] = "按章节筛选",
     ["Entire book"] = "全书",
     ["Search all saved notes"] = "跨书搜索已保存笔记",
+    ["Refine saved note search"] = "修改已保存笔记的搜索条件",
     ["Search all"] = "搜索全部",
     ["Search marks"] = "仅搜划线与书签",
     ["Search thoughts"] = "仅搜想法",

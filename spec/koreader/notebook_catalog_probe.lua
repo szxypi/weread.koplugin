@@ -488,7 +488,37 @@ local ok,reason=pcall(function()
         assert(plugin._my_marks_owner.thoughts and plugin._my_marks_menu._shelf_popup.text:find('Synthetic needle in a thought',1,true))
         plugin:cancelMyCloudMarks()
         assert(menu._shelf_popup==thoughts_only and thoughts_only.subtitle==tr('Thoughts'))
-        UI:close(thoughts_only);tick()
+        local function refine(list)
+            assert(list.title_bar.left_button).callback()
+            local prompt=assert(list._shelf_popup)
+            assert(prompt.title==tr('Refine saved note search'))
+            return prompt
+        end
+        local refine_prompt=refine(thoughts_only)
+        assert(refine_prompt:getInputText()=='synthetic needle')
+        refine_prompt:setInputText('needle')
+        refine_prompt.enter_callback()
+        assert(menu._shelf_popup==thoughts_only and owner.note_search_job)
+        wait(function() return not owner.note_search_job end)
+        local refined=assert(menu._shelf_popup)
+        assert(refined~=thoughts_only and refined.subtitle==tr('Thoughts'))
+        local refined_id
+        for _,row in ipairs(refined.item_table) do
+            if row.saved_note_id then assert(not refined_id);refined_id=row.saved_note_id end
+        end
+        assert(refined_id=='saved-thought-b','Enter used a different scope after refining')
+        refine_prompt=refine(refined)
+        assert(refine_prompt:getInputText()=='needle')
+        refine_prompt:setInputText('synthetic needle')
+        refine_prompt.buttons[2][1].callback()
+        wait(function() return not owner.note_search_job end)
+        marked=assert(menu._shelf_popup)
+        assert(marked~=refined and marked.subtitle==tr('Highlights and bookmarks'))
+        local refined_marks={}
+        for _,row in ipairs(marked.item_table) do if row.saved_note_id then refined_marks[row.saved_note_id]=true end end
+        assert(refined_marks['saved-mark-a'] and refined_marks['saved-bookmark-a'] and not refined_marks['saved-thought-b'],
+            'refining with an explicit scope did not search the selected snapshots')
+        UI:close(marked);tick()
         local Search=require('weread.lib.shelf_search')
         local find=Search.find
         counters[84]=0
@@ -566,6 +596,31 @@ local ok,reason=pcall(function()
             and not results._shelf_popup and not owner.note_search_job and counters[84]==5,
             'returning to a result reloaded its batch or lost its page')
         if Device:hasDPad() then assert(results:getFocusItem().entry==result_row_item) end
+        refine_prompt=refine(results)
+        assert(refine_prompt:getInputText()=='Pagination token')
+        refine_prompt:setInputText('unsubmitted')
+        if Device:hasKeys() then press_key('Back') else refine_prompt.buttons[1][1].callback() end
+        assert(UI:getTopmostVisibleWidget()==results and results.page==result_page and menu._shelf_popup==results
+            and not results._shelf_popup and not owner.note_search_job and counters[84]==5,
+            'cancelling the editor lost the original batch or page')
+        if Device:hasDPad() then assert(results:getFocusItem().entry==result_row_item) end
+        do
+            local search=Model.search
+            Model.search=function(...)
+                socket.sleep(4)
+                return search(...)
+            end
+            refine_prompt=refine(results)
+            refine_prompt:setInputText('Pagination token 025')
+            refine_prompt.enter_callback()
+            assert(menu._shelf_popup==results and owner.note_search_job and not plugin.busy_message)
+            wait(function() return plugin.busy_message~=nil end)
+            plugin.busy_message:onTapClose()
+            Model.search=search
+            assert(menu._shelf_popup==results and results.page==result_page and not owner.note_search_job
+                and not plugin.busy_message and counters[84]==5,'cancelling the revised search lost the original batch or page')
+            if Device:hasDPad() then assert(results:getFocusItem().entry==result_row_item) end
+        end
         results:onMenuSelect(result_row('Previous results'));wait(function() return not owner.note_search_job end)
         Search.find=find
         results=assert(menu._shelf_popup);assert(results.subtitle==tr('Highlights and bookmarks') and result_row('More results'))
