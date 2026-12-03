@@ -40,12 +40,15 @@ if [[ -e "$spec_target" ]]; then
     exit 1
 fi
 
+integration_profile="$(mktemp -d "${TMPDIR:-/tmp}/weread-koreader-integration.XXXXXXXX")"
 cleanup() {
     rm -f "$spec_target"
     rm -f "$plugin_target"
+    rm -rf "$integration_profile"
 }
 trap cleanup EXIT
 
+mkdir "$integration_profile/settings"
 ln -s "$plugin_dir" "$plugin_target"
 cp "$plugin_dir/spec/koreader/weread_plugin_spec.lua" "$spec_target"
 
@@ -55,5 +58,6 @@ fi
 
 cd "$koreader_dir"
 make base
-./base/utils/fake_tty.py make --assume-old=base testfront \
+KO_HOME="$integration_profile" WEREAD_INTEGRATION_PROFILE="$integration_profile" \
+    ./base/utils/fake_tty.py make --assume-old=base testfront \
     T="--busted -- spec/front/unit/weread_plugin_spec.lua"
