@@ -18,6 +18,32 @@ local M={MAX_SELECTED=Selection.MAX_SELECTED}
 local function selection_error(host)
     host:showInfo(_('Could not update the saved article selection. Reopen the list and try again.'))
 end
+
+local function record_selection(book,entries,current,plan)
+    local keys={}
+    for index,entry in ipairs(entries) do
+        if Identity.key(book,entry.article)~=entry.key then return end
+        keys[index]=entry.key
+    end
+    local lease=plan.readable and plan.store:lock()
+    local recorded=lease and current() and plan.store:replace(lease,plan.state,keys)
+    if not recorded then
+        if lease then lease:release() end
+        return
+    end
+    plan.state=recorded
+    return lease
+end
+
+local function saved_selection_current(plan)
+    local current,readable=plan.store:read()
+    local expected=plan.state
+    if not readable or not current or current.revision~=expected.revision or current.target~=expected.target
+        or #current.keys~=#expected.keys then return false end
+    for index,key in ipairs(expected.keys) do if current.keys[index]~=key then return false end end
+    return true
+end
+
 local function start(host,source,picker,book,entries,current,updated,interrupted,plan)
     if not current() or picker._shelf_popup or host.busy_message or host._mp_batch_download then return false end
     if not Link.available(host) then host:showOffline(_('Save articles for offline reading'));return false end
@@ -26,18 +52,9 @@ local function start(host,source,picker,book,entries,current,updated,interrupted
     if not scope or not account or not settings:is_cookie_configured() then
         host:showInfo(Download.error_text('login'));return false
     end
-    local keys={}
-    for index,entry in ipairs(entries) do
-        if Identity.key(book,entry.article)~=entry.key then selection_error(host);return false end
-        keys[index]=entry.key
-    end
-    local lease=plan.readable and plan.store:lock()
-    local recorded=lease and current() and plan.store:replace(lease,plan.state,keys)
-    if not recorded then
-        if lease then lease:release() end
-        selection_error(host);return false
-    end
-    plan.state=recorded
+    local lease=record_selection(book,entries,current,plan)
+    if not lease then selection_error(host);return false end
+    local recorded=plan.state
     local total,ready=#entries,0
     local dialog,keep_picker
     local batch={source=source}
@@ -141,9 +158,11 @@ function M.choose(host,source,book,articles,current,updated,query)
     local account=library:accountKey()
     local id=book.book_id or book.bookId
     local root=Content.book_resolved_dir(settings,id,book)
+    local catalog=root..'/articles.json'
     local plan={store=Selection.new(library,account,id,root)}
     if plan.store then plan.state,plan.readable=plan.store:read() end
     local entries,rows,selected={}, {},0
+    local duplicated={}
     local first,discard,menu={},nil,nil
     local matches,unfiltered_position
     query=query or ''
@@ -151,7 +170,7 @@ function M.choose(host,source,book,articles,current,updated,query)
     local function same_selection(previous)
         if not previous or plan.state.target~=plan.store.target or #previous~=selected then return false end
         for _,key in ipairs(previous) do
-            if not (rows[key] and rows[key].selected) then return false end
+            if duplicated[key] or not (rows[key] and rows[key].selected) then return false end
         end
         return true
     end
@@ -159,6 +178,7 @@ function M.choose(host,source,book,articles,current,updated,query)
         local previous=pending()
         local count=selected==0 and previous and #previous or selected
         first.text=T(_((same_selection(previous) or selected==0 and previous) and 'Continue saving selected articles (%1)'
+            or not Link.available(host) and 'Save article selection for later (%1)'
             or 'Save selected articles (%1)'),count)
         first.dim=count==0
     end
@@ -215,6 +235,9 @@ function M.choose(host,source,book,articles,current,updated,query)
         menu:switchItemTable(nil,list,focus or first_visible,nil,menu.subtitle)
         menu.itemnumber=nil
     end
+    local function ensure_discard()
+        if pending() and not discard then discard={text=_('Discard previous article selection')} end
+    end
     local function discard_previous()
         if not target_current() or not pending() or menu._shelf_popup or host.busy_message then return end
         local dialog
@@ -246,30 +269,65 @@ function M.choose(host,source,book,articles,current,updated,query)
             return true
         end
         local targets={}
-        for _,item in ipairs(entries) do
-            if item.selected then targets[#targets+1]={article=item.article,key=item.key} end
+        local continuing=same_selection(previous)
+        if continuing then
+            for index,key in ipairs(previous) do targets[index]={article=rows[key].article,key=key} end
+        else
+            for _,item in ipairs(entries) do
+                if item.selected then targets[#targets+1]={article=item.article,key=item.key} end
+            end
+        end
+        local local_only=not Link.available(host)
+        local replacing=previous and not continuing
+        local prompt
+        if local_only then
+            prompt=replacing and 'Replace the previous selection and save %1 articles for later?'
+                or 'Save %1 selected articles for later?'
+        else
+            prompt=replacing and 'Replace the previous article selection and save %1 articles for offline reading?'
+                or 'Save %1 selected articles for offline reading?'
+        end
+        local catalog_stamp,page,item_table=CacheOpen.stamp(catalog),menu.page,menu.item_table
+        local function confirmation_current()
+            return target_current() and menu.page==page and menu.item_table==item_table
+                and CacheOpen.stamp(catalog)==catalog_stamp
         end
         local dialog
         dialog=require('ui/widget/confirmbox'):new{
-            text=T(_(previous and not same_selection(previous) and 'Replace the previous article selection and save %1 articles for offline reading?'
-                or 'Save %1 selected articles for offline reading?'),#targets),keep_dialog_open=true,
-            ok_text=_('Save'),cancel_text=_('Cancel'),
+            text=T(_(prompt),#targets),keep_dialog_open=true,
+            ok_text=_(local_only and 'Save selection' or 'Save'),cancel_text=_('Cancel'),
             ok_callback=function()
                 if not picker_current() or not Popup.current(menu,dialog) then return end
                 Popup.close(menu)
-                start(host,source,menu,book,targets,target_current,updated,interrupted,plan)
+                if not confirmation_current() then return selection_error(host) end
+                if not local_only then return start(host,source,menu,book,targets,target_current,updated,interrupted,plan) end
+                if not scope or not account then return host:showInfo(Download.error_text('login')) end
+                if continuing then
+                    if not saved_selection_current(plan) then return selection_error(host) end
+                    return host:showInfo(_('Article selection saved. Reopen this list and continue when connected.'))
+                end
+                local lease=record_selection(book,targets,confirmation_current,plan)
+                if not lease then return selection_error(host) end
+                lease:release()
+                local focus=menu:getFocusItem()
+                local position={focus=focus and focus.entry,first=menu.item_table[menu:getFirstVisibleItemIndex()]}
+                ensure_discard()
+                caption()
+                show_rows(position)
+                host:showInfo(_('Article selection saved. Reopen this list and continue when connected.'))
             end,
+            cancel_callback=function() if Popup.current(menu,dialog) then Popup.close(menu) end end,
         }
         return Popup.show(menu,dialog)
     end
-    if pending() then
-        discard={text=_('Discard previous article selection')}
-    end
-    local duplicated={}
+    ensure_discard()
     for _i,article in ipairs(articles) do
         local key=Identity.key(book,article)
         if key then
-            if rows[key] then duplicated[key]=true else
+            if rows[key] then
+                duplicated[key]=true
+                rows[key].select_enabled=false
+            else
                 local title=type(article.title)=='string' and article.title~='' and article.title or _('Article')
                 local row={key=key,article=article,title=title,text=title}
                 rows[key]=row;entries[#entries+1]=row
@@ -327,7 +385,7 @@ function M.choose(host,source,book,articles,current,updated,query)
         if not picker_current() or menu._shelf_popup or not item.idx or menu.item_table[item.idx]~=item then return end
         if item==first then return confirm() end
         if item==discard then return discard_previous() end
-        if not item.key then return end
+        if not item.key or duplicated[item.key] then return end
         if not item.selected and selected==M.MAX_SELECTED then host:showInfo(limit());return end
         item.selected=not item.selected
         item.mandatory=item.selected and _('Selected') or ''
@@ -338,6 +396,7 @@ function M.choose(host,source,book,articles,current,updated,query)
     if not menu then return false end
     menu.onLeftButtonTap=function()
         if not picker_current() or menu._shelf_popup or host.busy_message then return true end
+        caption()
         local dialog
         local function choose(action)
             return function()

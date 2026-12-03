@@ -18,6 +18,7 @@ def main():
     parser.add_argument('--width', type=int, default=600)
     parser.add_argument('--height', type=int, default=800)
     parser.add_argument('--dpi', type=int, default=167)
+    parser.add_argument('--queue-offline', action='store_true')
     args = parser.parse_args()
     root, runtime = args.run_dir.resolve(), args.koreader.resolve()
     server = MockServer(0)
@@ -31,7 +32,8 @@ def main():
                                 EMULATE_READER_W=str(args.width), EMULATE_READER_H=str(args.height),
                                 EMULATE_READER_DPI=str(args.dpi), EMULATE_BW_SCREEN='1', EMULATE_BB_TYPE='BB8')
         fixture = REPO/'spec/koreader/mp_batch_selection_restart.lua'
-        for phase in ('start', 'continue', 'finished'):
+        phases = ('queue', 'resume_queued', 'queued_finished') if args.queue_offline else ('start', 'continue', 'finished')
+        for phase in phases:
             log = root/'evidence'/(phase+'.log')
             with log.open('wb') as output:
                 result = subprocess.run(['./luajit', str(fixture), phase], cwd=runtime, env=env,
@@ -40,9 +42,13 @@ def main():
             if result.returncode or 'PASS:' not in text or '[WeRead] forceRePaint failed:' in text:
                 print(text[-6000:])
                 raise SystemExit(1)
+            if args.queue_offline and phase == 'queue':
+                # The fixture's counter reads are not WeRead requests.
+                assert all(route == '/__state' for route, _ in server.request_totals), 'queueing offline made a WeRead request'
         assert server.request_totals[('/web/mp/content', '')] == 2
         assert server.request_totals[('/web/book/read', '')] == 0
-        print(f'PASS: confirmed article selection survived app exit, continued once and cleared at {args.width}×{args.height}')
+        path = 'offline queued' if args.queue_offline else 'interrupted'
+        print(f'PASS: {path} article selection survived app exit, continued once and cleared at {args.width}×{args.height}')
     finally:
         server.shutdown()
         thread.join()
