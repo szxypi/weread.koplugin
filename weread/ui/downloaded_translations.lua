@@ -93,6 +93,10 @@ local function open_verified(host,account,scope,copy,context_current)
         host:showInfo(_('The reader is busy. Please try again shortly.'))
         return
     end
+    if require('weread.ui.translation').is_opened_copy(host,account,copy) then
+        host:closeWeReadUI()
+        return
+    end
     local pref=require('docsettings'):open(copy.path)
     local changed=false
     if not pref:has('weread_translation') then

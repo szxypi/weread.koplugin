@@ -76,6 +76,24 @@ end
 if offline_process then
     open(copy)
     plugin.client.request=function() error('new offline process tried HTTP') end
+    assert(reader.document:getPageCount()>3)
+    reader.rolling:onGotoPage(reader.document:getPageCount()-1)
+    local active_reader,active_document=reader,doc
+    local active_page,active_session=doc:getCurrentPage(),plugin._reader_session_gen
+    local active_chooser=assert(saved_translations(plugin))
+    local active_choice=assert(active_chooser.item_table[1])
+    local opened_account=plugin.library_db.accountKey
+    plugin.library_db.accountKey=function() return 'different-test-account' end
+    active_chooser:onMenuSelect(active_choice)
+    assert(not plugin._cached_chapter_open and Reader.instance==active_reader,'an old account activated the reader shortcut')
+    plugin.library_db.accountKey=opened_account
+    active_chooser:onMenuSelect(active_choice)
+    assert(plugin._cached_chapter_open,'active translation selection did not check the saved archive')
+    pump(function() return not plugin._cached_chapter_open end)
+    assert(Reader.instance==active_reader and Reader.instance.document==active_document
+        and doc:getCurrentPage()==active_page and plugin._reader_session_gen==active_session
+        and not plugin.shelf_view and UIManager:getTopmostVisibleWidget()==active_reader,
+        'selecting the open translation restarted its reader or lost the active page')
     local function language_item(label)
         assert(plugin:showReadingLanguage())
         pump(function() return not plugin.translation_job end)
@@ -383,14 +401,31 @@ if offline_process then
         and reader.annotation.annotations[1].page==copy_bookmark,'download list lost the copy’s page, notes or language')
     assert(calls==0,'downloaded translation unexpectedly used HTTP')
     assert(os.rename(moved,path))
+    -- A byte-identical replacement still has a different file identity from
+    -- the archive already rendered. It must go through the ordinary reopen.
+    local held_copy=copy..'.fixture-active-reader'
+    assert(os.rename(copy,held_copy))
+    local replacement=assert(io.open(copy,'wb'));assert(replacement:write(archive));assert(replacement:close())
+    active_reader=reader
+    chooser=assert(saved_translations(plugin))
+    search(filename..' 900001')
+    pump(function() return not plugin._cached_chapter_open end)
+    assert(#chooser.item_table==1 and chooser.item_table[1].copy.path==copy,'active replacement was not selectable')
+    chooser:onMenuSelect(chooser.item_table[1])
+    pump(function() return Reader.instance and Reader.instance~=active_reader and Reader.instance.document.file==copy end,8)
+    adopt(Reader.instance)
+    assert(doc:getCurrentPage()==copy_page and reader.annotation.annotations[1].page==copy_bookmark,
+        'reopening a verified replacement lost its own saved position or bookmark')
+    assert(os.remove(held_copy) and calls==0,'translation replacement requested HTTP or was not cleaned up')
     local out=assert(io.open(evidence..'/translation-fetch-offline.json','w'));out:write(require('json').encode{result='PASS',new_process=true,
         original_bookmark_preserved=true,translated_copy_opened=true,bilingual_mode_retained=true,network_requests=0,
         return_from_copy=true,missing_or_changed_original_preserved_page=true,foreign_account_excluded=true,
         downloaded_translation_selection=true,downloaded_translation_search=true,copy_read_without_original=true,
         unavailable_translation_status=true,unavailable_translation_details=true,restored_copy_rechecked=true,
         hidden_and_inflight_selection_cancelled=true,
-        local_handoffs=true,original_pending_position_preserved=true,close_upload_attempts=attempts,busy_sync_preserved=true});out:close()
-    reader:onClose(false);print('PASS: new-process offline translation return, position, bookmark, and account guard');return
+        local_handoffs=true,original_pending_position_preserved=true,close_upload_attempts=attempts,busy_sync_preserved=true,
+        active_copy_reader_preserved=true,replacement_reopened=true});out:close()
+    reader:onClose(false);print('PASS: new-process offline translation return, same-reader reuse, replacement, bookmark, and account guard');return
 end
 open(path)
 assert(plugin.library_db:putChapters('900001',{chapter}))

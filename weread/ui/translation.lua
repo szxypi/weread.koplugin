@@ -83,6 +83,12 @@ function M.restore(host)
     local owner=scope(host)
     if not owner or not host.ui.typeset or not host.ui.typeset.css then return end
     host._translation_open_stat=owner.stat
+    local opened=host._translation_opened_copy
+    local original=host.ui.doc_settings and host.ui.doc_settings:readSetting('weread_translation_original')
+    if type(original)=='table' and owner.account and original.account==owner.account and original.book_id==owner.book_id
+        and (not opened or opened.document~=owner.document) then
+        host._translation_opened_copy=owner
+    end
     local mode,scale=preference(host)
     local profile
     if pending and transfer_current(host,pending) and pending.mode==mode and pending.scale==scale then
@@ -116,6 +122,22 @@ function M.pre_render(host)
     end
 end
 function M.reader_ready(host)
+    local opened=host._translation_opened_copy
+    if opened and not opened.stamp then
+        -- KOReader can touch file metadata during open. Check against the pre-render
+        -- identity before saving a strict stamp for the rest of this reader session.
+        local Open=require('weread.ui.cached_chapter_open')
+        local stamp=Open.stamp(opened.file)
+        local original=stamp and opened.document==document(host) and opened.account==account(host)
+            and equal(opened.stat,stat(opened.file)) and require('weread.ui.translation_fetch').original_entry(host)
+        if original and Open.stamp(opened.file)==stamp then
+            opened.stamp,opened.session=stamp,host._reader_session_gen
+            opened.file_id=original.copy_file_id
+            opened.source,opened.source_file_id,opened.chapter_uid=original.path,original.file_id,original.chapter_uid
+        else
+            host._translation_opened_copy=nil
+        end
+    end
     if host.translation_job or host._translation_menu then M.cancel(host,host._translation_incoming~=nil) end
     local value=host._translation_incoming
     if value and transfer_current(host,value) and value.claimed==host and bound(host,value.profile) then
@@ -127,12 +149,26 @@ function M.reader_ready(host)
         host:showTransientInfo(_('Could not verify the local translation. Reopen or download this book again.'),3)
     end
 end
+function M.is_opened_copy(host,owner_account,copy)
+    local opened=host._translation_opened_copy
+    local doc=document(host)
+    if not opened or not doc or opened.document~=doc or opened.session~=host._reader_session_gen
+        or opened.file~=doc.file or opened.file~=copy.path or opened.book_id~=copy.book_id
+        or opened.account~=owner_account or account(host)~=owner_account or opened.stamp~=copy.stamp
+        or opened.file_id~=copy.file_id or opened.source~=copy.source or opened.source_file_id~=copy.source_file_id
+        or opened.chapter_uid~=copy.chapter_uid then return false end
+    local original=require('weread.ui.translation_fetch').original_entry(host)
+    return original~=nil and original.copy_file_id==copy.file_id and original.path==copy.source
+        and original.file_id==copy.source_file_id and original.chapter_uid==copy.chapter_uid
+        and require('weread.ui.cached_chapter_open').stamp(copy.path)==copy.stamp
+end
 function M.document_close(host)
     local keep=pending and pending.host==host and pending.reloading==true
     M.cancel(host,keep)
     local wrapped=host._translation_style;host._translation_style=nil
     if wrapped and wrapped.style.getCssText==wrapped.wrapper then wrapped.style.getCssText=wrapped.base end
     host._translation_profile,host._translation_css=nil,nil
+    host._translation_opened_copy=nil
 end
 local function receive(reader,value)
     local host=reader and reader.weread
