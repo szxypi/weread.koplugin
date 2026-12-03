@@ -811,13 +811,34 @@ end
 local expected=target.offset
 local label=owner.titles[target.chapter_uid]..' · '..target.context
 for _i,item in ipairs(owner.menu.item_table) do if item.text==label then selected=item end end
-assert(selected,'cached search result missing');owner.menu:onMenuSelect(selected)
+assert(selected,'cached search result missing')
+local expected_file=(alternate_full or sparse_full) and book.cached_file
+    or full and book.cached_full_book or book.cached_chapters[second_uid]
+if reader.document.file==expected_file and not long_catalog then
+    local document=reader.document
+    local page,position,session=reader:getCurrentPage(),document:getXPointer(),plugin._reader_session_gen
+    local backup=expected_file..'.before-search-replacement'
+    assert(os.rename(expected_file,backup))
+    local input,replacement=assert(io.open(backup,'rb')),assert(io.open(expected_file,'wb'))
+    assert(replacement:write(input:read('*a')));assert(input:close());assert(replacement:close())
+    local notice,show_info=nil,plugin.showInfo
+    plugin.showInfo=function(_,message) notice=message end
+    owner.menu:onMenuSelect(selected)
+    wait(function() return notice or plugin._cached_book_search_owner~=owner end)
+    assert(os.rename(backup,expected_file))
+    plugin.showInfo=show_info
+    assert(notice==require('weread.lib.i18n').tr('Reading position or cache changed. Please try again.')
+        and plugin._cached_book_search_owner==owner and not owner.navigation and not plugin._read_resume_active
+        and require('apps/reader/readerui').instance==reader and reader.document==document
+        and reader:getCurrentPage()==page and document:getXPointer()==position and plugin._reader_session_gen==session,
+        'offline search accepted a same-path replacement as the open file')
+    print('PASS: offline search refused a same-path replacement and preserved the open page and results')
+end
+owner.menu:onMenuSelect(selected)
 wait(function()
     local instance=require('apps/reader/readerui').instance
     if instance and instance.weread then reader=instance;plugin=instance.weread end
     local held=reader and plugin.progress_sync and plugin.progress_sync:current_source_target()
-    local expected_file=(alternate_full or sparse_full) and book.cached_file
-        or full and book.cached_full_book or book.cached_chapters[second_uid]
     return reader and reader.document and reader.document.file==expected_file
         and plugin.source_navigation and plugin.source_navigation.state=='ready'
         and held and held.chapter_uid==target_uid and held.chapter_offset==expected

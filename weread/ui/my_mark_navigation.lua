@@ -114,11 +114,13 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
         return not job.row.retained or require('weread.lib.cached_search_target').retained_current(
             ReadAccess.load_cached_book(next_host.settings,owner.id),job.row)
     end
-    if not same_file(result) or not retained_current(host) then
+    local document,session=host.ui and host.ui.document,host._reader_session_gen or 0
+    local same_reader=document and document.file==result.file
+    if not same_file(result) or same_reader and not Open.active_file_stamp(host,result.file)
+        or not retained_current(host) then
         M.cancel(host,owner);host:showInfo(_(cache_changed));return
     end
     local account=owner.account
-    local document,session=host.ui and host.ui.document,host._reader_session_gen or 0
     local navigation=host.progress_sync and host.progress_sync.navigation_generation
     local old_sync=host.progress_sync
     local departure_navigation,departure_generation,departure_account
@@ -140,7 +142,8 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
                     and (not old_sync or old_sync.navigation_generation==departure_navigation
                         and (departure_generation==nil or old_sync.generation==departure_generation+(document and 1 or 0))
                         and old_sync.account_generation==departure_account)) then return false end
-        if not Open.matches_opened_file(result.file,result.file_stamp) or not retained_current(next_host) then
+        if next_host==host and not Open.active_file_stamp(next_host,result.file)
+            or not Open.matches_opened_file(result.file,result.file_stamp) or not retained_current(next_host) then
             next_host:showInfo(_(cache_changed));return false
         end
         local sync=next_host.progress_sync
@@ -207,7 +210,7 @@ local function open_bound(host,owner,job,result,current,from_checkpoint)
     -- Stop the lookup before closing the menu: its normal close hook may cancel
     -- late work, but cannot cancel this one-use, independently guarded handoff.
     owner.navigation=nil;close_busy(host,job)
-    if document and document.file==result.file then
+    if same_reader then
         host:closeWeReadUI();receive(host.ui)
     else
         if old_sync then

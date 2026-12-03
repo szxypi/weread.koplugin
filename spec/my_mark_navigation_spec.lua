@@ -65,6 +65,9 @@ local function fixture(reader,thoughts)
         save_catalog_cache=function() return f.save~=false end}
     f.file_stamp='1:2:3:4:5'
     Open.stamp=function() return f.file_stamp end
+    if reader then
+        host._weread_opened_epub={document=host.ui.document,path=host.ui.document.file,stamp=f.file_stamp}
+    end
     package.loaded['weread.lib.source_archive']={read=function()
         if f.replace_on_read then f.file_stamp='1:8:3:4:5' end
         return {}
@@ -114,6 +117,12 @@ report.job={book_id=owner.id};host.read_report=report
 expect(start(),'a pending report blocked the offline lookup for a replaced file')
 complete()
 expect(not f.jumped and not f.opened and report.job,'a failed lookup stopped the reading time report')
+host,owner,f,start,complete=fixture(true)
+f.file_stamp='1:8:3:4:5'
+expect(start(),'local lookup for an overwritten active file did not start');complete()
+expect(not f.closed and not f.jumped and not f.opened and not owner.navigation and not host._read_resume_active
+    and f.notices[1]=='Reading position or cache changed. Please try again.',
+    'a fresh archive lookup treated the replacement as the file already open')
 host,owner,f,start,complete=fixture(true)
 f.frame={local_only=true,preserve_only=true,remember_partial_page=true}
 expect(start(),'saved position in a registered partial EPUB did not start');complete()
