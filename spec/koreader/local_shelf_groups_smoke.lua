@@ -52,6 +52,19 @@ local function button(dialog,label)
     for _,row in ipairs(dialog.buttons or {}) do for _,item in ipairs(row) do if item.text==label then return item end end end
     error('button missing: '..label)
 end
+local function search_groups(manager)
+    assert(manager.title_bar_left_icon=='appbar.search','local group manager has no search entrance')
+    manager:onLeftButtonTap()
+    return assert(manager._shelf_popup,'group search input did not open')
+end
+local function focus_group(manager,name)
+    local row=entry(manager,name)
+    local idx
+    for index,item in ipairs(manager.item_table) do if item==row then idx=index;break end end
+    manager.itemnumber=idx
+    manager:switchItemTable(nil,nil,idx)
+    assert(manager:getFocusItem().entry==row,'could not focus the intended group')
+end
 local function choose_book_action_by_key(book,action)
     local Event,Key=require('ui/event'),require('device/key')
     local function press(name) UI:sendEvent(Event:new('KeyPress',Key:new(name,{}))) end
@@ -371,6 +384,66 @@ if phase=='live' then
     assert(entry(picker,text('No cloud groups available to copy.'))
         and not pcall(entry,picker,'重复甲') and not pcall(entry,picker,'无效成员'),'ambiguous group offered for copying')
     require('weread.ui.shelf_popup').close(view)
+    -- The results are device-only, preserve focus across filtering and Back,
+    -- and keep delayed row handlers bound to the authorized group snapshot.
+    auth('900010')
+    local searchable=Model.empty()
+    for i=1,26 do
+        local label=(i%2==0 and 'Ｆｕｔｕｒｅ 读书组 ' or '其它组 ')..i
+        searchable=assert(Model.change(searchable,{kind='create',name=label}))
+    end
+    assert(host.library_db:compareProfileState('shelf_local_groups_v1',nil,searchable))
+    host:applyShelfSnapshot(shelf,cloud);host:showShelfView('books')
+    view,manager=manage()
+    focus_group(manager,'其它组 23')
+    local unfiltered_page=manager.page
+    assert(unfiltered_page>1)
+    local group_search=search_groups(manager);group_search:setInputText('无匹配')
+    assert(group_search:onCloseDialog() and not manager._shelf_popup)
+    assert(manager.page==unfiltered_page and manager:getFocusItem().entry.text=='其它组 23',
+        'cancelling group search changed unfiltered focus')
+    local obsolete=entry(manager,'其它组 23')
+    group_search=search_groups(manager);group_search:setInputText('读书组　FUTURE')
+    button(group_search,text('Search')).callback()
+    assert(#manager.item_table==15 and not pcall(entry,manager,'其它组 23'))
+    assert(entry(manager,text('Create local group')) and entry(manager,text('Copy a cloud group to this device')))
+    manager:onMenuSelect(obsolete);UI:handleInput()
+    assert(view._shelf_popup==manager,'a hidden row opened after filtering')
+    focus_group(manager,'Ｆｕｔｕｒｅ 读书组 24')
+    local filtered_page=manager.page
+    assert(filtered_page>1)
+    actions=choose_group(view,manager,'Ｆｕｔｕｒｅ 读书组 24')
+    assert(actions:onClose());pump(function() return view._shelf_popup and view._shelf_popup~=actions end)
+    manager=view._shelf_popup
+    assert(manager.page==filtered_page and manager:getFocusItem().entry.text=='Ｆｕｔｕｒｅ 读书组 24',
+        'Back from the group menu lost the filtered position')
+    group_search=search_groups(manager);assert(group_search:getInputText()=='读书组　FUTURE')
+    group_search:setInputText('无匹配');button(group_search,text('Search')).callback()
+    assert(#manager.item_table==3 and entry(manager,text('No matching local groups.')).select_enabled==false)
+    picker=select_row(view,manager,text('Copy a cloud group to this device'))
+    assert(entry(picker,'云端测试组') and picker:onClose())
+    pump(function() return view._shelf_popup and view._shelf_popup~=picker end);manager=view._shelf_popup
+    assert(entry(manager,text('No matching local groups.')),'returning from copy lost the filter')
+    group_search=search_groups(manager);button(group_search,text('Clear')).callback()
+    assert(manager.page==unfiltered_page and manager:getFocusItem().entry.text=='其它组 23',
+        'clearing group search did not restore the original page and focus')
+    group_search=search_groups(manager);group_search:setInputText('future　24');button(group_search,text('Search')).callback()
+    assert(#manager.item_table==3 and entry(manager,'Ｆｕｔｕｒｅ 读书组 24'))
+    actions=choose_group(view,manager,'Ｆｕｔｕｒｅ 读书组 24');input=group_action(view,actions,2)
+    input:setInputText('准确重命名 24');button(input,text('Save')).callback()
+    pump(function() return host.shelf_view~=view end)
+    local renamed=assert(host.library_db:getProfileState('shelf_local_groups_v1'))
+    for i,group in ipairs(renamed.groups) do
+        assert(group.id==i and group.name==(i==24 and '准确重命名 24' or searchable.groups[i].name),
+            'filtered edit applied to the wrong group')
+    end
+    view,manager=manage();group_search=search_groups(manager);group_search:setInputText('准确重命名')
+    auth('900011');host:applyShelfSnapshot(shelf,cloud)
+    button(group_search,text('Search')).callback();UI:handleInput()
+    assert(view._shelf_popup==manager and manager._shelf_popup==group_search and #manager.item_table==28
+        and not host.library_db:getProfileState('shelf_local_groups_v1'),'obsolete search affected another account')
+    require('weread.ui.shelf_popup').close(view)
+    assert(not UI:isWidgetShown(group_search),'manager close stranded its search input')
     auth('900000');host:applyShelfSnapshot(shelf,cloud)
     settings:flush()
 else
@@ -388,6 +461,10 @@ else
     assert(#copy.groups==1 and copy.groups[1].name=='本机复制组' and copy.groups[1].books[2]=='missing-copy')
     if third_id~='103' then assert(copy.groups[1].books[3]==third_id,'copied imported member lost offline') end
     assert(host.shelf_groups[#host.shelf_groups].incomplete,'copied missing member lost after offline reopen')
+    auth('900010');host:applyShelfSnapshot(shelf,cloud);host:showShelfView('books')
+    view,manager=manage();local group_search=search_groups(manager)
+    group_search:setInputText('重命名　24');button(group_search,text('Search')).callback()
+    assert(#manager.item_table==3 and entry(manager,'准确重命名 24'),'persisted group did not match after offline restart')
 end
 print('\nWEREAD_LOCAL_GROUPS='..require('json').encode({result='PASS',phase=phase,network_requests=0}))
 os.exit(0)
