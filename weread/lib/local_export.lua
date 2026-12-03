@@ -1,5 +1,17 @@
 local M={}
 local resume_openers=setmetatable({},{__mode='k'})
+local opened_files=setmetatable({},{__mode='k'})
+
+function M.remember_opened(document,stamp)
+    if document and document.provider=='crengine' and not opened_files[document] then
+        opened_files[document]={path=document.file,stamp=stamp or require('weread.ui.cached_chapter_open').stamp(document.file)}
+    end
+end
+
+function M.opened_stamp(document)
+    local proof=document and opened_files[document]
+    if proof and proof.path==document.file then return proof.stamp end
+end
 
 local function root(settings)
     local directory=settings.data_dir

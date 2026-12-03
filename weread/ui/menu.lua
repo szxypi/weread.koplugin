@@ -226,6 +226,14 @@ function M:getMainMenuItems()
                 self:showLocalNotesExport()
             end),
         }}
+        local export_return=package.loaded['weread.ui.exported_note_return']
+        local receipt=export_return and export_return.available(self)
+        if receipt then
+            local label=_('Return to original reading page')
+            table.insert(reader_items,1,{text=label,callback=self:safeCallback(label,function()
+                export_return.back(self,receipt)
+            end)})
+        end
         if require('weread.lib.native_direct_path').contains(self.settings,self.ui.document.file) then
             local document,session=self.ui.document,self._reader_session_gen
             table.insert(reader_items,1,{text=_('WeRead · Quick menu'),callback=self:safeCallback(_('WeRead · Quick menu'),function()

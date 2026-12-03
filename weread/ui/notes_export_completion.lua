@@ -1,4 +1,3 @@
-local LocalExport=require('weread.lib.local_export')
 local Notes=require('weread.lib.notes_export')
 local Output=require('weread.lib.notes_export_file')
 local UI=require('ui/uimanager')
@@ -45,7 +44,7 @@ function M.show(host,owner,current,output,bytes,accepted,text)
                 host:showInfo(_('The exported notes file is unavailable or has changed.'))
                 return
             end
-            LocalExport.open(host,path)
+            require('weread.ui.exported_note_return').open(host,path)
         end,
     }
     local on_close=dialog.onCloseWidget

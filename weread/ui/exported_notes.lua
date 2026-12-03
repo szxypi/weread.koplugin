@@ -1,4 +1,3 @@
-local LocalExport=require('weread.lib.local_export')
 local Notes=require('weread.lib.notes_export')
 local Text=require('weread.lib.utf8_text')
 local Open=require('weread.ui.cached_chapter_open')
@@ -119,7 +118,7 @@ function M.show(host)
                 host:showInfo(T(_('JSON export saved to:\n%1'),path))
                 return
             end
-            return LocalExport.open(host,path)
+            return require('weread.ui.exported_note_return').open(host,path)
         end
         menu=host:showList(_('Exported notes'),rows,_('No exported notes found.'),{
             subtitle=subtitle(result,query),left_icon='appbar.search',on_choice=open,

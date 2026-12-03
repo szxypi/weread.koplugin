@@ -247,6 +247,7 @@ function M:onReaderReady()
     else
         self._weread_opened_epub = nil
     end
+    LocalExport.remember_opened(self.ui and self.ui.document, self._weread_opened_epub and self._weread_opened_epub.stamp)
     if weread_book_id then require('weread.lib.native_account_location').ready(self,weread_book_id) end
     if weread_book_id and self.recordRecentReading and not self:isRetainedChapter() then self:recordRecentReading(weread_book_id) end
     if local_file and self._personal_original_local_only==local_file then
