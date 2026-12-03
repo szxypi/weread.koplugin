@@ -29,6 +29,10 @@ def run(runtime, candidate=None, index_recovery_only=False):
                     plugins = Path(root) / 'plugins'
                     extract_candidate(candidate, plugins)
                     env['WEREAD_TEST_NATIVE_DIRECT_PLUGIN'] = str(plugins / 'weread.koplugin')
+                else:
+                    plugins = Path(root) / 'plugins'
+                    plugins.mkdir()
+                    (plugins / 'weread.koplugin').symlink_to(REPO, target_is_directory=True)
                 payload=dict(credentials=dict(vid='12345678',accessToken='synthetic-access',
                     refreshToken='synthetic-refresh',deviceId='eink334691225'+'0'*19),
                     mock_endpoint='http://127.0.0.1:'+str(server.server_port))
@@ -125,7 +129,7 @@ def verify_index_recovery(path, cached):
     archive_inode = path.stat().st_ino
     cached('capture-index-recent')
 
-    for case in ('missing-index', 'missing-index-library'):
+    for case in ('missing-index', 'missing-index-library', 'index-shelf', 'index-detail'):
         entry.unlink()
         cached(case)
         assert entry.read_bytes() == index
@@ -139,6 +143,8 @@ def verify_index_recovery(path, cached):
     ):
         file.write_bytes(damaged)
         cached(case)
+        if file == backup:
+            cached('index-shelf-corrupt')
         assert not entry.exists() and file.read_bytes() == damaged
         file.write_bytes(original)
 

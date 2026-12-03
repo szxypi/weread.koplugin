@@ -301,7 +301,7 @@ function M:saveShelfFilters()
     self.settings:flush()
 end
 
-function M:bookMatchesFilters(book, saved_books, downloaded_cache, pending_retained)
+function M:bookMatchesFilters(book, saved_books, downloaded_cache, pending_downloads)
     local filters = self.shelf_filters or {}
     local finished=ShelfFlags.display(book,'finished')
     if filters.reading == "finished" and finished~=true then return false end
@@ -312,7 +312,7 @@ function M:bookMatchesFilters(book, saved_books, downloaded_cache, pending_retai
         if filters.reading=='progress_zero' and value~=0 or filters.reading=='progress_active' and value<=0 then return false end
     end
     if filters.download then
-        local is_downloaded = self:isBookDownloaded(book, saved_books, downloaded_cache, pending_retained)
+        local is_downloaded = self:isBookDownloaded(book, saved_books, downloaded_cache, pending_downloads)
         if filters.download == "downloaded" and not is_downloaded then return false end
         if filters.download == "not_downloaded" and is_downloaded then return false end
     end
@@ -460,16 +460,21 @@ function M:bookRecordHasDownload(record)
     return false
 end
 
-function M:nativeChapterCachePresent(book_id, repair_current)
-    if not self.settings.get_auth_scope or not self.settings.auth_scope_matches
-        or not self.library_db or not self.library_db.accountKey then return false end
-    local scope=self.settings:get_auth_scope()
-    if not scope or type(scope.vid)~='string' then return false end
+local function native_cache_scope(host)
+    if not host.settings.get_auth_scope or not host.settings.auth_scope_matches
+        or not host.library_db or not host.library_db.accountKey then return end
+    local scope=host.settings:get_auth_scope()
+    if not scope or type(scope.vid)~='string' then return end
     local owner
-    local function authorized()
+    return scope,function()
         owner=owner or require('weread.lib.crypto').sha256_hex('weread-library:'..scope.vid):sub(1,20)
-        return self.library_db:accountKey()==owner and self.settings:auth_scope_matches(scope)
+        return host.library_db:accountKey()==owner and host.settings:auth_scope_matches(scope)
     end
+end
+
+function M:nativeChapterCachePresent(book_id, repair_current)
+    local scope,authorized=native_cache_scope(self)
+    if not scope then return false end
     local cache=require('weread.lib.native_direct_cache')
     if not repair_current then
         return cache.present(self.settings,scope.vid,book_id,nil,authorized)
@@ -481,7 +486,16 @@ function M:nativeChapterCachePresent(book_id, repair_current)
     end,authorized)
 end
 
-function M:isBookDownloaded(book, saved_books, downloaded_cache, pending_retained)
+function M:nativeChapterPresenceRecovery(current)
+    local scope,authorized=native_cache_scope(self)
+    if scope then
+        return require('weread.lib.native_direct_cache').presence_recovery(self.settings,scope.vid,function()
+            return current() and authorized()
+        end)
+    end
+end
+
+function M:isBookDownloaded(book, saved_books, downloaded_cache, pending_downloads)
     local book_id = ShelfSnapshot.persisted_id(book)
     if not book_id then
         return false
@@ -495,9 +509,11 @@ function M:isBookDownloaded(book, saved_books, downloaded_cache, pending_retaine
         return false
     end
     local is_downloaded = self:bookRecordHasDownload(record)
-    if not is_downloaded then is_downloaded=self:nativeChapterCachePresent(book_id) end
-    if not is_downloaded and pending_retained and require('weread.ui.retained_chapters').may_have_copies(self,record) then
-        pending_retained[book_id]=record
+    local native_directory
+    if not is_downloaded then is_downloaded,native_directory=self:nativeChapterCachePresent(book_id) end
+    if not is_downloaded and pending_downloads then
+        local retained=require('weread.ui.retained_chapters').may_have_copies(self,record) and record
+        if native_directory or retained then pending_downloads[book_id]={native=native_directory,retained=retained} end
     end
     if downloaded_cache then
         downloaded_cache[book_id] = is_downloaded or false

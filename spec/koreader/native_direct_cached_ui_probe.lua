@@ -16,6 +16,11 @@ local client=require('weread.lib.client'):new(settings)
 client.request=function() error('offline lookup attempted a network request') end
 local Cache=require('weread.lib.native_direct_cache')
 local json=require('json')
+if test:match('^index%-') then
+    assert(dofile(arg[1]..'/spec/koreader/native_direct_index_shelf_case.lua')(home,path,test,scope.vid))
+    print('WEREAD_DIRECT_CACHED_UI='..json.encode{ok=true,case=test,network_blocked=true})
+    return
+end
 local recent_path=home..'/synthetic-native-index-recent.json'
 if test=='capture-index-recent' then
     local entry=assert(Cache.identify(settings,scope.vid,path,function() return true end))

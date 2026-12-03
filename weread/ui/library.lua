@@ -1042,7 +1042,7 @@ function M:showShelfView(mode, keyword, old_view, options)
     local checked_downloads = options.checked_downloads
     options.checked_downloads = nil
     local downloaded_cache = checked_downloads or {}
-    local pending_retained = filters.download and recent_account and self.client and {}
+    local pending_downloads = filters.download and recent_account and self.client and {}
     local shelf_settings = self.settings:get("shelf")
     local browse_filters = mode == 'books' and filters or nil
     local order = shelf_settings.sort_order
@@ -1077,7 +1077,7 @@ function M:showShelfView(mode, keyword, old_view, options)
         local result = {}
         for _, book in ipairs(source) do
             if (not query or ShelfSearch.matches(book, query, terms, normalize))
-                and (not with_download_state or self:bookMatchesFilters(book, saved_books, downloaded_cache, pending_retained)) then
+                and (not with_download_state or self:bookMatchesFilters(book, saved_books, downloaded_cache, pending_downloads)) then
                 result[#result + 1] = book
             end
         end
@@ -1105,7 +1105,7 @@ function M:showShelfView(mode, keyword, old_view, options)
     end
     local group_source=#multi>0 and (grouped or self.shelf_regular) or (group and group.books or self.shelf_regular)
     local books = prepared and prepared.books or filtered(group_source, true)
-    if pending_retained and next(pending_retained) then
+    if pending_downloads and next(pending_downloads) then
         local owner=self.shelf_view
         local scope=require('weread.ui.page_scope').capture(self,owner)
         local popup=owner and owner._shelf_popup
@@ -1119,10 +1119,15 @@ function M:showShelfView(mode, keyword, old_view, options)
         end
         return require('weread.ui.cached_chapter_open').start(self,owner,current,function()
             local Retained=require('weread.ui.retained_chapters')
+            local recover_native=self:nativeChapterPresenceRecovery(current)
             local verified={}
-            for id,record in pairs(pending_retained) do
+            for id,copy in pairs(pending_downloads) do
                 if not current() then return end
-                if Retained.present(record,id,recent_account,current) then verified[#verified+1]=id end
+                if copy.retained and Retained.present(copy.retained,id,recent_account,current) then
+                    verified[id]='standard'
+                elseif copy.native and recover_native and recover_native(id) then
+                    verified[id]='eink'
+                end
             end
             return verified
         end,function(result)
@@ -1130,8 +1135,10 @@ function M:showShelfView(mode, keyword, old_view, options)
                 self:showInfo(_('Could not check downloaded books. Try again.'))
                 return false
             end
-            for _,id in ipairs(result) do
-                if pending_retained[id] then downloaded_cache[id]=true end
+            for id,kind in pairs(result) do
+                local copy=pending_downloads[id]
+                if copy and (kind=='standard' and copy.retained
+                    or kind=='eink' and copy.native and self:nativeChapterCachePresent(id)) then downloaded_cache[id]=true end
             end
             options.checked_downloads=downloaded_cache
             options.shelf_preferences=shelf_preferences
@@ -1902,7 +1909,11 @@ function M:showBookMenu(book, options)
         author_parts[#author_parts + 1] = T(_("Translated by %1"), book.translator)
     end
     local direct_cached=options and options.read_saved_native
-        or self.nativeChapterCachePresent and self:nativeChapterCachePresent(book_id)
+    local native_directory
+    if not direct_cached and self.nativeChapterCachePresent then
+        direct_cached,native_directory=self:nativeChapterCachePresent(book_id)
+    end
+    local pending_native=self.client and native_directory and not direct_cached
     local retained_epub=options and options.retained_epub
     local pending_retained
     if self.client and not retained_epub and type(saved.annotation_documents)=='table' then
@@ -2300,7 +2311,7 @@ function M:showBookMenu(book, options)
     view._excerpt_book={book_id=book_id,title=book.title,author=book.author or book.authors}
     self._book_detail_view = view
     cache_scope=require('weread.ui.page_scope').capture(self,self.shelf_view)
-    if pending_cache or pending_retained then
+    if pending_cache or pending_retained or pending_native then
         local function inspect_catalog(current)
             local summary,paths
             if cache then
@@ -2315,11 +2326,17 @@ function M:showBookMenu(book, options)
             if pending_retained and current() then
                 summary.retained_epub=require('weread.ui.retained_chapters').present(saved,book_id,detail_account,current)
             end
+            if pending_native and current() then
+                local recover_native=self:nativeChapterPresenceRecovery(current)
+                summary.native_cached=recover_native and recover_native(book_id)
+            end
             return summary
         end
         local function complete(result)
             local update=pending_cache
-            pending_cache,pending_retained=false,false
+            if pending_native and type(result)=='table' and result.native_cached==true
+                and self:nativeChapterCachePresent(book_id) then direct_cached,update=true,true end
+            pending_cache,pending_retained,pending_native=false,false,false
             if type(result)~='table' or type(result.count)~='number' then
                 result=cache
             elseif result.archive_stamp
@@ -2336,7 +2353,7 @@ function M:showBookMenu(book, options)
             view:updateCacheStatus(status_line(result),cache and not partial and initial_actions or cache_actions(result))
         end
         view._refresh_book_cache_status=function()
-            if not (pending_cache or pending_retained) or self._weread_suspended or not footer_current() then return end
+            if not (pending_cache or pending_retained or pending_native) or self._weread_suspended or not footer_current() then return end
             local job=self._book_detail_cache_status
             if job and job.view==view then return end
             if not CacheStatus.start(self,view,footer_current,inspect_catalog,complete) then complete() end

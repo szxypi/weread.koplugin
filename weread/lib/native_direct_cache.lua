@@ -685,21 +685,31 @@ local function find_presence(lfs,book_dir,account,book_id,current,book_hash,repa
     return ok and entry or nil
 end
 
-local function repair_presence(lfs,book_dir,settings,account,book_id,current)
-    local entry=find_presence(lfs,book_dir,account,book_id,current)
+local function repair_presence(lfs,book_dir,settings,account,book_id,current,repair)
+    local entry=find_presence(lfs,book_dir,account,book_id,current,nil,repair)
     if not entry then return false end
     save_presence(settings,account,book_id,entry,current)
     return current()==true
 end
 
--- Directory existence can rule out a cache before reading any marker files.
--- Repair callers still provide a live guard for the scan and publication.
+-- The second result identifies an account-owned directory that a background
+-- inventory can check. Visible shelf rows only read the existing marker.
 function M.present(settings,account,book_id,repair_current,allow_read)
     local lfs,book_dir=existing_book_dir(settings,account,book_id)
     if not lfs or allow_read and allow_read()~=true then return false end
     if marker_present(lfs,book_dir,book_id,account) then return true end
     return type(repair_current)=='function'
-        and repair_presence(lfs,book_dir,settings,account,book_id,repair_current)
+        and repair_presence(lfs,book_dir,settings,account,book_id,repair_current),true
+end
+
+function M.presence_recovery(settings,account,current)
+    local repair=recovery_context(settings,current)
+    return function(book_id)
+        local lfs,book_dir=existing_book_dir(settings,account,book_id)
+        if not lfs or current()~=true then return false end
+        return marker_present(lfs,book_dir,book_id,account)
+            or repair_presence(lfs,book_dir,settings,account,book_id,current,repair)
+    end
 end
 
 -- Return one candidate per account-owned directory. A full inventory also
