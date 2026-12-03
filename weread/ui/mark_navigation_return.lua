@@ -2,14 +2,23 @@
 local LocalExport=require('weread.lib.local_export')
 local Open=require('weread.ui.cached_chapter_open')
 local NativePosition=require('weread.lib.chapter_link_position')
+local Store=require('weread.lib.mark_navigation_return_store')
 local Context=require('weread.lib.source_context')
 local _=require('weread.lib.plugin_util').tr
 local M={}
+local MAX_ARCHIVE_BYTES=512*1024*1024
+
+local function file_info(path)
+    return require('libs/libkoreader-lfs').symlinkattributes(path)
+end
 
 local function stamp(path)
-    if path then
-        return Open.stamp_info(require('libs/libkoreader-lfs').symlinkattributes(path))
-    end
+    return Open.stamp_info(file_info(path))
+end
+
+local function same_copy(current,expected)
+    -- Opening in KOReader can touch access time and thereby advance ctime.
+    return current and expected and current:match('^(.+):')==expected:match('^(.+):')
 end
 
 local function same_scope(host,origin)
@@ -35,8 +44,50 @@ function M.capture(host,account,scope)
     if type(point.xpointer)=='string' and #point.xpointer>0 and #point.xpointer<=8192
         and doc:isXPointerInDocument(point.xpointer) then
         origin.point=point
+        -- Capture happens in the verified cross-file dispatch. Invalidate the
+        -- previous handoff even if the incoming note is later cancelled.
+        origin.reservation=Store.reserve(host.library_db)
         return origin
     end
+end
+
+local function fingerprint(path,expected,expected_digest)
+    local info=file_info(path)
+    local before=Open.stamp_info(info)
+    if not before or info.size<1 or info.size>MAX_ARCHIVE_BYTES then return end
+    if expected_digest then
+        if not same_copy(before,expected) then return end
+    elseif before~=expected then return end
+    local digest=require('weread.lib.personal_upload').fingerprint({path=path,size=info.size,identity=info},
+        function() return true end)
+    if digest and (not expected_digest or digest==expected_digest) and stamp(path)==before then
+        return {path=path,stamp=before,sha256=digest}
+    end
+end
+
+local function verify(receipt)
+    local origin=receipt.origin
+    local saved=receipt.saved
+    local departure=fingerprint(origin.path,origin.stamp,saved and saved.origin.sha256)
+    if not departure then return end
+    local arrival=fingerprint(receipt.path,receipt.stamp,saved and saved.arrival.sha256)
+    if arrival and stamp(origin.path)==departure.stamp then return {origin=departure,arrival=arrival} end
+end
+
+local function persist(host,receipt)
+    local db=host.library_db
+    local reservation=receipt.origin.reservation
+    if not reservation then return end
+    local ok,worker=pcall(function()
+        return require('weread.lib.memory_worker'):new{scheduler=require('ui/uimanager'),codec=host.client,fast_start=true}
+    end)
+    if not ok then return end
+    pcall(worker.start,worker,function() return verify(receipt) end,function(files)
+        if type(files)~='table' or not files.origin or not files.arrival or host._mark_navigation_return~=receipt
+            or host.library_db~=db or not same_scope(host,receipt.origin)
+            or stamp(receipt.origin.path)~=files.origin.stamp or stamp(receipt.path)~=files.arrival.stamp then return end
+        receipt.saved=Store.save(db,reservation,receipt.origin,files)
+    end)
 end
 
 function M.attach(host,origin,verified_stamp)
@@ -44,13 +95,35 @@ function M.attach(host,origin,verified_stamp)
     local opened=doc and LocalExport.opened_stamp(doc)
     if not opened or doc.file==origin.path or not same_scope(host,origin) or stamp(doc.file)~=opened
         or not Open.matches_opened_file(doc.file,verified_stamp) then return end
-    host._mark_navigation_return={origin=origin,document=doc,session=host._reader_session_gen,path=doc.file,stamp=opened}
+    local receipt={origin=origin,document=doc,session=host._reader_session_gen,path=doc.file,stamp=opened}
+    host._mark_navigation_return=receipt
+    persist(host,receipt)
+end
+
+local function is_live(host,receipt)
+    return receipt and host._mark_navigation_return==receipt and active_document(host)==receipt.document
+        and receipt.document.file==receipt.path and host._reader_session_gen==receipt.session
+        and same_scope(host,receipt.origin)
 end
 
 function M.available(host)
     local receipt=host._mark_navigation_return
-    if receipt and active_document(host)==receipt.document and receipt.document.file==receipt.path
-        and host._reader_session_gen==receipt.session and same_scope(host,receipt.origin) then return receipt end
+    if is_live(host,receipt) then return receipt end
+    local doc=active_document(host)
+    local opened=doc and LocalExport.opened_stamp(doc)
+    if not opened or type(doc.file)~='string' or not doc.file:lower():match('%.epub$')
+        or host._mark_navigation_return_loaded==doc then return end
+    host._mark_navigation_return_loaded=doc
+    local scope=host.settings:get_auth_scope()
+    local account=host.library_db:accountKey()
+    if not account or not scope or not host.settings:auth_scope_matches(scope) then return end
+    local saved,origin=Store.load(host.library_db,account,scope,host.settings.data_dir)
+    if not saved or doc.file~=saved.arrival.path or stamp(doc.file)~=opened or not same_copy(opened,saved.arrival.stamp)
+        or not same_copy(stamp(origin.path),origin.stamp) then return end
+    receipt={origin=origin,document=doc,session=host._reader_session_gen,path=doc.file,stamp=opened,
+        saved=saved,reopened=true}
+    host._mark_navigation_return=receipt
+    return receipt
 end
 
 local function unavailable(host)
@@ -62,12 +135,8 @@ local function location(host,doc)
     return Context.location(doc,host.ui.view and host.ui.view.view_mode)
 end
 
-function M.back(host,receipt)
-    if not receipt or M.available(host)~=receipt then return false end
+local function land(host,receipt,origin_stamp,current)
     local origin=receipt.origin
-    local settings,library=host.settings,host.library_db
-    local epoch=host.discovery_epoch or 0
-    local before=location(host,receipt.document)
     return LocalExport.open_resume(host,origin.path,function(reader)
         local active=reader and reader.weread
         local doc=reader and reader.document
@@ -75,17 +144,37 @@ function M.back(host,receipt)
         if not active or active.ui~=reader or active._weread_suspended or not reader.rolling
             or not doc or doc.file~=origin.path or not same_scope(active,origin) then return end
         -- History updates access time as KOReader opens the verified inode.
-        if stamp(origin.path)~=LocalExport.opened_stamp(doc)
-            or not Open.matches_opened_file(origin.path,origin.stamp)
+        local current_stamp=stamp(origin.path)
+        if current_stamp~=LocalExport.opened_stamp(doc)
+            or not same_copy(current_stamp,origin_stamp)
             or not NativePosition.restore(reader,origin.point) then return unavailable(active) end
+        if receipt.saved then Store.consume(active.library_db,receipt.saved) end
     end,{dispatch_guard=function(closed)
-        if M.available(host)~=receipt or host.settings~=settings or host.library_db~=library
-            or (host.discovery_epoch or 0)~=epoch+(closed and 1 or 0)
-            or not Context.same_location(before,location(host,receipt.document)) then return false end
-        if stamp(receipt.path)~=receipt.stamp or stamp(origin.path)~=origin.stamp then return unavailable(host) end
+        if not current(closed) then return false end
+        if stamp(receipt.path)~=receipt.stamp or stamp(origin.path)~=origin_stamp
+            or receipt.reopened and not Store.owns(host.library_db,receipt.saved) then return unavailable(host) end
         if closed then host._mark_navigation_return=nil end
         return true
     end})
+end
+
+function M.back(host,receipt)
+    if not is_live(host,receipt) then return false end
+    local settings,library=host.settings,host.library_db
+    local epoch=host.discovery_epoch or 0
+    local before=location(host,receipt.document)
+    local function current(closed)
+        return is_live(host,receipt) and host.settings==settings and host.library_db==library
+            and (host.discovery_epoch or 0)==epoch+(closed and 1 or 0)
+            and Context.same_location(before,location(host,receipt.document))
+    end
+    if not receipt.reopened then return land(host,receipt,receipt.origin.stamp,current) end
+    if stamp(receipt.path)~=receipt.stamp or not Store.owns(library,receipt.saved) then return unavailable(host) end
+    return Open.start(host,receipt,current,function() return verify(receipt) end,function(files)
+        if type(files)~='table' or not files.origin or not files.arrival
+            or files.arrival.stamp~=receipt.stamp then return unavailable(host) end
+        return land(host,receipt,files.origin.stamp,current)
+    end,{max_bytes=65536})
 end
 
 return M

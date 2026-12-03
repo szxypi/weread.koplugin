@@ -7,7 +7,9 @@ G_reader_settings=require('luasettings'):open(home..'/settings.reader.lua');G_de
 G_reader_settings:saveSetting('extra_plugin_paths',{home..'/plugins'})
 local Device=require('device');require('document/canvascontext'):init(Device)
 local json=require('json');local input=json.decode(assert(io.stdin:read('*a')))
-if input.recover_note_index then assert(dofile(assert(arg[1])..'/spec/koreader/offline_network_guard.lua')()) end
+if input.recover_note_index or input.restart_return or input.save_return or (input.offline and input.expect_cancel) then
+    assert(dofile(assert(arg[1])..'/spec/koreader/offline_network_guard.lua')())
+end
 local settings=require('weread.lib.settings'):new()
 settings:set('account',{user_vid=input.credentials.vid,name='Synthetic',login_method='qr'})
 settings:set('cookies',{wr_vid = input.credentials.vid,wr_skey = 'synthetic-web-access'});settings:flush()
@@ -59,7 +61,7 @@ Display.attach=function(host)
     configure(host)
     return attach(host)
 end
-if input.close_for_resume or input.reopen_resume then
+if input.close_for_resume or input.reopen_resume or input.restart_return or input.save_return then
     assert(input.offline)
     local network=require('ui/network/manager')
     network.isConnected=function() return false end
@@ -88,6 +90,72 @@ if input.reopen_resume then
     print('WEREAD_CROSS_NOTE='..json.encode{ok=true,reopened=true})
     return
 end
+local function find_menu_item(items,key,value)
+    for _,item in ipairs(items or {}) do
+        if item[key]==value then return item end
+        local child=find_menu_item(item.sub_item_table,key,value);if child then return child end
+    end
+end
+local tr=require('weread.lib.plugin_util').tr
+local return_label=tr('Return to page before note')
+
+local function assert_return(reader,origin)
+    assert(reader.rolling.xpointer==origin.xpointer and reader.bookmark:isPageBookmarked(),
+        'note return lost its native anchor or bookmark')
+    assert(reader.view.view_mode==origin.mode,'note return changed the reading mode')
+    if origin.mode=='scroll' then
+        assert(reader.document:getCurrentPos()==origin.position,'note return lost the exact scroll offset')
+    else
+        assert(reader.document:getCurrentPage()==origin.page,'note return reached a different page')
+    end
+    local host=reader.weread
+    assert(require('weread.lib.local_export').in_local_resume(host))
+    assert(not find_menu_item(host:getMainMenuItems(),'text',return_label),'the used return action leaked to the source')
+    local pending=assert(require('weread.lib.native_direct_pending').read(host.library_db,host.settings,scope,
+        origin.entry,function() return host.settings:auth_scope_matches(scope) end))
+    assert(pending.xpointer==origin.xpointer,'note return changed the earlier pending reminder')
+end
+
+if input.restart_return then
+    local case=input.restart_return
+    local path=case=='unrelated' and input.path or input.destination
+    Reader:showReader(path)
+    wait(function() return Reader.instance and Reader.instance.weread end)
+    local second=Reader.instance
+    assert(second.document.file==path)
+    local host=second.weread
+    local back=find_menu_item(host:getMainMenuItems(),'text',return_label)
+    local anchor=second.rolling.xpointer
+    assert(#second.link.location_stack==0,'reopening the note destination introduced a native back link')
+    if case=='unrelated' or case=='inode' or case=='used' then
+        assert(not back,'unrelated, replaced or consumed copy acquired the return action')
+    elseif case=='scope' then
+        assert(back,'matching account did not see the return action')
+        host.settings:set('auth_epoch',scope.epoch+1)
+        assert(host.settings:flush())
+        back.callback()
+        assert(Reader.instance==second and second.rolling.xpointer==anchor
+            and not find_menu_item(host:getMainMenuItems(),'text',return_label),'new authorization inherited the return')
+        host.settings:set('auth_epoch',scope.epoch)
+        assert(host.settings:flush())
+    elseif case=='changed_source' then
+        assert(back,'cheap identity should not substitute for the full archive check')
+        back.callback()
+        wait(function() return host.test_message or Reader.instance~=second end)
+        assert(Reader.instance==second and second.rolling.xpointer==anchor
+            and host.test_message==tr('The original reading position is unavailable or has changed.'))
+    else
+        assert(back,'return action missing after reopening the exact destination').callback()
+        wait(function() return Reader.instance~=second or host.test_message end)
+        local returned=assert(Reader.instance,host.test_message)
+        assert(returned.document.file==input.path,'the restored action did not open the origin')
+        assert_return(returned,input.return_origin)
+        assert(#returned.link.location_stack==0,'note return introduced a native back link')
+    end
+    print('WEREAD_CROSS_NOTE='..json.encode{ok=true,restarted=case})
+    return
+end
+
 local first,host,before
 local return_origin
 local close_upload
@@ -126,8 +194,8 @@ else
     end
     first.rolling:onGotoPage(3);UI:forceRePaint()
     before=first.document:getCurrentPage()
-    if input.cross_file_return then
-        if input.cross_file_return=='scroll' then
+    if input.cross_file_return or input.save_return then
+        if (input.cross_file_return or input.save_return)=='scroll' then
             local Event=require('ui/event')
             first.document.configurable.view_mode=1
             first:handleEvent(Event:new('SetViewMode','scroll'))
@@ -266,8 +334,7 @@ end
 local choices={mark={'My cloud highlights','cross-mark','open_highlight'},
     thought={'My cloud thoughts','cross-thought','open_thought_quote'},
     bookmark={'My cloud bookmarks','cross-bookmark','open_bookmark'}}
-local selected=assert(choices[input.kind]);local tr=require('weread.lib.plugin_util').tr
-local function find(items,field,value)
+local selected=assert(choices[input.kind]);local function find(items,field,value)
     for _,item in ipairs(items) do if item[field]==value then return item end end
 end
 if input.from_notebook then
@@ -406,9 +473,22 @@ wait(function()
 end)
 local second=Reader.instance;assert(not second.weread.test_message,'cross chapter position failed')
 assert(second~=first and second.document.file~=input.path and second.document:getCurrentPage()>2)
+if input.save_return then
+    local active=second.weread
+    local destination=second.document.file
+    assert(find(active:getMainMenuItems(),'text',return_label),'note return was not available before closing')
+    wait(function()
+        local proof=active.library_db:getProfileState('mark_navigation_return_v1')
+        return proof and proof.arrival and proof.arrival.path==destination
+    end)
+    second:onClose(false)
+    assert(not Reader.instance)
+    print('WEREAD_CROSS_NOTE='..json.encode{ok=true,destination=destination,return_origin=return_origin})
+    return
+end
 if input.cross_file_return then
     local active=second.weread
-    local label=tr('Return to page before note')
+    local label=return_label
     local back=assert(find(active:getMainMenuItems(),'text',label),'cross-file note has no return action')
     local attack=input.cross_file_return
     local page=second.document:getCurrentPage()
@@ -451,20 +531,8 @@ if input.cross_file_return then
     else
         wait(function() return Reader.instance and Reader.instance.document and Reader.instance.document.file==input.path end)
         local returned=Reader.instance
-        assert(returned~=first and returned~=second and returned.rolling.xpointer==return_origin.xpointer
-            and returned.bookmark:isPageBookmarked(),'note return lost its native anchor or bookmark')
-        assert(returned.view.view_mode==return_origin.mode,'note return changed the reading mode')
-        if return_origin.mode=='scroll' then
-            assert(returned.document:getCurrentPos()==return_origin.position,'note return lost the exact scroll offset')
-        else
-            assert(returned.document:getCurrentPage()==return_origin.page,'note return reached a different page')
-        end
-        local continued=returned.weread
-        assert(require('weread.lib.local_export').in_local_resume(continued))
-        assert(not find(continued:getMainMenuItems(),'text',label),'the used return action leaked to the source')
-        local pending=assert(require('weread.lib.native_direct_pending').read(continued.library_db,continued.settings,scope,
-            return_origin.entry,function() return continued.settings:auth_scope_matches(scope) end))
-        assert(pending.xpointer==return_origin.xpointer,'note return changed the earlier pending reminder')
+        assert(returned~=first and returned~=second)
+        assert_return(returned,return_origin)
     end
     print('WEREAD_CROSS_NOTE='..json.encode{ok=true,returned=attack})
     return

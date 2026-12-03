@@ -6,6 +6,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -25,9 +26,60 @@ def frame(child, marker):
     return json.loads(lines[0][len(marker):])
 
 
+def restart_return(probe, payload, server, env, runtime, mode):
+    def launch(values, offline=True):
+        server.calls = []
+        child = subprocess.run(probe, input=json.dumps(dict(payload, offline=offline, kind='mark', **values)),
+                               text=True, env=env, cwd=runtime, capture_output=True, timeout=180)
+        result = frame(child, 'WEREAD_CROSS_NOTE=')
+        if offline:
+            assert not server.calls
+        return result
+
+    assert launch({}, offline=False) == dict(ok=True, offline=False, kind='mark')
+    saved = launch(dict(save_return=mode))
+    assert saved['ok']
+
+    def reopen(case):
+        assert launch(dict(restart_return=case, destination=saved['destination'],
+                           return_origin=saved['return_origin'])) == dict(ok=True, restarted=case)
+
+    reopen('unrelated')
+    reopen('scope')
+    destination = Path(saved['destination'])
+    original = destination.rename(destination.with_suffix('.original'))
+    try:
+        shutil.copy2(original, destination)
+        reopen('inode')
+    finally:
+        original.replace(destination)
+
+    source = Path(payload['path'])
+    original_stat = source.stat()
+    with source.open('r+b') as archive:
+        byte = archive.read(1)
+        archive.seek(0)
+        archive.write(bytes((byte[0] ^ 1,)))
+    os.utime(source, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+    try:
+        reopen('changed_source')
+    finally:
+        with source.open('r+b') as archive:
+            archive.write(byte)
+        os.utime(source, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+
+    reopen('return')
+    reopen('used')
+
+    assert launch(dict(save_return=mode))['ok']
+    cancelled = launch(dict(expect_cancel=True, cancel_mode='callback'))
+    assert cancelled == dict(ok=True, cancelled=True, offline=True, kind='mark')
+    reopen('used')
+
+
 def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=False, only_missing_catalog=False,
         only_saved_close=False, only_dispatch=False, only_index_recovery=False, only_location_history=False,
-        only_cross_file_return=False):
+        only_cross_file_return=False, only_restart_return=False):
     server = ThreadingHTTPServer(('127.0.0.1', 0), PersonalHandler)
     server.plain_text = plain_text
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
@@ -64,6 +116,12 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                     server.mode='selection_direct_overlay'
                     probe = [str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cross_note_probe.lua'),str(REPO)]
                     focused = only_cancel or only_resume or only_dispatch or only_index_recovery
+                    if only_restart_return:
+                        mode = 'page' if width == 600 else 'scroll'
+                        restart_return(probe, payload, server, env, runtime, mode)
+                        print(f'PASS: restart note return and refused stale copies in {mode} mode at {width}x{height}',
+                              flush=True)
+                        continue
                     if only_cross_file_return:
                         for kind in ('mark', 'thought', 'bookmark'):
                             payload.update(offline=False, kind=kind)
@@ -202,7 +260,7 @@ def run(runtime, only_cancel=False, plain_text=False, archive=None, only_resume=
                         input=json.dumps(payload),text=True,env=env,cwd=runtime,capture_output=True,timeout=180)
                     assert frame(child,'WEREAD_CROSS_NOTE=')==dict(ok=True,offline=False,kind='mark')
                     assert any(path=='/book/chapterdownload' for _,_,path in server.calls) and conflict.is_file()
-        if only_cross_file_return:
+        if only_cross_file_return or only_restart_return:
             return
         if only_location_history:
             print('PASS: offline same-chapter marks, thoughts and bookmarks use native back and forward at two sizes')
@@ -233,8 +291,10 @@ if __name__=='__main__':
     modes.add_argument('--only-index-recovery',action='store_true')
     modes.add_argument('--only-location-history',action='store_true')
     modes.add_argument('--only-cross-file-return',action='store_true')
+    modes.add_argument('--only-restart-return',action='store_true')
     parser.add_argument('--txt',action='store_true')
     parser.add_argument('--candidate',type=Path,help='use an existing release archive')
     args=parser.parse_args()
     run(args.koreader.resolve(),args.only_cancel,args.txt,args.candidate,args.only_resume,args.only_missing_catalog,
-        args.only_saved_close,args.only_dispatch,args.only_index_recovery,args.only_location_history,args.only_cross_file_return)
+        args.only_saved_close,args.only_dispatch,args.only_index_recovery,args.only_location_history,args.only_cross_file_return,
+        args.only_restart_return)

@@ -238,6 +238,9 @@ function M:getMainMenuItems()
             end)})
         end
         local mark_return=package.loaded['weread.ui.mark_navigation_return']
+        if not mark_return and self.ui.rolling and require('weread.lib.local_export').opened_stamp(self.ui.document) then
+            mark_return=require('weread.ui.mark_navigation_return')
+        end
         local departure=mark_return and mark_return.available(self)
         if departure then
             local label=_('Return to page before note')
