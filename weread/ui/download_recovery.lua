@@ -44,7 +44,9 @@ function M.resumeSelection(host,book,chapters,reference,current)
     if current() then host:showInfo(_(selection_changed)) end
 end
 
-function M.cachedTargets(host,entry,page_current,allow_previous_version,catalog_stamp)
+-- Order queries need a complete task catalog. An individual chapter can
+-- also use an older task's shared catalog, so bind whichever source matched.
+function M.cachedTargets(host,entry,page_current,allow_previous_version,catalog_stamp,source_stamp)
     local scope=host.settings:get_auth_scope()
     local id=Access.display_book_id(entry.book.bookId)
     if not scope or not id or (entry.kind~='standard' and entry.kind~='selected') then return end
@@ -70,22 +72,28 @@ function M.cachedTargets(host,entry,page_current,allow_previous_version,catalog_
             return store:selectChapters(id,record.version,chapters,record,current)
         end
     end
-    local chapters,position_catalog
+    local chapters,position_catalog,source
     if record.slot then
         local workspace=M.checkpointWorkspace(host,entry,{book=book,plan=record})
         if workspace then
-            local path=catalog_stamp and Content.download_catalog_path(workspace)
-            local stamp=catalog_stamp and catalog_stamp(path)
+            local stamp_file=catalog_stamp or source_stamp
+            local path=stamp_file and Content.download_catalog_path(workspace)
+            local stamp=stamp_file and stamp_file(path)
             local raw,complete=Content.load_download_catalog(workspace)
             local catalog=Reading.catalog(raw)
             chapters=match(catalog)
+            if stamp_file and stamp_file(path)~=stamp then return end
             local ordered=chapters and (complete or entry.kind=='standard') and catalog
             if catalog_stamp then
-                if ordered and stamp and catalog_stamp(path)==stamp and current() then
+                if ordered and stamp and current() then
                     return {position_catalog=ordered,raw_catalog=raw,plan=record,path=path,stamp=stamp,
                         previous_version=previous_version or nil}
                 end
                 return
+            end
+            if source_stamp and chapters then
+                if not stamp then return end
+                source={path=path,stamp=stamp}
             end
             if not previous_version then position_catalog=ordered or nil end
         end
@@ -94,15 +102,32 @@ function M.cachedTargets(host,entry,page_current,allow_previous_version,catalog_
     -- An older task must have its own matching catalog. The shared catalog
     -- may describe the same chapter IDs in the current edition.
     if previous_version then
-        if chapters and current() then return {book=book,chapters=chapters,plan=record,previous_version=true} end
+        if chapters and current() then
+            return {book=book,chapters=chapters,source=source,plan=record,previous_version=true}
+        end
         return
     end
-    chapters=chapters or match(Reading.catalog(host.library_db:getChapters(id)))
+    if not chapters then
+        local rows,revision=host.library_db:getChapters(id,source_stamp~=nil)
+        chapters=match(Reading.catalog(rows))
+        if source_stamp and chapters then
+            if not revision then return end
+            source={revision=revision}
+        end
+    end
     if not chapters and current() then
+        local path=source_stamp and Content.catalog_cache_path(host.settings,book)
+        local stamp=source_stamp and source_stamp(path)
         chapters=match(Reading.catalog(Content.load_catalog_cache(host.client,host.settings,book)))
         book.chapters=nil
+        if source_stamp and chapters then
+            if not stamp or source_stamp(path)~=stamp then return end
+            source={path=path,stamp=stamp}
+        end
     end
-    if chapters and current() then return {book=book,chapters=chapters,position_catalog=position_catalog,plan=record} end
+    if chapters and current() then
+        return {book=book,chapters=chapters,position_catalog=position_catalog,source=source,plan=record}
+    end
 end
 
 function M.checkpointWorkspace(host,entry,target)

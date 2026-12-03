@@ -165,7 +165,33 @@ return function(host,book,pump,tick,close_reader,evidence)
         tick()
         selected=assert(home_item())
     end
+    -- Replace the exact package produced by the worker after the real plugin
+    -- menus have closed. KOReader must never receive the substitute inode.
+    local open_file,close_ui,show_info=host.openFile,host.closeWeReadUI,host.showInfo
+    local target,original,notice
+    function host:openFile(path,...)
+        target=path
+        return open_file(self,path,...)
+    end
+    function host:closeWeReadUI()
+        close_ui(self)
+        if not target or original then return end
+        original=target..'.dispatch-original'
+        assert(os.rename(target,original))
+        write(target,read(original))
+    end
+    function host:showInfo(message) notice=message end
     host.shelf_view.on_select(selected,'books')
+    pump(function() return Reader.instance or original and notice end)
+    host.openFile,host.closeWeReadUI,host.showInfo=open_file,close_ui,show_info
+    assert(original and not Reader.instance,'the replacement checkpoint EPUB reached the reader')
+    assert(not host._read_resume_token and Resume.same_position(expected,Resume.from_book(book(host),
+        host.library_db:accountKey())) and assert(store:read(id,current,fixture.slot)).revision==fixture.revision,
+        'refusing a replacement changed the saved reading position or task')
+    assert(os.remove(target) and os.remove(original))
+    assert(host:openCachedHome())
+    pump(function() return host.shelf_view and host.shelf_view._discovery_tab=='home' end)
+    host.shelf_view.on_select(assert(home_item()),'books')
     pump(function()
         local reader=Reader.instance
         local sync=reader and reader.weread and reader.weread.progress_sync
@@ -212,6 +238,7 @@ return function(host,book,pump,tick,close_reader,evidence)
     end
     write(evidence..'/checkpoint-restart-result.json',Json.encode({
         result='PASS',fresh_process=true,exact_source_offset=true,task_preserved=true,saved_outside_queue=true,
+        replaced_dispatch_refused=true,
         discarded_task_epub_retained=fixture.kept_download~=nil,
         no_neighbor_available=not fixture.selected,damaged_target_preserved=fixture.selected,
         partial_inventory_verified=not fixture.selected,

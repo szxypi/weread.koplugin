@@ -222,33 +222,87 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
             'the inventory offered an earlier task with a damaged catalog')
         write(fixture.catalog_backup,catalog)
     end
-    local view=inventory()
-    local download=assert(book_row(view),'the inventory did not offer the verified earlier partial download')
-    assert(download._saved_text and not download._download_standard and not download._download_eink)
-    view.on_search()
-    local search=assert(view._shelf_popup)
-    search:setInputText(setup and download.title or id)
-    search.buttons[1][2].callback()
-    pump(function() return host.shelf_view~=view end)
-    local menu=host.shelf_view
-    assert(#menu.books==1 and menu.books[1].bookId==id,'offline search did not find the earlier partial download')
-    if setup then
-        menu.on_select(menu.books[1])
-    else
-        menu.on_hold(menu.books[1])
-        local action=assert(menu._shelf_popup).buttons[1][1]
-        assert(action.text==tr('Downloaded chapters'))
-        action.callback()
-    end
-    pump(function()
+    local function open_picker()
+        local view=inventory()
+        local download=assert(book_row(view),'the inventory did not offer the verified earlier partial download')
+        assert(download._saved_text and not download._download_standard and not download._download_eink)
+        view.on_search()
+        local search=assert(view._shelf_popup)
+        local query=setup and download.title or id
+        local same_query=search:getInputText()==query
+        search:setInputText(query)
+        search.buttons[1][2].callback()
+        if not same_query then pump(function() return host.shelf_view~=view end) end
+        local menu=host.shelf_view
+        assert(#menu.books==1 and menu.books[1].bookId==id,'offline search did not find the earlier partial download')
+        if setup then
+            menu.on_select(menu.books[1])
+        else
+            menu.on_hold(menu.books[1])
+            local action=assert(menu._shelf_popup).buttons[1][1]
+            assert(action.text==tr('Downloaded chapters'))
+            action.callback()
+        end
+        pump(function()
+            local picker=menu._shelf_popup
+            return picker and picker.title==tr('Read saved chapters · Earlier version')
+        end)
         local picker=menu._shelf_popup
-        return picker and picker.title==tr('Read saved chapters · Earlier version')
-    end)
-    local picker=menu._shelf_popup
-    assert(picker.subtitle==tr('Reading position is saved for this copy.') and #picker.item_table==3)
-    local row
-    for _,item in ipairs(picker.item_table) do if item.uid==uid then row=item;break end end
-    picker:onMenuSelect(assert(row))
+        assert(picker.subtitle==tr('Reading position is saved for this copy.') and #picker.item_table==3)
+        for _,item in ipairs(picker.item_table) do
+            if item.uid==uid then
+                picker:onGotoPage(picker:getPageNumber(item.row))
+                return picker,item
+            end
+        end
+        error('the earlier picker lost the saved chapter')
+    end
+    local picker,row=open_picker()
+    if setup then
+        picker.items_per_page=2
+        picker:updateItems()
+        assert(#picker.item_table>picker.perpage)
+        local page=picker:getPageNumber(row.row)
+        picker:onGotoPage(page)
+        picker:onMenuSelect(row)
+        assert(host._cached_chapter_open,'earlier chapter verification did not start')
+        picker:onGotoPage(page==1 and 2 or 1)
+        picker:onGotoPage(page)
+        assert(not Reader.instance and not host._cached_chapter_open,'leaving a page kept its earlier chapter selection alive')
+    end
+    for _,changed in ipairs(setup and {'catalog','plan'} or {}) do
+        local close_ui,show_info=host.closeWeReadUI,host.showInfo
+        local catalog,notice=fixture.catalog_backup
+        local original=catalog..'.dispatch-original'
+        local replaced=false
+        function host:closeWeReadUI()
+            close_ui(self)
+            if replaced then return end
+            if changed=='catalog' then
+                assert(os.rename(catalog,original))
+                write(catalog,read(original))
+            else
+                local scope=assert(self.settings:get_auth_scope())
+                local store=Plan:new(self.library_db,scope,fixture.kind)
+                assert(store:setSavedOnly(id,plan,not plan.saved_only,current))
+            end
+            replaced=true
+        end
+        function host:showInfo(message) notice=message end
+        picker:onMenuSelect(row)
+        pump(function() return Reader.instance or replaced and notice end)
+        host.closeWeReadUI,host.showInfo=close_ui,show_info
+        assert(replaced and not Reader.instance,'the earlier chapter opened after its '..changed..' was replaced')
+        if changed=='catalog' then
+            assert(os.rename(original,catalog))
+        else
+            local key=(fixture.kind=='selected' and 'standard_selected_v1:' or 'standard_full_v1:')..id..':'..fixture.slot
+            assert(host.library_db:compareProfileState(key,task(),plan))
+        end
+        assert(task().revision==fixture.revision and same(book(host).pending_upload_position,fixture.pending))
+        picker,row=open_picker()
+    end
+    picker:onMenuSelect(row)
     pump(function() return Reader.instance and Reader.instance.weread:isRetainedChapter() end)
     for _,path in ipairs(hidden) do assert(os.rename(path..'.hidden',path)) end
     local reader=Reader.instance
@@ -559,7 +613,7 @@ return function(host,book,pump,tick,close_reader,evidence,setup)
         write(evidence..'/checkpoint-previous-version-result.json',Json.encode({
             result='PASS',earlier_epub=true,current_edition_preserved=true,native_page_and_note_restored=true,
             offline_download_search=true,download_hold_action=true,offline_earlier_source_search=true,
-            offline_earlier_navigation=true,
+            offline_earlier_navigation=true,replaced_catalog_refused=true,replaced_plan_refused=true,stale_page_refused=true,
         }))
     end
 end

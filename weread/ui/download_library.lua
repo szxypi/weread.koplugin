@@ -213,6 +213,7 @@ end
 
 local function show_plan_chapters(host,entry,owner,current,previous_only)
     local reading=require('weread.ui.checkpoint_reading')
+    local Open=require('weread.ui.cached_chapter_open')
     local function waiting() return current() and Popup.current(owner,nil) end
     if not waiting() then return end
     run(host,waiting,_('Checking saved chapters…'),function()
@@ -222,7 +223,7 @@ local function show_plan_chapters(host,entry,owner,current,previous_only)
             host:showInfo(_('The saved download needs verification. Connect to continue.'))
             return
         end
-        local picker
+        local picker,page_generation=nil,0
         local rows=result.rows
         for i,row in ipairs(rows) do row.row=i end
         local title=result.previous_version and _('Read saved chapters · Earlier version') or _('Read saved chapters')
@@ -231,15 +232,32 @@ local function show_plan_chapters(host,entry,owner,current,previous_only)
             subtitle=result.previous_version and _('Reading position is saved for this copy.')
                 or _('Chapter files are checked when opened.'),
             on_choice=function(item)
+                if type(item)~='table' or rows[item.row]~=item or picker.item_table[item.row]~=item then return end
+                local page,generation=picker.page,page_generation
                 local function choice_current()
-                    return current() and Popup.current(owner,picker)
+                    return current() and Popup.current(owner,picker) and page_generation==generation and picker.page==page
+                        and picker:getPageNumber(item.row)==page
                 end
-                if not choice_current() or type(item)~='table' or rows[item.row]~=item then return end
+                if not choice_current() then return end
                 reading.open(host,entry.book,item.uid,
                     {{kind=entry.kind,revision=entry.record.revision,index=item.index,slot=entry.record.slot}},
                     choice_current,{owner=picker,previous_version=result.previous_version==true})
             end})
-        if picker then Popup.show(owner,picker,function() end) end
+        if not picker then return end
+        local goto_page=picker.onGotoPage
+        picker.onGotoPage=function(widget,page,...)
+            if widget.page~=page then
+                page_generation=page_generation+1
+                Open.cancel(host,widget)
+            end
+            return goto_page(widget,page,...)
+        end
+        local closing=picker.onCloseWidget
+        picker.onCloseWidget=function(widget,...)
+            Open.cancel(host,widget)
+            if closing then return closing(widget,...) end
+        end
+        Popup.show(owner,picker,function() end)
     end,{cancellable=true,plan_action_menu=owner})
 end
 

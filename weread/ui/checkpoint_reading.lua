@@ -5,6 +5,7 @@ local Identity=require('weread.lib.book_file_identity')
 local Claims=require('weread.lib.chapter_cache_claim')
 local Operations=require('weread.lib.book_operation')
 local Cache=require('weread.lib.chapter_cache_path')
+local Context=require('weread.lib.source_context')
 local MAX_CHAPTERS=require('weread.lib.chapter_catalog').MAX_CHAPTERS
 local Recovery=require('weread.ui.download_recovery')
 local Plan=require('weread.lib.native_direct_batch_plan')
@@ -87,8 +88,8 @@ function M.list(host,entry,current,skip_uids,probe_receipts,allow_previous_versi
 end
 
 local function file_stamp(path)
-    if type(path)=='string' and require('libs/libkoreader-lfs').symlinkattributes(path,'mode')=='file' then
-        return Open.stamp(path)
+    if type(path)=='string' then
+        return Open.stamp_info(require('libs/libkoreader-lfs').symlinkattributes(path))
     end
 end
 
@@ -369,9 +370,9 @@ function M.search_reader(host,id,current)
     return read,function() if lease then lease:release() end end
 end
 
-local function load_chapter(host,metadata,id,uid,candidate,dir,current,allow_previous_version)
+local function load_chapter(host,metadata,id,uid,candidate,dir,current,allow_previous_version,catalog_stamp)
     local entry=entry_for(metadata,id,candidate)
-    local target=Recovery.cachedTargets(host,entry,current,allow_previous_version)
+    local target=Recovery.cachedTargets(host,entry,current,allow_previous_version,nil,catalog_stamp)
     if not target or root(host,target.book)~=dir then return end
     local index=candidate.index
     if not index then
@@ -427,7 +428,8 @@ function M.open(host,metadata,uid,candidates,current,options)
         return false
     end
     if #candidates==0 then return unavailable() end
-    local scope=host.settings:get_auth_scope()
+    local settings,library,ui=host.settings,host.library_db,host.ui
+    local scope=settings:get_auth_scope()
     if not scope then return unavailable() end
     if not current() then return false end
     local id=Access.display_book_id(metadata.book_id or metadata.bookId)
@@ -441,6 +443,24 @@ function M.open(host,metadata,uid,candidates,current,options)
     local prepared,stage=pcall(Cache.plan,{book_id=id},{chapterUid=uid},dir,true,true)
     if not prepared then lease:release();return unavailable() end
     local previous,alternate=Access.cached_chapter_candidates(book.cached_chapters,uid)
+    local document=ui and ui.document
+    local document_path=document and document.file
+    local session,epoch=host._reader_session_gen,host.discovery_epoch or 0
+    local function viewport()
+        return document and Context.location(document,ui.view and ui.view.view_mode)
+    end
+    local opening=viewport()
+    local function scope_current()
+        return not host._weread_suspended and host.settings==settings and host.library_db==library
+            and settings:auth_scope_matches(scope)
+    end
+    local function source_current(closed)
+        return scope_current()
+            and host.ui==ui and (ui and ui.document)==document and (not document or document.file==document_path)
+            and host._reader_session_gen==session
+            and (host.discovery_epoch or 0)==epoch+(closed and 1 or 0)
+            and (not opening or Context.same_location(opening,viewport()))
+    end
     local copy,cleaned
     local function cleanup()
         if cleaned then return end
@@ -471,7 +491,8 @@ function M.open(host,metadata,uid,candidates,current,options)
     return Open.start(host,options.owner,live,function()
         if options.check_catalog and not options.check_catalog() then return {catalog_changed=true} end
         for i,candidate in ipairs(candidates) do
-            local target,chapter,html,assets,css,source,resolved=load_chapter(host,metadata,id,uid,candidate,dir,live,allow_previous_version)
+            local target,chapter,html,assets,css,source,resolved=load_chapter(host,metadata,id,uid,candidate,dir,live,
+                allow_previous_version,not options.on_ready and file_stamp or nil)
             if target and (options.expected_idx==nil or chapter.chapterIdx==options.expected_idx)
                 and (options.expected_version==nil or target.plan.version==options.expected_version)
                 and (options.previous_version==nil or (target.previous_version==true)==options.previous_version) then
@@ -494,7 +515,7 @@ function M.open(host,metadata,uid,candidates,current,options)
                 if existing then
                     local bound=options.bind and options.bind(existing)
                     if (not options.bind or bound) and file_stamp(existing)==stamp then
-                        return {path=existing,candidate=i,bound=bound,previous_version=target.previous_version,
+                        return {path=existing,candidate=i,bound=bound,previous_version=target.previous_version,catalog=target.source,
                             stamp=stamp,restored_catalog=restore_missing_catalog(target)}
                     end
                 end
@@ -504,7 +525,7 @@ function M.open(host,metadata,uid,candidates,current,options)
                 local bound=staged_stamp and options.bind and options.bind(staged.path)
                 -- The click must still refer to the same captured chapter.
                 if staged_stamp and (not options.bind or bound) and file_stamp(staged.path)==staged_stamp then
-                    return {copy=staged,chapter=chapter,candidate=i,bound=bound,previous_version=target.previous_version,
+                    return {copy=staged,chapter=chapter,candidate=i,bound=bound,previous_version=target.previous_version,catalog=target.source,
                         stamp=staged_stamp,restored_catalog=restore_missing_catalog(target)}
                 end
                 Cache.discard_copy(staged)
@@ -518,7 +539,8 @@ function M.open(host,metadata,uid,candidates,current,options)
         end
         local candidate=result and candidates[result.candidate]
         if not candidate then return fail() end
-        local latest=Plan:new(host.library_db,scope,candidate.kind):read(id,live,candidate.slot)
+        local store=Plan:new(library,scope,candidate.kind)
+        local latest=store:read(id,live,candidate.slot)
         local saved,changed=Access.load_cached_book(host.settings,id)
         local first,second=Access.cached_chapter_candidates(saved and saved.cached_chapters,uid)
         if not latest or latest.revision~=candidate.revision
@@ -527,6 +549,7 @@ function M.open(host,metadata,uid,candidates,current,options)
         local previous_version=saved and Identity.version(saved.bookVersion)>latest.version or false
         if previous_version~=(result.previous_version==true) then return fail() end
         local path,stamp=result.path,result.stamp
+        local recorded_book=saved
         if path and (not stamp or file_stamp(path)~=stamp
             or previous_version and not Claims.retained_copy(saved,path,uid)
             or not previous_version and path~=previous and path~=alternate) then return fail() end
@@ -540,21 +563,43 @@ function M.open(host,metadata,uid,candidates,current,options)
             local change={cache_dir=dir}
             if not previous_version then change.cached_chapters={[uid]=copy.target} end
             Content.register_annotation_document(change,copy.target,{result.chapter})
-            local called,recorded=pcall(host.settings.record_download,host.settings,id,saved or {
+            local called,recorded,record=pcall(settings.record_download,settings,id,saved or {
                 book_id=id,title=metadata.title,author=metadata.author,bookVersion=latest.version,
                 intro=metadata.intro,cover=metadata.cover,
             },change)
             if not called or recorded~=true then return fail() end
+            recorded_book=record or saved
             path,copy=copy.target,nil
         end
         if not path or file_stamp(path)~=stamp then return fail() end
         cleanup()
         if options.on_ready then return options.on_ready(path,result.bound,result.restored_catalog,previous_version) end
-        if previous_version then return host:openFile(path) end
-        return host:openFile(path,nil,saved or metadata,function()
-            return current() and host.settings:auth_scope_matches(scope) and file_stamp(path)==stamp
-        end,{recreated_chapter_uid=result.copy and uid or nil,
-            selected_chapter_uid=options.remember_selection and uid or nil})
+        local recorded_first,recorded_second=Access.cached_chapter_candidates(recorded_book and recorded_book.cached_chapters,uid)
+        local recorded_version=Identity.version(saved and saved.bookVersion or recorded_book and recorded_book.bookVersion)
+        local function dispatch_guard(closed)
+            if not source_current(closed) or (closed and (host.shelf_view or host._book_detail_view
+                or host._saved_chapter_menu or host._chapter_list_view or host._cached_chapter_open)) then return false end
+            local plan=store:read(id,scope_current,candidate.slot)
+            local fresh,conflicts=Access.load_cached_book(settings,id)
+            local a,b=Access.cached_chapter_candidates(fresh and fresh.cached_chapters,uid)
+            local catalog=result.catalog
+            local catalog_current=catalog and (catalog.path and file_stamp(catalog.path)==catalog.stamp
+                or catalog.revision and library:getChapterCatalogRevision(id)==catalog.revision)
+            if plan and not plan.completed and plan.revision==latest.revision and plan.version==latest.version
+                and not conflicts and root(host,fresh or book)==dir and Identity.version(fresh and fresh.bookVersion)==recorded_version
+                and a==recorded_first and b==recorded_second and (not previous_version or Claims.retained_copy(fresh,path,uid))
+                and catalog_current and (not options.check_catalog or options.check_catalog(result.restored_catalog))
+                and file_stamp(path)==stamp then return true end
+            host:showInfo(_('Reading position or cache changed. Please try again.'))
+            return false
+        end
+        local open_options={archive_stamp=stamp,dispatch_guard=dispatch_guard,position=options.resume_position,
+            recreated_chapter_uid=result.copy and uid or nil,selected_chapter_uid=options.remember_selection and uid or nil}
+        if previous_version then
+            if not current() then return false end
+            return host:openFile(path,nil,nil,nil,open_options)
+        end
+        return host:openFile(path,nil,saved or metadata,current,open_options)
     end,{max_bytes=65536,message=_('Opening saved chapter…'),cleanup=cleanup,
         on_cancel=options.on_cancel,on_stale=options.on_stale})
 end
@@ -595,34 +640,23 @@ function M.resume(host,book,uid,view,origin,on_unavailable,known_catalog,known_i
         if not result or not result.candidates then return on_unavailable() end
         local position=Resume.from_book(book,account)
         if position and position.chapter_uid~=result.uid then position=nil end
-        local checked_book
         local function matching_book(restored)
-            checked_book=nil
             local latest=Access.load_cached_book(host.settings,id)
             if not latest or not Reading.same_chapter_hints(book,latest,account) then return end
             if result.source and not require('weread.lib.cached_catalog_snapshot').current(host,latest,result.source,Open.stamp,restored) then return end
-            checked_book=latest
-            return true
+            local saved=Resume.from_book(latest,account)
+            if saved and saved.chapter_uid~=result.uid then saved=nil end
+            return Resume.same_position(position,saved)
         end
         return M.open(host,book,result.uid,result.candidates,current,{
             owner=owner,on_unavailable=on_unavailable,expected_idx=result.index,check_catalog=matching_book,
+            resume_position=position,
             bind=position and function(path)
                 local snapshot=require('weread.lib.cached_book_search').snapshot(path,id,result.uid)
                 local record=snapshot and snapshot.record
                 return record and record.raw_sha256==position.raw_sha256
                     and require('weread.lib.position_source').coordinate_basis(record.format)==position.basis
             end or nil,
-            on_ready=function(path,_bound,restored)
-                local latest=checked_book
-                local saved=Resume.from_book(latest,account)
-                if saved and saved.chapter_uid~=result.uid then saved=nil end
-                if not Resume.same_position(position,saved) then
-                    host:showInfo(_('Reading position or cache changed. Please try again.'))
-                    return
-                end
-                return host:openFile(path,nil,latest,function() return current() and matching_book(restored) end,
-                    position and {position=position} or nil)
-            end,
         })
     end
     if checked_candidate then
