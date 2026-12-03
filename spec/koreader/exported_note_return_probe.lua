@@ -242,6 +242,23 @@ local function run()
         Reader:showReader(source)
         reader=reader_at(source)
         assert(reader:getCurrentPage()==saved_page and reader.rolling.xpointer==pointer)
+        if os.getenv('WEREAD_NOTE_HASH_METADATA')=='1' then
+            for index=1,3 do
+                local alias=path:gsub('%-%d+%.txt$','-'..(1000+index)..'.txt')
+                write(alias,notes)
+                local noted=open_from_inventory(reader.weread,alias)
+                assert(action(noted.weread,return_name))()
+                reader=reader_at(source)
+            end
+            local noted=open_from_inventory(reader.weread,path)
+            assert(action(noted.weread,return_name))()
+            reader=reader_at(source)
+            noted=open_from_inventory(reader.weread,path)
+            assert(#noted.doc_settings:readSetting('weread_note_origins')==4,
+                'refreshing the same export evicted another origin in the shared sidecar')
+            assert(action(noted.weread,return_name))()
+            reader=reader_at(source)
+        end
         open_from_inventory(reader.weread,path):onClose()
         write(marker,json.encode{path=path,page=saved_page,pointer=pointer})
         print('PASS: export completion returned exactly; replaced files and stale actions were refused, with zero network requests')

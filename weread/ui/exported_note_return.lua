@@ -82,10 +82,11 @@ local function remember(host,reader,origin,path,current)
     -- Hash-based DocSettings can be shared by identical text exports. Keep
     -- separate names and accounts, with a bounded history in that sidecar.
     local previous=saved_receipts(reader)
-    for index=1,MAX_SIDECAR_RECEIPTS-1 do
+    for index=1,MAX_SIDECAR_RECEIPTS do
         local record=previous[index]
         if valid_receipt(record) and (record.path~=path or record.origin.account~=origin.account) then
             receipts[#receipts+1]=record
+            if #receipts==MAX_SIDECAR_RECEIPTS then break end
         end
     end
     reader.doc_settings:saveSetting(KEY,receipts)
