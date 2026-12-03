@@ -1,5 +1,6 @@
 local Data = require('weread.lib.discovery_data')
 local Browse = require('weread.lib.download_browse')
+local PlanBrowse = require('weread.lib.download_plan_browse')
 local NetworkLink = require('weread.lib.network_link')
 local ReadAccess = require('weread.lib.read_access')
 local Search = require('weread.lib.shelf_search')
@@ -603,21 +604,60 @@ local function plan_label(entry,saved_only)
     return text..' · '..entry.book.title..(label and ' · '..label or '')
 end
 
-local function show_plans(host,plans,changed,reload,page,saved_only)
-    local view=host.shelf_view
-    if not view or view._shelf_popup then return end
-    local page_current=Scope.capture(host,view)
-    local function current() return not host._weread_suspended and page_current() end
-    local items,sizes,books={},{},{}
+local function render_plans(host,plans,changed,reload,saved_only,context,flags)
+    local view,current,books=context.view,context.current,context.books
+    local state=context.state
+    local items,sizes={},{}
     local title=_(saved_only and 'Saved partial downloads' or 'Unfinished downloads')
-    local query=''
-    local unfiltered_page,unfiltered_focus
+    local query=state.query
     local menu,update_items
+    local restoring,selection
     local page_generation=0
     local function active() return current() and Popup.current(view,menu) end
     local function visible_row(item)
         local index=type(item)=='table' and item.idx
         return index and menu.item_table[index]==item and menu:getPageNumber(index)==menu.page
+    end
+    local function focused_entry()
+        local widget=menu:getFocusItem()
+        return widget and widget.entry
+    end
+    local function remember(defer_save)
+        if not current() or menu._shelf_closed then return end
+        local function identity(item)
+            return item and PlanBrowse.identity(plans[item.index])
+        end
+        local first=menu.item_table[menu:getFirstVisibleItemIndex()]
+        local focus=focused_entry()
+        if selection and selection.focus==focus and visible_row(selection.item) then focus=selection.item end
+        if not visible_row(focus) then focus=nil end
+        local position={page=menu.page,anchor=identity(first),focus=identity(focus)}
+        state[query=='' and 'unfiltered' or 'matches']=position
+        if not defer_save then context.save() end
+    end
+    local function restore_position()
+        local position=state[query=='' and 'unfiltered' or 'matches']
+        if not position then return end
+        local anchor,focus
+        for index,item in ipairs(menu.item_table) do
+            local key=PlanBrowse.identity(plans[item.index])
+            if key~=nil and key==position.anchor then anchor=index end
+            if key~=nil and key==position.focus then focus=index end
+        end
+        local index=focus or anchor
+        local page=index and menu:getPageNumber(index) or math.min(position.page,menu.page_num)
+        if focus or page~=menu.page then
+            menu.itemnumber=focus
+            menu:onGotoPage(page)
+        end
+    end
+    local function visible_matches(next_query,result)
+        local matched=Browse.matching(items,next_query,result)
+        if matched and #matched==0 then return {{text=_('No matching books.'),select_enabled=false}} end
+        return matched
+    end
+    local function menu_title()
+        return query=='' and title or T(_('%1 · %2'),title,query)
     end
     local function set_size(index,bytes)
         sizes[index]=type(bytes)=='number' and bytes or false
@@ -692,12 +732,14 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
     end
     for index,entry in ipairs(plans) do
         items[index]={text=plan_label(entry,saved_only),index=index}
-        books[index]=entry.book
     end
-    menu=host:showList(title,items,nil,{left_icon='appbar.search',on_choice=function(item)
+    local visible=visible_matches(query,flags)
+    if not visible then host:showInfo(_('Could not search download tasks.'));return end
+    menu=host:showList(menu_title(),visible,nil,{left_icon='appbar.search',on_choice=function(item)
         if not active() or not visible_row(item) or not item.index or items[item.index]~=item or menu._shelf_popup then return end
         local job=host._download_library_job
         if job and job.plan_search_menu==menu then M.cancel(host) end
+        selection={item=item,focus=focused_entry()}
         local entry=plans[item.index]
         local generation=page_generation
         local function selected()
@@ -722,6 +764,8 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
     if not menu then return end
     local closed=menu.onCloseWidget
     menu.onCloseWidget=function(widget,...)
+        remember()
+        if view._plan_browse_checkpoint==remember then view._plan_browse_checkpoint=nil end
         widget._shelf_closed=true
         cancel_work(true)
         Popup.close(widget)
@@ -735,11 +779,12 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
         if widget.page~=previous_page or widget.item_table~=previous_items then
             previous_page,previous_items=widget.page,widget.item_table
             page_generation=page_generation+1
+            selection=nil
             cancel_work(true)
             Popup.close(widget)
         end
         update_items(widget,...)
-        measure_visible()
+        if not restoring then measure_visible() end
     end
     menu.onLeftButtonTap=function()
         if not active() or menu._shelf_popup then return end
@@ -754,22 +799,22 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
             cancel_work(true)
             local function show_matches(result)
                 if not live() then return end
-                local matched=Browse.matching(items,next_query,result)
+                local matched=visible_matches(next_query,result)
                 if not matched then
                     measure_visible()
                     host:showInfo(_('Could not search download tasks.'))
                     return
                 end
-                if query=='' then
-                    local focus=menu:getFocusItem()
-                    unfiltered_page,unfiltered_focus=menu.page,focus and focus.entry and focus.entry.index
-                end
+                remember(true)
                 query=next_query
-                menu.title=query=='' and title or T(_('%1 · %2'),title,query)
-                menu.page=query=='' and unfiltered_page or 1
-                menu.itemnumber=query=='' and unfiltered_focus or nil
-                if #matched==0 then matched={{text=_('No matching books.'),select_enabled=false}} end
-                menu:switchItemTable(menu.title,matched,-1)
+                state.query,state.matches=query,nil
+                menu.title=menu_title()
+                restoring=true
+                menu:switchItemTable(menu.title,matched,1)
+                restore_position()
+                restoring=false
+                remember()
+                measure_visible()
             end
             if not Browse.needs_worker(books,next_query) then
                 show_matches(Browse.match(books,next_query))
@@ -789,7 +834,45 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
         Popup.show(menu,dialog,function(widget) host:showInputDialog(widget) end)
     end
     Popup.show(view,menu,function() end)
-    if page and page>1 then menu:onGotoPage(math.min(page,menu.page_num)) else measure_visible() end
+    view._plan_browse_checkpoint=remember
+    restoring=true
+    restore_position()
+    restoring=false
+    measure_visible()
+end
+
+local function show_plans(host,plans,changed,reload,saved_only)
+    local view=host.shelf_view
+    if not view or view._shelf_popup then return end
+    local page_current=Scope.capture(host,view)
+    local db,settings=host.library_db,host.settings
+    local account=db and db:accountKey()
+    local auth=settings:get_auth_scope()
+    if not account or not auth then return end
+    local function current()
+        return not host._weread_suspended and host.library_db==db and host.settings==settings and page_current()
+    end
+    local key=PlanBrowse.key(saved_only,require('weread.lib.shelf_source').mode(settings))
+    local ok,raw=pcall(db.getProfileState,db,key)
+    local state=PlanBrowse.read(ok and raw,auth.epoch)
+    local saved=PlanBrowse.read(ok and raw,auth.epoch)
+    local function save()
+        local snapshot=PlanBrowse.read(state,auth.epoch)
+        if not ok or PlanBrowse.same(snapshot,saved) then return end
+        local changed_state,written=pcall(db.compareProfileState,db,key,raw,snapshot)
+        if changed_state and written then raw,saved=snapshot,snapshot end
+    end
+    local books={}
+    for index,entry in ipairs(plans) do books[index]=entry.book end
+    local context={view=view,state=state,current=current,save=save,books=books}
+    local function live() return current() and not view._shelf_popup end
+    local function ready(flags)
+        if live() then return render_plans(host,plans,changed,reload,saved_only,context,flags) end
+    end
+    if not Browse.needs_worker(books,state.query) then return ready(Browse.match(books,state.query)) end
+    run(host,live,_('Searching download tasks…\nTap or press a key to cancel.'),function()
+        return {matches=Browse.match(books,state.query)}
+    end,function(result) ready(result and result.matches) end,{cancellable=true,search=true})
 end
 
 local load
@@ -824,7 +907,7 @@ local function read_progress(host,rows,current,done)
     end,{cancellable=true,delay_notice=true})
 end
 
-local function render(host, rows, plans, browse, matches, plan_page, normalize, more_downloads)
+local function render(host, rows, plans, browse, matches, reopened_list, normalize, more_downloads)
     local query, key = browse.query, browse.copy_type
     local positions = Browse.positions(browse)
     local position = positions[key]
@@ -832,44 +915,48 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize, 
     local account = db and db:accountKey()
     normalize = normalize or Search.cached_fold()
     local books = Browse.order(Browse.filter(matches,key),browse.sort)
-    local function redraw(next_plans,next_browse,next_matches,next_plan_page)
-        return render(host,rows,next_plans,next_browse,next_matches,next_plan_page,normalize,more_downloads)
+    local function redraw(next_plans,next_browse,next_matches,next_list)
+        return render(host,rows,next_plans,next_browse,next_matches,next_list,normalize,more_downloads)
     end
     local function at(next_position)
         positions[key]=next_position
         return browse
     end
-    local function reload(next_position) load(host, at(next_position)) end
+    local function reload(next_position,next_list) load(host, at(next_position), next_list) end
     local unfinished,saved_plans,by_revision={},{},{}
     for _,entry in ipairs(plans) do
         local list=entry.record.saved_only and saved_plans or unfinished
         list[#list+1]=entry
         if entry.kind~='eink' then by_revision[entry.record.revision]=entry end
     end
-    local function plan_changed(entry,view,menu)
+    local function plan_changed(entry,view)
         local browse_position=view:getBrowsePosition()
+        local list=entry.record.saved_only and 'saved' or 'unfinished'
         if entry.kind~='eink' then
             Popup.close(view)
-            reload(browse_position)
+            reload(browse_position,list)
             return
         end
         local remaining={}
         for _,candidate in ipairs(plans) do
             if candidate~=entry then remaining[#remaining+1]=candidate end
         end
-        local previous_page=menu.page
         Popup.close(view)
-        redraw(remaining,at(browse_position),matches,previous_page)
+        redraw(remaining,at(browse_position),matches,list)
     end
-    local function open_plans()
+    local function open_plans(saved_only)
         cancel_search(host)
-        show_plans(host,unfinished,plan_changed,reload,plan_page)
+        local list=saved_only and 'saved' or 'unfinished'
+        show_plans(host,saved_only and saved_plans or unfinished,plan_changed,function(next_position)
+            reload(next_position,list)
+        end,saved_only)
     end
     local actions={}
-    if #unfinished>0 then actions[#actions+1]={text=T(_('Unfinished downloads · %1'),#unfinished),callback=open_plans} end
+    if #unfinished>0 then actions[#actions+1]={text=T(_('Unfinished downloads · %1'),#unfinished),callback=function()
+        open_plans(false)
+    end} end
     if #saved_plans>0 then actions[#actions+1]={text=T(_('Saved partial downloads · %1'),#saved_plans),callback=function()
-        cancel_search(host)
-        show_plans(host,saved_plans,plan_changed,reload,nil,true)
+        open_plans(true)
     end} end
     local anchor = position and position.anchor
     if position and position.book_id then
@@ -906,6 +993,10 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize, 
         end,
         remember_position = function(next_position)
             if not account or db:accountKey()~=account then return end
+            local view=host.shelf_view
+            if view and view._download_view==download_view and view._plan_browse_checkpoint then
+                view._plan_browse_checkpoint()
+            end
             local snapshot=Browse.normalize(at(next_position))
             if not snapshot then return end
             local saved=remembered and remembered.account==account and remembered.saved
@@ -1049,7 +1140,8 @@ local function render(host, rows, plans, browse, matches, plan_page, normalize, 
             show_actions(host, book, view, current, reload, by_revision[book._saved_text_plan])
         end,
     })
-    if plan_page and #unfinished>0 then open_plans() end
+    if reopened_list=='saved' and #saved_plans>0 then open_plans(true)
+    elseif reopened_list=='unfinished' and #unfinished>0 then open_plans(false) end
 end
 
 function M.cancel(host)
@@ -1131,7 +1223,7 @@ run = function(host,current,label,task,done,options)
     if not called or not started then complete() end
 end
 
-load = function(host, browse)
+load = function(host, browse, reopened_list)
     local current = Scope.capture(host, host.shelf_view)
     local account=host.library_db and host.library_db:accountKey()
     local transfer=require('weread.lib.shelf_snapshot_transfer')
@@ -1145,7 +1237,7 @@ load = function(host, browse)
         local matches=result and type(result.rows)=='table' and type(result.plans)=='table'
             and Browse.matching(result.rows,browse.query,result.matches)
         if not matches then host:showInfo(_('Could not load downloaded books.'));return end
-        render(host,result.rows,result.plans,browse,matches,nil,nil,result.more_downloads==true)
+        render(host,result.rows,result.plans,browse,matches,reopened_list,nil,result.more_downloads==true)
     end,{cancellable=true,receive=receive,finish=finish})
 end
 
