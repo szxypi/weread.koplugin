@@ -512,7 +512,47 @@ if input.case=='checkpoint_interrupt' then
     local resolve=resolver.resolve
     resolver.resolve=function(...) socket.sleep(.8);return resolve(...) end
 end
+local dispatched_change,dispatch_closed=false,0
+local dispatch_case=input.case:match('^target_dispatch_')
+if dispatch_case then
+    if input.case~='target_dispatch_disconnect' then block_network();disconnect() end
+    local close=host.closeWeReadUI
+    host.closeWeReadUI=function(self,...)
+        close(self,...)
+        dispatch_closed=dispatch_closed+1
+        if dispatched_change then return end
+        dispatched_change=true
+        if input.case=='target_dispatch_replaced' then
+            local archive=assert(io.open(input.second,'rb'))
+            local bytes=assert(archive:read('*a'));assert(archive:close())
+            assert(os.rename(input.second,input.second..'.verified'))
+            local replacement=assert(io.open(input.second,'wb'))
+            assert(replacement:write(bytes));assert(replacement:close())
+        elseif input.case=='target_dispatch_account' then
+            host.settings:set('account',{user_vid=scope.vid,login_time=os.time(),login_method='qr'})
+            assert(host.settings:flush() and not host.settings:auth_scope_matches(scope))
+        else
+            expire_login();block_network();disconnect()
+        end
+    end
+end
+local menu=owner.menu
+local displayed_items,page=menu.item_table,menu.page
 owner.menu:onMenuSelect(item)
+if dispatch_case and input.case~='target_dispatch_disconnect' then
+    wait(function() return dispatched_change and (not owner.navigation or Reader.instance~=reader) end)
+    assert(Reader.instance==reader and reader.document:getXPointer()==anchor and host._book_search_owner==owner
+        and owner.menu==menu and menu.item_table==displayed_items and menu.page==page and UI:getTopmostVisibleWidget()==menu,
+        'a changed cross-chapter target switched the reader or discarded the online results')
+    if input.case=='target_dispatch_account' then
+        assert(not host.checked_message,'changed account received a stale message')
+        print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,blocked=true,retried=false});return
+    end
+    assert(host.checked_message,'archive replacement should show a retry message')
+    host.checked_message=nil
+    assert(os.rename(input.second..'.verified',input.second))
+    menu:onMenuSelect(item)
+end
 if input.case=='target_recheck_disconnect' then
     wait(function() return require('libs/libkoreader-lfs').attributes(home..'/target-recheck-held') end)
     local context=assert(host._native_online_search_open)
@@ -574,6 +614,15 @@ wait(function() return host.checked_message or active.checked_message
 assert(not host.checked_message and not active.checked_message,'verified navigation failed')
 local matches=assert(destination.document:findAllText(input.keyword,false,0,5,false,0));assert(#matches==1 and matches[1].start)
 assert(destination.document:isXPointerInCurrentPage(matches[1].start),'search result opened the wrong page')
+if dispatch_case then
+    assert(destination~=reader and destination.document.file==input.second and not host._book_search_owner
+        and not owner.menu and not owner.navigation and UI:getTopmostVisibleWidget()==destination,
+        'the verified retry left a stale search screen or opened the wrong reader')
+    assert(dispatch_closed==2,'the original dispatch was not retried with fresh evidence')
+    print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,visible=true,cross=true,
+        blocked=true,retried=true,resolved_offline=input.case=='target_dispatch_disconnect'})
+    return
+end
 if input.case=='resume_online' then
     close_for_resume(destination)
     print('WEREAD_NATIVE_ONLINE_UI='..json.encode{ok=true,case=input.case,closed_for_resume=true})

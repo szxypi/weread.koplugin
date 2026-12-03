@@ -10,6 +10,7 @@ local Identity=require('weread.lib.book_file_identity')
 local Path=require('weread.lib.native_direct_path')
 local NetworkLink=require('weread.lib.network_link')
 local Navigation=require('weread.ui.my_mark_navigation')
+local Open=require('weread.ui.cached_chapter_open')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 local function location(reader,doc) return Context.location(doc,reader.view and reader.view.view_mode) end
@@ -142,7 +143,8 @@ function M.open(host,entry,hit,native,web,scope,owner,expected,saved_only)
             end
             if type(target)~='table' or target.path~=ctx.file or not Cache.valid_entry(target.entry,entry.book_id,scope.vid)
                 or target.entry.file_id~=entry.file_id or target.local_only~=true or not same_anchor(target.anchor,expected)
-                or not current_file(host,scope,target) then
+                or not current_file(host,scope,target)
+                or not Open.active_file_stamp(host,ctx.file,target.file.open_snapshot.archive) then
                 fail(type(value)=='table' and value.error);return
             end
             done(target.anchor)
@@ -184,7 +186,7 @@ function M.open(host,entry,hit,native,web,scope,owner,expected,saved_only)
     return check(locate)
 end
 function M.start(host,owner,hit,is_current,saved_only)
-    if not owner.native_entry or type(is_current)~='function' or not is_current(host,owner) then return false end
+    if not owner.native_entry or not owner.menu or type(is_current)~='function' or not is_current(host,owner) then return false end
     local Target=require('weread.lib.book_search_target')
     local row=Target.row(owner.id,hit)
     if not row then return false end
@@ -192,7 +194,8 @@ function M.start(host,owner,hit,is_current,saved_only)
     local function open_standard()
         return Navigation.start(host,owner,row,is_current,nil,nil,true)
     end
-    local reader=host.ui;local doc=reader and reader.document;local at=doc and location(reader,doc)
+    local reader,settings,library=host.ui,host.settings,host.library_db
+    local doc=reader and reader.document;local at=doc and location(reader,doc)
     local scope=owner.scope
     local native,web
     if not at or not scope then host:showInfo(_(message()));return false end
@@ -206,17 +209,28 @@ function M.start(host,owner,hit,is_current,saved_only)
         end
     end
     Navigation.cancel(host,owner)
+    local source_path=doc.file
+    local source_stamp=Open.active_file_stamp(host,source_path)
+    local menu=owner.menu
+    local page,displayed_items=menu.page,menu.item_table
     local frozen={};for _,key in ipairs({'chapter_uid','start','finish','text','source_verified'}) do frozen[key]=hit[key] end
     local job={started=os.time(),location=at};owner.navigation=job
+    local function reader_current(local_proof)
+        return not host._weread_suspended and host.ui==reader and reader.document==doc and doc.file==source_path
+            and (host._reader_session_gen or 0)==owner.session and host.settings==settings and host.library_db==library
+            and accesses(host,native,web,scope,owner.account,saved_only or local_proof)
+            and Context.same_location(at,location(reader,doc))
+    end
     local function current(local_proof)
         local age=os.time()-job.started
         for key,value in pairs(frozen) do if hit[key]~=value then return false end end
         return owner.navigation==job and age>=0 and age<=180 and is_current(host,owner)
-            and accesses(host,native,web,scope,owner.account,saved_only or local_proof) and Context.same_location(at,location(reader,doc))
+            and owner.menu==menu and menu.page==page and menu.item_table==displayed_items and reader_current(local_proof)
     end
     job.current=current
     if not saved_only then
         job.on_disconnect=function()
+            if job.dispatching then job.disconnected=true;return true end
             if not current(true) then Navigation.cancel(host,owner);return false end
             return M.start(host,owner,hit,is_current,true)
         end
@@ -268,14 +282,34 @@ function M.start(host,owner,hit,is_current,saved_only)
                 or not Cache.valid_entry(target.entry,owner.id,scope.vid) or target.entry.chapter_uid~=frozen.chapter_uid
                 or type(target.entry.file_id)~='string' or type(target.anchor)~='table'
                 or not current_file(host,scope,target) then fail();return end
-            local destination=target.path;local started_at=os.time();local used=false
+            local destination=target.path;local archive=target.file.open_snapshot.archive
+            local started_at=os.time();local epoch=host.discovery_epoch or 0
+            local used,committed=false,false
+            local function copies_current()
+                return source_stamp and Open.active_file_stamp(host,source_path)==source_stamp
+                    and current_file(host,scope,target)
+            end
+            local function dispatch_guard(closed)
+                if not saved_only and not NetworkLink.available(host) then job.disconnected=true end
+                local expected_epoch=closed and epoch+1 or epoch
+                if job.disconnected or not current() or (host.discovery_epoch or 0)~=expected_epoch
+                    or not copies_current() then return false end
+                if not closed then return true end
+                host:cancelBookSearch()
+                local local_proof=not NetworkLink.available(host)
+                committed=reader_current(local_proof) and host.discovery_epoch==expected_epoch and copies_current()
+                if not committed and reader_current(local_proof) then host:showInfo(_(message())) end
+                return committed
+            end
             local function receive(next_reader)
                 if used then return false end;used=true
                 local age=os.time()-started_at;local next_host=next_reader and next_reader.weread
                 local next_doc=next_host and next_host.ui and next_host.ui.document
-                local use_saved=saved_only or next_host and not NetworkLink.available(next_host)
-                if age<0 or age>180 or not next_host or not next_doc or next_doc~=next_reader.document or next_doc.file~=destination
+                local use_saved=saved_only or job.disconnected or next_host and not NetworkLink.available(next_host)
+                if not committed or age<0 or age>180 or not next_host or not next_doc
+                    or next_doc~=next_reader.document or next_doc.file~=destination
                     or not accesses(host,native,web,scope,owner.account,use_saved) or not accesses(next_host,native,web,scope,owner.account,use_saved)
+                    or not Open.active_file_stamp(next_host,destination,archive)
                     or not (next_host==host and next_doc==doc and (host._reader_session_gen or 0)==owner.session
                         or next_host~=host and (host._reader_session_gen or 0)==owner.session+1) then return false end
                 local identity=Identity.read_document(next_doc,owner.id)
@@ -283,11 +317,19 @@ function M.start(host,owner,hit,is_current,saved_only)
                     or identity.book_version~=target.entry.book_version then return false end
                 return M.receive(next_host,target.entry,frozen,native,web,scope,owner.account,target.anchor,use_saved)
             end
-            owner.navigation=nil
-            if destination==doc.file then host:cancelBookSearch();receive(reader)
+            if destination==source_path then
+                if source_stamp~=archive or not copies_current() then fail();return end
+                host:cancelBookSearch()
+                committed=true;receive(reader)
             else
-                local handoff=require('weread.ui.native_home_resume').for_verified_open(destination,target.entry,scope,receive)
-                host:openFile(destination,handoff)
+                local handoff=require('weread.ui.native_home_resume').for_verified_open(destination,target.entry,scope,receive,archive)
+                job.dispatching=true
+                host:openFile(destination,handoff,nil,nil,{keep_book_search=true,dispatch_guard=dispatch_guard})
+                job.dispatching=nil
+                if not committed then
+                    if job.disconnected and job.on_disconnect then job.on_disconnect()
+                    else fail() end
+                end
             end
         end)
         if not called or not started then fail() end

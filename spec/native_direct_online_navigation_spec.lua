@@ -15,14 +15,21 @@ local entry={book_id='41',chapter_uid='2',book_version=3,file_id=string.rep('a',
 local target={book_id='41',chapter_uid='3',book_version=3,file_id=string.rep('b',64)}
 local anchor={co=9,text='long unique anchor text',point_offset=4,point_unit='unicode_scalars',basis='filtered_xhtml_utf16'}
 local hit={chapter_uid='3',start=5,finish=11,text='needle',source_verified=false}
-local proof={path='/native/target',file_id=target.file_id}
+local proof={path='/native/target',file_id=target.file_id,open_snapshot={archive='target-stamp'}}
 local verified={path=proof.path,entry=target,file=proof,anchor=anchor,local_only=true}
 package.preload['weread.lib.native_direct_cache']=function() return {
     valid_entry=function(e,id,vid) return type(e)=='table' and e.book_id==id and vid=='7' end,
     open_current=function(_,vid,e,file) return vid=='7' and e==target and file==proof and file_current end,
 } end
-package.preload['weread.ui.native_home_resume']=function() return {for_verified_open=function(path,pinned,auth,callback)
-    assert(path==proof.path and pinned==target and auth==scope)
+package.preload['weread.ui.cached_chapter_open']=function() return {
+    active_file_stamp=function(host,path,expected)
+        if host.ui.document.file~=path then return end
+        local stamp=host.active_stamp or (path==proof.path and proof.open_snapshot.archive or 'source-stamp')
+        if not expected or stamp==expected then return stamp end
+    end,
+} end
+package.preload['weread.ui.native_home_resume']=function() return {for_verified_open=function(path,pinned,auth,callback,archive)
+    assert(path==proof.path and pinned==target and auth==scope and archive==proof.open_snapshot.archive)
     return callback
 end} end
 package.preload['weread.lib.native_direct_path']=function() return {contains=function(_,p) return p=='/native/target' end} end
@@ -78,9 +85,19 @@ local function fixture()
     function host:showInfo(value) self.message=value end
     function host:showBusy(_,cancel) self.busy_message={cancel=cancel} end
     function host:closeBusy() self.busy_message=nil end
-    function host:openFile(path,callback) self.opened=path;self.callback=callback;self._reader_session_gen=2 end
-    function host:cancelBookSearch() self.cancelled_search=true end
-    local owner={id='41',scope=scope,account='owner',native_entry=entry,session=1}
+    local owner={id='41',scope=scope,account='owner',native_entry=entry,session=1,menu={page=1,item_table={}}}
+    function host:openFile(path,callback,_book,_current,options)
+        assert(options.keep_book_search and options.dispatch_guard)
+        if not options.dispatch_guard(false) then return false end
+        self.discovery_epoch=(self.discovery_epoch or 0)+1
+        if self.while_closing then self:while_closing() end
+        if not options.dispatch_guard(true) then return false end
+        self.opened=path;self.callback=callback;self._reader_session_gen=2
+    end
+    function host:cancelBookSearch()
+        require('weread.ui.my_mark_navigation').cancel(self,owner)
+        self.cancelled_search=true
+    end
     local function is_current() return valid end
     return host,owner,is_current
 end
@@ -109,6 +126,16 @@ expect(not owner.navigation and not host.opened,'changed search result opened ta
 host,owner,current=fixture();Nav.start(host,owner,hit,current);pending=workers[#workers]
 result=verified;file_current=false;pending:complete();file_current=true
 expect(not owner.navigation and not host.opened and host.message,'a replaced verified chapter opened and became the resume target')
+host,owner,current=fixture();Nav.start(host,owner,hit,current);pending=workers[#workers]
+function host:while_closing() file_current=false end
+result=verified;pending:complete();file_current=true
+expect(not owner.navigation and not host.opened and not host.cancelled_search and host.message,
+    'a late archive replacement consumed the search results')
+host,owner,current=fixture();result=verified;Nav.start(host,owner,hit,current);workers[#workers]:complete()
+local wrong_reader=fixture();wrong_reader.active_stamp='replacement-stamp'
+wrong_reader.ui={document=next_host.ui.document,weread=wrong_reader}
+expect(not host.callback(wrong_reader.ui) and not wrong_reader._native_online_search_incoming,
+    'a different archive was accepted by the new reader')
 host,owner,current=fixture();host._book_search_owner=owner;Nav.start(host,owner,hit,current)
 reason='not_saved';workers[#workers]:complete();page=2;Nav.on_view_changed(host)
 expect(not owner.navigation and not host.opened,'page change left a download confirmation active')

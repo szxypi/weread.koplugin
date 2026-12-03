@@ -18,9 +18,11 @@ CASES=('same','cached','download','cancel','denied','mismatch','offline','fallba
        'service_down','disconnect_input','offline_scan','checkpoint','checkpoint_interrupt','checkpoint_local',
        'checkpoint_fallback','checkpoint_overlap','checkpoint_damaged','target_native_down','target_web_down',
        'target_offline','target_offline_account','target_offline_no_catalog','target_offline_sibling','target_recheck_disconnect',
+       'target_dispatch_replaced','target_dispatch_account','target_dispatch_disconnect',
        'resume_local','resume_online')
 LOCAL_CHECKPOINT_CASES=('checkpoint_local','checkpoint_overlap','checkpoint_damaged')
 OFFLINE_CROSS_CASES=('target_offline_account','target_offline_no_catalog')
+DISPATCH_CASES=('target_dispatch_replaced','target_dispatch_account','target_dispatch_disconnect')
 
 
 class Handler(fixture.Handler):
@@ -98,7 +100,8 @@ def main():
                         credentials=dict(vid='12345678',accessToken='synthetic-access',refreshToken='synthetic-refresh',
                             deviceId='eink334691225'+'0'*19)
                         payload=dict(credentials=credentials,mock_endpoint='http://127.0.0.1:'+str(server.server_port),case=case,
-                            mode='cross_cached' if case in ('cached','target_native_down','resume_local','resume_online',*OFFLINE_CROSS_CASES)
+                            mode='cross_cached' if case in ('cached','target_native_down','resume_local','resume_online',
+                                                           *OFFLINE_CROSS_CASES,*DISPATCH_CASES)
                             else 'cross_denied' if case=='denied' else 'cross_download',
                             alternate_source=case=='target_offline_sibling')
                         server.case=case
@@ -174,6 +177,15 @@ def main():
                             assert result['visible'] and not result['cross'] and server.hold_marker.is_file()
                             assert server.calls.count(('GET','i.weread.qq.com','/book/info'))==2
                             assert server.calls[-1]==('GET','i.weread.qq.com','/book/info'),server.calls
+                        elif case in DISPATCH_CASES:
+                            search=('GET','weread.qq.com','/web/book/search_v2')
+                            assert server.calls.count(search)==1,server.calls
+                            if case!='target_dispatch_disconnect':
+                                assert result['blocked'] and server.calls[-1]==search,server.calls
+                                assert result['retried']==(case=='target_dispatch_replaced')
+                            else:
+                                assert result['visible'] and result['cross'] and result['resolved_offline']
+                            print(f'PASS: {case} at {width}x{height}',flush=True)
                         elif case.startswith('target_'):
                             assert result['visible'] and result['cross']==(case=='target_native_down')
                             last={'target_native_down':'/book/info','target_web_down':'/web/book/chapter/e_0',
