@@ -88,10 +88,14 @@ function M.cancelled(state,id,position,source)
     source=source or (type(position)=='table' and position.source_position)
     if type(source)=='table' and source.basis=='raw_txt_utf16' then return end
     local original=source_point(id,source)
-    if original and type(saved.source)=='table' and saved.source.chapter_uid==original.chapter_uid
-        and saved.source.raw_sha256==original.raw_sha256 then
-        if saved.source.chapter_offset==original.chapter_offset then return intent end
-    elseif wire and same(saved.wire,wire) then return intent end
+    if original and type(saved.source)=='table' then
+        if saved.source.chapter_uid==original.chapter_uid and saved.source.raw_sha256==original.raw_sha256 then
+            if saved.source.chapter_offset==original.chapter_offset then return intent end
+            return
+        end
+        if not M.ordinary(id) then return end
+    end
+    if wire and same(saved.wire,wire) then return intent end
 end
 
 return M

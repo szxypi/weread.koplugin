@@ -4359,6 +4359,16 @@ test('imported EPUB cancellation stays local and rejects stale, legacy and non-E
     eq(f:cancel_checkpoint(token),'changed','old menu could erase recent CB navigation')
     eq(f:cancel_checkpoint(next_token),'cancelled')
 
+    -- An approximate position can stay unchanged even across original chapters.
+    local approximate=assert(sync:capture_local())
+    f.source.chapter_uid='33'
+    sync:on_source_position_changed('ready',f.source)
+    local other_chapter=assert(sync:checkpoint_local('suspend'))
+    eq(require('weread.lib.progress_readback').same_wire_position(approximate,other_chapter),true)
+    local other_token=assert(saved.unsent_local_position).id
+    eq(other_token~=next_token,true,'a different original chapter reused the previous cancellation')
+    eq(f:cancel_checkpoint(other_token),'cancelled')
+
     f.source.basis='raw_txt_utf16';f.source.chapter_offset=153;f.document.page=26
     sync:on_source_position_changed('ready',f.source)
     sync:checkpoint_local('suspend')
