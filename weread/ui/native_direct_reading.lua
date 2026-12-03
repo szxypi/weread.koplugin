@@ -145,6 +145,28 @@ local function current_row(rows,entry,catalog)
     end
 end
 
+local function saved_neighbor(rows,anchor,direction,current_index,outline)
+    if not direction or not current_index then return end
+    local reference=Catalog.trusted_reference(anchor)
+    local layout=outline and outline.rows
+    local current_layout=layout and layout[current_index]
+    local order=current_layout and current_layout.order or reference and reference.catalog_order
+    if not order then return end
+    local neighbor,distance=nil,math.huge
+    for index,row in ipairs(rows) do
+        local row_layout=layout and layout[index]
+        local candidate=not current_layout and Catalog.trusted_reference(row)
+        local position=current_layout and row_layout and row_layout.order
+        if reference and candidate and candidate.book_version==reference.book_version
+            and candidate.catalog_sha256==reference.catalog_sha256 and candidate.catalog_count==reference.catalog_count then
+            position=candidate.catalog_order
+        end
+        local steps=position and (position-order)*direction
+        if steps and steps>0 and steps<distance then neighbor,distance=index,steps end
+    end
+    return neighbor
+end
+
 local function cloud_row(rows,hint)
     if type(hint)~='table' or not Protocol.id(hint.uid) then return nil end
     for index,row in ipairs(rows) do
@@ -308,6 +330,10 @@ function M.start(host,book,view,options)
     local adjacent_direction=type(options)=='table' and options.adjacent_direction
     if adjacent_direction and (not from_reader or batch or target or not anchor or Catalog.trusted_reference(anchor)
         or adjacent_direction~=-1 and adjacent_direction~=1) then return false end
+    local saved_direction=type(options)=='table' and options.saved_direction
+    if saved_direction and (not from_reader or not cached or batch or not anchor
+        or saved_direction~=-1 and saved_direction~=1) then return false end
+    saved_direction=saved_direction or target and target.direction or adjacent_direction
     if target and offline then
         offline_notice='Chapter unavailable offline'
         target=nil
@@ -707,8 +733,10 @@ function M.start(host,book,view,options)
             or saved_plan and T(_('Download range · %1–%2'),saved_plan.first,saved_plan.last)
             or offline and _('Each copy keeps its own reading position. Reopen online to retry missing images.')
             or catalog_notice or adjacent_notice or _('Online: sync position or save selected highlights and private thoughts.')
+        local neighbor_index=offline and saved_neighbor(rows,anchor,saved_direction,current_index,saved_outline)
+        local neighbor_label=neighbor_index and _(saved_direction==1 and 'Next saved chapter' or 'Previous saved chapter')
         local cloud_index=not current_index and cloud_row(rows,cloud_chapter) or nil
-        local initial_index=picker and picker.start or adjacent_index or current_index or cloud_index
+        local initial_index=picker and picker.start or adjacent_index or neighbor_index or current_index or cloud_index
         local screen=require('device').screen
         local indent=sections and screen:scaleBySize(16)
         -- A single item per page can otherwise make the keyboard shortcut
@@ -734,6 +762,7 @@ function M.start(host,book,view,options)
                 if not offline and not row.downloadable then label=label..'  ·  '.._('Unavailable') end
                 if row.pending_offline then label=label..'  ·  '.._('Offline position to review') end
                 if index==current_index then label=_('Current chapter')..' · '..label
+                elseif index==neighbor_index then label=neighbor_label..' · '..label
                 elseif index==adjacent_index then label=_(adjacent_direction==1 and 'Next chapter' or 'Previous chapter')..' · '..label
                 elseif index==cloud_index then label=_('Cloud reading chapter')..' · '..label end
                 local item={text=label,select_enabled=not unavailable[index] and (picker~=nil or offline or row.downloadable),

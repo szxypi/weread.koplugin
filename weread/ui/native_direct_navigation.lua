@@ -103,8 +103,8 @@ function M.start(host,direction,notes)
         M.cancel(host)
         require('weread.ui.native_direct_reading').start(host,book,reader,options)
     end
-    local function choose_saved(notice,failed_copy)
-        choose_chapter({anchor=ctx.entry,cached=true,offline_notice=notice,failed_copy=failed_copy})
+    local function choose_saved(notice,which,failed_copy)
+        choose_chapter({anchor=ctx.entry,cached=true,offline_notice=notice,saved_direction=which,failed_copy=failed_copy})
     end
     if not host._native_direct_navigation_worker then
         local ok,worker=pcall(function() return require('weread.lib.memory_worker'):new{
@@ -134,7 +134,7 @@ function M.start(host,direction,notes)
         if not order then
             local function choose_catalog()
                 if connected(host) then choose_chapter({anchor=entry,adjacent_direction=which})
-                else choose_saved('Chapter order is unavailable offline') end
+                else choose_saved('Chapter order is unavailable offline',which) end
             end
             if entry.source_catalog_sha256 and ctx.account then
                 busy('Checking adjacent saved chapter...')
@@ -257,7 +257,7 @@ function M.start(host,direction,notes)
                     if not current() or not page_current() then M.cancel(host);return end
                     if not Cache.open_current(host.settings,scope.vid,entry,value.source_proof) then fail(cannot_verify);return end
                     if not connected(host) then
-                        choose_saved('Chapter unavailable offline',value.failed_copy)
+                        choose_saved('Chapter unavailable offline',which,value.failed_copy)
                         return
                     end
                     local target={uid=uid,from_uid=entry.chapter_uid,catalog_sha256=order.catalog_sha256,

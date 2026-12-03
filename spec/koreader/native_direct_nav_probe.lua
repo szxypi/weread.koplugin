@@ -7,10 +7,15 @@ local disconnect=input.mode=='disconnect_catalog' or input.mode=='disconnect_cha
 local idle_offline=input.mode=='catalog_choice_offline'
 local catalog_choice=input.mode=='catalog_choice_epub' or input.mode=='catalog_choice_txt' or idle_offline
 local online=disconnect or catalog_choice or input.mode=='online' or input.mode=='legacy' or input.mode=='gap_online'
-local packaged=online or input.mode=='copies'
+local packaged=online or input.mode=='copies' or input.mode=='gap'
 package.path=(packaged and home..'/plugins/weread.koplugin' or repo)..'/?.lua;'..package.path
 if not online then assert(dofile(repo..'/spec/koreader/offline_network_guard.lua')()) end
 G_reader_settings=require('luasettings'):wrap({});G_defaults=require('luadefaults'):open()
+if input.mode=='gap' then
+    G_reader_settings:saveSetting('items_per_page',1)
+    G_reader_settings:saveSetting('items_font_size',20)
+    G_reader_settings:saveSetting('language','zh_CN')
+end
 local Device=require('device');require('document/canvascontext'):init(Device)
 local UI=require('ui/uimanager');local socket=require('socket')
 local scope={vid='12345678',epoch=1}
@@ -406,6 +411,14 @@ if input.mode=='gap' then
     local menu=assert(saved_menu())
     assert(not host.opened and not host.message and host.ui.document.file==input.first
         and menu.subtitle==tr('Chapter unavailable offline') and #menu.item_table==2)
+    assert(menu.page==2 and menu:getFocusItem().entry.chapter_index==2
+        and menu.item_table[2].text:find(tr('Next saved chapter')..' · ',1,true)==1,
+        'the missing adjacent chapter did not focus the nearest verified saved chapter')
+    local shots=os.getenv('WEREAD_NATIVE_NAV_SHOTS')
+    if shots then
+        UI:forceRePaint()
+        Device.screen:shot(shots..'/offline-gap-'..Device.screen:getWidth()..'.png')
+    end
     menu:onClose()
     local first=quick_menu()
     assert(first:getButtonById('previous_chapter').enabled==false)
@@ -422,6 +435,16 @@ if input.mode=='gap' then
     assert(require('weread.lib.reader_lifecycle').handleEndOfBook(host,{}))
     wait(function() return host.opened or host.message end)
     assert(not host.opened and host.message==tr('You have reached the last chapter.'))
+    host.message=nil
+    press('previous_chapter');wait(saved_menu)
+    menu=assert(saved_menu())
+    assert(not host.opened and host.ui.document.file==input.last
+        and menu.page==1 and menu:getFocusItem().entry.chapter_index==1
+        and menu.item_table[1].text:find(tr('Previous saved chapter')..' · ',1,true)==1,
+        'the previous gap did not keep the page while focusing the nearest saved chapter')
+    menu:onMenuSelect(menu.item_table[1])
+    wait(function() return host.opened or host.message end)
+    assert(not host.message and host.opened==input.first)
 else
     assert(host.opened and (input.mode=='online' or input.mode=='copies' or host.opened==input.second))
     local second=host.opened

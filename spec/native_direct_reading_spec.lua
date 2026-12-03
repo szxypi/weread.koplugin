@@ -867,6 +867,20 @@ do
     expect(read_count==1 and #s.items==3 and s.items[1].text:find('Z first',1,true)
         and s.page==2 and marked(s.items[2]) and s.items[3].text:find('Other edition',1,true),
         'the bound flat catalog did not recover chapter order or mixed editions')
+    host,s=reader_fixture()
+    expect(UI.start(host,{book_id='456'},host.ui,{from_reader=true,cached=true,anchor=current,saved_direction=-1}),
+        'the earlier saved chapter chooser did not start')
+    s.finish(1)
+    expect(s.page==1 and s.opened==0 and s.items[1].text:find('Previous saved chapter · ',1,true)==1
+        and not s.items[3].text:find('Previous saved chapter',1,true),
+        'a saved chapter from another edition was recommended or the reader moved without a choice')
+    cache.list=function() return {current,another} end
+    host,s=reader_fixture()
+    expect(UI.start(host,{book_id='456'},host.ui,{from_reader=true,cached=true,anchor=current,saved_direction=-1}),
+        'an unverified order blocked the saved chapter chooser')
+    s.finish(1)
+    expect(s.page==1 and marked(s.items[1]) and not s.items[2].text:find('Previous saved chapter',1,true),
+        'the chooser recommended a chapter without an order from the same catalog')
     catalog_store.read_saved_catalog=read_catalog
     cache.list=function() return {saved_entry,other_copy} end
 end

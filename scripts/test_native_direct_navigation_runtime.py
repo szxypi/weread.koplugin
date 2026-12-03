@@ -195,7 +195,7 @@ def run_cases(runtime,server,candidate,selected):
                         payload['draft_copies']=True
                     if saved_picker:
                         payload['saved_picker']=True
-                    if installed or disconnected or catalog_choice or mode in ('online','legacy','gap_online','copies'):
+                    if installed or disconnected or catalog_choice or mode in ('online','legacy','gap_online','gap','copies'):
                         (Path(root)/'settings').mkdir();(Path(root)/'plugins').mkdir()
                         extract_candidate(candidate,Path(root)/'plugins')
                     child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_nav_prepare.lua'),str(REPO)],
@@ -333,6 +333,7 @@ if __name__=='__main__':
     group=parser.add_mutually_exclusive_group()
     group.add_argument('--full-only',action='store_true')
     group.add_argument('--saved-picker-only',action='store_true')
+    group.add_argument('--offline-gap-only',action='store_true')
     group.add_argument('--checkpoint-only',action='store_true')
     group.add_argument('--checkpoint-backup-only',action='store_true')
     group.add_argument('--adjacent-resume-only',action='store_true')
@@ -346,6 +347,7 @@ if __name__=='__main__':
     group.add_argument('--reconnect-busy-only',action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(),('full',) if args.full_only else ('saved_picker',) if args.saved_picker_only
+        else ('gap',) if args.offline_gap_only
         else ('adjacent_resume',) if args.adjacent_resume_only
         else ('checkpoint','checkpoint_return') if args.checkpoint_only
         else ('checkpoint_backup','checkpoint_suspend','checkpoint_wake','checkpoint_reconnect') if args.checkpoint_backup_only
