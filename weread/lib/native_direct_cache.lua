@@ -972,17 +972,41 @@ function M.identify(settings,account,path,current,with_snapshot,bind_rendered)
     return attach_ref(entry,ref),with_snapshot and opened or nil,bind_rendered and Crypto.sha256_hex(rendered) or nil
 end
 
--- Resolve only the copy named by the reminder, without enumerating the book.
+function M.document_render_matches(document,digest)
+    if not document or not hash(digest) then return false end
+    local ok,rendered=pcall(function() return document:getDocumentFileContent(RENDER) end)
+    return ok and type(rendered)=='string' and #rendered>0 and #rendered<=RENDER_LIMIT
+        and Crypto.sha256_hex(rendered)==digest
+end
+
+local function matches_reminder(entry,record)
+    return entry and entry.book_id==record.book_id and entry.chapter_uid==record.chapter_uid
+        and entry.book_version==record.version and entry.key==record.key and entry.source_sha256==record.source_sha256
+end
+
+-- Check the bound copy first. Its siblings are only interchangeable if the
+-- reminder recorded the same rendered XHTML, not just the same source text.
 function M.open_reminder(settings,account,record,current)
     if type(record)~='table' or not hash(record.key) or not NativeProtocol.integer(record.copy,0,M.MAX_COPIES-1)
         or type(record.chapter_uid)~='string' or NativeProtocol.id(record.chapter_uid)~=record.chapter_uid then return end
     local _,dir=existing_book_dir(settings,account,record.book_id)
     if not dir then return end
     local path=dir..'/'..name_of(record)..'/'..filename(record.book_id,record.chapter_uid)
-    local entry,opened=M.identify(settings,account,path,current,true)
-    if entry and entry.book_id==record.book_id and entry.chapter_uid==record.chapter_uid
-        and entry.book_version==record.version and entry.file_id==record.file_id
-        and entry.source_sha256==record.source_sha256 then return entry,opened end
+    local has_render=hash(record.render_sha256)
+    local entry,opened,digest=M.identify(settings,account,path,current,true,has_render)
+    if matches_reminder(entry,record) and entry.file_id==record.file_id and (not has_render or digest==record.render_sha256) then
+        return entry,opened
+    end
+    if not has_render then return end
+    local rows=M.list(settings,account,record.book_id,current,record.chapter_uid,function(candidate)
+        return candidate.copy~=record.copy and matches_reminder(candidate,record)
+    end)
+    for _,candidate in ipairs(rows or {}) do
+        local alternate,matched=M.open(settings,account,record.book_id,candidate,current,true,true)
+        if alternate and alternate.file_id==record.file_id and alternate.render_sha256==record.render_sha256 then
+            return matched,alternate
+        end
+    end
 end
 local function content_key(account,book,chapter,prepared,source_files)
     local parts={'native-direct-content-v1',account,prepared.book_id,prepared.chapter_uid,

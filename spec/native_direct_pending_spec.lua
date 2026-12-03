@@ -200,5 +200,30 @@ do
     assert(all['900256']==25 and Store.display_estimates(reader,{})['900256']==nil)
     reader:close()
 end
+do
+    local reader=helper.connect(path)
+    reader:exec('DELETE FROM native_direct_offline_pending')
+    reader:close()
+    local digest=string.rep('e',64)
+    assert(Store.save(library,settings,scope,entry,'/remembered',live))
+    local legacy=assert(Store.read(library,settings,scope,entry,live))
+    local unverified=assert(positions(owner)[1]);unverified.kind='reminder'
+    assert(not legacy.render_sha256,'the legacy record invented a rendered digest')
+    assert(not Store.save(library,settings,scope,entry,'/remembered',live,legacy,nil,nil,'bad'))
+    assert(Store.save(library,settings,scope,entry,'/remembered',live,legacy,31,nil,digest))
+    assert(not Store.resume_position(library,settings,scope,unverified,live),
+        'an old list selection ignored the changed render proof')
+    local row=assert(positions(owner)[1]);row.kind='reminder'
+    local exact=assert(Store.resume_position(library,settings,scope,row,live))
+    assert(exact.render_sha256==digest and row.percent==31 and not row.render_sha256,
+        'the proof disappeared or was exposed in the inventory')
+    assert(not Store.save(library,settings,scope,entry,'/newer',live,legacy),
+        'a legacy snapshot overwrote the proven reminder')
+    local moved=assert(Store.rebind_copy(library,settings,scope,entry,duplicate,exact,live))
+    assert(moved.render_sha256==digest and moved.xpointer==exact.xpointer)
+    assert(Store.save(library,settings,scope,duplicate,'/different',live,moved))
+    assert(not assert(Store.read(library,settings,scope,duplicate,live)).render_sha256,
+        'an unverified update inherited a render digest')
+end
 os.remove(path);os.remove(path..'-wal');os.remove(path..'-shm')
 print('PASS: native offline reminders preserve account, identity, transaction and newer-position guards')

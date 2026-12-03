@@ -74,8 +74,11 @@ local function open_reminder(host,owner,row,scope,active,scope_current,changed)
         local record=reminder(host)
         if not record then return end
         local entry,file=Cache.open_reminder(host.settings,scope.vid,record,function() return scope_current(host) end)
-        if not entry or file.path~=old_path and not preflight_pointer(file.path,record.xpointer)
-            or not Cache.open_current(host.settings,scope.vid,entry,file) then return end
+        if not entry then return end
+        if file.path==old_path then
+            if record.render_sha256 and not Cache.document_render_matches(document,record.render_sha256) then return end
+        elseif not preflight_pointer(file.path,record.xpointer) then return end
+        if not Cache.open_current(host.settings,scope.vid,entry,file) then return end
         return {entry=entry,file=file,stamp=Open.stamp(file.path),xpointer=record.xpointer}
     end,function(value)
         local record=reminder(host)

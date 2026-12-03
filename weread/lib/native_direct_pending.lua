@@ -74,17 +74,31 @@ local function hash(value)
     return type(value)=='string' and #value==64 and value:match('^[a-f0-9]+$')~=nil
 end
 
+local function has_render_column(db)
+    for _,column in ipairs(query(db,'PRAGMA table_info(native_direct_offline_pending)')) do
+        if column[2]=='render_sha256' then return true end
+    end
+    return false
+end
+
+local function select_resume(has_render)
+    return 'SELECT '..resume_fields..(has_render and ',p.render_sha256' or ',NULL')
+end
+
 local function resume_record(row,max_copy)
     local book,uid,version,copy=row[1],row[2],tonumber(row[3]),tonumber(row[7])
     if type(book)~='string' or P.id(book)~=book or type(uid)~='string' or P.id(uid)~=uid
         or not P.integer(version,0,2147483647) or not hash(row[4]) or not hash(row[5]) or not hash(row[6])
-        or not P.integer(copy,0,max_copy) or not pointer(row[8]) then return end
-    return {book_id=book,chapter_uid=uid,version=version,file_id=row[4],source_sha256=row[5],key=row[6],copy=copy,xpointer=row[8]}
+        or not P.integer(copy,0,max_copy) or not pointer(row[8]) or row[9]~=nil and not hash(row[9]) then return end
+    return {book_id=book,chapter_uid=uid,version=version,file_id=row[4],source_sha256=row[5],
+        key=row[6],copy=copy,xpointer=row[8],render_sha256=row[9]}
 end
 
 local function resume_stamp(account,record)
-    return Crypto.sha256_hex(table.concat({'native-direct-offline-reminder',account,record.book_id,record.chapter_uid,
-        record.version,record.file_id,record.source_sha256,record.key,record.copy,record.xpointer},'\0'))
+    local fields={'native-direct-offline-reminder',account,record.book_id,record.chapter_uid,record.version,
+        record.file_id,record.source_sha256,record.key,record.copy,record.xpointer}
+    if record.render_sha256 then fields[#fields+1]=record.render_sha256 end
+    return Crypto.sha256_hex(table.concat(fields,'\0'))
 end
 
 -- Project display coordinates and an opaque binding to the exact reminder.
@@ -92,23 +106,24 @@ function M.saved_positions(db,account)
     local pending=schema(db)
     if pending=='missing' then return {} end
     assert(pending=='present','native_direct_pending/schema')
+    local select=select_resume(has_render_column(db))
     local estimates=schema(db,display_table)
     local invalid=estimates=='invalid'
     local rows
     if estimates=='present' then
-        local ok,joined=pcall(query,db,'SELECT '..resume_fields..',d.percent'..pending_rows
+        local ok,joined=pcall(query,db,select..',d.percent'..pending_rows
             ..' LEFT JOIN native_direct_offline_display d ON d.book_id=p.book_id AND d.file_id=p.file_id AND d.xpointer=p.xpointer'
             ..display_limit)
         if ok and #joined<=M.MAX_RECORDS then rows=joined else invalid=true end
     end
-    rows=rows or query(db,'SELECT '..resume_fields..pending_rows..display_limit)
+    rows=rows or query(db,select..pending_rows..display_limit)
     assert(#rows<=M.MAX_RECORDS,'native_direct_pending/overflow')
     local result={}
     local max_copy=require('weread.lib.native_direct_cache').MAX_COPIES-1
     for _,row in ipairs(rows) do
         local record=resume_record(row,max_copy)
         if record then
-            local estimate=tonumber(row[9])
+            local estimate=tonumber(row[10])
             result[#result+1]={book_id=record.book_id,chapter_uid=record.chapter_uid,
                 percent=percentage(estimate) and estimate or nil,
                 resume_stamp=account and resume_stamp(account,record) or nil}
@@ -123,7 +138,7 @@ local function saved_row(row)
 end
 
 local function find_saved(db,account,row)
-    local rows=query(db,'SELECT '..resume_fields..pending_rows..' WHERE p.book_id=? AND p.chapter_uid=?'..display_limit,
+    local rows=query(db,select_resume(has_render_column(db))..pending_rows..' WHERE p.book_id=? AND p.chapter_uid=?'..display_limit,
         row.book_id,row.chapter_uid)
     if #rows>M.MAX_RECORDS then return end
     local max_copy=require('weread.lib.native_direct_cache').MAX_COPIES-1
@@ -157,21 +172,18 @@ local function save_display(db,entry,xpointer,estimate)
         query(db,'DELETE FROM native_direct_offline_display WHERE book_id=?',entry.book_id)
     end
 end
-local function read_row(db,entry)
-    local rows=query(db,[[SELECT book_id,chapter_uid,version,source_sha256,cache_key,copy,xpointer
-        FROM native_direct_offline_pending WHERE file_id=?]],entry.file_id)
+local function read_row(db,entry,has_render)
+    if has_render==nil then has_render=has_render_column(db) end
+    local rows=query(db,select_resume(has_render)..pending_rows..' WHERE p.file_id=?',entry.file_id)
     if #rows==0 then return nil end
     assert(#rows==1)
-    local row=rows[1]
-    if row[1]~=entry.book_id or row[2]~=entry.chapter_uid or tonumber(row[3])~=entry.book_version
-        or row[4]~=entry.source_sha256 or row[5]~=entry.key or tonumber(row[6])~=entry.copy
-        or not pointer(row[7]) then return nil end
-    return {file_id=entry.file_id,book_id=entry.book_id,chapter_uid=entry.chapter_uid,
-        version=entry.book_version,source_sha256=entry.source_sha256,key=entry.key,copy=entry.copy,xpointer=row[7]}
+    local record=resume_record(rows[1],require('weread.lib.native_direct_cache').MAX_COPIES-1)
+    if record and record.book_id==entry.book_id and record.chapter_uid==entry.chapter_uid and record.version==entry.book_version
+        and record.source_sha256==entry.source_sha256 and record.key==entry.key and record.copy==entry.copy then return record end
 end
 local function same_record(a,b)
     if type(a)~='table' or type(b)~='table' then return false end
-    for _,field in ipairs({'file_id','book_id','chapter_uid','version','source_sha256','key','copy','xpointer'}) do
+    for _,field in ipairs({'file_id','book_id','chapter_uid','version','source_sha256','key','copy','xpointer','render_sha256'}) do
         if a[field]~=b[field] then return false end
     end
     return true
@@ -254,8 +266,9 @@ function M.mark(library,settings,scope,book,entries,guard)
 end
 -- expected=nil means the caller observed no prior reminder. An existing row
 -- may only be replaced if it still matches the caller's full snapshot.
-function M.save(library,settings,scope,entry,xpointer,guard,expected,estimate,busy_timeout)
+function M.save(library,settings,scope,entry,xpointer,guard,expected,estimate,busy_timeout,render_sha256)
     if not valid_entry(entry,scope) or not pointer(xpointer) or not current(library,settings,scope,guard)
+        or render_sha256~=nil and not hash(render_sha256)
         or type(library.open)~='function' then return false end
     local opened,db=pcall(library.open,library);if not opened or not db then return false end
     local transaction=false
@@ -267,17 +280,28 @@ function M.save(library,settings,scope,entry,xpointer,guard,expected,estimate,bu
             source_sha256 TEXT NOT NULL,cache_key TEXT NOT NULL,copy INTEGER NOT NULL,xpointer TEXT NOT NULL)]])
         assert(schema(db)=='present');db:exec('BEGIN IMMEDIATE');transaction=true
         assert(current(library,settings,scope,guard))
+        local has_render=has_render_column(db)
+        if render_sha256 and not has_render then
+            db:exec('ALTER TABLE native_direct_offline_pending ADD COLUMN render_sha256 TEXT')
+            has_render=true
+        end
         local existing=query(db,'SELECT file_id FROM native_direct_offline_pending WHERE file_id=?',entry.file_id)
         local count=query(db,'SELECT COUNT(*) FROM native_direct_offline_pending')
         assert(#existing<=1 and #count==1 and P.integer(tonumber(count[1][1]),0,M.MAX_RECORDS))
         assert(#existing==1 or tonumber(count[1][1])<M.MAX_RECORDS)
-        local previous=#existing==1 and read_row(db,entry) or nil
+        local previous=#existing==1 and read_row(db,entry,has_render) or nil
         assert(#existing==0 and expected==nil or #existing==1 and same_record(previous,expected),
             'existing reminder changed')
         query(db,[[INSERT INTO native_direct_offline_pending(file_id,book_id,chapter_uid,version,source_sha256,cache_key,copy,xpointer)
             VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(file_id) DO UPDATE SET xpointer=excluded.xpointer]],
             entry.file_id,entry.book_id,entry.chapter_uid,entry.book_version,entry.source_sha256,entry.key,entry.copy,xpointer)
-        local saved=read_row(db,entry);assert(saved and saved.xpointer==xpointer)
+        if render_sha256 then
+            query(db,'UPDATE native_direct_offline_pending SET render_sha256=? WHERE file_id=?',render_sha256,entry.file_id)
+        elseif has_render then
+            query(db,'UPDATE native_direct_offline_pending SET render_sha256=NULL WHERE file_id=?',entry.file_id)
+        end
+        local saved=read_row(db,entry,has_render)
+        assert(saved and saved.xpointer==xpointer and saved.render_sha256==render_sha256)
         -- A damaged display table cannot invalidate the offline page reminder.
         pcall(save_display,db,entry,xpointer,estimate)
         assert(current(library,settings,scope,guard));db:exec('COMMIT');transaction=false

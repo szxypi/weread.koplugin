@@ -288,6 +288,24 @@ local ok,reason=pcall(function()
     local function position(id,uid,percent)
         return {book_id=id,chapter_uid=uid,chapter_idx=2,chapter_offset=123,percent=percent,summary='fixture-private-summary'}
     end
+    local function source_text()
+        local paragraphs={}
+        for index=1,100 do
+            paragraphs[#paragraphs+1]='<p>离线待同步验证独立段落 '..index..'。'..string.rep('当前段落阅读测试。',20)..'</p>'
+        end
+        return '<html><body>'..table.concat(paragraphs)..'</body></html>'
+    end
+    local function publish_native_reminder(settings,scope,current)
+        local sha256=require('weread.lib.crypto').sha256_hex
+        local raw=source_text()
+        local digest=sha256('synthetic offline reminder catalog')
+        return assert(require('weread.lib.native_direct_cache').publish(settings,scope.vid,
+            {book_id='42',title='合成其他书',author='合成作者'},
+            {chapterUid='12',chapterIdx=1,title='本机提醒章节'},
+            {book_id='42',chapter_uid='12',book_version=7,catalog_sha256=digest,reading_catalog_sha256=digest,
+                source_sha256=sha256(raw),source_channel='eink',coordinate_source_authoritative=false,
+                missing_images=0,xhtml=raw,css='',assets={}},current))
+    end
     local function seed_positions()
         local settings=plugin.settings
         local account=plugin.library_db:accountKey()
@@ -298,11 +316,7 @@ local ok,reason=pcall(function()
         local Content=require('weread.lib.content')
         local Identity=require('weread.lib.book_file_identity')
         local Source=require('weread.lib.position_source')
-        local paragraphs={}
-        for index=1,100 do
-            paragraphs[#paragraphs+1]='<p>离线待同步验证独立段落 '..index..'。'..string.rep('当前段落阅读测试。',20)..'</p>'
-        end
-        local raw='<html><body>'..table.concat(paragraphs)..'</body></html>'
+        local raw=source_text()
         local target=require('weread.lib.source_coordinates').build(raw,{format='web_xhtml'})
         local anchor=assert(target:locate_point('离线待同步验证独立段落 73。',2))
         local function seed_book(id,uid,version,percent)
@@ -334,15 +348,8 @@ local ok,reason=pcall(function()
         expect(require('weread.lib.book_store').patch_reading(foreign,'44',settings:get_book_indexes()['44'],{
             pending_upload_account=other,pending_upload_position=position('44','13',91)}))
         local scope=settings:get_auth_scope()
-        local sha256=require('weread.lib.crypto').sha256_hex
-        local cache=require('weread.lib.native_direct_cache')
         local current=function() return settings:auth_scope_matches(scope) end
-        local digest=sha256('synthetic offline reminder catalog')
-        local archive=assert(cache.publish(settings,scope.vid,{book_id='42',title='合成其他书',author='合成作者'},
-            {chapterUid='12',chapterIdx=1,title='本机提醒章节'},
-            {book_id='42',chapter_uid='12',book_version=7,catalog_sha256=digest,reading_catalog_sha256=digest,
-                source_sha256=sha256(raw),source_channel='eink',coordinate_source_authoritative=false,
-                missing_images=0,xhtml=raw,css='',assets={}},current))
+        local archive=publish_native_reminder(settings,scope,current)
         local cre=require('document/credocument'):engineInit()
         local doc=cre.newDocView(600,800,0)
         expect(doc:loadDocument(archive.path,false))
@@ -774,6 +781,9 @@ local ok,reason=pcall(function()
         expect(require('weread.lib.local_export').in_local_resume(active))
         local reconnect=assert(active._native_direct_reconnect)
         expect(reconnect.offline and not reconnect.dialog and not active._native_auto_time and not active.read_report.task)
+        wait(function() return not active._native_home_resume end)
+        local verified_archive=assert(Cache.open(settings,scope.vid,entry.book_id,entry,live,false,true))
+        expect(reconnect.render_sha256==verified_archive.render_sha256 and type(reconnect.render_sha256)=='string')
         active:onNetworkDisconnected();active:onNetworkConnected();tick()
         expect(reconnect.offline and not reconnect.dialog and not reconnect.task and not active._native_auto_time
             and state().requests==requests)
@@ -799,6 +809,51 @@ local ok,reason=pcall(function()
         local after=assert(intent_store:read())
         expect(after.revision==intent.revision and after.phase==intent.phase and state().requests==requests)
         report.resumed_native_offline_reminder=true
+
+        report.phase='resuming_equivalent_native_reminder'
+        local digest=verified_archive.render_sha256
+        local old_reminder=assert(Store.read(plugin.library_db,settings,scope,entry,live))
+        expect(Store.save(plugin.library_db,settings,scope,entry,record.xpointer,live,old_reminder,23.5,nil,digest))
+        expect(os.rename(path,path..'.missing'))
+
+        -- Same raw source, book and file identity can produce different
+        -- rendered XHTML after a formatter change.
+        local Content=require('weread.lib.content')
+        local original_render=Content.single_chapter_xhtml
+        Content.single_chapter_xhtml=function(...)
+            local rendered=original_render(...)
+            return (rendered:gsub('</body>','<p>不同的本机排版</p></body>',1))
+        end
+        local different=publish_native_reminder(settings,scope,live)
+        Content.single_chapter_xhtml=original_render
+        local changed_copy=assert(Cache.open(settings,scope.vid,entry.book_id,different.saved_entry,live,false,true))
+        expect(different.saved_entry.key==entry.key and changed_copy.file_id==entry.file_id and changed_copy.render_sha256~=digest)
+        plugin:openFile(original_path)
+        wait(function() return Reader.instance and Reader.instance.document.file==original_path end)
+        local previous=Reader.instance
+        previous.rolling:onGotoPage(2);tick()
+        local previous_page=previous:getCurrentPage()
+        dialog=prompt(previous.weread);dialog.ok_callback()
+        wait(function() return not previous.weread._cached_chapter_open end)
+        expect(Reader.instance==previous and previous:getCurrentPage()==previous_page)
+        close_notice()
+
+        local equivalent=publish_native_reminder(settings,scope,live)
+        expect(equivalent.path~=path and equivalent.path~=different.path and equivalent.saved_entry.key==entry.key)
+        dialog=prompt(previous.weread);dialog.ok_callback()
+        wait(function() return not previous.weread._cached_chapter_open end)
+        expect(Reader.instance and Reader.instance.document.file==equivalent.path)
+        local alternative=Reader.instance
+        wait(function() return alternative.document:isXPointerInCurrentPage(record.xpointer) end)
+        expect(require('weread.lib.local_export').in_local_resume(alternative.weread) and alternative:getCurrentPage()>1
+            and not alternative.weread._native_direct_reconnect.dialog and state().requests==requests)
+        alternative:onClose();wait(function() return not Reader.instance end)
+        local still_saved=assert(Store.read(plugin.library_db,settings,scope,entry,live))
+        expect(still_saved.copy==record.copy and still_saved.xpointer==record.xpointer and still_saved.render_sha256==digest
+            and not Store.read(plugin.library_db,settings,scope,equivalent.saved_entry,live)
+            and assert(intent_store:read()).revision==intent.revision and state().requests==requests)
+        expect(os.rename(path..'.missing',path))
+        report.resumed_equivalent_native_offline_reminder=true
 
         report.phase='cancelling_unsent_native_position'
         connected=false

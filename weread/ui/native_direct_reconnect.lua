@@ -125,14 +125,16 @@ function M.checkpoint(host,replace_conflict,force,idle)
             estimate=require('weread.lib.native_direct_catalog_store').estimate_from_weights(ctx.weights,viewport.percent)
         end
     end
+    local render_sha256=ctx.render_sha256
+        or ctx.record and ctx.record.xpointer==point.xpointer and ctx.record.render_sha256
     local ok,saved=pcall(require('weread.lib.native_direct_pending').save,host.library_db,host.settings,ctx.scope,
-        ctx.entry,point.xpointer,guard,ctx.record,estimate,idle and 0 or nil)
+        ctx.entry,point.xpointer,guard,ctx.record,estimate,idle and 0 or nil,render_sha256)
     lease:release()
     if not ok then return false end
     if not saved then return false end
     ctx.record={file_id=ctx.entry.file_id,book_id=ctx.entry.book_id,chapter_uid=ctx.entry.chapter_uid,
         version=ctx.entry.book_version,source_sha256=ctx.entry.source_sha256,key=ctx.entry.key,
-        copy=ctx.entry.copy,xpointer=point.xpointer}
+        copy=ctx.entry.copy,xpointer=point.xpointer,render_sha256=render_sha256}
     ctx.autosave_record=ctx.record
     cancel_autosave(ctx)
     ctx.pending_dirty=false;ctx.unsaved=nil;ctx.attempted_pending=nil;ctx.conflict=nil
@@ -240,10 +242,12 @@ function M.open_manual(host,entry,record)
     if not ctx.pending then return false end
     return M.connected(host,true)
 end
-function M.bind(host,entry,record,weights,reminder_loaded)
+function M.bind(host,entry,record,weights,reminder_loaded,render_sha256)
     local ctx=host._native_direct_reconnect
     if not ctx or not current(host,ctx) then return end
     if weights or not ctx.entry or ctx.entry.file_id~=entry.file_id then ctx.weights=weights end
+    if render_sha256 or not ctx.entry or ctx.entry.file_id~=entry.file_id or ctx.entry.key~=entry.key
+        or ctx.entry.copy~=entry.copy then ctx.render_sha256=render_sha256 end
     ctx.entry=entry
     if same_entry(entry,record) and not (ctx.autosave_record and ctx.autosave_record==ctx.record) then
         ctx.record=record

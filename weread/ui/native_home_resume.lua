@@ -181,13 +181,14 @@ local function record(host,opened_at)
     if not w then M.cancel(host);return false end
     local ok,started=pcall(w.start,w,function()
         local entry,file,render_sha256=Cache.identify(host.settings,scope.vid,path,current,true,true)
-        local pending,weights
+        local pending,weights,reminder_digest
         if entry and host._native_direct_reconnect then
             pending=require('weread.lib.native_direct_pending').read(host.library_db,host.settings,scope,entry,current)
             local catalog=require('weread.lib.native_direct_catalog_store')
             weights=catalog.read_weights(host.library_db,host.settings,host.client,scope,entry,current)
+            if render_sha256 and Cache.document_render_matches(document,render_sha256) then reminder_digest=render_sha256 end
         end
-        return {entry=entry,file=file,pending=pending,weights=weights,render_sha256=render_sha256}
+        return {entry=entry,file=file,pending=pending,weights=weights,render_sha256=render_sha256,reminder_digest=reminder_digest}
     end,function(value)
         if not current() then if host._native_home_resume==ctx then M.cancel(host) end;return end
         local entry=type(value)=='table' and value.entry
@@ -217,7 +218,9 @@ local function record(host,opened_at)
                 session=ctx.session,entry=entry,at=ctx.at,recorded=true,render_sha256=value.render_sha256,transfer=transfer}
         end
         local reconnect=package.loaded['weread.ui.native_direct_reconnect']
-        if reconnect and host._native_direct_reconnect then reconnect.bind(host,entry,value.pending,value.weights,true) end
+        if reconnect and host._native_direct_reconnect then
+            reconnect.bind(host,entry,value.pending,value.weights,true,value.reminder_digest)
+        end
         M.cancel(host)
     end)
     if not ok or not started then M.cancel(host);return false end
