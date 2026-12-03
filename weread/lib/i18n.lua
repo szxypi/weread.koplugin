@@ -1560,6 +1560,7 @@ local zh = {
     ["Saved chapters"] = "已保存章节",
     ["Recent searches"] = "最近搜索",
     ["No recent searches yet."] = "暂无最近搜索。",
+    ["No matching recent searches."] = "没有匹配的最近搜索。",
     ["Could not load recent searches."] = "无法读取最近搜索。",
     ["Remove this search from recent searches?"] = "从最近搜索中移除这条记录？",
     ["Clear all recent searches on this device?"] = "清空此设备上的最近搜索记录？",

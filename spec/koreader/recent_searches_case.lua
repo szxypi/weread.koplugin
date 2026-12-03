@@ -93,7 +93,7 @@ return function(host,mode,pump,evidence)
             'closed history confirmation changed stored terms')
 
         local cache=require('weread.lib.discovery_cache'):new(host.library_db,host.client)
-        local keyword='同词的两种查询'
+        local keyword='同词的两种查询 ＡＬＰＨＡ'
         local function result(source,id,cursor,more)
             return {kind='search',keyword=keyword,cursor=cursor,next_cursor=cursor+1,has_more=more,
                 source_kind=source,loaded_at=os.time(),books={{bookId=id,title='离线合成书目 '..id,author='',
@@ -130,6 +130,24 @@ return function(host,mode,pump,evidence)
         assert(host._discovery_menu==menu and menu.page==standby_page and not host.discovery_state
             and message==tr('No saved results for this search. Search online to save them.'),
             'ordinary history used the public batch or lost its position after a cache miss')
+        local unfiltered_index=normal_index-2
+        local unfiltered_term=menu.item_table[unfiltered_index].text
+        menu.itemnumber=unfiltered_index
+        menu:switchItemTable(nil,nil,unfiltered_index)
+        local unfiltered_page=menu.page
+        local function filter(value,button)
+            menu:onLeftButtonTap()
+            local prompt=assert(menu._shelf_popup,'recent search filter did not open')
+            if value then prompt:setInputText(value) end
+            prompt.buttons[1][button or 2].callback()
+        end
+        filter('取消筛选',3)
+        focus=assert(menu:getFocusItem())
+        assert(menu.page==unfiltered_page and focus.idx==unfiltered_index,'cancelling filter changed the reading point')
+        filter('alpha　两种查询')
+        assert(#menu.item_table==2 and find_result(menu,true) and find_result(menu,false),
+            'Unicode and multiple terms did not find both search modes')
+        UI:forceRePaint();require('device').screen:shot(evidence..'/recent-search-filtered.png')
         local public_index,public_row=find_result(menu,true)
         menu:onGotoPage(menu:getPageNumber(public_index))
         choose(menu,public_row,1)
@@ -146,8 +164,8 @@ return function(host,mode,pump,evidence)
         pump(function() return host._discovery_menu and host._discovery_menu~=original_menu end)
         menu=host._discovery_menu
         focus=assert(menu:getFocusItem())
-        assert(menu.page==menu:getPageNumber(public_index) and focus.idx==public_index
-            and focus.entry.mandatory==tr('Public search'),'Back lost the selected history mode or page')
+        assert(#menu.item_table==2 and menu.page==menu:getPageNumber(public_index) and focus.idx==public_index
+            and focus.entry.mandatory==tr('Public search'),'Back lost the filter, selected history mode or page')
         assert(cache:write(result('native','SYN-RECENT-NATIVE',0,false)))
         normal_index,normal_row=find_result(menu,false)
         menu:onGotoPage(menu:getPageNumber(normal_index))
@@ -156,6 +174,22 @@ return function(host,mode,pump,evidence)
         assert(host.discovery_state.cached and host.discovery_state.source_kind=='native'
             and host.discovery_state.books[1].bookId=='SYN-RECENT-NATIVE' and cover_prefetches==0,
             'ordinary history did not open its own saved copy')
+        host.shelf_view:onClose()
+        pump(function() return host._discovery_menu and host._discovery_menu~=menu end)
+        menu=host._discovery_menu
+        assert(#menu.item_table==2,'returning from the ordinary result lost the filter')
+        local _,ordinary=find_result(menu,false)
+        confirm=assert(choose(menu,ordinary));confirm.ok_callback()
+        assert(#menu.item_table==1 and find_result(menu,true),'filtered removal touched the wrong history entry')
+        local count=0
+        for _,entry in ipairs(H.list(host).entries) do
+            if entry.keyword==keyword then assert(entry.public,'ordinary history survived filtered removal');count=count+1 end
+        end
+        assert(count==1 and #H.list(host).entries==H.LIMIT-1,'filtered removal changed an unrelated history entry')
+        filter(nil,1)
+        focus=assert(menu:getFocusItem())
+        assert(menu.page==unfiltered_page and focus.idx==unfiltered_index and focus.entry.text==unfiltered_term,
+            'clearing the filter did not restore the original page and focus')
         host.runOnlineTask,host.fetchVisibleShelfCovers=old_run,old_covers
         if per_page==nil then G_reader_settings:delSetting('items_per_page')
         else G_reader_settings:saveSetting('items_per_page',per_page) end
