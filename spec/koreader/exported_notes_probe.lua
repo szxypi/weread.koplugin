@@ -158,9 +158,87 @@ local function run()
         wait(function() return reader.weread and not reader.postReaderReadyCallback end)
         matches=reader.document:findAllText('云端笔记离线导出原句',false,3,20,false,0)
         assert(type(matches)=='table' and #matches==1,'saved cloud TXT export did not reopen')
+        local older='旧归档 Ｃｈａｐｔｅｒ-20200101-010203-1.txt'
+        local older_path=dir..'/'..older
+        local older_text='Private body search marker.\n'
+        write(older_path,older_text)
+        assert(lfs.touch(older_path,50,50))
         for i=1,129 do write(dir..'/Many-20261201-010203-'..i..'.txt','Bounded inventory export.\n') end
         menu=list(reader.weread)
         assert(#menu.item_table==128 and menu.subtitle==tr('Showing a limited number of exports.'))
+        assert(menu.title_bar_left_icon=='appbar.search','exported notes inventory has no search entry')
+        for _,item in ipairs(menu.item_table) do assert(item.text~=older) end
+        local plugin=reader.weread
+        local function input()
+            menu:onLeftButtonTap()
+            local dialog=assert(menu._shelf_popup)
+            assert(dialog.title==tr('Find exported notes'))
+            return dialog
+        end
+        local function submit(value)
+            local dialog=input()
+            dialog:setInputText(value)
+            dialog.buttons[1][2].callback()
+        end
+        local focus=menu.perpage+2
+        menu.itemnumber=focus;menu:switchItemTable(nil,nil,focus);menu.itemnumber=nil
+        local page=menu.page
+        local rows=menu.item_table
+        local cancel=input()
+        cancel.buttons[1][3].callback()
+        assert(not menu._shelf_popup and menu.item_table==rows and menu.page==page and menu:getFocusItem().idx==focus)
+
+        local Worker=require('weread.lib.memory_worker')
+        local start=Worker.start
+        Worker.start=function(self,task,...)
+            return start(self,function(...) socket.sleep(1);return task(...) end,...)
+        end
+        submit('CHAPTER　旧归档')
+        Worker.start=start
+        wait(function() return plugin.busy_message~=nil end)
+        plugin.busy_message:onTapClose()
+        assert(not plugin._cached_chapter_open and menu.item_table==rows
+            and menu.page==page and menu:getFocusItem().idx==focus)
+
+        submit('CHAPTER　旧归档')
+        assert(plugin._cached_chapter_open)
+        local account=plugin.library_db.accountKey
+        plugin.library_db.accountKey=function() return 'different-profile' end
+        wait(function() return not plugin._cached_chapter_open end)
+        plugin.library_db.accountKey=account
+        assert(menu.item_table==rows and menu.page==page and menu:getFocusItem().idx==focus,
+            'results from a stale account replaced the inventory')
+
+        submit('Private body search marker')
+        wait(function() return not plugin._cached_chapter_open end)
+        assert(#menu.item_table==1 and menu.item_table[1].text==tr('No matching exported notes.')
+            and menu.item_table[1].select_enabled==false)
+        submit('CHAPTER　旧归档')
+        wait(function() return not plugin._cached_chapter_open end)
+        local found=assert(menu.item_table[1])
+        assert(#menu.item_table==1 and found.text==older and found.format=='txt','older export was missed by filename search')
+
+        assert(os.rename(older_path,older_path..'.bak'))
+        write(older_path,older_text);assert(lfs.touch(older_path,50,50))
+        menu:onMenuSelect(found)
+        local notice=UI:getTopmostVisibleWidget()
+        assert(Reader.instance==reader and notice.text==tr('The exported notes file is unavailable or has changed.'))
+        UI:close(notice)
+        assert(os.remove(older_path) and os.rename(older_path..'.bak',older_path))
+        input().buttons[1][1].callback()
+        wait(function() return not plugin._cached_chapter_open end)
+        assert(#menu.item_table==128 and menu.page==page and menu:getFocusItem().idx==focus
+            and menu.subtitle==tr('Showing a limited number of exports.'))
+        menu:onMenuSelect(found)
+        assert(Reader.instance==reader,'a stale search row opened a file after clearing the query')
+        submit('CHAPTER　旧归档')
+        wait(function() return not plugin._cached_chapter_open end)
+        menu:onMenuSelect(menu.item_table[1])
+        wait(function() return Reader.instance and Reader.instance.document.file==older_path end)
+        reader=Reader.instance
+        wait(function() return reader.weread and not reader.postReaderReadyCallback end)
+        assert(#reader.document:findAllText('Private body search marker',false,3,20,false,0)==1)
+        menu=list(reader.weread)
         UI:close(menu)
         assert(os.rename(dir,dir..'-other'))
         menu_entry(reader.weread).callback()
@@ -170,7 +248,7 @@ local function run()
         UI:close(info)
         assert(os.rename(dir..'-other',dir))
         reader:onClose()
-        print('PASS: new process browsed private exports, read local and cloud TXT and Markdown, and rejected stale selections')
+        print('PASS: disconnected restart reopened TXT and Markdown, found older exports by name, and rejected stale selections')
     end
     assert(not lfs.attributes(home..'/unexpected-request'),'the exported notes flow accessed the network')
 end
