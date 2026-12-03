@@ -3521,24 +3521,26 @@ function Content.mp_article_cached_path(settings, book, article)
     local root=Content.book_resolved_dir(settings,book.book_id or book.bookId,book)
     local key=Identity.key(book,article)
     if key then
-        local current,reason=require('weread.lib.mp_cache_versions').resolve(root,key)
-        if current then return current,'identity' end
+        local current,reason,info=require('weread.lib.mp_cache_versions').resolve(root,key)
+        if current then return current,'identity',info end
         if reason=='invalid' then return nil,'identity_mismatch' end
     end
     local path=key and Identity.path(root,key)
     if path then
         local lfs=require('libs/libkoreader-lfs')
-        if lfs.symlinkattributes(path) then
-            if Identity.valid(root,key) then return path,'identity' end
+        local info=lfs.symlinkattributes(path)
+        if info then
+            if Identity.valid(root,key) then return path,'identity',info end
             return nil,'identity_mismatch'
         end
     end
     local html_path=Content.mp_article_legacy_path(settings,book,article)
-    local legacy_path
+    local legacy_path,legacy_info
     for _i,legacy in ipairs({html_path,(html_path:gsub('%.html$','.epub'))}) do
-        if require('libs/libkoreader-lfs').symlinkattributes(legacy,'mode')=='file' then
+        local info=require('libs/libkoreader-lfs').symlinkattributes(legacy)
+        if info and info.mode=='file' then
             local file=io.open(legacy,'rb')
-            if file then file:close();legacy_path=legacy;break end
+            if file then file:close();legacy_path,legacy_info=legacy,info;break end
         end
     end
     if not legacy_path then return nil end
@@ -3549,7 +3551,7 @@ function Content.mp_article_cached_path(settings, book, article)
     end
     local allowed,reason=Identity.legacy_allowed(book,article,catalog,function(row) return filename_safe(row.title or 'article') end)
     if not allowed then return nil,reason end
-    return legacy_path,'legacy'
+    return legacy_path,'legacy',legacy_info
 end
 
 function Content.render_mp_article_html(article, body_html, key, revision)

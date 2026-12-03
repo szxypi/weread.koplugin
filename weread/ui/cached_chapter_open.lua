@@ -3,13 +3,16 @@ local UI=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
 local M={}
 
-function M.stamp(path)
-    if type(path)~='string' or path=='' then return nil end
-    local info=require('libs/libkoreader-lfs').attributes(path)
+function M.stamp_info(info)
     if info and info.mode=='file' then
         -- Keep inode and file size exact across the worker's JSON boundary.
         return ('%.0f:%.0f:%.0f:%.0f:%.0f'):format(info.dev,info.ino,info.size,info.modification,info.change)
     end
+end
+
+function M.stamp(path)
+    if type(path)~='string' or path=='' then return nil end
+    return M.stamp_info(require('libs/libkoreader-lfs').attributes(path))
 end
 
 -- KOReader touches the EPUB access time after opening it. That changes ctime

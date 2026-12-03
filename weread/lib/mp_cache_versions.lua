@@ -34,14 +34,18 @@ local function selector(parent)
     if not name_ok(name) then return nil end
     return {path=path,info=info,raw=raw,name=name}
 end
-function M.valid(path,key)
+local function verified_info(path,key)
     local epub=path:match('%.epub$')~=nil
     local info=lfs().symlinkattributes(path)
-    if not info or info.mode~='file' or info.size<1 or info.size>(epub and Epub.MAX_ARCHIVE or 4*1024*1024) then return false end
-    local file=io.open(path,'rb');if not file then return false end
+    if not info or info.mode~='file' or info.size<1 or info.size>(epub and Epub.MAX_ARCHIVE or 4*1024*1024) then return end
+    local file=io.open(path,'rb');if not file then return end
     local head=file:read(4096) or '';file:close()
-    if epub then return Epub.header(head,key,path:match('article%-([a-f0-9]+)%.epub$'))~=nil end
-    return head:find(Identity.marker(key),1,true)~=nil
+    if epub then
+        if Epub.header(head,key,path:match('article%-([a-f0-9]+)%.epub$')) then return info end
+    elseif head:find(Identity.marker(key),1,true) then return info end
+end
+function M.valid(path,key)
+    return verified_info(path,key)~=nil
 end
 local function managed_name(parent,path)
     if not parent or type(path)~='string' or path:sub(1,#parent+1)~=parent..'/' then return end
@@ -58,8 +62,9 @@ function M.resolve(root,key)
     if not state then return nil,'invalid' end
     if not state.name then return nil,'none' end
     local path=parent..'/'..state.name
-    if not M.valid(path,key) then return nil,'invalid' end
-    return path,'current'
+    local info=verified_info(path,key)
+    if not info then return nil,'invalid' end
+    return path,'current',info
 end
 function M.capture(root,key)
     local parent=directory(root,key);if not parent then return nil end

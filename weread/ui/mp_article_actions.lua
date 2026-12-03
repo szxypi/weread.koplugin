@@ -147,6 +147,22 @@ end
 function M.saved_versions(host,book,article,options)
     return independent_history(host,book,article,scope(host,book),options)
 end
+
+function M.open_catalog_offline(host,book,article,options)
+    Open.cancel(host,options.view)
+    local receipt=options.receipt
+    local ok,saved=pcall(source,host,book,article,true)
+    if ok and saved and (not receipt or saved.path==receipt.path and Open.stamp(saved.path)==receipt.stamp) then
+        return require('weread.ui.mp_record_recovery').open(host,book,article,saved.path)
+    end
+    options.on_unavailable=function()
+        if receipt then failed(host)
+        else host:showOffline(_('Download article and read')) end
+        return false
+    end
+    return M.saved_versions(host,book,article,options)
+end
+
 function M.refresh(host,book,article)
     local ok,saved=pcall(source,host,book,article)
     if not ok or not saved then failed(host);return false end

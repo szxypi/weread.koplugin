@@ -409,6 +409,126 @@ if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     assert(os.rename(moved,unavailable) and network[0]==0)
     print('PASS: Home offers same-article saved versions for a missing, unreadable, or replaced last copy and only resumes an explicit version with its original page and bookmark')
 
+    do
+        local items_per_page=G_reader_settings:readSetting('items_per_page')
+        G_reader_settings:saveSetting('items_per_page',2)
+        local function catalog_row()
+            FM:showFiles(home)
+            shelf=assert(FM.instance.weread)
+            shelf.isNetworkLinkAvailable=Common.isNetworkLinkAvailable
+            local channel=assert(shelf.settings:get_book(recovery_id))
+            local catalog=assert(shelf:showMPArticleList(channel,{
+                {title='合成目录第一篇',reviewId='catalog-recovery-filler-one'},
+                {title='合成目录第二篇',reviewId='catalog-recovery-filler-two'},
+                recovery_article,
+                {title='合成目录第四篇',reviewId='catalog-recovery-filler-four'},
+            }))
+            catalog:onLeftButtonTap()
+            catalog._shelf_popup.buttons[3][1].callback()
+            local find=assert(catalog._shelf_popup)
+            find:setInputText('合成')
+            find.buttons[1][3].callback()
+            local target=assert(catalog.item_table[3])
+            assert(target.text==recovery_article.title)
+            catalog.itemnumber=3
+            catalog:onGotoPage(catalog:getPageNumber(3))
+            catalog.itemnumber=nil
+            assert(catalog.page>1 and target.idx==3 and catalog:getFocusItem().idx==target.idx)
+            return catalog,target
+        end
+        local function catalog_versions(catalog,target)
+            catalog:onMenuSelect(target)
+            pump(function() return not shelf._cached_chapter_open end)
+            local top=UI:getTopmostVisibleWidget()
+            local versions_menu=assert(shelf._mp_versions_menu,'catalog row did not offer saved versions: '..tostring(top and top.text))
+            assert(catalog._shelf_popup==versions_menu and #versions_menu.item_table==2 and not Reader.instance,
+                'catalog recovery included another article or tried to select a copy')
+            return versions_menu,versions_menu.item_table[2]
+        end
+        write(selector,selector_contents)
+        local catalog,target=catalog_row()
+        catalog:onMenuSelect(target)
+        pump(function() return Reader.instance and Reader.instance.document.file==unavailable end)
+        assert(not shelf._mp_versions_menu,'valid current copy asked for a version pick')
+        Reader.instance:onClose(false)
+        assert(os.rename(unavailable,moved))
+        catalog,target=catalog_row()
+        local last_read=assert(Store.recent(shelf.library_db,account))
+        local page,focus,subtitle=catalog.page,catalog:getFocusItem().idx,catalog.subtitle
+        local saved,entry=catalog_versions(catalog,target)
+        assert(read(selector)==selector_contents)
+        UI:close(saved);entry.callback()
+        assert(shelf._mp_article_list_view==catalog and catalog.page==page and catalog:getFocusItem().idx==focus
+            and catalog.subtitle==subtitle and not Reader.instance and not catalog._shelf_popup
+            and Store.recent(shelf.library_db,account).stamp==last_read.stamp,'dismissal changed catalog or latest read receipt')
+        assert(os.rename(moved,unavailable))
+
+        catalog,target=catalog_row()
+        assert(os.rename(unavailable,moved));write(unavailable,read(moved))
+        catalog:onMenuSelect(target)
+        assert(shelf._cached_chapter_open,'historical verification blocked the catalog thread')
+        catalog:onFirstPage();catalog:onGotoPage(page)
+        assert(not shelf._cached_chapter_open and not shelf._mp_versions_menu and not Reader.instance,
+            'returning to an old page revived its scan')
+        local _,retired=catalog_versions(catalog,target)
+        catalog:onFirstPage();catalog:onGotoPage(page);retired.callback()
+        assert(not Reader.instance and not catalog._shelf_popup,'returning to an old page reactivated its picker')
+        catalog:onMenuSelect(target)
+        assert(shelf._cached_chapter_open)
+        catalog:onMenuSelect(catalog.item_table[4])
+        local offline_notice=assert(UI:getTopmostVisibleWidget())
+        assert(not shelf._cached_chapter_open and not shelf._mp_versions_menu and not shelf.mp_download_job and not Reader.instance
+            and offline_notice.text:find(tr('No network connection. Please connect Wi-Fi and try again.'),1,true),
+            'a catalog article with no download tried to open or connect offline')
+        UI:close(offline_notice)
+        catalog:onFirstPage()
+        shelf.isNetworkLinkAvailable=function() return true end
+        local download,handed_off=shelf.downloadMPArticleAndRead
+        shelf.downloadMPArticleAndRead=function(_self,_book,article,options)
+            handed_off=article.reviewId=='catalog-recovery-filler-one' and options.source==catalog
+        end
+        catalog:onMenuSelect(catalog.item_table[1])
+        shelf.isNetworkLinkAvailable=Common.isNetworkLinkAvailable
+        shelf.downloadMPArticleAndRead=download
+        assert(handed_off and not shelf._cached_chapter_open,'connected catalog did not keep its download action')
+        assert(os.rename(moved,unavailable))
+        write(unavailable,original_body:sub(1,#original_body-16))
+        catalog,target=catalog_row()
+        saved,entry=catalog_versions(catalog,target)
+        shelf.library_db.accountKey=function() return 'another-account' end
+        entry.callback()
+        assert(not Reader.instance,'changed account opened an unrelated saved version')
+        shelf.library_db.accountKey=key_reader
+        UI:close(saved)
+
+        saved,entry=catalog_versions(catalog,target)
+        local previous_file=damaged.path..'.catalog-original'
+        local close_catalog=shelf.closeWeReadUI
+        shelf.closeWeReadUI=function(self)
+            self.closeWeReadUI=close_catalog
+            close_catalog(self)
+            assert(os.rename(damaged.path,previous_file))
+            write(damaged.path,read(previous_file))
+        end
+        saved:onMenuSelect(entry)
+        local notice=assert(UI:getTopmostVisibleWidget())
+        local restored=assert(shelf._mp_article_list_view,'late refusal lost the article catalog')
+        assert(not Reader.instance and restored~=catalog and restored.page==page and restored:getFocusItem().idx==focus
+            and restored.subtitle==subtitle and notice.text==tr('The saved article changed or is unavailable. Reopen its article list and try again.')
+            and Store.recent(shelf.library_db,account).stamp==last_read.stamp,'a late replacement disturbed the catalog or receipt')
+        UI:close(notice)
+        assert(os.rename(previous_file,damaged.path))
+        saved,entry=catalog_versions(restored,restored.item_table[focus])
+        saved:onMenuSelect(entry)
+        expect_location(damaged):onClose(false)
+        assert(read(selector)==selector_contents and Store.recent(shelf.library_db,account).path==damaged.path and network[0]==0)
+        write(unavailable,original_body)
+        write(selector,'truncated selector')
+        if items_per_page then G_reader_settings:saveSetting('items_per_page',items_per_page)
+        else G_reader_settings:delSetting('items_per_page') end
+        print('PASS: offline catalog rows preserve filters and page, refuse replaced or cross-account copies, and open only the explicitly selected saved version')
+    end
+
     local versions_menu,entry=open_saved_versions(3)
     local original_account_key=shelf.library_db.accountKey
     shelf.library_db.accountKey=function() return 'another-account' end

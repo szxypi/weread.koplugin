@@ -2561,7 +2561,7 @@ function M:cacheMPArticles(book_id, articles, options)
     self.settings:flush()
 end
 
-function M:showMPArticleList(book, articles, reader)
+function M:showMPArticleList(book, articles, reader, restore)
     if self.cancelWebRenewal then self:cancelWebRenewal() end
     if self.cancelMPArticleCatalog then self:cancelMPArticleCatalog() end
     local previous=self._mp_article_list_view;self._mp_article_list_view=nil
@@ -2573,17 +2573,31 @@ function M:showMPArticleList(book, articles, reader)
     local owner_document=self.ui and self.ui.document
     local owner_session=self._reader_session_gen
     local Popup=require('weread.ui.shelf_popup')
+    local Open=not reader and require('weread.ui.cached_chapter_open')
     local title_filter=require('weread.ui.chapter_search').title_filter(articles)
     local saved=not reader and ReadAccess.load_cached_book(self.settings,book.book_id or book.bookId)
     local latest_only=saved and saved.mp_latest_only
     local menu
-    local downloaded_only,query,matches=reader~=nil,'',nil
-    local positions={[false]={},[true]={}}
+    local downloaded_only=reader~=nil or restore and restore.downloaded_only or false
+    local query=restore and restore.query or ''
+    local matches=query~='' and title_filter(query) or nil
+    local positions=restore and restore.positions or {[false]={},[true]={}}
+    local page_revision=0
     local function current()
         return menu and self._mp_article_list_view==menu and owner_account==(self.library_db and self.library_db:accountKey())
             and owner_library==self.library_db and owner_settings==self.settings and owner_auth_epoch==self.settings:get('auth_epoch',0)
             and owner_epoch==(self.discovery_epoch or 0) and owner_document==(self.ui and self.ui.document)
             and owner_session==self._reader_session_gen and (not reader or reader.current())
+    end
+    local function article_position()
+        local focus=menu:getFocusItem()
+        return {first=menu:getFirstVisibleItemIndex(),focus=focus and focus.entry and focus.idx}
+    end
+    local function subtitle()
+        local labels={}
+        if downloaded_only then labels[#labels+1]=_('Only downloaded articles') end
+        if query~='' then labels[#labels+1]=T(_('Search: %1'),query) end
+        return table.concat(labels,' · ')
     end
     local actions = reader and {} or {{
         text = _("Article cache and versions"),
@@ -2620,18 +2634,20 @@ function M:showMPArticleList(book, articles, reader)
         end
         for index=1,#(matches or articles) do
             local article=articles[matches and matches[index] or index]
-            local cached_path,cache_reason
+            local cached_path,cache_reason,cache_info
             local proof=reader and reader.saved[article]
             if reader then
                 cached_path,cache_reason=proof.path,proof.reason
             else
-                cached_path,cache_reason=Content.mp_article_cached_path(self.settings,book,article)
+                cached_path,cache_reason,cache_info=Content.mp_article_cached_path(self.settings,book,article)
             end
             if cached_path or not downloaded_only then
                 local title=type(article.title)=="string" and article.title~="" and article.title or _("Article")
                 local date=tonumber(article.createTime)
                 local date_str=date and date>0 and date<=4102444800 and os.date("%Y-%m-%d",date) or ""
                 local active=reader and reader.active==article
+                local row_index=#items+1
+                local receipt=not reader and cached_path and {path=cached_path,stamp=Open.stamp_info(cache_info)} or nil
                 local row = {
                     text = title,
                     post_text = date_str,
@@ -2642,6 +2658,18 @@ function M:showMPArticleList(book, articles, reader)
                         if not current() or menu.item_table~=items then return end
                         if reader then
                             reader.open(proof,menu)
+                        elseif not require('weread.lib.network_link').available(self) then
+                            if menu._shelf_popup or self.busy_message or menu.page~=menu:getPageNumber(row_index) then return end
+                            local page,revision=menu.page,page_revision
+                            local browse={downloaded_only=downloaded_only,query=query,positions=positions,position=article_position()}
+                            return require('weread.ui.mp_article_actions').open_catalog_offline(self,book,article,{
+                                view=menu,receipt=receipt,
+                                context_valid=function(closed)
+                                    if closed then return not self._mp_article_list_view and self.discovery_epoch==owner_epoch+1 end
+                                    return current() and menu.item_table==items and menu.page==page and page_revision==revision
+                                end,
+                                on_closed_failure=function() self:showMPArticleList(book,articles,nil,browse) end,
+                            })
                         elseif cached_path then
                             local path=Content.mp_article_cached_path(self.settings,book,article)
                             if path then require('weread.ui.mp_record_recovery').open(self,book,article,path)
@@ -2674,7 +2702,7 @@ function M:showMPArticleList(book, articles, reader)
     end
     local items,active_index=build_items()
     menu=self:showList(book.title or _('Public Account'),items,_('No articles.'),{
-        left_icon='appbar.settings',subtitle=reader and _('Only downloaded articles') or nil,
+        left_icon='appbar.settings',subtitle=(reader or restore) and subtitle() or nil,
     })
     self._mp_article_list_view=menu
     if menu then
@@ -2696,12 +2724,15 @@ function M:showMPArticleList(book, articles, reader)
             menu:switchItemTable(nil,build_items(),position and (position.focus or position.first),nil,menu.subtitle)
             menu.itemnumber=nil
         end
-        local function article_position()
-            local focus=menu:getFocusItem()
-            return {first=menu:getFirstVisibleItemIndex(),focus=focus and focus.entry and focus.idx}
+        if restore and restore.position then
+            local position=restore.position
+            menu.itemnumber=position.focus
+            menu:switchItemTable(nil,nil,position.focus or position.first)
+            menu.itemnumber=nil
         end
         local function apply_filters(downloads,text)
             if downloads==downloaded_only and text==query then return end
+            if Open then Open.cancel(self,menu) end
             positions[downloaded_only][query=='' and 'all' or 'search']=article_position()
             if text~=query then
                 positions[false].search,positions[true].search=nil,nil
@@ -2710,10 +2741,7 @@ function M:showMPArticleList(book, articles, reader)
             end
             downloaded_only=downloads
             local position=positions[downloaded_only][query=='' and 'all' or 'search']
-            local subtitle={}
-            if downloaded_only then subtitle[#subtitle+1]=_('Only downloaded articles') end
-            if query~='' then subtitle[#subtitle+1]=T(_('Search: %1'),query) end
-            menu.subtitle=table.concat(subtitle,' · ')
+            menu.subtitle=subtitle()
             refresh_items(position)
         end
         local function find_titles()
@@ -2769,10 +2797,22 @@ function M:showMPArticleList(book, articles, reader)
             Popup.show(menu,dialog)
             return true
         end
+        if Open then
+            local goto_page=menu.onGotoPage
+            menu.onGotoPage=function(instance,page,...)
+                if instance.page~=page then
+                    page_revision=page_revision+1
+                    Open.cancel(self,instance)
+                    if instance._shelf_popup and instance._shelf_popup==self._mp_versions_menu then Popup.close(instance) end
+                end
+                return goto_page(instance,page,...)
+            end
+        end
         local on_close=menu.onCloseWidget
         menu.onCloseWidget=function(instance,...)
             if self._mp_article_list_view==instance then self._mp_article_list_view=nil end
             instance._shelf_closed=true
+            if Open then Open.cancel(self,instance) end
             Popup.close(instance)
             local catalog=self.mp_catalog_job
             if catalog and catalog.owner.source==instance then self:cancelMPArticleCatalog() end
