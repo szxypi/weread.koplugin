@@ -9,9 +9,12 @@ local Query=require('weread.lib.search_query')
 local Saved=require('weread.ui.mp_reader_saved')
 local Open=require('weread.ui.cached_chapter_open')
 local Popup=require('weread.ui.shelf_popup')
-local _=require('weread.lib.plugin_util').tr
+local Util=require('weread.lib.plugin_util')
+local _,T=Util.tr,Util.T
 local M={}
 local SEARCH_RESULTS_PER_BATCH=60
+local ARTICLE_BODIES_PER_BATCH=12
+local ARTICLE_CANDIDATES_PER_BATCH=120
 
 local function title(value)
     if Text.valid(value,4096) then return value end
@@ -36,6 +39,13 @@ local function inspect(host,account,id,registered,first,wanted,query)
         if wanted and (copy.path~=wanted.path or copy.stamp~=wanted.stamp) then return end
         copy.exact=wanted and wanted.exact or nil
         seen[key]=true
+        if query and query.read_body then
+            query.copies=query.copies+1
+            local text=query.read_body(copy,Open.stamp)
+            if text==nil then return end
+            query.checked=query.checked+1
+            if not Search.matches({title=text},query.needle,query.terms,query.normalize) then return end
+        end
         articles[#articles+1]={copy=copy,article={reviewId=article.reviewId,originalId=article.originalId,
             bookId=article.bookId,title=title(article.title),createTime=tonumber(article.createTime)}}
         return first or wanted or query and #articles>=query.limit
@@ -54,7 +64,8 @@ local function inspect(host,account,id,registered,first,wanted,query)
         local candidates={}
         walk(function(article,allow_legacy,key)
             if key and (not query.after or key>query.after)
-                and Search.matches({title=title(article.title) or _('Article'),author=label},query.needle,query.terms,query.normalize) then
+                and (query.read_body or Search.matches({title=title(article.title) or _('Article'),author=label},
+                    query.needle,query.terms,query.normalize)) then
                 candidates[#candidates+1]={article=article,allow_legacy=allow_legacy,key=key,order=#candidates+1}
             end
         end)
@@ -62,8 +73,30 @@ local function inspect(host,account,id,registered,first,wanted,query)
         table.sort(candidates,function(a,b)
             return a.key<b.key or a.key==b.key and a.order<b.order
         end)
-        for _,candidate in ipairs(candidates) do
-            if verify(candidate.article,candidate.allow_legacy,candidate.key) then break end
+        if query.read_body then
+            local previous,tried
+            for _,candidate in ipairs(candidates) do
+                local key=candidate.key
+                if key~=previous then
+                    if query.copies==ARTICLE_BODIES_PER_BATCH or query.visited==ARTICLE_CANDIDATES_PER_BATCH then
+                        query.more=query.cursor
+                        break
+                    end
+                    query.visited=query.visited+1
+                    query.cursor={id=id,key=key}
+                    previous,tried=key,{}
+                end
+                -- Try at most one catalog and one registered row per identity.
+                local allow_legacy=candidate.allow_legacy
+                if not seen[key] and not tried[allow_legacy] then
+                    tried[allow_legacy]=true
+                    verify(candidate.article,allow_legacy,key)
+                end
+            end
+        else
+            for _,candidate in ipairs(candidates) do
+                if verify(candidate.article,candidate.allow_legacy,candidate.key) then break end
+            end
         end
     else
         walk(verify)
@@ -104,7 +137,7 @@ local function groups(host,account)
     return {entries=entries,resume=resume}
 end
 
-local function search(host,account,keyword,cursor)
+local function search(host,account,keyword,cursor,body)
     local registered=Downloads.candidates(host.library_db,account)
     if not registered then return end
     local ids={}
@@ -114,6 +147,10 @@ local function search(host,account,keyword,cursor)
     table.sort(ids)
     local needle=Search.prepare(keyword)
     local query={needle=needle,terms=Search.terms(needle),normalize=Search.cached_fold()}
+    if body then
+        query.read_body=require('weread.lib.mp_article_text').read
+        query.visited,query.copies,query.checked=0,0,0
+    end
     local matches={}
     for _,id in ipairs(ids) do
         query.after=cursor and id==cursor.id and cursor.key or nil
@@ -126,8 +163,9 @@ local function search(host,account,keyword,cursor)
             end
             matches[#matches+1]={id=id,label=result.book.title,title=row.article.title,proof=row.copy}
         end
+        if query.more then break end
     end
-    return {matches=matches}
+    return {matches=matches,after=query.more,checked=query.checked,skipped=body and query.copies-query.checked or nil}
 end
 
 local function changed(host)
@@ -168,35 +206,44 @@ end
 
 local function add_search(host,chooser,picker_current,run_search,open_verified,export_verified)
     local prompt, find
-    local last_query=''
+    local last_query,last_body='',false
     local function current(source)
         return picker_current() and (source==chooser or Popup.current(chooser,source))
     end
-    local function show_results(keyword,cursors,batch,result)
+    local function show_results(keyword,cursors,batch,result,body)
         local menu
         cursors[batch+1]=result.after
         local function ready() return current(menu) end
         local items={}
         if batch>1 then
-            items[1]={text=_('Previous results'),callback=function() find(menu,keyword,cursors,batch-1) end}
+            items[1]={text=_('Previous results'),callback=function() find(menu,keyword,cursors,batch-1,body) end}
         end
-        if #result.matches==0 then items[#items+1]={text=_('No matching articles.'),select_enabled=false} end
+        if body then
+            items[#items+1]={text=T(_('Article bodies searched: %1. Copies skipped: %2.'),result.checked,result.skipped),
+                select_enabled=false}
+        end
+        if #result.matches==0 then
+            items[#items+1]={text=_(body and 'No matching articles in this batch.' or 'No matching articles.'),
+                select_enabled=false}
+        end
         for _,match in ipairs(result.matches) do
             items[#items+1]={text=match.title or _('Article'),mandatory=match.label,callback=function()
                 open_verified(match.id,match.proof,menu,ready)
             end,export=function() export_verified(match.id,match.proof,menu,ready) end}
         end
         if result.after then
-            items[#items+1]={text=_('More results'),callback=function() find(menu,keyword,cursors,batch+1) end}
+            items[#items+1]={text=_(body and 'Continue searching article text' or 'More results'),
+                callback=function() find(menu,keyword,cursors,batch+1,body) end}
         end
-        menu=host:showList(_('Search results'),items,nil,{left_icon='appbar.search',subtitle=keyword})
+        local subtitle=body and T(_('Article text: %1'),keyword) or keyword
+        menu=host:showList(_('Search results'),items,nil,{left_icon='appbar.search',subtitle=subtitle})
         if not menu then return end
         menu.onMenuHold=function(_,row)
             if row and row.export then row.export() end
             return true
         end
         watch_page(host,menu)
-        menu.onLeftButtonTap=function() return prompt(menu,keyword) end
+        menu.onLeftButtonTap=function() return prompt(menu,keyword,body) end
         local closed=menu.onCloseWidget
         menu.onCloseWidget=function(widget,...)
             widget._shelf_closed=true
@@ -205,26 +252,26 @@ local function add_search(host,chooser,picker_current,run_search,open_verified,e
         end
         Popup.show(chooser,menu,function() end)
     end
-    find=function(source,keyword,cursors,batch)
+    find=function(source,keyword,cursors,batch,body)
         local ready=page_scope(source,function() return current(source) and not source._shelf_popup end)
         if not ready() or host.busy_message then return end
-        return run_search(source,ready,keyword,cursors[batch],function(result)
+        return run_search(source,ready,keyword,cursors[batch],body,function(result)
             if not result then return host:showInfo(_('Could not check downloaded articles. Try again.')) end
-            last_query=keyword
-            show_results(keyword,cursors,batch,result)
+            last_query,last_body=keyword,body
+            show_results(keyword,cursors,batch,result,body)
         end)
     end
-    prompt=function(source,keyword)
+    prompt=function(source,keyword,body)
         if not current(source) or source._shelf_popup or host.busy_message then return true end
         Open.cancel(host,source)
         local page_current=page_scope(source,function() return current(source) end)
         local dialog
-        local function submit()
+        local function submit(search_body)
             if not page_current() or not Popup.current(source,dialog) then return end
             local query=Query.trim(dialog:getInputText())
-            if #query>1024 then host:showInfo(_('Search text is too long.'));return end
+            if not Text.valid(query,1024,true) then host:showInfo(_('Search text is too long or invalid.'));return end
             Popup.close(source)
-            if query~='' then find(source,query,{},1) end
+            if query~='' then find(source,query,{},1,search_body) end
         end
         dialog=require('ui/widget/inputdialog'):new{
             title=_('Find downloaded articles'),input=keyword,input_type='text',
@@ -232,13 +279,13 @@ local function add_search(host,chooser,picker_current,run_search,open_verified,e
                 {text=_('Cancel'),id='close',callback=function()
                     if Popup.current(source,dialog) then Popup.close(source) end
                 end},
-                {text=_('Search'),is_enter_default=true,callback=submit},
-            }},
+                {text=_('Search'),is_enter_default=not body,callback=function() submit(false) end},
+            },{{text=_('Search article text'),is_enter_default=body,callback=function() submit(true) end}}},
         }
         Popup.show(source,dialog,function(widget) host:showInputDialog(widget) end)
         return true
     end
-    chooser.onLeftButtonTap=function() return prompt(chooser,last_query) end
+    chooser.onLeftButtonTap=function() return prompt(chooser,last_query,last_body) end
 end
 
 function M.open(host,view,current)
@@ -342,8 +389,8 @@ function M.open(host,view,current)
             Open.cancel(host,widget);Popup.close(widget)
             if closed then return closed(widget,...) end
         end
-        add_search(host,chooser,picker_current,function(source,ready,keyword,cursor,done)
-            return scan(source,ready,function() return search(host,account,keyword,cursor) end,done)
+        add_search(host,chooser,picker_current,function(source,ready,keyword,cursor,body,done)
+            return scan(source,ready,function() return search(host,account,keyword,cursor,body) end,done)
         end,open_verified,export_verified)
         Popup.show(view,chooser,function() end)
     end)

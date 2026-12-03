@@ -33,6 +33,11 @@ expect(html:find('href="#mp-42"',1,true) and html:find('href="https://example.te
 expect(not html:find('javascript',1,true) and not html:find('file:',1,true) and not html:find('user@',1,true),'unsafe link survived')
 html=convert('<a href="https://example.test">root</a>')
 expect(html=='<a href="https://example.test">root</a>','HTTPS root URL was lost')
+local text=Export.body_text('<html><head><title>Skip heading metadata</title></head><body>'
+    ..'<p data-copy="Ignore attribute">中文<em>正文</em> &amp; word</p><p>next<br>line</p>'
+    ..'<!-- Skip comment --><script>Skip script</script><style>Skip style</style>'
+    ..'<template>Skip template</template><img alt="Ignore image metadata"></body></html>',decode)
+expect(text==' 中文正文 & word next line ','body search retained markup or lost inline text')
 for _,bad in ipairs({'fragment','<body>no close','<body></body><body>twice</body>','<body><p a="unterminated></p></body>',
     '<body><img src="a" SRC="b"></body>','<body>\0</body>','<body>&#0;</body>','<body><img alt="&#0;"/></body>',
     '<body>\255</body>','<body>\239\191\190</body>','<body>\239\191\191</body>','<body><script>no close</body>'}) do rejected(bad) end

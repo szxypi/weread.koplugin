@@ -42,6 +42,9 @@ local tags={p='p',div='div',section='div',article='div',figure='div',figcaption=
 local void={br=true,hr=true,img=true,meta=true,link=true,input=true,source=true,area=true,base=true,wbr=true,col=true,embed=true}
 local skip={script=true,style=true,iframe=true,object=true,embed=true,svg=true,math=true,template=true,
     audio=true,video=true,noscript=true}
+local breaks={p=true,div=true,section=true,article=true,figure=true,figcaption=true,
+    h1=true,h2=true,h3=true,h4=true,h5=true,h6=true,ul=true,ol=true,li=true,dl=true,dt=true,dd=true,
+    blockquote=true,pre=true,table=true,tr=true,td=true,th=true,caption=true,br=true,hr=true}
 local function tag_end(html,start)
     local quote
     for at=start+1,#html do
@@ -79,9 +82,7 @@ local function attributes(raw,decode)
     end
     return result
 end
--- Normalize saved HTML into well-formed passive XHTML. Only saved bitmap
--- resources and explicit HTTPS/fragment links survive; no CSS/JS/URL fetches.
-function M.convert(html,resolve,decode,missing_label)
+local function convert(html,resolve,decode,missing_label,plain)
     if not valid_text(html,M.MAX_HTML) then fail('invalid_html') end
     local out,stack,ids={}, {},{}
     local lower,at,body,closed,seen,nodes,bytes,missing=html:lower(),1,false,false,false,0,0,0
@@ -97,7 +98,7 @@ function M.convert(html,resolve,decode,missing_label)
         if body then
             local text=decode(html:sub(at,start and start-1 or #html))
             if not valid_text(text,M.MAX_HTML) then fail('invalid_html') end
-            emit(escaped(text))
+            emit(plain and text or escaped(text))
         end
         if not start then break end
         if html:sub(start,start+3)=='<!--' then
@@ -115,6 +116,8 @@ function M.convert(html,resolve,decode,missing_label)
                     if skip[name] and closing~='/' and not void[name] and not raw:match('/%s*$') then
                         local ending=lower:find('</'..name..'%s*>',at)
                         if not ending then fail('invalid_html') end;at=tag_end(html,ending)+1
+                    elseif plain then
+                        if breaks[name] then emit(' ') end
                     elseif not skip[name] and tags[name] then
                         if closing=='/' then
                             for index=#stack,1,-1 do if stack[index].name==name then pop(index);break end end
@@ -160,6 +163,17 @@ function M.convert(html,resolve,decode,missing_label)
     end
     if not seen or not closed or #stack>0 then fail('invalid_html') end
     return table.concat(out),missing
+end
+
+-- Normalize saved HTML into well-formed passive XHTML. Only saved bitmap
+-- resources and explicit HTTPS/fragment links survive; no CSS/JS/URL fetches.
+function M.convert(html,resolve,decode,missing_label)
+    return convert(html,resolve,decode,missing_label)
+end
+
+function M.body_text(html,decode)
+    local text=convert(html,nil,decode,nil,true)
+    return (text:gsub('%s+',' '))
 end
 local function checked_file(path,identity,limit)
     local lfs=require('libs/libkoreader-lfs')

@@ -410,16 +410,18 @@ local function switch_account(vid)
     shelf.settings:set('cookies',{})
     assert(shelf.settings:flush())
 end
-local function start_search(source,keyword)
+local function start_search(source,keyword,body)
     UI:forceRePaint()
     assert(source:onLeftButtonTap())
     local query_dialog=assert(source._shelf_popup)
     assert(query_dialog.title==tr('Find downloaded articles'))
     query_dialog:setInputText(keyword)
-    query_dialog.buttons[1][2].callback()
+    local button=body and query_dialog.buttons[2][1] or query_dialog.buttons[1][2]
+    if body then assert(button.text==tr('Search article text')) end
+    button.callback()
 end
-local function article_search(groups,keyword,source)
-    start_search(source or groups,keyword)
+local function article_search(groups,keyword,source,body)
+    start_search(source or groups,keyword,body)
     pump(function() return not shelf._cached_chapter_open end)
     local results=assert(groups._shelf_popup)
     assert(results.title==tr('Search results'))
@@ -494,13 +496,87 @@ UI:close(results)
 focus=groups:getFocusItem()
 assert(view._shelf_popup==groups and not groups._shelf_popup and (focus and focus.idx)==focused_index)
 
+do
+    local rows,body_results=article_search(groups,'SYNTHETIC IMPORTED ARTICLE',nil,true)
+    assert(rows[2].text==imported_article.title and #rows==2,'offline body text did not find its registered HTML')
+    assert(os.rename(imported_path,imported_path..'.body-search-missing'))
+    body_results:onMenuSelect(rows[2])
+    pump(function() return not shelf._cached_chapter_open end)
+    assert(groups._shelf_popup==body_results and not Reader.instance and UI:getTopmostVisibleWidget().text
+        ==tr('The saved article changed or is unavailable. Reopen its article list and try again.'))
+    UI:close(UI:getTopmostVisibleWidget())
+    assert(os.rename(imported_path..'.body-search-missing',imported_path))
+    UI:close(body_results)
+    rows,body_results=article_search(groups,'SYNTHETIC OTHER PUBLIC ACCOUNT',nil,true)
+    assert(rows[2].text==tr('No matching articles in this batch.') and #rows==2,'body search exposed another account')
+    UI:close(body_results)
+end
 local bulk={book_id='MP_WXS_990085',title='分页公众号'}
 bulk.cache_dir=Content.book_resolved_dir(shelf.settings,bulk.book_id,bulk)
 local registry=require('weread.lib.mp_saved_article_store')
-for index=1,61 do
-    local article={bookId=bulk.book_id,reviewId='batch-'..index,title='原生结果批次 '..index}
-    save(bulk,article,'SYNTHETIC BATCH ARTICLE')
+local bulk_articles,bulk_candidates,bulk_catalog={},{},{}
+for index=1,196 do
+    local article={bookId=bulk.book_id,reviewId='batch-'..index}
+    bulk_candidates[index]={article=article,key=assert(Identity.key(bulk,article))}
+end
+table.sort(bulk_candidates,function(left,right) return left.key<right.key end)
+for index,entry in ipairs(bulk_candidates) do
+    bulk_catalog[index]=entry.article
+    if index<=135 then
+        entry.article.title='未下载的文章 '..index
+    else
+        entry.article.title='原生结果批次 '..index
+        bulk_articles[#bulk_articles+1]=entry
+    end
+end
+bulk.mp_articles=bulk_catalog
+bulk._library_account_key=shelf.library_db:accountKey()
+local books=shelf.settings:get('books',{})
+books[bulk.book_id]=bulk
+shelf.settings:set('books',books)
+assert(shelf.settings:flush())
+for index,entry in ipairs(bulk_articles) do
+    local article=entry.article
+    local content=index==#bulk_articles and '正文独有<em>词汇</em> &amp; Needle' or 'SYNTHETIC BATCH ARTICLE'
+    local path=save(bulk,article,content)
+    if index==1 then
+        local file=assert(io.open(path,'rb'))
+        local raw=file:read('*a');file:close()
+        write(path,(raw:gsub('</body>','')))
+    end
     assert(registry.record(shelf.library_db,shelf.library_db:accountKey(),bulk,article,Identity.key(bulk,article)))
+end
+do
+    local keyword='正文独有词汇 & NEEDLE'
+    local rows,body_results=article_search(groups,keyword,nil,true)
+    assert(rows[2].text==tr('No matching articles in this batch.'),'fixture did not exercise an empty first batch')
+    local pages,skipped=0,0
+    while true do
+        pages=pages+1
+        assert(pages<=8,'article body search did not exhaust its continuation')
+        local summary=rows[pages==1 and 1 or 2].text
+        local checked,missing_count=summary:match('(%d+)%D+(%d+)')
+        assert(tonumber(checked)+tonumber(missing_count)<=12,'article body batch exceeded its bound')
+        skipped=skipped+tonumber(missing_count)
+        local more=rows[#rows]
+        if more.text~=tr('Continue searching article text') then
+            assert(rows[3].text==bulk_articles[#bulk_articles].article.title and #rows==3,
+                'body search lost the match beyond the first batch')
+            break
+        end
+        body_results:onGotoPage(body_results:getPageNumber(#rows))
+        body_results:onMenuSelect(more)
+        pump(function() return not shelf._cached_chapter_open end)
+        body_results=assert(groups._shelf_popup)
+        rows=body_results.item_table
+    end
+    assert(pages>=7 and skipped==1,'body search counted missing catalog results as skipped local copies')
+    body_results:onFirstPage()
+    body_results:onMenuSelect(rows[1])
+    pump(function() return not shelf._cached_chapter_open end)
+    body_results=assert(groups._shelf_popup)
+    assert(body_results.item_table[3].text==tr('No matching articles in this batch.'))
+    UI:close(body_results)
 end
 matches,results=article_search(groups,'分页 原生结果')
 assert(#matches==61 and matches[61].text==tr('More results'))
@@ -618,6 +694,11 @@ local proof=Epub.inspect(html_export,epub_info,imported_key)
 local staging=assert(require('weread.lib.notes_export_file').create(head.parent,'fixture','epub'))
 local written=Epub.write({path=html_export,info=epub_info,key=imported_key},staging,epub_nonce,proof.source_sha256)
 assert(written.ok and staging:accept(written.bytes) and os.rename(staging.path,epub_path) and versions.publish(head,epub_name))
+do
+    local rows,body_results=article_search(groups,'SYNTHETIC IMPORTED ARTICLE',nil,true)
+    assert(rows[2].text==imported_article.title,'body search did not read the generated EPUB article spine')
+    UI:close(body_results)
+end
 matches,results=article_search(groups,'已导入')
 assert(#matches==1 and matches[1].text==imported_article.title)
 local copied,copy_result=confirm_export(export_picker(results,matches[1]))
