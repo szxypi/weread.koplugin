@@ -64,7 +64,13 @@ return function(host,view,id,pump,press,evidence)
         end
         return menu
     end
+    local function dismiss_notices()
+        while UI:getTopmostVisibleWidget() and UI:getTopmostVisibleWidget()~=view do
+            UI:close(UI:getTopmostVisibleWidget())
+        end
+    end
     local function open(book)
+        dismiss_notices()
         UI:close(view)
         view=assert(host:showBookMenu(book))
         pump(function() return not host._book_detail_cache_status end)
