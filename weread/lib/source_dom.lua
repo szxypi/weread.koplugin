@@ -177,7 +177,7 @@ local function spine(opf, path)
     return index,total
 end
 
--- Resolve a combined EPUB chapter by its source identifier and its actual
+-- Resolve a downloaded EPUB chapter by its source identifier and its actual
 -- rendered spine member. Titles and the saved reading position are not IDs.
 function M.chapter_start(document,book_id,uid,expected,anchor)
     return protected(function()
@@ -191,15 +191,18 @@ function M.chapter_start(document,book_id,uid,expected,anchor)
         if expected and (type(expected.opf_hash)~='string'
             or require('weread.lib.crypto').sha256_hex(opf)~=expected.opf_hash
             or expected.file_id and identity.file_id~=expected.file_id) then fail('file_changed') end
+        local single=expected and expected.kind=='single'
         local source,count=opf:match('<dc:source>([^<]+)</dc:source>'),0
         for _ in opf:gmatch('<dc:source>') do count=count+1 end
-        if count~=1 or source~=require('weread.lib.protocol').reader_url(book_id) then fail('book_mismatch') end
+        if count~=1 or source~=require('weread.lib.protocol').reader_url(book_id,single and uid or nil) then fail('book_mismatch') end
+        local wanted=single and 'chapter' or 'chapter_'..uid
         local href,found=nil,0
         for raw in manifest_items(opf) do
             local item=attributes(raw)
-            if item.id=='chapter_'..uid then href=item.href;found=found+1 end
+            if item.id==wanted then href=item.href;found=found+1 end
         end
-        if found~=1 or type(href)~='string' or not href:match('^text/chapter%-%d+%.xhtml$') then
+        if found~=1 or type(href)~='string' or (single and href~='text/chapter.xhtml'
+            or not single and not href:match('^text/chapter%-%d+%.xhtml$')) then
             fail('chapter_unavailable')
         end
         local path='OEBPS/'..href

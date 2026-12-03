@@ -1,5 +1,6 @@
 -- Explicit, read-only coverage checks for WeRead EPUB downloads.
 local Archive=require('weread.lib.source_archive')
+local Access=require('weread.lib.read_access')
 local Claims=require('weread.lib.chapter_cache_claim')
 local Catalog=require('weread.lib.cached_catalog_snapshot')
 local Context=require('weread.lib.reader_context')
@@ -51,7 +52,7 @@ local function inspect(host,book,current)
     local rows,by_id=catalog_rows(catalog)
     local has_catalog=rows~=nil
     rows,by_id=rows or {},by_id or {}
-    local files,order,full_paths={},{},{}
+    local files,order,full_paths,copies={},{},{},{}
     local function file(path)
         if not epub(path) then return end
         if not files[path] then
@@ -78,7 +79,11 @@ local function inspect(host,book,current)
     local mappings=type(book.cached_chapters)=='table' and book.cached_chapters or {}
     for key,path in pairs(mappings) do
         local row=epub(path) and known(chapter_id(key))
-        if row then file(path).mapped[row.id]=true end
+        if row then
+            local entry=file(path)
+            entry.mapped[row.id]=true
+            entry.mapped_uid=entry.mapped_uid or row.id
+        end
     end
 
     local existing,uncertain_full=false,false
@@ -112,7 +117,14 @@ local function inspect(host,book,current)
                 and Archive.epub_container_readable(path)==true then
                 local checked=Archive.epub_chapters_readable(path,members)
                 for name,row in pairs(records) do
-                    if row and checked and checked[name]==true then row.status=2 end
+                    if row and row.status~=2 and checked and checked[name]==true then
+                        if not entry.copy then
+                            copies[#copies+1]={path=path,stamp=stamp,kind=proof.kind,file_id=proof.file_id,
+                                opf_hash=proof.opf_hash,mapped_uid=entry.mapped_uid}
+                            entry.copy=#copies
+                        end
+                        row.status,row.copy,row.member=2,entry.copy,name
+                    end
                 end
             end
         end
@@ -132,7 +144,8 @@ local function inspect(host,book,current)
         if uncertain_full and row.status==0 then row.status=1 end
         if row.status==2 then verified=verified+1 end
     end
-    return {rows=rows,verified=verified,catalog=has_catalog,source=reference,existing=existing}
+    return {rows=rows,verified=verified,catalog=has_catalog,source=reference,existing=existing,copies=copies,
+        book_id=Context.book_id(book),version=version}
 end
 
 local function native_digest(entry)
@@ -184,7 +197,7 @@ local function inspect_native(host,scope,id,wanted_version,current)
             row.title=row.title or display_title(entry.title)
             local status,receipt=cache.check_saved(host.settings,scope.vid,id,entry,current)
             if orders and not orders[index] then status=math.min(status,1) end
-            if status>row.status then row.status,row.receipt=status,receipt end
+            if status>row.status then row.status,row.receipt,row.entry=status,receipt,entry end
         end
     end
     if not orders then
@@ -196,17 +209,87 @@ local function inspect_native(host,scope,id,wanted_version,current)
     end
     for _,row in ipairs(rows) do
         if row.conflict then row.status=math.min(row.status,1) end
-        if row.status==2 then receipts[#receipts+1]=row.receipt end
-        row.receipt,row.digest,row.order,row.conflict=nil,nil,nil,nil
+        if row.status==2 then receipts[#receipts+1]=row.receipt
+        else row.receipt,row.entry=nil,nil end
+        row.digest,row.order,row.conflict=nil,nil,nil
     end
     if not current() then return end
     return {rows=rows,verified=#receipts,catalog=type(orders)=='table',receipts=receipts}
 end
 
-local function present(host,view,result,native)
+local function open_selected(host,view,menu,current,id,uid,fresh,verify)
+    if host._cached_chapter_open then return false end
+    local reader,settings,db=host.ui,host.settings,host.library_db
+    local doc=reader.document
+    local scope=settings:get_auth_scope()
+    local account=db and db:accountKey()
+    local epoch,session=host.discovery_epoch or 0,host._reader_session_gen
+    local position=require('weread.lib.source_context')
+    local function location()
+        return position.location(doc,reader.view and reader.view.view_mode)
+    end
+    local before=doc and location()
+    if doc and not before then return false end
+    local function same_account(active)
+        return (active.library_db and active.library_db:accountKey())==account
+            and (scope and active.settings:auth_scope_matches(scope) or not scope and not active.settings:get_auth_scope())
+    end
+    local function session_current()
+        return not host._weread_suspended and host.settings==settings and host.library_db==db and same_account(host)
+            and host.ui==reader and reader.document==doc and host._reader_session_gen==session
+            and (not doc or position.same_location(before,location()))
+    end
+    local page,items=menu.page,menu.item_table
+    local function active()
+        return session_current() and current() and Popup.current(view,menu) and menu.page==page and menu.item_table==items
+    end
+    local function changed(active_host)
+        active_host:showInfo(_('Could not check offline chapters. Reopen the book details and try again.'))
+    end
+    return Open.start(host,view,active,function()
+        if fresh() then return verify(active) end
+    end,function(target)
+        if not target or not fresh() then return changed(host) end
+        local function dispatch_guard(closed)
+            if not session_current() or (host.discovery_epoch or 0)~=epoch+(closed and 1 or 0)
+                or not closed and not active() then return false end
+            if fresh() then return true end
+            changed(host)
+            return false
+        end
+        local function opened(next_reader)
+            local next_host=next_reader.weread
+            if not next_host or next_host.ui~=next_reader or not same_account(next_host)
+                or not Open.active_file_stamp(next_host,target.path,target.stamp) then
+                if next_host then changed(next_host) end
+                return false
+            end
+            local document=next_reader.document
+            local point=require('weread.lib.source_dom').chapter_start(document,id,uid,target)
+            local geometry=require('weread.lib.reader_position')
+            if point and geometry.goto_xpointer(next_reader,point) then
+                local sync=next_host.progress_sync
+                local viewport=sync and sync.get_viewport_height and sync.get_viewport_height()
+                local frame=geometry.snapshot(document,next_reader.view and next_reader.view.view_mode,viewport)
+                if geometry.contains_anchor(document,frame,point) then return true end
+            end
+            changed(next_host)
+            return false
+        end
+        local wrap_open
+        if target.entry then
+            wrap_open=function(callback)
+                return require('weread.ui.native_home_resume').for_verified_open(target.path,target.entry,scope,callback,target.stamp)
+            end
+        end
+        return require('weread.lib.local_export').open_resume(host,target.path,opened,{dispatch_guard=dispatch_guard},wrap_open)
+    end)
+end
+
+local function present(host,view,result,native,open_choice)
     local status={ [0]=_(native and 'No saved E-Ink chapter' or 'No saved EPUB'), _('Could not verify'), _('Ready offline') }
     local count=#result.rows
-    local items={}
+    local items,menu={}
     if not result.catalog then
         items[#items+1]={text=_('No complete saved catalog. Only known local chapters were checked.'),select_enabled=false}
     end
@@ -217,14 +300,22 @@ local function present(host,view,result,native)
     else
         for index,row in ipairs(result.rows) do
             local title=row.title or T(_('Chapter ID %1'),row.id)
+            local ready=row.status==2
             items[#items+1]={text=result.catalog and index..'. '..title or title,
-                mandatory=status[row.status],select_enabled=false}
+                mandatory=status[row.status],select_enabled=ready,callback=ready and function() open_choice(menu,row) end or nil}
         end
     end
     local subtitle=result.catalog and T(_('%1 of %2 chapters verified'),result.verified,count)
         or T(_('%1 local chapters verified'),result.verified)
-    local menu=host:showList(_(native and 'Offline E-Ink chapter check' or 'Offline EPUB check'),items,nil,{subtitle=subtitle})
-    if menu then Popup.show(view,menu,function() end) end
+    menu=host:showList(_(native and 'Offline E-Ink chapter check' or 'Offline EPUB check'),items,nil,{subtitle=subtitle})
+    if menu then
+        local close=menu.onCloseWidget
+        menu.onCloseWidget=function(widget,...)
+            Open.cancel(host,view)
+            if close then return close(widget,...) end
+        end
+        Popup.show(view,menu,function() end)
+    end
 end
 
 function M.start(host,view,load,current)
@@ -242,7 +333,21 @@ function M.start(host,view,load,current)
         if not saved or not result or not Catalog.current(host,saved,result.source,Open.stamp) then
             return host:showInfo(_('Could not check offline chapters. Reopen the book details and try again.'))
         end
-        present(host,view,result)
+        present(host,view,result,false,function(menu,row)
+            local copy=result.copies[row.copy]
+            local function fresh()
+                local latest=book()
+                if not latest or Identity.version(latest.bookVersion)~=result.version
+                    or not Catalog.current(host,latest,result.source,Open.stamp) or Open.stamp(copy.path)~=copy.stamp then return false end
+                local mapped=copy.kind=='single' and row.id or copy.mapped_uid
+                return Access.is_cached_chapter(latest.cached_chapters,mapped,copy.path)
+                    or copy.kind=='combined' and (copy.path==latest.cached_full_book or copy.path==latest.cached_file)
+            end
+            return open_selected(host,view,menu,current,result.book_id,row.id,fresh,function()
+                local readable=Archive.epub_chapters_readable(copy.path,{row.member})
+                if readable and readable[row.member]==true then return copy end
+            end)
+        end)
     end,{message=_('Checking offline EPUB chapters…\nTap or press a key to cancel.')})
 end
 
@@ -261,7 +366,16 @@ function M.start_native(host,view,id,version,current)
         if not result or not cache.checked_saved_current(settings,scope.vid,id,result.receipts) then
             return host:showInfo(_('Could not check offline chapters. Reopen the book details and try again.'))
         end
-        present(host,view,result,true)
+        present(host,view,result,true,function(menu,row)
+            local function fresh() return cache.checked_saved_current(settings,scope.vid,id,{row.receipt}) end
+            return open_selected(host,view,menu,current,id,row.id,fresh,function(selected)
+                local status,verified=cache.check_saved(settings,scope.vid,id,row.entry,selected,true)
+                if status==2 then
+                    return {path=verified.path,stamp=verified.open_snapshot.archive,entry=verified.entry,
+                        kind='single',file_id=verified.entry.file_id,opf_hash=verified.opf_hash}
+                end
+            end)
+        end)
     end,{message=_('Checking offline E-Ink chapters…\nTap or press a key to cancel.')})
 end
 

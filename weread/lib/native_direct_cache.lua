@@ -1131,14 +1131,14 @@ local function verify_open(settings,account,lfs,book_dir,dir,entry,current,text_
     local file_info=mode(lfs,path)
     local digest=receipt_digest(lfs,dir,path,entry)
     if not digest then return nil end
-    local identity,_,text=archive_identity(path,entry.book_id,entry.chapter_uid,entry.book_version,entry.text_digest,text_limit)
+    local identity,opf,text=archive_identity(path,entry.book_id,entry.chapter_uid,entry.book_version,entry.text_digest,text_limit)
     if not identity or not same_file(file_info,mode(lfs,path)) or text_limit and type(text)~='string'
         or current()~=true or mode(lfs,dir..'/'..RETIRING) then return nil end
     if not read_only and not marker_present(lfs,book_dir,entry.book_id,account,entry) then
         save_presence(settings,account,entry.book_id,entry,current)
     end
     return {path=path,book_version=entry.book_version,source_sha256=entry.source_sha256,
-        missing_images=entry.missing_images,file_id=identity.file_id},text,digest
+        missing_images=entry.missing_images,file_id=identity.file_id},text,digest,opf
 end
 
 local function open_entry(settings,account,book_id,entry,current,read_catalog,recover_missing)
@@ -1194,7 +1194,7 @@ function M.coverage_entries(settings,account,book_id,current)
     if ok and complete then return entries end
 end
 
-function M.check_saved(settings,account,book_id,entry,current)
+function M.check_saved(settings,account,book_id,entry,current,for_reading)
     local lfs,book_dir,dir,actual,ref,snapshot=open_entry(settings,account,book_id,entry,current,true)
     if not lfs then
         local fs_,root=existing_book_dir(settings,account,book_id)
@@ -1203,9 +1203,15 @@ function M.check_saved(settings,account,book_id,entry,current)
     end
     if ref and (entry.catalog_sha256~=ref.catalog_sha256
         or actual.source_catalog_sha256 and ref.catalog_sha256~=actual.source_catalog_sha256) then return 1 end
-    local opened=verify_open(settings,account,lfs,book_dir,dir,actual,current,nil,true)
+    local opened,_,_,opf=verify_open(settings,account,lfs,book_dir,dir,actual,current,nil,true)
     if not opened or not same_open(snapshot,open_snapshot(lfs,dir,opened.path)) then return 1 end
-    return 2,{path=opened.path,open_snapshot=snapshot,key=actual.key,copy=actual.copy,chapter_uid=actual.chapter_uid}
+    local receipt={path=opened.path,open_snapshot=snapshot,key=actual.key,copy=actual.copy,chapter_uid=actual.chapter_uid}
+    if for_reading then
+        actual.file_id=opened.file_id
+        receipt.entry=attach_ref(actual,ref)
+        receipt.opf_hash=Crypto.sha256_hex(opf)
+    end
+    return 2,receipt
 end
 
 -- The worker has already checked the bytes. Only compare file metadata here.

@@ -55,14 +55,16 @@ function M.claim_resume(host)
     return true
 end
 
-function M.open_resume(host,path,after_open,options)
+function M.open_resume(host,path,after_open,options,wrap_open)
     -- ReaderReady runs before this callback. Bind the local session to this
     -- exact ReaderUI opener so a later ordinary open of the same file is unaffected.
     local function landed(reader)
         if M.in_local_resume(reader and reader.weread) then return after_open(reader) end
     end
-    resume_openers[landed]=path
-    return M.open(host,path,landed,options)
+    -- A native chapter may also bind its verified cache receipt to this callback.
+    local opener=wrap_open and wrap_open(landed) or landed
+    resume_openers[opener]=path
+    return M.open(host,path,opener,options)
 end
 
 return M
