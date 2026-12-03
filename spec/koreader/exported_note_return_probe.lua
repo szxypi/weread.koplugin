@@ -113,6 +113,9 @@ local function run()
         Reader:showReader(receipt.path)
         reader=reader_at(receipt.path)
         assert(action(reader.weread,return_name),'restarting lost the export’s original reading page')()
+        local popup=UI:getTopmostVisibleWidget()
+        assert(not popup or popup.text~=tr('The original reading position is unavailable or has changed.'),
+            'normal KOReader history update invalidated the saved origin')
         reader=reader_at(source)
         assert(reader:getCurrentPage()==receipt.page and reader.rolling.xpointer==receipt.pointer
             and reader.bookmark:isPageBookmarked(),'restart returned to the wrong original page or lost its bookmark')
@@ -198,6 +201,11 @@ local function run()
         local export_reader,path=export_and_open(reader)
         host=export_reader.weread
         local back=assert(action(host,return_name),'the exported reader has no original reading action')
+        local first_open_stamp
+        if supplied then
+            first_open_stamp=assert(lfs.attributes(source,'change'))
+            pause(function() return os.time()>first_open_stamp end)
+        end
         back()
         reader=reader_at(source)
         assert(reader:getCurrentPage()==saved_page and reader.rolling.xpointer==pointer,
@@ -208,6 +216,8 @@ local function run()
         assert(Reader.instance==reader,'an old return callback affected the new reader')
 
         if supplied then
+            assert(lfs.attributes(source,'change')>first_open_stamp,
+                'opening the original did not exercise the later native history timestamp')
             reader:onClose()
             write(marker,json.encode{path=path,page=saved_page,pointer=pointer})
             assert(not lfs.attributes(home..'/unexpected-request'),'the supplied EPUB return flow used the network')

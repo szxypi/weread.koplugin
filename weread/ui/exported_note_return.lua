@@ -58,8 +58,8 @@ local function export_directory_stamp(host,path)
     end
 end
 
-local function saved_receipts(ui)
-    local records=ui.doc_settings and ui.doc_settings:readSetting(KEY)
+local function saved_receipts(doc_settings)
+    local records=doc_settings and doc_settings:readSetting(KEY)
     return type(records)=='table' and records or {}
 end
 
@@ -81,7 +81,7 @@ local function remember(host,reader,origin,path,current)
     local receipts={{schema=1,origin=origin,path=path,stamp=current,directory=directory}}
     -- Hash-based DocSettings can be shared by identical text exports. Keep
     -- separate names and accounts, with a bounded history in that sidecar.
-    local previous=saved_receipts(reader)
+    local previous=saved_receipts(reader.doc_settings)
     for index=1,MAX_SIDECAR_RECEIPTS do
         local record=previous[index]
         if valid_receipt(record) and (record.path~=path or record.origin.account~=origin.account) then
@@ -102,7 +102,7 @@ function M.available(host)
         return
     end
     if LocalExport.kind(host.settings,path)~='notes' then return end
-    local records=saved_receipts(ui)
+    local records=saved_receipts(ui.doc_settings)
     for index=1,MAX_SIDECAR_RECEIPTS do
         local record=records[index]
         if valid_receipt(record) and path==record.path and same_scope(host,record.origin)
@@ -159,6 +159,38 @@ local function unavailable(host)
     return false
 end
 
+local function refresh_origin_stamp(host,receipt,opened)
+    local origin=receipt.origin
+    if opened==origin.stamp or stamp(receipt.path)~=receipt.stamp then return end
+    local directory=export_directory_stamp(host,receipt.path)
+    if not directory then return end
+    local doc_settings=require('docsettings'):open(receipt.path)
+    local records=saved_receipts(doc_settings)
+    for index=1,MAX_SIDECAR_RECEIPTS do
+        local record=records[index]
+        if valid_receipt(record) and record.path==receipt.path and record.directory==directory
+            and record.origin.path==origin.path and record.origin.stamp==origin.stamp
+            and same_scope(host,record.origin) and Open.matches_opened_file(receipt.path,record.stamp)
+            and require('util').tableEquals(record.origin.point,origin.point) then
+            if stamp(receipt.path)~=receipt.stamp or stamp(origin.path)~=opened then return end
+            -- KOReader updates the access time in its history before ReaderReady.
+            -- Refresh only the exact receipt that was just used to restore a page.
+            local refreshed={}
+            for key,value in pairs(record.origin) do refreshed[key]=value end
+            refreshed.stamp=opened
+            record.origin=refreshed
+            doc_settings:saveSetting(KEY,records)
+            local saved_dir=doc_settings:flush(nil,true)
+            local original_settings=host.ui.doc_settings
+            if saved_dir and original_settings and original_settings.hash_sidecar_dir==saved_dir
+                and original_settings.sidecar_filename==doc_settings.sidecar_filename then
+                original_settings:saveSetting(KEY,records)
+            end
+            return
+        end
+    end
+end
+
 function M.back(host,receipt)
     if not receipt or receipt~=M.available(host) then return false end
     local origin=receipt.origin
@@ -173,7 +205,8 @@ function M.back(host,receipt)
         local expected=LocalExport.opened_stamp(document)
         if not target or not document or document.file~=origin.path then return end
         if not expected or stamp(origin.path)~=expected or not Open.matches_opened_file(origin.path,origin.stamp)
-            or not same_scope(target,origin) or not NativePosition.restore(reader,origin.point) then unavailable(target) end
+            or not same_scope(target,origin) or not NativePosition.restore(reader,origin.point) then return unavailable(target) end
+        pcall(refresh_origin_stamp,target,receipt,expected)
     end,{dispatch_guard=function()
         if stamp(receipt.path)~=receipt.stamp then return unavailable(host) end
         return check_origin()
