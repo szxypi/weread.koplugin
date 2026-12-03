@@ -134,6 +134,38 @@ local function changed(host)
     host:showInfo(_('The saved article changed or is unavailable. Reopen its article list and try again.'))
 end
 
+local function page_scope(menu,current)
+    local page,items,revision=menu.page,menu.item_table,menu._mp_page_revision
+    return function()
+        return not menu._shelf_closed and menu.page==page and menu.item_table==items
+            and menu._mp_page_revision==revision and current()
+    end
+end
+
+local function watch_page(host,menu)
+    local function visible_action(action)
+        return function(widget,row,...)
+            local index=row and row.idx
+            if index and row.select_enabled~=false and not widget._shelf_closed and not widget._shelf_popup
+                and widget.item_table[index]==row and widget:getPageNumber(index)==widget.page then
+                return action(widget,row,...)
+            end
+            return true
+        end
+    end
+    menu.onMenuChoice=visible_action(menu.onMenuChoice)
+    menu.onMenuHold=visible_action(menu.onMenuHold)
+    local goto_page=menu.onGotoPage
+    menu.onGotoPage=function(widget,page,...)
+        if widget.page~=page then
+            -- Coming back to the same page cannot revive the previous request.
+            widget._mp_page_revision=(widget._mp_page_revision or 0)+1
+            Open.cancel(host,widget)
+        end
+        return goto_page(widget,page,...)
+    end
+end
+
 local function add_search(host,chooser,picker_current,run_search,open_verified,export_verified)
     local prompt, find
     local last_query=''
@@ -163,6 +195,7 @@ local function add_search(host,chooser,picker_current,run_search,open_verified,e
             if row and row.export then row.export() end
             return true
         end
+        watch_page(host,menu)
         menu.onLeftButtonTap=function() return prompt(menu,keyword) end
         local closed=menu.onCloseWidget
         menu.onCloseWidget=function(widget,...)
@@ -173,7 +206,7 @@ local function add_search(host,chooser,picker_current,run_search,open_verified,e
         Popup.show(chooser,menu,function() end)
     end
     find=function(source,keyword,cursors,batch)
-        local function ready() return current(source) and not source._shelf_popup end
+        local ready=page_scope(source,function() return current(source) and not source._shelf_popup end)
         if not ready() or host.busy_message then return end
         return run_search(source,ready,keyword,cursors[batch],function(result)
             if not result then return host:showInfo(_('Could not check downloaded articles. Try again.')) end
@@ -184,9 +217,10 @@ local function add_search(host,chooser,picker_current,run_search,open_verified,e
     prompt=function(source,keyword)
         if not current(source) or source._shelf_popup or host.busy_message then return true end
         Open.cancel(host,source)
+        local page_current=page_scope(source,function() return current(source) end)
         local dialog
         local function submit()
-            if not current(source) or not Popup.current(source,dialog) then return end
+            if not page_current() or not Popup.current(source,dialog) then return end
             local query=Query.trim(dialog:getInputText())
             if #query>1024 then host:showInfo(_('Search text is too long.'));return end
             Popup.close(source)
@@ -230,11 +264,12 @@ function M.open(host,view,current)
     local chooser
     local function picker_current() return active() and Popup.current(view,chooser) and chooser~=nil end
     local function use_verified(id,proof,source,select_current,action)
-        local function ready() return select_current() and not source._shelf_popup end
+        local page_current=page_scope(source,select_current)
+        local function ready() return page_current() and not source._shelf_popup end
         if not ready() or host.busy_message then return end
         return scan(source,ready,function() return check(id,true,proof) end,function(fresh)
             if not fresh or Open.stamp(proof.path)~=proof.stamp then return changed(host) end
-            return action(fresh.book,fresh.articles[1].article)
+            return action(fresh.book,fresh.articles[1].article,page_current)
         end)
     end
     local function open_verified(id,proof,source,select_current)
@@ -245,15 +280,16 @@ function M.open(host,view,current)
         end)
     end
     local function export_verified(id,proof,source,select_current)
-        return use_verified(id,proof,source,select_current,function(book,article)
+        return use_verified(id,proof,source,select_current,function(book,article,page_current)
             return require('weread.ui.mp_export').show(host,book,article,nil,{
-                menu=source,path=proof.path,current=select_current,
+                menu=source,path=proof.path,current=page_current,
                 verify=function() return check(id,true,proof)~=nil end,
             })
         end)
     end
     local function show_group(id)
-        local function ready() return picker_current() and not chooser._shelf_popup end
+        local page_current=page_scope(chooser,picker_current)
+        local function ready() return page_current() and not chooser._shelf_popup end
         if not ready() or host.busy_message then return end
         return scan(chooser,ready,function() return check(id) end,function(result)
             if not result then return changed(host) end
@@ -262,7 +298,7 @@ function M.open(host,view,current)
                 articles[#articles+1]=row.article;proofs[row.article]=row.copy
             end
             local menu
-            local function article_current() return picker_current() and Popup.current(chooser,menu) end
+            local function article_current() return page_current() and Popup.current(chooser,menu) end
             menu=host:showMPArticleList(result.book,articles,{
                 current=article_current,saved=proofs,open=function(proof,source)
                     local function select_current()
@@ -274,7 +310,10 @@ function M.open(host,view,current)
                     return export_verified(id,proof,source,select_current)
                 end,
             })
-            if menu then Popup.show(chooser,menu,function() end) end
+            if menu then
+                watch_page(host,menu)
+                Popup.show(chooser,menu,function() end)
+            end
         end)
     end
     return scan(view,function() return active() and not view._shelf_popup end,function()
@@ -296,6 +335,7 @@ function M.open(host,view,current)
         end
         chooser=host:showList(_('Downloaded articles'),items,_('No public accounts have downloaded articles.'),{left_icon='appbar.search'})
         if not chooser then return end
+        watch_page(host,chooser)
         local closed=chooser.onCloseWidget
         chooser.onCloseWidget=function(widget,...)
             widget._shelf_closed=true

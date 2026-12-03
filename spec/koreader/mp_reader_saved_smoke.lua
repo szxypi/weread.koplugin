@@ -30,9 +30,14 @@ local Common = require('weread.ui.common')
 Common.isNetworkOnline = function() return false end
 Common.isNetworkConnected = Common.isNetworkOnline
 Common.isNetworkLinkAvailable = Common.isNetworkOnline
-local requests = 0
+local ffi = require('ffi')
+ffi.cdef[[void *mmap(void *, size_t, int, int, int, long);]]
+local shared = ffi.C.mmap(nil,4096,3,0x21,-1,0)
+assert(shared~=ffi.cast('void *',-1))
+local network = ffi.cast('unsigned int *',shared)
+assert(dofile(assert(debug.getinfo(1,'S').source:match('^@(.*/)'))..'offline_network_guard.lua')())
 require('weread.lib.client').request = function()
-    requests = requests + 1
+    network[0] = network[0] + 1
     error('offline article chooser attempted HTTP')
 end
 
@@ -84,7 +89,7 @@ if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     local articles=open_reader_picker(assert(Reader.instance.weread))
     assert(#articles.item_table==1 and articles.item_table[1].text=='合成已导入文章 CAFÉ',
         'the catalog-free reader lost its exact imported link after restart')
-    assert(requests==0)
+    assert(network[0]==0)
     Reader.instance:onClose(false)
     print('PASS: fresh offline process resumes the most recent downloaded article')
     os.exit(0)
@@ -229,7 +234,7 @@ pump(function() return Reader.instance and Reader.instance~=reader and Reader.in
 local selected = Reader.instance
 local text = selected.document:getTextFromXPointer('/html/body') or selected.document:getTextFromXPointer('/body')
 assert(text and text:find('SYNTHETIC SECOND ARTICLE',1,true) and not text:find('SYNTHETIC FIRST ARTICLE',1,true))
-assert(requests==0 and not selected.weread._mp_article_list_view)
+assert(network[0]==0 and not selected.weread._mp_article_list_view)
 selected.rolling:onGotoPage(4)
 local last_article_pointer=selected.document:getXPointer()
 print('PASS: native offline MP quick menu, title search, stale row and missing-cache guards, and end-of-article handoff')
@@ -280,7 +285,7 @@ assert(downloads_store.record(retained_host.library_db,owner,book,b,Identity.key
 without_catalog:onMenuSelect(without_catalog.item_table[1])
 pump(function() return Reader.instance and Reader.instance.document.file==path_b end)
 selected=Reader.instance
-assert(selected.document:getXPointer()==last_article_pointer and requests==0,
+assert(selected.document:getXPointer()==last_article_pointer and network[0]==0,
     'the catalog-free handoff lost the former article reading page')
 selected.weread:cacheMPArticles(book.book_id,{a,legacy,conflict,conflict_two},{latest=true})
 db=assert(selected.weread.library_db:open())
@@ -376,7 +381,7 @@ end
 UI:close(chooser)
 focus_reader.weread:cacheMPArticles(book.book_id,{a,legacy,conflict,conflict_two},{latest=true})
 focus_reader:onClose(false)
-assert(requests==0)
+assert(network[0]==0)
 print('PASS: offline article picker focuses exact current, retained and unambiguous legacy copies across pages and title filters')
 
 local FM=require('apps/filemanager/filemanager')
@@ -393,6 +398,7 @@ assert(shelf.library_db:cacheShelf({},{}))
 assert(#assert(shelf.library_db:getShelf())==0)
 
 local function select_group(index,groups,expected)
+    groups:onGotoPage(groups:getPageNumber(index))
     groups:onMenuSelect(groups.item_table[index])
     pump(function() return not shelf._cached_chapter_open end)
     local list=assert(shelf._mp_article_list_view)
@@ -500,6 +506,40 @@ matches,results=article_search(groups,'分页 原生结果')
 assert(#matches==61 and matches[61].text==tr('More results'))
 local first_batch={}
 for index=1,60 do first_batch[matches[index].text]=true end
+do
+    assert(results.page_num>1 and results.item_table[1].idx==1)
+    results:onNextPage()
+    results:onMenuSelect(matches[1])
+    assert(not shelf._cached_chapter_open and not Reader.instance,'a hidden search row launched an article open')
+    results:onMenuHold(matches[1])
+    assert(not shelf._cached_chapter_open and not shelf._mp_export_picker,'a hidden search row launched an export check')
+    results:onFirstPage()
+    local first_focus=assert(results:getFocusItem()).idx
+    local function cancel_after_turn(start)
+        start()
+        local job=assert(shelf._cached_chapter_open)
+        local source_page=results.page
+        results:onNextPage()
+        results:onGotoPage(source_page)
+        assert(not shelf._cached_chapter_open and not job.worker.job and groups._shelf_popup==results,
+            'turning away and back revived a worker from an earlier page')
+        assert(not Reader.instance and not shelf._mp_export_picker)
+    end
+    cancel_after_turn(function() results:onMenuSelect(matches[1]) end)
+    cancel_after_turn(function() results:onMenuHold(matches[1]) end)
+    cancel_after_turn(function() start_search(results,'已导入') end)
+    assert(results:getFocusItem().idx==first_focus and #results.item_table==61,
+        'cancelling a worker displaced the original results or changed focus')
+    results:onMenuHold(matches[1])
+    pump(function() return not shelf._cached_chapter_open end)
+    local old_export=assert(shelf._mp_export_picker)
+    results:onNextPage()
+    results:onFirstPage()
+    old_export.ok_callback()
+    assert(not shelf.mp_export_job and not results._shelf_popup,'a confirmation from an earlier page began exporting')
+    results:onGotoPage(results:getPageNumber(61))
+    cancel_after_turn(function() results:onMenuSelect(matches[61]) end)
+end
 results:onMenuSelect(matches[61])
 pump(function() return not shelf._cached_chapter_open end)
 local later=assert(groups._shelf_popup)
@@ -585,7 +625,7 @@ assert(copy_result and bytes(copied)==bytes(epub_path),'EPUB export did not copy
 UI:close(copy_result)
 UI:close(results)
 assert(os.remove(head.selector.path) and os.remove(epub_path) and os.remove(copied) and os.remove(html_export))
-assert(requests==0 and bytes(imported_path)==imported_bytes)
+assert(network[0]==0 and bytes(imported_path)==imported_bytes)
 print('PASS: downloaded articles hold exports exact catalog-free HTML or EPUB; stale picker, account and replacement refused; no requests')
 local stale_group=groups.item_table[own_index]
 matches,results=article_search(groups,'已导入')
@@ -617,8 +657,51 @@ matches,results=article_search(groups,'已导入')
 assert(#matches==1 and matches[1].text==imported_article.title)
 results:onMenuSelect(matches[1])
 pump(function() return Reader.instance and Reader.instance.document.file==imported_path end)
-assert(requests==0)
+assert(network[0]==0)
 Reader.instance:onClose(false)
+do
+    local original_size=G_reader_settings:readSetting('items_per_page')
+    G_reader_settings:saveSetting('items_per_page',2)
+    FM:showFiles(home)
+    shelf=assert(FM.instance.weread)
+    groups=assert(downloads(shelf))
+    local bulk_row,bulk_index
+    for index,item in ipairs(groups.item_table) do
+        if item.text==bulk.title then bulk_row,bulk_index=item,index;break end
+    end
+    assert(bulk_row and groups.page_num>1)
+    local group_page=groups:getPageNumber(bulk_index)
+    groups:onGotoPage(group_page)
+    groups:onNextPage()
+    groups:onMenuSelect(bulk_row)
+    assert(not shelf._cached_chapter_open and not groups._shelf_popup,'a hidden public account began checking its articles')
+    groups:onGotoPage(group_page)
+    groups:onMenuSelect(bulk_row)
+    assert(shelf._cached_chapter_open)
+    groups:onNextPage()
+    groups:onGotoPage(group_page)
+    assert(not shelf._cached_chapter_open and not groups._shelf_popup,'a retired public-account scan continued')
+    local catalog=select_group(bulk_index,groups,61)
+    local entry=catalog.item_table[1]
+    assert(catalog.page_num>1 and entry.idx==1)
+    catalog:onNextPage()
+    catalog:onMenuSelect(entry)
+    catalog:onMenuHold(entry)
+    assert(not shelf._cached_chapter_open and not shelf._mp_export_picker,'a hidden catalog row began reading or exporting')
+    catalog:onFirstPage()
+    catalog:onMenuSelect(entry)
+    assert(shelf._cached_chapter_open)
+    catalog:onNextPage()
+    catalog:onFirstPage()
+    assert(not shelf._cached_chapter_open and not Reader.instance and groups._shelf_popup==catalog,
+        'the departed catalog page displaced the list')
+    UI:close(catalog)
+    UI:close(groups)
+    if original_size then G_reader_settings:saveSetting('items_per_page',original_size)
+    else G_reader_settings:delSetting('items_per_page') end
+end
+assert(network[0]==0)
+print('PASS: page navigation cancels stale searches, account scans, article opens and export intent; offline workers made zero requests')
 print('PASS: last downloaded article resumes the exact saved version and page')
 print('PASS: native Downloaded books settings -> offline accounts and articles; cross-account-list search, pagination, cancellation and ownership')
 os.exit(0)
