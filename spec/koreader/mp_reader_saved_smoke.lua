@@ -75,23 +75,123 @@ local function downloads(shelf)
     pump(function() return not shelf._cached_chapter_open end)
     return view._shelf_popup,view
 end
+local function open_group(shelf,list,title)
+    local row
+    for _,item in ipairs(list.item_table) do
+        if item.text==title then row=item;break end
+    end
+    assert(row,'the requested public-account group was not listed')
+    list:onGotoPage(list:getPageNumber(row.idx))
+    list:onMenuSelect(row)
+    pump(function() return not shelf._cached_chapter_open end)
+    local group=assert(shelf._mp_article_list_view)
+    assert(list._shelf_popup==group)
+    return group
+end
+local function remember_location(name,reader,page)
+    reader.rolling:onGotoPage(page)
+    if not reader.bookmark:isPageBookmarked() then reader.bookmark:onToggleBookmark() end
+    assert(reader:getCurrentPage()==page and reader.bookmark:isPageBookmarked())
+    local output=assert(io.open(home..'/'..name..'-group-location','wb'))
+    assert(output:write(reader.document.file,'\n',page,'\n',reader.document:getXPointer()))
+    assert(output:close())
+end
+local function read_location(name)
+    local input=assert(io.open(home..'/'..name..'-group-location','rb'))
+    local path,page,pointer=input:read('*l','*l','*a')
+    input:close()
+    return {path=path,page=assert(tonumber(page)),pointer=assert(pointer)}
+end
+local function expect_location(expected)
+    pump(function() return Reader.instance and Reader.instance.document.file==expected.path end)
+    local reader=assert(Reader.instance)
+    assert(reader:getCurrentPage()==expected.page and reader.document:isXPointerInCurrentPage(expected.pointer)
+        and reader.bookmark:isPageBookmarked(),'the article did not restore the exact saved page and bookmark')
+    return reader
+end
 if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     local FM=require('apps/filemanager/filemanager')
     FM:showFiles(home)
     local shelf=assert(FM.instance.weread)
-    local recent=assert(require('weread.lib.mp_saved_article_store').recent(shelf.library_db,shelf.library_db:accountKey()))
+    local Store=require('weread.lib.mp_saved_article_store')
+    local Open=require('weread.ui.cached_chapter_open')
+    local account=shelf.library_db:accountKey()
+    local recent=assert(Store.recent(shelf.library_db,account))
     assert(recent.book_id=='MP_WXS_990084','the most recent article was not persisted under its account')
     local list=assert(downloads(shelf))
     assert(list.item_table[1].text==tr('Continue the last downloaded article')
         and list.item_table[1].mandatory=='合成已导入文章 CAFÉ','the persisted article was not offered after restart')
     list:onMenuSelect(list.item_table[1])
-    pump(function() return Reader.instance and Reader.instance.document.file==recent.path end)
+    local imported=read_location('imported')
+    assert(imported.path==recent.path)
+    expect_location(imported)
     local articles=open_reader_picker(assert(Reader.instance.weread))
     assert(#articles.item_table==1 and articles.item_table[1].text=='合成已导入文章 CAFÉ',
         'the catalog-free reader lost its exact imported link after restart')
-    assert(network[0]==0)
     Reader.instance:onClose(false)
     print('PASS: fresh offline process resumes the most recent downloaded article')
+
+    FM:showFiles(home)
+    shelf=assert(FM.instance.weread)
+    list=assert(downloads(shelf))
+    local group=open_group(shelf,list,'合成离线公众号')
+    local row=group.item_table[1]
+    assert(row.text==tr('Continue the last downloaded article') and row.mandatory=='离线同名文章',
+        'the group did not offer its own last downloaded article after restart')
+    local evidence=os.getenv('WEREAD_EVIDENCE')
+    if evidence then
+        UI:forceRePaint()
+        Device.screen:shot(evidence..'/mp-group-resume.png')
+    end
+    local first=read_location('first')
+    local retained=assert(Store.recent(shelf.library_db,account,'MP_WXS_990081'))
+    assert(retained.path==first.path and not Store.recent(shelf.library_db,'another-account',retained.book_id))
+    local account_key=shelf.library_db.accountKey
+    shelf.library_db.accountKey=function() return 'another-account' end
+    group:onMenuSelect(row)
+    assert(not Reader.instance and not shelf._cached_chapter_open)
+    shelf.library_db.accountKey=account_key
+    local function refuse(group_menu)
+        group_menu:onMenuSelect(group_menu.item_table[1])
+        pump(function() return not shelf._cached_chapter_open end)
+        local notice=assert(UI:getTopmostVisibleWidget())
+        assert(not Reader.instance and shelf._mp_article_list_view==group_menu and notice.text
+            ==tr('The saved article changed or is unavailable. Reopen its article list and try again.'))
+        UI:close(notice)
+    end
+    local id=retained.book_id
+    local book=assert(shelf.settings:get_book(id))
+    local other=book.mp_articles[1]
+    local alternate=assert(Content.mp_article_cached_path(shelf.settings,book,other))
+    assert(Store.remember(shelf.library_db,account,id,Identity.key(book,other),alternate,Open.stamp(alternate)))
+    refuse(group)
+    assert(Store.remember(shelf.library_db,account,id,retained.key,retained.path,retained.stamp))
+    group:onMenuSelect(row)
+    expect_location(first):onClose(false)
+
+    FM:showFiles(home)
+    shelf=assert(FM.instance.weread)
+    list=assert(downloads(shelf))
+    assert(list.item_table[1].mandatory==row.mandatory)
+    group=open_group(shelf,list,tr('Public Account'))
+    assert(#group.item_table==1 and group.item_table[1].text==tr('Continue the last downloaded article')
+        and group.item_table[1].mandatory=='合成已导入文章 CAFÉ')
+    group:onMenuSelect(group.item_table[1])
+    expect_location(imported):onClose(false)
+
+    FM:showFiles(home)
+    shelf=assert(FM.instance.weread)
+    list=assert(downloads(shelf))
+    group=open_group(shelf,list,'合成离线公众号')
+    local backup=first.path..'.recent-original'
+    assert(os.rename(first.path,backup))
+    refuse(group)
+    local input=assert(io.open(backup,'rb'))
+    local output=assert(io.open(first.path,'wb'))
+    assert(output:write(input:read('*a')) and output:close() and input:close())
+    refuse(group)
+    assert(os.rename(backup,first.path) and network[0]==0)
+    print('PASS: both public accounts resume exact pages and bookmarks after restart; stale record, replacement, missing copy and account change refused')
     os.exit(0)
 end
 settings:set('account', {user_vid='900000',login_method='qr'})
@@ -501,8 +601,10 @@ local by_title={}
 for index,item in ipairs(groups.item_table) do by_title[item.text]=index end
 local own_index=assert(by_title[book.title])
 local imported_index=assert(by_title[tr('Public Account')])
-local scoped=select_group(own_index,groups,3)
-local row=scoped.item_table[2]
+local scoped=open_group(shelf,groups,book.title)
+local offset=scoped.item_table[1].text==tr('Continue the last downloaded article') and 1 or 0
+assert(#scoped.item_table==3+offset)
+local row=scoped.item_table[2+offset]
 assert(os.rename(path_b,path_b..'.missing'))
 scoped:onMenuSelect(row)
 pump(function() return not shelf._cached_chapter_open end)
@@ -824,6 +926,38 @@ do
     epub_reader:onClose(false)
     assert(os.remove(epub_head.selector.path) and os.remove(epub_path))
 end
+
+FM:showFiles(home)
+shelf=assert(FM.instance.weread)
+groups=assert(downloads(shelf))
+local own_group=open_group(shelf,groups,book.title)
+local resume_offset=own_group.item_table[1].text==tr('Continue the last downloaded article') and 1 or 0
+local article_row=own_group.item_table[2+resume_offset]
+own_group:onGotoPage(own_group:getPageNumber(article_row.idx))
+own_group:onMenuSelect(article_row)
+pump(function() return Reader.instance and Reader.instance.document.file==path_b end)
+remember_location('first',Reader.instance,4)
+Reader.instance:onClose(false)
+local resumed_head=assert(versions.capture(book.cache_dir,last_key))
+write(newer_path,Content.render_mp_article_html(b,'<p>SYNTHETIC UPDATED ARTICLE KEPT SEPARATE</p>',last_key,'0000000000000002'))
+assert(versions.publish(resumed_head,newer_name))
+
+FM:showFiles(home)
+shelf=assert(FM.instance.weread)
+local remaining_head=assert(versions.capture(imported.cache_dir,imported_key))
+local remaining_nonce='0000000000000004'
+local remaining_name='article-'..remaining_nonce..'.html'
+local remaining_path=remaining_head.parent..'/'..remaining_name
+write(remaining_path,Content.render_mp_article_html(imported_article,
+    string.rep('<p>SYNTHETIC IMPORTED ARTICLE REMAINING VERSION</p>',100),imported_key,remaining_nonce))
+assert(versions.publish(remaining_head,remaining_name))
+groups=assert(downloads(shelf))
+local import_group=open_group(shelf,groups,tr('Public Account'))
+import_group:onMenuSelect(import_group.item_table[#import_group.item_table])
+pump(function() return Reader.instance and Reader.instance.document.file==remaining_path end)
+remember_location('imported',Reader.instance,3)
+Reader.instance:onClose(false)
+assert(os.remove(remaining_head.selector.path) and os.remove(imported_path))
 assert(network[0]==0)
 print('PASS: the offline reader kept its exact page after same-path HTML, legacy HTML and EPUB replacements')
 print('PASS: page navigation cancels stale searches, account scans, article opens and export intent; offline workers made zero requests')

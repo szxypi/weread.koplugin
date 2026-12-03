@@ -464,18 +464,19 @@ function LibraryDB:getProfileOverview()
     return read_profile_overview(self, true)
 end
 
-function LibraryDB:putProfileState(name, value)
+-- An optional second key can mirror the value in the same SQLite statement.
+function LibraryDB:putProfileState(name, value, mirror_name)
+    if mirror_name ~= nil and (type(mirror_name) ~= 'string' or mirror_name == '' or mirror_name == name) then return false end
     local payload = encode(value)
     if not payload then return false end
     local db = self:open()
     if not db then return false end
     local stmt
     local ok = pcall(function()
-        stmt = db:prepare([[
-            INSERT INTO profile_state (name, payload) VALUES (?, ?)
-            ON CONFLICT(name) DO UPDATE SET payload=excluded.payload
-        ]])
-        stmt:reset():bind(name, payload):step()
+        stmt = db:prepare('INSERT INTO profile_state (name, payload) VALUES (?, ?)'
+            ..(mirror_name and ', (?, ?)' or '')..' ON CONFLICT(name) DO UPDATE SET payload=excluded.payload')
+        if mirror_name then stmt:bind(name, payload, mirror_name, payload) else stmt:bind(name, payload) end
+        stmt:step()
     end)
     close_statement(stmt)
     pcall(function() db:close() end)

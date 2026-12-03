@@ -2610,6 +2610,14 @@ function M:showMPArticleList(book, articles, reader)
     }}
     local function build_items()
         local items, active_index = {}, nil
+        if reader and reader.resume and query=='' then
+            local label=_('Continue the last downloaded article')
+            items[1]={text=label,mandatory=reader.resume.title or _('Article'),callback=self:safeCallback(label,function()
+                if current() and menu.item_table==items and not menu._shelf_popup and menu:getPageNumber(1)==menu.page then
+                    return reader.resume.open(menu)
+                end
+            end)}
+        end
         for index=1,#(matches or articles) do
             local article=articles[matches and matches[index] or index]
             local cached_path,cache_reason

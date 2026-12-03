@@ -114,12 +114,20 @@ local function account_ids(host,registered)
     return ids
 end
 
+local function inspect_recent(host,account,registered,id)
+    local recent=Downloads.recent(host.library_db,account,id)
+    if recent then
+        recent.exact=true
+        return inspect(host,account,recent.book_id,registered[recent.book_id],true,recent)
+    end
+end
+
 local function groups(host,account)
     local registered=Downloads.candidates(host.library_db,account)
     if not registered then return end
     local entries={}
     for id in pairs(account_ids(host,registered)) do
-        local row=inspect(host,account,id,registered[id],true)
+        local row=inspect(host,account,id,registered[id],true) or inspect_recent(host,account,registered,id)
         if row then entries[#entries+1]=row.book end
     end
     local folded={}
@@ -128,13 +136,7 @@ local function groups(host,account)
         if folded[a]==folded[b] then return a.book_id<b.book_id end
         return folded[a]<folded[b]
     end)
-    local recent=Downloads.recent(host.library_db,account)
-    local resume
-    if recent then
-        recent.exact=true
-        resume=inspect(host,account,recent.book_id,registered[recent.book_id],true,recent)
-    end
-    return {entries=entries,resume=resume}
+    return {entries=entries,resume=inspect_recent(host,account,registered)}
 end
 
 local function search(host,account,keyword,cursor,body)
@@ -310,21 +312,25 @@ function M.open(host,view,current)
     end
     local chooser
     local function picker_current() return active() and Popup.current(view,chooser) and chooser~=nil end
-    local function use_verified(id,proof,source,select_current,action)
+    local function use_verified(id,proof,source,select_current,action,reaffirm)
         local page_current=page_scope(source,select_current)
         local function ready() return page_current() and not source._shelf_popup end
         if not ready() or host.busy_message then return end
-        return scan(source,ready,function() return check(id,true,proof) end,function(fresh)
-            if not fresh or Open.stamp(proof.path)~=proof.stamp then return changed(host) end
+        return scan(source,ready,function()
+            if not reaffirm or reaffirm() then return check(id,true,proof) end
+        end,function(fresh)
+            if not fresh or Open.stamp(proof.path)~=proof.stamp or reaffirm and not reaffirm() then return changed(host) end
             return action(fresh.book,fresh.articles[1].article,page_current)
         end)
     end
-    local function open_verified(id,proof,source,select_current)
+    local function open_verified(id,proof,source,select_current,reaffirm)
         return use_verified(id,proof,source,select_current,function(book,article)
             return require('weread.ui.mp_record_recovery').open(host,book,article,proof.path,{
-                context_valid=account_current,
+                context_valid=function()
+                    return account_current() and (not reaffirm or reaffirm() and Open.stamp(proof.path)==proof.stamp)
+                end,
             })
-        end)
+        end,reaffirm)
     end
     local function export_verified(id,proof,source,select_current)
         return use_verified(id,proof,source,select_current,function(book,article,page_current)
@@ -338,7 +344,16 @@ function M.open(host,view,current)
         local page_current=page_scope(chooser,picker_current)
         local function ready() return page_current() and not chooser._shelf_popup end
         if not ready() or host.busy_message then return end
-        return scan(chooser,ready,function() return check(id) end,function(result)
+        return scan(chooser,ready,function()
+            local registered=Downloads.candidates(host.library_db,account,id)
+            local result=registered and inspect(host,account,id,registered[id])
+            local resume=registered and inspect_recent(host,account,registered,id)
+            if resume then
+                result=result or {book=resume.book,articles={}}
+                result.resume=resume.articles[1]
+            end
+            return result
+        end,function(result)
             if not result then return changed(host) end
             local articles,proofs={},{}
             for _,row in ipairs(result.articles) do
@@ -346,12 +361,16 @@ function M.open(host,view,current)
             end
             local menu
             local function article_current() return page_current() and Popup.current(chooser,menu) end
+            local function selected(source) return article_current() and host._mp_article_list_view==source end
+            local resume=result.resume
+            local shortcut=resume and {title=resume.article.title,open=function(source)
+                return open_verified(id,resume.copy,source,function() return selected(source) end,function()
+                    return Downloads.is_recent(host.library_db,account,id,resume.copy)
+                end)
+            end}
             menu=host:showMPArticleList(result.book,articles,{
-                current=article_current,saved=proofs,open=function(proof,source)
-                    local function select_current()
-                        return article_current() and host._mp_article_list_view==source
-                    end
-                    return open_verified(id,proof,source,select_current)
+                current=article_current,saved=proofs,resume=shortcut,open=function(proof,source)
+                    return open_verified(id,proof,source,function() return selected(source) end)
                 end,
                 export=function(proof,source,select_current)
                     return export_verified(id,proof,source,select_current)

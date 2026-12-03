@@ -4,6 +4,7 @@ local Accounts=require('weread.lib.shelf_membership_write')
 local Text=require('weread.lib.utf8_text')
 local M={}
 local RECENT='recent_downloaded_mp_article'
+local RECENT_BY_BOOK=RECENT..':'
 
 local function recent_entry(value,account)
     return type(value)=='table' and value.schema==1 and value.account==account
@@ -13,16 +14,26 @@ local function recent_entry(value,account)
         and type(value.stamp)=='string' and #value.stamp<=160 and value.stamp:match('^[%d:%-]+$')
 end
 
-function M.recent(library,account)
-    if not account or not library.getProfileState or library:accountKey()~=account then return end
-    local value=library:getProfileState(RECENT)
-    if library:accountKey()==account and recent_entry(value,account) then return value end
+function M.recent(library,account,book_id)
+    if not account or not library.getProfileState or library:accountKey()~=account
+        or book_id~=nil and not Accounts.is_account(book_id) then return end
+    local name=book_id and RECENT_BY_BOOK..book_id or RECENT
+    local value=library:getProfileState(name)
+    -- Before the per-group entries existed the global row only proved one group.
+    if book_id and value==nil and library:accountKey()==account then value=library:getProfileState(RECENT) end
+    if library:accountKey()==account and recent_entry(value,account)
+        and (not book_id or value.book_id==book_id) then return value end
 end
 
 function M.remember(library,account,book_id,key,path,stamp)
     if not account or not library.putProfileState or library:accountKey()~=account then return end
     local value={schema=1,account=account,book_id=book_id,key=key,path=path,stamp=stamp}
-    if recent_entry(value,account) then return library:putProfileState(RECENT,value) end
+    if recent_entry(value,account) then return library:putProfileState(RECENT,value,RECENT_BY_BOOK..book_id) end
+end
+
+function M.is_recent(library,account,book_id,proof)
+    local recent=M.recent(library,account,book_id)
+    return recent~=nil and recent.key==proof.key and recent.path==proof.path and recent.stamp==proof.stamp
 end
 
 local function identifier(value)
