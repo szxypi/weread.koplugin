@@ -5,6 +5,7 @@ local Claims=require('weread.lib.chapter_cache_claim')
 local Identity=require('weread.lib.book_file_identity')
 local Open=require('weread.ui.cached_chapter_open')
 local Popup=require('weread.ui.shelf_popup')
+local Position=require('weread.lib.reader_position')
 local Util=require('weread.lib.plugin_util')
 local _,T=Util.tr,Util.T
 local M={}
@@ -16,9 +17,8 @@ local function account_matches(book,account)
 end
 
 local function stamp(path)
-    if type(path)=='string' and #path<=4096 and path:lower():match('%.epub$') and not path:find('[%z%c]')
-        and require('libs/libkoreader-lfs').symlinkattributes(path,'mode')=='file' then
-        return Open.stamp(path)
+    if type(path)=='string' and #path<=4096 and path:lower():match('%.epub$') and not path:find('[%z%c]') then
+        return Open.stamp_info(require('libs/libkoreader-lfs').symlinkattributes(path))
     end
 end
 
@@ -107,7 +107,27 @@ end
 
 function M.open(host,id,copy,current,options)
     if not current() then return false end
-    local account=host.library_db:accountKey()
+    local settings,library,reader=host.settings,host.library_db,host.ui
+    local account=library:accountKey()
+    local scope=settings.get_auth_scope and settings:get_auth_scope()
+    local auth_epoch=settings:get('auth_epoch',0)
+    local session,epoch=host._reader_session_gen,host.discovery_epoch or 0
+    local document=reader and reader.document
+    local file=document and document.file
+    local function viewport()
+        return Position.snapshot(document,reader and reader.view and reader.view.view_mode)
+    end
+    local opening=viewport()
+    local function source_current(closed)
+        return not host._weread_suspended and host.settings==settings and host.library_db==library and host.ui==reader
+            and (reader and reader.document)==document and (not document or document.file==file)
+            and host._reader_session_gen==session and library:accountKey()==account
+            and settings:get('auth_epoch',0)==auth_epoch and (not scope or settings:auth_scope_matches(scope))
+            and (host.discovery_epoch or 0)==epoch+(closed and 1 or 0)
+            and (not opening or Position.same_view(opening,viewport()))
+            and (not closed or not (host.shelf_view or host._book_detail_view or host._saved_chapter_menu
+                or host._cached_chapter_open))
+    end
     local function load_book()
         local book=options.load_book()
         if account_matches(book,account) and copy.version<Identity.version(book.bookVersion) then return book end
@@ -138,18 +158,32 @@ function M.open(host,id,copy,current,options)
             or not registered(load_book(),ready) then
             return unavailable()
         end
-        local document=host.ui and host.ui.document
+        -- Closing the picker may flush settings or invoke another callback.
+        -- Keep the exact copy checked by the worker bound to this selection.
+        local function dispatch_guard(closed)
+            if not source_current(closed) or not closed and not current() then return false end
+            local book=load_book()
+            if registered(book,ready) then return true end
+            if not closed or options.owner==reader then
+                unavailable('changed')
+            else
+                if options.restore_browse then options.restore_browse(book) end
+                host:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
+            end
+            return false
+        end
         if document and document.file==ready.path then
             local identity=Identity.read_document(document,id)
-            if not Open.active_file_stamp(host,ready.path) or not ready.file_id or ready.file_id==''
+            if not Open.active_file_stamp(host,ready.path,ready.stamp) or not ready.file_id or ready.file_id==''
                 or identity.file_id~=ready.file_id or identity.book_version~=ready.version then
                 return unavailable('changed')
             end
+            if not dispatch_guard(false) then return false end
             host:closeWeReadUI()
+            return dispatch_guard(true)
         else
-            host:openFile(ready.path)
+            return host:openFile(ready.path,nil,nil,nil,{dispatch_guard=dispatch_guard})~=false
         end
-        return true
     end,{max_bytes=65536})
 end
 
@@ -177,6 +211,7 @@ function M.show(host,id,owner,current,options)
         local Search=require('weread.ui.chapter_search')
         local filter=Search.title_filter(rows,nil,true)
         local menu,unfiltered_position
+        local page_generation=0
         local query=''
         local subtitle=options.subtitle or _('Reading position is saved for this copy.')
         local function active()
@@ -204,15 +239,29 @@ function M.show(host,id,owner,current,options)
                 if not active() or menu._shelf_popup or type(row)~='table'
                     or rows[row.row]~=row or menu.item_table[row.idx]~=row then return end
                 Search.cancel(host,menu)
-                local page,items=menu.page,menu.item_table
+                local page,items,generation=menu.page,menu.item_table,page_generation
                 local function selected()
                     return active() and not menu._shelf_popup and menu.item_table==items
-                        and menu.page==page and menu:getPageNumber(row.idx)==page
+                        and page_generation==generation and menu.page==page and menu:getPageNumber(row.idx)==page
                 end
-                return M.open(host,id,row,selected,{owner=menu,load_book=load_book})
+                local shelf=host.shelf_view
+                local return_downloads=shelf and shelf._capture_download_return and shelf:_capture_download_return()
+                local detail=owner==host._book_detail_view
+                return M.open(host,id,row,selected,{owner=menu,load_book=load_book,restore_browse=function(book)
+                    if return_downloads then return_downloads() end
+                    if detail and book then host:showBookMenu(book) end
+                end})
             end,
         })
         if not menu then return end
+        local goto_page=menu.onGotoPage
+        menu.onGotoPage=function(widget,page,...)
+            if widget.page~=page then
+                page_generation=page_generation+1
+                Open.cancel(host,widget)
+            end
+            return goto_page(widget,page,...)
+        end
         menu.onLeftButtonTap=function()
             if not active() or menu._shelf_popup then return true end
             Open.cancel(host,menu)

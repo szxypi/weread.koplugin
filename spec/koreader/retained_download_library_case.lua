@@ -48,6 +48,26 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         end
         error('the retained chapter was absent from the picker')
     end
+    local function late_replacement(menu,item)
+        local closing,info=host.closeWeReadUI,host.showInfo
+        local path=item.path
+        local backup=path..'.before-handoff'
+        local replaced,message
+        host.closeWeReadUI=function(self,...)
+            closing(self,...)
+            assert(not replaced and os.rename(path,backup))
+            write(path,read(backup))
+            assert(FS.attributes(path,'ino')~=FS.attributes(backup,'ino'))
+            replaced=true
+        end
+        host.showInfo=function(_,value) message=value end
+        menu:onMenuSelect(item)
+        pump(function() return replaced and (message or Reader.instance) end)
+        host.closeWeReadUI,host.showInfo=closing,info
+        assert(os.rename(backup,path))
+        assert(not Reader.instance and message==tr('The downloaded chapter is unavailable or could not be verified.'),
+            'KOReader opened an unverified replacement after closing the earlier copy picker')
+    end
     local function read_picker(owner,entry)
         pump(function()
             return not host._cached_chapter_open and not host.book_reading_context and not host.book_metadata_context
@@ -253,6 +273,25 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         UI:close(menu);menu:onMenuSelect(item);tick()
         assert(not Reader.instance,'a closed copy picker could still open an EPUB')
         only_old=inventory()
+        menu,item=choose(only_old)
+        menu.items_per_page=2
+        menu:updateItems()
+        assert(#menu.item_table>menu.perpage,'the earlier copy fixture must span two pages')
+        local row_page=menu:getPageNumber(item.idx)
+        menu:onGotoPage(row_page)
+        menu:onMenuSelect(item)
+        assert(host._cached_chapter_open,'the selected earlier copy did not begin verification')
+        menu:onGotoPage(row_page==1 and 2 or 1)
+        menu:onGotoPage(row_page)
+        assert(not host._cached_chapter_open and not Reader.instance,
+            'leaving and returning to a page kept the earlier copy action alive')
+        local browse=only_old:getBrowsePosition()
+        late_replacement(menu,item)
+        local recovered=assert(host.shelf_view,'late rejection lost the Downloads list')
+        assert(recovered~=only_old and recovered._discovery_tab=='downloads'
+            and recovered.title==only_old.title and same(recovered:getBrowsePosition(),browse),
+            'the earlier copy refusal changed the Downloads filter or focus')
+        only_old=recovered
     end
     local copies=choose(only_old)
     local retained_paths={}
@@ -323,6 +362,35 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
     earlier_action(detail)
     local menu,choice=detail_picker(detail)
     choice=search_picker(menu,choice)
+    if not reopen then
+        late_replacement(menu,choice)
+        assert(host._book_detail_view and host._book_detail_view~=detail,
+            'late rejection did not return to the selected book details')
+        detail=host._book_detail_view
+        menu,choice=detail_picker(detail)
+        choice=search_picker(menu,choice)
+        local original_close,original_info=host.closeWeReadUI,host.showInfo
+        local account=host.settings:get('account')
+        local account_key=host.library_db:accountKey()
+        local switched,message
+        host.closeWeReadUI=function(self,...)
+            original_close(self,...)
+            host.settings:set('account',{user_vid='901111'})
+            assert(host.library_db:accountKey()~=account_key)
+            switched=true
+        end
+        host.showInfo=function(_,value) message=value end
+        menu:onMenuSelect(choice)
+        pump(function() return switched and not host._cached_chapter_open end)
+        host.closeWeReadUI,host.showInfo=original_close,original_info
+        host.settings:set('account',account)
+        host.settings:flush()
+        assert(not Reader.instance and not message and not host._book_detail_view,
+            'a different account inherited the old earlier copy action')
+        detail=host:showBookMenu(saved)
+        menu,choice=detail_picker(detail)
+        choice=search_picker(menu,choice)
+    end
     local show_info,open_file=host.showInfo,host.openFile
     local notice,dispatch
     host.showInfo=function(_,message) notice=message end
@@ -478,7 +546,11 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
         replaced_reader_target_kept_page=true,original_chapter_order=true,offline_advance_at_end=true,
         missing_chapter_does_not_skip=fixture.kind=='selected' or nil,retained_home_shelf_and_details=true,
         retained_download_shelf_filter=true,retained_download_offline_refresh=true,ordinary_details_retained=true}
-    if reopen then result.fresh_offline_process=true end
+    if reopen then result.fresh_offline_process=true else
+        result.replaced_dispatch_refused=true
+        result.closed_selection_retired=true
+        result.account_switch_refused=true
+    end
     result.retained_chapter_search=true
     write(report_path,Json.encode(result))
 end
