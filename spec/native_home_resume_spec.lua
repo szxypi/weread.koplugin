@@ -11,16 +11,22 @@ local alternate={};for k,v in pairs(entry) do alternate[k]=v end;alternate.copy=
 local digest=string.rep('d',64)
 local current_digest,alternate_digest
 local valid,exists=true,true
+local archive_stamp='1:2:3:100:100'
+package.preload['libs/libkoreader-lfs']=function() return {attributes=function()
+    return {mode='file',dev=1,ino=2,size=3,modification=100,change=101}
+end} end
 package.preload['weread.lib.native_direct_cache']=function() return {
     valid_entry=function(value,id,vid) return valid and value.book_id==id and vid=='123' end,
     identify=function(_,vid,file,current) return exists and vid=='123' and file==path and current() and entry or nil,nil,current_digest end,
     open=function(_,vid,id,value,current)
         if value==alternate and alternate_digest and current() then
             return {path=alternate_path,book_version=2,file_id=entry.file_id,source_sha256=entry.source_sha256,
-                render_sha256=alternate_digest},alternate
+                render_sha256=alternate_digest,open_snapshot={archive=archive_stamp}},alternate
         end
         if exists and vid=='123' and id=='42' and value.key==entry.key and current() then
-            return {path=path,book_version=2,file_id=entry.file_id,source_sha256=entry.source_sha256,render_sha256=current_digest} end
+            return {path=path,book_version=2,file_id=entry.file_id,source_sha256=entry.source_sha256,
+                render_sha256=current_digest,open_snapshot={archive=archive_stamp}}
+        end
     end,
     list=function(_,vid,id,current,uid,matches)
         assert(vid=='123' and id=='42' and uid=='1' and current())
@@ -73,6 +79,12 @@ local function fixture()
         _native_home_resume_worker={start=function(_,task,callback)
             state.jobs[#state.jobs+1]={task=task,callback=callback};return true end,cancel=function() end}}
     function state.finish(n) local j=state.jobs[n];j.callback(j.task()) end
+    function state.land()
+        host._weread_opened_epub={document=host.ui.document,path=host.ui.document.file,stamp=archive_stamp}
+        host.ui.after_open_callback=state.opened
+        assert(Resume.resume_open_current(host),'the verified reader changed only the access time')
+        return state.opened(host.ui)
+    end
     return host,state
 end
 local host,s=fixture()
@@ -201,7 +213,7 @@ assert(Resume.open(host,s.book,'42',view,function() return true end));s.finish(2
 expect(s.path==alternate_path and s.opened and not host.alternatives,'verified duplicate did not open')
 host.ui.document.file=alternate_path;host.ui.weread=host
 function host.ui.document:isXPointerInDocument(candidate) return candidate=='/chapter/point' end
-s.opened(host.ui);s.opened(host.ui)
+s.land();s.opened(host.ui)
 expect(host.ui.at=='/chapter/point' and host._native_home_verified_open.entry==alternate,'duplicate lost the verified page')
 expect(Resume.record_closed(host) and s.book.native_home_resume.entry.copy==1,'closing the duplicate kept the broken pointer')
 for _,change in ipairs({'rendered','position','replacement'}) do
@@ -228,7 +240,7 @@ for _,case in ipairs({'missing','invalid','native','percent','mismatched'}) do
     function host.ui.document:isXPointerInDocument(candidate) return candidate~='/chapter/deleted' end
     if case=='mismatched' then current_digest=string.rep('e',64) end
     assert(Resume.open(host,s.book,'42',view,function() return true end));s.finish(2)
-    assert(s.path==path and s.opened);s.opened(host.ui)
+    assert(s.path==path and s.opened);s.land()
     local at=(case=='missing' or case=='invalid') and '/chapter/backup' or nil
     expect(host.ui.at==at and not s.message,'sidecar recovery used the wrong page: '..case)
 end

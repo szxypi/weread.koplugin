@@ -10,6 +10,7 @@ local Position=require('weread.lib.reader_position')
 local Open=require('weread.ui.cached_chapter_open')
 local _=require('weread.lib.plugin_util').tr
 local M={}
+local resume_openers=setmetatable({},{__mode='k'})
 
 local function account(host,scope)
     local value=host.library_db and host.library_db:accountKey()
@@ -110,17 +111,37 @@ local function same_reader(host,ctx)
         and account(host,ctx.scope)==ctx.owner
 end
 
+local function matches_resume_open(host,expected)
+    return not host._weread_suspended and account(host,expected.scope)~=nil
+        and Open.active_file_stamp(host,expected.path,expected.stamp)~=nil
+end
+
+-- ReaderReady runs before the handoff callback. Do not start saving or
+-- restoring progress for a different file opened by an explicit resume.
+function M.resume_open_current(host)
+    local reader=host.ui
+    local expected=reader and resume_openers[reader.after_open_callback]
+    return not expected or matches_resume_open(host,expected)
+end
+
 -- Retain the exact saved-copy proof until routine recording succeeds. The
 -- normal KOReader close action can then save the shortcut without rereading
 -- the whole EPUB if the background verification has not finished yet.
-function M.for_verified_open(path,entry,scope,after_open)
+function M.for_verified_open(path,entry,scope,after_open,archive_stamp)
     if type(scope)~='table' or type(entry)~='table' or not Cache.valid_entry(entry,entry.book_id,scope.vid) then return after_open end
     local used=false
-    return function(reader)
+    local expected=archive_stamp and {path=path,scope=scope,stamp=archive_stamp}
+    local function opened(reader)
         if used then return end
         used=true
         local host=reader and reader.weread
         local document=reader and reader.document
+        if expected and (not host or host.ui~=reader or not matches_resume_open(host,expected)) then
+            if host and host.ui==reader then
+                host:showInfo(_('The saved E-Ink chapter changed or could not be verified. Choose a saved chapter instead.'))
+            end
+            return
+        end
         if host and host.ui==reader and document and document.file==path then
             local owner=account(host,scope)
             if owner and Path.contains(host.settings,path) and matches_document(document,entry) then
@@ -142,6 +163,8 @@ function M.for_verified_open(path,entry,scope,after_open)
         end
         if after_open then return after_open(reader) end
     end
+    if expected then resume_openers[opened]=expected end
+    return opened
 end
 
 function M.record_closed(host)
@@ -364,7 +387,7 @@ local function open(host,book,id,view,view_current,detail)
         end
         M.cancel(host)
         local restore=has_backup and value.render_sha256==pointer.render_sha256
-        host:openFile(path,M.for_verified_open(path,entry,scope,restore and resume_position or nil))
+        host:openFile(path,M.for_verified_open(path,entry,scope,restore and resume_position or nil,value.open_snapshot.archive))
     end)
     if not ok or not started then fail();return false end
     return true

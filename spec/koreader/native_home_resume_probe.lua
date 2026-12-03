@@ -14,7 +14,9 @@ assert(type(id)=='string' and type(vid)=='string')
 local settings=require('weread.lib.settings'):new()
 local checkpoint_recovery=input.mode=='checkpoint_no_sidecar'
 local sidecar_case=input.mode:match('^sidecar_')
-if sidecar_case or checkpoint_recovery then
+local dispatch_swap=input.mode:match('^dispatch_.*_swap$')
+local dispatch_touch=input.mode=='dispatch_touch'
+if sidecar_case or checkpoint_recovery or dispatch_swap or dispatch_touch then
     local prefs=require('docsettings'):open(input.path)
     if sidecar_case then assert(prefs:readSetting('annotations'),'sidecar fixture lost its original bookmark') end
     prefs:delSetting('last_xpointer');prefs:delSetting('last_percent');prefs:delSetting('last_page')
@@ -1047,6 +1049,48 @@ else
     local downloads=input.mode=='downloads' or input.mode=='downloads_choose' or input.mode=='standard_downloads' or repair
     local quick=input.mode=='quick_home' or input.mode=='quick_shelf' or input.mode=='quick_store' or input.mode=='quick_choose'
     local choose=input.mode=='downloads_choose' or input.mode=='quick_choose' or repair
+    local before_resume,before_pending,swapped,touched
+    local function read_reminder(entry)
+        local scope=assert(host.settings:get_auth_scope())
+        return require('weread.lib.native_direct_pending').read(host.library_db,host.settings,scope,entry,
+            function() return host.settings:auth_scope_matches(scope) end)
+    end
+    if dispatch_swap then
+        before_resume=assert(host.settings:get_book(id).native_home_resume)
+        before_pending=assert(read_reminder(before_resume.entry))
+        local open=host.openFile
+        host.openFile=function(widget,path,...)
+            assert(path==input.path and not swapped,'resume chose an unexpected archive')
+            local lfs=require('libs/libkoreader-lfs')
+            local stat=assert(lfs.attributes(path))
+            local original=assert(io.open(path,'rb'))
+            local bytes=assert(original:read('*a'));assert(original:close())
+            local replacement=assert(io.open(path..'.dispatch-copy','wb'))
+            assert(replacement:write(bytes));assert(replacement:close())
+            assert(lfs.touch(path..'.dispatch-copy',stat.access,stat.modification))
+            local other=assert(lfs.attributes(path..'.dispatch-copy'))
+            assert(stat.ino~=other.ino and stat.size==other.size and stat.modification==other.modification)
+            assert(os.rename(path,path..'.verified'))
+            assert(os.rename(path..'.dispatch-copy',path))
+            swapped=true
+            return open(widget,path,...)
+        end
+    elseif dispatch_touch then
+        local open=host.openFile
+        host.openFile=function(widget,path,...)
+            assert(path==input.path,'resume chose an unexpected archive')
+            local lfs=require('libs/libkoreader-lfs')
+            local stat=assert(lfs.attributes(path))
+            -- Exercise KOReader's permitted access-time change independently
+            -- of the clock's timestamp resolution during book opening.
+            socket.sleep(1.1)
+            assert(lfs.touch(path,stat.access+1,stat.modification))
+            local observed=assert(lfs.attributes(path))
+            assert(observed.ino==stat.ino and observed.modification==stat.modification and observed.change~=stat.change)
+            touched=true
+            return open(widget,path,...)
+        end
+    end
     if damage then host.showInfo=function(_,text) message=text end end
     if shelf then
         -- Book details use the device link state, without a live DNS probe.
@@ -1059,7 +1103,7 @@ else
         assert(shelf_book,'native chapter not listed on shelf')
         shelf_view.on_select(shelf_book,'books')
         assert(host._book_detail_view,'shelf selection did not open offline details')
-    elseif input.mode=='detail' or input.mode=='detail_damage' or input.mode=='detail_closed' then
+    elseif input.mode=='detail' or input.mode=='detail_damage' or input.mode=='detail_closed' or input.mode=='dispatch_detail_swap' then
         host:showBookMenu(assert(host.settings:get_book(id)))
     end
     if downloads or quick then
@@ -1111,7 +1155,7 @@ else
             assert(#menu.item_table>=1,'no saved E-Ink chapter offered')
             menu:onMenuSelect(menu.item_table[1])
         end
-    elseif shelf or input.mode=='detail' or input.mode=='detail_damage' or input.mode=='detail_closed' then
+    elseif shelf or input.mode=='detail' or input.mode=='detail_damage' or input.mode=='detail_closed' or input.mode=='dispatch_detail_swap' then
         local detail=assert(host._book_detail_view);local action
         for _,button in ipairs(detail._footer_actions) do
             if button.text==require('weread.lib.plugin_util').tr('▤ Continue reading') then action=button end
@@ -1128,6 +1172,27 @@ else
         end
         action:onTapFooterAction()
     else view.on_select(selected,'books') end
+    if dispatch_swap then
+        pump(function() return Reader.instance and Reader.instance.weread and not Reader.instance.after_open_callback end)
+        local reader=Reader.instance
+        local active=reader.weread
+        assert(swapped and reader.document.file==input.path)
+        assert(not active._native_home_verified_open and not active._native_home_resume and not active._native_direct_reconnect,
+            'offline resume gave the replacement archive the verified reader session')
+        assert(not reader.document:isXPointerInCurrentPage(before_resume.xpointer),
+            'offline resume applied the previous reading position to the replacement')
+        reader:onClose(false)
+        assert(os.rename(input.path..'.verified',input.path))
+        local saved=assert(require('weread.lib.settings'):new():get_book(id).native_home_resume)
+        assert(saved.entry.copy==before_resume.entry.copy and saved.at==before_resume.at
+            and saved.xpointer==before_resume.xpointer and saved.render_sha256==before_resume.render_sha256,
+            'the refused archive changed the original Home shortcut')
+        local pending=assert(read_reminder(before_resume.entry))
+        assert(pending.copy==before_pending.copy and pending.xpointer==before_pending.xpointer,
+            'the refused archive changed the original offline reminder')
+        print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
+        return
+    end
     if damage then
         local function picker()
             local job=host._native_direct_reading
@@ -1263,6 +1328,10 @@ else
     end
     assert(reader.document:isXPointerInCurrentPage(anchor),'native page was not restored')
     assert(not reader.weread:detectWeReadBook(),'native resume gained Web position authority')
+    if dispatch_touch then
+        assert(touched and #reader.annotation.annotations==1 and reader.weread._native_home_verified_open,
+            'the original archive lost its verified session after an access-time change')
+    end
     if checkpoint_recovery then
         local active=reader.weread
         local ctx=assert(active._native_direct_reconnect)

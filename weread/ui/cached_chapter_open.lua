@@ -23,11 +23,11 @@ function M.matches_opened_file(path,stamp)
     return same_opened_file(M.stamp(path),stamp)
 end
 
-function M.active_file_stamp(host,path)
+function M.active_file_stamp(host,path,expected)
     local opened=host._weread_opened_epub
     if not opened or not host.ui or opened.document~=host.ui.document or opened.path~=path then return end
     local current=M.stamp(path)
-    if same_opened_file(current,opened.stamp) then return current end
+    if same_opened_file(current,opened.stamp) and (not expected or same_opened_file(current,expected)) then return current end
 end
 
 function M.cancel(host,owner)

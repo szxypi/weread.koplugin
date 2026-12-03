@@ -301,7 +301,8 @@ def check_read_entry(runtime, candidate, server, width, height, dpi, entry):
 
 def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoint_retry_only=False,
         catalog_selection_only=False, mixed_navigation_only=False, paused_resume_only=False, archive=None,
-        duplicate_only=False, sidecar_only=False, read_entries=None, retained_resume_only=False):
+        duplicate_only=False, sidecar_only=False, read_entries=None, retained_resume_only=False,
+        dispatch_swap_only=False):
     read_entries_only = read_entries_only or bool(read_entries)
     standard_modes = ('standard_cancel', 'standard_home', 'standard_menu', 'standard_shelf', 'standard_downloads')
     paused_cases = ('paused_home_standard', 'paused_home_selected', 'paused_home_damaged', 'paused_downloads_mixed',
@@ -337,7 +338,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                                check=True, capture_output=True)
             for width, height, dpi in ((600, 800, 167), (1264, 1680, 300)):
                 if not (offline_fallback_only or checkpoint_retry_only or catalog_selection_only or mixed_navigation_only
-                        or paused_resume_only or duplicate_only or sidecar_only or retained_resume_only):
+                        or paused_resume_only or duplicate_only or sidecar_only or retained_resume_only or dispatch_swap_only):
                     for entry in read_entries or READ_ENTRIES:
                         check_read_entry(runtime, candidate, server, width, height, dpi, entry)
                 server.cloud_chapter = None
@@ -361,13 +362,13 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                     payload = dict(credentials=dict(vid='12345678', accessToken='synthetic-access',
                         refreshToken='synthetic-refresh', deviceId='eink334691225'+'0'*19),
                         mock_endpoint='http://127.0.0.1:'+str(server.server_port),
-                        mode='duplicate' if duplicate_only else 'full', plugin_profile=True)
+                        mode='duplicate' if duplicate_only or dispatch_swap_only else 'full', plugin_profile=True)
                     child = subprocess.run([str(runtime/'luajit'), str(REPO/'spec/koreader/native_direct_nav_prepare.lua'),
                                             str(REPO)], input=json.dumps(payload), text=True, env=env, cwd=runtime,
                                            capture_output=True, timeout=150)
                     prepared = frame(child, 'WEREAD_DIRECT_NAV_PREPARED=')
                     path, alternative = Path(prepared['37']), Path(prepared['38'])
-                    if duplicate_only or sidecar_only:
+                    if duplicate_only or sidecar_only or dispatch_swap_only:
                         before = (list(server.chapters), server.progress_requests, server.tar_requests, server.image_requests)
                         def reader(mode, chosen, **options):
                             payload = dict(mode=mode, path=str(chosen), alternative=str(alternative), **options)
@@ -375,6 +376,24 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
                                                      str(REPO)], input=json.dumps(payload), text=True, env=env, cwd=runtime,
                                                     capture_output=True, timeout=150)
                             assert frame(result, 'WEREAD_NATIVE_HOME=', mode) == dict(ok=True, mode=mode, network_blocked=True)
+                        if dispatch_swap_only:
+                            primary = path.read_bytes()
+                            duplicate = Path(prepared['duplicate'])
+                            equivalent = duplicate.read_bytes()
+                            reader('record', path, duplicate=True, sidecar=True)
+                            for mode in ('dispatch_home_swap', 'dispatch_detail_swap'):
+                                reader(mode, path)
+                            reader('dispatch_touch', path)
+                            assert path.read_bytes() == primary
+                            damaged = b'damaged original chapter'
+                            path.write_bytes(damaged)
+                            reader('dispatch_duplicate_swap', duplicate)
+                            reader('reopen', duplicate)
+                            assert path.read_bytes() == damaged and duplicate.read_bytes() == equivalent
+                            assert server.valid and not server.leaked
+                            assert before == (server.chapters, server.progress_requests, server.tar_requests, server.image_requests)
+                            print(f'PASS: offline Home, details and equivalent-copy dispatch at {width}x{height}', flush=True)
+                            continue
                         if sidecar_only:
                             primary = path.read_bytes()
                             reader('record', path, sidecar=True)
@@ -506,7 +525,7 @@ def run(runtime, read_entries_only=False, offline_fallback_only=False, checkpoin
         if retained_resume_only:
             print('PASS: missing E-Ink continuation offered a verified earlier EPUB, with its page and note, at both sizes')
             return
-        if duplicate_only or sidecar_only:
+        if duplicate_only or sidecar_only or dispatch_swap_only:
             return
         if paused_resume_only:
             print('PASS: home and Downloads recovered paused chapters and indexed positions, and rejected invalid catalogs at both sizes')
@@ -564,7 +583,8 @@ if __name__ == '__main__':
     modes.add_argument('--retained-resume-only', action='store_true')
     modes.add_argument('--duplicate-only', action='store_true')
     modes.add_argument('--sidecar-only', action='store_true')
+    modes.add_argument('--dispatch-swap-only', action='store_true')
     args=parser.parse_args()
     run(args.koreader.resolve(), args.read_entries_only, args.offline_fallback_only, args.checkpoint_retry_only,
         args.catalog_selection_only, args.mixed_navigation_only, args.paused_resume_only, args.candidate,
-        args.duplicate_only, args.sidecar_only, args.read_entry, args.retained_resume_only)
+        args.duplicate_only, args.sidecar_only, args.read_entry, args.retained_resume_only, args.dispatch_swap_only)

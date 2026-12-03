@@ -254,8 +254,11 @@ function M:onReaderReady()
         require('weread.lib.personal_original').record_home_recent(self,local_file)
     end
     if not weread_book_id and native_chapter then
-        require('weread.ui.native_direct_reconnect').ready(self)
-        require('weread.ui.native_home_resume').record(self)
+        home_resume=home_resume or require('weread.ui.native_home_resume')
+        if home_resume.resume_open_current(self) then
+            require('weread.ui.native_direct_reconnect').ready(self)
+            home_resume.record(self)
+        end
     else
         local reconnect=package.loaded['weread.ui.native_direct_reconnect'];if reconnect then reconnect.cancel(self) end
     end
