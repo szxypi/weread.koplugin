@@ -43,7 +43,7 @@ local function inspect_records(path,expected,matches)
             local identity=stamp(info) or false
             if expected then
                 if identity~=expected[candidate] then return end
-            elseif info and not records[candidate] then
+            elseif info and matches and not records[candidate] then
                 local file=assert(io.open(candidate,'rb'))
                 local raw=file:read(Data.MAX_BYTES+1)
                 file:close()
@@ -58,9 +58,12 @@ local function inspect_records(path,expected,matches)
 end
 
 function M.destination_records(copy,account,expected)
-    return inspect_records(copy.path,expected,function(record)
+    -- Existing paths can have KOReader records from before we wrote the
+    -- translation link. A moved path also needs proof of record ownership.
+    local function owned(record)
         return M.matches_link(record.weread_translation_original,copy,account)
-    end)
+    end
+    return inspect_records(copy.path,expected,copy.relocated and owned or nil)
 end
 
 function M.original_record(copy,account)

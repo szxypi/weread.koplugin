@@ -174,6 +174,37 @@ if offline_process then
     assert(Reader.instance==previous and busy.text==tr('The reader is busy. Please try again shortly.'),
         'opening a saved translation interrupted a running sync')
     UIManager:close(busy);sync.uploading=false
+    local function assert_late_replacement(file,activate,job,reason)
+        local close=plugin.closeWeReadUI
+        local held=file..'.fixture-before-handoff'
+        local intact=bytes(file)
+        local before_handoff=doc:getCurrentPage()
+        local replaced=false
+        activate()
+        assert(plugin[job],'late replacement fixture did not start verification')
+        plugin.closeWeReadUI=function(host)
+            close(host)
+            assert(os.rename(file,held))
+            local replacement=assert(io.open(file,'wb'))
+            assert(replacement:write(intact));assert(replacement:close())
+            replaced=true
+        end
+        pump(function() return not plugin[job] end)
+        plugin.closeWeReadUI=close
+        assert(replaced and os.rename(held,file))
+        assert(Reader.instance==previous and reader.document==doc and doc:getCurrentPage()==before_handoff
+            and reader.annotation.annotations[1].page==bookmark and attempts==0,reason)
+        assert(UIManager:getTopmostVisibleWidget().text==tr('The saved translated copy is unavailable or has changed.'),
+            'the changed archive or reading record did not show a refusal')
+        clean()
+    end
+    local function download_choice() from_reader:onMenuSelect(assert(from_reader.item_table[1])) end
+    assert_late_replacement(copy,download_choice,'_cached_chapter_open',
+        'download list opened a different archive after closing the menu')
+    from_reader=assert(saved_translations(plugin))
+    assert_late_replacement(assert(require('docsettings'):findSidecarFile(copy)),download_choice,'_cached_chapter_open',
+        'download list loaded a different reading record after closing the menu')
+    from_reader=assert(saved_translations(plugin))
     local verified_close=verify_local_close()
     from_reader:onMenuSelect(assert(from_reader.item_table[1]))
     pump(function() return Reader.instance and Reader.instance~=previous and Reader.instance.document.file==copy end)
@@ -202,8 +233,13 @@ if offline_process then
     local entry
     menu,entry=language_item('Open saved translated copy')
     assert(entry,'new process lost translated shortcut')
+    previous=reader
+    assert_late_replacement(copy,function() menu:onMenuSelect(entry) end,'translation_fetch_job',
+        'the original reader opened a different translation after closing the menu')
+    check_pending()
+    menu,entry=language_item('Open saved translated copy')
     verified_close=verify_local_close()
-    previous=reader;menu:onMenuSelect(entry)
+    menu:onMenuSelect(assert(entry))
     pump(function() return Reader.instance and Reader.instance~=previous and Reader.instance.document.file==copy end)
     verified_close()
     adopt(Reader.instance);assert(plugin._translation_mode=='bilingual' and not plugin.progress_sync.verified)

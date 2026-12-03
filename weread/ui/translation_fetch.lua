@@ -99,8 +99,14 @@ local function publish(output,directory,title,bytes)
     output.path,reserved.path=reserved.path,nil
     return true
 end
-local function open_copy(host,o,path,result,after_open)
+local function saved_unavailable(host)
+    host:showInfo(_('The saved translated copy is unavailable or has changed.'))
+    return false
+end
+local function open_copy(host,o,path,result,after_open,proof)
     if not current(host,o) then return false end
+    local stamp=Open.stamp_info(stat(path))
+    if not stamp or proof and proof.stamp~=stamp then return saved_unavailable(host) end
     local separate,source_hash=Isolation.check(o.file,path)
     if not separate then
         host:showInfo(_('The translated copy may share reading records with the original book, so it cannot be opened safely. The original notes are kept.'))
@@ -110,25 +116,38 @@ local function open_copy(host,o,path,result,after_open)
     if sync and (sync.uploading or sync.pulling) or host.read_report and host.read_report.job then
         host:showInfo(_('The reader is busy. Please try again shortly.'));return false
     end
-    local pref=require('docsettings'):open(path)
-    pref:saveSetting('weread_translation',{schema=1,book_id=o.book_id,mode='bilingual',scale=host._translation_scale or 100})
-    pref:saveSetting('weread_translation_original',{schema=1,book_id=o.book_id,account=o.account,
-        path=o.file,file_id=o.source.identity.file_id,chapter_uid=o.source.chapter_uid,copy_file_id=result.file_id})
-    local good,saved=pcall(pref.flush,pref)
-    if not good or not saved then failed(host);return false end
-    pcall(require('weread.ui.downloaded_translations').remember,host,o,path,result,source_hash)
-    if sync then sync:begin_cloud_source_navigation() end
-    LocalExport.open(host,path,function(reader)
+    local settings,db=host.settings,host.library_db
+    local function dispatch_guard(closed)
+        if host.settings~=settings or host.library_db~=db or not current(host,o) then return false end
+        if Open.stamp_info(stat(path))~=stamp then return saved_unavailable(host) end
+        if not closed then return true end
+        if not Isolation.check(o.file,path,nil,nil,nil,source_hash)
+            or proof and not Isolation.destination_records(proof,o.account,proof.records)
+            or Open.stamp_info(stat(path))~=stamp then
+            return saved_unavailable(host)
+        end
+        local pref=require('docsettings'):open(path)
+        pref:saveSetting('weread_translation',{schema=1,book_id=o.book_id,mode='bilingual',scale=host._translation_scale or 100})
+        pref:saveSetting('weread_translation_original',{schema=1,book_id=o.book_id,account=o.account,
+            path=o.file,file_id=o.source.identity.file_id,chapter_uid=o.source.chapter_uid,copy_file_id=result.file_id})
+        local good,saved=pcall(pref.flush,pref)
+        if not good or not saved then failed(host);return false end
+        pcall(require('weread.ui.downloaded_translations').remember,host,o,path,result,source_hash)
+        if Open.stamp_info(stat(path))~=stamp then return saved_unavailable(host) end
+        if sync then sync:begin_cloud_source_navigation() end
+        return true
+    end
+    return LocalExport.open(host,path,function(reader)
         local next_host=reader and reader.weread
         if not next_host or not reader.document or reader.document.file~=path
             or next_host.library_db:accountKey()~=o.account or not next_host.settings:auth_scope_matches(o.scope)
-            or tostring(next_host:detectWeReadBook() or '')~=o.book_id then return end
+            or tostring(next_host:detectWeReadBook() or '')~=o.book_id
+            or not Open.matches_opened_file(path,stamp) then return end
         if next_host.progress_sync then next_host.progress_sync:begin_cloud_source_navigation() end
         if result.target and reader.document:isXPointerInDocument(result.target) then reader.rolling:onGotoXPointer(result.target) end
         if next_host.source_position then next_host.source_position:on_view_changed(true) end
         if after_open then after_open(reader,next_host) end
-    end)
-    return true
+    end,{dispatch_guard=dispatch_guard})~=false
 end
 M.open_copy=open_copy
 M.is_current=current
@@ -174,7 +193,7 @@ local function open_relocated(host,o,entry,registration,input)
     end,function(copy)
         if type(copy)~='table' or copy.relocated~=true or copy.path~=registration.path
             or copy.file_id~=registration.file_id or not Store.same(registration,relocated_entry(host,o,entry)) then
-            host:showInfo(_('The saved translated copy is unavailable or has changed.'));return false
+            return saved_unavailable(host)
         end
         return Downloads.open_verified(host,o.account,o.scope,copy,active)
     end,{message=_('Checking saved translation…'),max_bytes=64*1024})
@@ -193,12 +212,22 @@ function M.open_saved(host)
         if not made then M.cancel(host);failed(host);return false end;host.translation_fetch_worker=worker
     end
     host.translation_fetch_worker.timeout=75
-    local good,started=pcall(host.translation_fetch_worker.start,host.translation_fetch_worker,function() return Fetch.saved(input,entry.path) end,function(result)
+    local stamp=Open.stamp_info(info)
+    local good,started=pcall(host.translation_fetch_worker.start,host.translation_fetch_worker,function()
+        local copy={path=entry.path,stamp=stamp}
+        if Open.stamp_info(stat(copy.path))~=stamp then return end
+        copy.records=Isolation.destination_records(copy,o.account)
+        if not copy.records then return end
+        copy.saved=Fetch.saved(input,copy.path)
+        if Open.stamp_info(stat(copy.path))==stamp then return copy end
+    end,function(copy)
         if host.translation_fetch_job~=job then return end
-        if not current(host,o) or not same(stat(entry.path),info) then M.cancel(host);return end
+        if not current(host,o) then M.cancel(host);return end
         M.cancel(host)
-        if type(result)~='table' or not result.ok or result.file_id~=entry.file_id or result.bytes~=entry.bytes then failed(host);return end
-        open_copy(host,o,entry.path,result)
+        local result=type(copy)=='table' and copy.saved
+        if type(result)~='table' or not result.ok or result.file_id~=entry.file_id or result.bytes~=entry.bytes
+            or copy.path~=entry.path or copy.stamp~=stamp or type(copy.records)~='table' then return saved_unavailable(host) end
+        return open_copy(host,o,entry.path,result,nil,copy)
     end)
     if not good or not started then M.cancel(host);failed(host);return false end
     return true

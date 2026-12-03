@@ -48,12 +48,14 @@ end
 local function verify(value,deep,account)
     local info=fs().symlinkattributes(value.path)
     if not info or info.mode~='file' or info.size~=value.bytes then return end
-    local stamp=Open.stamp(value.path)
+    local stamp=Open.stamp_info(info)
     if not stamp then return end
     local records
     if deep and value.relocated then
         local digest,fingerprint_stamp=M.fingerprint(value.path,value.bytes)
         if digest~=value.archive_sha256 or fingerprint_stamp~=stamp then return end
+    end
+    if deep then
         records=Isolation.destination_records(value,account)
         if not records then return end
     end
@@ -136,14 +138,18 @@ end
 
 local function unavailable(host)
     host:showInfo(_('The saved translated copy is unavailable or has changed.'))
+    return false
+end
+
+local function archive_current(copy)
+    return Open.stamp_info(fs().symlinkattributes(copy.path))==copy.stamp
 end
 
 local function destination_current(copy,account)
-    return type(copy.records)=='table' and fs().symlinkattributes(copy.path,'mode')=='file'
-        and Open.stamp(copy.path)==copy.stamp
-        and Isolation.destination_records(copy,account,copy.records)
+    return type(copy.records)=='table' and archive_current(copy)
         and Isolation.check(copy.source,copy.path,nil,nil,nil,copy.source_hash)
         and (not copy.source_alias or Isolation.check(copy.source_alias,copy.path,nil,nil,nil,copy.source_hash))
+        and Isolation.destination_records(copy,account,copy.records) and archive_current(copy)
 end
 
 function M.open_verified(host,account,scope,copy,context_current)
@@ -157,27 +163,36 @@ function M.open_verified(host,account,scope,copy,context_current)
         host:closeWeReadUI()
         return
     end
-    if copy.relocated and not destination_current(copy,account) then unavailable(host);return end
-    local pref=require('docsettings'):open(copy.path)
-    local changed=false
-    if not pref:has('weread_translation') then
-        pref:saveSetting('weread_translation',{schema=1,book_id=copy.book_id,mode='bilingual',scale=100})
-        changed=true
-    end
-    if not pref:has('weread_translation_original') then
-        pref:saveSetting('weread_translation_original',{schema=1,book_id=copy.book_id,account=account,
-            path=copy.source,file_id=copy.source_file_id,chapter_uid=copy.chapter_uid,copy_file_id=copy.file_id})
-        changed=true
-    end
-    if changed then
-        local saved,where=pcall(pref.flush,pref,nil,copy.relocated or nil)
-        if not saved or not where then unavailable(host);return end
-    end
-    if not context_current() or Open.stamp(copy.path)~=copy.stamp then
-        unavailable(host);return
+    local settings,db,ui=host.settings,host.library_db,host.ui
+    local document,session=ui and ui.document,host._reader_session_gen
+    local function dispatch_guard(closed)
+        if host.settings~=settings or host.library_db~=db or host.ui~=ui or ui and ui.document~=document
+            or host._reader_session_gen~=session or host._weread_suspended
+            or db:accountKey()~=account or not settings:auth_scope_matches(scope) then return false end
+        if not closed then return context_current() and (archive_current(copy) or unavailable(host)) end
+        if not destination_current(copy,account) then return unavailable(host) end
+
+        -- Closing the menus can run callbacks. Check the worker's stamps
+        -- before DocSettings reads, removes or rewrites any reading record.
+        local pref=require('docsettings'):open(copy.path)
+        local changed=false
+        if not pref:has('weread_translation') then
+            pref:saveSetting('weread_translation',{schema=1,book_id=copy.book_id,mode='bilingual',scale=100})
+            changed=true
+        end
+        if not pref:has('weread_translation_original') then
+            pref:saveSetting('weread_translation_original',{schema=1,book_id=copy.book_id,account=account,
+                path=copy.source,file_id=copy.source_file_id,chapter_uid=copy.chapter_uid,copy_file_id=copy.file_id})
+            changed=true
+        end
+        if changed then
+            local saved,where=pcall(pref.flush,pref,nil,copy.relocated or nil)
+            if not saved or not where then return unavailable(host) end
+        end
+        return archive_current(copy) or unavailable(host)
     end
     local launch=copy.relocated and LocalExport.open_resume or LocalExport.open
-    launch(host,copy.path,function(reader)
+    return launch(host,copy.path,function(reader)
         local next_host=reader and reader.weread
         local doc=reader and reader.document
         if not next_host or not doc or doc.file~=copy.path or next_host.library_db:accountKey()~=account
@@ -185,7 +200,7 @@ function M.open_verified(host,account,scope,copy,context_current)
             or not Open.matches_opened_file(copy.path,copy.stamp)
             or require('weread.lib.book_file_identity').read_document(doc,copy.book_id).file_id~=copy.file_id then return end
         if next_host.progress_sync then next_host.progress_sync:begin_cloud_source_navigation() end
-    end)
+    end,{dispatch_guard=dispatch_guard})
 end
 
 function M.open(host,view,current)
