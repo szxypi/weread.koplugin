@@ -92,7 +92,8 @@ return function(reader,host,stage,evidence,set_connected)
             sync:checkpoint_for_lifecycle('save_settings')
             check_cancelled(expected.position)
             local page=reader:getCurrentPage()
-            reader.rolling:onGotoPage(page==1 and reader.document:getPageCount() or 1)
+            -- An imported EPUB's cover has no verified source coordinate.
+            reader.rolling:onGotoPage(page>2 and page-1 or page+1)
             local moved
             wait(function()
                 moved=sync:capture_local(true)
