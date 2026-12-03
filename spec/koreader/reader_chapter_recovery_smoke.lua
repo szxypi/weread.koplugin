@@ -38,7 +38,8 @@ return function(reader,host,id,saved_path,format,scenario,pump,clean,set_offline
     local next_page=reader:getCurrentPage()==1 and 2 or 1
     reader.rolling:onGotoPage(next_page)
     pump(function() return reader:getCurrentPage()==next_page and host.source_position:current() end)
-    assert(host.progress_sync:checkpoint_local('chapter_switch_fixture',host.source_position:current()))
+    local source_position=assert(host.source_position:current())
+    assert(host.progress_sync:checkpoint_local('chapter_switch_fixture',source_position))
     local page,point=reader:getCurrentPage(),reader.document:getXPointer()
     local record=assert(host.settings:get_book(id))
     local pending=assert(record.pending_upload_position)

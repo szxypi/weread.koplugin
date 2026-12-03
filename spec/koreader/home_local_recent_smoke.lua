@@ -358,7 +358,8 @@ if not reopen then
     local reader=Reader.instance;assert(reader.document:getPageCount()>3)
     reader.rolling:onGotoPage(3);tick();xpointer=assert(reader.document:getXPointer())
     pump(function() return reader.weread.progress_sync.current_book_id==id and reader.weread.source_position:current()~=nil end)
-    assert(reader.weread.progress_sync:checkpoint_local('synthetic_legacy',reader.weread.source_position:current()))
+    local source_position=assert(reader.weread.source_position:current())
+    assert(reader.weread.progress_sync:checkpoint_local('synthetic_legacy',source_position))
     local last=assert(reader.document:getNextVisibleChar(xpointer))
     reader.annotation:addItem({page=xpointer,pos0=xpointer,pos1=last,drawer='underscore',text='synthetic text',
         note='synthetic note preserved across account reads',datetime='2026-11-11 12:00:00'})
