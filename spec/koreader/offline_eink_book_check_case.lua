@@ -137,7 +137,8 @@ return function(host,view,id,pump,press,evidence)
 
     local conflicting_digest=Crypto.sha256_hex('another E-Ink source for the same version')
     publish(id_only,3,conflicting_digest,local_chapter)
-    menu=inspect(T(tr('%1 local chapters verified'),'0'),{false,'Could not verify'})
+    publish(id_only,3,local_digest,{chapterUid='73',chapterIdx=2,title='Independent E-Ink chapter'})
+    menu=inspect(T(tr('%1 local chapters verified'),'1'),{false,'Could not verify','Ready offline'})
     UI:close(menu)
     assert(not lfs.attributes(request_path),'offline E-Ink check used the network')
     host.client.request=request

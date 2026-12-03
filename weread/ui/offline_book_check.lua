@@ -200,7 +200,7 @@ local function inspect_native(host,scope,id,wanted_version,current)
         row.receipt,row.digest,row.order,row.conflict=nil,nil,nil,nil
     end
     if not current() then return end
-    return {rows=rows,verified=#receipts,catalog=orders~=nil,receipts=receipts}
+    return {rows=rows,verified=#receipts,catalog=type(orders)=='table',receipts=receipts}
 end
 
 local function present(host,view,result,native)
