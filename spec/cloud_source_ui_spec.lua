@@ -74,9 +74,18 @@ local function fixture()
         showInfo=function(_self,text) state.info=text end,showTransientInfo=function(_self,text) state.notice=text end,
         showBusy=function(self,_text,cancel) self.busy_message={};state.dismiss=cancel end,
         closeBusy=function(self) self.busy_message=nil end,
-        progress_sync={generation=0,account_generation=1,navigation_generation=0,begin_cloud_source_navigation=function(self)
-                self.navigation_generation=self.navigation_generation+1;state.navs=state.navs+1 end,
-            accept_cloud_source_target=function(_self,_position,sync_choice) state.sync_choice=sync_choice;return state.save_ok~=false end},
+        progress_sync={generation=0,account_generation=1,navigation_generation=0,
+            cloud_choice_current=function(_self,baseline) return baseline and baseline.revision==state.revision end,
+            begin_cloud_source_navigation=function(self,baseline)
+                if baseline and not self:cloud_choice_current(baseline) then return end
+                self.navigation_generation=self.navigation_generation+1;state.navs=state.navs+1
+                return baseline or {revision=state.revision}
+            end,
+            accept_cloud_source_target=function(self,_position,sync_choice,_remote,baseline)
+                state.sync_choice=sync_choice
+                if not self:cloud_choice_current(baseline) then return false,'cloud_intent_changed' end
+                return state.save_ok~=false
+            end},
         source_position={can_prepare=function() return state.available end,is_busy=function() return state.busy end,
             pause=function(_self,reason) assert(reason=='cloud_source');state.paused=true end,
             resume=function(_self,reason) assert(reason=='cloud_source');state.paused=false end},
@@ -142,6 +151,12 @@ f=fixture();assert(Request.start(f.host));f.checked();f.complete(false)
 expect(f.state.info:find('current page',1,true) and not f.state.info:find('location is kept',1,true),'failed native navigation claimed unchanged location')
 f=fixture();f.state.save_ok=false;assert(Request.start(f.host));f.checked();f.complete(true)
 expect(f.state.info:find('storage',1,true) and not f.state.notice and not f.host.busy_message,'unsaved sync intent reported unqualified success')
+f=fixture();assert(Request.start(f.host));f.state.revision=1;f.checked()
+expect(f.state.moves==0 and f.state.info:find('Local progress changed',1,true) and not f.host.cloud_source_request,
+    'a late lookup applied a stale cloud choice')
+f=fixture();assert(Request.start(f.host));f.checked();f.state.revision=1;f.complete(true)
+expect(f.state.info:find('newer local progress was kept',1,true) and not f.state.notice and not f.host.cloud_source_request,
+    'a changed intent during native navigation was omitted or described as a storage failure')
 f=fixture();assert(Request.start(f.host));f.checked({error='source_changed',request_id=1})
 expect(f.state.info:find('Download',1,true) and f.state.moves==0,'mismatched source guessed a target')
 f=fixture();assert(Request.start(f.host));f.checked({position={chapter_uid='2'},metadata='other',request_id=1})

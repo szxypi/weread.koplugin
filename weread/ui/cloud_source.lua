@@ -76,7 +76,7 @@ function M.navigation_cancelled(host,navigation)
     local job=host.cloud_source_request
     if job and job.navigation==navigation then M.cancel(host) end
 end
-local function receive(host,remote,file_id,access,sync_choice)
+local function receive(host,remote,file_id,access,sync_choice,baseline)
     M.cancel(host)
     local document=host.ui and host.ui.document
     local incoming={document=document,location=document and location(host,document),session=host._reader_session_gen,started=os.time()}
@@ -88,7 +88,7 @@ local function receive(host,remote,file_id,access,sync_choice)
             or host.progress_sync.navigation_generation~=0 or not Cloud.matches(host.settings,access)
             or Identity.read_document(document,remote.book_id).file_id~=file_id
             or not Context.same_location(incoming.location,location(host,document)) then return end
-        M.start(host,{remote=remote,file_id=file_id,access=access},{sync_choice=sync_choice==true})
+        M.start(host,{remote=remote,file_id=file_id,access=access},{sync_choice=sync_choice==true,baseline=baseline})
     end
     host.cloud_source_incoming=incoming
     -- ReaderUI's after-open callback precedes installation of its new instance.
@@ -121,9 +121,16 @@ function M.start(host,resume,options)
         host:showInfo(_('Reading position is temporarily unavailable. Please try again shortly.'));return false
     end
     host.source_navigation:cancel()
+    local baseline
     if host.progress_sync then
-        local ok=pcall(host.progress_sync.begin_cloud_source_navigation,host.progress_sync)
+        local ok
+        ok,baseline=pcall(host.progress_sync.begin_cloud_source_navigation,host.progress_sync,options and options.baseline)
         if not ok then host:showInfo(_('Could not verify the cloud reading position. Your current location is kept.'));return false end
+        if not baseline then
+            if resume then host.progress_sync:reject_cloud_page() end
+            host:showInfo(_('Local progress changed. Sync again to compare positions.'))
+            return false
+        end
     end
     host.cloud_source_sequence=(host.cloud_source_sequence or 0)+1
     local job={document=document,file=document.file,identity=identity,book_id=id,access=access,location=at,
@@ -131,7 +138,7 @@ function M.start(host,resume,options)
         navigation_generation=host.progress_sync and host.progress_sync.navigation_generation,
         auth_scope=host.settings.get_auth_scope and host.settings:get_auth_scope(),
         api_key=host.settings:get('api_key',''),
-        sync_choice=options and options.sync_choice==true or false}
+        sync_choice=options and options.sync_choice==true or false,baseline=baseline}
     host.cloud_source_request=job
     if host.source_position then host.source_position:pause('cloud_source') end
     local function busy()
@@ -147,6 +154,9 @@ function M.start(host,resume,options)
             host:showTransientInfo(id:sub(1,3)=='CB_' and _('Approximate cloud position opened. Sync again to compare positions.')
                 or verified and _('Cloud reading position opened and sync comparison saved.')
                 or _('Cloud reading position opened. Progress reporting is waiting for verification.'),3)
+        elseif reason=='local_intent_changed' then host:showInfo(_('Local progress changed. Sync again to compare positions.'))
+        elseif reason=='cloud_intent_changed' then
+            host:showInfo(_('Cloud position opened, and newer local progress was kept. Sync again to compare positions.'))
         elseif reason=='offline_target' then host:showInfo(_(offline_target))
         elseif reason=='offline_position' then host:showInfo(_('Connection interrupted while checking the cloud position. Your current location is kept.'))
         elseif reason=='cloud_changed' then host:showInfo(_('Cloud reading chapter changed during download. Please try again.'))
@@ -339,12 +349,16 @@ function M.start(host,resume,options)
     handle=function(result)
         if type(result)~='table' or result.request_id~=job.sequence then finish('target_unavailable');return end
         local position=result.position
+        if position and host.progress_sync and not host.progress_sync:cloud_choice_current(job.baseline) then
+            finish('local_intent_changed');return
+        end
         if position and result.file and result.file~=job.file and not resume then
             local staged=job.staged
             if staged and result.file~=staged.path then finish('source_changed');return end
             local path=staged and staged.target or result.file
             local transfer=Handoff.prepare(host,job,path,result.identity,result.remote,function(next_host,selected_remote,file_id,selected_access)
-                return receive(next_host,selected_remote,file_id,selected_access,job.sync_choice and NetworkLink.available(next_host))
+                return receive(next_host,selected_remote,file_id,selected_access,job.sync_choice and NetworkLink.available(next_host),
+                    job.baseline)
             end)
             if not transfer then finish('source_changed');return end
             if staged then
@@ -373,9 +387,10 @@ function M.start(host,resume,options)
         local called,opened=pcall(host.openSourcePosition,host,position,function(applied,reason)
             if not current(host,job,true) then if host.cloud_source_request==job then M.cancel(host) end return end
             if applied and host.progress_sync then
-                local saved,accepted=pcall(host.progress_sync.accept_cloud_source_target,host.progress_sync,applied,
-                    job.sync_choice and NetworkLink.available(host),result.remote)
+                local saved,accepted,save_reason=pcall(host.progress_sync.accept_cloud_source_target,host.progress_sync,applied,
+                    job.sync_choice and NetworkLink.available(host),result.remote,job.baseline)
                 if not saved or accepted~=true then
+                    if save_reason=='cloud_intent_changed' then finish(save_reason);return end
                     job.navigation=nil;M.cancel(host)
                     host:showInfo(_('Cloud position opened, but sync state could not be saved. Check storage before syncing.'));return
                 end

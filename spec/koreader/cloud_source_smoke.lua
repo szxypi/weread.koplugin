@@ -171,11 +171,11 @@ assert(plugin.settings:patch_reading_state('900001',{pending_upload_position=pri
 local prior_dispatch=assert(plugin.source_dispatch:begin('900001',{book_id='900001',chapter_uid=held.chapter_uid,
     chapter_idx=6,chapter_offset=held.chapter_offset,percent=remote.progress},held,'position'))
 local persist,blocked=plugin.settings.patch_reading_state,false
-function plugin.settings:patch_reading_state(id,patch)
+function plugin.settings:patch_reading_state(id,patch,...)
     if patch.verified_source=='cloud_source_selected' and patch.last_local_position then
         blocked=true;return false,'synthetic unavailable storage'
     end
-    return persist(self,id,patch)
+    return persist(self,id,patch,...)
 end
 assert(plugin:showCloudSourcePosition(true))
 pump(function() return not plugin.cloud_source_request end)
@@ -197,6 +197,48 @@ assert(plugin.progress_sync.verified and not plugin.source_dispatch:pending('900
     and not plugin.settings:get_book('900001').pending_upload_position and count('/web/book/read')==writes,
     'retry did not save the cloud choice without a write')
 close_info()
+
+-- A second settings instance publishes a different position and dispatch after
+-- the engine jump, immediately before the selected page's atomic patch.
+reader.rolling:onGotoPage(1)
+local competing_page=assert(plugin.progress_sync:capture_local())
+assert(plugin.settings:patch_reading_state('900001',{pending_upload_position=competing_page,
+    pending_upload_account=plugin.progress_sync:_account_key()}))
+local old_receipt=assert(plugin.source_dispatch:begin('900001',{book_id='900001',chapter_uid=held.chapter_uid,
+    chapter_idx=6,chapter_offset=held.chapter_offset,percent=remote.progress},held,'position'))
+local injected=false
+function plugin.settings:patch_reading_state(id,patch,durable,expected)
+    if patch.verified_source=='cloud_source_selected' and patch.last_local_position and not injected then
+        injected=true
+        assert(type(expected)=='function','selected page did not ask BookStore to compare the baseline')
+        local other=Settings:new()
+        local replacement=assert(other:get_book(id).source_dispatch)
+        assert(replacement.id==old_receipt.id)
+        replacement.id=old_receipt.id==string.rep('f',32) and string.rep('e',32) or string.rep('f',32)
+        competing_page.chapter_offset=competing_page.chapter_offset+5
+        assert(other:patch_reading_state(id,{last_local_position=competing_page,
+            pending_upload_position=competing_page,source_dispatch=replacement}))
+    end
+    return persist(self,id,patch,durable,expected)
+end
+assert(plugin:showCloudSourcePosition(true))
+pump(function() return not plugin.cloud_source_request end)
+plugin.settings.patch_reading_state=persist
+local race_saved=assert(plugin.settings:get_book('900001'))
+assert(injected and document:isXPointerInCurrentPage(target.xpointer) and not plugin.progress_sync.verified
+    and race_saved.source_dispatch.id~=old_receipt.id and same_page(race_saved.pending_upload_position,competing_page)
+    and same_page(race_saved.last_local_position,competing_page),'cloud choice replaced a newer committed position or dispatch')
+plugin.progress_sync:checkpoint_for_lifecycle('settings_flush')
+assert(same_page(Settings:new():get_book('900001').last_local_position,competing_page),
+    'a lifecycle checkpoint saved the rejected cloud page')
+close_info()
+assert(plugin:showCloudSourcePosition(true))
+pump(function() return not plugin.cloud_source_request end)
+assert(plugin.progress_sync.verified and not plugin.source_dispatch:pending('900001')
+    and not plugin.settings:get_book('900001').pending_upload_position and count('/web/book/read')==writes,
+    'fresh selection could not use the latest baseline without a write')
+close_info()
+print('PASS: a delayed cloud choice preserves a newer local checkpoint and dispatch')
 control{match='',times=0,delay=0}
 
 -- Offline and rate failures preserve the current native viewport.

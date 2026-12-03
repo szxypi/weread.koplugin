@@ -2131,13 +2131,84 @@ test("selecting cloud cancels queued local writes", function()
     eq(f.sync.uploading, false, "superseded upload ownership released")
 end)
 
+test("a shared recent-read marker cannot retire an unowned legacy intent",function()
+    local f=fixture({})
+    local initial,_,context=f.sync:capture_local()
+    local book=f.values.books.book
+    book.pending_upload_position=initial
+    book.recent_read_account=f.sync:_account_key()
+    assert(f.sync:_apply_remote({percent=50,chapter_uid=33,chapter_offset=100},context))
+    eq(book.pending_upload_position,initial,'cloud choice treated recent-reading metadata as pending-position ownership')
+end)
+
+test("cloud choice protects the intent seen at comparison, checkpoint, jump and handoff", function()
+    for _,stage in ipairs({'prompt','checkpoint','jump','handoff','settle'}) do
+        local f=fixture({})
+        local book=f.values.books.book
+        local source_position,_,context=f.sync:capture_local()
+        local remote={book_id='book',chapter_uid=33,chapter_idx=3,chapter_offset=100,percent=50}
+        local old_receipt={id='first',account=f.sync:_account_key()}
+        local newer_receipt={id='newer',account=old_receipt.account}
+        local newer_page={book_id='book',chapter_uid=22,chapter_offset=163,percent=26.3}
+        local saved_after_conflict=false
+        book.pending_upload_position,book.pending_upload_account,book.source_dispatch=source_position,old_receipt.account,old_receipt
+        f.sync.source_dispatch={pending=function() return book.source_dispatch~=nil end}
+        local function competing_write()
+            book.pending_upload_position,book.last_local_position,book.source_dispatch=newer_page,newer_page,newer_receipt
+        end
+        f.sync.settings.patch_reading_state=function(_settings,_id,patch,_durable,expected)
+            if stage=='checkpoint' and expected and not saved_after_conflict then
+                saved_after_conflict=true
+                competing_write()
+            end
+            if expected and not expected(book) then return false,'reading state changed' end
+            for key,value in pairs(patch) do book[key]=value~=false and value or nil end
+            return true
+        end
+        f.sync.current_book_id='book'
+        if stage=='handoff' then
+            f.sync.get_file_context=function() return 1,chapters[1],false end
+            f.sync.document_context=nil
+            source_position,_,context=f.sync:capture_local()
+        end
+        f.sync:_resolve(source_position,remote,context,{manual=true})
+        eq(#f.choices,1,'comparison offered a cloud choice: '..stage)
+        if stage=='prompt' then competing_write()
+        elseif stage=='jump' then
+            local jump=f.sync.goto_fraction
+            f.sync.goto_fraction=function(fraction) competing_write();return jump(fraction) end
+        end
+        f.choices[1].use_remote()
+        if stage=='handoff' then
+            assert(f.sync.pending_jump)
+            competing_write()
+            f.sync.get_file_context=function() return 3,chapters[3],false end
+            f.sync.document_context=nil
+            eq(f.sync:_apply_pending_jump('book'),true,'stale handoff did not terminate its intent')
+            eq(f.sync.pending_jump,nil,'stale handoff remained active')
+        elseif stage=='settle' then
+            assert(f.sync.verified)
+            competing_write()
+            f.drain()
+        end
+        if stage=='jump' or stage=='settle' then
+            eq(#f.jumps,1,'native jump did not reach the compare-and-save race: '..stage)
+            f.sync:checkpoint_for_lifecycle('settings_flush')
+        else eq(#f.jumps,0,'stale selection still navigated: '..stage) end
+        eq(book.pending_upload_position,newer_page,'stale selection erased pending intent: '..stage)
+        eq(book.last_local_position,newer_page,'stale selection rewrote the saved page: '..stage)
+        eq(book.source_dispatch,newer_receipt,'stale selection erased a new dispatch: '..stage)
+        eq(f.sync.verified,false,'stale selection still grants reporting authority: '..stage)
+    end
+end)
+
 test("source cloud navigation defers old intent and never grants report permission", function()
     local callbacks={}
     local f=fixture({}, {run_online=function(_kind,callback) callbacks[#callbacks+1]=callback;return true end})
     local local_position=f.sync:capture_local()
     f.sync:_mark_verified('book','fixture',local_position,{})
     f.sync:_upload_snapshot(local_position,'before_source_cloud',false)
-    f.sync:begin_cloud_source_navigation()
+    local baseline=assert(f.sync:begin_cloud_source_navigation())
     callbacks[1]()
     eq(#f.uploads,0,'source choice cancels unsent local request')
     eq(f.sync.verified,false,'source choice blocks automatic reporting')
@@ -2147,7 +2218,7 @@ test("source cloud navigation defers old intent and never grants report permissi
     f.sync.current_source_target=function() return held end
     local wrong={};for key,value in pairs(held) do wrong[key]=value end;wrong.chapter_offset=16
     eq(f.sync:accept_cloud_source_target(wrong),false,'foreign source target cannot discard local intent')
-    eq(f.sync:accept_cloud_source_target(held),true,'applied held cloud target supersedes local intent')
+    eq(f.sync:accept_cloud_source_target(held,false,nil,baseline),true,'applied held cloud target supersedes local intent')
     eq(f.values.books.book.pending_upload_position,nil,'successful source choice discards old local intent')
     eq(f.sync.verified,false,'read target cannot grant wire verification')
     local provided,reason=f.sync:position_for_report('book')
@@ -3027,10 +3098,10 @@ test("a cloud chapter switch discards local intent only after the new chapter is
         local chapter = chapters[1]
         f.sync.get_file_context = function() return 1, chapter, false end
         f.sync.open_chapter = function() return mode ~= "failed", "download_failed" end
-        f.sync:on_reader_ready(); f.drain()
         local position = assert(f.sync:capture_local())
         f.values.books.book.pending_upload_position = position
         f.values.books.book.pending_upload_account = f.sync:_account_key()
+        f.sync:on_reader_ready(); f.drain()
         f.choices[1].use_remote()
         eq((f.values.books.book.pending_upload_position or {}).percent, position.percent,
             "waiting or failed chapter open retains local intent: " .. mode)
@@ -3881,9 +3952,9 @@ test('read-only source navigation and normal sync choices keep separate reportin
     local point={book_id='book',chapter_uid='22',chapter_offset=10000,basis='filtered_xhtml_utf16',upload_verified=false}
     f.sync.current_source_target=function() return point end
     f.sync.verified=true
-    eq(f.sync:accept_cloud_source_target(point),true,'read-only source target was rejected')
+    eq(f.sync:accept_cloud_source_target(point,false,nil,f.sync:capture_cloud_choice()),true,'read-only source target was rejected')
     eq(f.sync.verified,false,'read-only location tool granted reporting authority')
-    eq(f.sync:accept_cloud_source_target(point,true),true,'normal cloud sync choice was rejected')
+    eq(f.sync:accept_cloud_source_target(point,true,nil,f.sync:capture_cloud_choice()),true,'normal cloud sync choice was rejected')
     eq(f.sync.verified,true,'normal source choice did not finish its sync decision')
     eq(f.sync.local_position.source_position.upload_verified,false,'sync choice flipped source metadata upload flag')
 end)
@@ -4149,7 +4220,7 @@ test('raw TXT cloud choice accepts only the applied held source and keeps source
     eq(f.sync:accept_cloud_source_target(wrong,true),false,'wrong applied TXT target accepted')
     local remote={book_id='41',chapter_uid='22',chapter_offset=1200,percent=25,raw_sha256=point.raw_sha256,raw_bytes=2000,basis='raw_txt_utf16',upload_verified=false}
     eq(f.sync:accept_cloud_source_target(point,true),false,'local TXT target gained cloud authority without a checked remote')
-    eq(f.sync:accept_cloud_source_target(point,true,remote),true,'exact applied TXT target rejected')
+    eq(f.sync:accept_cloud_source_target(point,true,remote,f.sync:capture_cloud_choice()),true,'exact applied TXT target rejected')
     eq(f.sync.verified,true,'explicit raw cloud choice did not complete verification')
     eq(f.sync.source_local_anchor.basis,'raw_txt_utf16','TXT source basis replaced')
     eq(f.sync.source_local_anchor.chapter_offset,1200,'TXT source point replaced by local proportional point')

@@ -325,7 +325,9 @@ function WeReadPlugin:init()
         is_report_busy = function() return self.read_report.job~=nil or self.read_report.preparation~=nil end,
         freeze_close = function(position) return self.source_close:freeze(position) end,
         prepare_closed = function(token,position,callback) return self.source_close:prepare(token,position,callback) end,
-        apply_source_remote = function() return self:showCloudSourcePosition(true) end,
+        apply_source_remote = function(_remote, options)
+            return self:showCloudSourcePosition(true, options.baseline)
+        end,
         upload_position = function(book_id, position, elapsed_seconds, plan)
             return self.read_report:upload_position(
                 book_id, position, elapsed_seconds, plan)

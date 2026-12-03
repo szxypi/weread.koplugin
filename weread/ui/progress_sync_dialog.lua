@@ -141,6 +141,10 @@ function ProgressSyncDialog.notify(code, data)
             text=_("Could not save the local reading progress. Check the device storage before syncing again.")
         elseif data.error=='cloud_position_save_failed' then
             text=_("Cloud position opened, but sync state could not be saved. Check storage before syncing.")
+        elseif data.error=='local_intent_changed' then
+            text=_("Local progress changed. Sync again to compare positions.")
+        elseif data.error=='cloud_intent_changed' then
+            text=_("Cloud position opened, and newer local progress was kept. Sync again to compare positions.")
         else text = T(_("Could not jump to WeRead progress:\n%1"),
             tostring(data.error or "")) end
     elseif code == "local_unavailable" then
