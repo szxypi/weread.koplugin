@@ -65,6 +65,7 @@ def run(runtime, candidate=None, index_recovery_only=False):
                     assert len(server.paths) == requests
 
                 verify_index_recovery(path, cached)
+                verify_corrupt_index_recovery(path, cached)
                 if index_recovery_only:
                     continue
                 entry.unlink()
@@ -74,13 +75,13 @@ def run(runtime, candidate=None, index_recovery_only=False):
                 frames=[line for line in retry.stdout.splitlines() if line.startswith('WEREAD_DIRECT_UI=')]
                 assert len(frames)==1 and json.loads(frames[0].split('=',1)[1])['path']==str(path)
                 assert path.stat().st_ino==inode and entry.is_file()
-                for scenario in ('normal','cached','cancel','other','switch','bad-entry','bad-receipt','replaced','damage'):
+                for scenario in ('normal','cached','cancel','other','switch','bad-receipt','replaced','damage'):
                     other_account=None
                     if scenario=='other':
                         account_dir=path.parents[2]
                         other_account=account_dir.parent/hashlib.sha256(b'native-direct-account\0' + b'87654321').hexdigest()
                         shutil.copytree(account_dir,other_account)
-                    target=entry if scenario=='bad-entry' else path.parent/'receipt.txt' if scenario=='bad-receipt' else None
+                    target=path.parent/'receipt.txt' if scenario=='bad-receipt' else None
                     original=target.read_bytes() if target else None
                     if target:target.write_bytes(original+b'corrupt')
                     cached=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_cached_ui_probe.lua'),
@@ -116,7 +117,7 @@ def run(runtime, candidate=None, index_recovery_only=False):
                 lines=[line for line in offline.stdout.splitlines() if line.startswith(marker)]
                 assert len(lines)==1 and json.loads(lines[0][len(marker):])==dict(
                     ok=True,network_blocked=True,web_coordinates=False,manual_time_blocked=True,missing_images=int(missing))
-        suite = 'missing native chapter indexes' if index_recovery_only else 'native chapter menus and offline reader'
+        suite = 'missing and damaged native chapter indexes' if index_recovery_only else 'native chapter menus and offline reader'
         print(f'PASS: {suite} at both sizes')
     finally:
         server.shutdown();server.server_close();thread.join()
@@ -182,6 +183,90 @@ def verify_index_recovery(path, cached):
     cached('legacy-index-recent')
     assert entry.read_bytes() == index
     backup.write_bytes(recovery)
+
+
+def verify_corrupt_index_recovery(path, cached):
+    slot = path.parent
+    entry = slot / 'entry.txt'
+    receipt = slot / 'receipt.txt'
+    recovery = slot / 'entry-recovery.txt'
+    index, archive, original_receipt = (file.read_bytes() for file in (entry, path, receipt))
+    archive_inode = path.stat().st_ino
+    backups = [slot / f'entry-corrupt-{number}.txt' for number in range(1, 5)]
+
+    def verify_restored():
+        assert entry.read_bytes() == index and receipt.read_bytes() == original_receipt
+        assert path.stat().st_ino == archive_inode and path.read_bytes() == archive
+
+    damaged = index[:-18]
+    entry.write_bytes(damaged)
+    backups[0].write_bytes(b'occupied backup')
+    partial = slot / 'entry-repair-1.txt.part'
+    staged = slot / 'entry-repair-2.txt.part'
+    partial.write_bytes(b'interrupted write')
+    staged.write_bytes(index)
+    cached('corrupt-index-retry')
+    verify_restored()
+    assert backups[0].read_bytes() == b'occupied backup' and backups[1].read_bytes() == damaged
+    assert partial.read_bytes() == b'interrupted write' and not staged.exists()
+    partial.unlink()
+
+    entry.write_bytes(b'')
+    cached('index-reader-damaged')
+    verify_restored()
+    assert backups[2].read_bytes() == b''
+
+    entry.write_bytes(damaged)
+    cached('index-home-damaged')
+    verify_restored()
+    assert not backups[3].exists(), 'identical damage used an additional backup slot'
+
+    entry.write_bytes(b'incomplete index\n')
+    cached('index-shelf-damaged')
+    verify_restored()
+    assert backups[3].read_bytes() == b'incomplete index\n'
+    full = [item.read_bytes() for item in backups]
+    entry.write_bytes(b'fifth distinct damaged index')
+    cached('bad-entry')
+    assert [item.read_bytes() for item in backups] == full
+    assert entry.read_bytes() == b'fifth distinct damaged index'
+
+    for item in backups:
+        item.unlink()
+    payload = index[:index.rfind(b'entry_digest=')].replace(b'book=42\n', b'book=43\n')
+    conflicting = payload + b'entry_digest=' + hashlib.sha256(payload).hexdigest().encode() + b'\n'
+    for rejected in (conflicting, b'native-direct-entry-v9\nowner=future', b'x' * 16385):
+        entry.write_bytes(rejected)
+        cached('bad-entry')
+        assert entry.read_bytes() == rejected and not any(item.exists() for item in backups)
+
+    entry.unlink()
+    link_target = slot / 'unrelated.txt'
+    link_target.write_bytes(damaged)
+    entry.symlink_to(link_target)
+    cached('bad-entry')
+    assert entry.is_symlink() and link_target.read_bytes() == damaged
+    entry.unlink()
+    os.link(link_target, entry)
+    cached('bad-entry')
+    assert entry.stat().st_ino == link_target.stat().st_ino and link_target.read_bytes() == damaged
+    entry.unlink()
+    link_target.unlink()
+
+    saved_recovery = recovery.read_bytes()
+    entry.write_bytes(damaged)
+    recovery.write_bytes(saved_recovery + b'corrupt')
+    cached('bad-entry')
+    assert entry.read_bytes() == damaged and not any(item.exists() for item in backups)
+    recovery.write_bytes(saved_recovery)
+
+    cached('corrupt-index-concurrent')
+    assert entry.read_bytes() == b'changed during staging\n' and backups[0].read_bytes() == damaged
+    for item in backups:
+        if item.exists():
+            item.unlink()
+    entry.write_bytes(index)
+    verify_restored()
 
 
 if __name__ == '__main__':

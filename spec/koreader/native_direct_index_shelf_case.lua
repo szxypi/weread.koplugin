@@ -14,7 +14,8 @@ return function(home,path,test,vid)
     local quick=test:match('^index%-quick%-')~=nil
     local seed=test=='index-home-seed'
     local reopen=test=='index-reader-home'
-    local indexed=seed or reopen
+    local damaged=test:match('%-damaged$')~=nil
+    local indexed=seed or reopen or damaged
     shelf_settings.tap_to_read=quick
     settings:set('shelf',shelf_settings)
     assert(settings:flush())
@@ -73,7 +74,7 @@ return function(home,path,test,vid)
         assert(body:find('Native source integrated marker 1',1,true))
         return Reader.instance
     end
-    if test=='index-home' or reopen then
+    if test=='index-home' or test=='index-home-damaged' or reopen then
         local saved=assert(host.settings:get_book('42'))
         assert(require('weread.ui.native_home_resume').can_resume(host,saved,'42'))
         host:closeWeReadUI()
@@ -90,13 +91,16 @@ return function(home,path,test,vid)
         assert(Reader.instance and Reader.instance.document.file==path,
             'Home did not reopen the exact E-Ink copy after recovering its index')
         assert(Reader.instance:getCurrentPage()==2,'Home did not restore the original EPUB page')
+        if test=='index-home-damaged' then
+            assert(#Reader.instance.annotation.annotations==1,'index recovery lost the original bookmark')
+        end
         assert(FS.attributes(entry,'mode')=='file')
         return true
     end
     if test:match('^index%-reader') then
         assert(host.settings:remember_catalog_book('42',{book_id='42',title='Saved E-Ink text'}))
         assert(host.settings:flush())
-        if test=='index-reader' then
+        if test=='index-reader' or test=='index-reader-damaged' then
             -- A prior Home receipt must not make the new archive-bound case pass.
             assert(host.settings:patch_reading_state('42',{native_home_resume=false}))
         end
@@ -145,6 +149,10 @@ return function(home,path,test,vid)
         UI:close(menu)
         reader.rolling:onGotoPage(2)
         assert(reader:getCurrentPage()==2)
+        if test=='index-reader-damaged' then
+            reader.bookmark:onToggleBookmark()
+            assert(#reader.annotation.annotations==1)
+        end
         reader:onClose()
         wait(function() return not Reader.instance end)
         host.settings=Settings:new()

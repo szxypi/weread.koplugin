@@ -17,6 +17,44 @@ local client=require('weread.lib.client'):new(settings)
 client.request=function() error('offline lookup attempted a network request') end
 local Cache=require('weread.lib.native_direct_cache')
 local json=require('json')
+if test=='corrupt-index-retry' or test=='corrupt-index-concurrent' then
+    local slot=assert(path:match('^(.*)/[^/]+$'))
+    local index=slot..'/entry.txt'
+    local staged=false
+    local rename=os.rename
+    local function find()
+        return Cache.list(settings,scope.vid,'42',function() return true end)
+    end
+    if test=='corrupt-index-retry' then
+        rawset(os,'rename',function(src,dst,...)
+            if dst==index then staged=true;return nil,'synthetic index replacement failure' end
+            return rename(src,dst,...)
+        end)
+        assert(#assert(find())==0 and staged,'index publication did not exercise the simulated failure')
+        rawset(os,'rename',rename)
+        assert(#assert(find())==1,'the damaged index could not be recovered after retry')
+    else
+        local util=require('ffi/util')
+        local sync=util.fsyncDirectory
+        util.fsyncDirectory=function(dir,...)
+            if dir==slot and not staged then
+                local backup=io.open(slot..'/entry-corrupt-1.txt','rb')
+                if backup then
+                    assert(backup:close())
+                    staged=true
+                    local file=assert(io.open(index..'.transfer','wb'))
+                    assert(file:write('changed during staging\n') and file:close())
+                    assert(rename(index..'.transfer',index))
+                end
+            end
+            return sync(dir,...)
+        end
+        assert(#assert(find())==0 and staged,'a stale repair replaced a competing index')
+        util.fsyncDirectory=sync
+    end
+    print('WEREAD_DIRECT_CACHED_UI='..json.encode{ok=true,case=test,network_blocked=true})
+    return
+end
 if test:match('^index%-') then
     assert(dofile(arg[1]..'/spec/koreader/native_direct_index_shelf_case.lua')(home,path,test,scope.vid))
     print('WEREAD_DIRECT_CACHED_UI='..json.encode{ok=true,case=test,network_blocked=true})

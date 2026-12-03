@@ -13,6 +13,7 @@ local RETIRING='.native-cleanup'
 local RENDER='OEBPS/text/chapter.xhtml'
 local RENDER_LIMIT=8*1024*1024
 local ENTRY_LIMIT=16384
+local REPAIR_SLOTS=4
 local RECOVERY='entry-recovery.txt'
 local RECOVERY_LIMIT=ENTRY_LIMIT+512
 local RECOVERY_BUDGET=2*M.MAX_FILE
@@ -305,8 +306,8 @@ local function decode_entry(raw,key,copy,book_id,account,chapter_set)
     if not valid_entry(entry,book_id or entry.book_id,account) or entry_payload(entry)~=payload then return nil end
     return entry
 end
-local function read_entry(lfs,dir,key,copy,book_id,account,chapter_set)
-    return decode_entry(read_file(lfs,dir..'/entry.txt',ENTRY_LIMIT),key,copy,book_id,account,chapter_set)
+local function read_entry(lfs,dir,key,copy,book_id,account)
+    return decode_entry(read_file(lfs,dir..'/entry.txt',ENTRY_LIMIT),key,copy,book_id,account)
 end
 local function encoded_entry(entry)
     local payload=entry_payload(entry)
@@ -490,6 +491,69 @@ local function recovery_context(settings,current,accept)
     return {settings=settings,current=current,remaining=RECOVERY_BUDGET,copies=32,recent={},accept=accept}
 end
 
+local function index_bytes(lfs,path,info)
+    if not file_stamp(info) or info.size>ENTRY_LIMIT or info.nlink and info.nlink~=1 then return nil end
+    local file=require('weread.lib.personal_upload_file').open{path=path,identity=info}
+    if not file then return nil end
+    local ok,raw=pcall(file.read,file,ENTRY_LIMIT+1)
+    file:close()
+    raw=raw or ''
+    local after=mode(lfs,path)
+    if ok and #raw==info.size and file_stamp(after)==file_stamp(info)
+        and (not after.nlink or after.nlink==1) then return raw end
+end
+
+-- A complete prior staging file can be reused after a shutdown. Keep
+-- unknown or partial occupants and cap both backup and staging slots.
+local function recovery_file(lfs,dir,prefix,suffix,raw,current)
+    local Lease=require('weread.lib.file_lease')
+    for index=1,REPAIR_SLOTS do
+        if not current() then return nil end
+        local path=dir..'/'..prefix..index..suffix
+        local info=mode(lfs,path)
+        if not info then
+            local created=Lease.open(path,{create=true,exclusive=true})
+            if created then
+                if created:write(raw) then return created,true end
+                created:remove()
+                created:release()
+                return nil
+            end
+        elseif info.mode=='file' and info.size==#raw and (not info.nlink or info.nlink==1) then
+            local existing=Lease.open(path)
+            if existing then
+                if existing:read(ENTRY_LIMIT)==raw and sync_file(path) and existing:read(ENTRY_LIMIT)==raw then
+                    return existing
+                end
+                existing:release()
+            end
+        end
+    end
+end
+
+local function replace_corrupt_entry(lfs,dir,index,previous,raw,entry,account,current)
+    local backup=recovery_file(lfs,dir,'entry-corrupt-','.txt',raw,current)
+    if not backup then return nil end
+    local staged,created,replaced
+    local encoded=encoded_entry(entry)
+    local ok,saved=pcall(function()
+        if not sync_directory(dir) or not current() then return nil end
+        staged,created=recovery_file(lfs,dir,'entry-repair-','.txt.part',encoded,current)
+        if not staged or staged:read(ENTRY_LIMIT)~=encoded or backup:read(ENTRY_LIMIT)~=raw
+            or index_bytes(lfs,index,previous)~=raw or not current() then return nil end
+        replaced=os.rename(staged.path,index)
+        if not replaced or not sync_directory(dir) then return nil end
+        local actual=read_entry(lfs,dir,entry.key,entry.copy,entry.book_id,account)
+        return actual and entry_payload(actual)==entry_payload(entry) and actual or nil
+    end)
+    if staged then
+        if created and not replaced and staged:read(ENTRY_LIMIT)==encoded then staged:remove() end
+        staged:release()
+    end
+    backup:release()
+    return ok and saved or nil
+end
+
 local function legacy_recovery(lfs,book_dir,dir,book_id,account,key,copy,repair)
     if not book_id then
         local catalog=read_file(lfs,dir..'/catalog.txt',1024)
@@ -517,7 +581,20 @@ end
 
 local function repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,chapter_set)
     local index,receipt,recovery=dir..'/entry.txt',dir..'/receipt.txt',dir..'/'..RECOVERY
-    if mode(lfs,index) or mode(lfs,index..'.part') or repair.copies==0 or repair.current()~=true then return end
+    if mode(lfs,index..'.part') or repair.copies==0 or repair.current()~=true then return end
+    local previous=mode(lfs,index)
+    local raw,index_stamp
+    if previous then
+        raw=index_bytes(lfs,index,previous)
+        if raw==nil then return end
+        -- A valid checksum can belong to another book, account, or filter.
+        -- Unknown schema versions can belong to a newer plugin.
+        local schema=raw:match('^native%-direct%-entry%-v(%d+)')
+        local payload,checksum=raw:match('^(.-)entry_digest=([a-f0-9]+)\n$')
+        if schema and schema~='1' and schema~='2'
+            or payload and hash(checksum) and Crypto.sha256_hex(payload)==checksum then return end
+        index_stamp=file_stamp(previous)
+    end
     local receipt_stamp=file_stamp(mode(lfs,receipt))
     local size,digest=matching_receipt(lfs,dir,key)
     if not receipt_stamp or not size or size>repair.remaining then return end
@@ -544,9 +621,11 @@ local function repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,cha
     local function current()
         local fresh=mode(lfs,dir)
         local now_recovery=mode(lfs,recovery)
+        local now_index=mode(lfs,index)
         return repair.current()==true and lease:owns() and fresh and fresh.mode=='directory'
             and fresh.dev==slot_directory.dev and fresh.ino==slot_directory.ino
-            and not mode(lfs,dir..'/'..RETIRING) and not mode(lfs,index) and not mode(lfs,index..'.part')
+            and not mode(lfs,dir..'/'..RETIRING) and not mode(lfs,index..'.part')
+            and (index_stamp and file_stamp(now_index)==index_stamp or not previous and not now_index)
             and file_stamp(mode(lfs,path))==archive_stamp and file_stamp(mode(lfs,receipt))==receipt_stamp
             and (recovery_info and file_stamp(now_recovery)==recovery_stamp or not recovery_info and not now_recovery)
     end
@@ -559,6 +638,10 @@ local function repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,cha
         local identity=archive_identity(path,entry.book_id,entry.chapter_uid,entry.book_version,entry.text_digest)
         if not identity or entry.file_id and identity.file_id~=entry.file_id
             or repair.file_id and identity.file_id~=repair.file_id or not current() then return end
+        if previous then
+            if not sync_file(path) or not sync_file(receipt) or not current() then return end
+            return replace_corrupt_entry(lfs,dir,index,previous,raw,entry,account,current)
+        end
         return publish_entry(lfs,dir,entry,account,function()
             return current() and sync_file(path) and sync_file(receipt) and sync_directory(dir) and current()
         end)
@@ -657,7 +740,8 @@ local function read_list_entry(lfs,book_dir,name,book_id,account,selected_file,c
     if not attr or attr.mode~='directory'
         or selected_file and not is_chapter_file(mode(lfs,dir..selected_file))
         or mode(lfs,dir..'/'..RETIRING) then return nil end
-    local entry=read_entry(lfs,dir,key,copy,book_id,account,chapter_set)
+    local entry=read_entry(lfs,dir,key,copy,book_id,account)
+    if entry and chapter_set and chapter_set[entry.chapter_uid]~=true then return nil end
     if not entry and repair then entry=repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,chapter_set) end
     return entry,dir
 end
@@ -1007,16 +1091,16 @@ local function open_entry(settings,account,book_id,entry,current,read_catalog,re
     if not attr or attr.mode~='directory' or mode(lfs,dir..'/'..RETIRING) then return nil end
     local path=dir..'/'..filename(book_id,entry.chapter_uid)
     local snapshot=open_snapshot(lfs,dir,path)
-    if not snapshot and recover_missing and hash(entry.file_id) then
+    local actual=snapshot and read_entry(lfs,dir,entry.key,entry.copy,book_id,account)
+    if not actual and recover_missing and hash(entry.file_id) then
         local payload=entry_payload(entry)
         local repair=recovery_context(settings,current,function(candidate) return entry_payload(candidate)==payload end)
         repair.file_id=entry.file_id
         if repair_entry(lfs,book_dir,dir,entry.key,entry.copy,book_id,account,repair) then
             snapshot=open_snapshot(lfs,dir,path)
+            actual=snapshot and read_entry(lfs,dir,entry.key,entry.copy,book_id,account)
         end
     end
-    if not snapshot then return nil end
-    local actual=read_entry(lfs,dir,entry.key,entry.copy,book_id,account)
     if not actual or entry_payload(actual)~=entry_payload(entry) then return nil end
     local ref
     if entry.catalog_sha256 or read_catalog then ref=read_ref(lfs,dir,actual) end
@@ -1119,7 +1203,8 @@ function M.identify(settings,account,path,current,with_snapshot,bind_rendered,op
     local attr=mode(lfs,dir)
     if not attr or attr.mode~='directory' or mode(lfs,dir..'/'..RETIRING) then return nil end
     local snapshot=with_snapshot and open_snapshot(lfs,dir,path)
-    if with_snapshot and not snapshot and type(opening)=='table' and not mode(lfs,dir..'/entry.txt') then
+    local entry=(not with_snapshot or snapshot) and read_entry(lfs,dir,key,copy,nil,account)
+    if with_snapshot and not entry and type(opening)=='table' then
         local book_id=NativeProtocol.id(opening.book_id)
         local stamp=file_stamp(mode(lfs,path))
         -- Access-time updates may change ctime after the reader opens the file.
@@ -1134,10 +1219,9 @@ function M.identify(settings,account,path,current,with_snapshot,bind_rendered,op
         repair.file_id=opening.file_id
         if repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair) then
             snapshot=open_snapshot(lfs,dir,path)
+            entry=snapshot and read_entry(lfs,dir,key,copy,nil,account)
         end
     end
-    if with_snapshot and not snapshot then return nil end
-    local entry=read_entry(lfs,dir,key,copy,nil,account)
     if not entry or book_hash~=Crypto.sha256_hex('native-direct-book\0'..entry.book_id)
         or file~=filename(entry.book_id,entry.chapter_uid) then return nil end
     local ref=read_ref(lfs,dir,entry)
@@ -1170,7 +1254,7 @@ function M.open_reminder(settings,account,record,current)
     if not lfs then return end
     local dir=book_dir..'/'..name_of(record)
     local path=dir..'/'..filename(record.book_id,record.chapter_uid)
-    if not mode(lfs,dir..'/entry.txt') and hash(record.file_id) then
+    if hash(record.file_id) and not read_entry(lfs,dir,record.key,record.copy,record.book_id,account) then
         local repair=recovery_context(settings,current,function(candidate) return matches_reminder(candidate,record) end)
         repair.file_id=record.file_id
         repair_entry(lfs,book_dir,dir,record.key,record.copy,record.book_id,account,repair)
