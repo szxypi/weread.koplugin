@@ -2628,7 +2628,8 @@ function M:showMPArticleList(book, articles, reader, restore)
             local label=_('Continue the last downloaded article')
             items[1]={text=label,mandatory=reader.resume.title or _('Article'),callback=self:safeCallback(label,function()
                 if current() and menu.item_table==items and not menu._shelf_popup and menu:getPageNumber(1)==menu.page then
-                    return reader.resume.open(menu)
+                    return reader.resume.open(menu,{downloaded_only=downloaded_only,query=query,
+                        positions=positions,position=article_position()})
                 end
             end)}
         end

@@ -123,21 +123,17 @@ local function inspect_receipt(host,account,registered,receipt)
     return inspect(host,account,receipt.book_id,registered[receipt.book_id],true,wanted)
 end
 
-local function inspect_recent(host,account,registered,id)
-    local receipt=Downloads.recent(host.library_db,account,id)
-    if receipt then return inspect_receipt(host,account,registered,receipt) end
-end
-
-local function inspect_home_resume(host,account)
-    local receipt=Downloads.recent(host.library_db,account)
-    if not receipt then return end
+local function readable_receipt(host,account,receipt)
     local exact=inspect_receipt(host,account,nil,receipt)
     if exact then
         local root=require('weread.lib.content').book_resolved_dir(host.settings,receipt.book_id,exact.book)
         if require('weread.lib.mp_cache_versions').current_readable(root,receipt.key,receipt.path) then
-            return {exact=exact}
+            return exact
         end
     end
+end
+
+local function registered_resume(host,account,receipt)
     -- A receipt can identify the failed open, but only an account-owned
     -- download registration can authorize looking for a separate version.
     local groups=Downloads.list(host.library_db,account,receipt.book_id,receipt.key)
@@ -147,6 +143,25 @@ local function inspect_home_resume(host,account)
     if conflict then return end
     return {receipt=receipt,book={book_id=receipt.book_id,title=title(group.title) or _('Public Account'),
         cache_dir=book and book.cache_dir},article=group.articles[1]}
+end
+
+local function inspect_recent(host,account,registered,id)
+    local receipt=Downloads.recent(host.library_db,account,id)
+    if not receipt then return end
+    local exact=inspect_receipt(host,account,registered,receipt)
+    if exact then return {receipt=receipt,book=exact.book,article=exact.articles[1].article} end
+    local candidate=registered_resume(host,account,receipt)
+    if not candidate then return end
+    local root=require('weread.lib.content').book_resolved_dir(host.settings,receipt.book_id,candidate.book)
+    if require('weread.lib.mp_cache_versions').may_have_versions(root,receipt.key) then return candidate end
+end
+
+local function inspect_home_resume(host,account)
+    local receipt=Downloads.recent(host.library_db,account)
+    if not receipt then return end
+    local exact=readable_receipt(host,account,receipt)
+    if exact then return {exact=exact} end
+    return registered_resume(host,account,receipt)
 end
 
 local function matches_latest(library,account,id,proof)
@@ -321,14 +336,14 @@ local function watch_page(host,menu)
             -- Coming back to the same page cannot revive the previous request.
             widget._mp_page_revision=(widget._mp_page_revision or 0)+1
             Open.cancel(host,widget)
+            if widget._shelf_popup and widget._shelf_popup==host._mp_versions_menu then Popup.close(widget) end
         end
         return goto_page(widget,page,...)
     end
 end
 
-local function add_search(host,chooser,picker_current,run_search,open_verified,export_verified)
+local function add_search(host,chooser,picker_current,run_search,open_verified,export_verified,search_state)
     local prompt, find
-    local last_query,last_body='',false
     local function current(source)
         return picker_current() and (source==chooser or Popup.current(chooser,source))
     end
@@ -413,7 +428,7 @@ local function add_search(host,chooser,picker_current,run_search,open_verified,e
         if batch>1 and not cursor then return end
         return run_search(source,ready,state.keyword,cursor,state.body,function(result)
             if not result then return host:showInfo(_('Could not check downloaded articles. Try again.')) end
-            last_query,last_body=state.keyword,state.body
+            search_state.query,search_state.body=state.keyword,state.body
             show_results(state,batch,result)
         end)
     end
@@ -442,10 +457,15 @@ local function add_search(host,chooser,picker_current,run_search,open_verified,e
         Popup.show(source,dialog,function(widget) host:showInputDialog(widget) end)
         return true
     end
-    chooser.onLeftButtonTap=function() return prompt(chooser,last_query,last_body) end
+    chooser.onLeftButtonTap=function() return prompt(chooser,search_state.query,search_state.body) end
 end
 
-function M.open(host,view,current)
+local function menu_position(menu)
+    local focus=menu:getFocusItem()
+    return {first=menu:getFirstVisibleItemIndex(),focus=focus and focus.entry and focus.idx}
+end
+
+function M.open(host,view,current,restore)
     local account,account_current=account_scope(host)
     local function active() return current() and account_current() end
     if not active() then host:showInfo(_('No public accounts have downloaded articles.'));return false end
@@ -459,26 +479,28 @@ function M.open(host,view,current)
         if registered then return inspect(host,account,id,registered[id],first,wanted) end
     end
     local chooser
+    local chooser_result
+    local search_state=restore and restore.search or {query='',body=false}
     local function picker_current() return active() and Popup.current(view,chooser) and chooser~=nil end
-    local function use_verified(id,proof,source,select_current,action,reaffirm)
+    local function use_verified(id,proof,source,select_current,action)
         local page_current=page_scope(source,select_current)
         local function ready() return page_current() and not source._shelf_popup end
         if not ready() or host.busy_message then return end
         return scan(source,ready,function()
-            if not reaffirm or reaffirm() then return check(id,true,proof) end
+            return check(id,true,proof)
         end,function(fresh)
-            if not fresh or Open.stamp(proof.path)~=proof.stamp or reaffirm and not reaffirm() then return changed(host) end
+            if not fresh or Open.stamp(proof.path)~=proof.stamp then return changed(host) end
             return action(fresh.book,fresh.articles[1].article,page_current)
         end)
     end
-    local function open_verified(id,proof,source,select_current,reaffirm)
+    local function open_verified(id,proof,source,select_current)
         return use_verified(id,proof,source,select_current,function(book,article)
             return require('weread.ui.mp_record_recovery').open(host,book,article,proof.path,{
                 context_valid=function()
-                    return account_current() and (not reaffirm or reaffirm() and Open.stamp(proof.path)==proof.stamp)
+                    return account_current()
                 end,
             })
-        end,reaffirm)
+        end)
     end
     local function export_verified(id,proof,source,select_current)
         return use_verified(id,proof,source,select_current,function(book,article,page_current)
@@ -488,6 +510,104 @@ function M.open(host,view,current)
             })
         end)
     end
+    local function open_recent(resume,id,source,select_current,group_restore)
+        local page_current=page_scope(source,select_current)
+        local function ready() return page_current() and not source._shelf_popup end
+        if not ready() or host.busy_message then return end
+        local receipt=resume.receipt
+        local function reaffirm()
+            if id then return Downloads.is_recent(host.library_db,account,id,receipt) end
+            return matches_latest(host.library_db,account,receipt.book_id,receipt)
+        end
+        local ui,session,epoch=host.ui,host._reader_session_gen,host.discovery_epoch or 0
+        local document=ui and ui.document
+        local function owner_current()
+            return account_current() and host.ui==ui and (ui and ui.document)==document
+                and host._reader_session_gen==session
+        end
+        local downloads_return=view._capture_download_return and view:_capture_download_return()
+        local browse={result=chooser_result,position=menu_position(chooser),search=search_state,group=group_restore}
+        local function closed_current()
+            return owner_current() and not host.shelf_view and not host._mp_article_list_view
+                and host.discovery_epoch==epoch+1
+        end
+        local function restore_closed()
+            if not downloads_return or not closed_current() then return end
+            downloads_return()
+            local restored=host.shelf_view
+            if restored and restored._discovery_tab=='downloads' then
+                return M.open(host,restored,Scope.capture(host,restored),browse)
+            end
+        end
+        return scan(source,ready,function()
+            if not reaffirm() then return end
+            local exact=readable_receipt(host,account,receipt)
+            return exact and {exact=exact} or registered_resume(host,account,receipt)
+        end,function(result)
+            if not result or not reaffirm() then return changed(host) end
+            if result.receipt then
+                return require('weread.ui.mp_article_actions').saved_versions(host,result.book,result.article,{
+                    view=source,receipt=receipt,
+                    context_valid=function(closed)
+                        if not closed then return page_current() and reaffirm() end
+                        if not closed_current() then return false end
+                        if reaffirm() then return true end
+                        restore_closed()
+                        return changed(host)
+                    end,
+                    subtitle=_('Last read version unavailable. Choose a saved copy.'),
+                    on_closed_failure=restore_closed,
+                })
+            end
+            local exact=result.exact
+            local row=exact.articles[1]
+            local function verified()
+                return owner_current() and reaffirm() and Open.stamp(receipt.path)==receipt.stamp
+            end
+            if not verified() then return changed(host) end
+            return require('weread.ui.mp_record_recovery').open(host,exact.book,row.article,receipt.path,{
+                context_valid=verified,
+                open_file=function(path)
+                    local expected=path==receipt.path and receipt.stamp or Open.stamp(path)
+                    return Saved.open_and_remember(host,exact.book,row.article,path,function(closed)
+                        if expected and verified() and Open.stamp(path)==expected then return true end
+                        if closed then restore_closed() end
+                        if owner_current() then changed(host) end
+                        return false
+                    end)
+                end,
+            })
+        end)
+    end
+
+    local function show_group_result(id,result,page_current,browse)
+        local articles,proofs={},{}
+        for _,row in ipairs(result.articles) do
+            articles[#articles+1]=row.article;proofs[row.article]=row.copy
+        end
+        local menu
+        local function article_current() return page_current() and Popup.current(chooser,menu) end
+        local function selected(source) return article_current() and host._mp_article_list_view==source end
+        local resume=result.resume
+        local shortcut=resume and {title=resume.article.title,open=function(source,article_browse)
+            return open_recent(resume,id,source,function() return selected(source) end,{
+                id=id,result=result,browse=article_browse,
+            })
+        end}
+        menu=host:showMPArticleList(result.book,articles,{
+            current=article_current,saved=proofs,resume=shortcut,open=function(proof,source)
+                return open_verified(id,proof,source,function() return selected(source) end)
+            end,
+            export=function(proof,source,select_current)
+                return export_verified(id,proof,source,select_current)
+            end,
+        },browse)
+        if menu then
+            watch_page(host,menu)
+            Popup.show(chooser,menu,function() end)
+        end
+    end
+
     local function show_group(id)
         local page_current=page_scope(chooser,picker_current)
         local function ready() return page_current() and not chooser._shelf_popup end
@@ -498,52 +618,23 @@ function M.open(host,view,current)
             local resume=registered and inspect_recent(host,account,registered,id)
             if resume then
                 result=result or {book=resume.book,articles={}}
-                result.resume=resume.articles[1]
+                result.resume=resume
             end
             return result
         end,function(result)
             if not result then return changed(host) end
-            local articles,proofs={},{}
-            for _,row in ipairs(result.articles) do
-                articles[#articles+1]=row.article;proofs[row.article]=row.copy
-            end
-            local menu
-            local function article_current() return page_current() and Popup.current(chooser,menu) end
-            local function selected(source) return article_current() and host._mp_article_list_view==source end
-            local resume=result.resume
-            local shortcut=resume and {title=resume.article.title,open=function(source)
-                return open_verified(id,resume.copy,source,function() return selected(source) end,function()
-                    return Downloads.is_recent(host.library_db,account,id,resume.copy)
-                end)
-            end}
-            menu=host:showMPArticleList(result.book,articles,{
-                current=article_current,saved=proofs,resume=shortcut,open=function(proof,source)
-                    return open_verified(id,proof,source,function() return selected(source) end)
-                end,
-                export=function(proof,source,select_current)
-                    return export_verified(id,proof,source,select_current)
-                end,
-            })
-            if menu then
-                watch_page(host,menu)
-                Popup.show(chooser,menu,function() end)
-            end
+            show_group_result(id,result,page_current)
         end)
     end
-    return scan(view,function() return active() and not view._shelf_popup end,function()
-        return groups(host,account)
-    end,function(result)
+    local function show_chooser(result)
         if not result then return host:showInfo(_('Could not check downloaded articles. Try again.')) end
+        chooser_result=result
         local items={}
-        if result.resume then
-            local last=result.resume.articles[1]
-            items[1]={text=_('Continue the last downloaded article'),mandatory=last.article.title or _('Article'),
+        local resume=result.resume
+        if resume then
+            items[1]={text=_('Continue the last downloaded article'),mandatory=resume.article.title or _('Article'),
                 callback=function()
-                    return open_verified(result.resume.book.book_id,last.copy,chooser,function()
-                        return picker_current() and not chooser._shelf_popup
-                    end,function()
-                        return matches_latest(host.library_db,account,result.resume.book.book_id,last.copy)
-                    end)
+                    return open_recent(resume,nil,chooser,picker_current)
                 end}
         end
         for _,book in ipairs(result.entries) do
@@ -551,6 +642,12 @@ function M.open(host,view,current)
         end
         chooser=host:showList(_('Downloaded articles'),items,_('No public accounts have downloaded articles.'),{left_icon='appbar.search'})
         if not chooser then return end
+        local position=restore and restore.position
+        if position then
+            chooser.itemnumber=position.focus
+            chooser:switchItemTable(nil,nil,position.focus or position.first)
+            chooser.itemnumber=nil
+        end
         watch_page(host,chooser)
         local closed=chooser.onCloseWidget
         chooser.onCloseWidget=function(widget,...)
@@ -560,9 +657,15 @@ function M.open(host,view,current)
         end
         add_search(host,chooser,picker_current,function(source,ready,keyword,cursor,body,done)
             return scan(source,ready,function() return search(host,account,keyword,cursor,body) end,done)
-        end,open_verified,export_verified)
+        end,open_verified,export_verified,search_state)
         Popup.show(view,chooser,function() end)
-    end)
+        local group=restore and restore.group
+        if group then show_group_result(group.id,group.result,page_scope(chooser,picker_current),group.browse) end
+    end
+    if restore then return show_chooser(restore.result) end
+    return scan(view,function() return active() and not view._shelf_popup end,function()
+        return groups(host,account)
+    end,show_chooser)
 end
 
 return M

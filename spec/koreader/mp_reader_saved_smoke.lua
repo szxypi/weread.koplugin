@@ -76,12 +76,12 @@ local function downloads(shelf)
     return view._shelf_popup,view
 end
 local function open_group(shelf,list,title)
-    local row
-    for _,item in ipairs(list.item_table) do
-        if item.text==title then row=item;break end
+    local row,index
+    for i,item in ipairs(list.item_table) do
+        if item.text==title then row,index=item,i;break end
     end
     assert(row,'the requested public-account group was not listed')
-    list:onGotoPage(list:getPageNumber(row.idx))
+    list:onGotoPage(list:getPageNumber(index))
     list:onMenuSelect(row)
     pump(function() return not shelf._cached_chapter_open end)
     local group=assert(shelf._mp_article_list_view)
@@ -287,13 +287,16 @@ if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     list=assert(downloads(shelf))
     group=open_group(shelf,list,'合成离线公众号')
     backup=first.path..'.recent-original'
+    local newer=assert(require('weread.lib.mp_cache_versions').resolve(book.cache_dir,retained.key))
+    local newer_backup=newer..'.recent-hidden'
+    assert(newer~=first.path and os.rename(newer,newer_backup))
     assert(os.rename(first.path,backup))
     refuse(group)
     local input=assert(io.open(backup,'rb'))
     local output=assert(io.open(first.path,'wb'))
     assert(output:write(input:read('*a')) and output:close() and input:close())
     refuse(group)
-    assert(os.rename(backup,first.path) and network[0]==0)
+    assert(os.rename(backup,first.path) and os.rename(newer_backup,newer) and network[0]==0)
     print('PASS: both public accounts resume exact pages and bookmarks after restart; stale record, replacement, missing copy and account change refused')
 
     local adjacent_first=read_location('adjacent-first')
@@ -582,6 +585,113 @@ if os.getenv('WEREAD_TEST_REOPEN_ARTICLE_RECENT')=='1' then
     expect_location(read_location('damaged-article-epub')):onClose(false)
     assert(not FS.symlinkattributes(selector) and network[0]==0,'explicit saved version changed current or fetched data')
     print('PASS: corrupt or absent current selection opens only an explicit intact previous article, with its exact native page and bookmark')
+    do
+        FM:showFiles(home)
+        shelf=assert(FM.instance.weread)
+        local recovery_book=assert(shelf.settings:get_book(recovery_id))
+        local key=Identity.key(recovery_book,recovery_article)
+        local function remember_missing(replace)
+            write(current_path,body)
+            local stamp=assert(Open.stamp(current_path))
+            assert(Store.remember(shelf.library_db,account,recovery_id,key,current_path,stamp))
+            local saved_path=current_path..'.unavailable'
+            assert(os.rename(current_path,saved_path))
+            if replace then write(current_path,read(saved_path)) end
+            assert(os.remove(saved_path))
+            return stamp
+        end
+        local missing_stamp=remember_missing()
+        local former_size=G_reader_settings:readSetting('items_per_page')
+        G_reader_settings:saveSetting('items_per_page',2)
+        local accounts=assert(downloads(shelf))
+        local function continue_row(list_owner)
+            local action=list_owner.item_table[1]
+            assert(action.text==tr('Continue the last downloaded article') and action.mandatory==recovery_article.title,
+                'downloaded articles hid the latest receipt despite independently readable versions')
+            return action
+        end
+        local function alternatives(list_owner)
+            list_owner:onMenuSelect(continue_row(list_owner))
+            pump(function() return not shelf._cached_chapter_open end)
+            local picker=assert(shelf._mp_versions_menu,'the downloaded-article Continue row did not offer saved versions')
+            assert(list_owner._shelf_popup==picker and #picker.item_table==2 and not Reader.instance)
+            return picker
+        end
+        local function search_accounts(list_owner)
+            assert(list_owner:onLeftButtonTap())
+            local dialog=assert(list_owner._shelf_popup)
+            dialog:setInputText('离线同名')
+            dialog.buttons[1][2].callback()
+            pump(function() return not shelf._cached_chapter_open end)
+            UI:close(assert(list_owner._shelf_popup))
+        end
+        search_accounts(accounts)
+        local versions_list=alternatives(accounts)
+        local retired=versions_list.item_table[1]
+        UI:close(versions_list);retired.callback()
+        assert(not Reader.instance and not accounts._shelf_popup and Store.recent(shelf.library_db,account).stamp==missing_stamp)
+        accounts:onMenuSelect(continue_row(accounts))
+        assert(shelf._cached_chapter_open)
+        accounts:onNextPage();accounts:onFirstPage()
+        assert(not shelf._cached_chapter_open and not accounts._shelf_popup,'a previous page kept its history scan')
+        versions_list=alternatives(accounts)
+        versions_list:onMenuSelect(versions_list.item_table[1])
+        local archived=read_location('damaged-article-epub')
+        expect_location(archived):onClose(false)
+
+        FM:showFiles(home)
+        shelf=assert(FM.instance.weread)
+        missing_stamp=remember_missing(true)
+        assert(Store.remember(shelf.library_db,account,retained.book_id,retained.key,first.path,Open.stamp(first.path)))
+        local other_recent=assert(Store.recent(shelf.library_db,account))
+        accounts=assert(downloads(shelf))
+        search_accounts(accounts)
+        local publisher=open_group(shelf,accounts,recovery_book.title)
+        assert(#publisher.item_table==1 and continue_row(publisher))
+        local parent_page,parent_focus=accounts.page,accounts:getFocusItem().idx
+        versions_list=alternatives(publisher)
+        shelf.library_db.accountKey=function() return 'another-account' end
+        versions_list:onMenuSelect(versions_list.item_table[1])
+        shelf.library_db.accountKey=key_reader
+        assert(not Reader.instance and Store.recent(shelf.library_db,account).stamp==other_recent.stamp)
+        UI:close(versions_list)
+
+        versions_list=alternatives(publisher)
+        local saved_archive=archived.path..'.continue-original'
+        local close_downloads=shelf.closeWeReadUI
+        shelf.closeWeReadUI=function(self)
+            self.closeWeReadUI=close_downloads
+            close_downloads(self)
+            assert(os.rename(archived.path,saved_archive));write(archived.path,read(saved_archive))
+        end
+        versions_list:onMenuSelect(versions_list.item_table[1])
+        local notice=assert(UI:getTopmostVisibleWidget())
+        local parent_list=assert(shelf.shelf_view._shelf_popup)
+        local restored=assert(parent_list._shelf_popup)
+        assert(not Reader.instance and restored==shelf._mp_article_list_view and restored~=publisher
+            and parent_list.page==parent_page and parent_list:getFocusItem().idx==parent_focus
+            and restored:getFocusItem().entry.text==tr('Continue the last downloaded article')
+            and notice.text==tr('The saved article changed or is unavailable. Reopen its article list and try again.')
+            and Store.recent(shelf.library_db,account).stamp==other_recent.stamp
+            and Store.recent(shelf.library_db,account,recovery_id).stamp==missing_stamp,
+            'a late same-byte swap changed the Downloads list or either recent receipt')
+        UI:close(notice)
+        assert(os.rename(saved_archive,archived.path))
+        UI:close(restored)
+        assert(parent_list:onLeftButtonTap())
+        local search_dialog=assert(parent_list._shelf_popup)
+        assert(search_dialog:getInputText()=='离线同名','late refusal lost the previous Downloads search')
+        UI:close(search_dialog)
+        restored=open_group(shelf,parent_list,recovery_book.title)
+        versions_list=alternatives(restored)
+        versions_list:onMenuSelect(versions_list.item_table[2])
+        expect_location(damaged):onClose(false)
+        assert(network[0]==0 and not FS.symlinkattributes(selector)
+            and Store.recent(shelf.library_db,account,recovery_id).path==damaged.path)
+        if former_size then G_reader_settings:saveSetting('items_per_page',former_size)
+        else G_reader_settings:delSetting('items_per_page') end
+        print('PASS: both Downloads Continue rows recover explicit versions offline, preserve publisher scope and restore menus after a late replacement')
+    end
     os.exit(0)
 end
 settings:set('account', {user_vid='900000',login_method='qr'})
