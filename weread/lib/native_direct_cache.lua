@@ -771,22 +771,30 @@ local function find_presence(lfs,book_dir,account,book_id,current,book_hash,repa
             end
         end
         if current()~=true then return false end
-        for index,name in ipairs(names) do
-            if index%32==0 and current()~=true then return false end
-            local entry=read_list_entry(lfs,book_dir,name,book_id,account,nil,nil,repair)
-            if entry and (not book_hash or Crypto.sha256_hex('native-direct-book\0'..entry.book_id)==book_hash)
-                and candidate_present(lfs,book_dir,entry) then return entry end
+        local unindexed=repair and {}
+        local function first_usable(candidates,recover)
+            for index,name in ipairs(candidates) do
+                if index%32==0 and current()~=true then return end
+                local entry,dir=read_list_entry(lfs,book_dir,name,book_id,account,nil,nil,recover)
+                if entry and (not book_hash or Crypto.sha256_hex('native-direct-book\0'..entry.book_id)==book_hash)
+                    and candidate_present(lfs,book_dir,entry) then return entry end
+                if unindexed and not recover and dir and not entry then unindexed[#unindexed+1]=name end
+            end
         end
-        return false
+        -- A usable indexed chapter already establishes the download status.
+        -- Save the shared recovery budget for books with no usable index.
+        local indexed=first_usable(names)
+        if indexed or not unindexed or current()~=true then return indexed end
+        return first_usable(unindexed,repair)
     end)
     return ok and entry or nil
 end
 
 local function repair_presence(lfs,book_dir,settings,account,book_id,current,repair)
     local entry=find_presence(lfs,book_dir,account,book_id,current,nil,repair)
-    if not entry then return false end
+    if not entry then return end
     save_presence(settings,account,book_id,entry,current)
-    return current()==true
+    if current()==true then return entry end
 end
 
 -- The second result identifies an account-owned directory that a background
@@ -795,18 +803,40 @@ function M.present(settings,account,book_id,repair_current,allow_read)
     local lfs,book_dir=existing_book_dir(settings,account,book_id)
     if not lfs or allow_read and allow_read()~=true then return false end
     if marker_present(lfs,book_dir,book_id,account) then return true end
-    return type(repair_current)=='function'
-        and repair_presence(lfs,book_dir,settings,account,book_id,repair_current),true
+    if type(repair_current)~='function' then return false,true end
+    local repair=recovery_context(settings,repair_current)
+    return repair_presence(lfs,book_dir,settings,account,book_id,repair_current,repair)~=nil,true
+end
+
+local function presence_snapshot(lfs,book_dir,entry)
+    local dir=book_dir..'/'..name_of(entry)
+    return open_snapshot(lfs,dir,dir..'/'..filename(entry.book_id,entry.chapter_uid))
 end
 
 function M.presence_recovery(settings,account,current)
     local repair=recovery_context(settings,current)
     return function(book_id)
         local lfs,book_dir=existing_book_dir(settings,account,book_id)
-        if not lfs or current()~=true then return false end
-        return marker_present(lfs,book_dir,book_id,account)
+        if not lfs or current()~=true then return end
+        local key,copy=presence_copy(lfs,book_dir)
+        local entry=presence_entry(lfs,book_dir,book_id,account,key,copy)
             or repair_presence(lfs,book_dir,settings,account,book_id,current,repair)
+        if not entry or current()~=true then return end
+        local snapshot=presence_snapshot(lfs,book_dir,entry)
+        if snapshot then return {key=entry.key,copy=entry.copy,chapter_uid=entry.chapter_uid,snapshot=snapshot} end
     end
+end
+
+-- The presence marker is a disposable shortcut. A worker can still prove
+-- which indexed copy it inspected when the marker is unavailable.
+function M.matches_presence(settings,account,book_id,proof,current)
+    if type(proof)~='table' or not hash(proof.key) or not NativeProtocol.integer(proof.copy,0,M.MAX_COPIES-1)
+        or type(proof.chapter_uid)~='string' or NativeProtocol.id(proof.chapter_uid)~=proof.chapter_uid then return false end
+    local lfs,book_dir=existing_book_dir(settings,account,book_id)
+    if not lfs or current()~=true then return false end
+    local entry=presence_entry(lfs,book_dir,book_id,account,proof.key,proof.copy)
+    if not entry or entry.chapter_uid~=proof.chapter_uid then return false end
+    return same_open(proof.snapshot,presence_snapshot(lfs,book_dir,entry)) and current()==true or false
 end
 
 -- Return one candidate per account-owned directory. A full inventory also

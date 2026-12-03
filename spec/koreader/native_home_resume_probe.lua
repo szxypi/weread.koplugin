@@ -39,7 +39,7 @@ local retry_record=input.mode=='record_retry' or reconnect_retry
 local outage_record=input.mode=='record_outage'
 local record=input.mode=='record' or record_alternative or suspend_record or close_home or adjacent_close or retry_record or outage_record
 local downloads_inventory=input.mode=='downloads_inventory'
-if record or downloads_inventory then
+if record or downloads_inventory or input.mode=='shelf_cache_presence' then
     settings:set('account',{user_vid=vid,name='Synthetic',login_method='qr'})
     settings:set('cookies',{wr_vid=vid, wr_skey='synthetic'})
     local sync=settings:get('sync');sync.pull_on_open=false;sync.upload_on_close=false;sync.upload_interval_minutes=0;settings:set('sync',sync)
@@ -333,6 +333,107 @@ elseif input.mode=='record_standard' then
     assert(file:write(json.encode(proof)));assert(file:close())
 else
     FM:showFiles(home);local host=assert(FM.instance.weread)
+    if input.mode=='shelf_cache_presence' then
+        require('ui/network/manager').isConnected=function() return false end
+        local cache=require('weread.lib.native_direct_cache')
+        local sha256=require('weread.lib.crypto').sha256_hex
+        local lfs=require('libs/libkoreader-lfs')
+        local function current() return true end
+        local raw='<html><body><p>Saved chapter for offline shelf filters.</p></body></html>'
+        local digest=sha256(raw)
+        local function seed(book_id,uid,account_vid)
+            local source=assert(cache.publish(host.settings,account_vid or vid,
+                {book_id=book_id,title='Fixture '..book_id,author='Fixture'},
+                {chapterUid=uid,title='Chapter '..uid},{
+                    book_id=book_id,chapter_uid=uid,book_version=1,missing_images=0,catalog_sha256=digest,
+                    reading_catalog_sha256=digest,source_sha256=digest,source_raw=raw,xhtml=raw,css='',assets={},
+                    source_channel='eink',coordinate_source_authoritative=false,
+                },current))
+            local dir=assert(source.path:match('^(.+)/[^/]+$'))
+            local account,book=assert(dir:match('^(.+)/([^/]+)/[^/]+$'))
+            return dir,account..'/.native-presence-'..book,source.path
+        end
+        local function write(path,bytes)
+            local file=assert(io.open(path,'wb'));assert(file:write(bytes));assert(file:close())
+        end
+        local corrupt,corrupt_marker,chapter_path=seed('42','37')
+        local missing,missing_marker=seed('43','37')
+        local unverified,unverified_marker=seed('44','37')
+        local wasted,wasted_marker=seed('45','37')
+        local usable=seed('45','38')
+        seed('46','37','87654321')
+        for _,marker in ipairs({corrupt_marker,missing_marker,unverified_marker,wasted_marker}) do
+            assert(os.remove(marker))
+        end
+        write(corrupt..'/entry.txt','Malformed fixture index')
+        assert(os.remove(missing..'/entry.txt'))
+        assert(os.remove(unverified..'/entry.txt'))
+        write(unverified..'/entry-recovery.txt','Unverifiable fixture recovery')
+        write(wasted..'/entry.txt','Corrupt sibling has a usable indexed copy')
+        local book_directory=assert(usable:match('^(.+)/[^/]+$'))
+        local names={assert(wasted:match('/([^/]+)$')),assert(usable:match('/([^/]+)$'))}
+        local original_dir=lfs.dir
+        lfs.dir=function(path)
+            if path~=book_directory then return original_dir(path) end
+            local index=0
+            return function() index=index+1;return names[index] end
+        end
+        local files=require('weread.lib.notes_export_file')
+        local create=files.create
+        files.create=function(directory,label,extension)
+            if label=='native-presence' then return nil end
+            return create(directory,label,extension)
+        end
+        local shelf={}
+        for index=42,46 do shelf[#shelf+1]={bookId=tostring(index),title='Fixture '..index} end
+        host:applyShelfSnapshot(shelf,{})
+        local detail=assert(host:showBookMenu(shelf[1]))
+        local saved=require('weread.lib.plugin_util').tr('E-Ink chapters saved')
+        assert(host._book_detail_cache_status and not detail.data.status_line:find(saved,1,true))
+        pump(function() return not host._book_detail_cache_status end)
+        assert(detail.data.status_line:find(saved,1,true),'details lost the verified chapter when its badge could not be written')
+        UI:close(detail)
+        local function filtered(filter)
+            host.shelf_filters={download=filter}
+            host:showShelfView('books',nil,nil,{skip_cover_fetch_once=true,skip_progress_fetch_once=true})
+            assert(host._cached_chapter_open,'shelf download inventory did not use a worker')
+            pump(function() return not host._cached_chapter_open end)
+            local books={}
+            for _,book in ipairs(assert(host.shelf_view).books) do books[#books+1]=book.bookId end
+            return table.concat(books,',')
+        end
+        assert(filtered('downloaded')=='42,43,45','downloaded filter lost verified chapters or included an unverified copy')
+        assert(filtered('not_downloaded')=='44,46','not-downloaded filter included a verified chapter or another account leaked')
+        assert(not lfs.attributes(corrupt_marker) and not lfs.attributes(missing_marker)
+            and not lfs.attributes(wasted_marker),'fixture unexpectedly wrote a badge')
+        assert(lfs.attributes(corrupt..'/entry-corrupt-1.txt') and lfs.attributes(missing..'/entry.txt'),
+            'verified malformed or missing indexes were not rebuilt')
+        assert(not lfs.attributes(unverified..'/entry.txt') and not lfs.attributes(wasted..'/entry-corrupt-1.txt'),
+            'shelf verification repaired an unchecked or unnecessary index')
+        local proof=assert(cache.presence_recovery(host.settings,vid,current)('42'))
+        assert(cache.matches_presence(host.settings,vid,'42',proof,current))
+        assert(not cache.matches_presence(host.settings,'87654321','42',proof,current))
+        local file=assert(io.open(chapter_path,'rb'))
+        local bytes=assert(file:read('*a'));assert(file:close())
+        assert(os.rename(chapter_path,chapter_path..'.original'));write(chapter_path,bytes)
+        assert(not cache.matches_presence(host.settings,vid,'42',proof,current),
+            'an identical replacement changed the inspected chapter without invalidating the worker result')
+        local preferences=host.settings:get('shelf')
+        preferences.view_mode,preferences.paginated='list',true
+        host.settings:set('shelf',preferences)
+        host.shelf_filters={}
+        for index=47,136 do shelf[#shelf+1]={bookId=tostring(index),title='Fixture '..index} end
+        host:applyShelfSnapshot(shelf,{})
+        cache.presence_recovery=function() error('ordinary shelf paging started a recovery scan') end
+        host:showShelfView('books',nil,nil,{skip_cover_fetch_once=true,skip_progress_fetch_once=true,page=1})
+        for _,page in ipairs({2,3,2,1}) do
+            local view=assert(host.shelf_view)
+            view:turnShelfPage(page>view.page and 1 or -1)
+            assert(host.shelf_view.page==page and not host._cached_chapter_open)
+        end
+        print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})
+        return
+    end
     if input.mode:match('^paused_home_') or input.mode=='paused_downloads_mixed' then
         dofile(arg[1]..'/spec/koreader/native_home_paused_case.lua')(input,id,host,pump)
         print('WEREAD_NATIVE_HOME='..json.encode{ok=true,mode=input.mode,network_blocked=true})

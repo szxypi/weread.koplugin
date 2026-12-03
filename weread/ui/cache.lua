@@ -495,6 +495,12 @@ function M:nativeChapterPresenceRecovery(current)
     end
 end
 
+function M:nativeChapterPresenceMatches(book_id,proof)
+    local scope,authorized=native_cache_scope(self)
+    if not scope then return false end
+    return require('weread.lib.native_direct_cache').matches_presence(self.settings,scope.vid,book_id,proof,authorized)
+end
+
 function M:isBookDownloaded(book, saved_books, downloaded_cache, pending_downloads)
     local book_id = ShelfSnapshot.persisted_id(book)
     if not book_id then

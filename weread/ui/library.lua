@@ -1125,8 +1125,8 @@ function M:showShelfView(mode, keyword, old_view, options)
                 if not current() then return end
                 if copy.retained and Retained.present(copy.retained,id,recent_account,current) then
                     verified[id]='standard'
-                elseif copy.native and recover_native and recover_native(id) then
-                    verified[id]='eink'
+                elseif copy.native and recover_native then
+                    verified[id]=recover_native(id)
                 end
             end
             return verified
@@ -1135,10 +1135,10 @@ function M:showShelfView(mode, keyword, old_view, options)
                 self:showInfo(_('Could not check downloaded books. Try again.'))
                 return false
             end
-            for id,kind in pairs(result) do
+            for id,verification in pairs(result) do
                 local copy=pending_downloads[id]
-                if copy and (kind=='standard' and copy.retained
-                    or kind=='eink' and copy.native and self:nativeChapterCachePresent(id)) then downloaded_cache[id]=true end
+                if copy and (verification=='standard' and copy.retained
+                    or copy.native and self:nativeChapterPresenceMatches(id,verification)) then downloaded_cache[id]=true end
             end
             options.checked_downloads=downloaded_cache
             options.shelf_preferences=shelf_preferences
@@ -2334,8 +2334,8 @@ function M:showBookMenu(book, options)
         end
         local function complete(result)
             local update=pending_cache
-            if pending_native and type(result)=='table' and result.native_cached==true
-                and self:nativeChapterCachePresent(book_id) then direct_cached,update=true,true end
+            if pending_native and type(result)=='table' and result.native_cached
+                and self:nativeChapterPresenceMatches(book_id,result.native_cached) then direct_cached,update=true,true end
             pending_cache,pending_retained,pending_native=false,false,false
             if type(result)~='table' or type(result.count)~='number' then
                 result=cache
