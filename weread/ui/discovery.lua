@@ -578,11 +578,25 @@ function M:showDiscoverySearch(initial_keyword)
         buttons = {{
             { text = _("Cancel"), id = "close", callback = function() if valid() then Popup.close(owner) end end },
             { text = _("Search"), is_enter_default = true, callback = function()
-                if not valid() then return end
-                local keyword = Query.trim(dialog:getInputText())
+                if not valid() or self.discovery_loading then return end
+                local input=dialog:getInputText()
+                local keyword = Query.trim(input)
                 if keyword == "" then return end
-                Popup.close(owner)
-                self:loadDiscoveryBatch("search", keyword, 0)
+                if require('weread.lib.network_link').available(self) then
+                    Popup.close(owner)
+                    self:loadDiscoveryBatch("search", keyword, 0)
+                    return
+                end
+                local function unchanged()
+                    return not self._weread_suspended and valid() and dialog:getInputText()==input
+                end
+                return self:loadDiscoveryBatch('search',keyword,0,false,false,{offline_search={
+                    source=dialog,current=unchanged,on_miss=function()
+                        return find_saved_books(self,dialog,unchanged,input,keyword,function(query,result)
+                            show_saved_book_results(self,owner,current,query,result,1)
+                        end)
+                    end,
+                }})
             end },
             { text = _("Saved searches"), callback = function()
                 if not valid() then return end

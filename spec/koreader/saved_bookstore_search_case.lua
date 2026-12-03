@@ -76,6 +76,8 @@ return function(host,stage,switch_account,wait_until,flush_actions)
     open_store('965210')
     local state=assert(host.discovery_state)
     assert(state.keyword=='Past remote query' and state.cursor==20)
+    local recent=require('weread.lib.recent_searches')
+    local recent_count=#recent.list(host).entries
     local history=host._bookstore_history
     if stage=='write' then
         local search=Cache.search_books
@@ -118,7 +120,7 @@ return function(host,stage,switch_account,wait_until,flush_actions)
     assert(not host.shelf_view._shelf_popup and not host._discovery_menu,
         'Back from saved results did not close the search')
     assert(host.discovery_state==state and host._bookstore_history==history and host.shelf_view:getFocusedBookId()==focus)
-    assert(#require('weread.lib.recent_searches').list(host).entries==0,'offline lookup polluted recent searches')
+    assert(#recent.list(host).entries==recent_count,'explicit saved-book lookup added recent searches')
     menu=query('９６５００２')
     assert(#menu.item_table==1 and menu.item_table[1].text==second.title,'full-width book number did not match')
     menu:onLeftButtonTap()
@@ -236,6 +238,50 @@ return function(host,stage,switch_account,wait_until,flush_actions)
     assert(#second_account.item_table==3 and second_account.item_table[1].text==foreign.title
         and second_account.item_table[2].text=='Café 公开重复条目'
         and second_account.item_table[3].text==public.title,'bookstore results leaked between accounts')
+
+    open_store('965210')
+    local before=assert(host.discovery_state)
+    local store=host.shelf_view
+    local function primary_search(text)
+        store.on_search()
+        local input=assert(store._shelf_popup)
+        input:setInputText(text)
+        input.enter_callback()
+        return input
+    end
+    primary_search(keyword)
+    wait_until(function() return not host.discovery_loading end)
+    local local_results=host._discovery_menu
+    assert(local_results and store._shelf_popup==local_results and local_results.title==tr('Saved bookstore books'),
+        'the normal offline Search button did not try saved books after a cache miss')
+    assert(#local_results.item_table==3 and local_results.item_table[1].text==first.title
+        and local_results.item_table[2].text==second.title and local_results.item_table[3].text==public.title
+        and host.discovery_state==before)
+    local_results:onClose()
+    local show_info=host.showInfo
+    local message
+    host.showInfo=function(_,text) message=text end
+    local empty=primary_search('No cached fixture for this search')
+    wait_until(function() return not host.discovery_loading end)
+    host.showInfo=show_info
+    assert(message==tr('No matching books in saved bookstore lists.') and host.discovery_state==before
+        and store._shelf_popup==empty and empty:getInputText()=='No cached fixture for this search',
+        'an offline search without matches did not preserve the editable query')
+    empty:onCloseDialog()
+    local abandoned=primary_search(keyword)
+    assert(host.discovery_loading)
+    abandoned:onCloseDialog()
+    wait_until(function() return not host.discovery_loading end)
+    assert(host.discovery_state==before and not store._shelf_popup and not host._discovery_menu,
+        'closing the offline input revived its search')
+    primary_search('Past remote query')
+    wait_until(function() return not host.discovery_loading end)
+    assert(host.discovery_state.cached and host.discovery_state._cached_covers_only and host.discovery_state.kind=='search'
+        and host.discovery_state.keyword=='Past remote query' and host.discovery_state.cursor==0
+        and host.discovery_state.books[1].bookId=='965020',
+        'normal offline Search no longer prefers the exact saved query')
     host:closeWeReadUI()
+    -- The separate restart case begins on the previously saved second batch.
+    if stage=='write' then assert(Cache.remember(host,before,{anchor=1,focus='965021'})) end
     print('WEREAD_SAVED_BOOKSTORE_SEARCH='..stage)
 end

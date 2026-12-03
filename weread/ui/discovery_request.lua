@@ -3,6 +3,7 @@ local Source=require("weread.lib.discovery_source")
 local Recovery=require("weread.lib.native_read_recovery")
 local Cache=require("weread.ui.discovery_cache")
 local Navigation=require("weread.ui.bookstore_navigation")
+local Popup=require("weread.ui.shelf_popup")
 local Scope=require("weread.ui.page_scope")
 local NetworkLink=require("weread.lib.network_link")
 local UIManager=require("ui/uimanager")
@@ -143,6 +144,8 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
     local refreshing_visible=refresh and context==source_state
     local binding=not refresh and (cursor>0 or previous) and (context.source_kind and context or source_state) or nil
     local public_search=kind=='search' and (context.public_search==true or context.source_kind=='public')
+    local offline_search=kind=='search' and cursor==0 and not previous and not refresh
+        and not public_search and context.offline_search
     local query={kind=kind,keyword=keyword,book_id=context.book_id,book_title=context.book_title,
         category_id=context.category_id,category_title=context.category_title,rank=context.rank,public_only=public_search,
         source_kind=kind=='search' and binding and binding.source_kind or nil}
@@ -159,6 +162,7 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
         if host._weread_suspended or account~=host.library_db:accountKey() or epoch~=(host.discovery_epoch or 0)
             or host.discovery_state~=source_state or host._book_detail_view~=detail
             or session~=host._reader_session_gen or document~=(host.ui and host.ui.document)
+            or offline_search and not offline_search.current()
             or not auth_current(host.settings,auth_scope,auth_epoch) then return false end
         local view=host.shelf_view
         if view and view._shelf_popup~=popup then return false end
@@ -170,11 +174,12 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
             function(value)
                 local opened=saved_view(value,account) and value.kind==kind and value.cursor==cursor
                 if opened then
-                    if continuation and continuation._cached_covers_only then value._cached_covers_only=true end
+                    if offline_search or continuation and continuation._cached_covers_only then value._cached_covers_only=true end
+                    if offline_search then Popup.close(owner) end
                     Navigation.show(host,value,origin,continuation,batch_direction)
                 end
                 done(opened)
-            end)
+            end,false,offline_search and offline_search.source)
     end
     local function offline()
         if refreshing_visible then
@@ -183,10 +188,12 @@ function M.load(host,kind,keyword,cursor,previous,refresh,context,batch_directio
             return false
         end
         return use_saved(function(opened)
-            if not opened then host:showInfo(_("No saved books for this batch. Connect to Wi-Fi and refresh the list.")) end
+            if opened then return end
+            if offline_search then return offline_search.on_miss() end
+            host:showInfo(_("No saved books for this batch. Connect to Wi-Fi and refresh the list."))
         end)
     end
-    if context.cached and not refresh or not NetworkLink.available(host) then return offline() end
+    if offline_search or context.cached and not refresh or not NetworkLink.available(host) then return offline() end
     local selected,reason
     if kind~="category" and not public_search then
         selected,reason=Source.capture(host.settings)
