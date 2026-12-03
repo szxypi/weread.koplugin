@@ -227,7 +227,7 @@ local function show_plan_chapters(host,entry,owner,current,previous_only)
                     choice_current,{owner=picker,previous_version=result.previous_version==true})
             end})
         if picker then Popup.show(owner,picker,function() end) end
-    end,{cancellable=true})
+    end,{cancellable=true,plan_action_menu=owner})
 end
 
 local function open_saved_text(host,book,previous,view,current)
@@ -363,7 +363,7 @@ local function confirm_plan_action(host, entry, view, menu, current, changed)
                 if result and result.ok==true then changed(entry,view,menu)
                 else host:showInfo(_(eink and 'Could not remove this resume record. Refresh the list and try again.'
                     or 'Could not move this download. Refresh the list and try again.')) end
-            end)
+            end,{plan_action_menu=menu})
         end,
     }
     Popup.show(menu,dialog)
@@ -395,31 +395,27 @@ local function confirm_discard(host,entry,view,menu,current,changed,bytes)
                     or reason=='files' and 'Some temporary files could not be removed. The task is kept so you can retry.'
                     or reason=='saved_catalog' and 'Could not keep the chapter order and links for the saved EPUBs. The download task is kept so you can retry.'
                     or 'Could not delete this download. Refresh the list and try again.'))
-            end)
+            end,{plan_action_menu=menu})
         end,
     }
     Popup.show(menu,dialog)
 end
 
-local function show_plan_actions(host, entry, view, menu, current, changed, reload, discard, update_record)
+local function show_plan_actions(host, entry, view, menu, current, changed, reload, discard, update_record, read_after_pause)
     if menu._shelf_popup then return end
     local dialog
-    local function plan_current() return current() and Popup.current(view,menu) end
+    local reference=entry.record
+    local function plan_current() return entry.record==reference and current() end
     local function ready() return plan_current() and Popup.current(menu,nil) end
     local function open(options)
-        return function()
-            if not ready() then return end
-            options.shelf_current=ready
-            require('weread.ui.native_direct_reading').start(host,entry.book,view,options)
-        end
-    end
-    local function reopen(read_saved)
         if not ready() then return end
-        if read_saved then
-            open({cached=true,saved_plan=entry.record})()
-            return
-        end
-        show_plan_actions(host,entry,view,menu,current,changed,reload,discard,update_record)
+        options.shelf_current=ready
+        require('weread.ui.native_direct_reading').start(host,entry.book,view,options)
+    end
+    if read_after_pause then return open({cached=true,saved_plan=reference}) end
+    local function reopen(read_saved)
+        if not current() or not Popup.current(menu,nil) then return end
+        show_plan_actions(host,entry,view,menu,current,changed,reload,discard,update_record,read_saved)
         if read_saved==nil then
             host:showTransientInfo(_('Connect to continue the download. You can still read saved chapters.'),3)
         end
@@ -443,7 +439,7 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
                 Popup.close(view)
                 reload(position)
             end
-        end,{cancellable=true})
+        end,{cancellable=true,plan_action_menu=menu})
     end
     local function catalog_unavailable(_,disconnected)
         if disconnected then interrupted();return true end
@@ -470,7 +466,7 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
                     return
                 end
                 Popup.close(menu)
-                if callback and current() then callback() end
+                if callback and plan_current() then callback() end
             end)
         end
     end
@@ -502,22 +498,22 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
                     separate_chapters=selected,local_only=true,resume_plan=result.plan,on_complete=finished,
                     confirmation_text=T(prompt,result.plan.count), recovery_current=ready,
                 })
-            end,{cancellable=true})
+            end,{cancellable=true,plan_action_menu=menu})
         end
         buttons={
             {{text=_('Continue download'),callback=action(function()
                 local resume=entry.kind=='selected' and host.confirmResumeSelectedChapters or host.confirmDownloadAllChapters
-                if ready() then resume(host,entry.book,entry.record,finished,ready,catalog_unavailable) end
+                if ready() then resume(host,entry.book,reference,finished,ready,catalog_unavailable) end
             end,true)}},
             {{text=_('Read saved chapters'),callback=action(read_saved)}},
             {{text=_('Build EPUB offline'),callback=action(build_offline)}},
         }
     else
         buttons={
-            {{text=_('Continue download'),callback=action(open({
-                batch=true,resume_plan=entry.record,on_batch_complete=finished,on_resume_interrupted=interrupted,
-            }),true)}},
-            {{text=_('Saved E-Ink chapters'),callback=action(open({cached=true,saved_plan=entry.record}))}},
+            {{text=_('Continue download'),callback=action(function()
+                open({batch=true,resume_plan=reference,on_batch_complete=finished,on_resume_interrupted=interrupted})
+            end,true)}},
+            {{text=_('Saved E-Ink chapters'),callback=action(function() open({cached=true,saved_plan=reference}) end)}},
         }
         if entry.record.downloadable then
             buttons[#buttons+1]={{text=_('Finish offline'),callback=action(function()
@@ -549,17 +545,17 @@ local function show_plan_actions(host, entry, view, menu, current, changed, relo
                         host:showInfo(_(result and messages[result.error]
                             or 'Could not finish this download. Refresh the list and try again.'))
                     end
-                end,{cancellable=true,timeout=3600,progress_max=total,progress_title=function(checked)
+                end,{cancellable=true,timeout=3600,plan_action_menu=menu,progress_max=total,progress_title=function(checked)
                     return T(_('Saved chapters verified · %1/%2'),checked,total)
                 end})
             end)}}
         end
     end
     buttons[#buttons+1]={{text=_(plan_action(entry)),
-        callback=action(function() confirm_plan_action(host,entry,view,menu,current,changed) end)}}
+        callback=action(function() confirm_plan_action(host,entry,view,menu,plan_current,changed) end)}}
     if scoped_epub(entry) then
         buttons[#buttons+1]={{text=_('Delete unfinished download'),
-            callback=action(discard)}}
+            callback=action(function() discard(plan_current) end)}}
     end
     buttons[#buttons+1]={{text=_('Cancel'),callback=action()}}
     dialog=require('ui/widget/buttondialog'):new{title=entry.book.title,buttons=buttons}
@@ -583,10 +579,15 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
     local function current() return not host._weread_suspended and page_current() end
     local items,sizes,books={},{},{}
     local title=_(saved_only and 'Saved partial downloads' or 'Unfinished downloads')
-    local query,flags='',nil
+    local query=''
     local unfiltered_page,unfiltered_focus
     local menu,update_items
+    local page_generation=0
     local function active() return current() and Popup.current(view,menu) end
+    local function visible_row(item)
+        local index=type(item)=='table' and item.idx
+        return index and menu.item_table[index]==item and menu:getPageNumber(index)==menu.page
+    end
     local function set_size(index,bytes)
         sizes[index]=type(bytes)=='number' and bytes or false
         items[index].mandatory=sizes[index] and require('util').getFriendlySize(sizes[index]) or _('Size unavailable')
@@ -610,9 +611,10 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
             redraw_items(menu.items_max_lines)
         end)
     end
-    local function cancel_work(include_search)
+    local function cancel_work(include_actions)
         local job=host._download_library_job
-        if job and (job.size_menu==menu or include_search and job.plan_search_menu==menu) then M.cancel(host) end
+        if job and (job.size_menu==menu or include_actions
+            and (job.plan_search_menu==menu or job.plan_action_menu==menu)) then M.cancel(host) end
     end
     local function measure_visible()
         if not active() or menu._shelf_popup then return end
@@ -641,20 +643,19 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
             measure_visible()
         end,{size_menu=menu})
     end
-    local function discard(index)
+    local function discard(index,selected)
+        if not selected() then return end
         local entry=plans[index]
         if sizes[index]~=nil then
-            confirm_discard(host,entry,view,menu,current,changed,sizes[index])
+            confirm_discard(host,entry,view,menu,selected,changed,sizes[index])
             return
         end
-        local page_at_selection=menu.page
-        local function selected() return active() and menu.page==page_at_selection and not menu._shelf_popup end
-        run(host,selected,_('Checking temporary download sizes…'),function()
-            return {bytes=require('weread.ui.download_recovery').workspace_bytes(host,entry,selected)}
+        local function waiting() return selected() and Popup.current(menu,nil) end
+        run(host,waiting,_('Checking temporary download sizes…'),function()
+            return {bytes=require('weread.ui.download_recovery').workspace_bytes(host,entry,waiting)}
         end,function(result)
-            if menu._shelf_popup then return end
             set_size(index,result and result.bytes)
-            confirm_discard(host,entry,view,menu,current,changed,sizes[index])
+            confirm_discard(host,entry,view,menu,selected,changed,sizes[index])
             redraw_sizes()
         end,{cancellable=true,search=true,size_menu=menu})
     end
@@ -663,12 +664,15 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
         books[index]=entry.book
     end
     menu=host:showList(title,items,nil,{left_icon='appbar.search',on_choice=function(item)
-        if type(item)~='table' or not item.index or items[item.index]~=item or not active()
-            or flags and flags:byte(item.index)~=49 or menu._shelf_popup then return end
+        if not active() or not visible_row(item) or not item.index or items[item.index]~=item or menu._shelf_popup then return end
         local job=host._download_library_job
         if job and job.plan_search_menu==menu then M.cancel(host) end
         local entry=plans[item.index]
-        show_plan_actions(host,entry,view,menu,current,changed,reload,function() discard(item.index) end,function(record,workspace_changed)
+        local generation=page_generation
+        local function selected()
+            return active() and page_generation==generation and visible_row(item)
+        end
+        local function update_record(record,workspace_changed)
             entry.record=record
             local measure=workspace_changed and scoped_epub(entry)
             local redraw=measure and item.mandatory~=nil
@@ -679,7 +683,10 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
             local text=plan_label(entry,saved_only)
             if text~=item.text or redraw then item.text=text;redraw_items(menu.items_max_lines) end
             if measure then UI:nextTick(measure_visible) end
-        end)
+        end
+        show_plan_actions(host,entry,view,menu,selected,changed,reload,function(owns_task)
+            discard(item.index,owns_task)
+        end,update_record)
     end})
     if not menu then return end
     local closed=menu.onCloseWidget
@@ -690,7 +697,16 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
         if closed then return closed(widget,...) end
     end
     update_items=menu.updateItems
+    local previous_page,previous_items=menu.page,menu.item_table
     menu.updateItems=function(widget,...)
+        -- Rows can survive pagination and filtering. Scope actions to this
+        -- visit so returning to the same page cannot revive their callbacks.
+        if widget.page~=previous_page or widget.item_table~=previous_items then
+            previous_page,previous_items=widget.page,widget.item_table
+            page_generation=page_generation+1
+            cancel_work(true)
+            Popup.close(widget)
+        end
         update_items(widget,...)
         measure_visible()
     end
@@ -717,7 +733,7 @@ local function show_plans(host,plans,changed,reload,page,saved_only)
                     local focus=menu:getFocusItem()
                     unfiltered_page,unfiltered_focus=menu.page,focus and focus.entry and focus.entry.index
                 end
-                query,flags=next_query,next_query~='' and result or nil
+                query=next_query
                 menu.title=query=='' and title or T(_('%1 · %2'),title,query)
                 menu.page=query=='' and unfiltered_page or 1
                 menu.itemnumber=query=='' and unfiltered_focus or nil
@@ -965,6 +981,7 @@ run = function(host,current,label,task,done,options)
         return
     end
     local job = { worker=worker,search=options.search,size_menu=options.size_menu,plan_search_menu=options.plan_search_menu,
+        plan_action_menu=options.plan_action_menu,
         size_page=options.size_menu and options.size_menu.page }
     host._download_library_job = job
     local cancel=options.cancellable and function()

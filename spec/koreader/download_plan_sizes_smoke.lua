@@ -75,7 +75,10 @@ return function(host,evidence)
     pump(function() return heartbeat and #read_scans()==1 end)
     assert(not host.busy_message and not menu.item_table[1].mandatory and read_scans()[1]==1)
 
+    local previous_task=menu.item_table[1]
     menu:onGotoPage(2)
+    menu:onMenuSelect(previous_task)
+    assert(not menu._shelf_popup,'a task from the previous page opened its actions')
     assert(not slow.worker.job and host._download_library_job~=slow)
     local visible={}
     for _,widget in ipairs(menu.item_group) do visible[#visible+1]=widget.entry.index end
@@ -109,9 +112,14 @@ return function(host,evidence)
     assert(not first_scan.worker.job and menu.item_table[2].mandatory==estimate)
     local isolated=read_scans()
     assert(#isolated==#measured+2 and isolated[#isolated]==2,'deletion did not size only its selected task')
-    Popup.close(menu)
-
+    menu:onGotoPage(2)
+    assert(not menu._shelf_popup,'a previous-page deletion confirmation stayed open')
     menu:onGotoPage(1)
+    local size_job=host._download_library_job
+    confirm.ok_callback()
+    assert(not menu._shelf_popup and host._download_library_job==size_job,
+        'returning to a page revived its former deletion confirmation')
+
     pump(function() return #read_scans()==#isolated+1 end)
     local pending=assert(host._download_library_job)
     actions=action(1,'Read saved chapters')
@@ -191,6 +199,22 @@ return function(host,evidence)
     prompt().buttons[1][1].callback()
     assert(menu.item_table==original and menu.page==2 and menu:getFocusItem().entry==original_focus
         and #read_scans()==#matched_scans and not host._download_library_job,'clearing lost the saved focus or sizes')
+
+    local read_list=Reading.list
+    Reading.list=function()
+        assert(tonumber(ffi.C.getpid())~=parent)
+        while true do socket.sleep(.1) end
+    end
+    action(original_focus.idx,'Read saved chapters')
+    pump(function() return host._download_library_job and host.busy_message end)
+    local old_check=assert(host._download_library_job)
+    menu:onGotoPage(3)
+    menu:onGotoPage(2)
+    pump(function() return not host._download_library_job end)
+    assert(not old_check.worker.job and not menu._shelf_popup and not host.busy_message,
+        'returning to a page revived its former saved chapter check')
+    Reading.list=read_list
+    print('PASS: changing the download task page invalidated former rows, confirmations and workers')
 
     local expired=prompt()
     expired:setInputText(records[target].book_id)
