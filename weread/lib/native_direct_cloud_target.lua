@@ -54,32 +54,35 @@ function M.resolve(client,settings,entry,file,context,native,web,current,wanted,
         end
         local rows=Cache.list(settings,native.scope.vid,entry.book_id,active,wanted.chapter_uid)
         if not rows then return {error='storage'} end
-        local path,target_entry,reused
+        local opened,target_entry,reused
         for _,candidate in ipairs(rows) do
             if matches(candidate) then
-                local opened,checked=Cache.open(settings,native.scope.vid,entry.book_id,candidate,active,true)
-                if opened and matches(checked) then path=opened.path;target_entry=checked;reused=true;break end
+                local saved,checked=Cache.open(settings,native.scope.vid,entry.book_id,candidate,active,true)
+                if saved and matches(checked) then opened=saved;target_entry=checked;reused=true;break end
             end
         end
-        if not path then
+        if not opened then
             local expected={book_id=entry.book_id,chapter_uid=wanted.chapter_uid,book_version=catalog.version,
                 reading_catalog_sha256=catalog.reading_digest,access_fingerprint=native.fingerprint}
             local built,build_error=Reader.build(client,settings,book,chapter,expected,{is_current=active,allow_missing_images=true})
             if not built then return {error=build_error or 'unavailable'} end
             if built.source_sha256~=body_digest or built.book_version~=catalog.version then return {error='source_changed'} end
-            path=built.path;target_entry=built.saved_entry;reused=false
+            opened=built;target_entry=built.saved_entry;reused=false
         end
         if not matches(target_entry) or not active() then return {error='source_changed'} end
         -- Refuse to switch documents if this cloud coordinate cannot already
         -- be mapped to the exact target source. The new reader rechecks it.
-        local destination,destination_error=Cloud.prepare_destination(client,settings,target_entry,path,native,web,active,wanted)
+        local destination,destination_error=Cloud.prepare_destination(client,settings,target_entry,opened.path,native,web,active,wanted)
         if not destination then return {error=destination_error or 'target_unavailable'} end
         if not Cloud.same_target(destination.target,wanted) or type(destination.anchor)~='table'
             or destination.anchor.co~=wanted.chapter_offset then return {error='target_unavailable'} end
-        local final,final_error=Cloud.prepare(client,settings,entry,file,context,native,web,active)
+        local final,final_error=Cloud.prepare(client,settings,entry,file,context,native,web,active,true)
         if not final then return {error=final_error or 'unavailable'} end
         if final.relation~='other_chapter' or not Cloud.same_target(final.target,wanted) then return {error='cloud_changed'} end
-        return {path=path,entry=target_entry,target=wanted,reused=reused}
+        if not Cache.open_current(settings,native.scope.vid,entry,final.opened)
+            or not Cache.open_current(settings,native.scope.vid,target_entry,opened) then return {error='file_changed'} end
+        return {path=opened.path,entry=target_entry,target=wanted,reused=reused,
+            open_snapshot=opened.open_snapshot,source_proof=final.opened}
     end)
     auth:cancel()
     if not ok then

@@ -257,6 +257,7 @@ MODES=('match','mismatch','move','cloud','cloud_cancel','cloud_move','cloud_chan
        'upload','upload_cancel','upload_changed','upload_lost_ack','upload_missing_before','upload_missing_after',
        'upload_initial_time','upload_initial_zero','upload_initial_noack','upload_initial_changed','upload_initial_recorded','upload_initial_tts',
        'cross_cached','cross_cached_no_catalog','cross_download','cross_changed','cross_after_switch','cross_denied','cross_unlocatable',
+       'cross_dispatch_archive','cross_dispatch_source','cross_dispatch_receipt',
        'interval','interval_conflict','interval_noack','interval_move','interval_offline',
        'interval_close','interval_close_conflict','interval_close_noack','interval_close_offline','interval_close_reopen',
        'selection_direct','selection_direct_mismatch','selection_direct_move','selection_direct_mark','selection_direct_thought',
@@ -290,7 +291,7 @@ def run(runtime,modes=MODES,plain_text=False):
                             mode=mode,plain_text=plain_text)
                         server.mode='cross_denied' if mode=='cross_denied' else 'match';server.calls=[];server.leaked=False;server.valid=True
                         missing_catalog=mode=='cross_cached_no_catalog'
-                        preparation=dict(payload,mode='cross_cached') if missing_catalog else payload
+                        preparation=dict(payload,mode='cross_cached') if missing_catalog or mode.startswith('cross_dispatch_') else payload
                         child=subprocess.run([str(runtime/'luajit'),str(REPO/'spec/koreader/native_direct_position_prepare.lua'),str(REPO)],
                             input=json.dumps(preparation),text=True,env=env,cwd=runtime,capture_output=True,timeout=120)
                         prepared=frame(child,'WEREAD_POSITION_PREPARED=');path=prepared['path'];assert Path(path).is_file()

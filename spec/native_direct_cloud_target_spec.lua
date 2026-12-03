@@ -11,10 +11,13 @@ local current_row={chapterUid='37',chapterIdx=2,downloadable=true}
 local catalog={book_id='42',version=7,reading_digest=catalog_sha,chapters={current_row,row}}
 local cached={book_id='42',chapter_uid='38',chapter_idx=3,book_version=7,catalog_sha256=catalog_sha,source_sha256=digest,
     catalog_count=2,catalog_order=2,catalog_prev='37'}
+local origin={path='/current',open_snapshot={archive='origin'}}
+local verified={path='/target',open_snapshot={archive='destination'}}
 local published=cached
 local live=true;local cloud_count=0;local source_count=0;local build_count=0;local cache_hit=true
 local target_identifications=0
 local changed=false;local duplicate=false;local source_mismatch=false;local bad_target=false
+local stale_proof
 package.preload['weread.lib.native_read_access']=function() return {matches=function() return live end} end
 package.preload['weread.lib.source_currentness']=function() return {matches=function() return live end} end
 package.preload['weread.lib.native_authorization']=function() return {new=function() return {cancel=function() end} end} end
@@ -27,10 +30,11 @@ end} end
 package.preload['weread.lib.native_direct_cloud']=function() return {
     valid_target=function(v) return v==target end,
     same_target=function(a,b) return a==b end,
-    prepare=function()
+    prepare=function(_,_,_,_,_,_,_,active,bind_open)
+        assert(active() and (bind_open==true)==(cloud_count>0))
         cloud_count=cloud_count+1
         if changed and cloud_count>1 then return {relation='same',target=target} end
-        return {relation='other_chapter',target=target}
+        return {relation='other_chapter',target=target,opened=bind_open and origin or nil}
     end,
     prepare_destination=function(_,_,e,path,_,_,active,wanted)
         assert(e==cached and path=='/target' and active() and wanted==target)
@@ -50,7 +54,12 @@ package.preload['weread.lib.native_direct_cache']=function() return {
     end,
     open=function(_,_,_,candidate,current,with_entry)
         assert(candidate==cached and current() and with_entry)
-        return {path='/target'},cached
+        return verified,cached
+    end,
+    open_current=function(_,owner,candidate,proof)
+        assert(owner=='123')
+        if candidate==entry then return proof==origin and stale_proof~='source' end
+        return candidate==cached and proof.open_snapshot==verified.open_snapshot and stale_proof~='target'
     end,
     identify=function(_,_,path)
         target_identifications=target_identifications+1
@@ -61,7 +70,7 @@ package.preload['weread.lib.native_direct_cache']=function() return {
 package.preload['weread.lib.native_direct_reader']=function() return {build=function(_,_,book,chapter,expected,options)
     build_count=build_count+1
     assert(book.book_id=='42' and chapter==row and expected.chapter_uid=='38' and options.is_current())
-    return {path='/target',source_sha256=digest,book_version=7,saved_entry=published}
+    return {path='/target',source_sha256=digest,book_version=7,saved_entry=published,open_snapshot=verified.open_snapshot}
 end} end
 local Target=require('weread.lib.native_direct_cloud_target')
 local function resolve()
@@ -70,8 +79,13 @@ local function resolve()
 end
 local result=resolve();local reason
 expect(result and result.reused and result.path=='/target' and cloud_count==2 and source_count==1 and build_count==0
-    and target_identifications==0,
+    and target_identifications==0 and result.open_snapshot==verified.open_snapshot and result.source_proof==origin,
     'verified cached chapter was not selected')
+for _,kind in ipairs({'source','target'}) do
+    stale_proof=kind;result,reason=resolve()
+    expect(not result and reason=='file_changed','stale '..kind..' proof was returned for dispatch')
+end
+stale_proof=nil
 entry.source_catalog_sha256,entry.catalog_sha256=catalog_sha,nil
 cached.source_catalog_sha256,cached.catalog_sha256=catalog_sha,nil
 cached.catalog_count,cached.catalog_order,cached.catalog_prev=nil,nil,nil

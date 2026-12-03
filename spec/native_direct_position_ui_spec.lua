@@ -95,7 +95,7 @@ package.preload['weread.lib.native_direct_cloud_target']=function() return {reso
 end} end
 package.preload['weread.lib.native_direct_cloud_handoff']=function() return {prepare=function(host,ctx,resolved,callback)
     assert(not in_worker and host._native_direct_position==ctx and ctx.is_current() and resolved.entry==target_entry and callback)
-    return function() return true end
+    return function() return true end,function(closed) assert(type(closed)=='boolean');return true end
 end} end
 package.preload['weread.lib.source_dom']=function() return {open_direct_prepared=function(doc,book,uid,id,options)
     assert(not in_worker and doc and book=='42' and uid=='37' and id==identity and options.is_current())
@@ -120,7 +120,10 @@ local function fixture()
         showBusy=function(self,_,cancel) self.busy_message={};s.cancel=cancel end,
         closeBusy=function(self) self.busy_message=nil end,
         showInfo=function(_,message) s.infos=s.infos+1;s.message=message end,
-        openFile=function(_,path,callback) s.opened=path;s.handoff=callback end,
+        openFile=function(_,path,callback,_,_,options)
+            assert(options.dispatch_guard(false) and options.dispatch_guard(true))
+            s.opened=path;s.handoff=callback
+        end,
         showOffline=function() error('unexpected offline') end,
         source_recovery={start=function(_,_,old,valid,callback)
             web_renewals=web_renewals+1;assert(old==web and valid());callback(web);return true,{} end,cancel=function() end},

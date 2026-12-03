@@ -58,7 +58,7 @@ function M.same_target(first,last)
     end
     return true
 end
-function M.prepare(client,settings,entry,file,context,native,web,current)
+function M.prepare(client,settings,entry,file,context,native,web,current,bind_open)
     local function active()
         local ok,valid=pcall(current)
         return ok and valid==true and Access.matches(settings,native) and Currentness.matches(settings,web)
@@ -78,14 +78,15 @@ function M.prepare(client,settings,entry,file,context,native,web,current)
         local before=snapshot();local cloud=before.position
         local same_chapter=not before.none and cloud.chapter_uid==entry.chapter_uid
         if same_chapter and cloud.chapter_idx~=entry.chapter_idx then return {error='cloud_changed'} end
-        local point,why,anchor=Position.prepare(client,settings,entry,file,context,native,web,active,
-            same_chapter and cloud.chapter_offset or nil,{target_summary=cloud.summary_present and cloud.summary or nil})
+        local point,why,anchor,_,opened=Position.prepare(client,settings,entry,file,context,native,web,active,
+            same_chapter and cloud.chapter_offset or nil,{
+                target_summary=cloud.summary_present and cloud.summary or nil,bind_open=bind_open})
         if not point then return {error=why or 'unavailable'} end
         local after=snapshot()
         if not same(before,after) or not active() then return {error='cloud_changed'} end
         if before.none then return {position=point,relation='no_chapter'} end
         local selected=target(before)
-        if not same_chapter then return {position=point,relation='other_chapter',target=selected} end
+        if not same_chapter then return {position=point,relation='other_chapter',target=selected,opened=opened} end
         if cloud.chapter_offset==point.chapter_offset then return {position=point,relation='same',target=selected} end
         if not anchor then return {position=point,relation='target_unavailable',target=selected} end
         return {position=point,relation='different',anchor=anchor,cloud_offset=cloud.chapter_offset,target=selected}

@@ -140,11 +140,12 @@ function M.prepare(client,settings,entry,file,context,native,web,current,target_
             end
             if not Protocol.summary(summary) then return {error='summary_unavailable'} end
         end
-        local later=Cache.identify(settings,native.scope.vid,file,active)
-        if not same(later,entry) or not active() then return {error='file_changed'} end
+        local bind_open=options and options.bind_open
+        local later,opened=Cache.identify(settings,native.scope.vid,file,active,bind_open)
+        if not same(later,entry) or bind_open and not opened or not active() then return {error='file_changed'} end
         return {position={book_id=entry.book_id,chapter_uid=entry.chapter_uid,chapter_idx=entry.chapter_idx,
             chapter_offset=offset,file_id=entry.file_id,book_version=entry.book_version,raw_sha256=entry.source_sha256,
-            basis=map.basis,source_current=true,upload_verified=false},anchor=target,summary=summary}
+            basis=map.basis,source_current=true,upload_verified=false},anchor=target,summary=summary,opened=opened}
     end)
     if not ok then
         if not active() then return nil,'session_changed' end
@@ -154,7 +155,7 @@ function M.prepare(client,settings,entry,file,context,native,web,current,target_
         return nil,'unavailable'
     end
     if result.error then return nil,result.error end
-    return result.position,nil,result.anchor,result.summary
+    return result.position,nil,result.anchor,result.summary,result.opened
 end
 -- Prepare a cloud target without assuming that the newly opened viewport has
 -- selectable text. The caller still owns page and account lifetime checks.

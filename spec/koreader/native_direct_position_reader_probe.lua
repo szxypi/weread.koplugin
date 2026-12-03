@@ -837,6 +837,41 @@ elseif input.mode=='cloud_other' or input.mode:find('^cross_') then
     local confirm=host._native_direct_position.confirm
     if input.mode=='cloud_other' then
         confirm.cancel_callback();assert(not host._native_direct_position and Reader.instance==reader)
+    elseif input.mode:find('^cross_dispatch_') then
+        local doc=reader.document
+        local page,anchor=doc:getCurrentPage(),doc:getXPointer()
+        local ctx=assert(host._native_direct_position)
+        local pending=require('weread.lib.native_direct_pending')
+        local function active() return host.settings:auth_scope_matches(scope) end
+        local entry=assert(ctx.entry)
+        assert(pending.save(host.library_db,host.settings,scope,entry,anchor,active,
+            pending.read(host.library_db,host.settings,scope,entry,active)))
+        local path=assert(input.second)
+        local changed_path=input.mode=='cross_dispatch_source' and doc.file
+            or input.mode=='cross_dispatch_receipt' and path:gsub('[^/]+$','receipt.txt')
+            or path
+        local saved_path=changed_path..'.retained'
+        local original_close=host.closeWeReadUI
+        local changed=false
+        host.closeWeReadUI=function(self,...)
+            original_close(self,...)
+            if changed then return end
+            local f=assert(io.open(changed_path,'rb'))
+            local bytes=assert(f:read('*a'));assert(f:close())
+            assert(os.rename(changed_path,saved_path))
+            f=assert(io.open(changed_path,'wb'));assert(f:write(bytes));assert(f:close())
+            changed=true
+        end
+        confirm.ok_callback()
+        wait(function() return host.checked_message~=nil or Reader.instance~=reader end)
+        host.closeWeReadUI=original_close
+        assert(changed and Reader.instance==reader and not destination_host and reader.document==doc,
+            'late replacement reached the native reader')
+        assert(doc:getCurrentPage()==page and doc:getXPointer()==anchor and not host._native_direct_position,
+            'refusing a late replacement changed the previous reading page')
+        assert(assert(pending.read(host.library_db,host.settings,scope,entry,active)).xpointer==anchor,
+            'refusing a late replacement discarded the pending reading position')
+        assert(os.rename(saved_path,changed_path))
     else
         confirm.ok_callback()
         if input.mode=='cross_changed' or input.mode=='cross_denied' or input.mode=='cross_unlocatable' then

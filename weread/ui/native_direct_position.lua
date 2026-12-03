@@ -374,11 +374,12 @@ function M.start(host,entry,options)
                                         or why=='catalog_changed' and 'The chapter list changed. Please open it again.'
                                         or 'Could not prepare the cloud chapter. Your current page is kept.');return
                                 end
-                                local handoff=require('weread.lib.native_direct_cloud_handoff').prepare(host,ctx,resolved,function(next_host,next_entry,target,native_,web_)
+                                local handoff,dispatch_guard=require('weread.lib.native_direct_cloud_handoff').prepare(host,ctx,resolved,function(next_host,next_entry,target,native_,web_)
                                     return require('weread.ui.native_direct_cloud_open').receive(next_host,next_entry,target,native_,web_)
                                 end)
                                 if not handoff then fail();return end
-                                local path=resolved.path;M.cancel(host);host:openFile(path,handoff)
+                                local path=resolved.path;M.cancel(host)
+                                host:openFile(path,handoff,nil,nil,{dispatch_guard=dispatch_guard})
                             end)
                             if not called or not started then fail() end
                         end,
