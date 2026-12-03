@@ -106,7 +106,11 @@ local function open_reminder(host,owner,row,scope,active,scope_current,changed)
             local previous=Context.location(doc,mode)
             if Position.goto_xpointer(next_reader,record.xpointer) and scope_current(next_host)
                 and Position.contains_anchor(doc,Position.snapshot(doc,mode,height and height()),record.xpointer) then
-                if ctx then require('weread.ui.native_direct_reconnect').restored_copy(next_host,ctx.entry) end
+                if ctx then
+                    local reconnect=require('weread.ui.native_direct_reconnect')
+                    if not ctx.entry then reconnect.bind(next_host,value.entry) end
+                    reconnect.restored_copy(next_host,ctx.entry,latest,value.stamp)
+                end
                 return true
             end
             if previous then Position.goto_xpointer(next_reader,previous.xpointer) end

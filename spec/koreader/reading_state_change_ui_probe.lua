@@ -852,8 +852,40 @@ local ok,reason=pcall(function()
         expect(still_saved.copy==record.copy and still_saved.xpointer==record.xpointer and still_saved.render_sha256==digest
             and not Store.read(plugin.library_db,settings,scope,equivalent.saved_entry,live)
             and assert(intent_store:read()).revision==intent.revision and state().requests==requests)
+        connected=false
+        dialog=prompt(plugin);dialog.ok_callback()
+        wait(function() return Reader.instance and Reader.instance.document.file==equivalent.path
+            and Reader.instance.document:isXPointerInCurrentPage(record.xpointer) end)
+        alternative=Reader.instance
+        local alternative_host=alternative.weread
+        wait(function() return not alternative_host._native_home_resume end)
+        alternative.rolling:onGotoPage(alternative:getCurrentPage()+2);tick()
+        local advanced_pointer=alternative.document:getXPointer()
+        expect(not alternative.document:isXPointerInCurrentPage(record.xpointer) and advanced_pointer~=record.xpointer)
+        local advanced_reconnect=assert(alternative_host._native_direct_reconnect)
+        expect(advanced_reconnect.dirty and advanced_reconnect.autosave_task)
+        local old_copy=equivalent.path..'.replaced'
+        expect(os.rename(equivalent.path,old_copy))
+        local swapped=assert(io.open(equivalent.path,'wb'))
+        assert(swapped:write('replaced EPUB'));assert(swapped:close())
+        advanced_reconnect.autosave_task()
+        expect(assert(Store.read(plugin.library_db,settings,scope,entry,live)).xpointer==record.xpointer
+            and not Store.read(plugin.library_db,settings,scope,equivalent.saved_entry,live))
+        expect(os.rename(old_copy,equivalent.path))
+        assert(advanced_reconnect.autosave_task)()
+        local advanced=Store.read(plugin.library_db,settings,scope,equivalent.saved_entry,live)
+        expect(advanced and advanced.xpointer==advanced_pointer and advanced.render_sha256==digest)
+        alternative:onClose();wait(function() return not Reader.instance end)
+        dialog=prompt(plugin);dialog.ok_callback()
+        wait(function() return Reader.instance and Reader.instance.document.file==equivalent.path
+            and Reader.instance.document:isXPointerInCurrentPage(advanced_pointer) end)
+        expect(state().requests==requests and assert(intent_store:read()).revision==intent.revision)
+        Reader.instance:onClose();wait(function() return not Reader.instance end)
+        expect(Store.remove(plugin.library_db,settings,scope,equivalent.saved_entry,advanced,live))
+        expect(Store.save(plugin.library_db,settings,scope,entry,record.xpointer,live,nil,23.5,nil,digest))
         expect(os.rename(path..'.missing',path))
         report.resumed_equivalent_native_offline_reminder=true
+        report.advanced_equivalent_native_offline_reminder=true
 
         report.phase='cancelling_unsent_native_position'
         connected=false

@@ -172,14 +172,14 @@ local function save_display(db,entry,xpointer,estimate)
         query(db,'DELETE FROM native_direct_offline_display WHERE book_id=?',entry.book_id)
     end
 end
-local function read_row(db,entry,has_render)
+local function read_row(db,entry,has_render,copy)
     if has_render==nil then has_render=has_render_column(db) end
     local rows=query(db,select_resume(has_render)..pending_rows..' WHERE p.file_id=?',entry.file_id)
     if #rows==0 then return nil end
     assert(#rows==1)
     local record=resume_record(rows[1],require('weread.lib.native_direct_cache').MAX_COPIES-1)
     if record and record.book_id==entry.book_id and record.chapter_uid==entry.chapter_uid and record.version==entry.book_version
-        and record.source_sha256==entry.source_sha256 and record.key==entry.key and record.copy==entry.copy then return record end
+        and record.source_sha256==entry.source_sha256 and record.key==entry.key and record.copy==(copy or entry.copy) then return record end
 end
 local function same_record(a,b)
     if type(a)~='table' or type(b)~='table' then return false end
@@ -266,10 +266,15 @@ function M.mark(library,settings,scope,book,entries,guard)
 end
 -- expected=nil means the caller observed no prior reminder. An existing row
 -- may only be replaced if it still matches the caller's full snapshot.
+-- An equivalent copy can advance that snapshot only with the same rendered
+-- digest and a new anchor. Update the copy and anchor in one transaction.
 function M.save(library,settings,scope,entry,xpointer,guard,expected,estimate,busy_timeout,render_sha256)
     if not valid_entry(entry,scope) or not pointer(xpointer) or not current(library,settings,scope,guard)
         or render_sha256~=nil and not hash(render_sha256)
         or type(library.open)~='function' then return false end
+    local previous_copy=type(expected)=='table' and expected.copy or entry.copy
+    if previous_copy~=entry.copy and (not render_sha256 or expected.render_sha256~=render_sha256
+        or expected.xpointer==xpointer) then return false end
     local opened,db=pcall(library.open,library);if not opened or not db then return false end
     local transaction=false
     local ok=pcall(function()
@@ -289,11 +294,11 @@ function M.save(library,settings,scope,entry,xpointer,guard,expected,estimate,bu
         local count=query(db,'SELECT COUNT(*) FROM native_direct_offline_pending')
         assert(#existing<=1 and #count==1 and P.integer(tonumber(count[1][1]),0,M.MAX_RECORDS))
         assert(#existing==1 or tonumber(count[1][1])<M.MAX_RECORDS)
-        local previous=#existing==1 and read_row(db,entry,has_render) or nil
+        local previous=#existing==1 and read_row(db,entry,has_render,previous_copy) or nil
         assert(#existing==0 and expected==nil or #existing==1 and same_record(previous,expected),
             'existing reminder changed')
         query(db,[[INSERT INTO native_direct_offline_pending(file_id,book_id,chapter_uid,version,source_sha256,cache_key,copy,xpointer)
-            VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(file_id) DO UPDATE SET xpointer=excluded.xpointer]],
+            VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(file_id) DO UPDATE SET copy=excluded.copy,xpointer=excluded.xpointer]],
             entry.file_id,entry.book_id,entry.chapter_uid,entry.book_version,entry.source_sha256,entry.key,entry.copy,xpointer)
         if render_sha256 then
             query(db,'UPDATE native_direct_offline_pending SET render_sha256=? WHERE file_id=?',render_sha256,entry.file_id)

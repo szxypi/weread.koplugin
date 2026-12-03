@@ -64,6 +64,7 @@ def main():
                                                stage.get('stale_pending_epub_rejected') is True and
                                                stage.get('resumed_native_offline_reminder') is True and
                                                stage.get('resumed_equivalent_native_offline_reminder') is True and
+                                               stage.get('advanced_equivalent_native_offline_reminder') is True and
                                                stage.get('cancelled_native_unsent_position') is True and
                                                stage.get('removed_native_offline_reminder') is True and
                                                stage.get('reviewed_native_position') is True):

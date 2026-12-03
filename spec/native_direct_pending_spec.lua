@@ -219,10 +219,30 @@ do
         'the proof disappeared or was exposed in the inventory')
     assert(not Store.save(library,settings,scope,entry,'/newer',live,legacy),
         'a legacy snapshot overwrote the proven reminder')
-    local moved=assert(Store.rebind_copy(library,settings,scope,entry,duplicate,exact,live))
-    assert(moved.render_sha256==digest and moved.xpointer==exact.xpointer)
-    assert(Store.save(library,settings,scope,duplicate,'/different',live,moved))
-    assert(not assert(Store.read(library,settings,scope,duplicate,live)).render_sha256,
+    assert(not Store.save(library,settings,scope,duplicate,'/newer',live,exact),
+        'an unproven copy advanced a reminder')
+    assert(not Store.save(library,settings,scope,duplicate,'/newer',live,exact,nil,nil,string.rep('f',64)),
+        'different rendered XHTML advanced a reminder')
+    assert(not Store.save(library,settings,scope,duplicate,exact.xpointer,live,exact,nil,nil,digest),
+        'opening the same location changed the copy binding')
+    assert(Store.save(library,settings,scope,entry,'/newer',live,exact,32,nil,digest))
+    assert(not Store.save(library,settings,scope,duplicate,'/advanced',live,exact,nil,nil,digest),
+        'a stale snapshot advanced a newer reminder')
+    local previous=assert(Store.read(library,settings,scope,entry,live))
+    local guarded=0
+    assert(not Store.save(library,settings,scope,duplicate,'/advanced',function()
+        guarded=guarded+1;return guarded<3
+    end,previous,nil,nil,digest),'changed session moved the copy binding')
+    assert(assert(Store.read(library,settings,scope,entry,live)).xpointer==previous.xpointer)
+    assert(Store.save(library,settings,scope,duplicate,'/advanced',live,previous,37,nil,digest))
+    local advanced=assert(Store.read(library,settings,scope,duplicate,live))
+    assert(advanced.copy==duplicate.copy and advanced.xpointer=='/advanced' and advanced.render_sha256==digest
+        and not Store.read(library,settings,scope,entry,live) and estimates({'42'})['42']==37,
+        'position, copy binding and estimate did not move together')
+    local moved=assert(Store.rebind_copy(library,settings,scope,duplicate,entry,advanced,live))
+    assert(moved.render_sha256==digest and moved.xpointer==advanced.xpointer)
+    assert(Store.save(library,settings,scope,entry,'/different',live,moved))
+    assert(not assert(Store.read(library,settings,scope,entry,live)).render_sha256,
         'an unverified update inherited a render digest')
 end
 os.remove(path);os.remove(path..'-wal');os.remove(path..'-shm')

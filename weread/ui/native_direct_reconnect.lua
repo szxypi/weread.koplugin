@@ -100,6 +100,7 @@ function M.checkpoint(host,replace_conflict,force,idle)
         or identity.book_version~=ctx.entry.book_version then return false end
     local lease=require('weread.lib.native_direct_cache').acquire(host.settings,ctx.scope.vid,ctx.entry.book_id)
     if not lease then return false end
+    local restored=ctx.restored_reminder
     local function guard() return lease:owns() and current(host,ctx) and Context.same_location(point,location(ctx)) end
     if save_page then
         if not guard() or not flush_page(ctx,point) then lease:release();return false end
@@ -125,17 +126,22 @@ function M.checkpoint(host,replace_conflict,force,idle)
             estimate=require('weread.lib.native_direct_catalog_store').estimate_from_weights(ctx.weights,viewport.percent)
         end
     end
-    local render_sha256=ctx.render_sha256
+    local expected=restored and restored.record or ctx.record
+    local render_sha256=ctx.render_sha256 or restored and restored.record.render_sha256
         or ctx.record and ctx.record.xpointer==point.xpointer and ctx.record.render_sha256
+    local function owns_reminder()
+        return guard() and (not restored or ctx.restored_reminder==restored and ctx.entry.copy==restored.copy
+            and require('weread.ui.cached_chapter_open').matches_opened_file(ctx.file,restored.stamp))
+    end
     local ok,saved=pcall(require('weread.lib.native_direct_pending').save,host.library_db,host.settings,ctx.scope,
-        ctx.entry,point.xpointer,guard,ctx.record,estimate,idle and 0 or nil,render_sha256)
+        ctx.entry,point.xpointer,owns_reminder,expected,estimate,idle and 0 or nil,render_sha256)
     lease:release()
     if not ok then return false end
     if not saved then return false end
     ctx.record={file_id=ctx.entry.file_id,book_id=ctx.entry.book_id,chapter_uid=ctx.entry.chapter_uid,
         version=ctx.entry.book_version,source_sha256=ctx.entry.source_sha256,key=ctx.entry.key,
         copy=ctx.entry.copy,xpointer=point.xpointer,render_sha256=render_sha256}
-    ctx.autosave_record=ctx.record
+    ctx.autosave_record=ctx.record;ctx.restored_reminder=nil
     cancel_autosave(ctx)
     ctx.pending_dirty=false;ctx.unsaved=nil;ctx.attempted_pending=nil;ctx.conflict=nil
     ctx.saved_page=point
@@ -249,7 +255,8 @@ function M.bind(host,entry,record,weights,reminder_loaded,render_sha256)
     if render_sha256 or not ctx.entry or ctx.entry.file_id~=entry.file_id or ctx.entry.key~=entry.key
         or ctx.entry.copy~=entry.copy then ctx.render_sha256=render_sha256 end
     ctx.entry=entry
-    if same_entry(entry,record) and not (ctx.autosave_record and ctx.autosave_record==ctx.record) then
+    if not ctx.restored_reminder and same_entry(entry,record)
+        and not (ctx.autosave_record and ctx.autosave_record==ctx.record) then
         ctx.record=record
         -- An older reminder on a different page remains available for review.
         if ctx.baseline.xpointer==record.xpointer or not ctx.dirty and visible(host,ctx,record.xpointer) then
@@ -265,13 +272,17 @@ function M.bind(host,entry,record,weights,reminder_loaded,render_sha256)
         ctx.pending=location(ctx);M.connected(host)
     end
 end
-function M.restored_copy(host,entry)
+function M.restored_copy(host,entry,record,stamp)
     local ctx=host._native_direct_reconnect
     if not ctx or ctx.entry~=entry or ctx.pending_dirty or ctx.conflict or not current(host,ctx) then return end
     local point=location(ctx)
     if not point then return end
     cancel_autosave(ctx)
     ctx.baseline=point;ctx.dirty=false
+    -- Keep the old row intact until the reader turns a page and saves it.
+    ctx.restored_reminder=entry and record and stamp and record.copy~=entry.copy
+        and {record=record,copy=entry.copy,stamp=stamp} or nil
+    if ctx.restored_reminder then ctx.record=nil;ctx.autosave_record=nil end
     schedule_autosave(host,ctx)
 end
 function M.synced(host,entry,point)
