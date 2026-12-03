@@ -237,8 +237,15 @@ function M:onReaderReady()
         if weread_book_id then excerpt_action(self,'attach') end
     end
     if weread_book_id then
-        FileIdentity.read_document(self.ui.document, weread_book_id)
+        local document = self.ui.document
+        FileIdentity.read_document(document, weread_book_id)
+        if not self._weread_opened_epub or self._weread_opened_epub.document ~= document then
+            self._weread_opened_epub = { document = document, path = local_file,
+                stamp = require('weread.ui.cached_chapter_open').stamp(local_file) }
+        end
         require('weread.lib.native_account_location').ready(self,weread_book_id)
+    else
+        self._weread_opened_epub = nil
     end
     if weread_book_id and self.recordRecentReading and not self:isRetainedChapter() then self:recordRecentReading(weread_book_id) end
     if local_file and self._personal_original_local_only==local_file then
@@ -515,6 +522,7 @@ function M:onCloseDocument()
     self._annotation_pending_prefetch = nil
     self._annotation_context = nil
     self._current_weread_book_id = nil
+    self._weread_opened_epub = nil
     self._weread_book_route = nil
     self:_teardownThoughtInterception()
     self:_teardownXPointerOverlayPrototype()

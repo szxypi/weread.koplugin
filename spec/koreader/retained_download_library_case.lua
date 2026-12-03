@@ -394,12 +394,36 @@ return function(host,book,pump,tick,close_reader,evidence,fixture,reopen)
     end
     local choices=reader_picker(opened)
     if not reopen then
+        local document,plugin=opened.document,opened.weread
+        local original_session=plugin._reader_session_gen
+        choices:onMenuSelect(chapter_item(choices,uid))
+        pump(function() return not plugin._cached_chapter_open end)
+        assert(Reader.instance==opened and opened.document==document and plugin._reader_session_gen==original_session
+            and opened.document:isXPointerInCurrentPage(fixture.pointer) and not plugin._saved_chapter_menu,
+            'selecting the current earlier copy changed its reading session or page')
+
+        local active_backup=fixture.old_path..'.active-before-replacement'
+        assert(os.rename(fixture.old_path,active_backup))
+        write(fixture.old_path,read(active_backup))
+        choices=reader_picker(opened)
+        local retained_info,changed_notice=plugin.showInfo
+        plugin.showInfo=function(_,message) changed_notice=message end
+        local replacement=chapter_item(choices,uid)
+        choices:onMenuSelect(replacement)
+        pump(function() return not plugin._cached_chapter_open end)
+        plugin.showInfo=retained_info
+        assert(os.rename(active_backup,fixture.old_path))
+        assert(changed_notice==tr('The downloaded chapter is unavailable or could not be verified.')
+            and Reader.instance==opened and opened.document==document and plugin._reader_session_gen==original_session
+            and opened.document:isXPointerInCurrentPage(fixture.pointer) and choices==plugin._saved_chapter_menu
+            and not replacement.text:find(tr('Current chapter')..' · ',1,true),
+            'a new file at the active path was accepted as the already open earlier copy')
+        choices=reader_picker(opened)
         local item=chapter_item(choices,'1')
         local path=assert(item.chapter.cached_path)
         local backup=path..'.previous'
         assert(os.rename(path,backup))
         write(path,read(fixture.current_path))
-        local plugin=opened.weread
         local reader_info=plugin.showInfo
         local message
         plugin.showInfo=function(_,value) message=value end

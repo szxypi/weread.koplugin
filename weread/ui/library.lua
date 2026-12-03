@@ -3115,6 +3115,7 @@ local function saved_chapter_anchor(host,book_id,reader)
     local Scope=require('weread.lib.reader_progress_context')
     local viewport=Scope.capture(host)
     if not viewport or reader.file and reader.file~=viewport.file then return end
+    if reader.earlier_version and not require('weread.ui.retained_chapters').active_file_matches(host,viewport.file) then return end
     local stamp=require('weread.ui.cached_chapter_open').stamp
     local snapshot=stamp(viewport.file)
     if not snapshot then return end

@@ -105,6 +105,12 @@ function M.may_have_copies(host,book)
         and account_matches(book,host.library_db and host.library_db:accountKey())
 end
 
+function M.active_file_matches(host,path)
+    local opened=host._weread_opened_epub
+    return opened and host.ui and opened.document==host.ui.document and opened.path==path
+        and Open.matches_opened_file(path,opened.stamp)
+end
+
 function M.open(host,id,copy,current,options)
     if not current() then return false end
     local account=host.library_db:accountKey()
@@ -114,6 +120,11 @@ function M.open(host,id,copy,current,options)
     end
     local function registered(book,target)
         return book and Claims.earlier_single(book,target.path,copy.version)==copy.uid and stamp(target.path)==target.stamp
+    end
+    local function unavailable(reason)
+        if options.on_unavailable then return options.on_unavailable(reason) end
+        host:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
+        return false
     end
     return Open.start(host,options.owner,current,function()
         local book=load_book()
@@ -131,13 +142,19 @@ function M.open(host,id,copy,current,options)
             or copy.path and (ready.path~=copy.path or ready.stamp~=copy.stamp)
             or copy.file_id and ready.file_id~=copy.file_id or copy.opf_hash and ready.opf_hash~=copy.opf_hash
             or not registered(load_book(),ready) then
-            if options.on_unavailable then return options.on_unavailable() end
-            host:showInfo(_('The downloaded chapter is unavailable or could not be verified.'))
-            return false
+            return unavailable()
         end
         local document=host.ui and host.ui.document
-        if document and document.file==ready.path then host:closeWeReadUI()
-        else host:openFile(ready.path) end
+        if document and document.file==ready.path then
+            local identity=Identity.read_document(document,id)
+            if not M.active_file_matches(host,ready.path) or not ready.file_id or ready.file_id==''
+                or identity.file_id~=ready.file_id or identity.book_version~=ready.version then
+                return unavailable('changed')
+            end
+            host:closeWeReadUI()
+        else
+            host:openFile(ready.path)
+        end
         return true
     end,{max_bytes=65536})
 end
