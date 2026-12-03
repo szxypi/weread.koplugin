@@ -225,33 +225,34 @@ function M:onReaderReady()
     self:_installReaderHighlightTapGuard()
 
     local weread_book_id = self:detectWeReadBook()
+    local native_chapter = require('weread.lib.native_direct_path').contains(self.settings,local_file)
     -- Cache it so the per-tap handler (_onThoughtTap) does not have to re-scan
     -- the whole book table on every screen tap.
     self._current_weread_book_id = weread_book_id
     if weread_book_id then require('weread.lib.rich_footnotes').attach(self) end
     selection_action(self,'detach')
     excerpt_action(self,'detach')
-    if (weread_book_id or require('weread.lib.native_direct_path').contains(self.settings,local_file))
+    if (weread_book_id or native_chapter)
         and self.ui and self.ui.highlight and type(self.ui.highlight.addToHighlightDialog)=='function' then
         require('weread.ui.selection_thought').attach(self)
         if weread_book_id then excerpt_action(self,'attach') end
     end
-    if weread_book_id then
+    if weread_book_id then FileIdentity.read_document(self.ui.document,weread_book_id) end
+    if weread_book_id or native_chapter then
         local document = self.ui.document
-        FileIdentity.read_document(document, weread_book_id)
         if not self._weread_opened_epub or self._weread_opened_epub.document ~= document then
             self._weread_opened_epub = { document = document, path = local_file,
                 stamp = require('weread.ui.cached_chapter_open').stamp(local_file) }
         end
-        require('weread.lib.native_account_location').ready(self,weread_book_id)
     else
         self._weread_opened_epub = nil
     end
+    if weread_book_id then require('weread.lib.native_account_location').ready(self,weread_book_id) end
     if weread_book_id and self.recordRecentReading and not self:isRetainedChapter() then self:recordRecentReading(weread_book_id) end
     if local_file and self._personal_original_local_only==local_file then
         require('weread.lib.personal_original').record_home_recent(self,local_file)
     end
-    if not weread_book_id and require('weread.lib.native_direct_path').contains(self.settings,local_file) then
+    if not weread_book_id and native_chapter then
         require('weread.ui.native_direct_reconnect').ready(self)
         require('weread.ui.native_home_resume').record(self)
     else
@@ -263,7 +264,7 @@ function M:onReaderReady()
         -- popup. Visibility is decided inside _onThoughtTap / applyAnnotationVisibility.
         self:_setupThoughtInterception()
     end
-    if weread_book_id or require('weread.lib.native_direct_path').contains(self.settings,local_file) then
+    if weread_book_id or native_chapter then
         if not self._orig_onEndOfBook and self.ui.status and type(self.ui.status.onEndOfBook) == "function" then
             self._orig_onEndOfBook = self.ui.status.onEndOfBook
             self.ui.status.onEndOfBook = function(status_self)

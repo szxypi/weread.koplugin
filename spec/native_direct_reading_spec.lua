@@ -22,6 +22,12 @@ package.preload['ui/widget/inputdialog']=function()
 end
 package.preload['weread.ui.download_dialog']=function() return {new=function(_,value)
     value.show=function() end;value.reportProgress=function() end;return value end} end
+package.preload['weread.ui.cached_chapter_open']=function() return {
+    active_file_stamp=function(host,path)
+        local document=host.ui.document
+        if document and host._mock_open_file==document and document.file==path then return 'fixture' end
+    end,
+} end
 local Access=require('weread.lib.native_read_access')
 Access.capture=function() if account_valid then return selected end end
 Access.matches=function(_,value) return account_valid and value==selected end
@@ -432,6 +438,7 @@ local adjacent={from_reader=true,target=target,anchor=source}
 local function reader_fixture()
     local reader,state=fixture()
     reader.ui.document={file=reader_path}
+    reader._mock_open_file=reader.ui.document
     return reader,state
 end
 host,s=reader_fixture();sample.reading_chapters[2].downloadable=true

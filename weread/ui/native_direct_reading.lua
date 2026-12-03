@@ -712,6 +712,10 @@ function M.start(host,book,view,options)
         else
             current_index=current_row(rows,anchor,ctx.catalog)
         end
+        if current_index and offline and from_reader
+            and not require('weread.ui.cached_chapter_open').active_file_stamp(host,ctx.file) then
+            current_index=nil
+        end
         local adjacent_index,adjacent_notice
         if adjacent_direction and not offline then
             local current_chapter=current_index and rows[current_index]
@@ -746,6 +750,7 @@ function M.start(host,book,view,options)
         local unavailable={}
         local by_index,menu,unfiltered_position
         local matches,counts
+        local current_prefix=_('Current chapter')..' · '
         local function items()
             local result={}
             by_index={}
@@ -761,7 +766,7 @@ function M.start(host,book,view,options)
                     or ChapterSearch.label(chapter_title,order or row.catalog_order,counts,saved_labels and saved_labels[index])
                 if not offline and not row.downloadable then label=label..'  ·  '.._('Unavailable') end
                 if row.pending_offline then label=label..'  ·  '.._('Offline position to review') end
-                if index==current_index then label=_('Current chapter')..' · '..label
+                if index==current_index then label=current_prefix..label
                 elseif index==neighbor_index then label=neighbor_label..' · '..label
                 elseif index==adjacent_index then label=_(adjacent_direction==1 and 'Next chapter' or 'Previous chapter')..' · '..label
                 elseif index==cloud_index then label=_('Cloud reading chapter')..' · '..label end
@@ -801,6 +806,10 @@ function M.start(host,book,view,options)
                     ctx.mark_unavailable=function()
                         if ctx.menu~=menu or by_index[index]~=item then return end
                         unavailable[index]=true
+                        if index==current_index then
+                            current_index=nil
+                            item.text=item.text:sub(#current_prefix+1)
+                        end
                         ChapterSearch.mark_unavailable(menu,item)
                     end
                     begin_open('offline_open')
@@ -1485,11 +1494,16 @@ function M.start(host,book,view,options)
                 fail('The saved E-Ink chapter is damaged or has changed. The file was kept.');return
             end
             if phase=='offline_open' and from_reader and path==ctx.file then
-                -- This is the copy already in ReaderUI. Keep its exact viewport.
-                local identity=require('weread.lib.book_file_identity').read_document(document,id)
-                if checked and identity.book_id==id and identity.book_version==checked.book_version
-                    and identity.file_id==checked.file_id then M.cancel(host)
-                else fail('The saved E-Ink chapter is damaged or has changed. The file was kept.') end
+                -- An unchanged chapter identity can also belong to a new file at the same path.
+                local active=checked and require('weread.ui.cached_chapter_open').active_file_stamp(host,path)
+                local identity=active and require('weread.lib.book_file_identity').read_document(document,id)
+                if identity and identity.book_id==id and identity.book_version==checked.book_version
+                    and identity.file_id==checked.file_id then
+                    M.cancel(host)
+                else
+                    if ctx.mark_unavailable then ctx.mark_unavailable() end
+                    fail('The saved E-Ink chapter is damaged or has changed. The file was kept.')
+                end
                 return
             end
             local handoff

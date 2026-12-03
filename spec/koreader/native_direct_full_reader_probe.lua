@@ -51,6 +51,8 @@ assert(first.document:getPageCount()>2 and first.rolling)
 first.rolling:onGotoPage(2);UI:forceRePaint();local anchor=assert(first.document:getXPointer())
 if input.saved_picker then
     local tr=require('weread.lib.plugin_util').tr
+    local shots=os.getenv('WEREAD_NATIVE_NAV_SHOTS')
+    if shots then G_reader_settings:saveSetting('language','zh_CN') end
     local ffi=require('ffi')
     ffi.cdef[[void *mmap(void *, size_t, int, int, int, long);]]
     local shared=ffi.C.mmap(nil,4096,3,0x21,-1,0)
@@ -63,28 +65,66 @@ if input.saved_picker then
     G_reader_settings:saveSetting('items_per_page',1)
     G_reader_settings:saveSetting('items_font_size',20)
     host.isNetworkConnected=function() return false end
-    local function picker()
+    local prefix=tr('Current chapter')..' · '
+    local function picker(current)
         quick(host,'saved_chapters')
         pump(function() return host._native_direct_reading and host._native_direct_reading.menu end,'saved chapter picker')
         local ctx=host._native_direct_reading
-        assert(ctx.offline and #ctx.menu.item_table==3 and ctx.menu.page==2)
-        assert(ctx.menu.item_table[2].text:find(tr('Current chapter'),1,true)==1
-            and not ctx.menu.item_table[1].text:find(tr('Current chapter'),1,true)
-            and ctx.menu:getFocusItem().entry==ctx.menu.item_table[2],
-            'the retained copy must be marked instead of its identical sibling')
-        return ctx.menu
+        local menu=ctx.menu
+        assert(ctx.offline and #menu.item_table==3)
+        assert(not menu.item_table[1].text:find(prefix,1,true))
+        if current then
+            assert(menu.page==2 and menu.item_table[2].text:find(prefix,1,true)==1
+                and menu:getFocusItem().entry==menu.item_table[2],
+                'the retained copy must be marked instead of its identical sibling')
+        else
+            assert(not menu.item_table[2].text:find(prefix,1,true),
+                'a same-path replacement was marked as the current rendered chapter')
+        end
+        return menu
     end
     local opened,open_file=0,host.openFile
     function host:openFile(path,...)
         opened=opened+1
         if path~=input.first then return open_file(self,path,...) end
     end
-    local menu=picker()
+    local menu=picker(true)
     menu:onMenuSelect(menu.item_table[2])
     pump(function() return not host._native_direct_reading end,'return to the reading page')
     assert(opened==0 and Reader.instance==first and first.document:getXPointer()==anchor
         and UI:getTopmostVisibleWidget()==first and not host.busy_message,'the exact current copy was reopened')
-    menu=picker()
+    menu=picker(true)
+    local backup=input.first..'.original-open-copy'
+    assert(os.rename(input.first,backup))
+    local contents=assert(io.open(backup,'rb'))
+    local replacement=assert(io.open(input.first,'wb'))
+    assert(replacement:write(assert(contents:read('*a'))))
+    assert(contents:close() and replacement:close())
+    local document,session,page=first.document,host._reader_session_gen,first:getCurrentPage()
+    local changed=tr('The saved E-Ink chapter is damaged or has changed. The file was kept.')
+    local function reject_replacement(expected,shot)
+        expected:onGotoPage(2)
+        local row=expected.item_table[2]
+        expected:onMenuSelect(row)
+        pump(function() return not host._native_direct_worker.job end,'refuse the replacement EPUB')
+        local message=UI:getTopmostVisibleWidget()
+        assert(opened==0 and not host.busy_message and message and message.text==changed and row.select_enabled==false
+            and not row.text:find(prefix,1,true)
+            and host._native_direct_reading and host._native_direct_reading.menu==expected
+            and expected.page==2 and Reader.instance==first and first.document==document
+            and host._reader_session_gen==session and first:getCurrentPage()==page and document:getXPointer()==anchor,
+            'the saved E-Ink picker accepted a replacement at the active EPUB path')
+        if shots and shot then
+            UI:forceRePaint()
+            Device.screen:shot(shots..'/native-saved-chapter-replacement-'..Device.screen:getWidth()..'.png')
+        end
+        UI:close(message)
+        expected:onClose()
+    end
+    reject_replacement(menu)
+    reject_replacement(picker(false),true)
+    assert(os.rename(backup,input.first))
+    menu=picker(true)
     local current_row=menu.item_table[2]
     menu:onLeftButtonTap()
     local search=assert(menu._shelf_popup)
@@ -109,13 +149,14 @@ if input.saved_picker then
     menu:onMenuSelect(current_row)
     assert(not host._native_direct_worker.job)
     first.rolling:onGotoPage(2)
-    menu=picker()
+    menu=picker(true)
     menu:onGotoPage(1);menu:onMenuSelect(menu.item_table[1])
     pump(function() return Reader.instance and Reader.instance~=first and Reader.instance.document.file==input.duplicate end,
         'open the separate retained copy')
     assert(opened==1 and not host._native_direct_reading,'the separate identical copy could not be opened')
     assert(requests[0]==0,'saved chapter picker attempted HTTP')
-    print('WEREAD_DIRECT_SAVED_PICKER='..json.encode{ok=true,network_blocked=true,requests=tonumber(requests[0])})
+    print('WEREAD_DIRECT_SAVED_PICKER='..json.encode{ok=true,network_blocked=true,
+        replacement_refused=true,requests=tonumber(requests[0])})
     os.exit(0)
 end
 if input.search_recovery then

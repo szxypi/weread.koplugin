@@ -46,6 +46,11 @@ client.request=function(self,options)
 end
 local base=require('ui/widget/infomessage'):new{text='Fixture'};base.modal=false;UI:show(base)
 local Common=require('weread.ui.common')
+local Open=require('weread.ui.cached_chapter_open')
+local function remember_reader_file(reader_host)
+    local document=reader_host.ui.document
+    reader_host._weread_opened_epub={document=document,path=document.file,stamp=Open.stamp(document.file)}
+end
 local host={settings=settings,client=client,discovery_epoch=1,_reader_session_gen=1,
     library_db={accountKey=function() return 'synthetic' end,getChapters=function() return {} end},ui={document={file=input.first}},
     isNetworkConnected=function() return connected end,
@@ -54,8 +59,12 @@ local host={settings=settings,client=client,discovery_epoch=1,_reader_session_ge
     showList=Common.showList,showInputDialog=Common.showInputDialog,showBookMenu=require('weread.ui.library').showBookMenu,
     getFullBookCachePath=function() return home..'/missing.epub' end,bookRecordHasDownload=function() return false end,
     safeCallback=function(_,_,callback) return callback end,
-    openFile=function(self,path) self.opened=path;self.ui.document={file=path};self._reader_session_gen=self._reader_session_gen+1 end,
+    openFile=function(self,path)
+        self.opened=path;self.ui.document={file=path};self._reader_session_gen=self._reader_session_gen+1
+        remember_reader_file(self)
+    end,
     onShowWeReadQuickMenu=require('weread.ui.reader_navigation').onShowWeReadQuickMenu}
+remember_reader_file(host)
 local tr=require('weread.lib.plugin_util').tr
 local function wait(predicate)
     local deadline=socket.gettime()+90
@@ -613,6 +622,7 @@ else
         press('previous_chapter');wait(function() return host.opened or host.message end)
         assert(not host.message and host.opened==input.first)
         host.opened=nil;host.ui.document={file=second};host._reader_session_gen=host._reader_session_gen+1
+        remember_reader_file(host)
         G_reader_settings:saveSetting('end_document_action','next_file')
         assert(require('weread.lib.reader_lifecycle').handleEndOfBook(host,{}))
         wait(function() return saved_menu() or host.opened or host.message end)
