@@ -490,6 +490,30 @@ local ok,reason=pcall(function()
         expect(note.ok_text==tr('Continue on this device'))
         return list,note
     end
+    local function during_position_dispatch(active,note,change_target)
+        local close=active.closeWeReadUI
+        local changed=false
+        active.closeWeReadUI=function(self)
+            close(self)
+            if not changed then changed=true;change_target() end
+        end
+        note.ok_callback()
+        wait(function() return not active._cached_chapter_open end)
+        active.closeWeReadUI=close
+        expect(changed)
+    end
+    local function replace_archive(path)
+        local original=assert(io.open(path,'rb'))
+        local bytes=assert(original:read('*a'))
+        original:close()
+        expect(os.rename(path,path..'.dispatch-original'))
+        local twin=assert(io.open(path,'wb'))
+        assert(twin:write(bytes))
+        assert(twin:close())
+    end
+    local function restore_archive(path)
+        expect(os.remove(path) and os.rename(path..'.dispatch-original',path))
+    end
     local function verify_resume(id,uid,report_field)
         report.phase='resuming_pending_position'
         local requests=state().requests
@@ -520,6 +544,28 @@ local ok,reason=pcall(function()
         Popup.close(list)
         note.ok_callback()
         expect(not plugin._cached_chapter_open and not Reader.instance)
+        local _,dispatch_note=prompt()
+        during_position_dispatch(plugin,dispatch_note,function() replace_archive(path) end)
+        assert(not Reader.instance,'replaced pending EPUB reached the reader')
+        expect(notices[#notices]==tr('The saved offline position changed. Please open it again.'))
+        close_notice()
+        restore_archive(path)
+        expect(require('weread.lib.progress_readback').same_intent(settings:get_book(id).pending_upload_position,pending))
+        no_requests(requests)
+        report.refused_pending_archive_at_dispatch=true
+        if id=='41' then
+            _,dispatch_note=prompt()
+            local newer=assert(settings:get_book(id).pending_upload_position)
+            newer.chapter_offset=newer.chapter_offset+1
+            during_position_dispatch(plugin,dispatch_note,function()
+                expect(settings:patch_reading_state(id,{pending_upload_position=newer}))
+            end)
+            expect(not Reader.instance and notices[#notices]==tr('The saved offline position changed. Please open it again.'))
+            expect(require('weread.lib.progress_readback').same_intent(settings:get_book(id).pending_upload_position,newer))
+            close_notice()
+            expect(settings:patch_reading_state(id,{pending_upload_position=pending}))
+            report.refused_newer_pending_at_dispatch=true
+        end
         list,note=prompt()
         expect(list._shelf_popup==note)
         connected=id=='41'
@@ -921,6 +967,33 @@ local ok,reason=pcall(function()
         expect(Reader.instance==original_reader and original_reader:getCurrentPage()==original_page)
         close_notice()
         expect(Store.save(plugin.library_db,settings,scope,entry,record.xpointer,live,invalid,23.5))
+        local departing=original_reader.weread.progress_sync
+        local generation=departing.navigation_generation
+        dialog=prompt(original_reader.weread)
+        during_position_dispatch(original_reader.weread,dialog,function() replace_archive(path) end)
+        expect(Reader.instance==original_reader and original_reader:getCurrentPage()==original_page
+            and not protected_departure and departing.navigation_generation==generation
+            and notices[#notices]==tr('The saved offline position changed. Please open it again.'))
+        close_notice()
+        restore_archive(path)
+        local saved_reminder=assert(Store.read(plugin.library_db,settings,scope,entry,live))
+        expect(saved_reminder.xpointer==record.xpointer)
+        no_requests(requests)
+        report.refused_native_pending_archive_at_dispatch=true
+
+        generation=departing.navigation_generation
+        dialog=prompt(original_reader.weread)
+        during_position_dispatch(original_reader.weread,dialog,function()
+            expect(Store.save(plugin.library_db,settings,scope,entry,'/body/a_new_pending_pointer.0',live,saved_reminder,23.5))
+        end)
+        expect(Reader.instance==original_reader and original_reader:getCurrentPage()==original_page
+            and not protected_departure and departing.navigation_generation==generation
+            and notices[#notices]==tr('The saved offline position changed. Please open it again.'))
+        close_notice()
+        local newer_reminder=assert(Store.read(plugin.library_db,settings,scope,entry,live))
+        expect(newer_reminder.xpointer=='/body/a_new_pending_pointer.0'
+            and Store.save(plugin.library_db,settings,scope,entry,record.xpointer,live,newer_reminder,23.5))
+        report.refused_newer_native_pending_at_dispatch=true
         dialog=prompt(original_reader.weread)
         connected=true
         local index=file.path:match('^(.*)/[^/]+$')..'/entry.txt'
@@ -1029,7 +1102,24 @@ local ok,reason=pcall(function()
         advanced_reconnect.autosave_task()
         expect(assert(Store.read(plugin.library_db,settings,scope,entry,live)).xpointer==record.xpointer
             and not Store.read(plugin.library_db,settings,scope,equivalent.saved_entry,live))
+        -- Returning the old inode changes ctime. The active reader still lacks
+        -- a current archive receipt, so use a fresh verified open to save again.
+        local second=os.time()
+        while os.time()==second do socket.sleep(.01) end
         expect(os.rename(old_copy,equivalent.path))
+        expect(not require('weread.ui.cached_chapter_open').exact_active_file(alternative_host,equivalent.path))
+        alternative:onClose();wait(function() return not Reader.instance end)
+        expect(assert(Store.read(plugin.library_db,settings,scope,entry,live)).xpointer==record.xpointer
+            and not Store.read(plugin.library_db,settings,scope,equivalent.saved_entry,live))
+        dialog=prompt(plugin);dialog.ok_callback()
+        wait(function() return Reader.instance and Reader.instance.document.file==equivalent.path
+            and Reader.instance.document:isXPointerInCurrentPage(record.xpointer) end)
+        alternative=Reader.instance
+        alternative_host=alternative.weread
+        wait(function() return not alternative_host._native_home_resume end)
+        alternative.rolling:onGotoPage(alternative:getCurrentPage()+2);tick()
+        expect(alternative.document:getXPointer()==advanced_pointer)
+        advanced_reconnect=assert(alternative_host._native_direct_reconnect)
         assert(advanced_reconnect.autosave_task)()
         local advanced=Store.read(plugin.library_db,settings,scope,equivalent.saved_entry,live)
         expect(advanced and advanced.xpointer==advanced_pointer and advanced.render_sha256==digest)

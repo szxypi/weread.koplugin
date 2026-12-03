@@ -67,6 +67,10 @@ def main():
                                                stage.get('resumed_exact_txt_from_paused_selected_download') is True and
                                                stage.get('unproved_estimated_position_rejected') is True and
                                                stage.get('stale_pending_epub_rejected') is True and
+                                               stage.get('refused_pending_archive_at_dispatch') is True and
+                                               stage.get('refused_newer_pending_at_dispatch') is True and
+                                               stage.get('refused_native_pending_archive_at_dispatch') is True and
+                                               stage.get('refused_newer_native_pending_at_dispatch') is True and
                                                stage.get('resumed_native_offline_reminder') is True and
                                                stage.get('resumed_native_reminder_after_index_recovery') is True and
                                                stage.get('resumed_equivalent_native_offline_reminder') is True and
