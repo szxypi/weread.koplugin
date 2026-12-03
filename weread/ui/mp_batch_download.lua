@@ -299,6 +299,7 @@ function M.choose(host,source,book,articles,current,updated,query)
             ok_callback=function()
                 if not picker_current() or not Popup.current(menu,dialog) then return end
                 Popup.close(menu)
+                if not target_current() then return end
                 if not confirmation_current() then return selection_error(host) end
                 if not local_only then return start(host,source,menu,book,targets,target_current,updated,interrupted,plan) end
                 if not scope or not account then return host:showInfo(Download.error_text('login')) end

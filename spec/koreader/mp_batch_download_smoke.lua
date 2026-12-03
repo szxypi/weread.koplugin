@@ -224,9 +224,11 @@ return function(host,count,home,pump,control,active)
     library.accountKey=function() return 'different-account' end
     foreign_resume()
     library.accountKey=account_key
+    assert(UI:getTopmostVisibleWidget()==picker,'stale account confirmation left a blocking notification')
     local replacement=show(channel)
     foreign_resume()
-    assert(not host._mp_batch_download and not replacement._shelf_popup and count(article_route)==before,
+    assert(UI:getTopmostVisibleWidget()==replacement and not host._mp_batch_download
+        and not replacement._shelf_popup and count(article_route)==before,
         'an old selection was accepted for a different account or after reopening the article list')
 
     channel=book('8');source=show(channel)
@@ -236,7 +238,8 @@ return function(host,count,home,pump,control,active)
     indexes[channel.book_id]={cache_dir=channel.cache_dir..'-moved'}
     move_resume()
     indexes[channel.book_id]=nil
-    assert(not host._mp_batch_download and not active(article_route) and count(article_route)==before,
+    assert(UI:getTopmostVisibleWidget()==picker and not host._mp_batch_download
+        and not active(article_route) and count(article_route)==before,
         'an old selection was accepted after its cache target moved')
 
     assert(opened==0 and writes==count('/web/book/read'),'batch opened a reader or sent reading data')
