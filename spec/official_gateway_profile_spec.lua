@@ -9,8 +9,8 @@ local Shelf=require('weread.lib.shelf_source')
 local VolatileShelf=require('weread.lib.volatile_shelf')
 
 local path=os.tmpname()
-local first_key='wrk-fixture-first'
-local second_key='wrk-fixture-second'
+local first_key='wrk-xxxxxxxx-first'
+local second_key='wrk-xxxxxxxx-second'
 local key,account=first_key,{}
 local function save(value)
     local file=assert(io.open(path,'w'))

@@ -39,8 +39,7 @@ function M.allows_legacy(settings)
 end
 
 function M.valid_api_key(key)
-    return type(key) == "string" and #key <= 4096 and key:match("^wrk%-.+$") ~= nil
-        and not key:find("[%c%s]")
+    return type(key) == "string" and #key <= 4096 and key:match("^wrk%-[%w_%-]+$") ~= nil
 end
 
 local function valid_scalar(value, expected_type, key)

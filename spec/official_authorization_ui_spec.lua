@@ -42,7 +42,7 @@ local settings = {
     get = function(_self, name, default) return credentials[name] or default end,
     set_official_api_key = function(_self, key)
         settings_writes = settings_writes + 1
-        if key == "wrk-failed-to-save" then return false end
+        if key == "wrk-xxxxxxxx-save-failure" then return false end
         credentials.api_key = key
         return true
     end,
@@ -83,10 +83,10 @@ local candidate = "synthetic-web-only"
 input.getInputText = function() return candidate end
 input.buttons[1][2].callback()
 assert(shown == input and settings_writes == 0 and changes == 0)
-candidate = "wrk-failed-to-save"
+candidate = "wrk-xxxxxxxx-save-failure"
 input.buttons[1][2].callback()
 assert(shown == input and settings_writes == 1 and changes == 0 and credentials.api_key == "")
-candidate = " wrk-synthetic-skill-token "
+candidate = " wrk-xxxxxxxx-skill-token "
 input.buttons[1][2].callback()
 assert(shown == nil and settings_writes == 2 and changes == 1)
 assert(host:requireLogin(false, true) and not host:requireLogin(true, true))
