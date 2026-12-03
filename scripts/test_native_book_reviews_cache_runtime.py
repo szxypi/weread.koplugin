@@ -20,10 +20,11 @@ def main():
     parser.add_argument('--dpi',type=int,default=167)
     parser.add_argument('--thought',action='store_true')
     parser.add_argument('--library',action='store_true',help='exercise the packaged saved-review menu')
+    parser.add_argument('--image-batch',action='store_true',help='save review images in one process and reopen them offline')
     parser.add_argument('--public-stdin',action='store_true')
     args=parser.parse_args()
-    if args.library and (args.thought or args.public_stdin):
-        parser.error('--library uses a separate synthetic fixture')
+    if (args.library or args.image_batch) and (args.thought or args.public_stdin or args.library and args.image_batch):
+        parser.error('--library and --image-batch each use a separate synthetic fixture')
     raw=sys.stdin.buffer.read(16385) if args.public_stdin else b''
     if args.public_stdin:
         if len(raw)>16384 or set(json.loads(raw))!={'url','sha256'} or args.thought:raise ValueError('input_scope')
@@ -48,6 +49,18 @@ def main():
     env=dict(os.environ,KO_HOME=str(profile),XDG_RUNTIME_DIR=str(xdg),EMULATE_READER='1',EMULATE_BW_SCREEN='1',
         EMULATE_BB_TYPE='BB8',EMULATE_READER_W=str(args.width),EMULATE_READER_H=str(args.height),
         EMULATE_READER_DPI=str(args.dpi))
+    if args.image_batch:
+        probe=repo/'spec/koreader/review_image_batch_probe.lua'
+        for mode in ('save','reopen'):
+            log=root/(mode+'.log')
+            with log.open('wb') as stream:
+                result=subprocess.run([str(runtime/'luajit'),str(probe),str(repo),mode],cwd=runtime,env=env,
+                                      stdout=stream,stderr=subprocess.STDOUT,timeout=60)
+            output=log.read_bytes()
+            assert result.returncode==0 and f'WEREAD_REVIEW_IMAGE_BATCH={mode}\n'.encode() in output, log
+            assert b'[WeRead] forceRePaint failed:' not in output, log
+        print('PASS: packaged review image batch, cancellation, deduplication and offline reopen')
+        return
     if args.library:
         probe=repo/'spec/koreader/saved_book_reviews_probe.lua'
         for mode in ('seed','reopen'):

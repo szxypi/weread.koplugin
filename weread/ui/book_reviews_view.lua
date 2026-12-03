@@ -289,9 +289,10 @@ function BookReviewsView:init()
     self.content_width = self.screen_w - 2 * self.outer_margin - scrollbar_reserve
 
     local can_find = self.on_search and self.result and (self.filter or #self.result.items > 0)
+    self.can_find = can_find
     if Device:hasKeys() then
         self.key_events.Close = { { Device.input.group.Back } }
-        if can_find then self.key_events.SearchReviews = { { "Menu" } } end
+        if can_find or self.on_save_images then self.key_events.ReviewActions = { { "Menu" } } end
     end
 
     self.title_bar = TitleBar:new{
@@ -300,8 +301,8 @@ function BookReviewsView:init()
         title_multilines = true,
         align = "center",
         subtitle = self.filter and T(_("%1 of %2 loaded reviews match"), #self.result.items, self.loaded_count) or nil,
-        left_icon = can_find and "appbar.search" or nil,
-        left_icon_tap_callback = function() self:onSearchReviews() end,
+        left_icon = self.on_save_images and "appbar.menu" or can_find and "appbar.search" or nil,
+        left_icon_tap_callback = function() self:onReviewActions() end,
         with_bottom_line = true,
         close_callback = function() self:onClose() end,
         show_parent = self,
@@ -347,6 +348,27 @@ function BookReviewsView:init()
         dimen = self.dimen:copy(),
         VerticalGroup:new{ align = "left", self.title_bar, tab_bar, scroll },
     }
+end
+
+function BookReviewsView:onReviewActions()
+    if not self.on_save_images then return self:onSearchReviews() end
+    if self._shelf_closed or self.can_search and not self.can_search() then return false end
+    if self._shelf_popup then return true end
+    local dialog
+    local function action(callback)
+        return function()
+            if not Popup.current(self,dialog) or self.can_search and not self.can_search() then return end
+            Popup.close(self)
+            callback()
+        end
+    end
+    local buttons={}
+    if self.can_find then
+        buttons[1]={{text=_("Find in loaded reviews"),callback=action(function() self:onSearchReviews() end)}}
+    end
+    buttons[#buttons+1]={{text=_("Save review images for offline use"),callback=action(self.on_save_images)}}
+    dialog=require("ui/widget/buttondialog"):new{title=_("Book reviews"),buttons=buttons}
+    return Popup.show(self,dialog)
 end
 
 function BookReviewsView:onSearchReviews()
@@ -426,6 +448,7 @@ function M.show(data, callbacks)
         on_select = callbacks.on_select,
         on_load_more = callbacks.on_load_more,
         can_search = callbacks.can_search,
+        on_save_images = callbacks.on_save_images,
         on_search = callbacks.on_search,
         on_close = callbacks.on_close,
         latest_only = data.latest_only == true,

@@ -83,13 +83,19 @@ function M.open(host, book, selected, saved_current)
             cache_note = T(_('Saved %1; reviews may be incomplete.'), ok and date or _('Time unavailable'))
         end
         local view
-        local function list_current()
+        local function list_visible()
             return current_view() and owner.view == view and not owner.context and not owner.detail
+        end
+        local function list_current()
+            return list_visible() and not owner.review_image_batch
         end
         view = require('weread.ui.book_reviews_view').show({book_title = book.title, mode = mode,
             result = result, scroll_offset = offset, focus_row = focus_row, focus_column = focus_column,
             filter = filter, incomplete_text = cache_note}, {
             can_search = list_current,
+            on_save_images = require('weread.ui.review_images').batch_action(host,owner,id,result.items,function()
+                return list_visible() and (result.saved_at or current())
+            end),
             on_search = function(change)
                 if list_current() then render(mode,result,view,false,change) end
             end,

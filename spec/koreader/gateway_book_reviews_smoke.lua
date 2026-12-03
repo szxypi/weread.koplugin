@@ -105,6 +105,7 @@ end
 UI:setRunForeverMode(); UI:setInputTimeout(0)
 local function filter_reviews(view, query)
     view.title_bar.left_button.callback()
+    if view.on_save_images then assert(view._shelf_popup).buttons[1][1].callback() end
     local dialog = assert(view._shelf_popup)
     dialog:setInputText(query)
     dialog.buttons[1][3].callback()

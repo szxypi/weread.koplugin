@@ -18,6 +18,8 @@ function M.network_disconnected(host)
     for _,field in ipairs({'_native_reviews_owner','_gateway_reviews_owner'}) do
         local owner=host[field]
         disconnect(owner and owner.review_image_owner)
+        local reviews=package.loaded['weread.ui.review_images']
+        if reviews then reviews.network_disconnected(owner) end
     end
 end
 function M.open(host,owner,row,index,viewer,current,generation,adapter)

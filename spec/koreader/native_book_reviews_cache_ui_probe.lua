@@ -220,8 +220,16 @@ assert(detail.text:find('合成书评 1',1,true));detail:onClose()
 filtered:moveFocusTo(1,7)
 filtered._review_scroll:setScrolledOffset({x=0,y=300})
 local original_focus=filtered.selected.y
-filtered.title_bar.left_button.callback()
-local find=assert(filtered._shelf_popup)
+local function find_reviews(list)
+    list.title_bar.left_button.callback()
+    if list.on_save_images then
+        local actions=assert(list._shelf_popup)
+        assert(actions.buttons[1][1].text==require('weread.lib.i18n').tr('Find in loaded reviews'))
+        actions.buttons[1][1].callback()
+    end
+    return assert(list._shelf_popup)
+end
+local find=find_reviews(filtered)
 find:setInputText('　合成书评 19　');find.buttons[1][3].callback()
 local match=host._native_reviews_owner.view
 assert(match~=filtered and match.mode=='five_stars' and #match.result.items==1 and match.loaded_count==20
@@ -229,8 +237,7 @@ assert(match~=filtered and match.mode=='five_stars' and #match.result.items==1 a
 assert(match.title_bar.subtitle:find('匹配 1 条',1,true))
 UI:forceRePaint();match._review_buttons[1].callback();detail=assert(host._native_reviews_owner.detail)
 assert(detail.text:find('合成书评 19',1,true));detail:onClose()
-match.title_bar.left_button.callback()
-find=assert(match._shelf_popup)
+find=find_reviews(match)
 find.buttons[1][2].callback()
 filtered=host._native_reviews_owner.view
 assert(filtered~=match and not filtered.filter and #filtered.result.items==20

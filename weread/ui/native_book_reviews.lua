@@ -125,8 +125,11 @@ function M.open(host, book, selected, saved_current)
             incomplete = T(_('Saved %1; reviews may be incomplete.'),saved_time)
         end
         local view
-        local function list_current()
+        local function list_visible()
             return current_view() and owner.view == view and not owner.context and not owner.detail
+        end
+        local function list_current()
+            return list_visible() and not owner.review_image_batch
         end
         view = require('weread.ui.book_reviews_view').show({ book_title = book.title,
             mode = owner.mode, result = display, latest_only = true, native_filters = true, scroll_offset = offset, focus_row = focus_row,
@@ -135,6 +138,7 @@ function M.open(host, book, selected, saved_current)
             empty_text = owner.mode == 'five_stars' and 'No five-star reviews in loaded results.' or nil,
             incomplete_text = incomplete }, {
             can_search = list_current,
+            on_save_images = require('weread.ui.review_images').batch_action(host,owner,id,display.items,list_visible),
             on_search = function(change)
                 if list_current() then render(page,from_cache,false,change) end
             end,
