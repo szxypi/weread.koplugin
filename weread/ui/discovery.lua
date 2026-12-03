@@ -573,24 +573,20 @@ function M:showDiscoverySearch(initial_keyword)
     end
     local dialog
     local function valid() return current() and Popup.current(owner, dialog) end
+    local function ready() return valid() and not self.discovery_loading end
     dialog = InputDialog:new{
         title = _("Search WeRead"), input = initial_keyword, input_type = "text",
         buttons = {{
             { text = _("Cancel"), id = "close", callback = function() if valid() then Popup.close(owner) end end },
             { text = _("Search"), is_enter_default = true, callback = function()
-                if not valid() or self.discovery_loading then return end
+                if not ready() then return end
                 local input=dialog:getInputText()
                 local keyword = Query.trim(input)
                 if keyword == "" then return end
-                if require('weread.lib.network_link').available(self) then
-                    Popup.close(owner)
-                    self:loadDiscoveryBatch("search", keyword, 0)
-                    return
-                end
                 local function unchanged()
                     return not self._weread_suspended and valid() and dialog:getInputText()==input
                 end
-                return self:loadDiscoveryBatch('search',keyword,0,false,false,{offline_search={
+                return self:loadDiscoveryBatch('search',keyword,0,false,false,{prompt_search={
                     source=dialog,current=unchanged,on_miss=function()
                         return find_saved_books(self,dialog,unchanged,input,keyword,function(query,result)
                             show_saved_book_results(self,owner,current,query,result,1)
@@ -599,17 +595,17 @@ function M:showDiscoverySearch(initial_keyword)
                 }})
             end },
             { text = _("Saved searches"), callback = function()
-                if not valid() then return end
+                if not ready() then return end
                 -- Keep the input owned by the page while the worker runs so
                 -- background redraws wait until the replacement menu closes.
                 require("weread.ui.saved_searches").open(self, dialog)
             end },
         },{
             { text = _("Search suggestions"), callback = function()
-                if valid() then require("weread.ui.search_suggestions").open(self, dialog) end
+                if ready() then require("weread.ui.search_suggestions").open(self, dialog) end
             end },
             { text = _("Public book search"), callback = function()
-                if not valid() then return end
+                if not ready() then return end
                 local keyword=Query.trim(dialog:getInputText())
                 if keyword=='' then return end
                 Popup.close(owner)
@@ -617,10 +613,10 @@ function M:showDiscoverySearch(initial_keyword)
             end },
         },{
             { text = _("Recent searches"), callback = function()
-                if valid() then require("weread.ui.recent_searches").open(self, dialog) end
+                if ready() then require("weread.ui.recent_searches").open(self, dialog) end
             end },
             { text = _("Search saved books"), callback = function()
-                if not valid() then return end
+                if not ready() then return end
                 local input=dialog:getInputText()
                 local keyword=Query.trim(input)
                 if keyword=='' then return end

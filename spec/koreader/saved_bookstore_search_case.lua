@@ -274,6 +274,69 @@ return function(host,stage,switch_account,wait_until,flush_actions)
     wait_until(function() return not host.discovery_loading end)
     assert(host.discovery_state==before and not store._shelf_popup and not host._discovery_menu,
         'closing the offline input revived its search')
+
+    local requests=require('weread.ui.discovery_request')
+    local source=require('weread.lib.discovery_source')
+    local original_fetch,original_link=source.fetch,host.isNetworkLinkAvailable
+    local connected=true
+    host.isNetworkLinkAvailable=function() return connected end
+    source.fetch=function()
+        require('socket').sleep(.8)
+        error('discovery/gateway_unavailable',0)
+    end
+    local searching=primary_search(keyword)
+    wait_until(function()
+        local job=host.discovery_request_context
+        return job and job.worker and job.worker.job~=nil
+    end)
+    assert(store._shelf_popup==searching and searching:getInputText()==keyword,
+        'ordinary bookstore requests discarded their editable input before completing')
+    connected=false
+    requests.network_disconnected(host)
+    connected=true
+    wait_until(function() return not host.discovery_loading end)
+    local fallback=host._discovery_menu
+    assert(fallback and store._shelf_popup==fallback and fallback.title==tr('Saved bookstore books')
+        and #fallback.item_table==3 and fallback.item_table[1].text==first.title and host.discovery_state==before,
+        'a search interrupted by a disconnect did not reuse the original query in saved bookstore books')
+    fallback:onClose()
+    local cancelled=primary_search(keyword)
+    wait_until(function()
+        local job=host.discovery_request_context
+        return job and job.worker and job.worker.job~=nil
+    end)
+    cancelled:onCloseDialog()
+    assert(not host.discovery_loading and not store._shelf_popup and host.discovery_state==before,
+        'closing the ordinary search prompt did not cancel its live worker')
+
+    source.fetch=function() error('discovery/gateway_unavailable',0) end
+    primary_search(keyword)
+    wait_until(function() return not host.discovery_loading end)
+    local failed_remote=host._discovery_menu
+    assert(failed_remote and store._shelf_popup==failed_remote and failed_remote.title==tr('Saved bookstore books'),
+        'a failed online search did not try the matching saved books while the link was still available')
+    failed_remote:onClose()
+    source.fetch=function() error('discovery/rate_limited',0) end
+    host.showInfo=function(_,text) message=text end
+    local limited=primary_search(keyword)
+    wait_until(function() return not host.discovery_loading end)
+    host.showInfo=show_info
+    assert(message==tr('Bookstore requests are limited. Please try again later.') and store._shelf_popup==limited
+        and limited:getInputText()==keyword and host.discovery_state==before and not host._discovery_menu,
+        'a rate-limited search lost its original query or changed the current results')
+    limited:onCloseDialog()
+    source.fetch=function(_,request)
+        assert(request.kind=='search' and request.cursor==0 and request.keyword=='Fresh online results')
+        return batch('search',0,{card('965005','Fresh online result')},'gateway')
+    end
+    primary_search('Fresh online results')
+    wait_until(function() return not host.discovery_loading end)
+    assert(host.discovery_state.keyword=='Fresh online results' and host.discovery_state.books[1].bookId=='965005'
+        and not host.discovery_state.cached and not store._shelf_popup and host.shelf_view~=store,
+        'a successful ordinary search did not replace the prompt with fresh results')
+    source.fetch,host.isNetworkLinkAvailable=original_fetch,original_link
+    store=host.shelf_view
+
     primary_search('Past remote query')
     wait_until(function() return not host.discovery_loading end)
     assert(host.discovery_state.cached and host.discovery_state._cached_covers_only and host.discovery_state.kind=='search'

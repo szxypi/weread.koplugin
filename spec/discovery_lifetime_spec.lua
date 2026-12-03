@@ -123,12 +123,17 @@ expect(dialog.input=='','foreign account query was displayed')
 require('weread.ui.shelf_popup').close(view)
 plugin:showDiscoverySearch('explicit query');dialog=assert(view._shelf_popup)
 expect(dialog.input=='explicit query','editing a suggestion lost its original query')
-plugin.loadDiscoveryBatch=function(_self,kind,keyword,cursor)
+local pending
+plugin.loadDiscoveryBatch=function(_self,kind,keyword,cursor,_previous,_refresh,context)
     expect(kind=='search' and keyword=='edited query' and cursor==0,'edited query was not submitted')
+    pending=context.prompt_search
     state.calls=state.calls+1
 end
 dialog.input='edited query';dialog.buttons[1][2].callback()
-expect(state.calls==1 and not view._shelf_popup,'edited search did not close and submit')
+expect(state.calls==1 and view._shelf_popup==dialog and pending.source==dialog and pending.current(),
+    'ordinary search did not keep the active prompt until a result is available')
+dialog.input='changed while waiting'
+expect(not pending.current(),'an older search still owned the edited prompt')
 plugin:showDiscoverySearch();dialog=assert(view._shelf_popup)
 plugin.loadDiscoveryBatch=function(_self,kind,keyword,cursor,_previous,_refresh,context)
     expect(kind=='search' and keyword=='public query' and cursor==0 and context.public_search,
@@ -158,7 +163,7 @@ plugin.loadDiscoveryBatch=function(_self,kind,keyword,cursor)
     state.calls=state.calls+1
 end
 dialog.input='　words\194\160';dialog.buttons[1][2].callback();drain()
-expect(state.calls==1 and plugin.shelf_view==view and not view._shelf_popup,'current search did not submit exactly once')
+expect(state.calls==1 and plugin.shelf_view==view and view._shelf_popup==dialog,'current search did not submit exactly once')
 old();expect(state.calls==1,'old search submitted twice')
 plugin,state=host();view=state.open();view.callbacks.on_search();dialog=assert(view._shelf_popup)
 state.covers.on_redraw(2)
