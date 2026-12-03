@@ -9,7 +9,7 @@ local state
 package.preload['weread.lib.native_direct_cache']=function() return {
     identify=function(_,vid,file,current)
         assert(vid=='123' and file==state.file and current())
-        if state.entry then return entry,{path=file} end
+        if state.entry then return entry,{path=file,open_snapshot={archive=state.stamp}} end
     end,
     open_current=function(_,vid,value,opened) return vid=='123' and value==entry and opened.path==state.file and not state.replaced end,
     list=function(_,vid,book,current,chapter)
@@ -47,11 +47,13 @@ local Mark=require('weread.lib.my_mark_target');local Thought=require('weread.li
 local Bookmark=require('weread.lib.my_bookmark_target')
 Mark.can_locate=function() return true end;Thought.can_locate=function() return true end;Bookmark.can_locate=function() return true end
 local Navigation=require('weread.ui.my_mark_navigation')
+local Open=require('weread.ui.cached_chapter_open')
+Open.stamp=function(path) if path==state.file then return state.stamp end end
 local checks=0
 local function expect(value,message) checks=checks+1;assert(value,message or ('check '..checks)) end
 local function fixture(kind)
     timers={};state={file='/direct/native-reader-v1/book.epub',account='a',valid=true,identity=true,entry=true,
-        online=false,page=1,prepares=0,fallback=0,jobs={},link_checks=0}
+        online=false,page=1,prepares=0,fallback=0,jobs={},link_checks=0,stamp='1:2:3:4:5'}
     local row=kind=='thought' and {type=1,chapterUid=2,reviewId='thought',abstract='Unique quotation',range='15-31'}
         or {type=kind=='bookmark' and 0 or 1,chapterUid=2,bookmarkId='mark',markText='Unique quotation',range=kind=='bookmark' and '15' or '15-31'}
     local owner={id='41',account='a',scope=scope,value={},thoughts=kind=='thought'}
@@ -66,6 +68,7 @@ local function fixture(kind)
         detectWeReadBook=function() return nil end,
         showBusy=function(self,_,cancel) self.busy_message={cancel=cancel} end,closeBusy=function(self) self.busy_message=nil end,
         showInfo=function(_,message) state.message=message end}
+    host._weread_opened_epub={document=doc,path=doc.file,stamp=state.stamp}
     host.closeWeReadUI=function() state.closed=true;Navigation.cancel(host,owner) end
     package.loaded['weread.lib.memory_worker']={new=function() return {start=function(_,task,callback)
         state.jobs[#state.jobs+1]={task=task,callback=callback};return true end,cancel=function() end} end}
@@ -86,6 +89,12 @@ expect(start_stale());finish_stale();finish_stale();tick_stale()
 state.replaced=true;finish_stale()
 expect(not state.moved and not state.closed and state.message and not stale_owner.navigation,
     'a replaced same-chapter copy navigated after verifying the quote')
+local _,swapped_owner,start_swapped,finish_swapped,tick_swapped=fixture('bookmark')
+state.stamp='1:8:3:4:5'
+expect(start_swapped());finish_swapped()
+if swapped_owner.navigation then finish_swapped();tick_swapped() end
+expect(not state.moved and not state.closed and state.message and not swapped_owner.navigation,
+    'a replacement verified on disk was mistaken for the chapter already open')
 for _,kind in ipairs({'mark','bookmark'}) do
     local _,_,start,finish,tick=fixture(kind);state.diverge=true;expect(start());finish();finish();tick()
     if kind=='mark' then finish() end

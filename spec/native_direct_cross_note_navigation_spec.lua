@@ -8,7 +8,8 @@ local source={book_id='41',chapter_uid='2',book_version=3,file_id=string.rep('a'
     source_sha256='source',catalog_sha256='catalog',catalog_order=1,catalog_count=2}
 local target={book_id='41',chapter_uid='3',book_version=3,file_id=string.rep('b',64),key='t',copy=0,
     source_sha256='target',catalog_sha256='catalog',catalog_order=2,catalog_count=2}
-local function proof(path,entry) return {path=path,file_id=entry.file_id} end
+local stamp='1:2:3:4:5'
+local function proof(path,entry) return {path=path,file_id=entry.file_id,open_snapshot={archive=stamp}} end
 package.loaded['weread.lib.native_direct_cache']={valid_entry=function(entry,book,vid)
     return type(entry)=='table' and entry.book_id==book and vid=='7' end,
     identify=function(_,_,file,current)
@@ -55,6 +56,7 @@ local Mark=require('weread.lib.my_mark_target');local Thought=require('weread.li
 local Bookmark=require('weread.lib.my_bookmark_target')
 Mark.can_locate=function() return true end;Thought.can_locate=function() return true end;Bookmark.can_locate=function() return true end
 local Navigation=require('weread.ui.my_mark_navigation')
+require('weread.ui.cached_chapter_open').stamp=function() return stamp end
 local checks=0
 local function expect(value) checks=checks+1;assert(value,'check '..checks) end
 local function fixture(kind,from_manager)
@@ -67,6 +69,7 @@ local function fixture(kind,from_manager)
             showBusy=function(self) self.busy_message={} end,closeBusy=function(self) self.busy_message=nil end,
             closeWeReadUI=function() end,ui={document=doc,view={view_mode='page'},
                 rolling={onGotoXPointer=function(_,xp) state.moved=xp end}}}
+        host._weread_opened_epub={document=doc,path=file,stamp=stamp}
         return host
     end
     local host=new_host(state.source_file);host._reader_session_gen=4

@@ -392,7 +392,8 @@ expect(not f.opened and not owner.navigation and not host.busy_message
 local native_entry={book_id='41',chapter_uid='1',book_version=7,file_id='native-origin'}
 package.loaded['weread.lib.native_direct_path']={contains=function() return true end}
 package.loaded['weread.lib.native_direct_cache']={
-    identify=function() return native_entry,{} end,valid_entry=function(value) return value==native_entry end,
+    identify=function() return native_entry,{open_snapshot={archive=Open.stamp()}} end,
+    valid_entry=function(value) return value==native_entry end,
     open_current=function() return true end,
 }
 package.loaded['weread.lib.book_file_identity']={read_document=function() return native_entry end}

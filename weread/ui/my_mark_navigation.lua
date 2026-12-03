@@ -655,6 +655,7 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
         end
         local function verified_current(entry,opened)
             return file_current(entry) and Cache.open_current(host.settings,owner.scope.vid,entry,opened)
+                and Open.active_file_stamp(host,file)==opened.open_snapshot.archive
         end
         local function move(entry,opened,xpointer)
             if not verified_current(entry,opened) or type(xpointer)~='string' or type(document.isXPointerInDocument)~='function'
@@ -669,6 +670,9 @@ function M.start(host,owner,row,is_current,local_source_sha,local_direct,local_o
                 and Context.same_location(location,reader_location(host))
             local identity=Identity.read_document(document,owner.id)
             if not same or identity.file_id~=entry.file_id or identity.book_version~=entry.book_version then return end
+            if Open.active_file_stamp(host,file)~=opened.open_snapshot.archive then
+                host:showInfo(_(cache_changed));return
+            end
             cancel_reading_report(host,owner.id)
             local moved_ok,moved=pcall(host.ui.rolling.onGotoXPointer,host.ui.rolling,xpointer)
             if not moved_ok or moved==false then host:showInfo(_(job.failed_label)) end
