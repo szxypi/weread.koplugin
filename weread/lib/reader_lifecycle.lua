@@ -4,6 +4,7 @@ local FileIdentity = require("weread.lib.book_file_identity")
 local LocalExport = require("weread.lib.local_export")
 local logger = require("weread.lib.logger").scoped("Prefetch")
 local UIManager = require("ui/uimanager")
+local NetworkLink = require("weread.lib.network_link")
 local PluginUtil = require("weread.lib.plugin_util")
 local ReadAccess = require("weread.lib.read_access")
 local ServicePolicy = require("weread.lib.service_policy")
@@ -81,6 +82,10 @@ function M:onWeReadSyncProgress()
     if not book_id or WeRead.is_mp_book(book_id) then
         self:showTransientInfo(
             _("This action requires an open WeRead book."), 1)
+        return false
+    end
+    if NetworkLink.protected(self) then
+        self:showWeReadDeviceProtection()
         return false
     end
     if self:isRetainedChapter() then

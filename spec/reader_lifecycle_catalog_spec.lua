@@ -184,6 +184,20 @@ do
     G_reader_settings=prior
 end
 
+do
+    local prompted=false
+    local page={local_only=true}
+    local protected={
+        settings={settings_file='/synthetic/weread.lua'},
+        detectWeReadBook=function() return '900000' end,
+        isRetainedChapter=function() return true end,
+        showWeReadDeviceProtection=function() prompted=true end,
+        progress_sync={file_resume=page,sync_now=function(sync) sync.file_resume=nil end},
+    }
+    expect(not Lifecycle.onWeReadSyncProgress(protected) and prompted and protected.progress_sync.file_resume==page,
+        'protected sync action changed the retained local resume state')
+end
+
 print(string.format(
     "reader_lifecycle_catalog_spec: %d checks, %d failure(s)",
     checks, failures))

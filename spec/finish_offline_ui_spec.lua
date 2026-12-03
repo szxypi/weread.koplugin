@@ -47,4 +47,14 @@ package.loaded['weread.ui.finish_change']={pending=function() end}
 expect(Finish.open(host,'41'),'orphaned claim could not be reviewed')
 expect(UI.top.text:find('may have been sent',1,true),'orphaned claim omitted uncertainty warning')
 UI.top.ok_callback();expect(not s.entry,'explicit orphan cleanup failed')
+host,s=fixture()
+host.settings={settings_file='/synthetic/weread.lua'}
+function host:isNetworkConnected() error('protected change checked Wi-Fi') end
+expect(Finish.open(host,'41') and UI.top.text:find('online access is paused',1,true),
+    'protected confirmation promised a reconnect sync')
+UI.top.ok_callback()
+expect(s.entry and s.entry.phase=='queued' and s.message:find('saved on this device',1,true)
+    and not host._finish_offline_sync,'protected finished mark did not stay local')
+expect(Finish.open(host,'41'),'protected saved mark was not available for cancellation')
+UI.top.ok_callback();expect(not s.entry,'protected saved mark could not be cancelled')
 print('finish_offline_ui_spec: '..checks..' checks')

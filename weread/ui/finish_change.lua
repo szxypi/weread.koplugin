@@ -1,6 +1,7 @@
 local UI=require('ui/uimanager')
 local Confirm=require('ui/widget/confirmbox')
 local Util=require('weread.lib.plugin_util');local _=Util.tr
+local NetworkLink=require('weread.lib.network_link')
 local Paused=require('weread.ui.offline_paused')
 local Resolution=require('weread.lib.offline_queue_resolution')
 local T=require('ffi/util').template
@@ -43,8 +44,12 @@ local function message(reason)
     return _('Could not prepare or save this finished-mark change. Check E-Ink login, network and storage, then try again.')
 end
 function M.open(host,id,resolving,expected)
-    local member=package.loaded['weread.ui.membership_offline'];if member then member.cancel_sync(host,true) end
     local offline=require('weread.ui.finish_offline')
+    if NetworkLink.protected(host) then
+        if not resolving then return offline.open(host,id) end
+        host:showWeReadDeviceProtection();return false
+    end
+    local member=package.loaded['weread.ui.membership_offline'];if member then member.cancel_sync(host,true) end
     offline.cancel_sync(host,true)
     if require('weread.ui.reading_state_change').block(host) then return false end
     M.cancel(host)

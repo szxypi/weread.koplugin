@@ -1,6 +1,7 @@
 -- Saved shelf-status requests are reviewed explicitly on reconnect.
 local UI=require('ui/uimanager')
 local Flags=require('weread.lib.shelf_flags')
+local NetworkLink=require('weread.lib.network_link')
 local Queue=require('weread.lib.finish_queue_store')
 local Contract=require('weread.lib.shelf_flag_change_contract')
 local Util=require('weread.lib.plugin_util')
@@ -93,8 +94,9 @@ function M.open(host,id,kind,service_unavailable)
             and 'This offline change may have been sent. Remove its local record without retrying? Check the current cloud status separately; a delayed change may still appear.'
             or 'Remove this saved shelf-status request?'),_('Remove saved change'),remove)
     end
+    local protected=NetworkLink.protected(host)
     if saved then
-        if saved.phase~='queued' then return remove_dialog() end
+        if protected or saved.phase~='queued' then return remove_dialog() end
         local text=T(_('Saved request: %1. The cloud state will be checked before you confirm.'),M.action(kind,saved.desired))
         return with_dialog(text,_('Review saved change'),function()
             if kind=='reading' then
@@ -109,11 +111,13 @@ function M.open(host,id,kind,service_unavailable)
         host:showInfo(_(kind=='reading' and 'Check the started-reading status online before saving a request.'
             or 'The saved bookshelf does not provide this status. Refresh it online first.'));return false
     end
-    local text=T(_('Save this request for later? %1. It takes effect in WeRead after you review and confirm it online.'),M.action(kind,not before))
-    if service_unavailable then text=_('WeRead is temporarily unavailable.')..'\n\n'..text end
+    local text=T(protected and _('Save this change on this device? %1. WeRead online access is paused.')
+        or _('Save this request for later? %1. It takes effect in WeRead after you review and confirm it online.'),M.action(kind,not before))
+    if service_unavailable and not protected then text=_('WeRead is temporarily unavailable.')..'\n\n'..text end
     return with_dialog(text,_('Save offline change'),function()
         if known(host,id,kind)==before and current() and queue:put(id,before,not before) then
-            refresh('Shelf-status request saved. Review it online from Offline changes.')
+            refresh(protected and 'The change was saved on this device. WeRead online access is paused.'
+                or 'Shelf-status request saved. Review it online from Offline changes.')
         else failed() end
     end)
 end

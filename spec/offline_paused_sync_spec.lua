@@ -192,4 +192,15 @@ for _,kind in ipairs({'finish','membership'}) do
     host._weread_suspended=true
     expect(not active.options.allowed(),'sleep did not invalidate in-flight permission: '..kind)
 end
+for _,kind in ipairs({'finish','membership'}) do
+    local module=kind=='finish' and Finish or Member
+    local protected,s=queue_check(kind)
+    protected.settings.settings_file='/synthetic/weread.lua'
+    function protected:isNetworkConnected() error('protected queue checked Wi-Fi') end
+    Paused.check_queues(protected)
+    expect(not module.pump(protected,true) and not module.can_resume_paused(protected,'one'),
+        'protected queue admitted a forced or paused retry: '..kind)
+    expect(s.reads==0 and s.entry.phase=='queued' and not last_finish and not last_member,
+        'protected queue touched the pending record or started a preview: '..kind)
+end
 print('offline_paused_sync_spec: '..checks..' checks')

@@ -2,6 +2,7 @@
 local UI=require('ui/uimanager')
 local Access=require('weread.lib.native_read_access')
 local Flags=require('weread.lib.shelf_flags')
+local NetworkLink=require('weread.lib.network_link')
 local Shelf=require('weread.lib.shelf_membership_write')
 local Paused=require('weread.ui.offline_paused')
 local _=require('weread.lib.plugin_util').tr
@@ -42,7 +43,8 @@ end
 
 function M.open(host,id,kind,expected,owner_current)
     if not owner_current() then return false end
-    if not host:isNetworkConnected() then host:showOffline(_('Shelf status'));return false end
+    if NetworkLink.protected(host) then host:showWeReadDeviceProtection();return false end
+    if not NetworkLink.available(host) then host:showOffline(_('Shelf status'));return false end
     if Paused.dialog_open(host) or host.shelf_refreshing
         or host._finish_offline_sync and host._finish_offline_sync.job
         or host._membership_offline_sync and host._membership_offline_sync.job then
@@ -69,7 +71,7 @@ function M.open(host,id,kind,expected,owner_current)
     host._offline_shelf_check=job
     local function current()
         local age=os.time()-job.started
-        return host._offline_shelf_check==job and owner_current() and host:isNetworkConnected()
+        return host._offline_shelf_check==job and owner_current() and NetworkLink.available(host)
             and not host.shelf_refreshing and age>=0 and age<=120 and Access.matches(host.settings,access)
     end
     local function finish(message)

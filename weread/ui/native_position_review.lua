@@ -118,6 +118,7 @@ function M.open(host)
 end
 function M.open_inventory(host,owner,row,selected,archived)
     if not selected() or not Popup.current(owner,nil) then return false end
+    if NetworkLink.protected(host) then host:showWeReadDeviceProtection();return true end
     if not NetworkLink.available(host) then host:showOffline(_('Check cloud position'));return true end
     local sync=host.progress_sync
     local function syncing()

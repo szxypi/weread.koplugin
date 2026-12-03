@@ -1,6 +1,7 @@
 -- Resume only preparation that was cancelled before a durable dispatch claim.
 -- Markers are transient and scoped to the original account and queue token.
 local UI=require('ui/uimanager')
+local NetworkLink=require('weread.lib.network_link')
 local M={}
 local names={finish='weread.ui.finish_offline',membership='weread.ui.membership_offline'}
 -- Keep one late probe for longer writer locks without polling indefinitely.
@@ -24,7 +25,7 @@ end
 function M.check_queues(host)
     local library=host.library_db
     if host._offline_queue_check or host._weread_suspended or not library or not library.queuedOfflineShelfChanges
-        or not host:isNetworkConnected() then return end
+        or not NetworkLink.available(host) then return end
     local scope=host.settings:get_auth_scope()
     if not scope then return end
     local job={retries=0}
@@ -44,7 +45,7 @@ function M.check_queues(host)
     end
     job.resume=function()
         if host._offline_queue_check~=job then return end
-        if host._weread_suspended or host.library_db~=library or not host:isNetworkConnected()
+        if host._weread_suspended or host.library_db~=library or not NetworkLink.available(host)
             or not host.settings:auth_scope_matches(scope) then return M.cancel_queue_check(host) end
         check()
     end
@@ -66,6 +67,7 @@ function M.capture(host,kind,account,job)
     M.wake(host)
 end
 function M.wake(host)
+    if NetworkLink.protected(host) then M.cancel_queue_check(host);return end
     for kind,name in pairs(names) do
         local loaded=package.loaded[name]
         if loaded and loaded.resume_retry then loaded.resume_retry(host) end

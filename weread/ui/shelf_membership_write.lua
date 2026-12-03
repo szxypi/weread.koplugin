@@ -5,6 +5,7 @@ local _=Util.tr
 local T=require('ffi/util').template
 local Access=require('weread.lib.native_read_access')
 local Recovery=require('weread.lib.native_read_recovery')
+local NetworkLink=require('weread.lib.network_link')
 local Paused=require('weread.ui.offline_paused')
 local Resolution=require('weread.lib.offline_queue_resolution')
 local M={}
@@ -52,8 +53,12 @@ local function redraw_account_shelf(host,account,saved)
     end
 end
 function M.open(host,id,resolving,suggested_title,expected)
-    local offline=package.loaded['weread.ui.finish_offline'];if offline then offline.cancel_sync(host,true) end
     local membership_offline=require('weread.ui.membership_offline')
+    if NetworkLink.protected(host) then
+        if not resolving then return membership_offline.open(host,id,suggested_title) end
+        host:showWeReadDeviceProtection();return false
+    end
+    local offline=package.loaded['weread.ui.finish_offline'];if offline then offline.cancel_sync(host,true) end
     membership_offline.cancel_sync(host,true)
     M.cancel(host)
     if not resolving then

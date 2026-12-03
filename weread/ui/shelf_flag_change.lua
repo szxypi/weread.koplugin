@@ -1,6 +1,7 @@
 local UI=require('ui/uimanager')
 local Confirm=require('ui/widget/confirmbox')
 local Util=require('weread.lib.plugin_util');local _=Util.tr
+local NetworkLink=require('weread.lib.network_link')
 local Paused=require('weread.ui.offline_paused')
 local Offline=require('weread.ui.shelf_flag_offline')
 local Resolution=require('weread.lib.offline_queue_resolution')
@@ -53,6 +54,10 @@ end
 function M.open(host,id,resolving,kind,saved,expected)
     kind=kind or 'private'
     if not Offline.supports(id,kind) then return false end
+    if NetworkLink.protected(host) then
+        if not resolving and not saved then return Offline.open(host,id,kind) end
+        host:showWeReadDeviceProtection();return false
+    end
     local queue
     if not resolving then
         local entry,reason=Offline.get(host,id,kind)

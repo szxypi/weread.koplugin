@@ -1,6 +1,7 @@
 -- Offline queue UI and lifecycle bridge. No queued action is sent twice.
 local UI=require('ui/uimanager')
 local Flags=require('weread.lib.shelf_flags')
+local NetworkLink=require('weread.lib.network_link')
 local ShelfSnapshot=require('weread.lib.shelf_snapshot')
 local Util=require('weread.lib.plugin_util')
 local Paused=require('weread.ui.offline_paused')
@@ -114,7 +115,7 @@ function M.cancel_sync(host,preserve_retry)
     if preserve_retry then Paused.capture(host,'finish',account,job) end
 end
 local function allowed(host,account)
-    if host._weread_suspended or not account or host.library_db:accountKey()~=account or not host:isNetworkConnected()
+    if host._weread_suspended or not account or host.library_db:accountKey()~=account or not NetworkLink.available(host)
         or ui_blocked(host) then return false end
     local private,private_error=require('weread.ui.shelf_flag_change').pending(host)
     if private or private_error then return false end
@@ -131,7 +132,7 @@ function M.can_resume_paused(host,account)
         and not retry:scheduled(host) and not (host._finish_offline_sync and host._finish_offline_sync.job)
 end
 function M.pump(host,force)
-    if not host.library_db or not host.library_db.open or not host.client then return false end
+    if NetworkLink.protected(host) or not host.library_db or not host.library_db.open or not host.client then return false end
     local account=host.library_db:accountKey()
     if host._finish_offline_sync and host._finish_offline_account~=account then M.cancel_sync(host) end
     if not allowed(host,account) then return false end
@@ -184,6 +185,7 @@ function M.open(host,id,service_unavailable)
     if not pending and type(before)~='boolean' then
         host:showInfo(_('The saved bookshelf has no verified finished mark for this book. Refresh it online first.'));return false
     end
+    local protected=NetworkLink.protected(host)
     local text,label
     if pending then
         if pending.phase=='dispatching' then
@@ -194,6 +196,10 @@ function M.open(host,id,service_unavailable)
             text=_('This offline change may have been sent. Remove its local record without retrying? Check the current cloud status separately; a delayed change may still appear.')
         else text=_('Cancel this saved offline finished-mark change? No request will be sent.') end
         label=_('Remove saved change')
+    elseif protected then
+        text=Util.T(_('Save this change on this device? %1. WeRead online access is paused.'),
+            _(before and 'Mark as unfinished' or 'Mark as finished'))
+        label=_('Save offline change')
     elseif service_unavailable then
         text=before and _('WeRead is temporarily unavailable. Save an offline request to mark this book unfinished?')
             or _('WeRead is temporarily unavailable. Save an offline request to mark this book finished?')
@@ -219,11 +225,12 @@ function M.open(host,id,service_unavailable)
             host:showInfo(_('Could not save the offline change. Refresh the bookshelf and try again.'))
             Paused.wake(host);return
         end
-        if not pending and service_unavailable and host:isNetworkConnected() then
+        if not pending and service_unavailable and NetworkLink.available(host) then
             retry:schedule(host,owner.account,saved)
         end
         require('weread.ui.shelf_state').show(host,id)
         host:showInfo(pending and _('The saved offline change was removed.')
+            or protected and _('The change was saved on this device. WeRead online access is paused.')
             or service_unavailable and _('Offline finished mark saved. It will sync when WeRead is reachable again.')
             or _('Offline finished mark saved. It will sync after reconnecting.'))
         if not pending and not service_unavailable then M.pump(host) end

@@ -5,7 +5,7 @@ function UI:close(widget) if widget.onCloseWidget then widget:onCloseWidget() en
 function UI:nextTick(callback) callback() end
 package.preload['ui/uimanager']=function() return UI end
 package.preload['ui/widget/confirmbox']=function() return {new=function(_self,value) return value end} end
-package.preload['weread.lib.plugin_util']=function() return {tr=function(v) return v end} end
+package.preload['weread.lib.plugin_util']=function() return {tr=function(v) return v end,T=function(v) return v end} end
 package.loaded['weread.ui.shelf_state']={show=function(host,id) host.shown=id end}
 local Offline=require('weread.ui.membership_offline')
 local checks=0;local function expect(v,label) checks=checks+1;assert(v,label) end
@@ -51,4 +51,14 @@ host,s=fixture();s.entry={book_id='41',phase='dispatching'};s.pending=true
 expect(not Offline.open(host,'41') and s.entry,'pending journal ignored');s.pending=false
 expect(Offline.open(host,'41') and UI.top.text:find('may have been sent',1,true),'uncertain request lacks warning')
 UI.top.ok_callback();expect(not s.entry,'explicit orphan removal failed')
+host,s=fixture()
+host.settings={settings_file='/synthetic/weread.lua'}
+function host:isNetworkConnected() error('protected change checked Wi-Fi') end
+expect(Offline.open(host,'41') and UI.top.text:find('online access is paused',1,true),
+    'protected confirmation promised a reconnect sync')
+UI.top.ok_callback()
+expect(s.entry and s.entry.phase=='queued' and s.message:find('saved on this device',1,true)
+    and not host._membership_offline_sync,'protected membership change did not stay local')
+expect(Offline.open(host,'41'),'protected saved membership change was not available for cancellation')
+UI.top.ok_callback();expect(not s.entry,'protected saved membership change could not be cancelled')
 print('membership_offline_ui_spec: '..checks..' checks')

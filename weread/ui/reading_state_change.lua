@@ -1,6 +1,7 @@
 local UI=require('ui/uimanager')
 local Confirm=require('ui/widget/confirmbox')
 local _=require('weread.lib.plugin_util').tr
+local NetworkLink=require('weread.lib.network_link')
 local Paused=require('weread.ui.offline_paused')
 local Offline=require('weread.ui.shelf_flag_offline')
 local T=require('ffi/util').template
@@ -63,6 +64,10 @@ function M.network_disconnected(host)
     host:showInfo(_('Connection interrupted. Saved changes are kept.'))
 end
 function M.open(host,id,resolving,expected,saved_request)
+    if NetworkLink.protected(host) then
+        if not resolving and not saved_request then return Offline.open(host,id,'reading') end
+        host:showWeReadDeviceProtection();return false
+    end
     if not host:isNetworkConnected() then
         if not resolving and not saved_request then return Offline.open(host,id,'reading') end
         host:showOffline(_('Shelf status'));return false
