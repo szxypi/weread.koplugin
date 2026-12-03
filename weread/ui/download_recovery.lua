@@ -67,7 +67,9 @@ function M.cachedTargets(host,entry,page_current,allow_previous_version,catalog_
         cached_full_book=saved.cached_full_book,cached_file=saved.cached_file,cached_chapters=saved.cached_chapters}
     local function match(chapters)
         if not chapters or not current() then return end
-        if store:range(record,Plan.standard_catalog(id,record.version,chapters)) then return chapters end
+        if not record.catalog_digest and store:range(record,Plan.standard_catalog(id,record.version,chapters)) then
+            return chapters
+        end
         if entry.kind=='selected' then
             return store:selectChapters(id,record.version,chapters,record,current)
         end
@@ -291,6 +293,38 @@ local function same_selection(selected,catalog)
     return true
 end
 
+function M.queueSelection(host,book,targets,chapters,version,page_current)
+    local settings,db=host.settings,host.library_db
+    local scope=settings:get_auth_scope()
+    local id=Access.display_book_id(book.book_id or book.bookId)
+    local function current()
+        return page_current() and not host._weread_suspended and host.settings==settings and host.library_db==db
+            and settings:auth_scope_matches(scope) and FileIdentity.version(book.bookVersion)==version
+            and Access.display_book_id(book.book_id or book.bookId)==id
+    end
+    if not scope or not db or not id or not current() then return end
+    local selected,complete=Reading.catalog(targets),Reading.catalog(chapters)
+    if not same_selection(selected,complete) then return end
+    local identity=Plan.standard_catalog(id,version,selected)
+    if not identity then return end
+    identity.catalog_digest=Plan.selectionCatalogDigest(complete)
+    local store=Plan:new(db,scope,'selected')
+    local slot=store:catalogSlot(identity)
+    if not slot then return end
+    local function existing(record)
+        if not record or not store:range(record,identity) or record.version~=version
+            or not Plan.matchesSelectionCatalog(record,version,complete) then return end
+        return record.saved_only and 'retained' or 'already_queued'
+    end
+    local slotted=store:read(id,current,slot)
+    if slotted then return existing(slotted) end
+    local legacy=existing(store:read(id,current))
+    if legacy then return legacy end
+    if store:begin(identity,nil,nil,current,slot) then return 'queued' end
+    -- A concurrent save of the same task is a success. Never overwrite it.
+    return existing(store:read(id,current,slot))
+end
+
 local function close_confirmation(host,owner)
     local pending=host._reading_download_confirmation
     if not pending or owner and pending.owner~=owner and pending.parent_owner~=owner then return end
@@ -487,6 +521,7 @@ function M.start(host,book,chapters,suffix,options)
             if type(result)~='table' or result.book_id~=id
                 or not (full and same_catalog(ctx.catalog,fresh) or not full and same_selection(ctx.catalog,fresh))
                 or type(version)~='number' or version%1~=0 or version<0 or version>2147483647
+                or resume and not Plan.matchesSelectionCatalog(resume,version,fresh)
                 or ctx.version>0 and version>0 and ctx.version~=version or FileIdentity.version(book.bookVersion)~=ctx.version then
                 finish(false,'catalog_changed',catalog_message);return
             end
@@ -593,12 +628,15 @@ function M.start(host,book,chapters,suffix,options)
     end
     launch=function()
         local identity=plan_store and Plan.standard_catalog(id,FileIdentity.version(download_book.bookVersion),catalog)
+        local complete=selected and Reading.catalog(ctx.download_catalog or options.download_catalog)
+        if resume and not local_only and not Plan.matchesSelectionCatalog(resume,FileIdentity.version(download_book.bookVersion),complete) then
+            finish(false,'catalog_changed',resume_message);return false
+        end
         if resume and not ctx.plan and not matches_plan(plan_store,resume,
             identity,current) then
             finish(false,'catalog_changed',resume_message);return false
         end
         local copy={};for key,value in pairs(options) do copy[key]=value end
-        local complete=selected and Reading.catalog(ctx.download_catalog or options.download_catalog)
         copy.download_catalog=complete and same_selection(catalog,complete) and complete or nil
         copy.full_auth_recovery=full and not local_only
         copy.manual_auth_recovery=not full and not local_only

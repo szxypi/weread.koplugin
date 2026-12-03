@@ -33,6 +33,7 @@ local function valid(record,id,account,kind)
         or not record.downloadable:find('1',1,true)) then return false end
     for field in pairs(record) do
         if not fields[field] and (kind~='selected' or field~='selection')
+            and (kind~='selected' or field~='catalog_digest' or not record.slot or not hex(record.catalog_digest,64))
             and (kind=='eink' or field~='slot' or not hex(record.slot,64))
             and (kind~='selected' or field~='chapter_label' or type(record.chapter_label)~='string'
                 or #record.chapter_label>256 or record.chapter_label:find('[%z%c]'))
@@ -128,7 +129,8 @@ end
 
 function M:range(record,catalog)
     if self:verified(record,catalog.book_id) and not record.completed
-        and (record.version==catalog.version or self.kind~='eink' and (record.version==0 or catalog.version==0))
+        and (record.version==catalog.version
+            or not record.catalog_digest and self.kind~='eink' and (record.version==0 or catalog.version==0))
         and record.digest==catalog.reading_digest
         and record.count==#catalog.chapters
         and (self.kind~='selected' or record.selection==catalog.selection) then
@@ -192,10 +194,28 @@ function M.standard_catalog(id,version,chapters)
         reading_digest=require('weread.lib.crypto').sha256_hex(table.concat(rows,'\n'))}
 end
 
+-- Offline selections bind the entire normalized catalog, not just the
+-- chapters that will be transferred. The normalizer rejects control bytes.
+function M.selectionCatalogDigest(chapters)
+    if not chapters then return end
+    local rows={}
+    for i,row in ipairs(chapters) do
+        rows[i]=table.concat({row.chapterUid,tostring(row.chapterIdx or ''),tostring(row.wordCount or 0),
+            tostring(row.level or 1),row.title},'\0')
+    end
+    return require('weread.lib.crypto').sha256_hex(table.concat(rows,'\1'))
+end
+
+function M.matchesSelectionCatalog(record,version,chapters)
+    if type(record)~='table' then return false end
+    if not record.catalog_digest then return true end
+    return record.version==version and record.catalog_digest==M.selectionCatalogDigest(chapters)
+end
+
 function M:selectChapters(id,version,chapters,reference,guard)
     if self.kind~='selected' or type(reference)~='table' then return end
     local record=reference.book_id==id and self:read(id,guard,reference.slot)
-    if not record or record.revision~=reference.revision then return end
+    if not record or record.revision~=reference.revision or not M.matchesSelectionCatalog(record,version,chapters) then return end
     local selected={}
     local uids=record.selection:gmatch('%d+')
     local uid=uids()
@@ -222,6 +242,7 @@ function M:begin(catalog,range,expected,guard,slot)
     if self.kind=='eink' then record.downloadable=downloadable_flags(catalog.chapters,first,last) end
     if self.kind=='selected' then
         record.selection=catalog.selection
+        record.catalog_digest=catalog.catalog_digest
         if slot and #catalog.chapters>0 then
             local clip=require('weread.lib.protocol').utf8_substr
             local start_title=clip(catalog.chapters[1].title,24)

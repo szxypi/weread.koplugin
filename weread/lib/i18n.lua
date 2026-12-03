@@ -2041,6 +2041,16 @@ local zh = {
     ["✓ Select chapters to download"] = "✓ 选择多个章节下载",
     ["Download selected chapters"] = "下载已选章节",
     ["[Download] Selected chapters (%1)"] = "【下载】已选 %1 章",
+    ["Save selected chapters for later (%1)"] = "保存下载任务（已选 %1 章）",
+    ["Save download task"] = "保存下载任务",
+    ["Save %1 selected chapters as a download task? Continue it from Unfinished downloads when connected."] =
+        "将选中的 %1 章保存为下载任务？联网后可从“未完成下载”继续。",
+    ["Download task saved. Continue it from Unfinished downloads when connected."] =
+        "已保存下载任务。联网后可从“未完成下载”继续。",
+    ["This task is already in Unfinished downloads."] = "此任务已在“未完成下载”中。",
+    ["This task is already in Saved partial downloads."] = "此任务已在“已保留的未完成下载”中。",
+    ["Could not save the download task. Check the saved catalog or unfinished downloads."] =
+        "无法保存下载任务。请检查本机目录或未完成的下载。",
     ["Selected"] = "已选择",
     ["Download chapter and read"] = "下载本章并阅读",
     ["Download full book"] = "下载全书",
