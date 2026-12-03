@@ -350,6 +350,18 @@ eq(#covered.rows, 1, 'latest UTC boundary is exclusive')
 eq(covered.rows[1].title, '17', 'date filter keeps exact last second in the local day')
 eq(#assert(store:search_review_page(date_account,'all',0,nil,20,unexpected_titles,'2024-03-02')).rows, 0,
     'no date matches do not read book titles')
+local first_span = assert(store:search_review_page(date_account,'pending',0,nil,2,all_titles,'2024-02-28','2024-02-29'))
+eq(first_span.rows[1].title, '10', 'range includes the end date according to the stored offset')
+eq(first_span.rows[2].title, '11', 'range also includes its first date')
+eq(first_span.has_more, true, 'a date range retains the batch cursor')
+local next_span = assert(store:search_review_page(date_account,'pending',first_span.last_id,first_span.upper_id,
+    2,all_titles,'2024-02-28','2024-02-29'))
+eq(#next_span.rows, 1, 'range omits the next local date and invalid offsets')
+eq(next_span.rows[1].title, '12', 'range sees a record whose local date differs from its UTC date')
+eq(store:search_review_page(date_account,'pending',0,nil,1,all_titles,'2024-03-01','2024-02-29'), nil,
+    'range end cannot precede its start')
+eq(store:search_review_page(date_account,'pending',0,nil,1,all_titles,nil,'2024-02-29'), nil,
+    'range with an end requires a start')
 
 id = assert(store:begin(e, window(4000)))
 db = helper.connect(store:path(e))

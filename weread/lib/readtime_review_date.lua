@@ -27,6 +27,12 @@ function M.midnight(date)
     return elapsed*M.DAY_SECONDS
 end
 
+function M.range(first_date,last_date)
+    local first=M.midnight(first_date)
+    local last=last_date==nil and first or M.midnight(last_date)
+    if first and last and first<=last then return first,last+M.DAY_SECONDS end
+end
+
 function M.local_stamp(start_time,zone)
     if type(start_time)~='number' or not pcall(Protocol.zone,zone) then return nil end
     local minutes=tonumber(zone:sub(2,3))*60+tonumber(zone:sub(5,6))

@@ -7,7 +7,7 @@ package.preload['weread.lib.plugin_util']=function() return {tr=function(x) retu
     local args={...};return (pattern:gsub('%%(%d+)',function(n) return tostring(args[tonumber(n)]) end)) end} end
 package.preload['ui/widget/buttondialog']=function() return {new=function(_self,x) return x end} end
 package.preload['ui/widget/multiinputdialog']=function() return {new=function(_self,x)
-    x.getFields=function(self) return {self.fields[1].text,self.fields[2].text} end
+    x.getFields=function(self) return {self.fields[1].text,self.fields[2].text,self.fields[3].text} end
     return x
 end} end
 local Ledger=require('weread.lib.offline_time_store')
@@ -55,6 +55,12 @@ local function choose(label)
     for _i,item in ipairs(assert(host._offline_time_menu).item_table) do if item.text==label then return item.callback() end end
     error('missing menu row: '..label)
 end
+local profile_epoch=host.discovery_epoch
+local profile_current=function() return true end
+Review.show(host,profile_current);deliver();choose('Refresh local records');deliver()
+eq(host.discovery_epoch,profile_epoch)
+eq(host._offline_time_review.origin_current,profile_current)
+Review.close(host)
 -- Automatic time sync reports its state and only offers a manual restart when
 -- the summary has no unfinished transfer. Restart still uses the journal gate.
 local saved_auto=package.loaded['weread.lib.native_direct_time_auto']
@@ -115,10 +121,10 @@ fresh_search.fields[1].text='42';fresh_search.fields[2].text='1970-01-01';fresh_
 owner=string.rep('b',20);deliver(search_job);owner=account
 eq(host._offline_time_menu,nil);eq(host._offline_time_review,nil);eq(host.busy_message,nil)
 Review.show(host);deliver();choose('Pending local records');deliver()
-local function search_fields(keyword,date)
+local function search_fields(keyword,date,last_date)
     host._offline_time_menu:onLeftButtonTap()
     local dialog=assert(host._offline_time_menu._shelf_popup)
-    dialog.fields[1].text,dialog.fields[2].text=keyword,date
+    dialog.fields[1].text,dialog.fields[2].text,dialog.fields[3].text=keyword,date,last_date or ''
     return dialog
 end
 source_list=host._offline_time_menu
@@ -142,6 +148,17 @@ eq(host._offline_time_menu.item_table[1].text:find('Unknown book',1,true)~=nil,t
 missing_titles=false
 search_fields('42','1970-01-02').buttons[1][2].callback();deliver()
 eq(host._offline_time_menu.item_table[1].text,'No matching saved time records.')
+local invalid_range=search_fields('42','1970-01-02','1970-01-01')
+local before_range=#jobs
+invalid_range.enter_callback()
+eq(#jobs,before_range);eq(host._offline_time_menu._shelf_popup,invalid_range)
+eq(host.info,'Enter an end date on or after the start date.')
+invalid_range.fields[2].text='';invalid_range.enter_callback();eq(#jobs,before_range)
+invalid_range.fields[2].text='1970-01-01';invalid_range.fields[3].text='1970-01-02'
+invalid_range.enter_callback();deliver()
+eq(host._offline_time_menu.subtitle,'Dates 1970-01-01 to 1970-01-02  ·  42')
+choose('Next batch');deliver()
+eq(host._offline_time_menu.subtitle,'Dates 1970-01-01 to 1970-01-02  ·  42')
 search_fields('42','1970-01-02').buttons[1][1].callback();deliver()
 eq(host._offline_time_menu.subtitle,nil);eq(#host._offline_time_menu.item_table,22)
 choose('Local reading time');deliver();choose('Check saved time');deliver()

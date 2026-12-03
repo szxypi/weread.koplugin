@@ -171,8 +171,9 @@ local function menu_position(widget)
     return {page=widget.page}
 end
 local function search_label(args)
-    if args.date and args.query then return args.date..'  ·  '..args.query end
-    return args.date or args.query
+    local date=args.last_date and T(_('Dates %1 to %2'),args.date,args.last_date) or args.date
+    if date and args.query then return date..'  ·  '..args.query end
+    return date or args.query
 end
 local function search_menu(host,context,widget,args)
     local function current()
@@ -183,23 +184,27 @@ local function search_menu(host,context,widget,args)
         local input
         local function submit(clear)
             if not current() or not Popup.current(widget,input) then return end
-            local keyword,date='',''
-            if not clear then keyword,date=unpack(input:getFields()) end
-            keyword,date=Query.trim(keyword),Query.trim(date)
+            local keyword,date,last_date='','',''
+            if not clear then keyword,date,last_date=unpack(input:getFields()) end
+            keyword,date,last_date=Query.trim(keyword),Query.trim(date),Query.trim(last_date)
             if not require('weread.lib.utf8_text').valid(keyword,1024,true) then
                 host:showInfo(_('Search text is too long or invalid.'));return
             end
-            if date~='' and not Date.midnight(date) then
+            if date~='' and not Date.midnight(date) or last_date~='' and not Date.midnight(last_date) then
                 host:showInfo(_('Enter a valid date in YYYY-MM-DD format.'));return
             end
+            if last_date~='' and (date=='' or last_date<date) then
+                host:showInfo(_('Enter an end date on or after the start date.'));return
+            end
             Popup.close(widget)
-            if keyword==(args.query or '') and date==(args.date or '') then return end
+            if keyword==(args.query or '') and date==(args.date or '') and last_date==(args.last_date or '') then return end
             local original=args.original or args
             if not args.original then original.position=menu_position(widget) end
             local next_page=original
             if keyword~='' or date~='' then
                 next_page={category=args.category,cursors={0},index=1,upper_id=args.upper_id,original=original,
-                    query=keyword~='' and keyword or nil,date=date~='' and date or nil}
+                    query=keyword~='' and keyword or nil,date=date~='' and date or nil,
+                    last_date=last_date~='' and last_date or nil}
             end
             load(host,context,'page',next_page,widget)
         end
@@ -207,7 +212,8 @@ local function search_menu(host,context,widget,args)
         input=require('ui/widget/multiinputdialog'):new{
             title=_('Search saved reading time'),enter_callback=search,fields={
                 {description=_('Book title or ID'),text=args.query or ''},
-                {description=_('Date (YYYY-MM-DD)'),text=args.date or ''},
+                {description=_('Date or start date (YYYY-MM-DD)'),text=args.date or ''},
+                {description=_('End date (optional)'),text=args.last_date or ''},
             },buttons={{
                 {text=_('Clear'),callback=function() submit(true) end},
                 {text=_('Search'),callback=search},
@@ -280,7 +286,7 @@ local function render(host,context,kind,value,args)
                 load(host,context,'selection',{current_day=true})
             end}
         end
-        items[#items+1]={text=_('Refresh local records'),callback=function() M.show(host) end}
+        items[#items+1]={text=_('Refresh local records'),callback=function() M.show(host,context.origin_current) end}
         if not context.transfer_unavailable then
             items[#items+1]={text=_('Historical and today’s E-Ink batches are checked separately.')}
         end
@@ -310,7 +316,7 @@ local function render(host,context,kind,value,args)
         args.upper_id=page.upper_id
         local function goto_batch(widget,index)
             load(host,context,'page',{category=args.category,cursors=args.cursors,index=index,upper_id=args.upper_id,
-                query=args.query,date=args.date,original=args.original},args.original and widget or nil)
+                query=args.query,date=args.date,last_date=args.last_date,original=args.original},args.original and widget or nil)
         end
         for _i,entry in ipairs(page.rows) do
             items[#items+1]={text=time_label(entry.source)..'\n'..entry.title,mandatory=seconds(entry.source.duration),
@@ -567,7 +573,7 @@ load=function(host,context,kind,args,source_menu)
         if kind=='page' then
             if args.original then
                 return {page=assert(ledger:search_review_page(context.account,args.category,args.cursors[args.index],
-                    args.upper_id,20,matching_titles(host,args.query),args.date))}
+                    args.upper_id,20,matching_titles(host,args.query),args.date,args.last_date))}
             end
             local page=assert(ledger:review_page(context.account,args.category,args.cursors[args.index],args.upper_id,20))
             local ids={}

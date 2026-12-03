@@ -57,11 +57,16 @@ return function(host,request_count,flush)
         pump(function() return host._offline_time_menu~=nil end)
         assert(host._profile_view==profile,'local time replaced My WeRead')
         local menu=host._offline_time_menu
-        local pending
+        local pending,refresh
         for _,item in ipairs(menu.item_table) do
-            if item.text==tr('Pending local records') then pending=item;break end
+            if item.text==tr('Pending local records') then pending=item end
+            if item.text==tr('Refresh local records') then refresh=item end
         end
         assert(pending and pending.mandatory:find('16',1,true),'local time did not show the saved reading session')
+        assert(refresh).callback()
+        pump(function() return host._offline_time_menu and host._offline_time_menu~=menu end)
+        assert(host._profile_view==profile,'refreshing local time closed My WeRead')
+        menu=host._offline_time_menu
         menu:onClose();flush()
         assert(host._profile_view==profile and not host._offline_time_review and not host._offline_time_menu,
             'closing local time did not return to the same profile')

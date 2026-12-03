@@ -70,18 +70,19 @@ return function(reader,request_count,flush_tasks)
     local function wait_detail() pump(function() return plugin._offline_time_detail~=nil end) end
     local Event,Key=require('ui/event'),require('device/key')
     local function press(key) UI:sendEvent(Event:new('KeyPress',Key:new(key,{}))) end
-    local function search_input(value,date)
+    local function search_input(value,date,last_date)
         local menu=assert(plugin._offline_time_menu)
         menu:onLeftButtonTap()
         local dialog=assert(menu._shelf_popup)
         assert(dialog.title==tr('Search saved reading time'))
         dialog.input_fields[1]:setText(value or '')
         dialog.input_fields[2]:setText(date or '')
+        dialog.input_fields[3]:setText(last_date or '')
         return menu,dialog
     end
-    local function query(value,date)
-        local menu,dialog=search_input(value,date)
-        dialog.buttons[1][(value or date) and 2 or 1].callback()
+    local function query(value,date,last_date)
+        local menu,dialog=search_input(value,date,last_date)
+        dialog.buttons[1][(value or date or last_date) and 2 or 1].callback()
         return menu,dialog
     end
     local function changed(old_menu)
@@ -133,6 +134,18 @@ return function(reader,request_count,flush_tasks)
         and previous.item_table[1].text:find('-03:30',1,true),'date did not follow the stored offset')
     local no_previous=changed(query('只保存在本机的书',previous_day))
     assert(no_previous.item_table[1].text==tr('No matching saved time records.'),'title and date were not combined')
+    local range_owner,range_input=search_input(nil,previous_day,current_day)
+    range_input:onSwitchFocus(range_input.input_fields[3]);assert(range_input.focused_field_idx==3)
+    shot('search-range')
+    press('Press')
+    local range=changed(range_owner)
+    assert(range.subtitle:find(previous_day,1,true) and range.subtitle:find(current_day,1,true))
+    assert(range.item_table[1].text:find('+08:00',1,true) and range.item_table[2].text:find('-03:30',1,true),
+        'range did not include both local dates')
+    choose('Next batch');local next_range=changed(range)
+    assert(next_range.subtitle==range.subtitle and next_range.item_table[1].text~=range.item_table[1].text,
+        'next batch lost the date range')
+    choose('Previous batch');assert(changed(next_range).item_table[1].text==range.item_table[1].text)
     local search_owner,title_dialog=search_input('只保存在本机的书',current_day)
     assert(title_dialog.focused_field_idx==1)
     press('Press')
@@ -249,7 +262,7 @@ return function(reader,request_count,flush_tasks)
         native_title_reads_in_child=true,local_only_title_restored=true,production_collected_ledger_preserved=true,reading_writes=0,
         search_all_batches=true,search_in_each_category=true,search_clear_restores_focus=true,search_cancel_keeps_list=true,
         search_network_requests=0,review_read_committed_during_capture=true,date_search_saved_offset=true,
-        date_search_validated=true,combined_date_title_search=true,date_search_keyboard=true,
+        date_search_validated=true,combined_date_title_search=true,date_search_keyboard=true,date_range_search=true,
         locked_transfer_browse_search_detail=true,locked_transfer_refresh_recovers_actions=true}
     local file=assert(io.open(home..'/../evidence/offline-time-review.json','w'));file:write(plugin.client:json_encode(report));file:close()
     print('PASS: native offline ledger summary/pagination/detail/overlap/source/selection -> real workers/SQLite; cancel/suspend/stale guards, no writes, collected source unchanged')
