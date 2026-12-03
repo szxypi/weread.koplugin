@@ -139,9 +139,11 @@ local function valid_path(value)
     return type(value)=='string' and value~='' and #value<=4096 and not value:find('[%z%c]')
 end
 
-function M.bind_file(file,remote,request_id,read_archive)
+function M.bind_file(file,remote,request_id,read_archive,stamp_file)
     remote=M.remote(remote)
     if not valid_path(file) or not remote then return {error='target_invalid'} end
+    local stamp=stamp_file and stamp_file(file)
+    if stamp_file and not stamp then return {error='source_changed'} end
     local Identity=require('weread.lib.book_file_identity')
     local Archive=require('weread.lib.source_archive')
     local ok,members=pcall(read_archive or Archive.read,file,{[Identity.PATH]=Identity.MAX_BYTES})
@@ -149,7 +151,10 @@ function M.bind_file(file,remote,request_id,read_archive)
     local identity=members and Identity.decode(members[Identity.PATH])
     if not identity or identity.book_id~=remote.book_id then return {error='source_changed'} end
     local bound=M.bind({file=file,identity=identity,book_id=remote.book_id,request_id=request_id},remote,read_archive)
-    if bound.position then bound.file,bound.identity=file,identity end
+    if bound.position then
+        if stamp_file and stamp_file(file)~=stamp then return {error='source_changed'} end
+        bound.file,bound.identity,bound.file_stamp=file,identity,stamp
+    end
     return bound
 end
 
@@ -191,7 +196,7 @@ function M.download_chapter(client,remote,selected)
 end
 
 -- Inspect only the requested chapter and explicit full/legacy cache candidates.
-function M.resolve(client,input,remote,selected,read_archive,defer_catalog)
+function M.resolve(client,input,remote,selected,read_archive,defer_catalog,stamp_file)
     remote=M.remote(remote)
     if type(input)~='table' or not valid_path(input.file) or not remote or remote.book_id~=input.book_id then return {error='target_invalid'} end
     local bound=input.retained and {error='source_changed'} or M.bind(input,remote,read_archive)
@@ -203,7 +208,7 @@ function M.resolve(client,input,remote,selected,read_archive,defer_catalog)
         saved.cached_full_book or false,saved.cached_file or false}) do
         if valid_path(candidate) and not visited[candidate] then
             visited[candidate]=true
-            local result=M.bind_file(candidate,remote,input.request_id,read_archive)
+            local result=M.bind_file(candidate,remote,input.request_id,read_archive,stamp_file)
             if result.position then result.remote=remote;return result end
         end
     end

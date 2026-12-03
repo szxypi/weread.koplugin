@@ -323,6 +323,26 @@ local function adopt_target(previous)
 end
 reader:onClose();open(single)
 local previous_reader=reader
+local origin_before_swap=document:getXPointer()
+local close=plugin.closeWeReadUI
+local swapped=false
+function plugin:closeWeReadUI()
+    self.closeWeReadUI=close
+    close(self)
+    local saved=full..'.verified'
+    assert(os.rename(full,saved))
+    local original=assert(io.open(saved,'rb'))
+    local replacement=assert(io.open(full,'wb'))
+    assert(replacement:write(assert(original:read('*a'))));assert(replacement:close());assert(original:close())
+    swapped=true
+end
+assert(plugin:showCloudSourcePosition())
+pump(function() return swapped end)
+assert(require('apps/reader/readerui').instance==previous_reader and document.file==single
+    and document:getXPointer()==origin_before_swap and not plugin.cloud_source_request
+    and count('/web/book/read')==writes,'ordinary cloud choice dispatched a replacement archive during menu closure')
+assert(os.rename(full..'.verified',full))
+close_info()
 assert(plugin:showCloudSourcePosition());adopt_target(previous_reader)
 assert(document.file==full,'matching full-book cache was not selected')
 close_info()

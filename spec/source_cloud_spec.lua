@@ -164,6 +164,16 @@ expect(not saw_legacy,'cache lookup scanned past first matching candidate')
 saved={cached_chapters={[uid]='/single'},cached_full_book='/full'}
 resolved=Cloud.resolve(client,input,target,selected,candidates)
 expect(resolved.file=='/single','requested chapter cache did not take priority')
+local stamp_reads=0
+resolved=Cloud.resolve(client,input,target,selected,candidates,true,function(file)
+    if file=='/single' then
+        stamp_reads=stamp_reads+1
+        return stamp_reads==1 and 'original' or 'replacement'
+    end
+    return file
+end)
+expect(resolved.file=='/full' and resolved.file_stamp=='/full' and stamp_reads==2,
+    'an archive changed during worker validation was still returned as the verified destination')
 attempts={}
 local history_input=copy(input);history_input.retained=true
 resolved=Cloud.resolve(client,history_input,target,selected,candidates)

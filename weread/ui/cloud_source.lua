@@ -6,6 +6,7 @@ local Context=require('weread.lib.source_context')
 local Handoff=require('weread.lib.cloud_source_handoff')
 local Identity=require('weread.lib.book_file_identity')
 local NetworkLink=require('weread.lib.network_link')
+local Open=require('weread.ui.cached_chapter_open')
 local Source=require('weread.lib.position_source')
 local UIManager=require('ui/uimanager')
 local _=require('weread.lib.plugin_util').tr
@@ -14,8 +15,8 @@ local offline_target='The chapter for the cloud position is unavailable offline.
 local function location(host,document)
     return Context.location(document,host.ui and host.ui.view and host.ui.view.view_mode)
 end
-local function current(host,job,allow_movement,ignore_access)
-    if host.cloud_source_request~=job or not host.ui or host.ui.document~=job.document
+local function source_current(host,job,allow_movement,ignore_access)
+    if host._weread_suspended or not host.ui or host.ui.document~=job.document
         or job.document.file~=job.file or host._reader_session_gen~=job.session
         or tostring(host:detectWeReadBook() or '')~=job.book_id
         or not ignore_access and not Cloud.matches(host.settings,job.access) then return false end
@@ -24,6 +25,9 @@ local function current(host,job,allow_movement,ignore_access)
     if now<job.started or now-job.started>(job.downloading and 1800 or 120)
         or Identity.read_document(job.document,job.book_id).file_id~=job.identity.file_id then return false end
     return allow_movement or Context.same_location(job.location,location(host,job.document))
+end
+local function current(host,job,allow_movement,ignore_access)
+    return host.cloud_source_request==job and source_current(host,job,allow_movement,ignore_access)
 end
 local function close_busy(host,job)
     if job.busy and host.busy_message==job.busy then host:closeBusy() end
@@ -299,7 +303,7 @@ function M.start(host,resume,options)
                             run(function()
                                 local fresh=Cloud.fetch(host.client,id,job.access)
                                 if fresh.chapter_uid~=result.remote.chapter_uid then return {error='cloud_changed',request_id=job.sequence} end
-                                local bound=Cloud.bind_file(path,fresh,job.sequence)
+                                local bound=Cloud.bind_file(path,fresh,job.sequence,nil,Open.stamp)
                                 bound.remote=fresh;bound.request_id=job.sequence
                                 return bound
                             end,'download_check')
@@ -335,10 +339,12 @@ function M.start(host,resume,options)
                 return lookup_chapter(result)
             end,
             bind=function(path)
-                local bound=Cloud.bind_file(path,result.remote,job.sequence)
+                local bound=Cloud.bind_file(path,result.remote,job.sequence,nil,Open.stamp)
                 if bound.position and bound.identity then return bound end
             end,
             on_ready=function(path,bound)
+                if not Open.matches_opened_file(path,bound.file_stamp) then return finish('source_changed') end
+                bound.file_stamp=Open.stamp(path)
                 bound.file,bound.remote=path,result.remote
                 return handle(bound)
             end,
@@ -354,9 +360,12 @@ function M.start(host,resume,options)
         end
         if position and result.file and result.file~=job.file and not resume then
             local staged=job.staged
-            if staged and result.file~=staged.path then finish('source_changed');return end
+            local stamp,source_stamp=result.file_stamp,Open.stamp(job.file)
+            if not source_stamp or not stamp or Open.stamp(result.file)~=stamp
+                or staged and result.file~=staged.path then finish('source_changed');return end
             local path=staged and staged.target or result.file
             local transfer=Handoff.prepare(host,job,path,result.identity,result.remote,function(next_host,selected_remote,file_id,selected_access)
+                if not Open.matches_opened_file(path,stamp) then return false end
                 return receive(next_host,selected_remote,file_id,selected_access,job.sync_choice and NetworkLink.available(next_host),
                     job.baseline)
             end)
@@ -366,13 +375,31 @@ function M.start(host,resume,options)
                 local first,alternate=Access.cached_chapter_candidates(saved and saved.cached_chapters,position.chapter_uid)
                 if conflict or first~=job.previous_target or alternate~=job.previous_alternate
                     or not ChapterCache.publish_copy(staged) then finish('source_changed');return end
+                if not Open.matches_opened_file(path,stamp) then finish('source_changed');return end
+                stamp=Open.stamp(path)
                 local called,recorded=pcall(host.settings.record_download,host.settings,id,saved or job.download_book,staged.change)
                 if not called or recorded~=true then finish('download_unavailable');return end
                 job.staged=nil
             end
+            local settings,library,sync=host.settings,host.library_db,host.progress_sync
+            local epoch=host.discovery_epoch or 0
+            local function dispatch_guard(closed)
+                if host.cloud_source_request or host.settings~=settings or host.library_db~=library
+                    or host.progress_sync~=sync or (host.discovery_epoch or 0)~=epoch+(closed and 1 or 0)
+                    or closed and (host.shelf_view or host._book_detail_view) or not source_current(host,job) then return false end
+                if sync and not sync:cloud_choice_current(job.baseline) then
+                    host:showInfo(_('Local progress changed. Sync again to compare positions.'));return false
+                end
+                local saved,conflict=Access.load_cached_book(settings,id)
+                if not conflict and saved and (saved.cached_full_book==path or saved.cached_file==path
+                    or Access.is_cached_chapter(saved.cached_chapters,position.chapter_uid,path))
+                    and stamp and Open.stamp(path)==stamp and Open.stamp(job.file)==source_stamp then return true end
+                host:showInfo(_('This file has no matching original text. Download the target chapter or full book and try again.'))
+                return false
+            end
             job.switching=true
             M.cancel(host)
-            local called=pcall(host.openFile,host,path,transfer)
+            local called=pcall(host.openFile,host,path,transfer,nil,nil,{dispatch_guard=dispatch_guard})
             if not called then host:showInfo(_('Could not locate the cloud position in this file. Please check the current page.')) end
             return
         end
@@ -406,7 +433,7 @@ function M.start(host,resume,options)
     end
     resolve_local=function()
         return run(function()
-            local result=Cloud.resolve(host.client,input,job.remote,job.access,nil,true)
+            local result=Cloud.resolve(host.client,input,job.remote,job.access,nil,true,Open.stamp)
             if not result.position and result.remote and job.auth_scope and host.library_db and host.library_db.getProfileState then
                 result.checkpoints=require('weread.ui.checkpoint_reading').find(host,id,result.remote.chapter_uid,job.auth_scope,
                     function() return Cloud.matches(host.settings,job.access) end)

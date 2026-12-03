@@ -33,6 +33,12 @@ package.preload['weread.ui.download_recovery']=function() return {
 } end
 local captures=0
 local discarded,published
+local default_stamp='1:1:4096:1:1'
+local stamps={}
+local function stamp(path) return stamps[path] or default_stamp end
+package.preload['weread.ui.cached_chapter_open']=function() return {
+    stamp=stamp,matches_opened_file=function(path,expected) return stamp(path)==expected end,
+} end
 package.preload['weread.lib.chapter_cache_path']=function() return {
     discard_copy=function(copy) discarded=copy.path end,
     publish_copy=function(copy) copy.path=copy.target;published=copy.target;return true end,
@@ -42,7 +48,7 @@ package.preload['weread.lib.source_cloud']=function() return {
     matches=function(settings,access) return settings.access==access end,
     fetch=function() captures=captures+1;return {book_id='900001',chapter_uid='2'} end,
     bind=function(input) return {position={book_id=input.book_id,chapter_uid='2',render_path='chapter.xhtml'},metadata='bound-metadata',request_id=input.request_id} end,
-    bind_file=function(file,_remote,seq) return {file=file,identity={file_id=string.rep('a',64),book_id='900001'},
+    bind_file=function(file,_remote,seq) return {file=file,file_stamp=stamp(file),identity={file_id=string.rep('a',64),book_id='900001'},
         position={chapter_uid='2'},request_id=seq} end,
     remote=function(value) return value and value.book_id and value or nil end,
     download_chapter=function(_,remote) return {chapterUid=remote.chapter_uid,title='Target'} end,
@@ -63,6 +69,7 @@ local function fixture()
         get_book=function() return saved end,
         record_download=function(_self,id,book,change)
             assert(id==saved.book_id and book==saved);state.recorded=change
+            if state.record_ok~=false then saved.cached_chapters=change.cached_chapters end
             return state.record_ok~=false
         end,
         auth_scope_matches=function(self,scope) return scope.vid=='900000' and scope.epoch==(self.epoch or 1) end},
@@ -350,7 +357,11 @@ for _,case in ipairs({'verified','competing','storage'}) do
         completion=options.on_complete;return true
     end,cancelJob=function() end}
     local opened
-    f.host.openFile=function(_self,path) opened=path end
+    f.host.openFile=function(self,path,_callback,_book,_current,options)
+        if not options.dispatch_guard(false) then return false end
+        self.discovery_epoch=(self.discovery_epoch or 0)+1
+        if options.dispatch_guard(true) then opened=path end
+    end
     published,discarded=nil,nil
     prompt.ok_callback()
     pending={path='/new.epub.pending',target='/new.epub',change={cached_chapters={['2']='/new.epub'}}}
@@ -387,36 +398,49 @@ expect(not f.host.cloud_source_request,'expired download confirmation was accept
 -- A native switch returns nil on success. Resume is deferred until ReaderUI is installed,
 -- uses no second HTTP snapshot, and remains bound to the new file and account.
 require('weread.lib.source_cloud').fetch=function() captures=captures+1;return {book_id='900001',chapter_uid='2'} end
-for _,change in ipairs({'none','cancel','page','account','navigation','identity'}) do
+for _,change in ipairs({'none','cancel','page','account','navigation','identity','archive_at_close','pending_at_close','mapping_at_close'}) do
     f=fixture();local next_fixture=fixture();local file_id=string.rep('a',64)
     next_fixture.host.settings=f.host.settings
     next_fixture.doc.file='/cache.epub';next_fixture.doc.identity=file_id
+    f.host.settings:get_book().cached_chapters['2']='/cache.epub'
     local after_open
-    f.host.openFile=function(self,file,callback)
+    f.host.openFile=function(self,file,callback,_book,_current,options)
         assert(file=='/cache.epub' and not self.cloud_source_request)
+        assert(options.dispatch_guard(false))
+        self.discovery_epoch=(self.discovery_epoch or 0)+1
+        if change=='archive_at_close' then stamps[file]='1:2:4096:1:1'
+        elseif change=='pending_at_close' then f.state.revision=2
+        elseif change=='mapping_at_close' then self.settings:get_book().cached_chapters['2']='/newer.epub' end
+        if not options.dispatch_guard(true) then return false end
         self._reader_session_gen=self._reader_session_gen+1
         self.progress_sync.generation=self.progress_sync.generation+1
         after_open=callback
         assert(callback({document=next_fixture.doc,weread=next_fixture.host}))
     end
     assert(Request.start(f.host));f.deliver();local prior=captures
-    f.deliver(nil,{position={chapter_uid='2'},request_id=f.host.cloud_source_sequence,file='/cache.epub',
+    f.deliver(nil,{position={chapter_uid='2'},request_id=f.host.cloud_source_sequence,file='/cache.epub',file_stamp=default_stamp,
         identity={book_id='900001',file_id=file_id},remote={book_id='900001',chapter_uid='2'}})
-    expect(after_open and next_fixture.host.cloud_source_incoming and #next_fixture.jobs==0,'switch did not defer native resume')
-    local task=login_tasks[#login_tasks]
-    if change=='cancel' then Request.cancel(next_fixture.host)
-    elseif change=='page' then next_fixture.doc.page=2;Request.on_view_changed(next_fixture.host)
-    elseif change=='account' then next_fixture.host.settings.access={web={}}
-    elseif change=='navigation' then next_fixture.host.progress_sync.navigation_generation=1
-    elseif change=='identity' then next_fixture.doc.identity='replaced' end
-    task()
-    if change=='none' then
-        expect(#next_fixture.jobs==1 and not next_fixture.host.cloud_source_incoming,'valid transfer did not resume')
-        next_fixture.deliver();next_fixture.complete(true)
-        expect(captures==prior and next_fixture.state.moves==1,'cache transfer repeated HTTP or lost source target')
+    if change:match('_at_close$') then
+        expect(not after_open and not next_fixture.host.cloud_source_incoming and #next_fixture.jobs==0 and f.state.info,
+            'late '..change..' still transferred the cloud position')
+        stamps={}
     else
-        expect(#next_fixture.jobs==0 and not next_fixture.host.cloud_source_incoming,'stale incoming target started: '..change)
+        expect(after_open and next_fixture.host.cloud_source_incoming and #next_fixture.jobs==0,'switch did not defer native resume')
+        local task=login_tasks[#login_tasks]
+        if change=='cancel' then Request.cancel(next_fixture.host)
+        elseif change=='page' then next_fixture.doc.page=2;Request.on_view_changed(next_fixture.host)
+        elseif change=='account' then next_fixture.host.settings.access={web={}}
+        elseif change=='navigation' then next_fixture.host.progress_sync.navigation_generation=1
+        elseif change=='identity' then next_fixture.doc.identity='replaced' end
+        task()
+        if change=='none' then
+            expect(#next_fixture.jobs==1 and not next_fixture.host.cloud_source_incoming,'valid transfer did not resume')
+            next_fixture.deliver();next_fixture.complete(true)
+            expect(captures==prior and next_fixture.state.moves==1,'cache transfer repeated HTTP or lost source target')
+        else
+            expect(#next_fixture.jobs==0 and not next_fixture.host.cloud_source_incoming,'stale incoming target started: '..change)
+        end
+        login_tasks={};Request.cancel(next_fixture.host)
     end
-    login_tasks={};Request.cancel(next_fixture.host)
 end
 print(('cloud_source_ui_spec: %d checks'):format(checks))
