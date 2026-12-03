@@ -101,11 +101,11 @@ function M:getMainMenuItems()
     local items = {
         {
             text = ServicePolicy.allows_legacy(self.settings) and _("Mock account (no QR login)")
-                or _("WeRead authorization"),
+                or _("WeRead account protection"),
             keep_menu_open = true,
             enabled_func = function() return not ServicePolicy.allows_legacy(self.settings) end,
-            callback = self:safeCallback(_("WeRead authorization"), function(touchmenu_instance)
-                self:showOfficialAuthorization(touchmenu_instance)
+            callback = self:safeCallback(_("WeRead account protection"), function()
+                self:showOfficialAuthorization()
             end),
         },
         {

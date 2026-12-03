@@ -211,24 +211,19 @@ function M:showList(title, items, empty_text, options)
 end
 
 function M:showWeReadDeviceProtection()
-    self:showInfo(_("This feature requires an unsupported WeRead device login. Account protection keeps it paused. Downloaded books and local notes are still available."))
+    self:showInfo(_("Account protection is active. WeRead online access is paused. Downloaded books and local notes are available offline."))
 end
 
-function M:showOfficialAuthorization(touchmenu_instance)
+function M:showOfficialAuthorization()
     if ServicePolicy.allows_legacy(self.settings) then return false end
-    if touchmenu_instance then self._login_menu_instance = touchmenu_instance end
-    require("weread.ui.official_authorization").show(self)
+    self:showWeReadDeviceProtection()
     return true
 end
 
 function M:requireLogin(require_cookie, require_api_key, continuation)
     if not ServicePolicy.allows_legacy(self.settings) then
-        if require_cookie then
+        if require_cookie or require_api_key then
             self:showWeReadDeviceProtection()
-            return false
-        end
-        if require_api_key and not ServicePolicy.valid_api_key(self.settings:get("api_key", "")) then
-            self:showOfficialAuthorization()
             return false
         end
         return true

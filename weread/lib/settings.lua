@@ -664,18 +664,4 @@ function Settings:is_api_configured()
     return self:get("api_key", "") ~= ""
 end
 
-function Settings:set_official_api_key(value)
-    local ServicePolicy = require("weread.lib.service_policy")
-    if ServicePolicy.allows_legacy(self) or (value ~= "" and not ServicePolicy.valid_api_key(value)) then
-        return false
-    end
-    local previous = self:get("api_key", "")
-    self:set("api_key", value)
-    local ok = pcall(self.flush, self)
-    local read_ok, disk = pcall(dofile, self.settings_file)
-    if ok and read_ok and type(disk) == "table" and disk.api_key == value then return true end
-    self:set("api_key", previous)
-    return false
-end
-
 return Settings

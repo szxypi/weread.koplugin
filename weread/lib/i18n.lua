@@ -1,21 +1,9 @@
 local I18n = {}
 
 local zh = {
-    ["WeRead authorization"] = "微信读书授权",
+    ["WeRead account protection"] = "微信读书账号保护",
     ["WeRead Skill"] = "微信读书 Skill",
-    ["WeRead Skill API key"] = "微信读书 Skill 接口密钥",
-    ["WeRead Skill API key saved."] = "已保存微信读书 Skill 接口密钥。",
-    ["WeRead Skill API key required."] = "请配置微信读书 Skill 接口密钥。",
-    ["Open the official page on your phone or computer to get a WeRead Skill API key.\n%1"] = "请在手机或电脑上打开微信读书官方页面，获取 Skill 接口密钥。\n%1",
-    ["Enter API key"] = "输入接口密钥",
-    ["Replace API key"] = "更换接口密钥",
-    ["Remove API key from this device"] = "移除本机接口密钥",
-    ["Remove the WeRead Skill API key from KOReader? Downloaded books and local notes will remain."] = "移除 KOReader 中的微信读书 Skill 接口密钥？已下载书籍和本地笔记仍可使用。",
-    ["API key removed from this device."] = "已移除本机接口密钥。",
-    ["Enter the API key from the official WeRead Skill page."] = "请输入从微信读书 Skill 官方页面获取的接口密钥。",
-    ["Authorization changed. Reopen WeRead authorization to continue."] = "授权已变化，请重新打开微信读书授权。",
-    ["Could not save WeRead authorization on this device."] = "无法在本机保存微信读书授权。",
-    ["This feature requires an unsupported WeRead device login. Account protection keeps it paused. Downloaded books and local notes are still available."] = "为保护账号，此功能所需的设备登录已停用。已下载书籍和本地笔记仍可使用。",
+    ["Account protection is active. WeRead online access is paused. Downloaded books and local notes are available offline."] = "为保护账号，插件已暂停联网访问微信读书。已下载书籍和本地笔记可离线使用。",
     ["Screen orientation"] = "屏幕方向",
     ["Portrait"] = "竖屏",
     ["Landscape left"] = "横屏（向左）",
