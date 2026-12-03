@@ -357,6 +357,42 @@ if not reopen then
     pump(function() local b=Reader.instance.weread.settings:get_book(id);return b and b.home_recent_account==account end)
     local reader=Reader.instance;assert(reader.document:getPageCount()>3)
     reader.rolling:onGotoPage(3);tick();xpointer=assert(reader.document:getXPointer())
+    reader:saveSettings()
+    local key='weread_account_locations'
+    local config=reader.doc_settings
+    local account_map=assert(config:readSetting(key))
+    assert(account_map.entries[account].xpointer==xpointer)
+    local fs=require('libs/libkoreader-lfs')
+    local attrs=assert(fs.attributes(path))
+    local backup=path..'.opened-before-replacement'
+    assert(os.rename(path,backup))
+    local input,output=assert(io.open(backup,'rb')),assert(io.open(path,'wb'))
+    assert(output:write(input:read('*a')));assert(input:close());assert(output:close())
+    assert(fs.touch(path,attrs.access,attrs.modification))
+    local replacement=assert(fs.attributes(path))
+    assert(replacement.ino~=attrs.ino and replacement.size==attrs.size and replacement.modification==attrs.modification)
+    reader.rolling:onGotoPage(4)
+    local new_pointer=reader.document:getXPointer()
+    assert(new_pointer~=xpointer)
+    local sync=reader.weread.progress_sync
+    local previous_checkpoint,timed=sync.checkpoint_local,0
+    sync.checkpoint_local=function(self,reason,...)
+        if reason=='timed_reading' then timed=timed+1 end
+        return previous_checkpoint(self,reason,...)
+    end
+    local checkpoint=assert(reader.weread._native_account_location.checkpoint_task)
+    UI:unschedule(checkpoint);checkpoint()
+    local previous_shared=config:readSetting('last_xpointer')
+    config:saveSetting('last_xpointer',new_pointer)
+    reader.weread:onSaveSettings()
+    config:saveSetting('last_xpointer',previous_shared)
+    local kept=same(account_map,config:readSetting(key)) and timed==0
+    sync.checkpoint_local=previous_checkpoint
+    assert(os.rename(backup,path))
+    reader.rolling:onGotoXPointer(xpointer);tick()
+    assert(kept,'same-path replacement took over the open reader’s account location')
+    assert(Reader.instance==reader and reader.document:isXPointerInCurrentPage(xpointer))
+    print('PASS: same-path replacement did not receive the open reader’s account checkpoint')
     pump(function() return reader.weread.progress_sync.current_book_id==id and reader.weread.source_position:current()~=nil end)
     local source_position=assert(reader.weread.source_position:current())
     assert(reader.weread.progress_sync:checkpoint_local('synthetic_legacy',source_position))

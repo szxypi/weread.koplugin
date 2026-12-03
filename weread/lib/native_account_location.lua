@@ -21,10 +21,16 @@ local function stat(path)
     local ok,value=pcall(lfs.attributes,path)
     if not ok or type(value)~='table' or value.mode~='file' or type(value.size)~='number'
         or value.size<0 or value.size~=value.size or type(value.modification)~='number'
-        or value.modification~=value.modification then return end
-    return {size=value.size,mtime=value.modification}
+        or value.modification~=value.modification or type(value.dev)~='number'
+        or type(value.ino)~='number' then return end
+    return {size=value.size,mtime=value.modification,device=value.dev,inode=value.ino}
 end
 local function same_stat(a,b) return a and b and a.size==b.size and a.mtime==b.mtime end
+-- Sidecar records can survive a file move. An active reader owns one file.
+local function same_session_file(session)
+    local loaded,current=session.stat,stat(session.path)
+    return same_stat(loaded,current) and loaded.device==current.device and loaded.inode==current.inode
+end
 local function copy(value)
     if type(value)~='table' then return value end
     local result={};for key,item in pairs(value) do result[key]=copy(item) end;return result
@@ -185,7 +191,7 @@ function M.ready(host,id)
             host._weread_retained_chapter=session.document
         end
     end
-    if not session.stat then return end
+    if not session.stat or not same_session_file(session) then return end
     local function restore_legacy(force)
         if (session.map or force) and session.original and host.ui.rolling then
             local ok,valid=pcall(session.document.isXPointerInDocument,session.document,session.original)
@@ -240,7 +246,7 @@ function M.can_claim(host)
     if not session or session.map or session.allowed or not hash(session.owner,20) or not session.file_id
         or scope(host)~=session.owner or not auth_current(host,session) or not host.ui
         or host.ui.document~=session.document or host.ui.doc_settings~=session.config
-        or not same_stat(session.stat,stat(session.path)) or not host.settings.patch_reading_state then return false end
+        or not same_session_file(session) or not host.settings.patch_reading_state then return false end
     local book=host.settings:get_book(session.id)
     return cached(book,session.path) and claims_valid(book.native_location_claims,session.id,session.owner)
 end
@@ -259,6 +265,7 @@ function M.claim(host)
     local record={schema=1,book_id=session.id,owner=session.owner,path_hash=key,file_id=session.file_id,
         xpointer=value,file_size=session.stat.size,file_mtime=session.stat.mtime}
     claims[key]=record
+    if not same_session_file(session) then return false end
     local called,saved=pcall(host.settings.patch_reading_state,host.settings,session.id,{native_location_claims=claims})
     if not called or not saved or not M.can_claim(host) then return false end
     local actual=host.settings:get_book(session.id)
@@ -281,7 +288,7 @@ function M.before_close(host)
 end
 local function save_allowed(host,session)
     return session and session.allowed and session.file_id and scope(host)==session.owner
-        and host.ui and host.ui.doc_settings==session.config and same_stat(session.stat,stat(session.path))
+        and host.ui and host.ui.doc_settings==session.config and same_session_file(session)
 end
 local function map_with_pointer(session,value)
     if not pointer(value) then return end

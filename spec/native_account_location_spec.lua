@@ -16,7 +16,10 @@ package.preload['ui/uimanager']=function() return {
         for index=#tasks,1,-1 do if tasks[index].run==task then table.remove(tasks,index) end end
     end,
 } end
-local attributes={mode='file',size=1024,modification=123}
+local function file_attributes(size,mtime,inode)
+    return {mode='file',size=size or 1024,modification=mtime or 123,dev=9,ino=inode or 13}
+end
+local attributes=file_attributes()
 package.preload['libs/libkoreader-lfs']=function() return {attributes=function() return attributes end} end
 local Identity=require('weread.lib.book_file_identity')
 Identity.read_document=function() calls=calls+1;return identity end
@@ -46,6 +49,11 @@ expect(c.data.weread_account_locations.entries[a].xpointer=='/a'
     and c.data.weread_account_locations.entries[b].xpointer=='/b','account entries overwrote each other')
 account=a;c:saveSetting('last_xpointer','/b');Location.load(host,c,document);navigated=nil;Location.ready(host,'900001')
 expect(navigated=='/a','original account page was not restored')
+Location.load(host,c,document);attributes=file_attributes(nil,nil,16);navigated=nil
+Location.ready(host,'900001')
+expect(not navigated and not host._native_account_location.allowed,
+    'a replacement during reader setup inherited a different file’s account location')
+attributes=file_attributes()
 account=a;c:saveSetting('last_xpointer','/a');Location.load(host,c,document)
 account=b;navigated=nil;Location.ready(host,'900001')
 expect(navigated=='/b','account change during reader startup restored the previous account')
@@ -53,9 +61,9 @@ account=a;Location.load(host,c,document);Location.ready(host,'900001')
 local before=copy(c.data.weread_account_locations);account=b;c:saveSetting('last_xpointer','/wrong');Location.save(host)
 expect(c.data.weread_account_locations.entries[a].xpointer==before.entries[a].xpointer
     and c.data.weread_account_locations.entries[b].xpointer==before.entries[b].xpointer,'changed account stole an open reader location')
-account=a;attributes={mode='file',size=2048,modification=124};c:saveSetting('last_xpointer','/native')
+account=a;attributes=file_attributes(2048,124);c:saveSetting('last_xpointer','/native')
 Location.load(host,c,document);expect(c.data.last_xpointer=='/native','changed file lost its native fallback')
-attributes={mode='file',size=1024,modification=123};identity={book_id='900001',file_id=string.rep('d',64)}
+attributes=file_attributes();identity={book_id='900001',file_id=string.rep('d',64)}
 Location.load(host,c,document);navigated=nil;Location.ready(host,'900001')
 expect(navigated=='/native','changed identity did not restore the old native behavior')
 c:saveSetting('last_xpointer','/replacement');Location.save(host)
@@ -84,9 +92,16 @@ Location.load(host,legacy,document);Location.ready(host,'900001')
 expect(Location.can_claim(host),'unknown legacy position offered no explicit account recovery')
 account=b;expect(not Location.can_claim(host) and not Location.claim(host),'another account claimed the open reader')
 account=nil;expect(not Location.can_claim(host) and not Location.claim(host),'signed-out reader claimed an account location')
-account=a;attributes={mode='file',size=2048,modification=124}
+account=a;attributes=file_attributes(2048,124)
 expect(not Location.can_claim(host),'changed cached file could be claimed')
-attributes={mode='file',size=1024,modification=123}
+attributes=file_attributes(nil,nil,16)
+expect(not Location.can_claim(host) and not Location.claim(host),'a replacement at the same path could be claimed')
+attributes=file_attributes()
+document.getXPointer=function() attributes=file_attributes(nil,nil,16);return '/claimed' end
+expect(not Location.claim(host) and not book.native_location_claims,
+    'replacement while capturing the page still wrote an account claim')
+document.getXPointer=function() return '/claimed' end
+attributes=file_attributes()
 book.native_location_claims={invalid={schema=1}}
 expect(not Location.claim(host),'malformed saved claims were overwritten')
 book.native_location_claims=nil
@@ -177,7 +192,7 @@ local function checkpoint_reader(settings,record)
     tasks={};saved_pointer='/first';flush_ok=true;flushes=0;checkpoints=0;link_checks=0;progress_fault=false
     account=a;auth_valid=true;host._weread_suspended=nil;host._read_resume_active=nil
     book=record or {cached_file=document.file}
-    attributes={mode='file',size=1024,modification=123}
+    attributes=file_attributes()
     host.isNetworkConnected=function() link_checks=link_checks+1;return true end
     host.progress_sync={checkpoint_local=function(sync,reason)
         expect(reason=='timed_reading','timer used the wrong checkpoint mode')
@@ -212,6 +227,12 @@ Location.schedule_checkpoint(host)
 expect(#tasks==1 and tasks[1].delay==60,'later turns lost their normal checkpoint interval')
 fire()
 expect(flushes==1 and checkpoints==1,'unchanged page was written again')
+attributes=file_attributes(nil,nil,16)
+saved_pointer='/page21';Location.schedule_checkpoint(host);fire()
+stored:saveSetting('last_xpointer',saved_pointer);Location.save(host)
+expect(stored.data[key].entries[a].xpointer=='/page20' and flushes==1 and checkpoints==1,
+    'a byte-identical replacement received the open reader’s page or progress checkpoint')
+attributes=file_attributes();stored:delSetting('last_xpointer')
 saved_pointer='/page21';Location.schedule_checkpoint(host);flush_ok=false;fire()
 expect(stored.data[key].entries[a].xpointer=='/page20' and checkpoints==1 and #tasks==1 and tasks[1].delay==15,
     'failed sidecar flush changed an old checkpoint or missed a retry')
