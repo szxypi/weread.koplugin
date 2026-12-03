@@ -205,6 +205,12 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
         if full then
             local broken=assert(io.open(catalog_path,'wb'))
             assert(broken:write('{broken catalog'));assert(broken:close())
+            -- The fallback can reopen on chapter two's own saved page. Start
+            -- in chapter one so this selection actually tests a chapter jump.
+            local proof=assert(require('weread.lib.chapter_cache_claim').combined(saved,path))
+            local first=assert(require('weread.lib.source_dom').chapter_start(active_reader.document,book_id,'1',proof))
+            active_reader.rolling:onGotoXPointer(first)
+            assert(active_reader.document:isXPointerInCurrentPage(first),'combined fallback did not reach chapter one')
         end
         assert(not Content.load_catalog_cache(plugin.client,plugin.settings,saved))
         assert(plugin:onShowWeReadQuickMenu())
