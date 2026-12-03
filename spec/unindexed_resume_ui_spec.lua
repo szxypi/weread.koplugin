@@ -54,7 +54,15 @@ function host.library_db:getChapters() error('file choice read the SQLite catalo
 function host:showBusy(_message,cancel) self.busy_message={cancel=cancel} end
 function host:closeBusy() self.busy_message=nil end
 function host:showInfo(message) self.info=message end
-function host:openFile(path,callback) self.opened=path;self.receive=callback end
+local while_closing
+function host:openFile(path,callback,_book,_resume,options)
+    local guard=options and options.dispatch_guard
+    if guard and not guard(false) then return false end
+    self.discovery_epoch=(self.discovery_epoch or 0)+1
+    if while_closing then while_closing() end
+    if guard and not guard(true) then return false end
+    self.opened=path;self.receive=callback
+end
 function host:openCachedReading(_book,_view,_origin,options) self.fallback=options;return true end
 local checks=0
 local function expect(value,label) checks=checks+1;assert(value,label) end
@@ -76,6 +84,20 @@ expect(M.start(host,book,hint,{'/chapter.epub'}),'replacement check did not star
 local checked=worker.task();inode=2;worker.callback(checked);inode=1
 expect(not host.opened and not host._unindexed_resume_job and host.info=='Reading position or cache changed. Please try again.',
     'a replaced EPUB was opened after verification')
+for _,change in ipairs({'archive','hint','account','reader'}) do
+    expect(M.start(host,book,hint,{'/chapter.epub'}),change..' dispatch check did not start')
+    local ui=host.ui
+    while_closing=function()
+        if change=='archive' then inode=2
+        elseif change=='hint' then book.unindexed_resume=nil
+        elseif change=='account' then account=string.rep('d',20)
+        else host.ui={} end
+    end
+    worker:complete()
+    inode,account,host.ui,book.unindexed_resume=1,owner,ui,hint
+    while_closing=nil
+    expect(not host.opened and not host._unindexed_resume_job,change..' changed during close but reached the reader')
+end
 expect(M.start(host,book,hint,{'/chapter.epub'}),'replacement handoff check did not start')
 worker:complete()
 inode=2

@@ -172,7 +172,33 @@ if os.getenv('WEREAD_TEST_CACHED_REOPEN')=='1' or os.getenv('WEREAD_TEST_CACHED_
         assert(not Reader.instance and notice==require('weread.lib.plugin_util').tr('Reading position or cache changed. Please try again.'),
             'catalog-free resume opened a replacement file after verification')
         assert(os.rename(original,path))
-        Cache.snapshot=scan;host.showInfo=show
+        Cache.snapshot=scan
+
+        -- The worker has finished by the time this final close runs. Even an
+        -- identical replacement must not be sent to the native renderer.
+        local closed=host.closeWeReadUI
+        local replaced=false
+        notice=nil
+        function host:closeWeReadUI()
+            closed(self)
+            if replaced then return end
+            replaced=true
+            assert(os.rename(path,original))
+            local source=assert(io.open(original,'rb'))
+            local output=assert(io.open(path,'wb'))
+            assert(output:write(assert(source:read('*a'))));assert(output:close());assert(source:close())
+        end
+        start_reading()
+        wait(function() return replaced and (Reader.instance or notice) end)
+        host.closeWeReadUI=closed
+        assert(not Reader.instance and notice==require('weread.lib.plugin_util').tr('Reading position or cache changed. Please try again.'),
+            'catalog-free resume dispatched a replacement when closing the menu')
+        assert(os.rename(original,path))
+        local unchanged=assert(host.settings:get_book(book_id))
+        assert(unchanged.pending_upload_position.chapter_uid=='1' and unchanged.pending_upload_reason=='synthetic_pending'
+            and unchanged.unindexed_resume.file_id==persisted.unindexed_resume.file_id,
+            'a rejected open changed the saved position or pending progress')
+        host.showInfo=show
     end
     start_reading()
     local deadline=socket.gettime()+45

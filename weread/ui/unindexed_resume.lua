@@ -100,16 +100,17 @@ function M.start(host,book,hint,paths,options)
         raw_sha256=hint.raw_sha256,basis=hint.basis,render_sha256=hint.render_sha256,combined=hint.combined,
         upload_verified=false},id,owner,auth_epoch)
     local scope=Scope.capture(host,host.shelf_view)
-    local auth=host.settings:get_auth_scope()
-    local sync,document=host.progress_sync,host.ui and host.ui.document
+    local settings,library,ui=host.settings,host.library_db,host.ui
+    local auth=settings:get_auth_scope()
+    local sync,document=host.progress_sync,ui and ui.document
     local file=document and document.file
     local generation,navigation=sync and sync.generation,sync and sync.chapter_navigation_generation
     local function location()
-        return document and Context.location(document,host.ui.view and host.ui.view.view_mode)
+        return document and Context.location(document,ui.view and ui.view.view_mode)
     end
     local point=location()
     local job={id=id,hint=hint,paths=candidates,owner=owner,auth=auth,auth_epoch=auth_epoch,
-        document=document,session=host._reader_session_gen or 0,started=os.time(),
+        document=document,session=host._reader_session_gen or 0,discovery_epoch=host.discovery_epoch or 0,started=os.time(),
         shelf_owner=not host._book_detail_view and host.shelf_view or nil}
     local function same_auth(candidate)
         if account(candidate)~=owner or epoch(candidate)~=auth_epoch then return false end
@@ -117,13 +118,18 @@ function M.start(host,book,hint,paths,options)
         if not auth then return current==nil end
         return current and candidate.settings:auth_scope_matches(auth)
     end
-    function job.origin_current()
+    local function session_current()
         local age=os.time()-job.started
-        return not host._weread_suspended and age>=0 and age<=120 and scope() and same_auth(host)
+        return not host._weread_suspended and age>=0 and age<=120
+            and host.settings==settings and host.library_db==library and host.ui==ui and (ui and ui.document)==document
+            and (host._reader_session_gen or 0)==job.session and same_auth(host)
             and host.progress_sync==sync
             and (not sync or sync.generation==generation and sync.chapter_navigation_generation==navigation)
             and (not document or document.file==file)
             and (not point or Context.same_location(point,location()))
+    end
+    function job.origin_current()
+        return scope() and session_current()
     end
     local function saved_current(candidate,receipt,opened_path)
         local latest=candidate.settings:get_book(id)
@@ -217,6 +223,16 @@ function M.start(host,book,hint,paths,options)
             return
         end
         M.cancel(host)
+        local function dispatch_guard(closed)
+            if host._unindexed_resume_job then return false end
+            if closed then
+                if (host.discovery_epoch or 0)~=job.discovery_epoch+1 or host.shelf_view or host._book_detail_view
+                    or not session_current() then return false end
+            elseif not job.origin_current() then return false end
+            if Open.stamp(path)==result.stamp and saved_current(host,receipt) then return true end
+            host:showInfo(_('Reading position or cache changed. Please try again.'))
+            return false
+        end
         local used=false
         host:openFile(path,function(reader)
             if used then return false end;used=true
@@ -248,7 +264,7 @@ function M.start(host,book,hint,paths,options)
             local finished,accepted_frame=pcall(next_host.progress_sync.finish_file_resume,next_host.progress_sync,frame,false)
             if not finished or not accepted_frame then return false end
             return true
-        end)
+        end,nil,nil,{dispatch_guard=dispatch_guard})
     end)
     if not started or not accepted then M.cancel(host);return false end
     return true
