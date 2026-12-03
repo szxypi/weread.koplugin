@@ -85,6 +85,10 @@ render=function(host,owner)
         elseif owner.loaded then
             items[#items+1]={text=_('Chapter list unavailable; only indexed downloads were searched.'),select_enabled=false}
         end
+        if owner.index_recovery_incomplete then
+            items[#items+1]={text=_('Some saved E-Ink chapter indexes could not be recovered. Results may be incomplete.'),
+                select_enabled=false}
+        end
         if owner.unresolved>0 then items[#items+1]={text=_('Some matches could not be located safely and were omitted.'),select_enabled=false} end
         local values=owner.show_previous and owner.previous or owner.value
         for _,value in ipairs(values) do
@@ -135,9 +139,9 @@ start=function(host,owner)
         if not current(host,owner) then M.cancel(host);return end
         if not owner.loaded then
             local called,started=pcall(worker.start,worker,function()
-                local rows=Cache.list(host.settings,owner.scope.vid,owner.entry.book_id,auth_current)
+                local rows,incomplete=Plan.list(host.settings,owner.scope.vid,owner.entry.book_id,auth_current,owner.entry)
                 return {rows=rows,catalog=Plan.saved_catalog(host.library_db,host.settings,host.client,
-                    owner.scope,owner.entry,rows,auth_current)}
+                    owner.scope,owner.entry,rows,auth_current),incomplete=incomplete}
             end,function(result)
                 if owner.job~=job then return end
                 if not current(host,owner) then M.cancel(host);return end
@@ -146,6 +150,7 @@ start=function(host,owner)
                     queue,coverage=Plan.group(result.rows,owner.entry.book_id,owner.scope.vid,owner.entry,result.catalog)
                 end
                 if not queue then Query.finish(host,query_actions,owner,false);host:showInfo(_('Could not search downloaded chapters.'));return end
+                owner.index_recovery_incomplete=result.incomplete==true
                 owner.queue,owner.coverage,owner.loaded=queue,coverage,true;later()
             end)
             if not called or not started then Query.finish(host,query_actions,owner,false);host:showInfo(_('Could not search downloaded chapters.')) end

@@ -6,6 +6,24 @@ local NativeProtocol=require('weread.lib.native_position_protocol')
 local Search=require('weread.lib.native_direct_search')
 local M={}
 
+local function matches_edition(row,anchor,catalog_reference)
+    if not anchor then return true end
+    if row.book_version~=anchor.book_version then return false end
+    local catalog=anchor.source_catalog_sha256 or anchor.catalog_sha256
+    if not catalog then return true end
+    local actual=row.source_catalog_sha256 or catalog_reference
+    if not actual or catalog_reference and catalog_reference~=actual then return nil end
+    return actual==catalog
+end
+
+-- Use the same edition filter before repairing a missing index and before
+-- grouping all indexed copies, without opening another edition's archive.
+function M.list(settings,account,book_id,current,anchor)
+    local matches=anchor and function(entry,reference) return matches_edition(entry,anchor,reference) end
+    local rows,_,incomplete=Cache.list(settings,account,book_id,current,nil,nil,{matches=matches})
+    return rows,incomplete
+end
+
 -- Read the exact saved edition in the worker. Pass only one position per
 -- indexed copy across the pipe, even when the catalog has thousands of rows.
 function M.saved_catalog(library,settings,codec,scope,anchor,rows,current)
@@ -46,12 +64,9 @@ function M.group(rows,book_id,account,anchor,saved_catalog)
         count=count+1
     end
     if count~=#rows then return nil end
-    local catalog=anchor and (anchor.source_catalog_sha256 or anchor.catalog_sha256)
     for _,row in ipairs(rows) do
         if not Cache.valid_entry(row,book_id,account) then return nil end
-        if not anchor or row.book_version==anchor.book_version
-            and (not catalog or (row.source_catalog_sha256 or row.catalog_sha256)==catalog
-                and (not row.catalog_sha256 or row.catalog_sha256==catalog)) then
+        if matches_edition(row,anchor,row.catalog_sha256) then
             local key=row.chapter_uid..'\0'..row.source_sha256
             local chapter=by_key[key]
             if not chapter then

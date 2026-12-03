@@ -405,6 +405,10 @@ render=function(host,owner)
         elseif native and native.unreadable then
             items[#items+1]={text=_('Could not check the saved E-Ink chapters.'),select_enabled=false}
         end
+        if native and native.index_recovery_incomplete then
+            items[#items+1]={text=_('Some saved E-Ink chapter indexes could not be recovered. Results may be incomplete.'),
+                select_enabled=false}
+        end
         if (owner.finished or owner.limit) and owner.missing_catalog>0 and owner.catalog
             and not owner.catalog_from_download and not owner.download then
             items[#items+1]={text=_('Download full book and search again'),callback=function()
@@ -515,9 +519,11 @@ local function scan_native(host,owner,job,worker,later)
     end
     if not native.queue then
         run(function()
-            return {rows=require('weread.lib.native_direct_cache').list(host.settings,owner.scope.vid,owner.id,authorized)}
+            local rows,incomplete=Plan.list(host.settings,owner.scope.vid,owner.id,authorized,owner.native_entry)
+            return {rows=rows,incomplete=incomplete}
         end,function(result)
             native.queue=type(result)=='table' and Plan.group(result.rows,owner.id,owner.scope.vid,owner.native_entry)
+            native.index_recovery_incomplete=type(result)=='table' and result.incomplete==true
             native.finished=not native.queue or #native.queue==0
             native.unreadable=not native.queue
             later()

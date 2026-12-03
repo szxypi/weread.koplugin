@@ -581,7 +581,7 @@ end
 
 local function repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,chapter_set)
     local index,receipt,recovery=dir..'/entry.txt',dir..'/receipt.txt',dir..'/'..RECOVERY
-    if mode(lfs,index..'.part') or repair.copies==0 or repair.current()~=true then return end
+    if mode(lfs,index..'.part') or not repair.report and repair.copies==0 or repair.current()~=true then return end
     local previous=mode(lfs,index)
     local raw,index_stamp
     if previous then
@@ -597,7 +597,7 @@ local function repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,cha
     end
     local receipt_stamp=file_stamp(mode(lfs,receipt))
     local size,digest=matching_receipt(lfs,dir,key)
-    if not receipt_stamp or not size or size>repair.remaining then return end
+    if not receipt_stamp or not size or not repair.report and size>repair.remaining then return end
     local recovery_info=mode(lfs,recovery)
     local recovery_stamp=file_stamp(recovery_info)
     local entry
@@ -609,8 +609,14 @@ local function repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,cha
         entry=legacy_recovery(lfs,book_dir,dir,book_id,account,key,copy,repair)
     end
     if not entry or chapter_set and chapter_set[entry.chapter_uid]~=true
-        or repair.accept and not repair.accept(entry)
         or book_dir:match('[^/]+$')~=Crypto.sha256_hex('native-direct-book\0'..entry.book_id) then return end
+    -- Classify a proven unrelated copy before spending the archive verification
+    -- budget or reporting that the active edition could not be fully searched.
+    if repair.accept then
+        local accepted=repair.accept(entry,dir)
+        if not accepted then return nil,accepted==false end
+    end
+    if repair.copies==0 or size>repair.remaining then return end
     local path=dir..'/'..filename(entry.book_id,entry.chapter_uid)
     local file=mode(lfs,path)
     local archive_stamp=file_stamp(file)
@@ -742,7 +748,12 @@ local function read_list_entry(lfs,book_dir,name,book_id,account,selected_file,c
         or mode(lfs,dir..'/'..RETIRING) then return nil end
     local entry=read_entry(lfs,dir,key,copy,book_id,account)
     if entry and chapter_set and chapter_set[entry.chapter_uid]~=true then return nil end
-    if not entry and repair then entry=repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,chapter_set) end
+    if not entry and repair then
+        local unrelated
+        entry,unrelated=repair_entry(lfs,book_dir,dir,key,copy,book_id,account,repair,chapter_set)
+        if repair.report and not entry and not unrelated
+            and (mode(lfs,dir..'/receipt.txt') or mode(lfs,dir..'/'..RECOVERY)) then repair.incomplete=true end
+    end
     return entry,dir
 end
 
@@ -954,7 +965,8 @@ end
 -- A single chapter uses its filename; a set is matched against entry records.
 -- Filters for a download task use the catalog reference and require a receipt
 -- with the matching file size before showing a saved chapter.
-function M.list(settings,account,book_id,current,selection,matches)
+-- Search can restrict recovery by edition and request an incomplete-coverage flag.
+function M.list(settings,account,book_id,current,selection,matches,repair_options)
     local chapter_uid=type(selection)=='string' and selection
     local chapter_set=type(selection)=='table' and selection
     if selection~=nil and not chapter_set and (not chapter_uid or NativeProtocol.id(chapter_uid)~=chapter_uid) then
@@ -963,7 +975,13 @@ function M.list(settings,account,book_id,current,selection,matches)
     local lfs,book_dir=existing_book_dir(settings,account,book_id)
     if not lfs then return {} end
     local selected_file=chapter_uid and '/'..filename(book_id,chapter_uid)
-    local ok,result,available=pcall(function()
+    local repair_matches=repair_options and repair_options.matches
+    local repair=recovery_context(settings,current,repair_matches and function(entry,dir)
+        local ref=read_ref(lfs,dir,entry)
+        return repair_matches(entry,ref and ref.catalog_sha256)
+    end)
+    repair.report=repair_options~=nil
+    local ok,result,available,incomplete=pcall(function()
         local rows={}
         local complete=scan_list_entries(lfs,book_dir,account,book_id,current,selected_file,chapter_set,function(entry,dir)
             if not chapter_uid or entry.chapter_uid==chapter_uid then
@@ -973,7 +991,7 @@ function M.list(settings,account,book_id,current,selection,matches)
                     if not matches or matches(entry) and receipt_matches_file(lfs,dir,entry,file) then rows[#rows+1]=entry end
                 end
             end
-        end,recovery_context(settings,current))
+        end,repair)
         if not complete then return nil end
         table.sort(rows,function(a,b)
             if matches and a.catalog_order~=b.catalog_order then return (a.catalog_order or math.huge)<(b.catalog_order or math.huge) end
@@ -1000,9 +1018,9 @@ function M.list(settings,account,book_id,current,selection,matches)
             end
         end
         if current()~=true then return nil end
-        return rows,present
+        return rows,present,repair.incomplete
     end)
-    if ok then return result,available end
+    if ok then return result,available,incomplete end
 end
 
 local function reserved_room(capacity,lfs,book_dir)

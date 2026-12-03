@@ -827,9 +827,14 @@ do
         source_catalog_sha256=string.rep('e',64)}
     local scope_by_catalog=false
     cache.book_directory=function() return '/native-search' end
-    cache.list=function(_,vid,id,live)
+    cache.list=function(_,vid,id,live,_,_,repair_options)
         assert(vid==scope.vid and id=='42' and live())
-        return scope_by_catalog and {entry,different} or {entry}
+        if scope_by_catalog then
+            local matches=assert(repair_options.matches)
+            assert(matches(entry) and matches(different)==false and matches(entry,different.source_catalog_sha256)==nil)
+            return {entry,different},nil,true
+        end
+        return {entry}
     end
     cache.valid_entry=function(value,id,vid) return (value==entry or value==different or value==anchor) and id=='42' and vid==scope.vid end
     local native_reads=0
@@ -872,6 +877,8 @@ do
     worker:complete();next_task();worker:complete();next_task()
     expect(scoped.limit and native_reads==1 and #scoped.value==1 and #scoped.native.queue==1
         and scoped.native.queue[1].copies[1]==entry,'mixed search ignored the native edition after losing its catalog record')
+    expect(find_item(scoped.menu,'Some saved E-Ink chapter indexes could not be recovered. Results may be incomplete.'),
+        'mixed search lost its index recovery warning')
     Cached.cancel(host)
 end
 print(('cached_book_search_ui_spec: %d checks'):format(checks))

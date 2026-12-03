@@ -1625,6 +1625,7 @@ local zh = {
     ["Chapter list unavailable; only mapped downloads were searched."] = "目录不可用，仅搜索了已关联的下载章节。",
     ["Chapter list unavailable; only indexed downloads were searched."] = "目录不可用，仅搜索了可核对的已下载章节。",
     ["Indexed downloads cover %1 of %2 chapters in the saved catalog, with %3 still unindexed."] = "已保存目录共 %2 章，其中 %1 章有下载索引，%3 章缺少索引。",
+    ["Some saved E-Ink chapter indexes could not be recovered. Results may be incomplete."] = "部分已下载的墨水屏章节索引未能恢复，搜索结果可能不完整。",
     ["Downloaded chapter %1"] = "已下载第 %1 章",
     ["Some chapters in the downloaded book could not be indexed."] = "已下载整书中有些章节无法建立搜索索引。",
     ["Chapter list unavailable. This chapter will reopen from the bookshelf; the previous pending sync is preserved. Refresh the chapter list before syncing."] = "目录不可用，书架续读会打开当前章节，原待同步记录保持不变。请更新目录后再同步。",

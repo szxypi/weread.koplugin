@@ -197,19 +197,65 @@ if input.search_recovery then
     end
     local original_bytes=read(input.second)
     write(input.second,original_bytes..'corrupt')
+    local lfs=require('libs/libkoreader-lfs')
+    local function copy_directory(path) return assert(path:match('^(.+)/[^/]+$')) end
+    local book_directory=assert(copy_directory(input.first):match('^(.+)/[^/]+$'))
+    local excluded,excluded_dirs={},{}
+    local sha256=require('weread.lib.crypto').sha256_hex
+    local xhtml='<html><body><p>Synthetic recovery candidate in another edition.</p></body></html>'
+    for index=1,33 do
+        local uid=tostring(100+index)
+        local edition=source.book_version+(index<=16 and 1 or 0)
+        local catalog=index==33 and source.source_catalog_sha256 or other.source_catalog_sha256
+        local published=assert(cache.publish(settings,'12345678',{book_id=source.book_id,title='Fixture',author='Fixture'},
+            {chapterUid=uid,chapterIdx=100+index,title='Recovery candidate'},
+            {book_id=source.book_id,chapter_uid=uid,book_version=edition,source_sha256=sha256(xhtml),
+                catalog_sha256=catalog,reading_catalog_sha256=catalog,missing_images=0,xhtml=xhtml,assets={},css='',
+                source_channel='eink',coordinate_source_authoritative=false},live))
+        local dir=copy_directory(published.path)
+        assert(os.remove(dir..'/entry.txt'))
+        if index==33 then -- Matching catalog, but no valid recovery proof.
+            write(dir..'/entry-recovery.txt','truncated')
+        end
+        local name=assert(dir:match('/([^/]+)$'))
+        excluded[#excluded+1]=name;excluded_dirs[name]=true
+    end
+    local target_index=copy_directory(input.duplicate)..'/entry.txt'
+    write(target_index,'truncated')
+    -- Exercise the worst traversal order without relying on filesystem hashing.
+    local original_dir=lfs.dir
+    lfs.dir=function(path)
+        if path~=book_directory then return original_dir(path) end
+        local names={}
+        for _,name in ipairs(excluded) do names[#names+1]=name end
+        for name in original_dir(path) do if not excluded_dirs[name] then names[#names+1]=name end end
+        local index=0
+        return function() index=index+1;return names[index] end
+    end
     local list=cache.list
     cache.list=function(...)
-        local rows=list(...)
+        local rows,present,incomplete=list(...)
         if rows then
             for i=1,math.floor(#rows/2) do rows[i],rows[#rows-i+1]=rows[#rows-i+1],rows[i] end
         end
-        return rows
+        return rows,present,incomplete
     end
     local owner=search('paragraph 50')
     pump(function() return owner.finished and not owner.job end,'offline search')
     cache.list=list
+    lfs.dir=original_dir
     assert(owner.checked==2 and owner.unavailable==0 and #owner.value==2
-        and first.document:isXPointerInCurrentPage(anchor),'search missed a matching chapter, mixed editions or moved the page')
+        and first.document:isXPointerInCurrentPage(anchor),
+        'unsuitable recoverable copies used up the budget before the current edition was searched')
+    assert(read(target_index)~='truncated' and read(copy_directory(input.duplicate)..'/entry-corrupt-1.txt')=='truncated')
+    assert(find_item(owner.menu,tr('Some saved E-Ink chapter indexes could not be recovered. Results may be incomplete.')),
+        'unverifiable material was omitted without reporting incomplete search coverage')
+    local parked=home..'/excluded-index-copies';assert(lfs.mkdir(parked))
+    for _,name in ipairs(excluded) do
+        local dir=book_directory..'/'..name
+        assert(not lfs.attributes(dir..'/entry.txt'),'search rebuilt an index outside the edition or without proof')
+        assert(os.rename(dir,parked..'/'..name))
+    end
     assert(source.copy>0 and owner.value[1].entry.chapter_uid==source.chapter_uid and owner.value[1].entry.copy==source.copy,
         'same-chapter search chose a different copy from the one in the reader')
     assert(owner.value[2].entry.chapter_uid=='38' and owner.value[2].entry.copy==candidate.copy,
@@ -229,11 +275,15 @@ if input.search_recovery then
     local db=assert(host.library_db:open())
     db:exec("UPDATE native_direct_catalog_estimate SET payload='{}'")
     db:close()
+    assert(os.remove(target_index))
     local fallback=search('paragraph 50')
     pump(function() return fallback.finished and not fallback.job end,'search without a valid saved catalog')
     assert(fallback.checked==2 and #fallback.value==2 and find_item(fallback.menu,unavailable)
         and not find_item(fallback.menu,format(coverage,2,3,1)),
         'corrupt catalog hid saved text or claimed unverified coverage')
+    assert(read(target_index)~='truncated' and not find_item(fallback.menu,
+        tr('Some saved E-Ink chapter indexes could not be recovered. Results may be incomplete.')),
+        'a missing index with a verified receipt was not recovered cleanly')
     Search.cancel(host)
     write(input.second,original_bytes)
     local search_limit=Search.MAX_RESULTS;Search.MAX_RESULTS=2
