@@ -276,7 +276,8 @@ def run_cases(runtime,server,candidate,selected):
                         if not child.returncode: assert server.hold_done.wait(10)
                     if saved_picker:
                         assert frame(child,'WEREAD_DIRECT_SAVED_PICKER=')==dict(
-                            ok=True,network_blocked=True,replacement_refused=True,requests=0)
+                            ok=True,network_blocked=True,replacement_refused=True,late_replacement_refused=True,
+                            late_scope_refused=True,requests=0)
                         assert server.chapters==['37','37','38'] and server.valid and not server.leaked
                         print(f'PASS: saved E-Ink picker rejects same-path replacements and preserves the current viewport at {width}x{height}',flush=True)
                         continue

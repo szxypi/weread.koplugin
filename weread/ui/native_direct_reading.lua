@@ -15,6 +15,7 @@ local catalog_errors={http_401='auth_expired',http_429='rate_limited',transport=
     http_408='server_unavailable'}
 local expired_notice='E-Ink authorization expired. Please authorize again.'
 local plan_changed='This download plan changed. Reopen the unfinished downloads list.'
+local saved_chapter_changed='The saved E-Ink chapter is damaged or has changed. The file was kept.'
 
 local function capture(settings,store)
     local native=Access.capture(settings,store)
@@ -266,7 +267,8 @@ function M.start(host,book,view,options)
     if type(book)~='table' or not view or host[owner_key]~=view then return false end
     if catalog_owner and view._catalog_closed then return false end
     if from_shelf and (from_reader or not shelf_current()) then return false end
-    local document=host.ui and host.ui.document
+    local settings,library,reader=host.settings,host.library_db,host.ui
+    local document=reader and reader.document
     if reader_fallback then
         if not document or not reader_current() then return false end
     elseif from_reader and not require('weread.lib.native_direct_path').contains(host.settings,document and document.file) then
@@ -361,15 +363,42 @@ function M.start(host,book,view,options)
     if resume_plan and (not ctx.batch_store or not ctx.batch_store:verified(resume_plan,id)) then return false end
     M.cancel(host)
     host._native_direct_reading=ctx
-    local function origin_current()
+    local function session_current()
         local now=host.ui and host.ui.document
-        return not host._weread_suspended and host[owner_key]==view
+        return not host._weread_suspended and host.ui==reader and host.settings==settings and host.library_db==library
+            and host._reader_session_gen==ctx.session
+            and now==ctx.document and (not now or now.file==ctx.file)
+            and (not library or library:accountKey()==ctx.account) and settings:auth_scope_matches(ctx.scope)
+    end
+    local function origin_current()
+        return session_current() and host[owner_key]==view
             and (not from_shelf or shelf_current())
             and (not catalog_owner or not view._catalog_closed)
-            and (host.discovery_epoch or 0)==ctx.epoch and host._reader_session_gen==ctx.session
-            and now==ctx.document and (not now or now.file==ctx.file)
-            and (not host.library_db or host.library_db:accountKey()==ctx.account)
-            and host.settings:auth_scope_matches(ctx.scope)
+            and (host.discovery_epoch or 0)==ctx.epoch
+    end
+    function ctx.open_chapter(result,handoff)
+        local path,entry=result.path,result.saved_entry
+        local open_options
+        if entry then
+            local archive_stamp=result.open_snapshot and result.open_snapshot.archive
+            handoff=require('weread.ui.native_home_resume').for_verified_open(path,entry,scope,handoff,archive_stamp)
+            local Context=document and require('weread.lib.source_context')
+            local function location()
+                return Context.location(document,reader.view and reader.view.view_mode)
+            end
+            local page=Context and location()
+            open_options={dispatch_guard=function(closed)
+                -- Closing the overlays retires their epoch. The source reader remains current.
+                if not session_current() or host._native_direct_reading
+                    or (host.discovery_epoch or 0)~=ctx.epoch+(closed and 1 or 0)
+                    or page and not Context.same_location(page,location()) then return false end
+                if Cache.open_current(settings,scope.vid,entry,result) then return true end
+                host:showInfo(_(saved_chapter_changed))
+                return false
+            end}
+        end
+        M.cancel(host)
+        return host:openFile(path,handoff,nil,nil,open_options)
     end
     local function worker_view_current()
         return host._native_direct_reading==ctx and origin_current()
@@ -1511,11 +1540,7 @@ function M.start(host,book,view,options)
                 handoff=require('weread.ui.native_direct_cloud_open').for_catalog(host,result,ctx.catalog,
                     ctx.chapter,ctx.cloud_target,ctx.selected.native)
             end
-            if result.saved_entry then
-                handoff=require('weread.ui.native_home_resume').for_verified_open(path,result.saved_entry,scope,handoff)
-            end
-            M.cancel(host)
-            host:openFile(path,handoff)
+            ctx.open_chapter(result,handoff)
         end,phase=='batch' and function(value)
             if host._native_direct_reading~=ctx or ctx.generation~=generation then return end
             if not current() or ctx.busy~=host.busy_message then M.cancel(host);return end

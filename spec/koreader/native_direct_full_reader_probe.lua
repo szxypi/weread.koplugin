@@ -252,14 +252,54 @@ if input.saved_picker then
     menu:onMenuSelect(current_row)
     assert(not host._native_direct_worker.job)
     first.rolling:onGotoPage(2)
+    local close,switch=host.closeWeReadUI,first.switchDocument
+    local function select_during_close(change)
+        local selected=picker(true)
+        local selection_closed,selection_switched=false,false
+        function host:closeWeReadUI(...)
+            close(self,...)
+            assert(not selection_closed);selection_closed=true
+            change()
+        end
+        function first:switchDocument(...)
+            selection_switched=true
+            return switch(self,...)
+        end
+        selected:onGotoPage(1);selected:onMenuSelect(selected.item_table[1])
+        pump(function() return selection_closed end,'recheck the selected EPUB after closing menus')
+        host.closeWeReadUI=close;first.switchDocument=switch
+        return selection_switched
+    end
+    local other_backup=input.duplicate..'.original-before-picker-dispatch'
+    local replacement_switched=select_during_close(function()
+        assert(os.rename(input.duplicate,other_backup))
+        local saved=assert(io.open(other_backup,'rb'))
+        local changed_file=assert(io.open(input.duplicate,'wb'))
+        assert(changed_file:write(assert(saved:read('*a'))))
+        assert(saved:close() and changed_file:close())
+    end)
+    local late_message=UI:getTopmostVisibleWidget()
+    assert(not replacement_switched and opened==1 and Reader.instance==first and first.document==document
+        and first.document:getXPointer()==anchor and not host.busy_message and late_message and late_message.text==changed,
+        'the saved E-Ink picker handed a same-byte replacement to KOReader after closing menus')
+    UI:close(late_message)
+    assert(os.rename(other_backup,input.duplicate))
+    local previous_scope=host.settings:get_auth_scope()
+    local scope_switched=select_during_close(function()
+        host.settings:_advance_auth_epoch();host.settings:flush()
+        assert(not host.settings:auth_scope_matches(previous_scope))
+    end)
+    assert(not scope_switched and opened==2 and Reader.instance==first and first.document==document
+        and first.document:getXPointer()==anchor and not host.busy_message,
+        'the saved E-Ink picker opened a chapter after its account session changed')
     menu=picker(true)
     menu:onGotoPage(1);menu:onMenuSelect(menu.item_table[1])
     pump(function() return Reader.instance and Reader.instance~=first and Reader.instance.document.file==input.duplicate end,
         'open the separate retained copy')
-    assert(opened==1 and not host._native_direct_reading,'the separate identical copy could not be opened')
+    assert(opened==3 and not host._native_direct_reading,'the separate identical copy could not be opened after retry')
     assert(requests[0]==0,'saved chapter picker attempted HTTP')
     print('WEREAD_DIRECT_SAVED_PICKER='..json.encode{ok=true,network_blocked=true,
-        replacement_refused=true,requests=tonumber(requests[0])})
+        replacement_refused=true,late_replacement_refused=true,late_scope_refused=true,requests=tonumber(requests[0])})
     os.exit(0)
 end
 if input.search_recovery then
